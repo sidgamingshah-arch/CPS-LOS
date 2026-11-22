@@ -17,7 +17,9 @@ import {
   provenanceFromActor, useAction, useAiCapability, useAsync, useFocus, type Col, type Tone,
 } from "../ui";
 import CovenantTracking from "./CovenantTracking";
-import { AddedAfterSanctionChip, addedAfterSanction, type AfterSanction } from "./covenant-sanction";
+import {
+  AddedAfterSanctionChip, ChangedAfterSanctionChip, addedAfterSanction, changedAfterSanction, statesChanges, type AfterSanction,
+} from "./covenant-sanction";
 import { CurrentGradeValue, currentGrade, sanctionOf, useDecisionHistory } from "./rating-grades";
 
 const COV_CAP = "covenant-intel";
@@ -116,6 +118,17 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
     }
     return m;
   }, [covs.data, sanction]);
+  // Changed after the sanction: only once the covenant read carries updatedAt / updatedBy (optional);
+  // without it a change cannot be dated, and the card says so instead of implying none happened.
+  const changesStated = statesChanges(covs.data);
+  const changedAfter = useMemo(() => {
+    const m = new Map<number, AfterSanction>();
+    for (const c of covs.data ?? []) {
+      const a = changedAfterSanction(c, sanction);
+      if (a && c.id != null) m.set(Number(c.id), a);
+    }
+    return m;
+  }, [covs.data, sanction]);
 
   const rating = summary.data?.rating ?? null;
   const grade: string | undefined = rating?.finalGrade ?? undefined;
@@ -168,7 +181,8 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
         sub={covs.data ? `${covs.data.length} covenant(s)`
           + ` · ${gradeState && !gradeState.ofRecord ? "proposed grade (pending approval)" : "grade of record"} ${grade ?? "not rated"}`
           + `${sanction ? ` · sanctioned ${fmt.dateTime(sanction.decidedAt)} (decision #${sanction.id})` : " · no sanction yet"}`
-          + `${afterSanction.size > 0 ? ` · ${afterSanction.size} added after sanction` : ""}` : undefined}
+          + `${afterSanction.size > 0 ? ` · ${afterSanction.size} added after sanction` : ""}`
+          + `${changedAfter.size > 0 ? ` · ${changedAfter.size} changed after sanction` : ""}` : undefined}
         right={
           <div className="row gap-6">
             {rating && <CurrentGradeValue rating={rating} />}
@@ -192,6 +206,18 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
             sanction them. They are marked below; nothing here locks or re-approves them.
           </Notice>
         )}
+        {changedAfter.size > 0 && (
+          <Notice kind="warn" title={`${changedAfter.size} covenant(s) changed after the sanction of record`}>
+            Changed after decision #{sanction?.id} was decided ({fmt.dateTime(sanction?.decidedAt)}), so they no longer read as
+            the approver sanctioned them. Who changed each and when is marked below; nothing here locks or re-approves them.
+          </Notice>
+        )}
+        {sanction && covs.data && covs.data.length > 0 && !changesStated && (
+          <div className="small muted mb-8" data-covenant-changes="not-stated">
+            Changed after sanction: <b>NOT STATED</b> — the covenant read carries no updated-at, so only covenants added after
+            the sanction are marked; a later change to one that existed at the sanction cannot be dated here.
+          </div>
+        )}
         <AsyncState q={covs} what="covenants" isEmpty={(d) => (d ?? []).length === 0}
           empty={{ title: "No covenants yet", sub: "Add the library-suggested covenants, or confirm one extracted from the CP text below." }}>
           {(rows) => (
@@ -208,6 +234,7 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
                     <div>
                       <span className="nowrap">{c.createdAt ? fmt.dateTime(c.createdAt) : "—"}</span>
                       <AddedAfterSanctionChip a={afterSanction.get(Number(c.id)) ?? null} showDate={false} />
+                      <ChangedAfterSanctionChip a={changedAfter.get(Number(c.id)) ?? null} />
                     </div>
                   ),
                 },

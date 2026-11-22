@@ -18,6 +18,7 @@ import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import { ReleaseStatusBlock, useReleaseStatus } from "./LimitReleaseStatus";
+import { drawdownAuthorizeConsequence, drawdownReleaseConsequence } from "./gate-consequence";
 import {
   AsyncState, Badge, Button, Card, DataTable, DeterministicBadge, EmptyState, Field, GateButton, HumanBadge, KeyValue,
   Modal, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal, Select, SourceBadge, Stat, StatGrid,
@@ -566,6 +567,11 @@ function DrawdownsCard({ reference, facility, history, milestones, isPf }: {
   const { run, busy, refusal, refusalKind } = useAction();
   const ccy: string = facility.currency;
   const me = (who?: string | null) => sameActor(ctx.actor, who);
+  // The deal's release posture, so the release dialog can say when limit-service would refuse it.
+  const releaseQ = useReleaseStatus(reference, [history.data]);
+  const authorizeConsequence = (d: any) => drawdownAuthorizeConsequence(d, money(d.amount, d.currency), facility.reference, isPf);
+  const releaseConsequence = (d: any) =>
+    drawdownReleaseConsequence(d, money(d.amount, d.currency), facility.reference, releaseQ.data, !!releaseQ.error);
 
   const request = () => run((input) => disbursement.request(reference, {
     facilityRef: facility.reference, amount: Number(input?.amount), currency: ccy,
@@ -593,6 +599,7 @@ function DrawdownsCard({ reference, facility, history, milestones, isPf }: {
     confirm: {
       title: `Authorize drawdown #${d.drawdownNo}`, confirmLabel: "Authorize",
       body: `${money(d.amount, d.currency)} requested by ${d.requestedBy ?? "—"}${d.purpose ? ` for ${d.purpose}` : ""}. The server checks the CP gate.`,
+      ...authorizeConsequence(d),
       fields: [{ name: "note", label: "Note (optional)", kind: "textarea" }],
     },
     success: "Drawdown authorized — a third person releases it", reload: history.reload,
@@ -601,6 +608,7 @@ function DrawdownsCard({ reference, facility, history, milestones, isPf }: {
     confirm: {
       title: `Release drawdown #${d.drawdownNo}`, confirmLabel: "Release",
       body: `Releases ${money(d.amount, d.currency)} and books the utilisation on the limit ledger. Undoing it needs a reversal.`,
+      ...releaseConsequence(d),
     },
     success: "Drawdown released — utilisation booked on the limit ledger", reload: history.reload,
   });
@@ -644,7 +652,8 @@ function DrawdownsCard({ reference, facility, history, milestones, isPf }: {
     if (d.status === "DRAFT") {
       return me(d.requestedBy) ? (
         <div className="btnrow">
-          <GateButton size="sm" allowed={false} reason="You requested this — a different person authorizes (SoD)">Authorize…</GateButton>
+          <GateButton size="sm" allowed={false} reason="You requested this — a different person authorizes (SoD)"
+            consequence={authorizeConsequence(d).consequence} nextOwner={authorizeConsequence(d).nextOwner}>Authorize…</GateButton>
           <Button kind="subtle" size="sm" busy={busy} onClick={() => amend(d)}>Amend…</Button>
           <Button kind="ghost" size="sm" busy={busy} onClick={() => cancel(d)}>Cancel…</Button>
         </div>
@@ -660,7 +669,8 @@ function DrawdownsCard({ reference, facility, history, milestones, isPf }: {
         : me(d.requestedBy) ? "You requested this — a third person releases (SoD)" : null;
       return (
         <div className="btnrow">
-          <GateButton size="sm" busy={busy} allowed={!block} reason={block} onClick={() => release(d)}>Release…</GateButton>
+          <GateButton size="sm" busy={busy} allowed={!block} reason={block} onClick={() => release(d)}
+            consequence={releaseConsequence(d).consequence} nextOwner={releaseConsequence(d).nextOwner}>Release…</GateButton>
           {me(d.authorizedBy) && <Button kind="ghost" size="sm" busy={busy} onClick={() => cancel(d)}>Cancel…</Button>}
         </div>
       );

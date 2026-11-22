@@ -1484,6 +1484,148 @@ check("Covenant tracking and the Decision Cockpit mark a schedule / covenant add
       and "sanctionDecision={sanction.sanctioned ? sanction.decision : null}" in dc_src,
       "tracking or the cockpit no longer marks post-sanction covenants")
 
+print("\n== 4k. UI-truth follow-ups: no 'of record' on a proposed grade anywhere on Risk Lab, header re-reads, gate consequences ==")
+# Follow-ups the rating / release / covenant truth round (4j) left open. Every needle below fails on 310bda7.
+# (1) Risk Lab still labelled the current grade "Grade of record" on three surfaces 4j did not own: the RAG
+#     overlay's governance split (authLabel + an AUTHORITATIVE / OF RECORD · UNCHANGED pane), the Override
+#     card's stat and the Model card's stat — on HLX-2026-BQS73W that is an UNCONFIRMED CCC override. All
+#     three now go through rating-grades.tsx; the override dialog no longer says it "moves the grade of record"
+#     (RiskService.overrideRating sets confirmed=false: the overridden grade is proposed until confirmed).
+rg4k = read("pages/rating-grades.tsx")
+rl4k = FILES["pages/RiskLab.tsx"]
+check("Risk Lab: no literal 'Grade of record' label is left (RAG split, Override stat, Model stat)",
+      'authLabel="Grade of record"' not in rl4k and '<Stat label="Grade of record"' not in rl4k
+      and '"Grade of record"' not in rl4k,
+      "a Risk Lab surface still labels the current grade 'Grade of record' whatever its state")
+check("Risk Lab RAG split: the authoritative pane's labels and value follow the approval state",
+      '{...authPaneLabels(rating, "THE OVERLAY")}' in rl4k
+      and "export function authPaneLabels(rating: any, unchangedBy: string)" in rg4k
+      and '{ authLabel: c.label, authBadgeLabel: "DETERMINISTIC · PENDING APPROVAL", unchangedLabel: `UNCHANGED BY ${unchangedBy}` }' in rg4k
+      and '{ authLabel: c.label, authBadgeLabel: "AUTHORITATIVE", unchangedLabel: "OF RECORD · UNCHANGED" }' in rg4k,
+      "the RAG split still calls a proposed grade AUTHORITATIVE / of record")
+check("Risk Lab Override card: the current-grade stat carries its approval state (rating card + override card)",
+      rl4k.count("<Stat label={currentGrade(rating).label} value={<CurrentGradeValue rating={rating} />} />") >= 2,
+      "the override card's grade stat is not the shared current-grade label")
+check("Risk Lab override dialog: an override re-opens approval — it no longer claims to move the grade of record",
+      "Applying moves the grade of record" not in rl4k and "Override the grade of record to" not in rl4k
+      and "is not the grade of record until it is confirmed.</>," in rl4k
+      and 'nextOwner: "A different named human holding the routed rating authority · Approve score (SoD: confirmer ≠ overrider)",' in rl4k,
+      "the override dialog still says applying moves the grade of record")
+check("Risk Lab Model card: the grade stat follows the rating's state; the model view's grade alone is 'approval state not read'",
+      'const gradeStat = currentGradeStat(rating, v.authoritativeGrade, "THE MODEL");' in rl4k
+      and "<ModelCard refValue={r} rating={rating} model={modelAsync} />" in rl4k
+      and 'label="APPROVAL STATE NOT READ"' in rg4k
+      and "export function currentGradeStat(rating: any | null | undefined, quoted?: string | null, unchangedBy?: string)" in rg4k,
+      "the model card still shows authoritativeGrade as the grade of record")
+
+# (2) The case header re-read only after a Deal Workspace write (its refreshKey effect): a rating confirm on
+#     Risk Lab, a decision on the Cockpit or a vote in the Committee Room left the bar's grade / routing /
+#     owner stale until a reload. useAction's success path now invalidates the deal the write was made on.
+ui4k = FILES["ui.tsx"]
+check("useAction: a successful write invalidates the case header of the deal it was made on (any deal page)",
+      "const { notify, ref } = useApp();" in ui4k and "const writtenOn = dealRef.current;" in ui4k
+      and "if (writtenOn) invalidateCaseHeader(writtenOn);" in ui4k
+      and ui4k.index("if (writtenOn) invalidateCaseHeader(writtenOn);") > ui4k.index("const r = await fn(input);")
+      and "invalidateCaseHeader, proposedExposure, useCaseHeader" in ui4k,
+      "useAction does not re-read the case header after a write")
+
+# (3) Each credit-consequential gate states its OWN consequence and next owner (contract §7.2a) instead of
+#     ui.tsx's per-label default — which said "the nodes become utilisable" on a CAD release whatever the
+#     deal's release posture, and had nothing at all for the first route (which opened no confirm) or a
+#     committee vote. The sentences live in gate-consequence.tsx, each read off the endpoint it posts.
+gc4k = read("pages/gate-consequence.tsx")
+do4k = read("pages/DecisionOutcome.tsx")
+ws4k = FILES["pages/DealWorkspace.tsx"]
+sp4k = FILES["pages/Spreading.tsx"]
+dc4k = FILES["pages/DecisionCockpit.tsx"]
+cm4k = FILES["pages/Committee.tsx"]
+cad4k = read("pages/Cad.tsx")
+dis4k = FILES["pages/Disbursement.tsx"]
+check("committee vote: a vote alone records no decision below quorum; the quorum-meeting approving vote records "
+      "the committee's decision; a dissent never counts (DecisionService.castCommitteeVote / finaliseFromGate)",
+      "a vote alone records no decision until the approving votes reach the quorum, so the decision stays pending approval" in gc4k
+      and "if the engine accepts this vote it meets the quorum and records the committee's credit decision (decided by COMMITTEE" in gc4k
+      and "a dissent does not count toward the quorum" in gc4k
+      and "so a ${label(outcome)} is refused and will not be turned into the committee's approval" in gc4k
+      and "const after = approvals + 1;" in gc4k and "if (after >= quorum) {" in gc4k,
+      "the vote dialog does not say whether the vote records the decision")
+check("the outcome control takes the page's consequence; the Committee Room, Cockpit and Workspace pass the engine's round",
+      "...(consequenceFor?.(o.code) ?? {})," in do4k
+      and "consequenceFor={(o) => decideConsequence(o, d, gate)}" in cm4k
+      and "consequenceFor={(o) => decideConsequence(o, d, roundA.error ? null : roundA.data)}" in dc4k
+      and "workflow.gate(reference, stageKey)" in dc4k
+      and "consequenceFor={(o) => decideConsequence(o, d, committee && !gateA.error ? gateA.data : null)}" in ws4k,
+      "a decision / vote dialog still relies on the label default (or none for a vote)")
+check("the first route opens a confirm, and route / re-route state what they record (a NEW pending decision, matrix currency, committee quorum)",
+      '{ title: "Route for approval?", body: "Resolves the DoA authority from the deal total and the confirmed rating, and opens the credit decision.", confirmLabel: "Route for approval" }' in ws4k
+      and "consequence={routing.consequence} nextOwner={routing.nextOwner}" in ws4k
+      and "const routing = routeConsequence(rating, d ?? null);" in ws4k
+      and "a committee-class authority convenes a committee (quorum of at least 2) in which you, the router, may not vote" in gc4k
+      and "the deal's latest decision becomes the new, pending one — CAD limit release reads the latest" in gc4k,
+      "the first route still posts with no confirm, or the routing consequence is not stated")
+check("spread confirm and rating confirm state their consequence at the call site (Spreading, Workspace, Risk Lab)",
+      "consequence={spreadConsequence.consequence} nextOwner={spreadConsequence.nextOwner}" in sp4k
+      and "consequence={spreadConsequence.consequence} nextOwner={spreadConsequence.nextOwner}" in ws4k
+      and "consequence={ratingConsequence?.consequence} nextOwner={ratingConsequence?.nextOwner}" in ws4k
+      and "consequence={consequence.consequence} nextOwner={consequence.nextOwner}" in FILES["pages/RiskLab.tsx"]
+      and "const consequence = ratingConfirmConsequence(rating, latestDecision);" in FILES["pages/RiskLab.tsx"]
+      and "keeps that grade unless the deal is re-routed" in gc4k,
+      "a spread / rating confirm gate states no consequence of its own")
+check("the Workspace rating confirm no longer calls the grade it is confirming 'Grade of record'; the decide summary follows the state",
+      "body: `Grade of record ${rating.finalGrade}" not in ws4k
+      and "Proposed grade ${rating.finalGrade} · PD ${fmt.pct(rating.pd, 2)} (pending approval)." in ws4k
+      and '[rating ? currentGrade(rating).label : "Current grade", rating?.finalGrade' in ws4k
+      and '["Grade of record", rating?.finalGrade ? <GradeBadge grade={rating.finalGrade} /> : "—"],' not in ws4k,
+      "a Workspace dialog still calls an unconfirmed grade 'of record'")
+check("CAD: complete and limit release state their own consequence; the release's follows the real release posture",
+      "...cadCompleteConsequence() }," in cad4k and "...limitReleaseConsequence(releaseQ.data, !!releaseQ.error)," in cad4k
+      and "release is NOT required for this deal: its ${plural(rs!.totalNodes, \"node\")} were built ACTIVE" in gc4k
+      and "release is required here, so this is what makes them utilisable" in gc4k
+      and "whether release is required for this deal is not known (the release-status read did not answer)" in gc4k,
+      "the CAD release dialog still states the label default whatever the posture")
+check("Disbursement: authorise / release state the CP gate, the ledger booking and the release posture at the call site",
+      "consequence={authorizeConsequence(d).consequence} nextOwner={authorizeConsequence(d).nextOwner}" in dis4k
+      and "consequence={releaseConsequence(d).consequence} nextOwner={releaseConsequence(d).nextOwner}" in dis4k
+      and "...authorizeConsequence(d)," in dis4k and "...releaseConsequence(d)," in dis4k
+      and "limit-service refuses it if ${facilityRef}'s node is still SANCTIONED" in gc4k
+      and "free-text conditions do not create conditions-precedent register items" in gc4k
+      and "nothing is booked on the limit ledger yet" in gc4k,
+      "a drawdown gate states no consequence of its own")
+
+# (4) A covenant CHANGED after the sanction read exactly like one the approver sanctioned. Once the covenant
+#     read carries updatedAt / updatedBy (decision-service adds them in parallel; optional here) it is marked
+#     CHANGED AFTER SANCTION with who and when; until then the card says changes are NOT STATED rather than
+#     implying there were none, and only additions are marked (4j).
+cs4k = read("pages/covenant-sanction.tsx")
+cov4k = FILES["pages/Covenants.tsx"]
+check("covenant-sanction: 'changed after sanction' is updatedAt strictly after the sanction's decidedAt, naming updatedBy",
+      "const updated = t(cov.updatedAt);" in cs4k
+      and "if (!Number.isFinite(updated) || !Number.isFinite(decided) || updated <= decided) return null;" in cs4k
+      and "if (addedAfterSanction(cov, sanction)) return null;" in cs4k
+      and "return { by: cov.updatedBy ?? null, at: String(cov.updatedAt), sanctionAt: String(sanction.decidedAt), decisionId: sanction.id ?? null };" in cs4k
+      and 'label="CHANGED AFTER SANCTION"' in cs4k and '"changed by — not stated"' in cs4k,
+      "the post-sanction change test or its chip is missing")
+check("Covenants: each row shows CHANGED AFTER SANCTION when the read dates the change; without updatedAt it says NOT STATED",
+      "<ChangedAfterSanctionChip a={changedAfter.get(Number(c.id)) ?? null} />" in cov4k
+      and "const changesStated = statesChanges(covs.data);" in cov4k
+      and 'data-covenant-changes="not-stated"' in cov4k
+      and "Changed after sanction: <b>NOT STATED</b>" in cov4k
+      and 'Object.prototype.hasOwnProperty.call(c, "updatedAt")' in cs4k,
+      "changed covenants are not marked, or their absence is implied rather than stated")
+
+# The live half: frontend/e2e/ui_truth_followups.mjs drives (1)-(4) in a browser at 1460 and 390 against
+# injected reads, with every non-GET to the gateway aborted (and counted) and every dialog cancelled.
+live4k_p = ROOT / "frontend" / "e2e" / "ui_truth_followups.mjs"
+live4k = live4k_p.read_text(encoding="utf-8") if live4k_p.is_file() else ""
+check("the live half exists: ui_truth_followups.mjs checks the Risk Lab labels, the header re-read, the dialogs and the covenants",
+      "risklab RAG: the authoritative pane says Proposed (pending approval)" in live4k
+      and "case header: a covenant-test write on Covenants (fulfilled in the browser) re-reads the header" in live4k
+      and "an approving vote alone records no decision" in live4k
+      and "workspace first route: opens a confirm" in live4k
+      and "CHANGED AFTER SANCTION by rm.user" in live4k
+      and "no write left the browser" in live4k and "return route.abort();" in live4k,
+      "the browser check of the follow-ups is missing")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1542,7 +1684,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 290   # rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 306   # UI-truth follow-ups +16 (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172

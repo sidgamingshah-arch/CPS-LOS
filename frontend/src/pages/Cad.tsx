@@ -10,6 +10,7 @@ import {
 } from "../ui";
 import { CAD_DOC_CAP, CadDocAiOff, DocVerificationHistory, VerifyDocModal } from "./CadDocVerification";
 import { ReleaseStatusBlock, releaseGatesUtilisation, releaseMeaning, releasePosture, useReleaseStatus } from "./LimitReleaseStatus";
+import { cadCompleteConsequence, limitReleaseConsequence } from "./gate-consequence";
 
 /**
  * CAD · Documentation (contract §2.4: a record-deal screen). The header carries the deal; the body
@@ -224,7 +225,8 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
           reload,
         });
         const complete = () => run(() => cad.complete(caseId, ctx.actor), {
-          confirm: { title: "Complete the checklist?", body: "Every mandatory item must be complied or waived. The server refuses otherwise.", confirmLabel: "Complete checklist" },
+          confirm: { title: "Complete the checklist?", body: "Every mandatory item must be complied or waived. The server refuses otherwise.", confirmLabel: "Complete checklist",
+            ...cadCompleteConsequence() },
           success: "Checklist completed", reload,
         });
         // The dialog says what the release really does for THIS deal (release-status), never the
@@ -241,6 +243,9 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
           confirm: {
             title: "Trigger the limit release", confirmLabel: "Trigger limit release",
             body: <>{releaseMeaning(releaseQ.data, !!releaseQ.error, releaseQ.error)} Tick each attestation yourself.</>,
+            // The real posture (release required or not) from the release-status read — the ui.tsx default
+            // ("the nodes become utilisable") is true only for a tree built SANCTIONED.
+            ...limitReleaseConsequence(releaseQ.data, !!releaseQ.error),
             fields: [
               { name: "processingFeeAmortised", label: "Processing fee amortised", kind: "checkbox", required: true },
               { name: "lienMarked", label: "Lien marked", kind: "checkbox", required: true },

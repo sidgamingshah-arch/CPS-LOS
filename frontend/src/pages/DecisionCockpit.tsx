@@ -16,7 +16,7 @@
  * the advisory view beside the rating and pricing of record, marked UNCHANGED.
  */
 import { useMemo, type ReactNode } from "react";
-import { risk, decision, commentary, mis, ratingReview, fmt } from "../api";
+import { risk, decision, commentary, mis, ratingReview, workflow, fmt, type WorkflowGateView } from "../api";
 import { useApp } from "../app-context";
 import { AUTHORITY_RANK, authorityLabel, meetsAuthority, sameActor, sodReason } from "../authz";
 import { ChargePostureChip, CollectionsChip, CommitteeGateChip, ReRateBanner } from "../governed";
@@ -30,6 +30,7 @@ import {
 } from "../ui";
 import PrecedentsCard from "./PrecedentsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
+import { decideConsequence } from "./gate-consequence";
 import { DecisionModeChip, RoutingRecord, committeeRow } from "./Committee";
 
 const ROUTER_RULE = "ROUTER ≠ VOTER";
@@ -408,7 +409,13 @@ function DecisionBar({ reference, deal, decA, rating, pricing }: {
   const ranked = !!d?.requiredAuthority && AUTHORITY_RANK[String(d.requiredAuthority).toUpperCase()] != null;
   const belowAuthority = ranked && roles.length > 0 && !meetsAuthority(roles, d.requiredAuthority);
   const routerSod = committee ? sodReason(actor, { maker: d?.routedBy, rule: ROUTER_RULE, makerRole: "router" }) : null;
-  const reloadDecision = () => decA.reload();
+  // The committee round (engine approval gate) — read only for a pending committee decision, so the
+  // vote's dialog can say whether this vote meets the quorum (it is never tallied here).
+  const stageKey: string = d?.approvalGateStageKey || "APPROVAL";
+  const roundA = useAsync<WorkflowGateView | null>(
+    () => (committee && !decided ? workflow.gate(reference, stageKey) : Promise.resolve(null)),
+    [reference, stageKey, committee, decided, d?.id]);
+  const reloadDecision = () => { decA.reload(); roundA.reload(); };
 
   const authorityLine = d ? (
     <div className="row">
@@ -472,6 +479,9 @@ function DecisionBar({ reference, deal, decA, rating, pricing }: {
           verb={committee ? "vote" : "decision"}
           allowed={!routerSod} reason={routerSod} rule={ROUTER_RULE}
           reload={reloadDecision}
+          // Single signatory: the outcome is the decision. Committee: one vote, which records the
+          // decision only when the engine's approving votes reach the quorum.
+          consequenceFor={(o) => decideConsequence(o, d, roundA.error ? null : roundA.data)}
           summary={
             <KeyValue items={[
               ["Deal", <span className="ref">{reference}</span>],

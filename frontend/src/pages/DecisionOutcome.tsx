@@ -33,7 +33,7 @@ export type OutcomeInput = { outcome: OutcomeCode; rationale: string; conditions
  * the authority it is decided at, and the figures it is decided on.
  */
 export function DecisionOutcome({
-  onDecide, allowed = true, reason, summary, verb = "decision", rule, success, reload,
+  onDecide, allowed = true, reason, summary, verb = "decision", rule, success, reload, consequenceFor,
 }: {
   onDecide: (input: OutcomeInput) => Promise<unknown>;
   allowed?: boolean;
@@ -45,6 +45,12 @@ export function DecisionOutcome({
   rule?: string;
   success?: (o: OutcomeCode) => string;
   reload?: () => void;
+  /**
+   * What this outcome records and who acts next (contract §7.2a), stated by the page that knows the
+   * decision (single signatory or a committee vote, and the round's approvals / quorum). Without it,
+   * ui.tsx's per-label default applies to "Record: …" and a vote states none.
+   */
+  consequenceFor?: (o: OutcomeCode) => { consequence?: React.ReactNode; nextOwner?: React.ReactNode } | undefined;
 }) {
   const { run, busy, refusal, refusalKind } = useAction();
   const decide = (o: (typeof OUTCOMES)[number]) => run(
@@ -60,6 +66,7 @@ export function DecisionOutcome({
         confirmLabel: verb === "vote" ? `Cast vote: ${o.label}` : `Record: ${o.label}`,
         tone: o.code === "DECLINE" ? "danger" : "default",
         wide: true,
+        ...(consequenceFor?.(o.code) ?? {}),
         fields: [
           { name: "rationale", label: "Rationale (audited)", kind: "textarea", required: true,
             placeholder: "The basis for this outcome" },

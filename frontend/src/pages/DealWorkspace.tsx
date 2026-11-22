@@ -31,6 +31,8 @@ import { CalibrationChip } from "./CalibrationPreview";
 import InboundMailCard from "./InboundMailCard";
 import CollectionsCard from "./CollectionsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
+import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
+import { currentGrade } from "./rating-grades";
 import { PerFacilityTable, capitalTraceItems, ratioPct } from "./engine-trace";
 import { ProposalCitations } from "./proposal-citations";
 import { RatioFigure, ratioLabel } from "./ratio-format";
@@ -271,7 +273,8 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
       </section>
 
       <section id="ws-rating" className="ws-anchor">
-        <RatingCard reference={reference} deal={a} summary={summary} onChange={reload} />
+        <RatingCard reference={reference} deal={a} summary={summary} onChange={reload}
+          latestDecision={dec.loading || dec.error ? undefined : dec.data ?? null} />
       </section>
 
       <section id="ws-capital" className="ws-anchor">
@@ -1088,6 +1091,7 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
     }
   };
 
+  const spreadConsequence = spreadConfirmConsequence();
   return (
     <Card title="Financial spreading" sub="Canonical chart with figure-level provenance; derived lines computed; analyst overrides retained."
       right={<span className="row gap-6">
@@ -1101,6 +1105,7 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
           </>
         )}
         <GateButton allowed={!confirmReason} reason={an?.periods?.length && !deal.spreadConfirmed ? confirmReason : null} busy={act.busy}
+          consequence={spreadConsequence.consequence} nextOwner={spreadConsequence.nextOwner}
           onClick={() => act.run(() => origination.confirmSpread(reference, actor), {
             confirm: { title: "Confirm the spread?", body: "The confirmed spread feeds rating, capital and pricing. Whoever entered the latest version, adopted the FinExtract batch behind it, or overrode a cell on it is refused (maker ≠ checker).", confirmLabel: "Confirm spread" },
             success: "Spread confirmed", reload: changed,
@@ -1172,7 +1177,11 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
 
 /* ------------------------------------------------------------------ rating */
 
-function RatingCard({ reference, deal, summary, onChange }: { reference: string; deal: any; summary: AsyncResult<any>; onChange: () => void }) {
+function RatingCard({ reference, deal, summary, latestDecision, onChange }: {
+  reference: string; deal: any; summary: AsyncResult<any>;
+  /** The deal's latest credit decision: null when never routed, undefined while unread. */
+  latestDecision: any | null | undefined; onChange: () => void;
+}) {
   const { actor } = useApp();
   const act = useAction();
   const grades = useCodes("GRADE_SCALE");
@@ -1181,6 +1190,7 @@ function RatingCard({ reference, deal, summary, onChange }: { reference: string;
   const ccy = deal.currency;
   // One pre-check with Risk Lab's Approve score (pages/rating-sod.ts) — overrider, then grade mover.
   const confirmSod = ratingConfirmBlock(actor, rating)?.reason ?? null;
+  const ratingConsequence = rating ? ratingConfirmConsequence(rating, latestDecision) : null;
   const rate = () => act.run(() => risk.rate(reference, actor), {
     confirm: rating ? {
       title: "Re-rate the deal?", tone: "danger", confirmLabel: "Re-rate",
@@ -1227,8 +1237,10 @@ function RatingCard({ reference, deal, summary, onChange }: { reference: string;
                   <HumanBadge label="MAKER-CHECKER" />
                   {!rating.confirmed && (
                     <GateButton allowed={!confirmSod} reason={confirmSod} busy={act.busy}
+                      consequence={ratingConsequence?.consequence} nextOwner={ratingConsequence?.nextOwner}
                       onClick={() => act.run(() => risk.confirmRating(reference, actor), {
-                        confirm: { title: "Confirm the rating?", body: `Grade of record ${rating.finalGrade} · PD ${fmt.pct(rating.pd, 2)}. Confirming unlocks DoA routing.`, confirmLabel: "Confirm rating" },
+                        // The grade being confirmed is proposed until this confirm — never "of record" yet.
+                        confirm: { title: "Confirm the rating?", body: `Proposed grade ${rating.finalGrade} · PD ${fmt.pct(rating.pd, 2)} (pending approval). Confirming makes it the grade of record and unlocks DoA routing.`, confirmLabel: "Confirm rating" },
                         success: "Rating confirmed", reload: onChange,
                       })}>Confirm rating</GateButton>
                   )}
@@ -1402,11 +1414,17 @@ function ApprovalCard({ reference, rating, pricing, dec, covs, onChange }: {
   const act = useAction();
   const d = dec.data;
   const routeReason = !pricing ? "Price the deal first" : !rating?.confirmed ? "Confirm the rating first" : null;
+  // DecisionService.initiate creates a NEW decision either way; the first route used to open no confirm.
+  const routing = routeConsequence(rating, d ?? null);
   return (
     <Card title="Approval workflow" sub="DoA routing on amount × rating × deviations; the decision is a named human act — AI never approves."
       right={<span className="row gap-6">
-        <GateButton allowed={!routeReason} reason={routeReason} busy={act.busy} onClick={() => act.run(() => decision.route(reference, actor), {
-          confirm: d ? { title: "Re-route for approval?", body: "Re-resolves the DoA authority from the current figures.", confirmLabel: "Re-route" } : undefined,
+        <GateButton allowed={!routeReason} reason={routeReason} busy={act.busy}
+          consequence={routing.consequence} nextOwner={routing.nextOwner}
+          onClick={() => act.run(() => decision.route(reference, actor), {
+          confirm: d
+            ? { title: "Re-route for approval?", body: "Re-resolves the DoA authority from the current figures.", confirmLabel: "Re-route" }
+            : { title: "Route for approval?", body: "Resolves the DoA authority from the deal total and the confirmed rating, and opens the credit decision.", confirmLabel: "Route for approval" },
           success: "Routed for approval", reload: onChange,
         })}>{d ? "Re-route" : "Route for approval"}</GateButton>
       </span>}>
@@ -1517,11 +1535,14 @@ function DecideForm({ reference, d, rating, pricing, onDone }: { reference: stri
         verb={committee ? "vote" : "decision"}
         allowed={!block} reason={block} rule={committee ? ROUTER_RULE : undefined}
         reload={reload}
+        // Single signatory: the outcome is the decision. Committee: one vote, which records the decision
+        // only when the engine's approving votes reach the quorum (DecisionService.castCommitteeVote).
+        consequenceFor={(o) => decideConsequence(o, d, committee && !gateA.error ? gateA.data : null)}
         summary={
           <KeyValue items={[
             ["Deal", <span className="ref">{reference}</span>],
             ["Required authority", authorityLabel(d.requiredAuthority)],
-            ["Grade of record", rating?.finalGrade ? <GradeBadge grade={rating.finalGrade} /> : "—"],
+            [rating ? currentGrade(rating).label : "Current grade", rating?.finalGrade ? <GradeBadge grade={rating.finalGrade} /> : "—"],
             ["Recommended rate", pricing ? fmt.pct(pricing.recommendedRate, 2) : "—"],
             ["RAROC vs hurdle", pricing ? `${fmt.pct(pricing.raroc, 2)} vs ${fmt.pct(pricing.hurdleRaroc, 2)}` : "—"],
             ["Recorded as", <span className="ref">{actor}</span>],

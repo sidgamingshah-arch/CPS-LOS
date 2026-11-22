@@ -10,6 +10,7 @@ import FinExtractPanel from "./FinExtractPanel";
 import { RatioFigure, ratioLabel } from "./ratio-format";
 import { exactLineFigure, isCanonicalLine, lineFigure } from "./statement-lines";
 import { useSpreadConfirmCheck, versionStatus, type SpreadVersion } from "./spread-confirm";
+import { spreadConfirmConsequence } from "./gate-consequence";
 
 /**
  * Financial spreading grid (PRD spreading UI). Rows are taxonomy line items, columns are reporting
@@ -206,6 +207,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
     reloadAll();
   };
 
+  const spreadConsequence = spreadConfirmConsequence();
   const confirmSpread = () => run(() => origination.confirmSpread(refId, ctx.actor), {
     confirm: {
       title: `Confirm the spread for ${refId}?`,
@@ -263,7 +265,8 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                 <NavLink to="workspace" opts={{ focus: "section:rating" }} kind="chip">Rate it on the Deal Workspace →</NavLink>
                 <NavLink to="risklab" kind="chip">Risk Lab →</NavLink>
               </span>
-            : <GateButton allowed={!confirmBlock} reason={confirmBlock} busy={busy} onClick={confirmSpread}>Confirm spread</GateButton>)}
+            : <GateButton allowed={!confirmBlock} reason={confirmBlock} busy={busy} onClick={confirmSpread}
+                consequence={spreadConsequence.consequence} nextOwner={spreadConsequence.nextOwner}>Confirm spread</GateButton>)}
           {periods.length > 0 && (
             <Button kind="ghost" onClick={() => spreadExport.download(refId, ctx.actor, (m, err) => ctx.notify(m, err ? "err" : "ok"))}>
               Download spread (CSV)
