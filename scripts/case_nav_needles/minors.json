@@ -1,7 +1,9 @@
 {
   "_about": "minors-followups (known-defects follow-up 3): a spread CELL is marked SIMULATED by the server's rule, through the ONE frontend helper isSimulatedSource (pages/spread-confirm.ts, mirroring origination SourceMarkers.isSimulated: Cf characters removed, edge whitespace incl. U+00A0 stripped, case-insensitive) - the same rule the DEMO DATA chip and the Confirm block already use. Paths are relative to frontend/src. Every REQUIRED needle fails on 2529d0c (checked with --expect-fail). Live half: frontend/e2e/simulated_cells.mjs.",
-  "min": 4,
+  "min": 5,
   "required": [
+    ["../e2e/simulated_cells.mjs", "{ tag: \"B\", doc: \"SIMULATED\" + ZWSP, sim: true,",
+     "the live half exists: frontend/e2e/simulated_cells.mjs serves SIMULATED + trailing space / U+200B / U+00A0 cells and a real-document control to Spreading and the Deal Workspace"],
     ["pages/Spreading.tsx", "import { isSimulatedSource, useSpreadConfirmCheck, versionStatus, type SpreadVersion } from \"./spread-confirm\";",
      "Spreading imports the ONE SIMULATED helper (spread-confirm's isSimulatedSource), no second copy of the rule"],
     ["pages/Spreading.tsx", "const isSim = isSimulatedSource(c.sourceDocument);",
