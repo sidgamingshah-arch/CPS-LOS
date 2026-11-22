@@ -1612,6 +1612,19 @@ check("Covenants: each row shows CHANGED AFTER SANCTION when the read dates the 
       and 'Object.prototype.hasOwnProperty.call(c, "updatedAt")' in cs4k,
       "changed covenants are not marked, or their absence is implied rather than stated")
 
+# The live half: frontend/e2e/ui_truth_followups.mjs drives (1)-(4) in a browser at 1460 and 390 against
+# injected reads, with every non-GET to the gateway aborted (and counted) and every dialog cancelled.
+live4k_p = ROOT / "frontend" / "e2e" / "ui_truth_followups.mjs"
+live4k = live4k_p.read_text(encoding="utf-8") if live4k_p.is_file() else ""
+check("the live half exists: ui_truth_followups.mjs checks the Risk Lab labels, the header re-read, the dialogs and the covenants",
+      "risklab RAG: the authoritative pane says Proposed (pending approval)" in live4k
+      and "case header: a covenant-test write on Covenants (fulfilled in the browser) re-reads the header" in live4k
+      and "an approving vote alone records no decision" in live4k
+      and "workspace first route: opens a confirm" in live4k
+      and "CHANGED AFTER SANCTION by rm.user" in live4k
+      and "no write left the browser" in live4k and "return route.abort();" in live4k,
+      "the browser check of the follow-ups is missing")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1670,7 +1683,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 305   # UI-truth follow-ups +15 (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 306   # UI-truth follow-ups +16 (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172
