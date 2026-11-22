@@ -1217,7 +1217,7 @@ public class CopilotService {
             return "%s: %sno peer's EAD could be stated in %s, so there is no cohort median to compare".formatted(label,
                     subject == null ? "" : "subject " + subject + "; ", ccy);
         }
-        String median = money(ccy, dbl(x, "p50"));
+        String median = money(ccy, dblOrNull(x, "p50"));
         if (subject == null) return "%s: cohort median %s (%s)".formatted(label, median, how);
         if (!subjectIn) {
             return "%s: cohort median %s (%s); the subject's EAD %s names no currency, so it is not compared".formatted(
