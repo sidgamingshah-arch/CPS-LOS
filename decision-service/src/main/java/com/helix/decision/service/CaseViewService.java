@@ -130,9 +130,9 @@ public class CaseViewService {
         // navigator used to fan out from the browser), while this thread takes the local reads one at a time.
         // Each upstream read is made once and shared: the application serves the deal and names the
         // counterparty; the envelope serves the proposal and the CP gates' facility list; the risk summary
-        // serves rating and pricing. CaseReadClient never throws, so every future resolves to a Read.
+        // serves rating, pricing and capital. CaseReadClient never throws, so every future resolves to a Read.
         CaseSection deal, proposal, spread, rating, pricing, limits, workItems, documents, analysis,
-                pricingExceptions, ratingReviews, structure, validity, scoringApproval, cpGates, counterparty;
+                pricingExceptions, ratingReviews, structure, validity, scoringApproval, cpGates, counterparty, capital;
         CaseSection decision, cadSection, disbursement, covenantSection, merSection, proposalVersions,
                 commentarySection, scheduleSection, collectionsSection, perfection, round;
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -186,6 +186,7 @@ public class CaseViewService {
             spread = section("spread", () -> spread(spreadRead, ref, r));
             rating = section("rating", () -> rating(riskRead, r));
             pricing = section("pricing", () -> pricing(riskRead, r));
+            capital = section("capital", () -> capital(riskRead, r));
             limits = section("limits", () -> limits(limitsRead, r));
             workItems = section("workItems", () -> workItems(tasksRead, ref));
             documents = section("documents", () -> documents(documentsRead, r));
@@ -228,6 +229,7 @@ public class CaseViewService {
         all.put("cpGates", cpGates);
         all.put("round", round);
         all.put("counterparty", counterparty);
+        all.put("capital", capital);
         List<String> notStatedSections = all.entrySet().stream()
                 .filter(e -> NOT_STATED.equals(e.getValue().state())).map(Map.Entry::getKey).toList();
 
@@ -239,7 +241,7 @@ public class CaseViewService {
                 deal, proposal, spread, rating, pricing, decision, cadSection, limits, disbursement,
                 covenantSection, merSection, workItems, documents, analysis, proposalVersions, commentarySection,
                 pricingExceptions, scheduleSection, collectionsSection, ratingReviews, structure, validity,
-                scoringApproval, perfection, cpGates, round, counterparty, notStatedSections);
+                scoringApproval, perfection, cpGates, round, counterparty, capital, notStatedSections);
     }
 
     // ------------------------------------------------------------------------------------------ sections
@@ -367,7 +369,10 @@ public class CaseViewService {
         return new CaseSection(OK, List.of(src), null, facts, notStated);
     }
 
-    /** GET /risk/api/risk/{ref} → pricing: the pricing of record, quoted (the figures are risk-service's). */
+    /**
+     * GET /risk/api/risk/{ref} → pricing: the pricing of record, quoted (the figures are risk-service's) — its
+     * capital charge included, the pricing row's own figure the Evidence hub shows beside the capital row.
+     */
     private CaseSection pricing(Read read, String r) {
         String src = src(Upstream.RISK, "/api/risk/" + r);
         if (!read.ok()) {
@@ -380,7 +385,31 @@ public class CaseViewService {
         }
         List<String> notStated = new ArrayList<>();
         Map<String, Object> facts = quote(pricing, notStated, "", "id", "recommendedRate", "raroc", "hurdleRaroc",
-                "belowHurdle", "createdAt");
+                "belowHurdle", "capitalCharge", "createdAt");
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /**
+     * GET /risk/api/risk/{ref} → capital: the capital projection of record (the risk summary's latest capital
+     * row), quoted — RWA, capital required, capital ratio, exposure class, EAD, the risk weights, and the capital
+     * / ECRA packs it was computed under. The row states no currency of its own: {@code currency} is quoted only
+     * when the read states it, and is otherwise null and listed in {@code notStated} — never the deal's currency
+     * filled in.
+     */
+    private CaseSection capital(Read read, String r) {
+        String src = src(Upstream.RISK, "/api/risk/" + r);
+        if (!read.ok()) {
+            return gap(Upstream.RISK, src, read, "the risk summary read");
+        }
+        JsonNode capital = read.body().get("capital");
+        if (capital == null || capital.isNull()) {
+            return new CaseSection(NONE, List.of(src), "No capital projection (the risk summary's capital is null)",
+                    null, List.of());
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(capital, notStated, "", "id", "exposureClass", "jurisdiction", "ead",
+                "baseRiskWeight", "appliedRiskWeight", "rwa", "capitalRequired", "capitalRatio", "capitalPackCode",
+                "capitalPackVersion", "ecraPackCode", "ecraPackVersion", "createdAt", "currency");
         return new CaseSection(OK, List.of(src), null, facts, notStated);
     }
 
@@ -409,9 +438,12 @@ public class CaseViewService {
     }
 
     /**
-     * GET /decision/api/decisions/{ref} (+ /history): the latest decision's routing and outcome, and the
+     * GET /decision/api/decisions/{ref} (+ /history): the latest decision's routing and outcome — its conditions
+     * and deviations lists and its COI-attestation flag quoted verbatim (this service's own entity) — and the
      * approving decision of record — the most recently DECIDED APPROVE / CONDITIONAL_APPROVE row by decidedAt
-     * (rating-grades.tsx sanctionOf), which a later re-route or REFER does not lift.
+     * (rating-grades.tsx sanctionOf), which a later re-route or REFER does not lift. The routing basis is a
+     * summary of the keys it states — the obligor aggregate and the FX snapshot of record among them — leaving
+     * out only its per-facility rows.
      */
     private CaseSection decision(DecisionFacts d, String r) {
         List<String> sources = List.of(local("/api/decisions/" + r), local("/api/decisions/" + r + "/history"));
@@ -427,7 +459,8 @@ public class CaseViewService {
         Map<String, Object> l = quote(latest, notStated, "latest.", "id", "status", "outcome", "requiredAuthority",
                 "decisionMode", "committeeMode", "quorumRequired", "committeeLabel", "approvalGateStageKey",
                 "routedBy", "routedExposure", "amount", "currency", "finalGrade", "decidedBy", "deciderRole",
-                "decidedAt", "doaPackCode", "doaPackVersion", "ruleApplied", "createdAt");
+                "decidedAt", "doaPackCode", "doaPackVersion", "ruleApplied", "createdAt", "requireCoiAttestation",
+                "deviations", "conditions");
         JsonNode basis = latest.get("routingBasis");
         if (basis == null || basis.isNull()) {
             l.put("routingBasis", null);
@@ -435,7 +468,8 @@ public class CaseViewService {
         } else {
             Map<String, Object> summary = new LinkedHashMap<>();
             for (String k : List.of("basis", "routedOn", "currency", "matrixCurrency", "dealCurrency",
-                    "requestedAmount", "facilityCount", "fxSource", "dealExposure", "routedExposure")) {
+                    "requestedAmount", "facilityCount", "fxSource", "dealExposure", "routedExposure",
+                    "matrixCurrencySource", "note", "dealExposureInDealCurrency", "obligorAggregate", "fxSnapshot")) {
                 if (basis.has(k)) {
                     summary.put(k, basis.get(k));
                 }
@@ -449,7 +483,7 @@ public class CaseViewService {
         facts.put("approvingOfRecord", sanction == null ? null
                 : quote(json.valueToTree(sanction), notStated, "approvingOfRecord.", "id", "status", "outcome",
                 "requiredAuthority", "decisionMode", "finalGrade", "routedExposure", "currency", "decidedBy",
-                "decidedAt"));
+                "decidedAt", "conditions"));
         facts.put("approvingOfRecordBasis", "the most recently decided (decidedAt) DECIDED APPROVE / "
                 + "CONDITIONAL_APPROVE row of the decision history; a later re-route or REFER does not lift it");
         return new CaseSection(OK, sources, null, facts, dedupe(notStated));
@@ -886,7 +920,9 @@ public class CaseViewService {
 
     /**
      * GET /decision/api/cps/gate/{ref}/{facilityRef} for EVERY main-line facility of the envelope: the
-     * pre-disbursement CP gate, as the server itself answers it ({@code canDrawdown} is the gate's own verdict).
+     * pre-disbursement CP gate, as the server itself answers it ({@code canDrawdown} is the gate's own verdict),
+     * its blockers listed — each one's code, title and description quoted as the gate read serialises them —
+     * beside their count.
      */
     private CaseSection cpGates(Read envelope, String ref, String r) {
         String envSrc = src(Upstream.ORIGINATION, "/api/applications/" + r + "/envelope");
@@ -916,6 +952,18 @@ public class CaseViewService {
             row.put("mandatoryOpen", g.mandatoryOpen());
             row.put("mandatoryTotal", g.mandatoryTotal());
             row.put("blockerCount", g.blockers() == null ? 0 : g.blockers().size());
+            // The blockers as GET /api/cps/gate serialises them (the same ObjectMapper), each one quoted.
+            JsonNode bl = json.valueToTree(g).get("blockers");
+            if (bl != null && bl.isArray()) {
+                List<Map<String, Object>> blockers = new ArrayList<>();
+                for (JsonNode b : bl) {
+                    blockers.add(quote(b, notStated, "gates[].blockers[].", "code", "title", "description"));
+                }
+                row.put("blockers", blockers);
+            } else {
+                row.put("blockers", null);
+                notStated.add("gates[].blockers: the CP gate read returned no blocker list");
+            }
             gates.add(row);
         }
         Map<String, Object> facts = new LinkedHashMap<>();
