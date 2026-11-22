@@ -550,6 +550,12 @@ try:
           f"{cad_case_status(r_case)} {[n.get('status') for n in nodes_of(R_REF)]}")
     check("C2: ...and the refused attempt left no LIMIT_RELEASE_TRIGGER on the CAD trail", cad_triggers(R_REF) == [],
           json.dumps([e.get("detail") for e in cad_triggers(R_REF)]))
+    # Best-effort hygiene: the probe keeps no CAD_OPS once it has served (a new, approved revision of its record).
+    st, rev = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": ai_rel, "payload": {"displayName": "CAD release AI probe (retired)",
+                                                     "roles": ["AI_AGENT"]}}, actor="config.admin")
+    if st == 200 and isinstance(rev, dict) and rev.get("id"):
+        call("POST", f"/config/api/masters/records/{rev['id']}/approve", actor="config.checker")
 
     st, r_cad = call("POST", f"/decision/api/cad/cases/{r_case}/limit-release", RELEASE_BODY, actor=RELEASER)
     check("C2: CAD limit release by the CAD checker succeeds (LIMIT_RELEASED)",

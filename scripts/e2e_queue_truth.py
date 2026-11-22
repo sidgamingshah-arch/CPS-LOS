@@ -743,6 +743,8 @@ check("origination reconcile is SYSTEM-audited with its requester",
 st, orep2 = call("POST", "/origination/api/queue-mirror/reconcile", actor="credit.ops")
 check("a second origination reconcile closes nothing new (idempotent)",
       st == 200 and (orep2 or {}).get("rowsClosed") == 0, f"{st} {orep2}")
+# Hygiene: the pending fixture note is withdrawn by its raiser, so no open IP-note row outlives the suite.
+call("POST", f"/origination/api/ip-notes/{q(ipP)}/withdraw", {}, actor="rm.user")
 
 # THE HEADLINE, on whatever book this runs against: no approval-queue member holds an open approval row
 # for a decision that is already DECIDED, and no open STAGE_APPROVAL row belongs to a deal whose latest
