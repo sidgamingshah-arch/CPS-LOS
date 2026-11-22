@@ -397,15 +397,15 @@ check("§10 control: the same deal re-spread with real lines confirms 200",
       st == 200 and (b or {}).get("spreadConfirmed") is True, f"{st} {msg(b)}")
 
 # §10b. The marker cannot be escaped with an invisible or no-break character. confirmSpread matched
-# it with trim(), which strips only code points <= U+0020, so "SIMULATED " (no-break space) and
-# "SIMULATED​" (zero-width space) confirmed 200 as a spread of record. Each variant is POSTed
+# it with trim(), which strips only code points <= U+0020, so "SIMULATED" + U+00A0 (no-break space) and
+# "SIMULATED" + U+200B (zero-width space) confirmed 200 as a spread of record. Each variant is POSTed
 # verbatim (non-vacuity: the stored cell round-trips the invisible character, so the refusal is the
 # MATCH, not a write-side normalisation) and each confirm must be 409 SIMULATED_SPREAD.
 print("== 10b. A SIMULATED marker with a trailing no-break / zero-width character is still refused ==")
 refC2 = new_deal("C2", 40_000_000)
-SIM_VARIANTS = [("trailing U+00A0", "SIMULATED "), ("trailing U+200B", "SIMULATED​"),
-                ("leading U+FEFF, lower case, trailing space", "﻿simulated "),
-                ("trailing U+202F", "SIMULATED "), ("interior U+200D", "SIMU‍LATED")]
+SIM_VARIANTS = [("trailing U+00A0", "SIMULATED" + chr(0x00A0)), ("trailing U+200B", "SIMULATED" + chr(0x200B)),
+                ("leading U+FEFF, lower case, trailing space", chr(0xFEFF) + "simulated "),
+                ("trailing U+202F", "SIMULATED" + chr(0x202F)), ("interior U+200D", "SIMU" + chr(0x200D) + "LATED")]
 for label, variant in SIM_VARIANTS:
     simv = json.loads(json.dumps(SPREAD_BODY))
     simv["periods"][0]["lines"]["REVENUE"] = {"value": 5e9, "sourceDocument": variant}

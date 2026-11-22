@@ -19,7 +19,7 @@
  *       LEGACY TEMPLATE OUTPUT, keeps its values collapsed under "Legacy extractor output — not evidence", and never
  *       renders the 93% confidence (overall or per field).
  *   (6) GET /origination/api/applications/{ref}/analysis — the live spread with one cell's sourceDocument set to
- *       "SIMULATED " and spreadConfirmed false: Financial Spreading shows DEMO DATA and the Confirm gate says
+ *       "SIMULATED" + U+00A0 and spreadConfirmed false: Financial Spreading shows DEMO DATA and the Confirm gate says
  *       "Demo data cannot become a spread of record" (the old exact match offered Confirm).
  */
 import fs from "fs";
@@ -60,7 +60,7 @@ if (!CP) { console.log(`  ERROR the deal's counterparty ${CPREF} is not on the g
 const simAnalysis = JSON.parse(JSON.stringify(liveAnalysis));
 simAnalysis.spreadConfirmed = false;
 const simCell = simAnalysis.periods[0].lines.find((l) => !l.derived) ?? simAnalysis.periods[0].lines[0];
-simCell.sourceDocument = "SIMULATED ";
+simCell.sourceDocument = "SIMULATED" + String.fromCharCode(0x00a0);
 
 // (13) the UBO graph: flags classified at a resolve under the BUILT_IN 10%, the CDD_TIERS 25% in force now
 const RESOLVED_AT = "2026-02-03T10:15:00Z";
@@ -178,7 +178,7 @@ for (const width of WIDTHS) {
     check(`${t} docintel: no page overflow`, await noOverflow(page));
     await page.screenshot({ path: path.join(SHOTS, `docintel-legacy-${width}.png`), fullPage: true });
 
-    // (6) Financial Spreading — a SIMULATED  cell blocks Confirm
+    // (6) Financial Spreading — a SIMULATED + U+00A0 cell blocks Confirm
     FX = { [`/origination/api/applications/${REF}/analysis`]: simAnalysis };
     await open(page, `spreading/${REF}`, 'button:has-text("Confirm spread")');
     const gate = (await text(page, ".gate-reason")).join(" | ");

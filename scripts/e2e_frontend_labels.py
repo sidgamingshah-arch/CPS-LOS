@@ -1643,7 +1643,7 @@ sc4l = read("pages/spread-confirm.ts")
 check("spread-confirm: the SIMULATED pre-check normalises invisible / no-break characters like the server",
       "export function isSimulatedSource(sourceDocument: unknown): boolean" in sc4l
       and "cells.some((c) => isSimulatedSource(c?.sourceDocument))" in sc4l
-      and "const INVISIBLE = /[\\u200B-\\u200D\\u2060\\uFEFF\\u180E\\u00AD]/g;" in sc4l
+      and "const INVISIBLE = /\\p{Cf}/gu;" in sc4l
       and "\\u00A0\\u2007\\u202F" in sc4l
       and ".toUpperCase() === SIMULATED_SOURCE" in sc4l,
       "the Confirm pre-check does not normalise the SIMULATED marker")

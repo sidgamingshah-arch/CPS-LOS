@@ -34,8 +34,9 @@ export function versionStatus(v: SpreadVersion, latest: SpreadVersion | undefine
 
 export const SIMULATED_SOURCE = "SIMULATED";
 
-/** Zero-width / format characters: invisible, so never part of what a reader sees as the marker. */
-const INVISIBLE = /[\u200B-\u200D\u2060\uFEFF\u180E\u00AD]/g;
+/** Format (Cf) characters — zero-width spaces / joiners, the BOM, the soft hyphen, the bidi controls: invisible,
+ *  so never part of what a reader sees as the marker. The same category origination strips (SourceMarkers). */
+const INVISIBLE = /\p{Cf}/gu;
 /** Unicode whitespace at either end, the no-break spaces (U+00A0, U+2007, U+202F) included. */
 const EDGE_SPACE = /^[\s\u00A0\u2007\u202F]+|[\s\u00A0\u2007\u202F]+$/g;
 
