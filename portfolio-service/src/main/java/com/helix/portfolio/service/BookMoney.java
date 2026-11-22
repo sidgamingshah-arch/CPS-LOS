@@ -206,7 +206,8 @@ public final class BookMoney {
     /**
      * Compact money for human-facing text in a named currency. INR keeps the rupee's crore / lakh scale with
      * the ₹ symbol. Every other currency is written with its ISO code and an international scale
-     * ({@code "AED 1.2 bn"}, {@code "USD 450 M"}). A figure is never given a ₹ it is not in.
+     * ({@code "AED 1.2 Bn"}, {@code "USD 450 Mn"}) — the same units the copilot writes, so a breach line it
+     * quotes as written reads like the rest of its answer. A figure is never given a ₹ it is not in.
      */
     public static String money(String ccy, double v) {
         double abs = Math.abs(v);
@@ -217,8 +218,8 @@ public final class BookMoney {
             return sign + "₹" + String.format(Locale.UK, "%,.0f", abs);
         }
         String code = ccy == null ? "(currency not stated)" : ccy;
-        if (abs >= 1e9) return sign + code + " " + trimAmt(abs / 1e9) + " bn";
-        if (abs >= 1e6) return sign + code + " " + trimAmt(abs / 1e6) + " M";
+        if (abs >= 1e9) return sign + code + " " + trimAmt(abs / 1e9) + " Bn";
+        if (abs >= 1e6) return sign + code + " " + trimAmt(abs / 1e6) + " Mn";
         return sign + code + " " + String.format(Locale.UK, "%,.0f", abs);
     }
 
