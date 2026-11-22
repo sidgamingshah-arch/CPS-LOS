@@ -557,7 +557,7 @@ public class CaseViewService {
         return new CaseSection(OK, List.of(src), null, facts, notStated);
     }
 
-    /** GET /decision/api/disbursement/{ref}: drawdowns by status, and the latest. */
+    /** GET /decision/api/disbursement/{ref}: drawdowns by status, and the latest (with its authoriser and PF milestone). */
     private CaseSection disbursement(String ref, String r) {
         List<Disbursement> list = disbursements.historyFor(ref);
         Map<String, Object> facts = new LinkedHashMap<>();
@@ -582,6 +582,10 @@ public class CaseViewService {
             latest.put("requestedBy", d.getRequestedBy());
             latest.put("requestedAt", d.getRequestedAt());
             latest.put("releasedAt", d.getReleasedAt());
+            // The authoriser (the release step's maker-checker exclusion) and the PF milestone, as the read states them.
+            latest.put("authorizedBy", d.getAuthorizedBy());
+            latest.put("authorizedAt", d.getAuthorizedAt());
+            latest.put("milestoneSequence", d.getMilestoneSequence());
         }
         facts.put("latest", latest);
         return new CaseSection(OK, List.of(local("/api/disbursement/" + r)), null, facts, List.of());

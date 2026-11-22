@@ -1,24 +1,98 @@
 {
-  "_about": "Unit case-view-completeness: the case view carries what the per-endpoint fan-out had (the risk summary's capital row, the decision's conditions / deviations / COI flag with its routing basis' obligor aggregate and FX snapshot, the CP gates' blocker codes), and case-view-facts.ts maps each exactly as case-state.ts maps its own read. Paths are relative to frontend/src. Every REQUIRED needle fails on the base b7fa652 (checked with --expect-fail); every BANNED needle is the base's own NOT-STATED placeholder for a fact the view now carries. Field-for-field equality of the two paths: node frontend/scripts/case-view-equivalence.mjs.",
+  "_about": "Unit case-view-completeness: the case view carries what the per-endpoint fan-out had (the risk summary's capital row, the decision's conditions / deviations / COI flag with its routing basis' obligor aggregate and FX snapshot, the CP gates' blocker codes, the latest drawdown's authoriser and PF milestone), and case-view-facts.ts maps each exactly as case-state.ts maps its own read. Paths are relative to frontend/src. Every REQUIRED needle fails on the base b7fa652 (checked with --expect-fail); every BANNED needle is the base's own NOT-STATED placeholder for a fact the view now carries. Field-for-field equality of the two paths: node frontend/scripts/case-view-equivalence.mjs.",
   "min": 10,
   "required": [
-    ["case-view-facts.ts", "export type CaseViewSectionKey = CaseViewSectionName | \"capital\";", "mapper: the case view's capital section is a known section"],
-    ["case-view-facts.ts", "\"ratingReviews\", \"structure\", \"validity\", \"scoringApproval\", \"perfection\", \"cpGates\", \"round\", \"counterparty\", \"capital\",", "mapper: capital is listed among the view's sections"],
-    ["case-view-facts.ts", "capital: capitalS.state === \"OK\" ? { rwa: num(capitalS.facts.rwa), capitalRequired: num(capitalS.facts.capitalRequired) } : null,", "mapper: summary.capital is the capital row's RWA / capital required, as case-state.ts narrows it"],
-    ["case-view-facts.ts", "capital: the case view states the capital row NOT_STATED — ", "mapper: a NOT_STATED capital section is stated as such, never 'not projected'"],
-    ["case-view-facts.ts", "...(capitalCarried ? { capital: capitalS.state === \"OK\" ? { ...capitalS.facts } : null } : {}),", "mapper: the raw summary row carries the capital row the Evidence hub reads (absent when the view has none)"],
-    ["case-view-facts.ts", "rating: ratingS.state === \"OK\" ? { ...ratingS.facts, ...(obj(ratingS.facts.pins) ?? {}) } : null,", "mapper: the raw rating row has its calibration pins at the top level, as the risk summary answers them"],
-    ["case-view-facts.ts", "committeeMode: bool(l.committeeMode), quorumRequired: num(l.quorumRequired), requireCoiAttestation: bool(l.requireCoiAttestation),", "mapper: the COI flag is the decision row's"],
-    ["case-view-facts.ts", "deviations: Array.isArray(l.deviations) ? l.deviations.length : null, conditions: Array.isArray(l.conditions) ? l.conditions.length : null,", "mapper: deviations / conditions are counted from the decision row's lists, as case-state.ts counts them"],
-    ["case-view-facts.ts", ".filter((k) => !(k in latestQuoted)).map(NOT_CARRIED)", "mapper: NOT_CARRIED only for a decision field the view does not carry (an older decision-service)"],
-    ["case-view-facts.ts", "blockers: arr(g?.blockers).slice(0, 3).map((b) => ({ code: String(b?.code ?? \"\"), title: String(b?.title ?? \"\") })),", "mapper: each CP gate's blockers are the gate read's first three, code and title"],
-    ["case-view-facts.ts", "blockersUnlisted ? [\"gates[].blockers: counted by the case view (blockerCount); the blocker codes are not listed\"] : []", "mapper: 'codes not listed' only when a gate lists no blockers"]
+    [
+      "case-view-facts.ts",
+      "export type CaseViewSectionKey = CaseViewSectionName | \"capital\";",
+      "mapper: the case view's capital section is a known section"
+    ],
+    [
+      "case-view-facts.ts",
+      "\"ratingReviews\", \"structure\", \"validity\", \"scoringApproval\", \"perfection\", \"cpGates\", \"round\", \"counterparty\", \"capital\",",
+      "mapper: capital is listed among the view's sections"
+    ],
+    [
+      "case-view-facts.ts",
+      "capital: capitalS.state === \"OK\" ? { rwa: num(capitalS.facts.rwa), capitalRequired: num(capitalS.facts.capitalRequired) } : null,",
+      "mapper: summary.capital is the capital row's RWA / capital required, as case-state.ts narrows it"
+    ],
+    [
+      "case-view-facts.ts",
+      "capital: the case view states the capital row NOT_STATED — ",
+      "mapper: a NOT_STATED capital section is stated as such, never 'not projected'"
+    ],
+    [
+      "case-view-facts.ts",
+      "...(capitalCarried ? { capital: capitalS.state === \"OK\" ? { ...capitalS.facts } : null } : {}),",
+      "mapper: the raw summary row carries the capital row the Evidence hub reads (absent when the view has none)"
+    ],
+    [
+      "case-view-facts.ts",
+      "rating: ratingS.state === \"OK\" ? { ...ratingS.facts, ...(obj(ratingS.facts.pins) ?? {}) } : null,",
+      "mapper: the raw rating row has its calibration pins at the top level, as the risk summary answers them"
+    ],
+    [
+      "case-view-facts.ts",
+      "committeeMode: bool(l.committeeMode), quorumRequired: num(l.quorumRequired), requireCoiAttestation: bool(l.requireCoiAttestation),",
+      "mapper: the COI flag is the decision row's"
+    ],
+    [
+      "case-view-facts.ts",
+      "deviations: Array.isArray(l.deviations) ? l.deviations.length : null, conditions: Array.isArray(l.conditions) ? l.conditions.length : null,",
+      "mapper: deviations / conditions are counted from the decision row's lists, as case-state.ts counts them"
+    ],
+    [
+      "case-view-facts.ts",
+      ".filter((k) => !(k in latestQuoted)).map(NOT_CARRIED)",
+      "mapper: NOT_CARRIED only for a decision field the view does not carry (an older decision-service)"
+    ],
+    [
+      "case-view-facts.ts",
+      "blockers: arr(g?.blockers).slice(0, 3).map((b) => ({ code: String(b?.code ?? \"\"), title: String(b?.title ?? \"\") })),",
+      "mapper: each CP gate's blockers are the gate read's first three, code and title"
+    ],
+    [
+      "case-view-facts.ts",
+      "blockersUnlisted ? [\"gates[].blockers: counted by the case view (blockerCount); the blocker codes are not listed\"] : []",
+      "mapper: 'codes not listed' only when a gate lists no blockers"
+    ],
+    [
+      "case-view-facts.ts",
+      "requestedBy: str(l.requestedBy), authorizedBy: str(l.authorizedBy), milestoneSequence: num(l.milestoneSequence),",
+      "mapper: the latest drawdown's authoriser and PF milestone are the drawdown row's"
+    ]
   ],
   "banned": [
-    ["case-view-facts.ts", "quorumRequired: num(l.quorumRequired), requireCoiAttestation: null,", "the COI flag is never hard-coded unknown"],
-    ["case-view-facts.ts", "deviations: null, conditions: null, hasRoutingBasis", "deviations / conditions are never hard-coded unknown"],
-    ["case-view-facts.ts", "}, [\"requireCoiAttestation\", \"deviations\", \"conditions\"].map(NOT_CARRIED));", "the decision's NOT_CARRIED gaps are not unconditional"],
-    ["case-view-facts.ts", "blockers: [] as { code: string; title: string }[],", "the CP gate's blocker codes are never dropped"],
-    ["case-view-facts.ts", "capital: null,", "the capital row is never hard-coded absent"]
+    [
+      "case-view-facts.ts",
+      "quorumRequired: num(l.quorumRequired), requireCoiAttestation: null,",
+      "the COI flag is never hard-coded unknown"
+    ],
+    [
+      "case-view-facts.ts",
+      "deviations: null, conditions: null, hasRoutingBasis",
+      "deviations / conditions are never hard-coded unknown"
+    ],
+    [
+      "case-view-facts.ts",
+      "}, [\"requireCoiAttestation\", \"deviations\", \"conditions\"].map(NOT_CARRIED));",
+      "the decision's NOT_CARRIED gaps are not unconditional"
+    ],
+    [
+      "case-view-facts.ts",
+      "blockers: [] as { code: string; title: string }[],",
+      "the CP gate's blocker codes are never dropped"
+    ],
+    [
+      "case-view-facts.ts",
+      "capital: null,",
+      "the capital row is never hard-coded absent"
+    ],
+    [
+      "case-view-facts.ts",
+      "requestedBy: str(l.requestedBy), authorizedBy: null, milestoneSequence: null,",
+      "the drawdown's authoriser is never hard-coded unknown"
+    ]
   ]
 }

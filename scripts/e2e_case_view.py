@@ -395,7 +395,8 @@ def exp_disbursement(ref):
     latest = None
     if rows:
         latest = {k: rows[0].get(k) for k in ["id", "facilityRef", "drawdownNo", "status", "amount", "currency",
-                                              "requestedBy", "requestedAt", "releasedAt"]}
+                                              "requestedBy", "requestedAt", "releasedAt", "authorizedBy",
+                                              "authorizedAt", "milestoneSequence"]}
     return "OK", {"total": len(rows), "byStatus": by, "latest": latest}, None, []
 
 
@@ -1334,6 +1335,43 @@ def main():
     st, again = call("GET", "/decision/api/cad/cases")
     check("the book-wide read without applicationRef is unchanged", st == 200 and len(again) == len(book),
           f"{len(again or [])} vs {len(book or [])}")
+
+    print("\n== 6b. Deal A drawn: the latest drawdown names its authoriser; the CP gate opens with no blocker ==")
+    # After section 5 (its audit / figure comparison must not see these writes). The CP register is seeded and its
+    # mandatory conditions cleared, so the gate opens; a drawdown is requested and authorised by a second person.
+    st, envA = call("GET", f"/origination/api/applications/{q(refA)}/envelope")
+    facA = [f.get("reference") for f in ((envA or {}).get("facilities") or [])] if st == 200 else []
+    call("POST", f"/decision/api/cps/{refA}/seed", actor="credit.ops")
+    st, regA = call("GET", f"/decision/api/cps/{q(refA)}")
+    for c in (regA if st == 200 and isinstance(regA, list) else []):
+        if c.get("mandatory") and c.get("status") == "OPEN":
+            call("POST", f"/decision/api/cps/{c['id']}/clear", {"evidenceRef": "DOC-" + str(c.get("code"))},
+                 actor="cad.maker")
+    st, ddA = call("POST", f"/decision/api/disbursement/{refA}/request",
+                   {"facilityRef": facA[0] if facA else None, "amount": 1_000_000, "currency": "INR",
+                    "purpose": "case view tranche"}, actor="credit.ops")
+    check("A: a drawdown is requested on the released deal (fixture)", st == 200 and isinstance(ddA, dict)
+          and ddA.get("id") is not None, f"{st} {ddA}")
+    if st == 200 and isinstance(ddA, dict) and ddA.get("id") is not None:
+        st, authA = call("POST", f"/decision/api/disbursement/{ddA['id']}/authorize", {}, actor="credit.officer")
+        check("A: ...and authorised by a second person (fixture)", st == 200 and (authA or {}).get("status")
+              == "AUTHORIZED" and (authA or {}).get("authorizedBy") == "credit.officer", f"{st} {authA}")
+        cvA2 = compare_all(refA, "A/drawn") or {}
+        ddv = ((cvA2.get("disbursement") or {}).get("facts") or {}).get("latest") or {}
+        _, ddRows = call("GET", f"/decision/api/disbursement/{q(refA)}")
+        newest = (ddRows or [{}])[0] if isinstance(ddRows, list) else {}
+        check("A/drawn: disbursement.latest names the authoriser, authorisedAt and the PF milestone exactly as GET "
+              "/decision/api/disbursement/{ref} does (old code: not quoted, so the release step could not name the "
+              "person it excludes)",
+              ddv.get("id") == ddA["id"] and ddv.get("status") == "AUTHORIZED" and ddv.get("authorizedBy") == "credit.officer"
+              and all(k in ddv and canon(ddv.get(k)) == canon(newest.get(k))
+                      for k in ("authorizedBy", "authorizedAt", "milestoneSequence")), (ddv, newest))
+        gA = [g for g in (((cvA2.get("cpGates") or {}).get("facts") or {}).get("gates") or [])
+              if g.get("facilityRef") == (facA[0] if facA else None)]
+        check("A/drawn: the drawn facility's CP gate reads open with an empty blocker LIST (a stated empty list, "
+              "blockerCount 0 — not an absent one)",
+              len(gA) == 1 and gA[0].get("canDrawdown") is True and gA[0].get("blockers") == []
+              and gA[0].get("blockerCount") == 0, gA)
 
     print("\n== 7. A sweep of live book deals: every section equals its endpoint ==")
     refs = []

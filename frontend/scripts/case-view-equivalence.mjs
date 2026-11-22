@@ -318,7 +318,8 @@ function caseViewOf(ref, r) {
     view.disbursement = sOK(src(`/decision/api/disbursement/${ref}`), {
       total: list.length, byStatus: countBy(list, "status"),
       latest: d ? { id: d.id, facilityRef: d.facilityRef, drawdownNo: d.drawdownNo, status: d.status, amount: d.amount, currency: d.currency,
-        requestedBy: d.requestedBy, requestedAt: d.requestedAt, releasedAt: d.releasedAt } : null,
+        requestedBy: d.requestedBy, requestedAt: d.requestedAt, releasedAt: d.releasedAt, authorizedBy: d.authorizedBy,
+        authorizedAt: d.authorizedAt, milestoneSequence: d.milestoneSequence } : null,
     });
   }
   { // covenants
@@ -803,6 +804,16 @@ const INTAKE = {
   gate: { [`FAC-${I_REF}-0`]: UNROUTED.gate[`FAC-${U_REF}-0`] },
 };
 
+/** The sanctioned deal one step on: its latest drawdown AUTHORISED (a PF tranche) — the release step excludes the authoriser. */
+const AUTHD = {
+  ...SANC,
+  drawdowns: [
+    { id: 83, facilityRef: `FAC-${S_REF}-1`, drawdownNo: 3, status: "AUTHORIZED", amount: 5e5, currency: "USD", requestedBy: "credit.ops", requestedAt: T_AFTER,
+      releasedAt: null, authorizedBy: "credit.officer", authorizedAt: T_AFTER, milestoneSequence: 2 },
+    ...SANC.drawdowns.slice(1),
+  ],
+};
+
 /* ================================================================== the run */
 
 const live = Math.max(process.argv.indexOf("--live"), process.argv.indexOf("--snapshot"));
@@ -832,19 +843,20 @@ if (snapshot) {
     compareDeal(ref, fan, cv);
   }
 } else {
-  const deals = [[S_REF, SANC, "sanctioned, released, drawn (single signatory; conditions, deviations, COI; FX; capital; CP blockers)"],
-    [P_REF, PEND, "routed to a committee, pending (rating pending approval; no capital; syndicated)"],
-    [U_REF, UNROUTED, "not routed (rating confirmed, capital projected, not priced)"],
-    [I_REF, INTAKE, "intake (a SIMULATED spread, unconfirmed; never rated)"]];
+  const deals = [["SANC", S_REF, SANC, "sanctioned, released, drawn (single signatory; conditions, deviations, COI; FX; capital; CP blockers)"],
+    ["AUTHD", S_REF, AUTHD, "the same deal, its latest drawdown authorised (a PF tranche)"],
+    ["PEND", P_REF, PEND, "routed to a committee, pending (rating pending approval; no capital; syndicated)"],
+    ["UNROUTED", U_REF, UNROUTED, "not routed (rating confirmed, capital projected, not priced)"],
+    ["INTAKE", I_REF, INTAKE, "intake (a SIMULATED spread, unconfirmed; never rated)"]];
   const results = {};
-  for (const [ref, rows, what] of deals) {
-    console.log(`\n== ${ref}: ${what} ==`);
+  for (const [key, ref, rows, what] of deals) {
+    console.log(`\n== ${key} ${ref}: ${what} ==`);
     const { fan, cv } = await both(ref, fixtureSource(rows), caseViewOf(ref, rows), rows.application, rows.counterparty);
-    results[ref] = { ...compareDeal(ref, fan, cv), fan, cv };
+    results[key] = { ...compareDeal(key === "AUTHD" ? `${ref} (authorised)` : ref, fan, cv), fan, cv };
   }
 
   console.log("\n== the facts the case view used to read NOT STATED: stated now, and equal on both paths (non-vacuity) ==");
-  const s = results[S_REF], p = results[P_REF], u = results[U_REF];
+  const s = results.SANC, p = results.PEND, u = results.UNROUTED, a = results.AUTHD;
   const capF = s.F.summary.v?.capital, capC = s.C.summary.v?.capital;
   t("capital: the risk summary's capital row reaches summary.capital on BOTH paths (RWA 6.2e8, capital required 5.58e7) — no capitalNotStated",
     capF?.rwa === 6.2e8 && capC?.rwa === 6.2e8 && capC?.capitalRequired === 5.58e7 && capF?.capitalRequired === 5.58e7 && !s.C.summary.v?.capitalNotStated,
@@ -886,6 +898,15 @@ if (snapshot) {
   t("CP gate: the authorise-drawdown step names the blocker CODE on both paths (CP_GATE … ; CP_OPEN), never 'codes not listed by the case view'",
     !!authCv?.blockedBy && authCv.blockedBy.text === authFan?.blockedBy?.text && /; CP_OPEN\)$/.test(authCv.blockedBy.text) && !/codes not listed/.test(authCv.blockedBy.text),
     JSON.stringify({ cv: authCv?.blockedBy, fan: authFan?.blockedBy }));
+  const ddC = a.C.drawdowns.v?.[0], ddF = a.F.drawdowns.v?.find((x) => x.id === 83);
+  t("drawdown: the latest drawdown's authoriser and PF milestone are the row's on both paths (credit.officer, tranche 2) — no 'not stated' gap",
+    ddC?.authorizedBy === "credit.officer" && ddF?.authorizedBy === "credit.officer" && ddC?.milestoneSequence === 2 && ddF?.milestoneSequence === 2 && !ddC?.notStated,
+    JSON.stringify({ ddC, ddF }));
+  const relOf = (x) => R.nextSteps(x, R.deriveCase(x)).find((y) => y.key === "releaseDrawdown");
+  t("drawdown: the release step's owner is the same on both paths and excludes the authoriser by name — never 'the case view does not name the authoriser'",
+    !!relOf(a.C) && JSON.stringify(relOf(a.C).owner) === JSON.stringify(relOf(a.F)?.owner)
+    && JSON.stringify(relOf(a.C).owner).includes("credit.officer") && !/does not name the authoriser/.test(relOf(a.C).owner.label ?? ""),
+    JSON.stringify({ cv: relOf(a.C)?.owner, fan: relOf(a.F)?.owner }));
 }
 
 const total = pass + fail;

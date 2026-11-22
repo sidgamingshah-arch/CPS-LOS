@@ -7,13 +7,13 @@
  *  - a section the server states NOT_STATED is the fact's `failed` form, carrying the server's own reason;
  *  - a section it states NONE is `none` (absent), with the server's reason;
  *  - an OK section's `notStated` entries ("field: why") ride on the ok fact, and a field the case view does
- *    not carry at all (a drawdown's authoriser; on an older decision-service without them, the decision's
- *    conditions / deviations / COI flag, the capital section, the CP-gate blocker codes) is null with a
- *    "field: why" of its own — never 0 / false / a guessed value;
+ *    not carry at all (on an older decision-service without them: the decision's conditions / deviations / COI
+ *    flag, the capital section, the CP-gate blocker codes, the latest drawdown's authoriser and PF milestone) is
+ *    null with a "field: why" of its own — never 0 / false / a guessed value;
  *  - what the view now carries is mapped exactly as the per-endpoint path (case-state.ts) maps its read: the
  *    capital section as the risk summary's capital row, the decision's conditions / deviations / COI flag as
- *    the decision row's, every CP gate's blockers as the gate read's (scripts/case-view-equivalence.mjs pins
- *    the two paths field for field);
+ *    the decision row's, every CP gate's blockers as the gate read's, the latest drawdown's authoriser as the
+ *    drawdown row's (scripts/case-view-equivalence.mjs pins the two paths field for field);
  *  - where the case view COUNTS rows by status instead of listing them (covenant schedules, collections cases,
  *    rating reviews, drawdowns beyond the latest, pending CAD deviations), the counts go into the facts' tally
  *    additions and no row or id is made up.
@@ -348,14 +348,22 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
   });
 
   const ddS = S("disbursement");
+  // The latest drawdown's authoriser and PF milestone are the drawdown row's (narrowed as case-state.ts narrows the
+  // disbursement read); a view that does not quote them (an older decision-service) states them not stated, so the
+  // release step never reads "nobody authorised it".
   const drawdowns: Fact<DrawdownFact[]> = !post ? PRE : toFact(ddS, (f) => {
     const l = obj(f.latest);
-    const rows: DrawdownFact[] = l && num(l.id) != null ? [{
+    if (!l || num(l.id) == null) return [];
+    const unquoted = [
+      ...("authorizedBy" in l ? [] : ["authorizedBy: the case view quotes no authoriser for the latest drawdown"]),
+      ...("milestoneSequence" in l ? [] : ["milestoneSequence: the case view quotes no PF milestone"]),
+    ];
+    const row: DrawdownFact = {
       id: l.id, drawdownNo: num(l.drawdownNo), status: up(l.status), facilityRef: str(l.facilityRef), amount: num(l.amount), currency: str(l.currency),
-      requestedBy: str(l.requestedBy), authorizedBy: null, milestoneSequence: null,
-      notStated: ["authorizedBy: the case view quotes no authoriser for the latest drawdown", "milestoneSequence: the case view quotes no PF milestone"],
-    }] : [];
-    return rows;
+      requestedBy: str(l.requestedBy), authorizedBy: str(l.authorizedBy), milestoneSequence: num(l.milestoneSequence),
+      ...(unquoted.length ? { notStated: unquoted } : {}),
+    };
+    return [row];
   }, ["rows: the case view quotes only the latest drawdown; the others are counted by status"]);
   tally("drawdowns", ddS, ddS.facts.total, ddS.facts.byStatus, "the latest drawdown only");
 
