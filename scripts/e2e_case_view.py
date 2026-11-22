@@ -22,8 +22,11 @@ section 0 stops the run there, before any fixture is written):
      same code — one owner of the rule); a routed deal reads locked (basis DECISION, the guards' own
      STRUCTURE_LOCKED / FINANCIALS_LOCKED texts naming the decision) and the structure write the verdict
      forbids is in fact 409 STRUCTURE_LOCKED; an un-routed deal reads unlocked (basis OPEN, no reasons); an
-     unknown ref's lock read is origination's 404. On the old code there was no lock read (404) and the view
-     stated structureLock as a null gap.
+     unknown ref's lock read is origination's 404. It FAILS CLOSED as the guards do (section 8b, a private
+     origination-service whose decision-service is a released port): an INTAKE deal's lock read is 502 naming
+     decision-service, never 'unlocked', and the facility add is the same 502; once the status alone locks,
+     the verdict is 200, basis STATUS, decisionRecordRead false. On the old code there was no lock read
+     (404) and the view stated structureLock as a null gap.
   4. FAIL-SOFT, PER SECTION: an unknown ref is a 200 whose origination sections (deal / proposal / spread /
      documents / analysis / cpGates / counterparty) read NOT_STATED quoting origination's own 404 reason, while risk / limits / work
      items / the local reads still answer; a
@@ -1243,6 +1246,81 @@ def main():
             except Exception:
                 proc.kill()
             shutil.rmtree(iso_dir, ignore_errors=True)
+
+    print("\n== 8b. The lock read FAILS CLOSED: a private origination-service whose decision-service is gone ==")
+    # origination's lock verdict is the write guards' own rule, so it must fail the way they do: with the status
+    # in the structuring set and decision-service's history unreadable, the verdict cannot be stated (502, never
+    # 'unlocked'); once the STATUS alone locks, the verdict stands without the history (decisionRecordRead false).
+    # A PRIVATE origination-service on an OS-assigned port over an EMPTY data dir; decision-, workflow-, limit-
+    # and FinExtract-service a released port, so the private deal never reaches a shared book. config and
+    # counterparty stay real (the directory gates the create; the sector lookup is a read).
+    jar_o = os.path.join(ROOT, "origination-service", "target", "origination-service.jar")
+    if not os.path.exists(jar_o):
+        print(f"  SKIP  need {jar_o}; the fail-closed lock section is skipped (build the stack to enable)")
+    else:
+        o_port, o_dead = free_port(), free_port()
+        while o_dead == o_port:
+            o_dead = free_port()
+        o_dir = tempfile.mkdtemp(prefix="case-view-locks-iso-")
+        dead = f"http://127.0.0.1:{o_dead}"
+        env = dict(os.environ, SERVER_PORT=str(o_port), HELIX_DATA_DIR=o_dir, DECISION_SERVICE_URL=dead,
+                   WORKFLOW_SERVICE_URL=dead, LIMIT_SERVICE_URL=dead, FINEXTRACT_SERVICE_URL=dead)
+        proc = subprocess.Popen(["java", "-jar", jar_o], env=env, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        try:
+            base, up = f"http://127.0.0.1:{o_port}", False
+            for _ in range(150):
+                try:
+                    with urllib.request.urlopen(base + "/actuator/health", timeout=2) as r:
+                        if r.status == 200:
+                            up = True
+                            break
+                except Exception:
+                    time.sleep(1)
+            check("L: the private origination-service came up (empty data dir; decision-service a released port)",
+                  up)
+            if up:
+                st, papp = call("POST", "/api/applications", {
+                    "counterpartyId": cpA["id"], "counterpartyRef": cpA["reference"],
+                    "counterpartyName": cpA["legalName"], "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
+                    "facilityType": "TERM_LOAN", "requestedAmount": 10_000_000, "currency": "INR",
+                    "tenorMonths": 24, "purpose": "Case view lock probe", "collateralType": "PROPERTY",
+                    "collateralValue": 15_000_000, "secured": True}, actor="rm.user", base=base)
+                check("L: the private origination accepts an application (fixture, INTAKE)",
+                      st == 200 and isinstance(papp, dict) and papp.get("status") == "INTAKE", f"{st} {papp}")
+                pref = (papp or {}).get("reference") if isinstance(papp, dict) else None
+                if st == 200 and pref:
+                    st, lk = call("GET", f"/api/applications/{q(pref)}/locks", base=base)
+                    check("L: status in the structuring set + decision-service unreachable: the lock read is the "
+                          "guards' own 502 naming decision-service — never an 'unlocked' verdict (old code: 404)",
+                          st == 502 and "decision-service" in json.dumps(lk)
+                          and "structureLocked" not in json.dumps(lk), f"{st} {lk}")
+                    st, add = call("POST", f"/api/applications/{pref}/facilities",
+                                   {"facilityType": "WORKING_CAPITAL", "amount": 1_000_000, "currency": "INR",
+                                    "tenorMonths": 12, "purpose": "lock probe"}, actor="rm.user", base=base)
+                    check("L: ...and the write guard agrees: the facility add is the same fail-closed 502",
+                          st == 502 and "decision-service" in json.dumps(add), f"{st} {add}")
+                    st, pat = call("PATCH", f"/api/applications/{pref}/status", {"status": "PENDING_APPROVAL"},
+                                   actor="rm.user", base=base)
+                    check("L: the private deal's status moves past PRICING (fixture)", st == 200, f"{st} {pat}")
+                    st, lk2 = call("GET", f"/api/applications/{q(pref)}/locks", base=base)
+                    lk2 = lk2 if isinstance(lk2, dict) else {}
+                    reasons2 = [str(x) for x in lk2.get("reasons") or []]
+                    check("L: once the STATUS alone locks, the verdict stands without the decision record: 200, "
+                          "both locked, basis STATUS, decisionRecordRead false, the reasons the guards' status "
+                          "texts (FINANCIALS_LOCKED + the structure freeze), no locking decision",
+                          st == 200 and lk2.get("structureLocked") is True and lk2.get("financialsLocked") is True
+                          and lk2.get("basis") == "STATUS" and lk2.get("decisionRecordRead") is False
+                          and lk2.get("lockingDecisionId") is None and len(reasons2) == 2
+                          and any(r.startswith("FINANCIALS_LOCKED") for r in reasons2)
+                          and any("structure is frozen" in r for r in reasons2), f"{st} {lk2}")
+        finally:
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=30)
+            except Exception:
+                proc.kill()
+            shutil.rmtree(o_dir, ignore_errors=True)
 
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)
