@@ -10,6 +10,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { collateralRegistry, config, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
 import { canOpen, focusTarget, useApp } from "../app-context";
+import { useCaseFrame } from "../case-frame-context";
 import { authorityLabel, sameActor } from "../authz";
 import { dealModuleRoute, dealScreens } from "../screens";
 import { CommitteeGateChip, RatingValidityChip, ReRateBanner } from "../governed";
@@ -207,6 +208,8 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
   const an: any = analysis.data, sum = summary.data, d: any = dec.data;
   const rating = sum?.rating, capital = sum?.capital, pricing = sum?.pricing;
   const editable = isStructureEditable(a.status);
+  // Inside the case frame (case navigation only): the frame owns the case facts and the stage progress.
+  const framed = useCaseFrame() != null;
 
   const steps = [
     { k: "Intake", done: true },
@@ -238,9 +241,14 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
 
   return (
     <>
-      <CaseHeaderCard reference={reference} deal={a} refreshKey={caseKey} />
+      {/* Inside the case frame (case navigation) the frame's case head already carries these facts and the
+          stage bar replaces the pill strip, so the case file shows neither; module mode is unchanged. */}
+      {framed
+        ? <CaseHeaderRefresh reference={reference} refreshKey={caseKey} />
+        : <CaseHeaderCard reference={reference} deal={a} refreshKey={caseKey} />}
 
-      <LifecycleCard reference={reference} counterpartyRef={a.counterpartyRef} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction} />
+      <LifecycleCard reference={reference} counterpartyRef={a.counterpartyRef} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction}
+        framed={framed} />
 
       <nav className="ws-jumpbar" aria-label="Deal sections">
         {WS_SECTIONS.map((s) => (
@@ -357,15 +365,29 @@ function CaseRow({ k, fig, children }: { k: string; fig: string; children: React
  * compact facts (case-header.ts). The owner is named only by an open queue item for this deal; nothing
  * else records who holds it until domain events drive the workflow engine (P0-1b).
  */
-function CaseHeaderCard({ reference, deal, refreshKey }: { reference: string; deal: any; refreshKey: string | null }) {
-  const h = useCaseHeader(reference, deal.status);
-  const tq = useCaseTasks(reference, deal.status);
+function useCaseHeaderRefresh(reference: string, refreshKey: string | null) {
   const seen = useRef<string | null>(null);
   useEffect(() => {
     if (refreshKey == null) return;
     if (seen.current != null && seen.current !== refreshKey) invalidateCaseHeader(reference);
     seen.current = refreshKey;
   }, [refreshKey, reference]);
+}
+
+/**
+ * Inside the case frame the case header card is not rendered (the frame's case head shows the same facts),
+ * but a fact this screen moves must still re-read the frame and the case state: the same invalidation,
+ * with no DOM.
+ */
+function CaseHeaderRefresh({ reference, refreshKey }: { reference: string; refreshKey: string | null }) {
+  useCaseHeaderRefresh(reference, refreshKey);
+  return null;
+}
+
+function CaseHeaderCard({ reference, deal, refreshKey }: { reference: string; deal: any; refreshKey: string | null }) {
+  const h = useCaseHeader(reference, deal.status);
+  const tq = useCaseTasks(reference, deal.status);
+  useCaseHeaderRefresh(reference, refreshKey);
   const dec = h.decision.data;
   const rating = caseRating(h.summary.data, dec);
   const proposedLoading = h.decision.loading || (!dec?.routingBasis && h.envelope.loading);
@@ -456,9 +478,11 @@ function CaseHeaderCard({ reference, deal, refreshKey }: { reference: string; de
 
 /* ------------------------------------------------------------------ lifecycle */
 
-function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAction }: {
+function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAction, framed }: {
   reference: string; counterpartyRef?: string | null; wf: AsyncResult<WorkflowView | null>; steps: { k: string; done: boolean }[];
   nextStep?: string; nextAction?: { label: string; anchor: string };
+  /** Inside the case frame: the frame's stage bar and Next action replace the pill strip and its "Next" button. */
+  framed?: boolean;
 }) {
   const inst = wf.data?.instance;
   // Only the modules this user can open (NavLink renders nothing for the rest), and no group heading
@@ -479,16 +503,18 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
           opts={inst?.currentStageKey ? { focus: `stage:${inst.currentStageKey}` } : undefined}>Workflow Tracker (engine view)</NavLink>
         <span className="wsw-note">The workflow engine is not yet driven by domain events, so its stage and SLA are not shown on the case file.</span>
       </div>
-      <div className="pill-steps">
-        {steps.map((s) => (
-          <span key={s.k} className={`step ${s.done ? "done" : ""}${nextStep === s.k ? " active" : ""}`}>{s.done ? "✓ " : ""}{s.k}</span>
-        ))}
-        {nextAction && (
-          <Button size="sm" kind="ghost" onClick={() => scrollToSection(nextAction.anchor)} title="Jump to the section that clears this step">
-            Next: {nextAction.label} ↓
-          </Button>
-        )}
-      </div>
+      {!framed && (
+        <div className="pill-steps">
+          {steps.map((s) => (
+            <span key={s.k} className={`step ${s.done ? "done" : ""}${nextStep === s.k ? " active" : ""}`}>{s.done ? "✓ " : ""}{s.k}</span>
+          ))}
+          {nextAction && (
+            <Button size="sm" kind="ghost" onClick={() => scrollToSection(nextAction.anchor)} title="Jump to the section that clears this step">
+              Next: {nextAction.label} ↓
+            </Button>
+          )}
+        </div>
+      )}
       <div className="small muted">Modules for this deal</div>
       {groups.map((g) => (
         <div key={g.group} className="ws-links">
