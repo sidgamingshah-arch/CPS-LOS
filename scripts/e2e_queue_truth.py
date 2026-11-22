@@ -38,6 +38,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 
 GW = "http://localhost:8080"
 PASS, FAIL = 0, 0
@@ -125,6 +126,29 @@ def mirror_closed(t, service, on_behalf, status="COMPLETED"):
 def brief(t):
     return {k: (t or {}).get(k) for k in ("taskRef", "taskType", "status", "assignee", "dedupeKey")} | {
         k: pl(t).get(k) for k in ("completedBy", "onBehalfOf", "domainAct", "completionPath", "mirroredBy")}
+
+
+def _instant(s):
+    """ISO-8601 instant (Z, up to nanoseconds) -> aware datetime; None when absent or unparseable."""
+    if not s:
+        return None
+    s = str(s).replace("Z", "+00:00")
+    if "." in s:
+        head, rest = s.split(".", 1)
+        n = 0
+        while n < len(rest) and rest[n].isdigit():
+            n += 1
+        frac, tz = rest[:n], rest[n:]
+        s = f"{head}.{(frac + '000000')[:6]}{tz}"
+    try:
+        return datetime.fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def opened_after(created_at, decided_at):
+    c, d = _instant(created_at), _instant(decided_at)
+    return c is not None and d is not None and c > d
 
 
 def one(rows, task_type, dedupe=None):
@@ -636,7 +660,9 @@ for member in ("credit.officer", "credit.committee"):
                 stale_dec.append((member, t.get("taskRef"), t.get("dedupeKey")))
         elif t.get("taskType") == "STAGE_APPROVAL":
             st3, latest = call("GET", f"/decision/api/decisions/{q(t.get('subjectRef'))}")
-            if st3 == 200 and (latest or {}).get("status") == "DECIDED":
+            # A row the engine opened AFTER the decision (a send-back re-entry) is live work, not stale.
+            if st3 == 200 and (latest or {}).get("status") == "DECIDED" \
+                    and not opened_after(t.get("createdAt"), latest.get("decidedAt")):
                 stale_stage.append((member, t.get("taskRef"), t.get("subjectRef")))
 check("QUEUE TRUTH: no approval-queue member holds an open CREDIT_DECISION_APPROVAL row for a DECIDED decision",
       not stale_dec, str(stale_dec[:10]))
