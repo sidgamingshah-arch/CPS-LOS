@@ -7,10 +7,10 @@ fan-out. Plus the CAD-cases-by-application read it needed (GET /decision/api/cad
 THE CONTRACT this suite pins, each assertion failing on the old code (the endpoint is absent: 404 —
 section 0 stops the run there, before any fixture is written):
 
-  1. SHAPE: twenty-four sections (deal, proposal, spread, rating, pricing, decision, cad, limits, disbursement,
+  1. SHAPE: twenty-six sections (deal, proposal, spread, rating, pricing, decision, cad, limits, disbursement,
      covenants, mer, workItems — and the rest of CASE-NAV-PLAN §5.2's reads: documents, analysis, proposals,
      commentary, pricingExceptions, schedules, collections, ratingReviews, structure, validity,
-     scoringApproval, perfection), each {state OK|NONE|NOT_STATED,
+     scoringApproval, perfection, cpGates, round), each {state OK|NONE|NOT_STATED,
      sources, reason, facts, notStated}; readOnly true; notStatedSections names exactly the NOT_STATED ones.
   2. A PURE AGGREGATION: for every section of every deal below, the facts EQUAL what the existing endpoint
      named in its sources answers when re-read now (canonical JSON, so a quoted figure is byte-for-byte —
@@ -19,7 +19,7 @@ section 0 stops the run there, before any fixture is written):
      fact no existing read carries (the structure lock) is null and listed in notStated; an absent upstream
      field is null and listed, never defaulted.
   4. FAIL-SOFT, PER SECTION: an unknown ref is a 200 whose origination sections (deal / proposal / spread /
-     documents / analysis) read NOT_STATED quoting origination's own 404 reason, while risk / limits / work
+     documents / analysis / cpGates) read NOT_STATED quoting origination's own 404 reason, while risk / limits / work
      items / the local reads still answer; a
      PRIVATE decision-service (OS-assigned port, empty data dir) whose limit-service and workflow-service
      are a released port (connection refused) answers 200 with exactly limits + workItems NOT_STATED, each
@@ -58,9 +58,9 @@ PASS, FAIL = 0, 0
 SECTIONS = ["deal", "proposal", "spread", "rating", "pricing", "decision", "cad", "limits", "disbursement",
             "covenants", "mer", "workItems", "documents", "analysis", "proposals", "commentary",
             "pricingExceptions", "schedules", "collections", "ratingReviews", "structure", "validity",
-            "scoringApproval", "perfection"]
+            "scoringApproval", "perfection", "cpGates", "round"]
 # The sections origination answers: an unknown ref is origination's own 404 in each of them.
-ORIGINATION_SECTIONS = ["deal", "proposal", "spread", "documents", "analysis"]
+ORIGINATION_SECTIONS = ["deal", "proposal", "spread", "documents", "analysis", "cpGates"]
 CONCESSION_PENDING = {"PENDING_L1", "PENDING_L2"}
 COLLECTIONS_OPEN = {"OPEN", "RESTRUCTURED", "LEGAL"}
 STATES = {"OK", "NONE", "NOT_STATED"}
@@ -557,6 +557,53 @@ def exp_perfection(ref):
     return "OK", {"total": len(rows), "byStatus": count_by(rows, "status")}, None, []
 
 
+def exp_cp_gates(ref):
+    st, env = call("GET", f"/origination/api/applications/{q(ref)}/envelope")
+    if st != 200:
+        return gap_from(st, env, "origination-service")
+    fac = env.get("facilities")
+    if not isinstance(fac, list):
+        return "NOT_STATED", None, "no facilities list", []
+    gates = []
+    for f in fac:
+        fr = f.get("reference")
+        if not fr:
+            continue
+        st, g = call("GET", f"/decision/api/cps/gate/{q(ref)}/{q(fr)}")
+        if st != 200:
+            return "NOT_STATED", None, "cps gate", []
+        gates.append({"facilityRef": g.get("facilityRef"), "canDrawdown": g.get("canDrawdown"),
+                      "mandatoryOpen": g.get("mandatoryOpen"), "mandatoryTotal": g.get("mandatoryTotal"),
+                      "blockerCount": len(g.get("blockers") or [])})
+    return "OK", {"facilityCount": len(fac), "gates": gates}, None, []
+
+
+GATE_FIELDS = ["stageKey", "stageStatus", "armed", "quorum", "approvals", "dissents", "satisfied", "excludedActor",
+               "slaDueAt", "slaBreached", "blockedReason"]
+VOTE_FIELDS = ["approver", "approverRole", "outcome", "approving", "castAt"]
+
+
+def exp_round(ref):
+    st, latest = call("GET", f"/decision/api/decisions/{q(ref)}")
+    if st == 404:
+        return "NONE", None, "No decision routed", []
+    if st != 200:
+        return "NOT_STATED", None, "decision", []
+    key = latest.get("approvalGateStageKey")
+    if not key:
+        return "NONE", None, "names no approval gate", []
+    st, g = call("GET", f"/workflow/api/workflow/instances/{q(ref)}/approval-gates/{q(key)}")
+    if st != 200:
+        return gap_from(st, g, "workflow-service")
+    notes = []
+    facts = pick(g, GATE_FIELDS, "", notes)
+    facts["decisionId"] = latest["id"]
+    votes = g.get("recordedApprovals")
+    facts["recordedApprovals"] = [pick(v, VOTE_FIELDS, "recordedApprovals[].", notes) for v in votes] \
+        if isinstance(votes, list) else None
+    return "OK", facts, None, notes
+
+
 ORACLE = {"deal": exp_deal, "proposal": exp_proposal, "spread": exp_spread, "rating": exp_rating,
           "pricing": exp_pricing, "decision": exp_decision, "cad": exp_cad, "limits": exp_limits,
           "disbursement": exp_disbursement, "covenants": exp_covenants, "mer": exp_mer,
@@ -564,7 +611,7 @@ ORACLE = {"deal": exp_deal, "proposal": exp_proposal, "spread": exp_spread, "rat
           "proposals": exp_proposals, "commentary": exp_commentary, "pricingExceptions": exp_pricing_exceptions,
           "schedules": exp_schedules, "collections": exp_collections, "ratingReviews": exp_rating_reviews,
           "structure": exp_structure, "validity": exp_validity, "scoringApproval": exp_scoring_approval,
-          "perfection": exp_perfection}
+          "perfection": exp_perfection, "cpGates": exp_cp_gates, "round": exp_round}
 
 
 def comparable(name, facts):
@@ -824,12 +871,13 @@ def main():
               and "origination-service" in (s.get("reason") or ""), s)
     for name, needle in (("rating", "No rating computed"), ("pricing", "No pricing of record"),
                          ("decision", f"No decision routed for {uref}"),
-                         ("scoringApproval", f"No rating for {uref}"), ("structure", f"No structure for {uref}")):
+                         ("scoringApproval", f"No rating for {uref}"), ("structure", f"No structure for {uref}"),
+                         ("round", "No decision routed")):
         s = probe.get(name) or {}
         check(f"U: {name} is NONE (the read answered, nothing recorded) with facts null — never a 0 / false",
               s.get("state") == "NONE" and s.get("facts") is None and needle in (s.get("reason") or ""), s)
     check("U: notStatedSections names exactly the origination sections (deal, proposal, spread, documents, "
-          "analysis) — every other read answered for the unknown ref",
+          "analysis, cpGates) — every other read answered for the unknown ref",
           probe.get("notStatedSections") == [n for n in SECTIONS if n in ORIGINATION_SECTIONS],
           probe.get("notStatedSections"))
     for name in ("pricingExceptions", "ratingReviews", "proposals", "commentary", "schedules", "collections",
@@ -896,6 +944,15 @@ def main():
     valB = (cvB.get("validity") or {}).get("facts") or {}
     check("B: validity quotes the confirmed rating's validity (ratingId = the rating's id)",
           (cvB.get("validity") or {}).get("state") == "OK" and valB.get("ratingId") == ratB.get("id"), (valB, ratB))
+    rdB = cvB.get("round") or {}
+    check("B: a single-signatory decision has no committee round: round NONE, saying the decision names no gate",
+          rdB.get("state") == "NONE" and "names no approval gate" in (rdB.get("reason") or "")
+          and routedB.get("committeeMode") is False, (rdB, routedB.get("committeeMode")))
+    cpB = (cvB.get("cpGates") or {}).get("facts") or {}
+    check("B: cpGates reads the CP gate of every main-line facility of the envelope (the gate's own canDrawdown)",
+          (cvB.get("cpGates") or {}).get("state") == "OK"
+          and len(cpB.get("gates") or []) == ((cvB.get("proposal") or {}).get("facts") or {}).get(
+              "mainLineFacilityCount"), cpB)
     check("B: no approving decision of record (null — never a fabricated sanction)",
           ((cvB.get("decision") or {}).get("facts") or {}).get("approvingOfRecord", "absent") is None,
           (cvB.get("decision") or {}).get("facts"))

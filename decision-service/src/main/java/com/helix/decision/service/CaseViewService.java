@@ -89,13 +89,14 @@ public class CaseViewService {
     private final CovenantWorkflowService schedules;
     private final CollectionsService collections;
     private final PerfectionService perfections;
+    private final ConditionPrecedentService cps;
     private final ObjectMapper json;
 
     public CaseViewService(CaseReadClient upstream, DecisionService decisions, CadService cad,
                            DisbursementService disbursements, CovenantService covenants, MerService mer,
                            CreditProposalService proposals, CommentaryService commentary,
                            CovenantWorkflowService schedules, CollectionsService collections,
-                           PerfectionService perfections, ObjectMapper json) {
+                           PerfectionService perfections, ConditionPrecedentService cps, ObjectMapper json) {
         this.upstream = upstream;
         this.decisions = decisions;
         this.cad = cad;
@@ -107,6 +108,7 @@ public class CaseViewService {
         this.schedules = schedules;
         this.collections = collections;
         this.perfections = perfections;
+        this.cps = cps;
         this.json = json;
     }
 
@@ -119,7 +121,9 @@ public class CaseViewService {
         String r = UriUtils.encodePathSegment(ref, StandardCharsets.UTF_8);
 
         CaseSection deal = section("deal", () -> deal(ref, r));
-        CaseSection proposal = section("proposal", () -> proposal(ref, r));
+        // The envelope is read ONCE: it serves the proposal section and the facility list of the CP gates.
+        Read envelopeRead = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/envelope", ref);
+        CaseSection proposal = section("proposal", () -> proposal(envelopeRead, r));
         CaseSection spread = section("spread", () -> spread(ref, r));
         Read riskRead = upstream.get(Upstream.RISK, "/api/risk/{ref}", ref);
         CaseSection rating = section("rating", () -> rating(riskRead, r));
@@ -133,7 +137,7 @@ public class CaseViewService {
         CaseSection covenantSection = section("covenants", () -> covenants(ref, r, dec));
         CaseSection merSection = section("mer", () -> mer(ref, r));
         CaseSection workItems = section("workItems", () -> workItems(ref, r));
-        // The remaining case-state facts (CASE-NAV-PLAN §5.2 #4, #7, #9-#13, #15, #20, #23, #25, #26).
+        // The remaining case-state facts (CASE-NAV-PLAN §5.2 #4, #7, #9-#15, #20, #21, #23, #25, #26).
         CaseSection documents = section("documents", () -> documents(ref, r));
         CaseSection analysis = section("analysis", () -> analysis(ref, r));
         CaseSection proposalVersions = section("proposals", () -> proposals(ref, r));
@@ -146,6 +150,8 @@ public class CaseViewService {
         CaseSection validity = section("validity", () -> validity(ref));
         CaseSection scoringApproval = section("scoringApproval", () -> scoringApproval(ref, r));
         CaseSection perfection = section("perfection", () -> perfection(ref));
+        CaseSection cpGates = section("cpGates", () -> cpGates(envelopeRead, ref, r));
+        CaseSection round = section("round", () -> round(dec, ref, r));
 
         Map<String, CaseSection> all = new LinkedHashMap<>();
         all.put("deal", deal);
@@ -172,6 +178,8 @@ public class CaseViewService {
         all.put("validity", validity);
         all.put("scoringApproval", scoringApproval);
         all.put("perfection", perfection);
+        all.put("cpGates", cpGates);
+        all.put("round", round);
         List<String> notStatedSections = all.entrySet().stream()
                 .filter(e -> NOT_STATED.equals(e.getValue().state())).map(Map.Entry::getKey).toList();
 
@@ -183,7 +191,7 @@ public class CaseViewService {
                 deal, proposal, spread, rating, pricing, decision, cadSection, limits, disbursement,
                 covenantSection, merSection, workItems, documents, analysis, proposalVersions, commentarySection,
                 pricingExceptions, scheduleSection, collectionsSection, ratingReviews, structure, validity,
-                scoringApproval, perfection, notStatedSections);
+                scoringApproval, perfection, cpGates, round, notStatedSections);
     }
 
     // ------------------------------------------------------------------------------------------ sections
@@ -210,9 +218,8 @@ public class CaseViewService {
     }
 
     /** GET /origination/api/applications/{ref}/envelope: the proposed main-line total and its basis. */
-    private CaseSection proposal(String ref, String r) {
+    private CaseSection proposal(Read read, String r) {
         String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/envelope");
-        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/envelope", ref);
         if (!read.ok()) {
             return gap(Upstream.ORIGINATION, src, read, "the deal envelope read");
         }
@@ -821,6 +828,91 @@ public class CaseViewService {
         facts.put("byStatus", countStatuses(list.stream().map(PerfectionCase::getStatus).toList()));
         return new CaseSection(OK, List.of(local("/api/perfection/cases?subjectRef=" + qp(ref))), null, facts,
                 List.of());
+    }
+
+    /**
+     * GET /decision/api/cps/gate/{ref}/{facilityRef} for EVERY main-line facility of the envelope: the
+     * pre-disbursement CP gate, as the server itself answers it ({@code canDrawdown} is the gate's own verdict).
+     */
+    private CaseSection cpGates(Read envelope, String ref, String r) {
+        String envSrc = src(Upstream.ORIGINATION, "/api/applications/" + r + "/envelope");
+        if (!envelope.ok()) {
+            return new CaseSection(NOT_STATED, List.of(envSrc), "the facility list could not be read — "
+                    + gap(Upstream.ORIGINATION, envSrc, envelope, "the deal envelope read").reason(), null, List.of());
+        }
+        JsonNode fac = envelope.body().get("facilities");
+        if (fac == null || !fac.isArray()) {
+            return notStated(envSrc, "the deal envelope read returned no facilities list");
+        }
+        List<String> sources = new ArrayList<>(List.of(envSrc));
+        List<Map<String, Object>> gates = new ArrayList<>();
+        List<String> notStated = new ArrayList<>();
+        for (JsonNode f : fac) {
+            String facilityRef = f.path("reference").isTextual() ? f.get("reference").asText() : null;
+            if (facilityRef == null || facilityRef.isBlank()) {
+                notStated.add("gates[]: a facility of the envelope states no reference, so its gate cannot be read");
+                continue;
+            }
+            sources.add(local("/api/cps/gate/" + r + "/"
+                    + UriUtils.encodePathSegment(facilityRef, StandardCharsets.UTF_8)));
+            com.helix.decision.dto.CpDtos.CpGateResult g = cps.gate(ref, facilityRef);
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("facilityRef", g.facilityRef());
+            row.put("canDrawdown", g.canDrawdown());
+            row.put("mandatoryOpen", g.mandatoryOpen());
+            row.put("mandatoryTotal", g.mandatoryTotal());
+            row.put("blockerCount", g.blockers() == null ? 0 : g.blockers().size());
+            gates.add(row);
+        }
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("facilityCount", fac.size());
+        facts.put("gates", gates);
+        return new CaseSection(OK, sources, null, facts, dedupe(notStated));
+    }
+
+    /**
+     * GET /workflow/api/workflow/instances/{ref}/approval-gates/{stageKey}: the committee round of the LATEST
+     * decision, read at the gate the decision itself names ({@code approvalGateStageKey}). A decision that
+     * names no gate (not committee-class), or no decision at all, has no round to read: NONE, saying so.
+     */
+    private CaseSection round(DecisionFacts d, String ref, String r) {
+        if (d.failure() != null) {
+            return new CaseSection(NOT_STATED, List.of(local("/api/decisions/" + r)),
+                    "the decision read failed, so the approval gate is unknown: " + d.failure(), null, List.of());
+        }
+        String stageKey = d.latest() == null ? null : d.latest().getApprovalGateStageKey();
+        if (stageKey == null || stageKey.isBlank()) {
+            return new CaseSection(NONE, List.of(local("/api/decisions/" + r)), d.latest() == null
+                    ? "No decision routed — there is no committee round to read"
+                    : "Not read: decision #" + d.latest().getId() + " names no approval gate (not committee-class)",
+                    null, List.of());
+        }
+        String src = src(Upstream.WORKFLOW, "/api/workflow/instances/" + r + "/approval-gates/"
+                + UriUtils.encodePathSegment(stageKey, StandardCharsets.UTF_8));
+        Read read = upstream.get(Upstream.WORKFLOW, "/api/workflow/instances/{ref}/approval-gates/{stage}",
+                ref, stageKey);
+        if (!read.ok()) {
+            // The decision names this gate, so a 404 here is a gap (the engine does not know the round), not "none".
+            return gap(Upstream.WORKFLOW, src, read, "the approval-gate read");
+        }
+        JsonNode g = read.body();
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(g, notStated, "", "stageKey", "stageStatus", "armed", "quorum", "approvals",
+                "dissents", "satisfied", "excludedActor", "slaDueAt", "slaBreached", "blockedReason");
+        facts.put("decisionId", d.latest().getId());
+        JsonNode votes = g.get("recordedApprovals");
+        if (votes != null && votes.isArray()) {
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (JsonNode v : votes) {
+                rows.add(quote(v, notStated, "recordedApprovals[].", "approver", "approverRole", "outcome",
+                        "approving", "castAt"));
+            }
+            facts.put("recordedApprovals", rows);
+        } else {
+            facts.put("recordedApprovals", null);
+            notStated.add("recordedApprovals: the approval-gate read returned no list");
+        }
+        return new CaseSection(OK, List.of(local("/api/decisions/" + r), src), null, facts, dedupe(notStated));
     }
 
     // ------------------------------------------------------------------------------------------ helpers

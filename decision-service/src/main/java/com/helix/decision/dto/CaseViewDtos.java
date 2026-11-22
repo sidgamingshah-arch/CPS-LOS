@@ -43,8 +43,8 @@ public final class CaseViewDtos {
      * <p>Sections: the deal and its proposed structure ({@code deal}, {@code proposal}, {@code structure});
      * appraisal ({@code documents}, {@code spread}, {@code analysis}, {@code rating}, {@code scoringApproval},
      * {@code validity}, {@code pricing}, {@code pricingExceptions}); review and sanction ({@code proposals},
-     * {@code commentary}, {@code decision}); documentation and release ({@code cad}, {@code perfection},
-     * {@code limits}, {@code disbursement}); monitoring ({@code covenants}, {@code schedules}, {@code mer},
+     * {@code commentary}, {@code decision}, the committee {@code round}); documentation and release
+     * ({@code cad}, {@code perfection}, {@code cpGates}, {@code limits}, {@code disbursement}); monitoring ({@code covenants}, {@code schedules}, {@code mer},
      * {@code collections}, {@code ratingReviews}); and the open {@code workItems}.</p>
      *
      * @param notStatedSections the names of the sections that read NOT_STATED (empty when every read answered)
@@ -57,6 +57,7 @@ public final class CaseViewDtos {
                            CaseSection proposals, CaseSection commentary, CaseSection pricingExceptions,
                            CaseSection schedules, CaseSection collections, CaseSection ratingReviews,
                            CaseSection structure, CaseSection validity, CaseSection scoringApproval,
-                           CaseSection perfection, List<String> notStatedSections) {
+                           CaseSection perfection, CaseSection cpGates, CaseSection round,
+                           List<String> notStatedSections) {
     }
 }
