@@ -59,7 +59,11 @@ public final class Dtos {
                                           double baseExpectedLoss, double stressedExpectedLoss,
                                           double incrementalLoss, double stressedLossPctOfCapital,
                                           boolean capitalBreach, List<SectorStressRow> sectors,
-                                          List<String> alerts) {
+                                          List<String> alerts,
+                                          String currency, String currencySource, String basis,
+                                          Map<String, Double> exposureByCurrency, int coveredExposureCount,
+                                          int excludedExposureCount, List<String> excludedExposures,
+                                          Map<String, Object> fxSnapshot, List<String> warnings) {
     }
 
     public record StressRequest(String shockedSector, Double pdMultiplier,
@@ -92,11 +96,22 @@ public final class Dtos {
                                          BandCounts bands, List<ConcentrationLine> lines) {
     }
 
-    /** Multi-dimensional concentration: every configured dimension + intersections. */
+    /**
+     * Multi-dimensional concentration: every configured dimension + intersections. Every amount
+     * ({@code totalExposure}, each line's exposure and limit, the breach text) is in {@code currency}, the
+     * currency the CONCENTRATION_LIMITS {@code capital_base} is stated in ({@code currencySource}); each EAD is
+     * converted into it at limit-service's governed FX before aggregating. An exposure with no governed rate is
+     * excluded ({@code excludedExposures}, {@code warnings}, {@code basis} FX_UNAVAILABLE). Each dimension's own
+     * {@code basis} (CAPITAL / PORTFOLIO) is its limit basis, unrelated to the top-level currency basis.
+     */
     public record MultiDimConcentrationView(String jurisdiction, double totalExposure, double capitalBase,
                                             int dimensionCount, int totalBreaches,
                                             List<ConcentrationDimension> dimensions,
-                                            List<String> breaches) {
+                                            List<String> breaches,
+                                            String currency, String currencySource, String basis,
+                                            Map<String, Double> exposureByCurrency, int coveredExposureCount,
+                                            int excludedExposureCount, List<String> excludedExposures,
+                                            Map<String, Object> fxSnapshot, List<String> warnings) {
     }
 
     /**
