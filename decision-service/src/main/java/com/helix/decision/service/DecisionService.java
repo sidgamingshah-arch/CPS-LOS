@@ -265,9 +265,9 @@ public class DecisionService {
                     + " route read its inputs (it was " + priorLabel(prior) + ", it is now " + priorLabel(now)
                     + ") — nothing was routed; route again on the current state");
         }
+        Map<String, CreditDecision> latestNow = latestDecisions(exposure.siblingState().keySet());
         for (Map.Entry<String, String> sib : exposure.siblingState().entrySet()) {
-            String current = siblingState(decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(sib.getKey())
-                    .orElse(null));
+            String current = siblingState(latestNow.get(sib.getKey()));
             if (!current.equals(sib.getValue())) {
                 throw ApiException.conflict("ROUTING_MOVED: the obligor aggregate of " + reference + " moved while"
                         + " this route read its inputs — sibling application " + sib.getKey() + "'s latest credit"
@@ -316,6 +316,16 @@ public class DecisionService {
     private static String priorLabel(PriorSnapshot p) {
         return p.id() == null ? "no decision"
                 : "decision #" + p.id() + " " + p.status() + " with " + p.localVotes() + " local vote(s)";
+    }
+
+    /** The latest decision of each reference (absent when it has none), from one query. */
+    private Map<String, CreditDecision> latestDecisions(java.util.Collection<String> references) {
+        Map<String, CreditDecision> out = new java.util.HashMap<>();
+        if (references == null || references.isEmpty()) return out;
+        for (CreditDecision d : decisions.findByApplicationReferenceInOrderByCreatedAtDescIdDesc(references)) {
+            out.putIfAbsent(d.getApplicationReference(), d);
+        }
+        return out;
     }
 
     /** A sibling's latest decision as the obligor aggregate read it: what {@link #persistRouted} re-checks. */
@@ -464,10 +474,16 @@ public class DecisionService {
             ev.put("note", "origination names no counterparty reference for " + reference
                     + " — there is no obligor to aggregate over");
         } else {
+            List<UpstreamClient.LoanApplicationRefDto> siblings = new ArrayList<>();
             for (UpstreamClient.LoanApplicationRefDto app : upstream.applicationsForCounterparty(counterpartyRef)) {
                 if (app == null || app.reference() == null || app.reference().equalsIgnoreCase(reference)) continue;
-                CreditDecision d = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(app.reference())
-                        .orElse(null);
+                siblings.add(app);
+            }
+            // Every sibling's latest decision in ONE local read — the state persistRouted re-checks.
+            Map<String, CreditDecision> latestBySibling =
+                    latestDecisions(siblings.stream().map(UpstreamClient.LoanApplicationRefDto::reference).toList());
+            for (UpstreamClient.LoanApplicationRefDto app : siblings) {
+                CreditDecision d = latestBySibling.get(app.reference());
                 siblingState.put(app.reference(), siblingState(d));
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("applicationReference", app.reference());
