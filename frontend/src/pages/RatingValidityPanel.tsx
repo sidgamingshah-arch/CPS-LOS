@@ -6,6 +6,11 @@
  * server says configured=false and the panel says NOT CONFIGURED · SKIPPED — no period is invented
  * here. Grade and PD are read-only copies of the confirmed rating: nothing on this panel moves them.
  *
+ * The validity read describes ONE rating — `ratingId`, the latest CONFIRMED rating — which is not
+ * always the rating on screen (an override re-opens the confirmation gate, so the row on screen can
+ * be a newer, unconfirmed one). The panel and the chip name the rating id and grade they apply to,
+ * and flag when that differs from the rating the caller shows (`ratingId` / `grade` props).
+ *
  * Writes (Risk Lab only — Company Rating mounts it readOnly):
  *  - Record review complete — optional note, a named human.
  *  - Grant exception — reason required; defer days capped by the policy's maxExceptionDays (the
@@ -16,9 +21,33 @@ import { ratingReview, fmt, type RatingValidity } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import {
-  Card, DeterministicBadge, ErrorState, GateButton, GradeBadge, HumanBadge, KeyValue, LoadingState,
-  Notice, RefusalNotice, StatusChip, Unchanged, useAction, useAsync,
+  Card, DegradedNotice, DeterministicBadge, ErrorState, GateButton, GradeBadge, HumanBadge, KeyValue, LoadingState,
+  NavLink, Notice, RefusalNotice, StatusChip, Unchanged, useAction, useAsync,
 } from "../ui";
+
+/** The rating the caller has on screen, to compare with the rating the validity read describes. */
+export type OnScreenRating = { ratingId?: number | null; grade?: string | null; label?: string };
+
+/**
+ * Whether the validity read describes a different rating than the one on screen: a different
+ * rating id, or a different grade. Null when nothing can be compared (no confirmed rating, or the
+ * caller names no rating).
+ */
+export function validityMismatch(v: RatingValidity | null | undefined, on?: OnScreenRating | null): string | null {
+  if (!v || !v.confirmed || !on) return null;
+  const idDiffers = on.ratingId != null && v.ratingId != null && on.ratingId !== v.ratingId;
+  const gradeDiffers = !!on.grade && !!v.grade && on.grade !== v.grade;
+  if (!idDiffers && !gradeDiffers) return null;
+  const theirs = `rating #${v.ratingId ?? "?"}${v.grade ? ` (grade ${v.grade})` : ""}`;
+  const ours = `${on.ratingId != null ? `rating #${on.ratingId}` : "the rating"}`
+    + `${on.grade ? ` (grade ${on.grade}${on.label ? `, ${on.label.toLowerCase()}` : ""})` : ""}`;
+  return `This validity applies to ${theirs}, the latest confirmed rating — not ${ours} shown on this screen.`;
+}
+
+/** "RATING #1 · A" — the rating a validity read describes. */
+function appliesTo(v: RatingValidity): string {
+  return `RATING #${v.ratingId ?? "?"}${v.grade ? ` · ${v.grade}` : ""}`;
+}
 
 /** Statuses on which a review is still open (a deferral or a completion is possible). */
 const OPEN_REVIEW = new Set(["DUE", "OVERDUE", "ESCALATED"]);
@@ -47,12 +76,16 @@ function PolicyChip({ v }: { v: RatingValidity }) {
   );
 }
 
-export function RatingValidityPanel({ reference, confirmer, ratingId, readOnly }: {
+export function RatingValidityPanel({ reference, confirmer, ratingId, grade, gradeLabel, readOnly }: {
   reference: string;
   /** The confirmer of the rating in force, when the caller knows it (the SoD pre-check). */
   confirmer?: string | null;
-  /** The id of the rating `confirmer` belongs to — the pre-check applies only when it matches. */
+  /** The id of the rating on screen (the one `confirmer` belongs to) — the SoD pre-check applies
+   *  only when it matches, and an id different from the validity read's is flagged. */
   ratingId?: number | null;
+  /** The grade on screen, and its state ("Proposed (pending approval)") — flagged when it differs. */
+  grade?: string | null;
+  gradeLabel?: string;
   readOnly?: boolean;
 }) {
   const { actor } = useApp();
@@ -86,6 +119,7 @@ export function RatingValidityPanel({ reference, confirmer, ratingId, readOnly }
   const used: number = it?.exceptionCount ?? 0;
   const remaining = limit == null ? null : Math.max(0, limit - used);
   const exhausted = remaining === 0;
+  const mismatch = validityMismatch(v, { ratingId, grade, label: gradeLabel });
 
   return (
     <Card title="Rating validity"
@@ -97,13 +131,20 @@ export function RatingValidityPanel({ reference, confirmer, ratingId, readOnly }
       </div>
 
       {v.confirmed && (
-        <div className="row mt-12">
+        <div className="row mt-12" data-validity-rating={v.ratingId ?? undefined}>
+          <span className="small muted">Applies to</span>
+          <span className="badge neutral nowrap">{appliesTo(v)}</span>
           <span className="small muted">Confirmed grade in force</span>
           <GradeBadge grade={v.grade ?? undefined} />
           <span className="small muted">PD</span>
           <span className="num">{v.pd != null ? fmt.pct(v.pd, 2) : "—"}</span>
           <DeterministicBadge label="OF RECORD" />
           <Unchanged label="OF RECORD · UNCHANGED" />
+        </div>
+      )}
+      {mismatch && (
+        <div className="mt-8">
+          <Notice kind="warn" title="Not the rating on screen"><span data-validity-mismatch="true">{mismatch}</span></Notice>
         </div>
       )}
 
@@ -185,6 +226,39 @@ export function RatingValidityPanel({ reference, confirmer, ratingId, readOnly }
         </div>
       )}
     </Card>
+  );
+}
+
+/**
+ * The validity chip for a deal that NAMES the rating it describes ("RATING #1 · A") and flags when
+ * that is not the rating on screen. The same read and the same states as governed.tsx's
+ * RatingValidityChip; a failed read degrades, never a guessed state.
+ */
+export function RatingValidityFor({ reference, onScreen }: { reference: string; onScreen?: OnScreenRating | null }) {
+  const q = useAsync(() => ratingReview.validity({ reference }), [reference]);
+  if (q.loading && !q.data) return <span className="badge neutral nowrap">VALIDITY …</span>;
+  if (q.error || !q.data) return <DegradedNotice source="Rating validity" error={q.error}>validity is not shown</DegradedNotice>;
+  const v = q.data;
+  let chip;
+  if (!v.configured) chip = <StatusChip status="NOT_CONFIGURED" label="NOT CONFIGURED · SKIPPED" title={v.note ?? undefined} />;
+  else if (!v.confirmed) chip = <StatusChip status="PENDING" label="NO CONFIRMED RATING" />;
+  else if (v.expired) chip = <StatusChip status="EXPIRED" label={`EXPIRED${v.dueDate ? ` · ${fmt.date(v.dueDate)}` : ""}`} />;
+  else if (v.rung) chip = <StatusChip status={v.rung} />;
+  else chip = (
+    <StatusChip status="ACTIVE" tone="ok"
+      label={`VALID UNTIL ${v.dueDate ? fmt.date(v.dueDate).toUpperCase() : "—"}${v.daysToExpiry != null ? ` · ${v.daysToExpiry} DAYS` : ""}`} />
+  );
+  const mismatch = validityMismatch(v, onScreen);
+  return (
+    <span className="governed-chip" data-chip="rating-validity" data-validity-rating={v.ratingId ?? undefined}>
+      <DeterministicBadge label="RATING VALIDITY" />
+      {v.confirmed && <span className="badge neutral nowrap">{appliesTo(v)}</span>}
+      {chip}
+      {/* tone override: the validity describes another rating than the one on screen */}
+      {mismatch && <StatusChip status="DIFFERS" label="NOT THE RATING ON SCREEN" tone="warn" title={mismatch} />}
+      <NavLink to="risklab" deal={reference} opts={{ focus: "tab:rating" }}>Risk Lab →</NavLink>
+      {mismatch && <Notice kind="warn"><span data-validity-mismatch="true">{mismatch}</span></Notice>}
+    </span>
   );
 }
 

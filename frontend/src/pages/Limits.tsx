@@ -9,6 +9,7 @@ import {
   TableScroll, Tabs, useAction, useAsync, useCanOpen, useCounterparty, useDeal, useDeals, useFocus,
 } from "../ui";
 import { CountryLimitsTab, DepartmentLimitsTab, FiTransactionsTab } from "./LimitsCountryFi";
+import { ReleaseStatusBlock, useReleaseStatus } from "./LimitReleaseStatus";
 
 /**
  * Limits (contract §12): the counterparty's multi-level limit tree of record, fungibility pools,
@@ -276,6 +277,9 @@ function TreeSection({ cif, cp }: { cif: string; cp: any }) {
           empty={{ title: `No limit tree for ${cif} yet`, sub: "Build it from an approved deal below." }}>
           {(t: any) => <TreeView tree={t} reload={reload} />}
         </AsyncState>
+        {/* The release posture is per DEAL (limit nodes carry no deal reference in this view), so it
+            is shown for the active deal when that deal belongs to this CIF. */}
+        {activeHere && <DealReleaseStatus reference={activeHere} reloadKey={tree.data} />}
       </Card>
       <Card title="Utilisation ledger" sub="Append-only — every UTILISE / RELEASE / RESERVE / REVERSAL recorded." right={<DeterministicBadge label="OF RECORD" />}>
         <AsyncState q={ledger} what="the utilisation ledger" isEmpty={(d) => d.length === 0}
@@ -284,6 +288,18 @@ function TreeSection({ cif, cp }: { cif: string; cp: any }) {
         </AsyncState>
       </Card>
     </>
+  );
+}
+
+/** limit-service's release-status for one deal: SANCTIONED / ACTIVE node counts and who released them. */
+function DealReleaseStatus({ reference, reloadKey }: { reference: string; reloadKey: unknown }) {
+  const q = useReleaseStatus(reference, [reloadKey]);
+  return (
+    <div className="mt-12">
+      <Panel title={`Release status · ${reference}`}>
+        <ReleaseStatusBlock reference={reference} q={q} />
+      </Panel>
+    </div>
   );
 }
 
@@ -359,7 +375,13 @@ function TreeView({ tree, reload }: { tree: any; reload: () => void }) {
                   )}
                   {n.interchangeableGroup && <> <Badge kind="info">{n.interchangeableGroup}</Badge></>}
                 </td>
-                <td><StatusChip status={n.status} /></td>
+                <td>
+                  {/* tone override: a SANCTIONED node is refused for utilisation until a named human
+                      releases it (release_required_for_utilisation) — not in the shared vocabulary */}
+                  {n.status === "SANCTIONED"
+                    ? <StatusChip status="SANCTIONED" tone="warn" label="SANCTIONED · AWAITING RELEASE" />
+                    : <StatusChip status={n.status} />}
+                </td>
                 <td>
                   {n.level > 0 && <NodeActions cif={tree.cif} node={n} base={base} reload={reload} />}
                 </td>

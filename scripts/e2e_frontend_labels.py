@@ -1341,6 +1341,149 @@ check("the live half exists: e2e/case_header.mjs compares the bar's data-amount 
       and 'data-amount={figure && figure.state === "STATED" ? String(figure.amount) : undefined}' in ui_src,
       "the browser check of the case header is missing, or the bar exposes no machine-readable figure")
 
+print("\n== 4j. rating / release / covenant truth: no proposed grade 'of record', no ungated release claim ==")
+# The prototype-alignment audit found three live UI-truth defects; every needle below fails on 56dbffd.
+# (1) The Decision Cockpit labelled an UNCONFIRMED CCC override "Grade of record" and never showed the
+#     AA the sanction approved (HLX-2026-BQS73W). An override re-opens the confirmation gate
+#     (RiskService.overrideRating sets confirmed=false), so the grade is "of record" only once confirmed.
+rg_src = read("pages/rating-grades.tsx")
+dc_src = FILES["pages/DecisionCockpit.tsx"]
+rl_src = FILES["pages/RiskLab.tsx"]
+rv_src = read("pages/RatingValidityPanel.tsx")
+check("rating-grades: a grade is 'of record' only when confirmed; otherwise 'Proposed (pending approval)'",
+      'if (rating?.confirmed) {\n    return { label: "Grade of record", status: "CONFIRMED"' in rg_src
+      and 'label: "Proposed (pending approval)",' in rg_src and "ofRecord: false," in rg_src,
+      "the current-grade label no longer follows rating.confirmed")
+check("rating-grades: the sanction grade is a DECIDED APPROVE / CONDITIONAL_APPROVE decision's own finalGrade",
+      'export const APPROVING_OUTCOMES = new Set(["APPROVE", "CONDITIONAL_APPROVE"]);' in rg_src
+      and 'return !!d && d.status === "DECIDED" && APPROVING_OUTCOMES.has(String(d.outcome ?? ""));' in rg_src
+      and 'label: "Approved at sanction", grade: gradeOf(sanction)' in rg_src
+      and 'label: "Routed for decision", grade: gradeOf(latest)' in rg_src,
+      "the sanction grade is not read from the decision of record")
+check("rating-grades: a decision read with no grade reads NOT STATED, never the rating's grade",
+      '<StatusChip status="NOT_STATED" label="NOT STATED" tone="neutral" title="The decision read carries no grade" />' in rg_src
+      and 'const gradeOf = (d: any) => (d?.finalGrade ? String(d.finalGrade) : null);' in rg_src,
+      "a missing decision grade would be filled from elsewhere")
+check("rating-grades: the three rows are model result, current (with state) and the decision's grade",
+      "[modelResultLabel(rating), <span data-grade=\"model\"><GradeBadge grade={rating?.modelGrade} /></span>]," in rg_src
+      and "[currentGrade(rating).label, <CurrentGradeValue rating={rating} />]," in rg_src
+      and "[s.label, <SanctionGradeValue s={s} />]," in rg_src,
+      "a grade row is missing")
+check("rating-grades: a proposed grade, or one that differs from the sanction, is said plainly",
+      'title={title}' in rg_src and '"The grade on screen is proposed, not of record"' in rg_src
+      and '"The grade of record differs from the grade approved at sanction"' in rg_src,
+      "the divergence notice is gone")
+check("Decision Cockpit: the unconfirmed grade is no longer labelled 'Grade of record' (rating card and decision bar)",
+      '["Grade of record", <GradeBadge grade={rating.finalGrade} />],' not in dc_src
+      and '["Grade of record", <GradeBadge grade={rating?.finalGrade} />],' not in dc_src
+      and '["Status", <StatusChip status={rating.confirmed ? "CONFIRMED" : "PENDING_CONFIRMATION"} />],' not in dc_src,
+      "the cockpit still calls finalGrade 'Grade of record' whatever its state")
+check("Decision Cockpit: the rating card shows the three grades, the divergence notice and the approved-at-sanction grade",
+      "<GradeTriad rating={rating} s={sanction} />" in dc_src and "export function GradeTriad(" in rg_src
+      and "<GradeDivergence rating={rating} s={sanction} />" in dc_src
+      and "sanctionGrade(sanctionOf(histA.data, decA.data), decA.data ?? null)" in dc_src
+      and "const histA = useDecisionHistory(reference);" in dc_src,
+      "the cockpit does not read the sanction of record")
+check("Decision Cockpit: the governance split and the decision bar follow the approval state",
+      'authLabel={cur && !cur.ofRecord ? "Proposed grade (pending approval) · pricing" : "Grade of record · pricing of record"}' in dc_src
+      and '["Routed on grade", d.finalGrade ? <GradeBadge grade={d.finalGrade} />' in dc_src
+      and "[rating ? currentGrade(rating).label : \"Grade of record\", rating ? <CurrentGradeValue rating={rating} />" in dc_src,
+      "the split or the decision bar still labels a proposed grade 'of record'")
+check("Risk Lab: the rating card shows model result / current (with state) / approved at sanction",
+      '<Stat label="Grade of record" value={<GradeBadge grade={rating.finalGrade} />} />' not in rl_src
+      and "<Stat label={currentGrade(rating).label} value={<CurrentGradeValue rating={rating} />} />" in rl_src
+      and "<Stat label={sanctionAt.label} value={<SanctionGradeValue s={sanctionAt} />} />" in rl_src
+      and "<Stat label={modelResultLabel(rating)} value={<GradeBadge grade={rating.modelGrade} />} />" in rl_src
+      and "const decisionHist = useDecisionHistory(ref);" in rl_src,
+      "Risk Lab still shows finalGrade as 'Grade of record'")
+check("validity names the rating id and grade it applies to, and flags a different rating on screen",
+      "export function validityMismatch(" in rv_src and "<span className=\"badge neutral nowrap\">{appliesTo(v)}</span>" in rv_src
+      and 'data-validity-mismatch="true"' in rv_src and "export function RatingValidityFor(" in rv_src
+      and "const mismatch = validityMismatch(v, { ratingId, grade, label: gradeLabel });" in rv_src,
+      "the validity panel / chip does not say which rating it describes")
+check("the cockpit's validity chip is the one that names its rating, fed the rating on screen",
+      "RatingValidityChip" not in dc_src and "<RatingValidityFor reference={reference}" in dc_src
+      and "onScreen={{ ratingId: rating.id ?? null, grade: rating.finalGrade ?? null, label: cur?.label }}" in dc_src
+      and "grade={rating?.finalGrade} gradeLabel={rating ? currentGrade(rating).label : undefined}" in rl_src,
+      "the validity chip still describes an unnamed rating")
+
+# (2) The CAD limit-release dialog said the release is what makes the line usable, but with
+#     limit-service's release_required_for_utilisation OFF (the default) the tree is built ACTIVE and
+#     an unreleased deal already passes utilisation validation. The text now follows release-status.
+cad_src = read("pages/Cad.tsx")
+lrs_src = read("pages/LimitReleaseStatus.tsx")
+lim_src = read("pages/Limits.tsx")
+dis_src = FILES["pages/Disbursement.tsx"]
+api_src2 = read("api.ts")
+check("CAD: the unconditional 'the line becomes utilisable' claims are gone (dialog, toast, notice, footnote)",
+      "Releasing activates this deal's limit nodes in limit-service so the line becomes utilisable." not in cad_src
+      and '"Limit release triggered — the line is utilisable in Limits"' not in cad_src
+      and "The deal&apos;s limit nodes are active." not in cad_src
+      and "feeds limit-service so the line becomes utilisable" not in cad_src,
+      "the CAD screen still claims the release makes the line usable whatever the limit pack says")
+check("CAD: the dialog body, the toast and the footnote follow the deal's release-status read",
+      "const releaseQ = useReleaseStatus(appRef, [view.data]);" in cad_src
+      and "body: <>{releaseMeaning(releaseQ.data, !!releaseQ.error, releaseQ.error)} Tick each attestation yourself.</>," in cad_src
+      and 'posture === "NOT_REQUIRED" ? "Limit release recorded for the audit trail — utilisation was not gated by it"' in cad_src
+      and "<ReleaseStatusBlock reference={c.applicationRef} q={releaseQ} />" in cad_src,
+      "the CAD dialog does not read the real release posture")
+check("release posture: SANCTIONED-built trees gate utilisation; ACTIVE-built ones do not; a failed read is UNKNOWN",
+      'if (failed || !rs) return "UNKNOWN";' in lrs_src and 'if (!rs.totalNodes) return "NO_TREE";' in lrs_src
+      and 'if (rs.releaseRequiredNodes > 0) return rs.awaitingRelease > 0 ? "REQUIRED_AWAITING" : "REQUIRED_RELEASED";' in lrs_src
+      and 'export const releaseGatesUtilisation = (p: ReleasePosture) => p === "REQUIRED_AWAITING" || p === "REQUIRED_RELEASED";' in lrs_src,
+      "the posture no longer follows releaseRequiredNodes / awaitingRelease")
+check("release meaning: required keeps the claim; not required says audit trail only, not gated under the current limit pack",
+      "The release is what makes the line usable." in lrs_src
+      and "Release is recorded for the audit trail. Utilisation is not gated by it under the current limit pack:" in lrs_src
+      and "this screen cannot say whether utilisation is gated by the release." in lrs_src,
+      "a posture sentence is missing")
+check("release facts: node status counts, releasedBy, and a release time the read does not carry is 'not stated'",
+      '<StatusChip key={s} status={s} tone={s === "SANCTIONED" ? "warn" : undefined}' in lrs_src
+      and '["Released by", rs.releasedBy.length ? rs.releasedBy.join(", ")' in lrs_src
+      and '["Released at", <span className="muted">not stated by the release-status read</span>],' in lrs_src,
+      "the release facts are not shown")
+check("release-status is read-only: the module calls only the release-status GET (the flag is an owner decision)",
+      "limits.releaseStatus(reference)" in lrs_src and "limits.build" not in lrs_src and "rulepack" not in lrs_src.lower()
+      and "call<LimitReleaseStatus>(`/limits/api/limits/by-application/${ref}/release-status`, \"GET\")," in api_src2
+      and "export type LimitReleaseStatus = {" in api_src2,
+      "the release-status read is missing, or the module writes")
+check("Limits and Disbursement show the deal's release status; Limits marks a SANCTIONED node awaiting release",
+      "{activeHere && <DealReleaseStatus reference={activeHere} reloadKey={tree.data} />}" in lim_src
+      and '<StatusChip status="SANCTIONED" tone="warn" label="SANCTIONED · AWAITING RELEASE" />' in lim_src
+      and "<LimitReleaseCard reference={reference} reloadKey={facs.data} />" in dis_src
+      and "<ReleaseStatusBlock reference={reference} q={q} />" in dis_src,
+      "Limits / Disbursement do not state the release posture")
+
+# (3) Covenants added after the deal's sanction (HLX-2026-BQS73W: three of four added after decision
+#     #1 was decided) were indistinguishable from the sanctioned ones. They are marked, never locked.
+cs_src = read("pages/covenant-sanction.tsx")
+cov_src = FILES["pages/Covenants.tsx"]
+ct_src = read("pages/CovenantTracking.tsx")
+check("covenant-sanction: 'added after sanction' is createdAt strictly after the sanction's decidedAt",
+      "if (!Number.isFinite(created) || !Number.isFinite(decided) || created <= decided) return null;" in cs_src
+      and "return { by: cov.createdBy ?? null, at: String(cov.createdAt), sanctionAt: String(sanction.decidedAt), decisionId: sanction.id ?? null };" in cs_src
+      and 'label="ADDED AFTER SANCTION"' in cs_src,
+      "the post-sanction test or the chip is gone")
+check("covenant-sanction: the chip names who added it, and the module neither locks nor writes",
+      '{a.by ? `by ${a.by}` : "added by — not stated"}{showDate ?' in cs_src
+      and "from \"../api\"" in cs_src and "import { fmt } from \"../api\";" in cs_src and "call<" not in cs_src,
+      "the chip no longer names the adder, or the module acts on the covenant")
+check("Covenants: the sanction of record is read and each covenant row shows when it was added and the chip",
+      "const sanction = useMemo(() => sanctionOf(hist.data), [hist.data]);" in cov_src
+      and "<AddedAfterSanctionChip a={afterSanction.get(Number(c.id)) ?? null} showDate={false} />" in cov_src
+      and 'key: "createdAt", header: "Added"' in cov_src
+      and "afterSanction={afterSanction} />" in cov_src,
+      "the covenants of record do not mark post-sanction additions")
+check("Covenants: the header no longer calls an unconfirmed grade 'grade of record'",
+      "`${covs.data.length} covenant(s) · grade of record ${grade ?? \"not rated\"}`" not in cov_src
+      and '"proposed grade (pending approval)" : "grade of record"' in cov_src,
+      "the covenants header still calls a proposed grade 'of record'")
+check("Covenant tracking and the Decision Cockpit mark a schedule / covenant added after sanction",
+      "<AddedAfterSanctionChip a={s.covenantId != null ? afterSanction?.get(Number(s.covenantId)) ?? null : null} />" in ct_src
+      and "<AddedAfterSanctionChip a={addedAfterSanction(c, sanctionDecision)} />" in dc_src
+      and "sanctionDecision={sanction.sanctioned ? sanction.decision : null}" in dc_src,
+      "tracking or the cockpit no longer marks post-sanction covenants")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1399,7 +1542,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 267   # case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 290   # rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172

@@ -1332,8 +1332,28 @@ export const srm = {
 };
 
 // ---- limit management ----
+/**
+ * GET /limits/api/limits/by-application/{ref}/release-status (LimitService.releaseStatus): the
+ * release posture of a deal's limit tree. `releaseRequiredNodes` > 0 only when the tree was built
+ * SANCTIONED because the limit pack's release_required_for_utilisation was on; with it off (the
+ * default) every node is built ACTIVE and utilisation is not gated by a release. `releasedBy` lists
+ * the distinct releasers; the read carries NO release timestamp.
+ */
+export type LimitReleaseStatus = {
+  applicationRef: string;
+  totalNodes: number;
+  releaseRequiredNodes: number;
+  awaitingRelease: number;
+  /** True only when release was required and nothing still awaits it. */
+  released: boolean;
+  byStatus: Record<string, number>;
+  releasedBy: string[];
+};
+
 export const limits = {
   build: (ref: string, actor: string) => call<any>(`/limits/api/limits/build/${ref}`, "POST", undefined, actor),
+  releaseStatus: (ref: string) =>
+    call<LimitReleaseStatus>(`/limits/api/limits/by-application/${ref}/release-status`, "GET"),
   view: (cif: string) => call<any>(`/limits/api/limits/view?cif=${cif}`, "GET"),
   exposure: (cif: string) => call<any>(`/limits/api/limits/${cif}/exposure`, "GET"),
   ledger: (cif: string) => call<any[]>(`/limits/api/limits/${cif}/ledger`, "GET"),

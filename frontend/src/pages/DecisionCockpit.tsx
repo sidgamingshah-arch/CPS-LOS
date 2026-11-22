@@ -2,7 +2,9 @@
  * Decision Cockpit — a read-first, single-screen decision surface for an approver.
  *
  * Everything a named human needs to decide a routed deal, on one page: the DoA authority, the
- * rating of record (grade / PD / LGD / EAD and the top factors), the RAROC pricing of record
+ * rating (grade / PD / LGD / EAD and the top factors — with the model result, the current grade AND
+ * its approval state, and the grade approved at sanction kept apart: an unconfirmed override reads
+ * "Proposed (pending approval)", never "of record"; see rating-grades.tsx), the RAROC pricing of record
  * (rate vs hurdle), the covenant posture, the relationship exposure (Customer-360), the
  * precedents, and the advisory credit summary — with the decision action bar.
  *
@@ -17,7 +19,10 @@ import { useMemo, type ReactNode } from "react";
 import { risk, decision, commentary, mis, ratingReview, fmt } from "../api";
 import { useApp } from "../app-context";
 import { AUTHORITY_RANK, authorityLabel, meetsAuthority, sameActor, sodReason } from "../authz";
-import { ChargePostureChip, CollectionsChip, CommitteeGateChip, RatingValidityChip, ReRateBanner } from "../governed";
+import { ChargePostureChip, CollectionsChip, CommitteeGateChip, ReRateBanner } from "../governed";
+import { RatingValidityFor } from "./RatingValidityPanel";
+import { CurrentGradeValue, GradeDivergence, GradeTriad, currentGrade, sanctionGrade, sanctionOf, useDecisionHistory } from "./rating-grades";
+import { AddedAfterSanctionChip, addedAfterSanction } from "./covenant-sanction";
 import {
   Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, GovSplit, GradeBadge, HumanBadge,
   KeyValue, LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RequireDeal, Stat, StatGrid, StatusChip,
@@ -85,6 +90,12 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
   const proposal = propA.data ?? null;
   const comments: any[] = commA.data ?? [];
   const validity = useAsync<any>(() => ratingReview.validity({ reference }), [reference]);
+  // The three grades kept apart (rating-grades.tsx): the model result, the current grade WITH its
+  // approval state, and the grade the sanction of record approved (decision history; the latest
+  // decision read stands in when the history cannot be read).
+  const histA = useDecisionHistory(reference);
+  const sanction = useMemo(() => sanctionGrade(sanctionOf(histA.data, decA.data), decA.data ?? null), [histA.data, decA.data]);
+  const cur = rating ? currentGrade(rating) : null;
 
   // Only a CONFIRMED commentary entry is the advisory credit view; drafts wait for a reviewer and a
   // rejected narrative is never presented as advice.
@@ -142,13 +153,24 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
               <span className="muted">No confirmed commentary or proposal yet. Decide on the figures of record on the right.</span>
             )
           }
-          authLabel="Grade of record · pricing of record"
-          unchangedLabel="OF RECORD · UNCHANGED"
+          // An unconfirmed grade is never labelled "of record" (an override re-opens the confirmation gate).
+          authLabel={cur && !cur.ofRecord ? "Proposed grade (pending approval) · pricing" : "Grade of record · pricing of record"}
+          unchangedLabel={cur && !cur.ofRecord ? "UNCHANGED BY THE ADVISORY VIEW" : "OF RECORD · UNCHANGED"}
+          authBadgeLabel={cur && !cur.ofRecord ? "DETERMINISTIC · PENDING APPROVAL" : "AUTHORITATIVE"}
           auth={
-            <div className="row">
-              <GradeBadge grade={rating?.finalGrade} />
-              <span className="muted">PD {rating ? fmt.pct(rating.pd, 2) : "—"}</span>
-              <span className="muted">Rate {pricing ? fmt.pct(pricing.recommendedRate, 2) : "—"}</span>
+            <div className="stack">
+              <div className="row">
+                {rating ? <CurrentGradeValue rating={rating} /> : <GradeBadge grade={undefined} />}
+                <span className="muted">PD {rating ? fmt.pct(rating.pd, 2) : "—"}</span>
+                <span className="muted">Rate {pricing ? fmt.pct(pricing.recommendedRate, 2) : "—"}</span>
+              </div>
+              {sanction.sanctioned && (
+                <div className="row small" data-grade="sanction-split">
+                  <span className="muted">{sanction.label}</span>
+                  {/* tone override: NOT_STATED is a missing value on the decision read, not a status */}
+                  {sanction.grade ? <GradeBadge grade={sanction.grade} /> : <StatusChip status="NOT_STATED" label="NOT STATED" tone="neutral" />}
+                </div>
+              )}
             </div>
           }
         />
@@ -157,16 +179,15 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
 
       {/* ── rating · pricing · exposure ── */}
       <div className="grid cols-3">
-        <Card title="Risk rating" right={<DeterministicBadge label="OF RECORD" />}>
+        <Card title="Risk rating" right={<DeterministicBadge label={cur && !cur.ofRecord ? "DETERMINISTIC · PENDING APPROVAL" : "OF RECORD"} />}>
           {ratingRead ?? (!rating ? (
             <EmptyState glyph="◴" title="Not rated yet" sub="The rating of record is produced in Risk Lab."
               action={<NavLink to="risklab" kind="chip">Open Risk Lab →</NavLink>} />
           ) : (
             <div className="stack">
-              <KeyValue items={[
-                ["Grade of record", <GradeBadge grade={rating.finalGrade} />],
-                ["Model grade", <GradeBadge grade={rating.modelGrade} />],
-                ["Status", <StatusChip status={rating.confirmed ? "CONFIRMED" : "PENDING_CONFIRMATION"} />],
+              {/* Model result · current / proposed (with its approval state) · approved at sanction. */}
+              <GradeTriad rating={rating} s={sanction} />
+              <KeyValue keyPrefix="cockpit-rating" items={[
                 ["PD", fmt.pct(rating.pd, 2)],
                 ["LGD", fmt.pct(rating.lgd, 2)],
                 ["EAD", fmt.money(rating.ead, ccy)],
@@ -180,7 +201,10 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
                     { key: "contribution", header: "Contribution", align: "right", render: (f) => fmt.num(f.contribution, 1) },
                   ]} />
               )}
-              <RatingValidityChip reference={reference} />
+              <GradeDivergence rating={rating} s={sanction} />
+              {histA.error && <DegradedNotice source="Decision history" error={histA.error}>the sanction grade is read from the latest decision only</DegradedNotice>}
+              <RatingValidityFor reference={reference}
+                onScreen={{ ratingId: rating.id ?? null, grade: rating.finalGrade ?? null, label: cur?.label }} />
             </div>
           ))}
         </Card>
@@ -213,7 +237,7 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
         </Card>
       </div>
 
-      <CovenantsCard covsA={covsA} testsA={testsA} />
+      <CovenantsCard covsA={covsA} testsA={testsA} sanctionDecision={sanction.sanctioned ? sanction.decision : null} />
 
       {/* ── credit summary (advisory) ── */}
       <Card title="Credit summary"
@@ -304,8 +328,13 @@ function ExposureCard({ q, reference, ccy }: { q: AsyncResult<any>; reference: s
   );
 }
 
-function CovenantsCard({ covsA, testsA }: { covsA: AsyncResult<any[]>; testsA: AsyncResult<any[]> }) {
+function CovenantsCard({ covsA, testsA, sanctionDecision }: {
+  covsA: AsyncResult<any[]>; testsA: AsyncResult<any[]>;
+  /** The sanction of record; a covenant created after its decidedAt is marked ADDED AFTER SANCTION. */
+  sanctionDecision: any | null;
+}) {
   const covs = covsA.data ?? [];
+  const postSanction = covs.filter((c: any) => addedAfterSanction(c, sanctionDecision) != null).length;
   const tests = testsA.data ?? [];
   const breaches = tests.filter((t: any) => t && t.passed === false);
   const loading = (covsA.loading && !covsA.data) || (testsA.loading && !testsA.data);
@@ -327,11 +356,20 @@ function CovenantsCard({ covsA, testsA }: { covsA: AsyncResult<any[]>; testsA: A
             ) : (
               <DataTable minimal={covs.length <= 12} id="cockpit-covenants" rows={covs} rowKey={(c: any) => String(c.id)}
                 columns={[
-                  { key: "metric", header: "Metric" },
+                  {
+                    key: "metric", header: "Metric", render: (c: any) => (
+                      <div>{c.metric}<AddedAfterSanctionChip a={addedAfterSanction(c, sanctionDecision)} /></div>
+                    ),
+                  },
                   { key: "test", header: "Test", nowrap: true, value: (c: any) => `${c.operator} ${c.threshold}`, render: (c: any) => <span className="mono">{c.operator} {c.threshold}</span> },
                   { key: "testFrequency", header: "Frequency", render: (c: any) => humanize(c.testFrequency) },
                   { key: "breachSeverity", header: "Severity", render: (c: any) => <StatusChip status={c.breachSeverity} /> },
                 ]} />
+            )}
+            {postSanction > 0 && (
+              <Notice kind="warn" title={`${postSanction} covenant(s) added after the sanction of record`}>
+                The approver did not sanction them; they are marked above and in <NavLink to="covenants">Covenants</NavLink>.
+              </Notice>
             )}
             {breaches.length > 0 && (
               <>
@@ -439,7 +477,12 @@ function DecisionBar({ reference, deal, decA, rating, pricing }: {
               ["Deal", <span className="ref">{reference}</span>],
               ["Counterparty", deal.counterpartyName ?? "—"],
               ["Required authority", authorityLabel(d.requiredAuthority)],
-              ["Grade of record", <GradeBadge grade={rating?.finalGrade} />],
+              // The grade the decision was ROUTED on (the decision record's own grade) — then the
+              // rating's current grade with its approval state, never "of record" while unconfirmed.
+              ["Routed on grade", d.finalGrade ? <GradeBadge grade={d.finalGrade} />
+                // tone override: NOT_STATED is a missing value on the decision read, not a status
+                : <StatusChip status="NOT_STATED" label="NOT STATED" tone="neutral" />],
+              [rating ? currentGrade(rating).label : "Grade of record", rating ? <CurrentGradeValue rating={rating} /> : <GradeBadge grade={undefined} />],
               ["Recommended rate", pricing ? fmt.pct(pricing.recommendedRate, 2) : "—"],
               ["RAROC vs hurdle", pricing ? `${fmt.pct(pricing.raroc, 2)} vs ${fmt.pct(pricing.hurdleRaroc, 2)}` : "—"],
               ["Recorded as", <span className="ref">{actor}</span>],

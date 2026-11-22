@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fmt, tracking } from "../api";
 import { useApp } from "../app-context";
 import { sodReason } from "../authz";
+import { AddedAfterSanctionChip, type AfterSanction } from "./covenant-sanction";
 import {
   AsyncState, Button, Card, DataTable, DeterministicBadge, GateButton, HumanBadge, Notice, Panel, RefusalNotice,
   StatusChip, humanize, useAction, useAsync, type Tone,
@@ -27,11 +28,14 @@ export function ScheduleStatus({ status }: { status?: string | null }) {
 const RELIEF_STATUSES = ["BREACHED", "OVERDUE"];
 const isoToday = () => new Date().toISOString().slice(0, 10);
 
-export default function CovenantTracking({ reference, focusSchedule, onFocusHandled }: {
+export default function CovenantTracking({ reference, focusSchedule, onFocusHandled, afterSanction }: {
   reference: string;
   /** A schedule id from {focus schedule:<id>} — selected and scrolled into view once loaded. */
   focusSchedule?: string | null;
   onFocusHandled?: () => void;
+  /** Covenant id → its post-sanction addition (covenant-sanction.tsx), computed by the caller from
+   *  the covenants read and the sanction of record; a schedule of such a covenant is marked. */
+  afterSanction?: Map<number, AfterSanction>;
 }) {
   const ctx = useApp();
   const list = useAsync(() => tracking.list(reference), [reference]);
@@ -168,7 +172,14 @@ export default function CovenantTracking({ reference, focusSchedule, onFocusHand
             rowClassName={(s) => (s.id === selected ? "is-selected" : undefined)}
             onRowClick={(s) => setSelected(s.id)}
             columns={[
-              { key: "metric", header: "Metric", render: (s) => <b>{s.metric}</b> },
+              {
+                key: "metric", header: "Metric", render: (s) => (
+                  <div>
+                    <b>{s.metric}</b>
+                    <AddedAfterSanctionChip a={s.covenantId != null ? afterSanction?.get(Number(s.covenantId)) ?? null : null} />
+                  </div>
+                ),
+              },
               { key: "testFrequency", header: "Frequency", render: (s) => humanize(s.testFrequency) },
               {
                 key: "currentDueDate", header: "Next due", nowrap: true, render: (s) => (
