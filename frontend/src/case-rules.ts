@@ -23,10 +23,16 @@ import type { StageKey } from "./case-stages";
 
 /* ================================================================== facts */
 
-/** A read's outcome. 404 = none yet; skipped = gated off on purpose (not read). */
+/**
+ * A read's outcome. 404 = none yet; skipped = gated off on purpose (not read).
+ *
+ * From the server case view (GET /decision/api/case/{ref}): a section's NOT_STATED is `failed` with the
+ * server's own reason, its NONE is `none` (with the server's reason), and an OK section's `notStated`
+ * entries ("field: why") ride on the ok fact — a field the source did not state is never filled in.
+ */
 export type Fact<T> =
-  | { s: "ok"; v: T }
-  | { s: "none" }
+  | { s: "ok"; v: T; notStated?: string[] }
+  | { s: "none"; reason?: string }
   | { s: "failed"; error: string }
   | { s: "loading" }
   | { s: "skipped"; why: "PRE_SANCTION" | "NOT_COMMITTEE" | "NOT_PENDING" };
@@ -35,7 +41,7 @@ export type CaseSource =
   | "deal" | "decision" | "summary" | "validity" | "tasks" | "envelope" | "structure" | "counterparty"
   | "documents" | "analysis" | "proposals" | "commentary" | "pricingExceptions" | "round" | "scoringApproval"
   | "cad" | "release" | "drawdowns" | "perfection" | "cpGates" | "covenants" | "schedules" | "mer"
-  | "collections" | "ratingReviews";
+  | "collections" | "ratingReviews" | "structureLock" | "financialsLock";
 
 /** What each source is, as the frame's DegradedNotice and a NOT STATED detail name it. */
 export const SOURCE_LABEL: Record<CaseSource, string> = {
@@ -48,6 +54,7 @@ export const SOURCE_LABEL: Record<CaseSource, string> = {
   perfection: "the security perfection cases", cpGates: "the conditions-precedent gate", covenants: "the covenants of record",
   schedules: "the covenant test schedules", mer: "the MER items", collections: "the collections cases",
   ratingReviews: "the rating reviews",
+  structureLock: "the structure lock verdict (origination)", financialsLock: "the financials lock verdict (origination)",
 };
 
 export type DealFact = { reference: string; status: string | null; counterpartyRef: string | null; counterpartyName: string | null };
@@ -71,6 +78,11 @@ export type SummaryFact = {
   rating: RatingFact | null;
   capital: { rwa: number | null; capitalRequired: number | null } | null;
   pricing: { raroc: number | null; hurdleRaroc: number | null; belowHurdle: boolean | null } | null;
+  /**
+   * Set when the source states no capital at all (the case view carries no capital section): `capital` is
+   * then null for "not stated", never for "not projected", and this is the reason.
+   */
+  capitalNotStated?: string;
 };
 export type ValidityFact = { confirmed: boolean; configured: boolean; dueDate: string | null; expired: boolean };
 export type TaskFact = {
@@ -99,6 +111,11 @@ export type CadFact = {
   mandatoryTotal: number | null; mandatoryResolved: number | null;
   pendingDeviations: { id: number; status: string }[] | null;
   viewError: string | null;
+  /**
+   * The pending (PENDING_L1 / PENDING_L2) deviations COUNTED by the source when it does not list them (the
+   * case view's cad.latest.pendingDeviations): `pendingDeviations` is then null and no id is invented.
+   */
+  pendingDeviationCount?: number | null;
 };
 export type ReleasePostureFact = "UNKNOWN" | "NO_TREE" | "REQUIRED_AWAITING" | "REQUIRED_RELEASED" | "NOT_REQUIRED";
 export type ReleaseFact = {
@@ -109,18 +126,57 @@ export type ReleaseFact = {
 export type DrawdownFact = {
   id: number; drawdownNo: number | null; status: string; facilityRef: string | null; amount: number | null; currency: string | null;
   requestedBy: string | null; authorizedBy: string | null; milestoneSequence: number | null;
+  /** Fields the source did not state for this drawdown ("authorizedBy: why"): a null there is "not stated", not "nobody". */
+  notStated?: string[];
 };
 export type PerfectionFact = { total: number; byStatus: Record<string, number> };
-export type CpGateFact = { facilityRef: string; canDrawdown: boolean | null; mandatoryOpen: number | null; mandatoryTotal: number | null; blockers: { code: string; title: string }[] };
+export type CpGateFact = {
+  facilityRef: string; canDrawdown: boolean | null; mandatoryOpen: number | null; mandatoryTotal: number | null; blockers: { code: string; title: string }[];
+  /** The blockers COUNTED by the source when it does not list their codes (the case view's cpGates.gates[].blockerCount). */
+  blockerCount?: number | null;
+};
 export type CpGatesFact = { gates: CpGateFact[]; notRead: number; failed: { facilityRef: string; error: string }[] };
-export type CovenantsFact = { count: number; addedAfterSanction: number; changedAfterSanction: number };
+export type CovenantsFact = {
+  count: number; addedAfterSanction: number; changedAfterSanction: number;
+  /** Why added / changed after sanction could not be compared (no approving decision of record, history unread): the two counts are then 0 by absence, not by comparison. */
+  afterSanctionNotStated?: string;
+  /** The covenant ids the source compared as added / changed after the approving decision of record (the case view). */
+  addedIds?: number[]; changedIds?: number[];
+};
 export type ScheduleFact = { id: number; status: string; dueDate: string | null };
 export type MerFact = { id: number; status: string; owner: string | null; itemType: string | null; dueDate: string | null };
 export type CollectionsFact = { id: number; status: string; assignedTo: string | null };
 export type RatingReviewFact = { id: number; status: string; dueDate: string | null };
 
 /**
- * Every fact the case state reads (§5.2). Shaped so a server CaseView (§13) can fill it 1:1.
+ * Origination's OWN verdict of one of the deal's two write locks (GET /origination/api/applications/{ref}/locks,
+ * quoted by the case view's deal section as structureLock / financialsLock / lockReasons / lockBasis): whether a
+ * structure (facility / collateral / sublimit) or financials (spread, override, doc-intel population) write would
+ * be refused NOW, in the write guards' own words. Never re-derived here.
+ */
+export type LockFact = {
+  locked: boolean;
+  /** The guards' own refusal texts for THIS lock (a FINANCIALS_LOCKED reason is the financials lock's; every other is the structure lock's). */
+  reasons: string[];
+  /** OPEN · STATUS · DECISION · STATUS_AND_DECISION (LockVerdict.basis). */
+  basis: string | null;
+};
+
+/**
+ * A list the source COUNTED by status but did not list row by row (the case view counts covenant schedules,
+ * collections cases and rating reviews, and quotes only the latest drawdown). The rules count from it and
+ * never invent a row; absent when the list fact holds every row (the per-endpoint reads).
+ */
+export type TallyFact = { total: number; byStatus: Record<string, number>; listed: string };
+export type CountedSource = "schedules" | "collections" | "ratingReviews" | "drawdowns" | "mer";
+
+/** How the facts were read: ONE case-view read, or the per-endpoint reads (the fallback), with why. */
+export type CaseReadPath = { kind: "CASE_VIEW" | "FAN_OUT"; text: string };
+
+/**
+ * Every fact the case state reads (§5.2). Shaped so a server CaseView (§13) can fill it 1:1 — case-view-facts.ts
+ * does, from GET /decision/api/case/{ref}; the optional additions below are what that read carries beyond (locks)
+ * or below (counts instead of rows) the per-endpoint reads.
  */
 export type CaseFacts = {
   ref: string;
@@ -149,6 +205,14 @@ export type CaseFacts = {
   mer: Fact<MerFact[]>;
   collections: Fact<CollectionsFact[]>;
   ratingReviews: Fact<RatingReviewFact[]>;
+  /** Origination's structure lock verdict (the case view); absent on the per-endpoint path, which does not read it. */
+  structureLock?: Fact<LockFact>;
+  /** Origination's financials lock verdict (the case view); absent on the per-endpoint path. */
+  financialsLock?: Fact<LockFact>;
+  /** Per source: the counts the source stated where its list fact holds fewer rows (the case view). */
+  counted?: Partial<Record<CountedSource, TallyFact>>;
+  /** Which read path produced these facts (named on the hub's "Derived from" line). */
+  via?: CaseReadPath;
 };
 
 const PRE: Fact<never> = { s: "skipped", why: "PRE_SANCTION" };
@@ -212,6 +276,51 @@ const MER_OPEN: ReadonlySet<string> = new Set(["OPEN", "SUBMITTED", "OVERDUE", "
 const RREV_ATTN: ReadonlySet<string> = new Set(["OVERDUE", "ESCALATED"]);
 const RREV_OPEN: ReadonlySet<string> = new Set(["DUE", "OVERDUE", "ESCALATED"]);
 const TASK_OPEN: ReadonlySet<string> = new Set(["OPEN", "ASSIGNED"]);
+const RELEASED_DD: ReadonlySet<string> = new Set(["RELEASED"]);
+
+/** The source's own "field: why" entry for a field of an ok fact it did not state (the case view's notStated), or null. */
+export function gapOf(fact: Fact<unknown> | undefined, field: string): string | null {
+  if (!fact || fact.s !== "ok" || !fact.notStated) return null;
+  return fact.notStated.find((x) => x === field || x.startsWith(`${field}:`)) ?? null;
+}
+type StatusRow = { status: string | null };
+const rowsOf = (f: CaseFacts, src: CountedSource): StatusRow[] => (ok(f[src] as Fact<StatusRow[]>) ?? []) as StatusRow[];
+/** Rows of `src` whose status is in `set` that its list fact actually holds. */
+function listedIn(f: CaseFacts, src: CountedSource, set: ReadonlySet<string>): number {
+  return rowsOf(f, src).filter((x) => set.has(up(x.status))).length;
+}
+/**
+ * How many rows of `src` have a status in `set`: the source's own counts when it counted rather than listed
+ * them (f.counted), else its list's rows. Never more than the source stated.
+ */
+export function countIn(f: CaseFacts, src: CountedSource, set: ReadonlySet<string>): number {
+  const t = f.counted?.[src];
+  if (!t) return listedIn(f, src, set);
+  return Object.entries(t.byStatus).reduce((a, [k, n]) => a + (set.has(up(k)) && typeof n === "number" ? n : 0), 0);
+}
+/** How many rows `src` has in all (its counts' total when counted, else its list's length). */
+export function totalIn(f: CaseFacts, src: CountedSource): number {
+  const t = f.counted?.[src];
+  return t ? t.total : rowsOf(f, src).length;
+}
+/** Pending CAD deviations: the listed ones, else the source's count, else 0 (an unread list states none). */
+function pendingDevCount(cad: CadFact): number {
+  return cad.pendingDeviations ? cad.pendingDeviations.length : cad.pendingDeviationCount ?? 0;
+}
+/** The refusal code a guard's text opens with ("STRUCTURE_LOCKED: …" → STRUCTURE_LOCKED), or null. */
+function codeOf(reason: string | null | undefined): string | null {
+  const m = /^([A-Z][A-Z0-9_]{3,}):/.exec(String(reason ?? ""));
+  return m ? m[1] : null;
+}
+/**
+ * The reason a lock quotes. Origination lists each lock's reasons status half first, then decision half
+ * (LockVerdict.reasons): a routed deal under a DECISION basis quotes the decision half (the last); otherwise
+ * the one opening with the lock's code (`prefer`), else the first.
+ */
+function lockReason(l: LockFact, prefer: string, routed = false): string {
+  if (routed && /DECISION/.test(up(l.basis)) && l.reasons.length) return l.reasons[l.reasons.length - 1];
+  return l.reasons.find((r) => codeOf(r) === prefer) ?? l.reasons[0] ?? "origination states no reason";
+}
 
 /* ================================================================== stage state (§5.4) */
 
@@ -285,14 +394,42 @@ function authorityText(a: string | null | undefined) { return human(a) || "the r
 function stage1(f: CaseFacts, d: DecisionFact | null): StageState {
   if (failed(f.decision)) return notStated("request", ["decision"], f);
   if (loading(f.decision)) return st("request", "LOADING", "READING", "Reading the case", ["decision"]);
-  if (d && isRouted(d)) {
-    const n = d.facilityCount;
+  // Origination's own structure lock verdict (the case view). Absent on the per-endpoint path, where the lock
+  // is the routing rule; failed, the routing rule still stands and the gap is named.
+  const lk = ok(f.structureLock);
+  const lockGap = failed(f.structureLock) ? ` The structure lock verdict is not stated: ${f.structureLock.error}.` : "";
+  const lockSrc: CaseSource[] = f.structureLock ? ["structureLock"] : [];
+  const routed = !!d && isRouted(d);
+  const n = d?.facilityCount ?? null;
+  const asRouted = !routed ? "" : n == null
+    ? "; the decision states no facility count (a legacy row)"
+    : n === 0 ? "; routed with no proposed facility (the requested amount)" : `; ${plural(n, "main-line facility", "main-line facilities")} as routed`;
+  if (routed && (!lk || lk.locked)) {
+    const reason = lk ? lockReason(lk, "STRUCTURE_LOCKED", true) : null;
     return st("request", "DONE", "DONE · LOCKED",
-      `Routed for approval: the structure locked with routing (STRUCTURE_LOCKED after routing)${n == null
-        ? "; the decision states no facility count (a legacy row)"
-        : n === 0 ? "; routed with no proposed facility (the requested amount)" : `; ${plural(n, "main-line facility", "main-line facilities")} as routed`}.`,
-      ["decision"], { code: "STRUCTURE_LOCKED" });
+      `${reason ? `Structure locked after routing — ${reason}` : "Routed for approval: the structure locked with routing (STRUCTURE_LOCKED after routing)"}${asRouted}.${lockGap}`,
+      ["decision", ...lockSrc], { code: codeOf(reason) ?? "STRUCTURE_LOCKED" });
   }
+  if (routed && lk && !lk.locked) {
+    // Routed, yet origination states the structure open again (a DECIDED REFER does not lock): rework is allowed.
+    return st("request", "DONE", "DONE",
+      `Structure open again: origination's lock verdict reads ${human(lk.basis) || "OPEN"} after decision #${d!.id ?? "—"} ${human(d!.status)}${d!.outcome ? ` ${human(d!.outcome)}` : ""}${asRouted} — rework, then re-route.`,
+      ["decision", "structureLock"]);
+  }
+  const base = stage1Envelope(f);
+  if (!lk?.locked) return lockGap ? { ...base, detail: `${base.detail}${lockGap}` } : base;
+  // Not routed, yet a structure write is refused now (the deal's status is past PRICING): quoted, never assumed.
+  const reason = lockReason(lk, "STRUCTURE_LOCKED");
+  const code = codeOf(reason) ?? "STRUCTURE_LOCKED";
+  if (base.status === "DONE") return { ...base, label: "DONE · LOCKED", detail: `${base.detail} Structure locked — ${reason}`, code, sources: [...base.sources, "structureLock"] };
+  if (base.status === "IN_PROGRESS") {
+    return st("request", "BLOCKED", "BLOCKED", `No proposed facility, and a structure write is refused now — ${reason}`, [...base.sources, "structureLock"], { code });
+  }
+  return { ...base, detail: `${base.detail} Structure locked — ${reason}`, sources: [...base.sources, "structureLock"] };
+}
+
+/** Stage 1 from the deal envelope (not routed, or the per-endpoint path's routed-legacy fall-through). */
+function stage1Envelope(f: CaseFacts): StageState {
   if (failed(f.envelope)) return notStated("request", ["envelope"], f);
   const env = ok(f.envelope);
   if (!env) return st("request", "LOADING", "READING", "Reading the case", ["envelope"]);
@@ -315,17 +452,35 @@ function stage2(f: CaseFacts, d: DecisionFact | null): StageState {
   if (failed(f.decision)) return notStated("evidence", ["decision"], f);
   if (failed(f.analysis) || failed(f.summary)) return notStated("evidence", ["analysis", "summary"], f);
   if (loading(f.decision) || loading(f.analysis) || loading(f.summary)) return st("evidence", "LOADING", "READING", "Reading the case", ["analysis", "summary"]);
+  const sum = ok(f.summary);
+  const priced = !!sum?.pricing;
+  // Origination's own financials lock verdict (the case view); absent on the per-endpoint path (the routing rule).
+  const fl = ok(f.financialsLock);
+  const lockGap = failed(f.financialsLock) ? ` The financials lock verdict is not stated: ${f.financialsLock.error}.` : "";
+  const routed = !!d && isRouted(d);
+  if (routed && (!fl || fl.locked)) {
+    const reason = fl ? lockReason(fl, "FINANCIALS_LOCKED", true) : null;
+    return st("evidence", "DONE", "DONE · LOCKED",
+      `${reason ? `Financials locked — ${reason}` : "The financials of record locked with routing (FINANCIALS_LOCKED once past PRICING or routed)"}${priced ? "" : "; no pricing of record — pricing is not a routing precondition"}.${lockGap}`,
+      ["decision", "analysis", "summary", ...(f.financialsLock ? ["financialsLock" as CaseSource] : [])], { code: codeOf(reason) ?? "FINANCIALS_LOCKED" });
+  }
+  // Not routed — or routed while origination states the financials open again (a DECIDED REFER): the record decides.
+  const base = stage2Work(f);
+  if (!fl?.locked) return lockGap ? { ...base, detail: `${base.detail}${lockGap}` } : base;
+  const reason = lockReason(fl, "FINANCIALS_LOCKED");
+  return base.status === "DONE"
+    ? { ...base, label: "DONE · LOCKED", detail: `${base.detail} Financials locked — ${reason}`, code: codeOf(reason) ?? "FINANCIALS_LOCKED", sources: [...base.sources, "financialsLock"] }
+    : { ...base, detail: `${base.detail} Financials locked — ${reason}`, sources: [...base.sources, "financialsLock"] };
+}
+
+/** Stage 2 from the spread, rating, capital and pricing records (an open financials lock). */
+function stage2Work(f: CaseFacts): StageState {
   const ana = ok(f.analysis);
   const sum = ok(f.summary);
   const rating = sum?.rating ?? null;
   const priced = !!sum?.pricing;
   const periods = ana?.periods ?? 0;
   const docs = ok(f.documents)?.count ?? 0;
-  if (d && isRouted(d)) {
-    return st("evidence", "DONE", "DONE · LOCKED",
-      `The financials of record locked with routing (FINANCIALS_LOCKED once past PRICING or routed)${priced ? "" : "; no pricing of record — pricing is not a routing precondition"}.`,
-      ["decision", "analysis", "summary"], { code: "FINANCIALS_LOCKED" });
-  }
   if (ana && ana.simulatedCells > 0 && !ana.spreadConfirmed) {
     return st("evidence", "BLOCKED", "BLOCKED",
       `SIMULATED_SPREAD: a spread holding a SIMULATED cell can never be confirmed (${plural(ana.simulatedCells, "simulated cell")}).`,
@@ -348,7 +503,8 @@ function stage2(f: CaseFacts, d: DecisionFact | null): StageState {
       ? `Rating ${rating.finalGrade ?? "—"} pending approval${rating.requiredAuthority ? ` at ${human(rating.requiredAuthority)}` : ""}; routing refuses an unconfirmed rating.`
       : `Rating ${rating.finalGrade ?? "—"} not confirmed: routing refuses an unconfirmed rating.`;
     if (pending && rating.requiredAuthority) waitingOn = human(rating.requiredAuthority);
-  } else if (!sum?.capital) detail = "Rating confirmed; no capital projection yet.";
+  } else if (!sum?.capital && sum?.capitalNotStated) detail = `Rating confirmed; not priced yet. Whether capital is projected is not stated (${sum.capitalNotStated}).`;
+  else if (!sum?.capital) detail = "Rating confirmed; no capital projection yet.";
   else detail = "Capital projected; not priced yet.";
   return st("evidence", "IN_PROGRESS", waitingOn ? `IN PROGRESS · WAITING ON ${waitingOn.toUpperCase()}` : "IN PROGRESS", detail,
     ["documents", "analysis", "summary"], waitingOn ? { waitingOn } : {});
@@ -403,7 +559,11 @@ function stage4(f: CaseFacts, d: DecisionFact | null, sanctioned: boolean, decli
   const status = up(cad.status);
   if (CAD_OPEN.has(status)) {
     const mand = cad.mandatoryTotal != null ? `${cad.mandatoryResolved ?? 0} of ${cad.mandatoryTotal} mandatory resolved` : "mandatory items not stated (the case view could not be read)";
-    const dev = (cad.pendingDeviations ?? []).map((x) => `waiver #${x.id} awaiting level ${up(x.status) === "PENDING_L2" ? 2 : 1}`);
+    const dev = cad.pendingDeviations
+      ? cad.pendingDeviations.map((x) => `waiver #${x.id} awaiting level ${up(x.status) === "PENDING_L2" ? 2 : 1}`)
+      : cad.pendingDeviationCount
+        ? [`${plural(cad.pendingDeviationCount, "waiver / deviation", "waivers / deviations")} awaiting approval (counted by the case view; ids and levels not listed)`]
+        : [];
     return st("release", "IN_PROGRESS", "IN PROGRESS", `CAD case #${cad.id} ${human(status)}: ${[mand, ...dev].join("; ")}.`, ["cad"]);
   }
   if (status === "COMPLETED") return st("release", "IN_PROGRESS", "IN PROGRESS", `CAD case #${cad.id} COMPLETED: checklist complete, limit release not yet triggered.`, ["cad"]);
@@ -431,10 +591,11 @@ export type Attention = { what: string; n: number }[];
 /** What needs attention in monitoring (each count from its own record). */
 export function monitoringAttention(f: CaseFacts): Attention {
   const out: Attention = [];
-  const sched = (ok(f.schedules) ?? []).filter((x) => SCHED_ATTN.has(up(x.status))).length;
-  const mer = (ok(f.mer) ?? []).filter((x) => MER_ATTN.has(up(x.status))).length;
-  const coll = (ok(f.collections) ?? []).filter((x) => COLL_OPEN.has(up(x.status))).length;
-  const rrev = (ok(f.ratingReviews) ?? []).filter((x) => RREV_ATTN.has(up(x.status))).length;
+  // Each from its own record: the listed rows, or — where the source counted rather than listed (the case view) — its counts.
+  const sched = f.schedules.s === "ok" ? countIn(f, "schedules", SCHED_ATTN) : 0;
+  const mer = f.mer.s === "ok" ? countIn(f, "mer", MER_ATTN) : 0;
+  const coll = f.collections.s === "ok" ? countIn(f, "collections", COLL_OPEN) : 0;
+  const rrev = f.ratingReviews.s === "ok" ? countIn(f, "ratingReviews", RREV_ATTN) : 0;
   if (sched) out.push({ what: sched === 1 ? "COVENANT TEST BREACHED / OVERDUE" : "COVENANT TESTS BREACHED / OVERDUE", n: sched });
   if (mer) out.push({ what: mer === 1 ? "MER ITEM OVERDUE / ESCALATED" : "MER ITEMS OVERDUE / ESCALATED", n: mer });
   if (coll) out.push({ what: coll === 1 ? "OPEN COLLECTIONS CASE" : "OPEN COLLECTIONS CASES", n: coll });
@@ -457,7 +618,8 @@ function stage5(f: CaseFacts, sanctioned: boolean, declined: boolean, released: 
     return st("monitoring", "BLOCKED", `ATTENTION · ${attn.map((x) => `${x.n} ${x.what}`).join(" · ")}`,
       `${plural(total, "item")} need attention: ${attn.map((x) => `${x.n} ${x.what.toLowerCase()}`).join("; ")}.`, [...srcs, "ratingReviews"], { code: "ATTENTION" });
   }
-  const obligations = (ok(f.schedules)?.length ?? 0) + (ok(f.mer)?.length ?? 0) + (ok(f.collections)?.length ?? 0) + (ok(f.covenants)?.count ?? 0);
+  const obligations = (f.schedules.s === "ok" ? totalIn(f, "schedules") : 0) + (f.mer.s === "ok" ? totalIn(f, "mer") : 0)
+    + (f.collections.s === "ok" ? totalIn(f, "collections") : 0) + (ok(f.covenants)?.count ?? 0);
   if (released || obligations > 0) {
     return st("monitoring", "IN_PROGRESS", "IN PROGRESS", "Monitoring continues while the facility is live; nothing is overdue.", srcs);
   }
@@ -482,7 +644,7 @@ function pillOf(f: CaseFacts, stages: StageState[], d: DecisionFact | null, cont
     const post: CaseSource[] = ["cad", "release", "drawdowns"];
     const postFailed = post.filter((s) => failed(f[s] as Fact<unknown>));
     if (postFailed.length) return pill("NOT_STATED", "Case status not stated", "neutral", `Not stated: ${postFailed.map((s) => SOURCE_LABEL[s]).join("; ")} could not be read`);
-    if ((ok(f.drawdowns) ?? []).some((x) => up(x.status) === "RELEASED")) return pill("DRAWN", "Drawn · monitoring", "ok");
+    if (f.drawdowns.s === "ok" && countIn(f, "drawdowns", RELEASED_DD) > 0) return pill("DRAWN", "Drawn · monitoring", "ok");
     if (by("release").status === "DONE") return pill("RELEASED_NOT_DRAWN", "Facility released · not drawn", "ok");
     const cad = ok(f.cad), rel = ok(f.release);
     if (cad && up(cad.status) === "LIMIT_RELEASED" && rel?.posture === "REQUIRED_AWAITING") return pill("RELEASE_AWAITING", "Release recorded · nodes awaiting release", "warn");
@@ -516,7 +678,14 @@ function readinessRows(f: CaseFacts, stages: StageState[], d: DecisionFact | nul
     { k: "Counterparty KYC", v: cp?.kycStatus ? human(cp.kycStatus) : "NOT STATED", source: "counterparty", note: "KYC is not a routing precondition in this deployment (audit CR-07)" },
     { k: "Group", v: cp ? (cp.groupId != null && cp.groupId !== "" ? `tagged #${cp.groupId}` : "not tagged") : "NOT STATED", source: "counterparty" },
   ];
-  if (routed) reqFacts.push({ k: "Locked", v: `since routing (${dateOf(d!.createdAt)})`, source: "decision" });
+  const lk = f.structureLock;
+  if (lk?.s === "ok") {
+    // Origination's own verdict (the case view), quoted with the guards' reasons.
+    reqFacts.push({ k: "Locked", v: lk.v.locked ? `${routed ? `since routing (${dateOf(d!.createdAt)})` : "yes"} · ${human(lk.v.basis) || "basis not stated"}` : `no · ${human(lk.v.basis) || "OPEN"}`,
+      source: "structureLock", note: lk.v.reasons.join(" ") || undefined });
+  } else if (lk?.s === "failed") {
+    reqFacts.push({ k: "Locked", v: "NOT STATED", source: "structureLock", note: lk.error });
+  } else if (routed) reqFacts.push({ k: "Locked", v: `since routing (${dateOf(d!.createdAt)})`, source: "decision" });
   const s1 = by("request");
   const req = s1.status === "LOADING" ? row("request", "LOADING", "Reading the case", reqFacts)
     : s1.status === "NOT_STATED" ? row("request", "NOT_STATED", s1.detail, reqFacts)
@@ -530,16 +699,24 @@ function readinessRows(f: CaseFacts, stages: StageState[], d: DecisionFact | nul
   const evFacts: ReadinessFact[] = [
     { k: "Spread", v: ana ? `${plural(ana.periods, "period")} · ${ana.spreadConfirmed ? "CONFIRMED" : "DRAFT"}${ana.simulatedCells ? ` · ${ana.simulatedCells} SIMULATED` : ""}` : failed(f.analysis) ? "NOT STATED" : "no spread", source: "analysis" },
     { k: "Rating", v: rating ? `${rating.finalGrade ?? "—"} · ${rating.confirmed ? "confirmed" : "not confirmed"}${rating.approvalStatus ? ` · ${human(rating.approvalStatus)}` : ""}` : failed(f.summary) ? "NOT STATED" : "not rated", source: "summary" },
-    { k: "Capital", v: sum?.capital ? "projected" : failed(f.summary) ? "NOT STATED" : "not projected", source: "summary" },
+    { k: "Capital", v: sum?.capital ? "projected" : failed(f.summary) || sum?.capitalNotStated ? "NOT STATED" : "not projected", source: "summary", note: sum?.capital ? undefined : sum?.capitalNotStated },
     { k: "Pricing of record", v: sum?.pricing ? (sum.pricing.belowHurdle === true ? "BELOW_HURDLE" : sum.pricing.belowHurdle === false ? "MEETS_HURDLE" : "priced · hurdle not stated") : failed(f.summary) ? "NOT STATED" : "not priced", source: "summary" },
     { k: "Pending concessions", v: f.pricingExceptions.s === "ok" ? String(pendingConcessions) : f.pricingExceptions.s === "failed" ? "NOT STATED" : "—", source: "pricingExceptions" },
     { k: "Rating staleness", v: "checked by routing, not here", source: "rule", note: "RATING_STALE is checked by routing, not here" },
   ];
+  const fl = f.financialsLock;
+  if (fl?.s === "ok") {
+    evFacts.push({ k: "Financials lock", v: fl.v.locked ? `locked · ${human(fl.v.basis) || "basis not stated"}` : `open · ${human(fl.v.basis) || "OPEN"}`,
+      source: "financialsLock", note: fl.v.reasons.join(" ") || undefined });
+  } else if (fl?.s === "failed") evFacts.push({ k: "Financials lock", v: "NOT STATED", source: "financialsLock", note: fl.error });
   const s2 = by("evidence");
   let ev: ReadinessRow;
   if (s2.status === "LOADING") ev = row("evidence", "LOADING", "Reading the case", evFacts);
   else if (s2.status === "NOT_STATED") ev = row("evidence", "NOT_STATED", s2.detail, evFacts);
-  else if (routed || (ana?.spreadConfirmed && rating?.confirmed)) ev = row("evidence", "MET", routed ? s2.detail : "Spread and rating confirmed: what routing requires.", evFacts);
+  // Routed locks the financials — unless origination's own verdict states them open again (a DECIDED REFER).
+  else if ((routed && !(fl?.s === "ok" && !fl.v.locked)) || (ana?.spreadConfirmed && rating?.confirmed)) {
+    ev = row("evidence", "MET", routed && !(fl?.s === "ok" && !fl.v.locked) ? s2.detail : "Spread and rating confirmed: what routing requires.", evFacts);
+  }
   else if (ana && ana.simulatedCells > 0 && !ana.spreadConfirmed) ev = row("evidence", "BLOCKED", s2.detail, evFacts, "SIMULATED_SPREAD");
   else if (!ana?.spreadConfirmed) ev = row("evidence", "NOT_MET", "SPREAD_NOT_CONFIRMED: routing refuses an unconfirmed spread.", evFacts, "SPREAD_NOT_CONFIRMED");
   else ev = row("evidence", "NOT_MET", "Routing refuses an unconfirmed rating.", evFacts);
@@ -551,7 +728,8 @@ function readinessRows(f: CaseFacts, stages: StageState[], d: DecisionFact | nul
     { k: "Authority", v: d && routed ? `${authorityText(d.requiredAuthority)} · ${d.decisionMode ? human(d.decisionMode) : "LEGACY · SINGLE SIGNATORY"}${d.committeeMode ? ` · quorum ${d.quorumRequired ?? "not stated"}` : ""}` : "—", source: "decision" },
     { k: "Decided", v: d && up(d.status) === "DECIDED" ? `${d.decidedBy ?? "by —"} · ${dateOf(d.decidedAt)}` : "—", source: "decision" },
     { k: "Grade at sanction", v: sanctioned ? (d?.finalGrade ?? "NOT STATED") : "—", source: "decision" },
-    { k: "Conditions", v: d && routed ? `${d.conditions ?? 0}` : "—", source: "decision", note: "free text — not structured conditions precedent" },
+    { k: "Conditions", v: d && routed ? (gapOf(f.decision, "conditions") ? "NOT STATED" : `${d.conditions ?? 0}`) : "—", source: "decision",
+      note: (d && routed && gapOf(f.decision, "conditions")) || "free text — not structured conditions precedent" },
     { k: "Credit proposal", v: props ? (props.count ? `latest v${props.latestVersion ?? props.count}` : "none") : failed(f.proposals) ? "NOT STATED" : "—", source: "proposals", note: "the decision records no proposal version" },
     { k: "Commentary", v: comm ? `${comm.byStatus.CONFIRMED ?? 0} confirmed · ${comm.byStatus.DRAFT ?? 0} draft` : failed(f.commentary) ? "NOT STATED" : "—", source: "commentary" },
   ];
@@ -570,14 +748,17 @@ function readinessRows(f: CaseFacts, stages: StageState[], d: DecisionFact | nul
   const cad = ok(f.cad), rel = ok(f.release), perf = ok(f.perfection), gates = ok(f.cpGates), dds = ok(f.drawdowns) ?? [];
   const relFacts: ReadinessFact[] = [
     { k: "Sanctioned", v: sanctioned ? `decision #${d?.id ?? "—"} · ${dateOf(d?.decidedAt)}` : contradiction ? "NOT STATED" : "no", source: "decision" },
-    { k: "Documentation complete", v: cad ? `CAD case #${cad.id} ${human(cad.status)}${cad.mandatoryTotal != null ? ` · ${cad.mandatoryResolved ?? 0} of ${cad.mandatoryTotal} mandatory resolved` : ""}${(cad.pendingDeviations ?? []).length ? ` · ${(cad.pendingDeviations ?? []).length} deviation(s) pending` : ""}` : failed(f.cad) ? "NOT STATED" : f.cad.s === "none" ? "no CAD case" : "—", source: "cad" },
+    { k: "Documentation complete", v: cad ? `CAD case #${cad.id} ${human(cad.status)}${cad.mandatoryTotal != null ? ` · ${cad.mandatoryResolved ?? 0} of ${cad.mandatoryTotal} mandatory resolved` : ""}${pendingDevCount(cad) ? ` · ${pendingDevCount(cad)} deviation(s) pending` : ""}` : failed(f.cad) ? "NOT STATED" : f.cad.s === "none" ? "no CAD case" : "—", source: "cad" },
     { k: "Security perfection", v: perf ? (perf.total ? Object.entries(perf.byStatus).map(([k, n]) => `${n} ${human(k)}`).join(" · ") : "no perfection case") : failed(f.perfection) ? "NOT STATED" : "—", source: "perfection", note: "the perfection gate is off unless the DOA_MATRIX pack sets perfectionRequired — no seeded pack does" },
     { k: "Release recorded", v: cad && up(cad.status) === "LIMIT_RELEASED" ? `yes${rel?.releasedBy.length ? ` · by ${rel.releasedBy.join(", ")}` : ""}` : cad ? "no" : "—", source: "cad" },
     { k: "Available to draw", v: rel ? (rel.posture === "NO_TREE" ? "no limit tree" : rel.posture === "UNKNOWN" ? "NOT STATED" : `ACTIVE ${rel.active} of ${rel.totalNodes} nodes${rel.posture === "NOT_REQUIRED" ? " · built ACTIVE — drawable before release" : rel.posture === "REQUIRED_AWAITING" ? ` · ${rel.awaitingRelease} still SANCTIONED: utilisation refused` : ""}`) : failed(f.release) ? "NOT STATED" : "—", source: "release", note: rel?.meaning },
     { k: "CP gate", v: gates ? (gates.gates.length ? gates.gates.map((g) => `${g.facilityRef}: ${g.mandatoryOpen ?? "?"} of ${g.mandatoryTotal ?? "?"} open · ${g.canDrawdown === true ? "can draw" : g.canDrawdown === false ? "gate shut" : "not stated"}`).join("; ") + (gates.notRead ? ` · ${gates.notRead} more not read` : "") : "no facility") : failed(f.cpGates) ? "NOT STATED" : "—", source: "cpGates" },
     { k: "Drawn", v: f.drawdowns.s === "ok" ? (() => {
       const rel2 = dds.filter((x) => up(x.status) === "RELEASED");
-      if (!rel2.length) return "no released drawdown";
+      const released = countIn(f, "drawdowns", RELEASED_DD);
+      if (!released) return "no released drawdown";
+      // Counted, not all listed (the case view quotes only the latest drawdown): a partial sum is never shown as the total.
+      if (released > rel2.length) return `${released} released · amounts not stated (the case view quotes only the latest drawdown)`;
       const byCcy = new Map<string, number>();
       for (const x of rel2) if (x.amount != null && x.currency) byCcy.set(x.currency, (byCcy.get(x.currency) ?? 0) + x.amount);
       return `${rel2.length} released${byCcy.size ? ` · ${[...byCcy.entries()].map(([c, a]) => `${c} ${a}`).join(" · ")}` : ""}`;
@@ -642,6 +823,12 @@ export function deriveCase(f: CaseFacts): CaseState {
   if (rel) from("release", `release posture ${rel.posture}`);
   const deal = ok(f.deal);
   if (deal?.status) from("request", `deal status ${up(deal.status)} (a fact, not the pill)`);
+  const sl = ok(f.structureLock), fl = ok(f.financialsLock);
+  if (sl || fl) {
+    from("request", `origination lock verdict: structure ${sl ? (sl.locked ? "LOCKED" : "OPEN") : "NOT STATED"} · financials ${fl ? (fl.locked ? "LOCKED" : "OPEN") : "NOT STATED"}${(sl ?? fl)?.basis ? ` (${(sl ?? fl)!.basis})` : ""}`);
+  }
+  // The read path (one case-view read, or the per-endpoint fallback and why), tagged with the active stage; it names no record.
+  if (f.via) from(active, f.via.text);
   return {
     stages, active, pill: pillOf(f, stages, d, contradiction, failedList),
     readiness: readinessRows(f, stages, d, sanctioned, declined, contradiction),
@@ -789,7 +976,13 @@ export function nextSteps(f: CaseFacts, cs: CaseState): NbaStep[] {
         { focus: "tab:rating" }));
     }
     if (rating?.confirmed && !sum?.capital) {
-      add(step(10, "capital", "evidence", "Project capital on the confirmed rating", "workspace", conv(["RISK"], "Credit analyst", "capital projection is not role-gated server-side"), { focus: "section:capital" }));
+      // A source that states no capital (the case view) leaves this step to the record: pricing of record implies a
+      // capital projection (risk-service prices only on one), and without pricing the step says what is not stated.
+      if (!(sum?.capitalNotStated && sum?.pricing)) {
+        add(step(10, "capital", "evidence", sum?.capitalNotStated
+          ? "Project capital on the confirmed rating if it is not projected yet, then price — the case view does not state the capital projection"
+          : "Project capital on the confirmed rating", "workspace", conv(["RISK"], "Credit analyst", "capital projection is not role-gated server-side"), { focus: "section:capital" }));
+      }
     }
     if (sum?.capital && !sum?.pricing) {
       add(step(11, "price", "evidence", "Price the deal (RAROC pricing of record)", "pricinglab", conv(["RISK"], "Credit analyst", "pricing is not role-gated server-side")));
@@ -847,13 +1040,18 @@ export function nextSteps(f: CaseFacts, cs: CaseState): NbaStep[] {
         also.push(step(19, "deviationApproval", "release", `Decide waiver / deviation #${x.id} (${human(x.status)})`, "cad",
           conv(["CREDIT", "CAD"], "Credit / CAD approver (raiser ≠ approver, L1 ≠ L2)", "verify a role gate"), { focus: `case:${cad.id}`, ref: { cadCaseId: cad.id } }));
       }
+      if (!cad.pendingDeviations && cad.pendingDeviationCount) {
+        // Counted, not listed (the case view): one step for the CAD case, no invented deviation id.
+        also.push(step(19, "deviationApproval", "release", `Decide the ${plural(cad.pendingDeviationCount, "pending waiver / deviation", "pending waivers / deviations")} on CAD case #${cad.id}`, "cad",
+          conv(["CREDIT", "CAD"], "Credit / CAD approver (raiser ≠ approver, L1 ≠ L2)", "verify a role gate"), { focus: `case:${cad.id}`, ref: { cadCaseId: cad.id } }));
+      }
       if (CAD_OPEN.has(cs4)) {
         const unresolved = cad.mandatoryTotal != null ? cad.mandatoryTotal - (cad.mandatoryResolved ?? 0) : null;
         if (unresolved == null || unresolved > 0) {
           add(step(20, "workChecklist", "release", "Work the CAD checklist", "cad",
             { kind: "PROTECTED_ACTION", roles: ROLE_SETS.CAD_ITEM_UPDATE, label: "CAD operations", basis: "PROTECTED_ACTION CAD_ITEM_UPDATE, a soft gate (CadService.java:577-586)" },
             { focus: `case:${cad.id}`, ref: { cadCaseId: cad.id } }));
-        } else if (!(cad.pendingDeviations ?? []).length) {
+        } else if (!pendingDevCount(cad)) {
           add(step(21, "completeCad", "release", "Complete the CAD checklist", "cad",
             { kind: "CAD_CHECKER", roles: ROLE_SETS.CAD_CHECKER, label: "CAD checker, not a maker of the case", basis: "CAD_CHECKER_ROLES (CadService.java:84)",
               excludes: [{ actor: cad.createdBy, why: "You opened this CAD case; a maker of the case may not complete it (SoD)" }] },
@@ -869,8 +1067,7 @@ export function nextSteps(f: CaseFacts, cs: CaseState): NbaStep[] {
             excludes: [{ actor: cad.createdBy, why: "You opened this CAD case; a maker of the case may not release it (SoD)" }] },
           { focus: `case:${cad.id}`, ref: { cadCaseId: cad.id } }));
       }
-      const dds = ok(f.drawdowns) ?? [];
-      if (cs4 === "LIMIT_RELEASED" && f.drawdowns.s === "ok" && dds.length === 0) {
+      if (cs4 === "LIMIT_RELEASED" && f.drawdowns.s === "ok" && totalIn(f, "drawdowns") === 0) {
         add(step(24, "requestDrawdown", "release", "Request the first drawdown", "disbursement",
           { kind: "PROTECTED_ACTION", roles: ROLE_SETS.DISBURSEMENT_REQUEST, label: "Credit operations", basis: "PROTECTED_ACTION DISBURSEMENT_REQUEST (ProtectedAction.java:18)" },
           rel?.posture === "REQUIRED_AWAITING" ? { blockedBy: { code: "REQUIRED_AWAITING", text: `${rel.awaitingRelease} of ${rel.totalNodes} nodes are still SANCTIONED: utilisation is refused` } } : {}));
@@ -882,14 +1079,29 @@ export function nextSteps(f: CaseFacts, cs: CaseState): NbaStep[] {
         { kind: "PROTECTED_ACTION", roles: ROLE_SETS.DISBURSEMENT_AUTHORIZE, label: "Credit officer", basis: "PROTECTED_ACTION DISBURSEMENT_AUTHORIZE (ProtectedAction.java:21)",
           excludes: [{ actor: x.requestedBy, why: "You requested this drawdown; the requester may not authorise it (SoD)" }] },
         { focus: x.facilityRef ? `facility:${x.facilityRef}` : undefined, ref: { drawdownId: x.id, facilityRef: x.facilityRef },
-          ...(gate && gate.canDrawdown === false ? { blockedBy: { code: "CP_GATE", text: `the server's CP gate for ${gate.facilityRef} reads shut (${gate.mandatoryOpen ?? "?"} of ${gate.mandatoryTotal ?? "?"} mandatory open${gate.blockers[0] ? `; ${gate.blockers[0].code}` : ""})` } } : {}) }));
+          ...(gate && gate.canDrawdown === false ? { blockedBy: { code: "CP_GATE", text: `the server's CP gate for ${gate.facilityRef} reads shut (${gate.mandatoryOpen ?? "?"} of ${gate.mandatoryTotal ?? "?"} mandatory open${gate.blockers[0] ? `; ${gate.blockers[0].code}` : gate.blockerCount ? `; ${plural(gate.blockerCount, "blocker")}, codes not listed by the case view` : ""})` } } : {}) }));
     }
     for (const x of (ok(f.drawdowns) ?? []).filter((y) => up(y.status) === "AUTHORIZED")) {
+      // A source that does not name the authoriser (the case view) cannot rule them out: the label says so; the server refuses them.
+      const authoriserUnknown = !x.authorizedBy && !!x.notStated?.some((g) => g.startsWith("authorizedBy"));
       add(step(26, "releaseDrawdown", "release", `Release drawdown #${x.drawdownNo ?? x.id}`, "disbursement",
-        { kind: "PROTECTED_ACTION", roles: ROLE_SETS.DISBURSEMENT_RELEASE, label: "Treasury operations", basis: "PROTECTED_ACTION DISBURSEMENT_RELEASE (ProtectedAction.java:22)",
+        { kind: "PROTECTED_ACTION", roles: ROLE_SETS.DISBURSEMENT_RELEASE,
+          label: authoriserUnknown ? "Treasury operations (neither the requester nor the authoriser — the case view does not name the authoriser)" : "Treasury operations",
+          basis: "PROTECTED_ACTION DISBURSEMENT_RELEASE (ProtectedAction.java:22)",
           excludes: [{ actor: x.requestedBy, why: "You requested this drawdown; the requester may not release it (SoD)" },
             { actor: x.authorizedBy, why: "You authorised this drawdown; the authoriser may not release it (SoD)" }] },
         { focus: x.facilityRef ? `facility:${x.facilityRef}` : undefined, ref: { drawdownId: x.id, facilityRef: x.facilityRef } }));
+    }
+    // Counted, not listed (the case view quotes only the latest drawdown): one step for the rest, no invented drawdown.
+    const moreDraft = f.counted?.drawdowns ? countIn(f, "drawdowns", new Set(["DRAFT"])) - listedIn(f, "drawdowns", new Set(["DRAFT"])) : 0;
+    if (moreDraft > 0) {
+      add(step(25, "authorizeDrawdown", "release", `Authorise the ${plural(moreDraft, "other DRAFT drawdown", "other DRAFT drawdowns")} (counted by the case view)`, "disbursement",
+        { kind: "PROTECTED_ACTION", roles: ROLE_SETS.DISBURSEMENT_AUTHORIZE, label: "Credit officer (not the requester of each)", basis: "PROTECTED_ACTION DISBURSEMENT_AUTHORIZE (ProtectedAction.java:21)" }));
+    }
+    const moreAuth = f.counted?.drawdowns ? countIn(f, "drawdowns", new Set(["AUTHORIZED"])) - listedIn(f, "drawdowns", new Set(["AUTHORIZED"])) : 0;
+    if (moreAuth > 0) {
+      add(step(26, "releaseDrawdown", "release", `Release the ${plural(moreAuth, "other AUTHORIZED drawdown", "other AUTHORIZED drawdowns")} (counted by the case view)`, "disbursement",
+        { kind: "PROTECTED_ACTION", roles: ROLE_SETS.DISBURSEMENT_RELEASE, label: "Treasury operations (neither the requester nor the authoriser of each)", basis: "PROTECTED_ACTION DISBURSEMENT_RELEASE (ProtectedAction.java:22)" }));
     }
   }
 
@@ -914,6 +1126,25 @@ export function nextSteps(f: CaseFacts, cs: CaseState): NbaStep[] {
   for (const x of (ok(f.ratingReviews) ?? []).filter((y) => RREV_OPEN.has(up(y.status)))) {
     post.push(step(30, "ratingReview", "monitoring", `Rating review #${x.id} is ${human(x.status)}`, "risklab",
       conv(["RISK", "CREDIT"], "Credit analyst / credit officer", "rating review completion"), { focus: "tab:rating", ref: { itemId: x.id } }));
+  }
+  // Counted, not listed (the case view counts schedules, collections cases and rating reviews by status): one step
+  // per source for the rows it counted, on the owning screen without a record focus — never an invented id.
+  const more = (src: CountedSource, set: ReadonlySet<string>) => (f.counted?.[src] && (f[src] as Fact<unknown>).s === "ok" ? countIn(f, src, set) - listedIn(f, src, set) : 0);
+  const nSched = more("schedules", SCHED_ATTN);
+  if (nSched > 0) {
+    post.push(step(27, "covenantBreach", "monitoring", `${plural(nSched, "covenant test is", "covenant tests are")} BREACHED / OVERDUE (counted by the case view)`, "covenants",
+      conv(["RELATIONSHIP", "CREDIT"], "Relationship manager / credit officer", "covenant remediation is human-gated")));
+  }
+  const nColl = more("collections", COLL_OPEN);
+  if (nColl > 0) {
+    post.push(step(29, "collectionsCase", "monitoring", `Work the ${plural(nColl, "open collections case", "open collections cases")} (counted by the case view)`, "workspace",
+      { kind: "PROTECTED_ACTION", roles: ROLE_SETS.COLLECTIONS_UPDATE, label: "Collections operations (the case view does not name an assignee)", basis: "PROTECTED_ACTION COLLECTIONS_UPDATE (ProtectedAction.java:36)" },
+      { focus: "section:collections" }));
+  }
+  const nRrev = more("ratingReviews", RREV_OPEN);
+  if (nRrev > 0) {
+    post.push(step(30, "ratingReview", "monitoring", `${plural(nRrev, "rating review is", "rating reviews are")} DUE / OVERDUE / ESCALATED (counted by the case view)`, "risklab",
+      conv(["RISK", "CREDIT"], "Credit analyst / credit officer", "rating review completion"), { focus: "tab:rating" }));
   }
   // OPEN MER items (not yet overdue) go to "also" only.
   const merOpen: NbaStep[] = mers.filter((y) => MER_OPEN.has(up(y.status)) && !MER_ATTN.has(up(y.status)))

@@ -12,6 +12,11 @@
  * role), resolveNavMode (collections → case, per-actor precedence), the stage partition (75 registry keys
  * + 5 hubs, each exactly once) and the "no runtime import" rule on the two pure files.
  *
+ * Section 4 covers the ONE-read path: case-view-facts.ts maps the server case view (GET /decision/api/case/{ref},
+ * built here exactly as decision CaseViewService answers it) into CaseFacts — NOT_STATED sections, NONE sections,
+ * fields the view does not carry, the origination lock verdict, counts instead of rows — and the fallback path
+ * (the per-endpoint facts, named as such).
+ *
  * Exit 0 when every case passes and at least MIN_CASES ran; 1 otherwise.
  */
 import fs from "fs";
@@ -391,6 +396,263 @@ t("case landing: home by default, the master's caseLanding when stated, home for
   RS.resolveWorkspace("rm.user", ["RM"], {}).caseLanding === "home" && RS.resolveWorkspace("rm.user", ["RM"], ov).caseLanding === "stage-request"
   && RS.resolveWorkspace("demo.user", ["RM"], {}).caseLanding === "home" && RS.resolveWorkspace("demo.user", ["RM"], {}).landing === "dashboard");
 t("module landing unchanged: portfolio.manager → dashboard, rm.user → home", RS.resolveWorkspace("p", ["PORTFOLIO"], {}).landing === "dashboard" && RS.resolveWorkspace("r", ["RM"], {}).landing === "home");
+
+/* ================================================================== 4. the case view → CaseFacts, and the fallback */
+console.log("\n== 4. the case view (GET /decision/api/case/{ref}) → CaseFacts (case-view-facts.ts), locks, counts, the fallback ==");
+const CV = await import(path.join(SRC, "case-view-facts.ts"));
+{
+  const src = fs.readFileSync(path.join(SRC, "case-view-facts.ts"), "utf8");
+  const runtime = [...src.matchAll(/^import (?!type )[\s\S]*?from "([^"]+)";/gm)].map((m) => m[1]);
+  t("case-view-facts.ts: its one runtime import is the dependency-free case-rules.ts (API shapes are import type)",
+    JSON.stringify(runtime) === JSON.stringify(["./case-rules.ts"]), JSON.stringify(runtime));
+}
+// The injected React-module helpers (LimitReleaseStatus.tsx releasePosture / releaseMeaning), mirrored for node.
+const posture = (rs) => (!rs ? "UNKNOWN" : !rs.totalNodes ? "NO_TREE" : rs.releaseRequiredNodes > 0 ? (rs.awaitingRelease > 0 ? "REQUIRED_AWAITING" : "REQUIRED_RELEASED") : "NOT_REQUIRED");
+const DEPS = { releasePosture: posture, releaseMeaning: (rs) => `meaning of ${posture(rs)}` };
+// CaseViewDtos.CaseSection, as CaseViewService builds each one.
+const sOK = (facts, notStated = []) => ({ state: "OK", sources: ["GET /x/api/y"], reason: null, facts, notStated });
+const sNONE = (reason) => ({ state: "NONE", sources: ["GET /x/api/y"], reason, facts: null, notStated: [] });
+const sNS = (reason) => ({ state: "NOT_STATED", sources: ["GET /x/api/y"], reason, facts: null, notStated: [] });
+const STRUCT_STATUS = "Deal HLX-T is APPROVED — the facility / collateral / sublimit structure is frozen after the structuring phase";
+const FIN_STATUS = "FINANCIALS_LOCKED: deal HLX-T is APPROVED — financials are locked past PRICING.";
+const STRUCT_DEC = "STRUCTURE_LOCKED: deal HLX-T has credit decision #7 (DECIDED APPROVE, routed exposure 950) — the structure is locked once a deal is routed for approval.";
+const FIN_DEC = "FINANCIALS_LOCKED: deal HLX-T has credit decision #7 (DECIDED APPROVE) — financials are locked once a deal is routed for approval.";
+const dealSec = (o = {}) => sOK({ reference: "HLX-T", status: "APPROVED", requestedAmount: 950, currency: "INR", counterpartyRef: "CP-T", counterpartyName: "Test Co",
+  spreadConfirmed: true, structureLock: true, financialsLock: true, lockReasons: [STRUCT_STATUS, FIN_STATUS, STRUCT_DEC, FIN_DEC], lockBasis: "STATUS_AND_DECISION", ...o });
+const latestDec = (o = {}) => ({ id: 7, status: "DECIDED", outcome: "APPROVE", requiredAuthority: "CREDIT_OFFICER", decisionMode: "SINGLE_SIGNATORY", committeeMode: false,
+  quorumRequired: null, committeeLabel: null, approvalGateStageKey: null, routedBy: "credit.ops", routedExposure: 950, amount: 950, currency: "INR", finalGrade: "A",
+  decidedBy: "credit.officer", deciderRole: "CREDIT_OFFICER", decidedAt: "2026-11-02T00:00:00Z", doaPackCode: "p", doaPackVersion: 1, ruleApplied: "r",
+  createdAt: "2026-11-01T00:00:00Z", routingBasis: { basis: "SUM_OF_MAIN_LINE_FACILITIES", facilityCount: 2, dealExposure: 950, currency: "INR" }, ...o });
+const decSec = (o = {}) => sOK({ latest: latestDec(o), historyCount: 1, approvingOfRecord: null, approvingOfRecordBasis: "b" });
+const cadLatest = (o = {}) => sOK({ total: 1, cases: [], latest: { id: 4, status: "LIMIT_RELEASED", checklistKey: "k", createdBy: "cad.maker", createdAt: "t", updatedAt: "t",
+  completed: true, limitReleased: true, itemCount: 5, mandatoryTotal: 5, mandatoryResolved: 5, pendingDeviations: 0, ...o } });
+const ddSec = (latest, byStatus) => sOK({ total: Object.values(byStatus).reduce((a, n) => a + n, 0), byStatus,
+  latest: latest && { id: 11, facilityRef: "FAC-0", drawdownNo: 1, amount: 100, currency: "INR", requestedBy: "credit.ops", requestedAt: "t", releasedAt: null, ...latest } });
+/** A sanctioned, released (NOT_REQUIRED), drawn deal — every section OK, as CaseViewService answers it. */
+function caseViewOf(o = {}) {
+  return {
+    applicationRef: "HLX-T", asOf: "2026-11-22T10:00:00Z", readOnly: true, basis: "a pure aggregation", notStatedSections: [],
+    deal: dealSec(),
+    proposal: sOK({ totalProposedAmount: 950, totalProposedBasis: "SINGLE_CURRENCY", totalProposedReason: null, currency: "INR", proposedByCurrency: { INR: 950 }, tenorMonths: 12,
+      mainLineFacilityCount: 2, mainLineFacilityCountBasis: "b", facilities: [{ reference: "FAC-0", amount: 500, currency: "INR" }, { reference: "FAC-1", amount: 450, currency: "INR" }] }),
+    spread: sOK({ versionNo: 2, confirmed: true, versionCount: 2 }),
+    rating: sOK({ id: 3, finalGrade: "A", modelGrade: "A", pd: 0.01, lgd: 0.4, overridden: false, escalated: false, confirmed: true, confirmedBy: "credit.officer",
+      confirmedAt: "t", approvalRequired: false, requiredAuthority: null, approvalStatus: null, createdAt: "t", pins: {} }),
+    pricing: sOK({ id: 5, recommendedRate: 0.1, raroc: 0.2, hurdleRaroc: 0.15, belowHurdle: false, createdAt: "t" }),
+    decision: decSec(),
+    cad: cadLatest(),
+    limits: sOK({ totalNodes: 4, releaseRequiredNodes: 0, awaitingRelease: 0, released: false, byStatus: { ACTIVE: 4 }, releasedBy: ["cad.checker"], releasedAt: null }),
+    disbursement: ddSec({ status: "RELEASED" }, { RELEASED: 1 }),
+    covenants: sOK({ total: 2, active: 2, sanctionDecisionId: 7, sanctionDecidedAt: "2026-11-02T00:00:00Z", addedAfterSanction: [], changedAfterSanction: [], afterSanctionBasis: "b" }),
+    mer: sOK({ summary: { total: 0, byStatus: { OPEN: 0, CLEARED: 0 }, overdue: 0, dueSoon: 0 }, openCount: 0, openItems: [], openBasis: "b" }),
+    workItems: sOK({ total: 0, openCount: 0, openItems: [], openBasis: "b" }, ["openItems[].businessDaySla / escalationOwner: no server field carries them"]),
+    documents: sOK({ total: 2, verified: 2, needsReview: 0, byClassifiedType: {} }),
+    analysis: sOK({ spreadConfirmed: true, periodCount: 2, lineCount: 40, simulatedLineCount: 0, simulatedBasis: "b" }),
+    proposals: sOK({ versionCount: 1, latest: { id: 1, version: 1 } }),
+    commentary: sOK({ total: 1, byStatus: { CONFIRMED: 1 } }),
+    pricingExceptions: sOK({ total: 0, byStatus: {}, pendingCount: 0, pending: [], pendingBasis: "b" }),
+    schedules: sOK({ total: 0, byStatus: {} }),
+    collections: sOK({ total: 0, byStatus: {}, openCount: 0, openBasis: "b" }),
+    ratingReviews: sOK({ total: 0, byStatus: {} }),
+    structure: sNONE("origination-service answered the structure read with HTTP 404 — no specialised structure is set (a standard deal)"),
+    validity: sOK({ configured: true, ratingId: 3, confirmed: true, grade: "A", dueDate: "2027-11-01", daysToExpiry: 300, expired: false }),
+    scoringApproval: sOK({ finalGrade: "A", approvalRequired: false, requiredAuthority: null, approvalStatus: null, confirmed: true }),
+    perfection: sOK({ total: 0, byStatus: {} }),
+    cpGates: sOK({ facilityCount: 2, gates: [{ facilityRef: "FAC-0", canDrawdown: true, mandatoryOpen: 0, mandatoryTotal: 3, blockerCount: 0 },
+      { facilityRef: "FAC-1", canDrawdown: true, mandatoryOpen: 0, mandatoryTotal: 3, blockerCount: 0 }] }),
+    round: sNONE("Not read: decision #7 names no approval gate (not committee-class)"),
+    counterparty: sOK({ reference: "CP-T", legalName: "Test Co", kycStatus: "VERIFIED", cddTier: "STANDARD", groupId: null, verifiedAt: null }),
+    ...o,
+  };
+}
+/** An unrouted, ready-to-route deal (spread and rating confirmed, priced; no decision; the structure open). */
+const preView = (o = {}) => caseViewOf({ deal: dealSec({ status: "PRICING", structureLock: false, financialsLock: false, lockReasons: [], lockBasis: "OPEN" }),
+  decision: sNONE("No credit decision for HLX-T"), round: sNONE("No decision routed — there is no committee round to read"), ...o });
+const mapV = (v) => CV.factsFromCaseView("HLX-T", v, DEPS);
+const runV = (v) => { const m = mapV(v); return { m, ...run(m.facts) }; };
+
+{
+  const r = runV(caseViewOf());
+  t("case view, every section OK: deal / decision / summary / envelope / CAD / release map field for field",
+    r.m.facts.deal.v.status === "APPROVED" && r.m.facts.decision.v.id === 7 && r.m.facts.decision.v.facilityCount === 2 && r.m.facts.summary.v.rating.finalGrade === "A"
+    && r.m.facts.summary.v.pricing.raroc === 0.2 && r.m.facts.envelope.v.mainLine === 2 && r.m.facts.cad.v.status === "LIMIT_RELEASED" && r.m.facts.release.v.posture === "NOT_REQUIRED"
+    && r.m.facts.release.v.active === 4 && r.m.facts.counterparty.v.kycStatus === "VERIFIED", JSON.stringify(r.m.facts.decision));
+  const fan = run(post({ cad: cad("LIMIT_RELEASED"), release: rel("NOT_REQUIRED"), drawdowns: okf([dd("RELEASED")]) }));
+  t("the same deal read either way gives the same stage statuses and pill (case view ≡ per-endpoint)",
+    JSON.stringify(r.cs.stages.map((x) => x.status)) === JSON.stringify(fan.cs.stages.map((x) => x.status)) && r.cs.pill.state === fan.cs.pill.state && r.cs.pill.state === "DRAWN",
+    `${r.cs.stages.map((x) => x.status)} ${r.cs.pill.state} vs ${fan.cs.stages.map((x) => x.status)} ${fan.cs.pill.state}`);
+  t("the read path is named: one case-view read (GET /decision/api/case/HLX-T, as of …) on 'Derived from'",
+    r.m.source.via === "CASE_VIEW" && r.cs.derivedFrom.some((x) => /^one case-view read \(GET \/decision\/api\/case\/HLX-T, as of 2026-11-22T10:00:00Z\)/.test(x.text)));
+  t("raw rows from the quoted facts only: the latest decision, the release status (LimitReleaseStatus shape), the rating",
+    r.m.decisionRow.requiredAuthority === "CREDIT_OFFICER" && r.m.raw.release.releaseRequiredNodes === 0 && r.m.raw.summary.rating.finalGrade === "A" && !("capital" in r.m.raw.summary));
+}
+t("caseViewProblem: a case view of this deal is usable; another deal's, a non-object or one without a deal section is not",
+  CV.caseViewProblem(caseViewOf(), "HLX-T") === null && /HLX-OTHER/.test(CV.caseViewProblem({ ...caseViewOf(), applicationRef: "HLX-OTHER" }, "HLX-T"))
+  && !!CV.caseViewProblem("<html>", "HLX-T") && !!CV.caseViewProblem({ applicationRef: "HLX-T" }, "HLX-T"));
+{
+  const r404 = CV.caseViewFallbackReason("HLX-T", "HTTP 404 — No static resource api/case/HLX-T.");
+  const r503 = CV.caseViewFallbackReason("HLX-T", "HTTP 503 — decision-service unavailable");
+  t("fallback reason: a 404 is a decision-service without the case view; any other failure is quoted as failed",
+    /GET \/decision\/api\/case\/HLX-T\) answered HTTP 404/.test(r404) && /without the case view/.test(r404) && /failed — HTTP 503/.test(r503) && /each source on its own/.test(r503));
+  const src = CV.fanOutSource("HLX-T", "HTTP 404 — No static resource");
+  const f = { ...post({ cad: cad("CHECKLIST") }), via: { kind: "FAN_OUT", text: src.text } };
+  const r = run(f);
+  t("fallback path: the per-endpoint facts run the same rules, and the state's source says fallback and why",
+    src.via === "FAN_OUT" && r.s.release.status === "IN_PROGRESS" && r.cs.derivedFrom.some((x) => /^per-endpoint reads \(fallback\): the case view read/.test(x.text)));
+  const L = run(CV.loadingFacts("HLX-T"));
+  t("while the case view is in flight every stage reads LOADING and the next action 'Reading the case'",
+    L.cs.stages.every((x) => x.status === "LOADING") && L.first.headline === "Reading the case" && L.cs.pill.state === "LOADING");
+}
+{
+  const reason = "the spread analysis read failed — origination-service: HTTP 503 Service Unavailable";
+  const r = runV(preView({ analysis: sNS(reason) }));
+  t("a NOT_STATED section is the fact's failed form with the server's reason, verbatim", r.m.facts.analysis.s === "failed" && r.m.facts.analysis.error === reason);
+  t("…and the stage that needs it reads NOT STATED naming its source; state.failed lists it",
+    r.s.evidence.status === "NOT_STATED" && /spread/.test(r.s.evidence.detail) && r.cs.failed.some((x) => x.source === "analysis" && x.error === reason));
+}
+{
+  const r = runV(preView());
+  t("NONE decision → the fact's none form with the server's reason; review NOT_STARTED-free (proposal drafted → IN_PROGRESS), never 'failed'",
+    r.m.facts.decision.s === "none" && r.m.facts.decision.reason === "No credit decision for HLX-T" && r.s.review.status === "IN_PROGRESS" && r.first.key === "route");
+  t("NONE structure → none (a standard deal): readiness Structure STANDARD", r.m.facts.structure.s === "none" && r.rd.request.facts.some((x) => x.k === "Structure" && x.v === "STANDARD"));
+  t("pre-sanction gating kept: CAD / release / drawdowns / schedules … are skipped PRE_SANCTION though the view carries them",
+    ["cad", "release", "drawdowns", "perfection", "cpGates", "covenants", "schedules", "mer", "collections", "ratingReviews"].every((k) => r.m.facts[k].s === "skipped" && r.m.facts[k].why === "PRE_SANCTION")
+    && !r.m.facts.counted);
+  t("an unrouted deal's envelope is read from the proposal section (main-line count, facility refs, basis)",
+    r.m.facts.envelope.s === "ok" && r.m.facts.envelope.v.mainLine === 2 && r.m.facts.envelope.v.facilityRefs.join() === "FAC-0,FAC-1" && r.s.request.status === "DONE");
+}
+{
+  const v = caseViewOf({ deal: dealSec({ status: "PENDING_APPROVAL" }), decision: decSec({ status: "PENDING_APPROVAL", outcome: null, decidedAt: null, decidedBy: null }) });
+  const r = runV(v);
+  t("a routed deal's envelope stays gated off pre-sanction (as the per-endpoint path reads it)", r.m.facts.envelope.s === "skipped");
+  t("locks: the guards' reasons split by code — FINANCIALS_LOCKED to the financials lock, every other to the structure lock",
+    JSON.stringify(r.m.facts.structureLock.v.reasons) === JSON.stringify([STRUCT_STATUS, STRUCT_DEC]) && JSON.stringify(r.m.facts.financialsLock.v.reasons) === JSON.stringify([FIN_STATUS, FIN_DEC])
+    && r.m.facts.structureLock.v.basis === "STATUS_AND_DECISION");
+  t("Request & structure: 'Structure locked after routing — <origination's reason>', code STRUCTURE_LOCKED",
+    r.s.request.label === "DONE · LOCKED" && r.s.request.detail.startsWith(`Structure locked after routing — ${STRUCT_DEC}`) && r.s.request.code === "STRUCTURE_LOCKED" && r.s.request.sources.includes("structureLock"));
+  t("Evidence & appraisal: 'Financials locked — <origination's reason>', code FINANCIALS_LOCKED",
+    r.s.evidence.label === "DONE · LOCKED" && r.s.evidence.detail.startsWith(`Financials locked — ${FIN_DEC}`) && r.s.evidence.code === "FINANCIALS_LOCKED");
+  t("readiness: Locked quotes the verdict's basis and reasons; Financial verification gains the financials lock",
+    r.rd.request.facts.some((x) => x.k === "Locked" && /STATUS AND DECISION/.test(x.v) && x.source === "structureLock" && x.note.includes(STRUCT_DEC))
+    && r.rd.evidence.facts.some((x) => x.k === "Financials lock" && /^locked/.test(x.v)));
+}
+{
+  const open = dealSec({ status: "PRICING", structureLock: false, financialsLock: false, lockReasons: [], lockBasis: "OPEN" });
+  const r = runV(caseViewOf({ deal: open, decision: decSec({ outcome: "REFER", decidedAt: "2026-11-03T00:00:00Z" }), analysis: sOK({ spreadConfirmed: false, periodCount: 2, lineCount: 40, simulatedLineCount: 0 }) }));
+  t("REFER with origination stating the structure OPEN: Request reads DONE (not LOCKED) — 'Structure open again … rework, then re-route'",
+    r.s.request.label === "DONE" && /Structure open again/.test(r.s.request.detail) && /re-route/.test(r.s.request.detail));
+  t("…and Evidence follows the record (an unconfirmed spread is IN PROGRESS, not DONE · LOCKED); readiness is NOT MET, not 'routed'",
+    r.s.evidence.status === "IN_PROGRESS" && /SPREAD_NOT_CONFIRMED/.test(r.s.evidence.detail) && r.rd.evidence.state === "NOT_MET" && r.rd.evidence.code === "SPREAD_NOT_CONFIRMED");
+}
+{
+  const why = "structureLock: the lock read failed — origination-service: HTTP 404 Not Found (GET /origination/api/applications/HLX-T/locks)";
+  const deal = dealSec({ structureLock: null, financialsLock: null, lockReasons: null, lockBasis: null });
+  deal.notStated = [why, why.replace(/^structureLock/, "financialsLock"), why.replace(/^structureLock/, "lockReasons"), why.replace(/^structureLock/, "lockBasis")];
+  const r = runV(caseViewOf({ deal }));
+  t("lock read failed: the lock facts are failed with the server's own words; state.failed names them",
+    r.m.facts.structureLock.s === "failed" && r.m.facts.structureLock.error === why.replace(/^structureLock: /, "")
+    && r.cs.failed.some((x) => x.source === "structureLock") && r.cs.failed.some((x) => x.source === "financialsLock"));
+  t("…routing still locks the structure (decision-derived), the detail names the missing verdict; readiness Locked NOT STATED",
+    r.s.request.label === "DONE · LOCKED" && /lock verdict is not stated/.test(r.s.request.detail) && r.rd.request.facts.some((x) => x.k === "Locked" && x.v === "NOT STATED"));
+}
+{
+  const r = runV(preView({ deal: dealSec({ status: "PENDING_APPROVAL", structureLock: true, financialsLock: true,
+    lockReasons: ["Deal HLX-T is PENDING_APPROVAL — the facility / collateral / sublimit structure is frozen after the structuring phase", "FINANCIALS_LOCKED: deal HLX-T is PENDING_APPROVAL — financials are locked past PRICING."], lockBasis: "STATUS" }),
+    proposal: sOK({ totalProposedAmount: null, totalProposedBasis: "SINGLE_CURRENCY", currency: "INR", mainLineFacilityCount: 0, facilities: [] }) }));
+  t("not routed but status-locked with no facility: Request BLOCKED (a structure write is refused now), quoting origination",
+    r.s.request.status === "BLOCKED" && r.s.request.code === "STRUCTURE_LOCKED" && /structure write is refused now — Deal HLX-T is PENDING_APPROVAL/.test(r.s.request.detail) && r.rd.request.state === "BLOCKED");
+}
+{
+  const r = runV(caseViewOf({ cad: cadLatest({ status: "COMPLETED" }) }));
+  const r2 = runV(preView({ summary: undefined, pricing: sNONE("No pricing of record (the risk summary's pricing is null)") }));
+  t("capital is NOT STATED (the case view carries no capital section): null with its reason, readiness Capital NOT STATED",
+    r.m.facts.summary.v.capital === null && /no capital section/.test(r.m.facts.summary.v.capitalNotStated) && r.rd.evidence.facts.some((x) => x.k === "Capital" && x.v === "NOT STATED"));
+  t("…a confirmed, unpriced deal: the capital step says the projection is not stated (no guessed 'no capital'); evidence detail too",
+    r2.first.key !== "price" && r2.steps.some((x) => x.key === "capital" && /does not state the capital projection/.test(x.headline)) && /Whether capital is projected is not stated/.test(r2.s.evidence.detail));
+  t("…priced of record (which needs capital): no capital step; evidence DONE", !run(mapV(preView()).facts).steps.some((x) => x.key === "capital") && runV(preView()).s.evidence.status === "DONE");
+}
+{
+  const r = runV(caseViewOf({ cpGates: undefined }));
+  t("a section the view does not carry (an older decision-service) is failed 'the case view carries no cpGates section'",
+    r.m.facts.cpGates.s === "failed" && /carries no cpGates section/.test(r.m.facts.cpGates.error));
+  const r2 = runV(caseViewOf({ documents: { ...sOK({ total: 2 }), state: "MAYBE" } }));
+  t("an unknown section state is never trusted: failed, naming the state", r2.m.facts.documents.s === "failed" && /MAYBE/.test(r2.m.facts.documents.error));
+}
+{
+  const r = runV(caseViewOf({ schedules: sOK({ total: 3, byStatus: { BREACHED: 1, OVERDUE: 1, COMPLIANT: 1 } }) }));
+  t("schedules COUNTED, not listed: monitoring ATTENTION · 2 from the counts; no schedule row invented",
+    r.s.monitoring.status === "BLOCKED" && /^ATTENTION · 2 COVENANT TESTS/.test(r.s.monitoring.label) && r.m.facts.schedules.v.length === 0 && r.m.facts.counted.schedules.total === 3);
+  t("…the next action is ONE covenantBreach step for the counted rows, on Covenants, with no invented schedule focus",
+    r.first.key === "covenantBreach" && r.first.focus === undefined && /2 covenant tests are BREACHED \/ OVERDUE \(counted by the case view\)/.test(r.first.headline));
+}
+{
+  const r = runV(caseViewOf({ collections: sOK({ total: 2, byStatus: { OPEN: 1, CLOSED: 1 }, openCount: 1 }), ratingReviews: sOK({ total: 1, byStatus: { DUE: 1 } }) }));
+  const coll = r.steps.find((x) => x.key === "collectionsCase"), rrev = r.steps.find((x) => x.key === "ratingReview");
+  t("collections COUNTED: one step on the Deal Workspace collections section, COLLECTIONS_UPDATE roles (no assignee is named)",
+    !!coll && coll.focus === "section:collections" && coll.owner.kind === "PROTECTED_ACTION" && coll.owner.roles.includes("COLLECTIONS_OPS") && /OPEN COLLECTIONS CASE/.test(r.s.monitoring.label));
+  t("rating reviews COUNTED: one ratingReview step on Risk Lab (tab:rating)", !!rrev && rrev.focus === "tab:rating" && /1 rating review is DUE/.test(rrev.headline));
+}
+{
+  const r = runV(caseViewOf({ disbursement: ddSec({ status: "RELEASED" }, { RELEASED: 2 }) }));
+  t("drawdowns COUNTED (2 released, only the latest quoted): pill DRAWN; Drawn never shows a partial sum as the total",
+    r.cs.pill.state === "DRAWN" && r.rd.release.facts.some((x) => x.k === "Drawn" && /^2 released · amounts not stated/.test(x.v)));
+  const one = runV(caseViewOf());
+  t("…one released drawdown, the latest: Drawn quotes its amount per currency", one.rd.release.facts.some((x) => x.k === "Drawn" && /INR 100/.test(x.v)));
+}
+{
+  const r = runV(caseViewOf({ disbursement: ddSec({ status: "DRAFT" }, { DRAFT: 2 }), cpGates: sOK({ facilityCount: 1, gates: [{ facilityRef: "FAC-0", canDrawdown: false, mandatoryOpen: 2, mandatoryTotal: 3, blockerCount: 2 }] }) }));
+  const auth = r.steps.filter((x) => x.key === "authorizeDrawdown");
+  const other = runV(caseViewOf({ disbursement: ddSec({ status: "RELEASED" }, { RELEASED: 1, DRAFT: 1 }) }));
+  t("latest DRAFT drawdown: authorise it (requester excluded); a DRAFT counted beyond the latest gets ONE step of its own, no invented drawdown",
+    auth[0]?.ref?.drawdownId === 11 && auth[0].owner.excludes[0].actor === "credit.ops"
+    && other.first.key === "authorizeDrawdown" && other.first.ref === undefined && /1 other DRAFT drawdown \(counted by the case view\)/.test(other.first.headline));
+  t("the server's CP gate shut with counted blockers: blockedBy CP_GATE names the count, not an invented code",
+    auth[0].blockedBy?.code === "CP_GATE" && /2 of 3 mandatory open; 2 blockers, codes not listed by the case view/.test(auth[0].blockedBy.text));
+  const a = runV(caseViewOf({ disbursement: ddSec({ status: "AUTHORIZED" }, { AUTHORIZED: 1 }) }));
+  t("latest AUTHORIZED drawdown, no authoriser quoted: the release step says the case view does not name the authoriser",
+    a.first.key === "releaseDrawdown" && /does not name the authoriser/.test(a.first.owner.label) && a.m.facts.drawdowns.v[0].authorizedBy === null);
+}
+{
+  const r = runV(caseViewOf({ cad: cadLatest({ status: "IN_PROGRESS", pendingDeviations: 2 }), limits: sOK({ totalNodes: 0, releaseRequiredNodes: 0, awaitingRelease: 0, released: false, byStatus: {}, releasedBy: [] }),
+    disbursement: ddSec(null, {}) }));
+  t("CAD deviations COUNTED: '2 waivers / deviations awaiting approval', no completeCad, one deviationApproval step (no invented id)",
+    /2 waivers \/ deviations awaiting approval/.test(r.s.release.detail) && !r.steps.some((x) => x.key === "completeCad")
+    && r.steps.some((x) => x.key === "deviationApproval" && /2 pending waivers \/ deviations on CAD case #4/.test(x.headline)) && r.m.facts.cad.v.pendingDeviations === null);
+}
+{
+  const item = { taskRef: "T1", subjectType: "Rating", taskType: "RATING_APPROVAL", queueKey: "q", assignee: null, status: "OPEN", priority: 1, dueAt: null, slaHours: null,
+    slaBreached: false, reworkCycle: 0, createdBy: "analyst.user", createdAt: "t", ownerRole: "CREDIT_COMMITTEE", ownerRoleKey: "payload.requiredAuthority" };
+  const r = runV(preView({ rating: sOK({ id: 3, finalGrade: "BBB", modelGrade: "A", confirmed: false, approvalStatus: "PENDING_APPROVAL", requiredAuthority: "CRO", overridden: true }),
+    workItems: sOK({ total: 1, openCount: 1, openItems: [item] }) }));
+  t("work items: the payload key the view quotes as ownerRole is put back under its own name → approveOverride authority",
+    r.m.facts.tasks.v[0].payload.requiredAuthority === "CREDIT_COMMITTEE" && r.first.key === "approveOverride" && r.first.owner.authority === "CREDIT_COMMITTEE");
+}
+{
+  const r = runV(caseViewOf());
+  t("fields the case view does not carry read NOT STATED, never 0 / false: decision conditions, deviations, COI flag",
+    r.m.facts.decision.v.conditions === null && r.m.facts.decision.v.requireCoiAttestation === null && R.gapOf(r.m.facts.decision, "conditions")
+    && r.rd.sanction.facts.some((x) => x.k === "Conditions" && x.v === "NOT STATED"));
+  t("…an unknown COI flag shows the COI tab (the conditional-tab rule)", S.stageTabs("review", { syndicated: null, committeeMode: r.m.facts.decision.v.committeeMode, coiRequired: r.m.facts.decision.v.requireCoiAttestation }).some((x) => x.key === "coi"));
+  const c = runV(caseViewOf({ covenants: sOK({ total: 3, active: 3, addedAfterSanction: [21], changedAfterSanction: [22], afterSanctionBasis: "b" }) }));
+  const n = runV(caseViewOf({ covenants: { ...sOK({ total: 1, active: 1, addedAfterSanction: null, changedAfterSanction: null }), notStated: ["addedAfterSanction / changedAfterSanction: no approving decision of record"] } }));
+  t("covenants: added / changed after sanction as the server compared them (ids kept); without a sanction the comparison is NOT STATED",
+    c.m.facts.covenants.v.addedAfterSanction === 1 && c.m.facts.covenants.v.addedIds[0] === 21 && c.m.facts.covenants.v.changedIds[0] === 22
+    && /no approving decision of record/.test(n.m.facts.covenants.v.afterSanctionNotStated));
+}
+{
+  const r = runV(caseViewOf({ cad: cadLatest({ status: "COMPLETED" }), disbursement: ddSec(null, {}), limits: sOK({ totalNodes: 0, releaseRequiredNodes: 0, awaitingRelease: 0, released: false, byStatus: {}, releasedBy: [] }),
+    mer: sOK({ summary: { total: 1, byStatus: { CLEARED: 1 }, overdue: 0, dueSoon: 0 }, openCount: 0, openItems: [] }) }));
+  t("MER counted from its summary: one CLEARED item is an obligation (monitoring IN PROGRESS) though no open item is listed",
+    r.s.monitoring.status === "IN_PROGRESS" && r.m.facts.counted.mer.total === 1 && r.m.facts.mer.v.length === 0);
+}
+{
+  const reason = "origination-service answered the application read with HTTP 404 Not Found";
+  const r = runV({ ...caseViewOf({ deal: sNS(reason) }), notStatedSections: ["deal"] });
+  t("deal NOT_STATED: the deal fact is failed with the server's reason; both lock facts are unknown (never 'open')",
+    r.m.facts.deal.error === reason && r.m.facts.structureLock.s === "failed" && /deal section is not stated/.test(r.m.facts.financialsLock.error));
+  t("…the next action is not stated naming the deal record; the read path lists the not-stated sections",
+    r.first.key === "notStated" && /deal record/.test(r.first.headline) && /not stated there: deal/.test(r.m.source.text));
+}
 
 /* ================================================================== summary */
 const total = pass + fail;

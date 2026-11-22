@@ -3709,6 +3709,36 @@ export type WorkItemView = {
   dueAt?: string | null; slaBreached?: boolean | null; createdAt?: string | null; updatedAt?: string | null;
 };
 
+// ---- the case view (decision CaseViewController / CaseViewDtos): ONE read of the case navigator's facts ----
+/** OK: the read answered (a list, possibly empty); NONE: it answered and holds no record yet; NOT_STATED: a stated gap. */
+export type CaseViewSectionState = "OK" | "NONE" | "NOT_STATED";
+/** CaseViewDtos.CaseSection: one section, every fact quoted from the reads named in `sources`. */
+export type CaseViewSection = {
+  state: CaseViewSectionState;
+  /** The existing reads (gateway paths, "GET /<svc>/api/…") the facts are quoted from. */
+  sources: string[];
+  /** Why the section is NOT_STATED (or NONE), in the upstream's own words; null when OK. */
+  reason: string | null;
+  /** The quoted facts; null when NOT_STATED (a gap is never filled with 0 / false). */
+  facts: Record<string, any> | null;
+  /** Facts this section names but its source did not state, each "field: why". */
+  notStated: string[];
+};
+/** The case view's sections (CaseViewDtos.CaseView, in its declared order). */
+export type CaseViewSectionName =
+  | "deal" | "proposal" | "spread" | "rating" | "pricing" | "decision" | "cad" | "limits" | "disbursement"
+  | "covenants" | "mer" | "workItems" | "documents" | "analysis" | "proposals" | "commentary" | "pricingExceptions"
+  | "schedules" | "collections" | "ratingReviews" | "structure" | "validity" | "scoringApproval" | "perfection"
+  | "cpGates" | "round" | "counterparty";
+/** GET /decision/api/case/{ref}: a pure, fail-soft, read-only aggregation (each section NOT_STATED on its own). */
+export type CaseView = {
+  applicationRef: string; asOf: string; readOnly: boolean; basis: string;
+  /** The names of the sections that read NOT_STATED (empty when every read answered). */
+  notStatedSections: string[];
+} & { [K in CaseViewSectionName]: CaseViewSection };
+/** The case view of one deal (a 404 means a decision-service without the case view; the case state then reads each source). */
+export const caseView = (ref: string) => call<CaseView>(`/decision/api/case/${encodeURIComponent(ref)}`, "GET");
+
 // ---- precedents + rationale synthesis (decision RationaleController) ----
 export const rationale = {
   /** Deterministic precedent retrieval with its published selection rule. */
