@@ -12,7 +12,10 @@ Each assertion here FAILS on the code before the fix:
      row with observed 0.0 (which reads as COMPLIANT for every '<=' covenant) — and its due date is
      held. The same rule holds for the one-shot /covenants/test.
   C. Deactivating a covenant is audited (HUMAN, COVENANT_DEACTIVATED) and stops its monitoring:
-     run-due no longer tests its schedule.
+     run-due no longer tests its schedule. It also STAMPS the covenant read (decision V99.6.7):
+     updatedAt / updatedBy are NULL on a covenant never changed since creation, the deactivation sets
+     them (the deactivating actor, an instant not before createdAt) and changes no other field, and a
+     repeat deactivation is an idempotent no-op that keeps the first stamp.
   D. The MER register's INSURANCE renewal falls due on the collateral's captured insurance expiry
      (Collateral.insuranceExpiry), not on "now + 1 year"; a collateral with no captured insurance
      gets no invented insurance date (an audited gap instead); the annual facility review is anchored
@@ -222,8 +225,47 @@ check("/covenants/test still tests the observed metrics",
 
 # ===================================================================== C. deactivate is audited
 print("\n== C. Deactivate is audited and stops monitoring ==")
+
+
+def _epoch(v):
+    """An instant as epoch seconds, whether Jackson wrote it as an ISO string or a number (-1 when absent)."""
+    if v is None:
+        return -1.0
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return datetime.datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return -1.0
+
+
+def covenant_row(cov_id):
+    st, rows = call("GET", f"/decision/api/decisions/{ref}/covenants")
+    return next((c for c in (rows if st == 200 and isinstance(rows, list) else []) if c.get("id") == cov_id), {})
+
+
+pre = covenant_row(nt_cov["id"])
+check("C: a covenant never changed since creation reads updatedAt / updatedBy NULL (the creation is "
+      "createdAt / createdBy)", pre.get("id") == nt_cov["id"] and pre.get("updatedAt") is None
+      and pre.get("updatedBy") is None and pre.get("createdAt"), str(pre))
 st, _ = call("DELETE", f"/decision/api/decisions/covenants/{nt_cov['id']}", actor="credit.officer")
 check("deactivate succeeds", st in (200, 204), f"{st}")
+post = covenant_row(nt_cov["id"])
+check("C: the deactivation stamps the covenant read: updatedBy = the deactivating actor, updatedAt set and "
+      "not before createdAt (the old entity carried neither field)",
+      post.get("active") is False and post.get("updatedBy") == "credit.officer" and post.get("updatedAt")
+      and _epoch(post.get("updatedAt")) >= _epoch(post.get("createdAt")), str(post))
+check("C: every other covenant field is unchanged by the deactivation",
+      {k: v for k, v in post.items() if k not in ("active", "updatedAt", "updatedBy")}
+      == {k: v for k, v in pre.items() if k not in ("active", "updatedAt", "updatedBy")},
+      f"{pre} -> {post}")
+check("C: the untouched covenants still read updatedAt NULL", covenant_row(due_cov["id"]).get("updatedAt") is None,
+      str(covenant_row(due_cov["id"])))
+st, _ = call("DELETE", f"/decision/api/decisions/covenants/{nt_cov['id']}", actor="analyst.user")
+again = covenant_row(nt_cov["id"])
+check("C: a repeat deactivation is an idempotent no-op — the stamp still names the first deactivation",
+      st in (200, 204) and again.get("updatedBy") == "credit.officer" and again.get("updatedAt") == post.get("updatedAt"),
+      f"{st} {again}")
 st, trail = call("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
 trail = trail if isinstance(trail, list) else []
 check("deactivation writes a HUMAN COVENANT_DEACTIVATED event with the actor and the covenant",
