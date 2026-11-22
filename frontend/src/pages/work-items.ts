@@ -304,7 +304,7 @@ export function classifyTask(t: WorkItemRow, viewer: Viewer, cadView?: CadViewRe
 
   // Someone else's row (My team): it waits on its assignee, whatever the rule says.
   if (t.assignee && !viewer.same(t.assignee, viewer.actor)) {
-    return { ...waiting(t.assignee, `Assigned to ${t.assignee}`), blockedBy: null };
+    return waiting(t.assignee, `Assigned to ${t.assignee}`);
   }
   if (!viewer.roles.length) {
     return waiting("the server", "Your roles are not known; the server decides");
