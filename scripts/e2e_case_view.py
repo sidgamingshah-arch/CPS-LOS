@@ -7,10 +7,10 @@ fan-out. Plus the CAD-cases-by-application read it needed (GET /decision/api/cad
 THE CONTRACT this suite pins, each assertion failing on the old code (the endpoint is absent: 404 —
 section 0 stops the run there, before any fixture is written):
 
-  1. SHAPE: twenty-six sections (deal, proposal, spread, rating, pricing, decision, cad, limits, disbursement,
+  1. SHAPE: twenty-seven sections (deal, proposal, spread, rating, pricing, decision, cad, limits, disbursement,
      covenants, mer, workItems — and the rest of CASE-NAV-PLAN §5.2's reads: documents, analysis, proposals,
      commentary, pricingExceptions, schedules, collections, ratingReviews, structure, validity,
-     scoringApproval, perfection, cpGates, round), each {state OK|NONE|NOT_STATED,
+     scoringApproval, perfection, cpGates, round, counterparty), each {state OK|NONE|NOT_STATED,
      sources, reason, facts, notStated}; readOnly true; notStatedSections names exactly the NOT_STATED ones.
   2. A PURE AGGREGATION: for every section of every deal below, the facts EQUAL what the existing endpoint
      named in its sources answers when re-read now (canonical JSON, so a quoted figure is byte-for-byte —
@@ -19,7 +19,7 @@ section 0 stops the run there, before any fixture is written):
      fact no existing read carries (the structure lock) is null and listed in notStated; an absent upstream
      field is null and listed, never defaulted.
   4. FAIL-SOFT, PER SECTION: an unknown ref is a 200 whose origination sections (deal / proposal / spread /
-     documents / analysis / cpGates) read NOT_STATED quoting origination's own 404 reason, while risk / limits / work
+     documents / analysis / cpGates / counterparty) read NOT_STATED quoting origination's own 404 reason, while risk / limits / work
      items / the local reads still answer; a
      PRIVATE decision-service (OS-assigned port, empty data dir) whose limit-service and workflow-service
      are a released port (connection refused) answers 200 with exactly limits + workItems NOT_STATED, each
@@ -58,9 +58,9 @@ PASS, FAIL = 0, 0
 SECTIONS = ["deal", "proposal", "spread", "rating", "pricing", "decision", "cad", "limits", "disbursement",
             "covenants", "mer", "workItems", "documents", "analysis", "proposals", "commentary",
             "pricingExceptions", "schedules", "collections", "ratingReviews", "structure", "validity",
-            "scoringApproval", "perfection", "cpGates", "round"]
+            "scoringApproval", "perfection", "cpGates", "round", "counterparty"]
 # The sections origination answers: an unknown ref is origination's own 404 in each of them.
-ORIGINATION_SECTIONS = ["deal", "proposal", "spread", "documents", "analysis", "cpGates"]
+ORIGINATION_SECTIONS = ["deal", "proposal", "spread", "documents", "analysis", "cpGates", "counterparty"]
 CONCESSION_PENDING = {"PENDING_L1", "PENDING_L2"}
 COLLECTIONS_OPEN = {"OPEN", "RESTRUCTURED", "LEGAL"}
 STATES = {"OK", "NONE", "NOT_STATED"}
@@ -604,6 +604,24 @@ def exp_round(ref):
     return "OK", facts, None, notes
 
 
+CP_FIELDS = ["reference", "legalName", "kycStatus", "cddTier", "customerRiskCategory", "groupId", "verifiedAt",
+             "verifiedBy", "lifecycleStatus", "reKycDueDate"]
+
+
+def exp_counterparty(ref):
+    st, app = call("GET", f"/origination/api/applications/{q(ref)}")
+    if st != 200:
+        return gap_from(st, app, "origination-service")
+    cp_ref = app.get("counterpartyRef")
+    if not cp_ref:
+        return "NOT_STATED", None, "no counterpartyRef", []
+    st, cp = call("GET", f"/counterparty/api/counterparties/by-reference/{q(cp_ref)}")
+    if st != 200:
+        return gap_from(st, cp, "counterparty-service")
+    notes = []
+    return "OK", pick(cp, CP_FIELDS, "", notes), None, notes
+
+
 ORACLE = {"deal": exp_deal, "proposal": exp_proposal, "spread": exp_spread, "rating": exp_rating,
           "pricing": exp_pricing, "decision": exp_decision, "cad": exp_cad, "limits": exp_limits,
           "disbursement": exp_disbursement, "covenants": exp_covenants, "mer": exp_mer,
@@ -611,7 +629,8 @@ ORACLE = {"deal": exp_deal, "proposal": exp_proposal, "spread": exp_spread, "rat
           "proposals": exp_proposals, "commentary": exp_commentary, "pricingExceptions": exp_pricing_exceptions,
           "schedules": exp_schedules, "collections": exp_collections, "ratingReviews": exp_rating_reviews,
           "structure": exp_structure, "validity": exp_validity, "scoringApproval": exp_scoring_approval,
-          "perfection": exp_perfection, "cpGates": exp_cp_gates, "round": exp_round}
+          "perfection": exp_perfection, "cpGates": exp_cp_gates, "round": exp_round,
+          "counterparty": exp_counterparty}
 
 
 def comparable(name, facts):
@@ -877,7 +896,7 @@ def main():
         check(f"U: {name} is NONE (the read answered, nothing recorded) with facts null — never a 0 / false",
               s.get("state") == "NONE" and s.get("facts") is None and needle in (s.get("reason") or ""), s)
     check("U: notStatedSections names exactly the origination sections (deal, proposal, spread, documents, "
-          "analysis, cpGates) — every other read answered for the unknown ref",
+          "analysis, cpGates, counterparty) — every other read answered for the unknown ref",
           probe.get("notStatedSections") == [n for n in SECTIONS if n in ORIGINATION_SECTIONS],
           probe.get("notStatedSections"))
     for name in ("pricingExceptions", "ratingReviews", "proposals", "commentary", "schedules", "collections",
@@ -906,7 +925,7 @@ def main():
     st, tree = call("POST", f"/limits/api/limits/build/{refA}", actor="credit.ops")
     check("A: the limit tree builds for the APPROVED deal (fixture)", st == 200, f"{st} {tree}")
 
-    cpB, refB = new_deal("B", 30_000_000)
+    cpB_ref, refB = new_deal("B", 30_000_000)
     rate_confirm_price(refB, "B", price=False)
     st, routedB = call("POST", f"/decision/api/decisions/{refB}/route", actor="credit.ops")
     routedB = must(st, routedB, "route B")
@@ -944,6 +963,10 @@ def main():
     valB = (cvB.get("validity") or {}).get("facts") or {}
     check("B: validity quotes the confirmed rating's validity (ratingId = the rating's id)",
           (cvB.get("validity") or {}).get("state") == "OK" and valB.get("ratingId") == ratB.get("id"), (valB, ratB))
+    cpartyB = (cvB.get("counterparty") or {}).get("facts") or {}
+    check("B: counterparty quotes the borrower the application names (reference, legal name, KYC status)",
+          (cvB.get("counterparty") or {}).get("state") == "OK" and cpartyB.get("reference") == cpB_ref["reference"]
+          and cpartyB.get("legalName") == cpB_ref["legalName"] and "kycStatus" in cpartyB, cpartyB)
     rdB = cvB.get("round") or {}
     check("B: a single-signatory decision has no committee round: round NONE, saying the decision names no gate",
           rdB.get("state") == "NONE" and "names no approval gate" in (rdB.get("reason") or "")

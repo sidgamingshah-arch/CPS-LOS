@@ -40,7 +40,8 @@ public final class CaseViewDtos {
      * The whole case view. Each section is independently fail-soft: an upstream that is down, or that does
      * not know the deal, makes ITS section NOT_STATED with the reason, and every other section still reads.
      *
-     * <p>Sections: the deal and its proposed structure ({@code deal}, {@code proposal}, {@code structure});
+     * <p>Sections: the deal, its borrower and its proposed structure ({@code deal}, {@code counterparty},
+     * {@code proposal}, {@code structure});
      * appraisal ({@code documents}, {@code spread}, {@code analysis}, {@code rating}, {@code scoringApproval},
      * {@code validity}, {@code pricing}, {@code pricingExceptions}); review and sanction ({@code proposals},
      * {@code commentary}, {@code decision}, the committee {@code round}); documentation and release
@@ -58,6 +59,6 @@ public final class CaseViewDtos {
                            CaseSection schedules, CaseSection collections, CaseSection ratingReviews,
                            CaseSection structure, CaseSection validity, CaseSection scoringApproval,
                            CaseSection perfection, CaseSection cpGates, CaseSection round,
-                           List<String> notStatedSections) {
+                           CaseSection counterparty, List<String> notStatedSections) {
     }
 }

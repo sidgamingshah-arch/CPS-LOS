@@ -15,7 +15,7 @@ import java.time.Duration;
 
 /**
  * The upstream half of the case view ({@code GET /api/case/{ref}}): plain, read-only GETs against the
- * existing endpoints of origination-, risk-, limit- and workflow-service, answered as the RAW JSON tree
+ * existing endpoints of origination-, risk-, limit-, workflow- and counterparty-service, answered as the RAW JSON tree
  * the endpoint returned. Raw on purpose: a typed DTO turns a field the upstream did not send into
  * {@code 0} / {@code false}, and the case view's whole contract is that a figure is quoted exactly as its
  * endpoint states it and an absent one reads NOT_STATED — never a default.
@@ -30,7 +30,7 @@ public class CaseReadClient {
     private static final Logger log = LoggerFactory.getLogger(CaseReadClient.class);
 
     /** The four upstreams the case view reads, each named as the gateway routes it. */
-    public enum Upstream { ORIGINATION, RISK, LIMITS, WORKFLOW }
+    public enum Upstream { ORIGINATION, RISK, LIMITS, WORKFLOW, COUNTERPARTY }
 
     /**
      * One read. {@code outcome} is {@code OK} (2xx, {@code body} set), {@code NOT_FOUND} (404, {@code reason}
@@ -50,15 +50,18 @@ public class CaseReadClient {
     private final RestClient risk;
     private final RestClient limits;
     private final RestClient workflow;
+    private final RestClient counterparty;
 
     public CaseReadClient(@Value("${helix.origination-service.base-url}") String originationUrl,
                           @Value("${helix.risk-service.base-url}") String riskUrl,
                           @Value("${helix.limit-service.base-url}") String limitUrl,
-                          @Value("${helix.workflow-service.base-url}") String workflowUrl) {
+                          @Value("${helix.workflow-service.base-url}") String workflowUrl,
+                          @Value("${helix.counterparty-service.base-url}") String counterpartyUrl) {
         this.origination = client(originationUrl);
         this.risk = client(riskUrl);
         this.limits = client(limitUrl);
         this.workflow = client(workflowUrl);
+        this.counterparty = client(counterpartyUrl);
     }
 
     private static RestClient client(String baseUrl) {
@@ -99,6 +102,7 @@ public class CaseReadClient {
             case RISK -> "risk-service";
             case LIMITS -> "limit-service";
             case WORKFLOW -> "workflow-service";
+            case COUNTERPARTY -> "counterparty-service";
         };
     }
 
@@ -109,6 +113,7 @@ public class CaseReadClient {
             case RISK -> "/risk";
             case LIMITS -> "/limits";
             case WORKFLOW -> "/workflow";
+            case COUNTERPARTY -> "/counterparty";
         };
     }
 
@@ -118,6 +123,7 @@ public class CaseReadClient {
             case RISK -> risk;
             case LIMITS -> limits;
             case WORKFLOW -> workflow;
+            case COUNTERPARTY -> counterparty;
         };
     }
 }

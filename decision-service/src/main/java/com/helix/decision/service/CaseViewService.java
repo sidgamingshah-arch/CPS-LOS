@@ -120,7 +120,9 @@ public class CaseViewService {
         String asOf = Instant.now().toString();
         String r = UriUtils.encodePathSegment(ref, StandardCharsets.UTF_8);
 
-        CaseSection deal = section("deal", () -> deal(ref, r));
+        // The application is read ONCE: it serves the deal section and names the counterparty.
+        Read applicationRead = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}", ref);
+        CaseSection deal = section("deal", () -> deal(applicationRead, r));
         // The envelope is read ONCE: it serves the proposal section and the facility list of the CP gates.
         Read envelopeRead = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/envelope", ref);
         CaseSection proposal = section("proposal", () -> proposal(envelopeRead, r));
@@ -137,7 +139,7 @@ public class CaseViewService {
         CaseSection covenantSection = section("covenants", () -> covenants(ref, r, dec));
         CaseSection merSection = section("mer", () -> mer(ref, r));
         CaseSection workItems = section("workItems", () -> workItems(ref, r));
-        // The remaining case-state facts (CASE-NAV-PLAN §5.2 #4, #7, #9-#15, #20, #21, #23, #25, #26).
+        // The remaining case-state facts (CASE-NAV-PLAN §5.2 #4, #7-#15, #20, #21, #23, #25, #26).
         CaseSection documents = section("documents", () -> documents(ref, r));
         CaseSection analysis = section("analysis", () -> analysis(ref, r));
         CaseSection proposalVersions = section("proposals", () -> proposals(ref, r));
@@ -152,6 +154,7 @@ public class CaseViewService {
         CaseSection perfection = section("perfection", () -> perfection(ref));
         CaseSection cpGates = section("cpGates", () -> cpGates(envelopeRead, ref, r));
         CaseSection round = section("round", () -> round(dec, ref, r));
+        CaseSection counterparty = section("counterparty", () -> counterparty(applicationRead, r));
 
         Map<String, CaseSection> all = new LinkedHashMap<>();
         all.put("deal", deal);
@@ -180,6 +183,7 @@ public class CaseViewService {
         all.put("perfection", perfection);
         all.put("cpGates", cpGates);
         all.put("round", round);
+        all.put("counterparty", counterparty);
         List<String> notStatedSections = all.entrySet().stream()
                 .filter(e -> NOT_STATED.equals(e.getValue().state())).map(Map.Entry::getKey).toList();
 
@@ -191,15 +195,14 @@ public class CaseViewService {
                 deal, proposal, spread, rating, pricing, decision, cadSection, limits, disbursement,
                 covenantSection, merSection, workItems, documents, analysis, proposalVersions, commentarySection,
                 pricingExceptions, scheduleSection, collectionsSection, ratingReviews, structure, validity,
-                scoringApproval, perfection, cpGates, round, notStatedSections);
+                scoringApproval, perfection, cpGates, round, counterparty, notStatedSections);
     }
 
     // ------------------------------------------------------------------------------------------ sections
 
     /** GET /origination/api/applications/{ref}: the deal's stored status, requested amount and currency. */
-    private CaseSection deal(String ref, String r) {
+    private CaseSection deal(Read read, String r) {
         String src = src(Upstream.ORIGINATION, "/api/applications/" + r);
-        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}", ref);
         if (!read.ok()) {
             return gap(Upstream.ORIGINATION, src, read, "the application read");
         }
@@ -913,6 +916,34 @@ public class CaseViewService {
             notStated.add("recordedApprovals: the approval-gate read returned no list");
         }
         return new CaseSection(OK, List.of(local("/api/decisions/" + r), src), null, facts, dedupe(notStated));
+    }
+
+    /**
+     * GET /counterparty/api/counterparties/by-reference/{counterpartyRef}: the borrower's KYC / CDD standing and
+     * group, for the counterparty the application names. An unreadable application leaves the counterparty
+     * unknown: NOT_STATED, never a guessed one.
+     */
+    private CaseSection counterparty(Read application, String r) {
+        String appSrc = src(Upstream.ORIGINATION, "/api/applications/" + r);
+        if (!application.ok()) {
+            return new CaseSection(NOT_STATED, List.of(appSrc), "the application could not be read, so its "
+                    + "counterparty is unknown — " + gap(Upstream.ORIGINATION, appSrc, application,
+                    "the application read").reason(), null, List.of());
+        }
+        JsonNode cpRef = application.body().get("counterpartyRef");
+        if (cpRef == null || !cpRef.isTextual() || cpRef.asText().isBlank()) {
+            return notStated(appSrc, "the application read states no counterpartyRef");
+        }
+        String c = UriUtils.encodePathSegment(cpRef.asText(), StandardCharsets.UTF_8);
+        String src = src(Upstream.COUNTERPARTY, "/api/counterparties/by-reference/" + c);
+        Read read = upstream.get(Upstream.COUNTERPARTY, "/api/counterparties/by-reference/{ref}", cpRef.asText());
+        if (!read.ok()) {
+            return gap(Upstream.COUNTERPARTY, src, read, "the counterparty read");
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(read.body(), notStated, "", "reference", "legalName", "kycStatus", "cddTier",
+                "customerRiskCategory", "groupId", "verifiedAt", "verifiedBy", "lifecycleStatus", "reKycDueDate");
+        return new CaseSection(OK, List.of(appSrc, src), null, facts, notStated);
     }
 
     // ------------------------------------------------------------------------------------------ helpers
