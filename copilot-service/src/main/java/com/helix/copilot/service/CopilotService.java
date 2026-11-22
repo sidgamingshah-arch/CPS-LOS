@@ -606,6 +606,9 @@ public class CopilotService {
                 text += " Concentration breaches (%d): %s. Their amounts are not quoted: %s.".formatted(breaches.size(),
                         breachNames(breaches, 8), mix.single() != null
                                 ? "portfolio-service prints them as rupees although every exposure is in " + mix.single()
+                                : !mix.known()
+                                ? "the exposures' currencies could not be read from the exposure list, and portfolio-service "
+                                        + "prints every sum as rupees"
                                 : "portfolio-service adds EAD across currencies without FX conversion and prints the sums as rupees");
             }
         }
@@ -672,8 +675,11 @@ public class CopilotService {
                 num(dbl(c, "totalBreaches")), top.isEmpty() ? "—" : top);
         if (mix.single() == null) {
             // Every share, HHI and breach amount is measured on that unconverted sum.
-            text += " Shares and HHI are portfolio-service's own, measured on EAD added across currencies without FX "
-                    + "conversion.";
+            text += mix.known()
+                    ? " Shares and HHI are portfolio-service's own, measured on EAD added across currencies without FX "
+                            + "conversion."
+                    : " Shares and HHI are portfolio-service's own, measured on EAD it adds without FX conversion; the "
+                            + "exposure list could not be read to say whether that sum mixes currencies.";
         }
         if (breaches == null || breaches.isEmpty()) {
             text += " No dimension breaches.";
@@ -681,7 +687,9 @@ public class CopilotService {
             text += " Breaches (amounts in %s): ".formatted(mix.single())
                     + breaches.stream().map(Object::toString).limit(6).collect(Collectors.joining("; ")) + ".";
         } else {
-            text += " Breaches (amounts not quoted, as they add currencies): " + breachNames(breaches, 6) + ".";
+            text += (mix.known() ? " Breaches (amounts not quoted, as they add currencies): "
+                    : " Breaches (amounts not quoted, as their currency could not be read): ")
+                    + breachNames(breaches, 6) + ".";
         }
         return Composed.of(text, true, List.of(
                 new Citation("portfolio-service", "/api/portfolio/concentration/multi", "dimensions,hhi,breaches"),

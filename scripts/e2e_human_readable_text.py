@@ -1507,6 +1507,11 @@ BOOK_ROUTES.update({
         "byStage": {"STAGE_1": 2}, "provisionByStage": {"STAGE_1": 2.0e7}, "openSignals": 0}),
     "/cm1/api/portfolio/concentration": (200, {"breaches": [
         "Single-name limit breached: Stub Steel LLC at ₹200 Cr vs limit ₹45 Cr"]}),
+    # '/cmx': the /cm book with its exposure list unreadable — nothing may be attributed to (or deny) a currency mix.
+    "/cmx/api/portfolio/exposures": DOWN,
+    "/cmx/api/portfolio/summary": (200, {
+        "exposureCount": 4, "totalEad": 8000600000.0, "totalRwa": 4.0e9, "totalReportedProvision": 1.0e8,
+        "byStage": {"STAGE_1": 4}, "provisionByStage": {"STAGE_1": 1.0e8}, "openSignals": 0}),
     # Peer cohorts: a USD subject among SME peers in INR and USD; an AED subject whose whole-book cohort is AED.
     "/cm/api/portfolio/exposures/HLX-CM-USD": (200, {"applicationReference": "HLX-CM-USD", "currency": "USD"}),
     "/cm/api/peers/HLX-CM-USD": (200, {
@@ -1518,6 +1523,8 @@ BOOK_ROUTES.update({
         "subjectRef": "HLX-CM1-E1", "basis": "ALL_BOOKED", "segment": "LARGE_CORPORATE", "sector": "STEEL",
         "cohortSize": 1, "metrics": [{"metric": "ead", "label": "EAD", "p50": 1.0e9, "subjectValue": 2.0e9}]}),
 })
+for _p in ("/api/portfolio/concentration/multi", "/api/portfolio/concentration"):
+    BOOK_ROUTES["/cmx" + _p] = BOOK_ROUTES["/cm" + _p]
 
 
 class BookStub(http.server.BaseHTTPRequestHandler):
@@ -1592,7 +1599,7 @@ public class CopilotMoney {
         }
     }
     public static void main(String[] a) {
-        CopilotService d = svc(a[0] + "/cm"), one = svc(a[0] + "/cm1");
+        CopilotService d = svc(a[0] + "/cm"), one = svc(a[0] + "/cm1"), unk = svc(a[0] + "/cmx");
         Class<?>[] s1 = {String.class}, s2 = {String.class, String.class}, none = {};
         run("cm_sum_usd", d, "summary", s1, "HLX-CM-USD");
         run("cm_rat_usd", d, "rating", s1, "HLX-CM-USD");
@@ -1616,6 +1623,8 @@ public class CopilotMoney {
         run("cm_book_one", one, "portfolio", none);
         run("cm_peer_mix", d, "peerCompare", s1, "HLX-CM-USD");
         run("cm_peer_one", one, "peerCompare", s1, "HLX-CM1-E1");
+        run("cm_conc_unk", unk, "concentrationDim", none);
+        run("cm_book_unk", unk, "portfolio", none);
     }
 }
 """
@@ -1760,6 +1769,20 @@ COPILOT_MONEY = [
      "USD 600,000; the cohort median is not compared (the cohort's exposures are in INR 1, USD 1, and portfolio-service "
      "ranks EAD without FX conversion). Advisory statistical view over the booked book — never an authoritative "
      "figure."),
+    ("cm_conc_unk", "with the exposure list unreadable, the concentration view neither quotes the total nor claims "
+                    "(or denies) a currency mix; breaches named without amounts",
+     "Whole-book concentration (IN-RBI, EAD not quoted as one figure: the currency of each exposure could not be read "
+     "from the exposure list, and portfolio-service adds them without FX conversion): 2 dimension(s) assessed, 2 "
+     "breach(es). Highest concentration: CURRENCY (HHI 0.60, top 75.00%, 1 breach); SINGLE_NAME (HHI 0.40, top 62.00%, "
+     "1 breach). Shares and HHI are portfolio-service's own, measured on EAD it adds without FX conversion; the exposure "
+     "list could not be read to say whether that sum mixes currencies. Breaches (amounts not quoted, as their currency "
+     "could not be read): SINGLE_NAME Stub Steel LLC; CURRENCY INR (warning band); and 1 more."),
+    ("cm_book_unk", "  ...and the book summary names its breaches without portfolio's rupee sums",
+     "Book: 4 exposures. EAD, RWA and provision are not quoted as one figure each: the currency of each of the 4 "
+     "exposures could not be read from the exposure list, and portfolio-service adds them without FX conversion. "
+     "Concentration breaches (2): Single-name Stub Steel LLC; Sector MANUFACTURING. Their amounts are not quoted: the "
+     "exposures' currencies could not be read from the exposure list, and portfolio-service prints every sum as "
+     "rupees."),
     ("cm_peer_one", "  ...an AED subject's against an all-AED cohort: both in AED",
      "Peer benchmark for HLX-CM1-E1 (LARGE_CORPORATE / STEEL; cohort of 1): EAD: subject AED 2 bn vs cohort median AED "
      "1 bn. Advisory statistical view over the booked book — never an authoritative figure."),
