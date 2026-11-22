@@ -52,7 +52,7 @@ Three connected additions to the credit-decision lane, all behaviour-preserving
      recorded), and the same deal re-routed under the governed pack decides normally. SKIPPED, and said so,
      when the live databases are not reachable from the harness.
   0l. A route holds no database connection across its upstream reads (DecisionService.initiate is reads
-     outside any transaction, then one short re-check + write): on a route made slow by 80 planted live
+     outside any transaction, then one short re-check + write): on a route made slow by 120 planted live
      siblings (one origination envelope read each), a probe reading decision-service in a tight loop never
      waits for the route; the route still aggregates every sibling. The planted rows are removed afterwards.
 
@@ -1107,7 +1107,7 @@ def run_off_ladder_and_declared_committee_section():
     check_figures_unchanged("0k (ii)/(iii)", k_before, figures_of_record(kref))
 
 
-ROUTE_SIBLINGS = 80
+ROUTE_SIBLINGS = 120
 
 
 def _timed_call(method, path, actor="credit.ops"):
