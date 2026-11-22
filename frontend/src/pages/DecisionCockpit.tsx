@@ -22,6 +22,7 @@ import { AUTHORITY_RANK, authorityLabel, meetsAuthority, sameActor, sodReason } 
 import { ChargePostureChip, CollectionsChip, CommitteeGateChip, ReRateBanner } from "../governed";
 import { RatingValidityFor } from "./RatingValidityPanel";
 import { CurrentGradeValue, GradeDivergence, currentGrade, gradeRows, sanctionGrade, sanctionOf, useDecisionHistory } from "./rating-grades";
+import { AddedAfterSanctionChip, addedAfterSanction } from "./covenant-sanction";
 import {
   Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, GovSplit, GradeBadge, HumanBadge,
   KeyValue, LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RequireDeal, Stat, StatGrid, StatusChip,
@@ -235,7 +236,7 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
         </Card>
       </div>
 
-      <CovenantsCard covsA={covsA} testsA={testsA} />
+      <CovenantsCard covsA={covsA} testsA={testsA} sanctionDecision={sanction.sanctioned ? sanction.decision : null} />
 
       {/* ── credit summary (advisory) ── */}
       <Card title="Credit summary"
@@ -326,8 +327,13 @@ function ExposureCard({ q, reference, ccy }: { q: AsyncResult<any>; reference: s
   );
 }
 
-function CovenantsCard({ covsA, testsA }: { covsA: AsyncResult<any[]>; testsA: AsyncResult<any[]> }) {
+function CovenantsCard({ covsA, testsA, sanctionDecision }: {
+  covsA: AsyncResult<any[]>; testsA: AsyncResult<any[]>;
+  /** The sanction of record; a covenant created after its decidedAt is marked ADDED AFTER SANCTION. */
+  sanctionDecision: any | null;
+}) {
   const covs = covsA.data ?? [];
+  const postSanction = covs.filter((c: any) => addedAfterSanction(c, sanctionDecision) != null).length;
   const tests = testsA.data ?? [];
   const breaches = tests.filter((t: any) => t && t.passed === false);
   const loading = (covsA.loading && !covsA.data) || (testsA.loading && !testsA.data);
@@ -349,11 +355,20 @@ function CovenantsCard({ covsA, testsA }: { covsA: AsyncResult<any[]>; testsA: A
             ) : (
               <DataTable minimal={covs.length <= 12} id="cockpit-covenants" rows={covs} rowKey={(c: any) => String(c.id)}
                 columns={[
-                  { key: "metric", header: "Metric" },
+                  {
+                    key: "metric", header: "Metric", render: (c: any) => (
+                      <div>{c.metric}<AddedAfterSanctionChip a={addedAfterSanction(c, sanctionDecision)} /></div>
+                    ),
+                  },
                   { key: "test", header: "Test", nowrap: true, value: (c: any) => `${c.operator} ${c.threshold}`, render: (c: any) => <span className="mono">{c.operator} {c.threshold}</span> },
                   { key: "testFrequency", header: "Frequency", render: (c: any) => humanize(c.testFrequency) },
                   { key: "breachSeverity", header: "Severity", render: (c: any) => <StatusChip status={c.breachSeverity} /> },
                 ]} />
+            )}
+            {postSanction > 0 && (
+              <Notice kind="warn" title={`${postSanction} covenant(s) added after the sanction of record`}>
+                The approver did not sanction them; they are marked above and in <NavLink to="covenants">Covenants</NavLink>.
+              </Notice>
             )}
             {breaches.length > 0 && (
               <>

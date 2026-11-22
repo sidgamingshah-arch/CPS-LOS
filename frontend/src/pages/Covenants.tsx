@@ -12,11 +12,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { decision, fmt, risk, tracking } from "../api";
 import { useApp } from "../app-context";
 import {
-  AsyncState, Button, Card, DataTable, DegradedNotice, DeterministicBadge, Field, GateButton, GovFlow, GradeBadge, NavLink,
+  AsyncState, Button, Card, DataTable, DegradedNotice, DeterministicBadge, Field, GateButton, GovFlow, NavLink,
   Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, StatusChip, Unchanged, humanize,
   provenanceFromActor, useAction, useAiCapability, useAsync, useFocus, type Col, type Tone,
 } from "../ui";
 import CovenantTracking from "./CovenantTracking";
+import { AddedAfterSanctionChip, addedAfterSanction, type AfterSanction } from "./covenant-sanction";
+import { CurrentGradeValue, currentGrade, sanctionOf, useDecisionHistory } from "./rating-grades";
 
 const COV_CAP = "covenant-intel";
 
@@ -102,8 +104,23 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
   const covs = useAsync(() => decision.covenants(reference), [reference]);
   const tests = useAsync(() => decision.covenantTests(reference), [reference]);
   const { run, busy, refusal, refusalKind } = useAction();
+  // The sanction of record (latest DECIDED APPROVE / CONDITIONAL_APPROVE): a covenant created after
+  // its decidedAt was not part of what the approver sanctioned, and is marked so (never locked here).
+  const hist = useDecisionHistory(reference);
+  const sanction = useMemo(() => sanctionOf(hist.data), [hist.data]);
+  const afterSanction = useMemo(() => {
+    const m = new Map<number, AfterSanction>();
+    for (const c of covs.data ?? []) {
+      const a = addedAfterSanction(c, sanction);
+      if (a && c.id != null) m.set(Number(c.id), a);
+    }
+    return m;
+  }, [covs.data, sanction]);
 
-  const grade: string | undefined = summary.data?.rating?.finalGrade ?? undefined;
+  const rating = summary.data?.rating ?? null;
+  const grade: string | undefined = rating?.finalGrade ?? undefined;
+  // The grade's state: an unconfirmed (e.g. overridden) grade is proposed, never "of record".
+  const gradeState = rating ? currentGrade(rating) : null;
   const testList: any[] = useMemo(() => tests.data ?? [], [tests.data]);
   // The latest test per covenant is the test of record; the history keeps every observation.
   const latestTests = useMemo(() => {
@@ -148,10 +165,13 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
       )}
 
       <Card title="Covenants of record"
-        sub={covs.data ? `${covs.data.length} covenant(s) · grade of record ${grade ?? "not rated"}` : undefined}
+        sub={covs.data ? `${covs.data.length} covenant(s)`
+          + ` · ${gradeState && !gradeState.ofRecord ? "proposed grade (pending approval)" : "grade of record"} ${grade ?? "not rated"}`
+          + `${sanction ? ` · sanctioned ${fmt.dateTime(sanction.decidedAt)} (decision #${sanction.id})` : " · no sanction yet"}`
+          + `${afterSanction.size > 0 ? ` · ${afterSanction.size} added after sanction` : ""}` : undefined}
         right={
           <div className="row gap-6">
-            {grade && <GradeBadge grade={grade} />}
+            {rating && <CurrentGradeValue rating={rating} />}
             <GateButton kind="subtle" size="sm" busy={busy} allowed={!!grade}
               reason={grade ? null : "Rate the deal first — the library tightens covenants by grade"}
               onClick={addSuggested}>+ Add library-suggested covenants…</GateButton>
@@ -163,6 +183,15 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
             <NavLink to="risklab" showDisabled>Open Risk Lab →</NavLink>
           </Notice>
         )}
+        {hist.error && (
+          <DegradedNotice source="Decision history" error={hist.error}>covenants added after the sanction cannot be marked</DegradedNotice>
+        )}
+        {afterSanction.size > 0 && (
+          <Notice kind="warn" title={`${afterSanction.size} covenant(s) added after the sanction of record`}>
+            Added after decision #{sanction?.id} was decided ({fmt.dateTime(sanction?.decidedAt)}), so the approver did not
+            sanction them. They are marked below; nothing here locks or re-approves them.
+          </Notice>
+        )}
         <AsyncState q={covs} what="covenants" isEmpty={(d) => (d ?? []).length === 0}
           empty={{ title: "No covenants yet", sub: "Add the library-suggested covenants, or confirm one extracted from the CP text below." }}>
           {(rows) => (
@@ -171,6 +200,15 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
                 {
                   key: "metric", header: "Metric", render: (c: any) => (
                     <div><b>{c.metric}</b><div className="small muted">{humanize(c.covenantType)}{c.createdBy && <> · {c.createdBy}</>}</div></div>
+                  ),
+                },
+                {
+                  key: "createdAt", header: "Added", value: (c: any) => String(c.createdAt ?? ""),
+                  render: (c: any) => (
+                    <div>
+                      <span className="nowrap">{c.createdAt ? fmt.dateTime(c.createdAt) : "—"}</span>
+                      <AddedAfterSanctionChip a={afterSanction.get(Number(c.id)) ?? null} />
+                    </div>
                   ),
                 },
                 { key: "test", header: "Test", value: (c: any) => `${c.operator} ${c.threshold}`, render: (c: any) => <span className="mono nowrap">{c.operator} {c.threshold ?? "—"}</span> },
@@ -214,7 +252,8 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
         {refusal && <div className="mt-8"><RefusalNotice message={refusal} kind={refusalKind ?? undefined} /></div>}
       </Card>
 
-      <CovenantTracking reference={reference} focusSchedule={focusSchedule} onFocusHandled={onScheduleFocused} />
+      <CovenantTracking reference={reference} focusSchedule={focusSchedule} onFocusHandled={onScheduleFocused}
+        afterSanction={afterSanction} />
 
       <CovenantIntel reference={reference} latestTests={latestTests} onConfirmed={covs.reload}
         focusAssessment={focusAssessment} onAssessmentFocused={onAssessmentFocused} />

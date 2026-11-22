@@ -1353,6 +1353,36 @@ check("Limits and Disbursement show the deal's release status; Limits marks a SA
       and "<ReleaseStatusBlock reference={reference} q={q} />" in dis_src,
       "Limits / Disbursement do not state the release posture")
 
+# (3) Covenants added after the deal's sanction (HLX-2026-BQS73W: three of four added after decision
+#     #1 was decided) were indistinguishable from the sanctioned ones. They are marked, never locked.
+cs_src = read("pages/covenant-sanction.tsx")
+cov_src = FILES["pages/Covenants.tsx"]
+ct_src = read("pages/CovenantTracking.tsx")
+check("covenant-sanction: 'added after sanction' is createdAt strictly after the sanction's decidedAt",
+      "if (!Number.isFinite(created) || !Number.isFinite(decided) || created <= decided) return null;" in cs_src
+      and "return { by: cov.createdBy ?? null, at: String(cov.createdAt), sanctionAt: String(sanction.decidedAt), decisionId: sanction.id ?? null };" in cs_src
+      and 'label="ADDED AFTER SANCTION"' in cs_src,
+      "the post-sanction test or the chip is gone")
+check("covenant-sanction: the chip names who added it, and the module neither locks nor writes",
+      '{a.by ? `by ${a.by}` : "added by — not stated"}' in cs_src
+      and "from \"../api\"" in cs_src and "import { fmt } from \"../api\";" in cs_src and "call<" not in cs_src,
+      "the chip no longer names the adder, or the module acts on the covenant")
+check("Covenants: the sanction of record is read and each covenant row shows when it was added and the chip",
+      "const sanction = useMemo(() => sanctionOf(hist.data), [hist.data]);" in cov_src
+      and "<AddedAfterSanctionChip a={afterSanction.get(Number(c.id)) ?? null} />" in cov_src
+      and 'key: "createdAt", header: "Added"' in cov_src
+      and "afterSanction={afterSanction} />" in cov_src,
+      "the covenants of record do not mark post-sanction additions")
+check("Covenants: the header no longer calls an unconfirmed grade 'grade of record'",
+      "`${covs.data.length} covenant(s) · grade of record ${grade ?? \"not rated\"}`" not in cov_src
+      and '"proposed grade (pending approval)" : "grade of record"' in cov_src,
+      "the covenants header still calls a proposed grade 'of record'")
+check("Covenant tracking and the Decision Cockpit mark a schedule / covenant added after sanction",
+      "<AddedAfterSanctionChip a={s.covenantId != null ? afterSanction?.get(Number(s.covenantId)) ?? null : null} />" in ct_src
+      and "<AddedAfterSanctionChip a={addedAfterSanction(c, sanctionDecision)} />" in dc_src
+      and "sanctionDecision={sanction.sanctioned ? sanction.decision : null}" in dc_src,
+      "tracking or the cockpit no longer marks post-sanction covenants")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1411,7 +1441,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 252   # book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 275   # rating / release / covenant truth +23 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172
