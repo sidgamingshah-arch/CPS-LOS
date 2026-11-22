@@ -151,26 +151,33 @@ public class TaskClient {
      * The mirror to close and the domain act that closes it. {@code onBehalfOf} is the principal who
      * performed the domain act (the decider, the CAD checker, the approver); {@code closeAs} is
      * {@code COMPLETED} (default) or {@code WITHDRAWN}; {@code stagesThrough} optionally also retires the
-     * deal's still-open workflow stage-entry rows at or before that stage.
+     * deal's still-open workflow stage-entry rows at or before that stage — only rows opened at or before
+     * {@code stagesOpenedBefore} when that is given (a reconciliation long after the act must not close a
+     * stage row a later re-entry opened).
      */
     public record MirrorClose(String subjectType, String subjectRef, String taskType, String dedupeKey,
                               String onBehalfOf, String domainAct, String note, String closeAs,
-                              String stagesThrough) {
+                              String stagesThrough, java.time.Instant stagesOpenedBefore) {
 
         public static MirrorClose of(String subjectType, String subjectRef, String taskType, String dedupeKey,
                                      String onBehalfOf, String domainAct, String note) {
             return new MirrorClose(subjectType, subjectRef, taskType, dedupeKey, onBehalfOf, domainAct, note,
-                    null, null);
+                    null, null, null);
         }
 
         public MirrorClose withdrawn() {
             return new MirrorClose(subjectType, subjectRef, taskType, dedupeKey, onBehalfOf, domainAct, note,
-                    "WITHDRAWN", stagesThrough);
+                    "WITHDRAWN", stagesThrough, stagesOpenedBefore);
         }
 
         public MirrorClose throughStage(String stageKey) {
             return new MirrorClose(subjectType, subjectRef, taskType, dedupeKey, onBehalfOf, domainAct, note,
-                    closeAs, stageKey);
+                    closeAs, stageKey, stagesOpenedBefore);
+        }
+
+        public MirrorClose stagesOpenedBefore(java.time.Instant at) {
+            return new MirrorClose(subjectType, subjectRef, taskType, dedupeKey, onBehalfOf, domainAct, note,
+                    closeAs, stagesThrough, at);
         }
     }
 
@@ -209,6 +216,7 @@ public class TaskClient {
             body.put("note", req.note());
             body.put("closeAs", req.closeAs());
             body.put("stagesThrough", req.stagesThrough());
+            body.put("stagesOpenedBefore", req.stagesOpenedBefore() == null ? null : req.stagesOpenedBefore().toString());
             Map<String, Object> res = client.post().uri("/api/tasks/mirror/close")
                     .header("X-Actor", servicePrincipal)
                     .body(body)

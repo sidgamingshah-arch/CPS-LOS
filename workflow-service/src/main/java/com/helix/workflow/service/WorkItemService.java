@@ -402,8 +402,17 @@ public class WorkItemService {
         for (WorkItem w : open) {
             closed.add(closeAsMirror(w, closeAs, actor, req));
         }
+        Instant stagesOpenedBefore = null;
+        if (!blank(req.stagesOpenedBefore())) {
+            stagesOpenedBefore = parseInstant(req.stagesOpenedBefore().trim());
+            if (stagesOpenedBefore == null) {
+                throw ApiException.badRequest("stagesOpenedBefore must be an ISO-8601 instant (got "
+                        + req.stagesOpenedBefore() + ")");
+            }
+        }
         List<WorkItem> stageRows = blank(req.stagesThrough())
-                ? List.of() : closeStageRowsThrough(req.subjectRef(), req.stagesThrough().trim(), actor, req);
+                ? List.of() : closeStageRowsThrough(req.subjectRef(), req.stagesThrough().trim(),
+                        stagesOpenedBefore, actor, req);
         String outcome = !closed.isEmpty() ? closeAs : (family.isEmpty() ? "NO_TASK" : "ALREADY_CLOSED");
         return new MirrorCloseResult(outcome, actor, req.onBehalfOf(), req.domainAct(), closed, stageRows);
     }
@@ -413,10 +422,11 @@ public class WorkItemService {
      * deal's own lifecycle (its instance's stage order). Without an instance — or when the instance has no
      * such stage — only rows of exactly that stage are eligible. Only rows the engine minted
      * ({@code payload.source == WORKFLOW_STAGE_ENTRY}) are touched, and the engine's stage state is NOT
-     * moved: the row is the queue's view of the deal; the stage machine stays the engine's.
+     * moved: the row is the queue's view of the deal; the stage machine stays the engine's. With
+     * {@code openedBefore}, a row created after that instant (a later re-entry) is left open.
      */
-    private List<WorkItem> closeStageRowsThrough(String subjectRef, String throughStageKey, String actor,
-                                                 MirrorCloseRequest req) {
+    private List<WorkItem> closeStageRowsThrough(String subjectRef, String throughStageKey, Instant openedBefore,
+                                                 String actor, MirrorCloseRequest req) {
         Set<String> eligible = new java.util.HashSet<>();
         eligible.add(throughStageKey);
         WorkflowInstance wf = instances.findByApplicationReference(subjectRef).orElse(null);
@@ -437,6 +447,7 @@ public class WorkItemService {
             if (!eligible.contains(w.getTaskType().substring("STAGE_".length()))) continue;
             Object source = w.getPayload() == null ? null : w.getPayload().get("source");
             if (!STAGE_ENTRY_SOURCE.equals(source)) continue;
+            if (openedBefore != null && w.getCreatedAt() != null && w.getCreatedAt().isAfter(openedBefore)) continue;
             out.add(closeAsMirror(w, "COMPLETED", actor, req));
         }
         return out;

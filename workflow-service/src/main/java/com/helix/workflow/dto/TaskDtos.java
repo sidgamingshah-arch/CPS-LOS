@@ -65,11 +65,13 @@ public final class TaskDtos {
      * withdrawn, not decided). {@code stagesThrough} optionally names a workflow stage key: every still-open
      * stage-entry row ({@code WORKFLOW_STAGE_ENTRY}) of the same subject whose stage sits at or before it
      * in the deal's lifecycle is closed on the same act (a DECIDED decision means the deal is past
-     * {@code APPROVAL}; a COMPLETED CAD case means it is past {@code DOCUMENTATION}).</p>
+     * {@code APPROVAL}; a COMPLETED CAD case means it is past {@code DOCUMENTATION}). {@code stagesOpenedBefore}
+     * (ISO-8601, optional) bounds that sweep to stage rows opened at or before the domain act, so a
+     * reconciliation run long after the act never closes a stage row a later send-back re-opened.</p>
      */
     public record MirrorCloseRequest(String subjectType, String subjectRef, String taskType, String dedupeKey,
                                      String onBehalfOf, String domainAct, String note, String closeAs,
-                                     String stagesThrough) {
+                                     String stagesThrough, String stagesOpenedBefore) {
     }
 
     /**

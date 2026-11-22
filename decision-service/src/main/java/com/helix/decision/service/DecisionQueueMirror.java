@@ -194,8 +194,9 @@ public class DecisionQueueMirror {
                         (a, b) -> newer(a, b), LinkedHashMap::new));
         Set<Long> latestIds = latest.values().stream().map(CreditDecision::getId).collect(Collectors.toSet());
         for (CreditDecision d : decisions.findByStatusOrderByCreatedAtDesc("DECIDED")) {
+            // Stage rows only up to the decision's own time: a row a later re-entry opened is live work.
             closes.add(decisionClose(d, blank(d.getDecidedBy()) ? "unrecorded" : d.getDecidedBy(),
-                    "CREDIT_DECISION_DECIDED", latestIds.contains(d.getId())));
+                    "CREDIT_DECISION_DECIDED", latestIds.contains(d.getId())).stagesOpenedBefore(d.getDecidedAt()));
         }
         // CAD cases.
         Map<String, Long> latestCase = new LinkedHashMap<>();
@@ -206,8 +207,12 @@ public class DecisionQueueMirror {
         for (String status : List.of("COMPLETED", "LIMIT_RELEASED")) {
             for (CadCase c : cadCases.findByStatusOrderByCreatedAtAsc(status)) {
                 if (c.getApplicationRef() == null) continue;
+                AuditEvent done = cadCompletion(c.getApplicationRef());
                 closes.add(cadClose(c.getId(), c.getApplicationRef(), "CAD_" + status,
-                        cadCompleter(c.getApplicationRef()), c.getId().equals(latestCase.get(c.getApplicationRef()))));
+                        done == null ? "unrecorded" : done.getActor(),
+                        c.getId().equals(latestCase.get(c.getApplicationRef())))
+                        .stagesOpenedBefore(done != null && done.getOccurredAt() != null
+                                ? done.getOccurredAt() : c.getUpdatedAt()));
             }
         }
         // CAD deviations decided at L2 (APPROVED) or rejected.
@@ -301,15 +306,18 @@ public class DecisionQueueMirror {
                 blank(onBehalfOf) ? "unrecorded" : onBehalfOf, act, n.getNotingType() + " " + n.getStatus());
     }
 
-    /** The actor of the application's latest CAD_COMPLETED audit line (the case records no completer). */
-    private String cadCompleter(String applicationRef) {
+    /**
+     * The application's latest CAD_COMPLETED audit line — who completed the case and when (the case records
+     * no completer). Null when the trail has none (or cannot be read).
+     */
+    private AuditEvent cadCompletion(String applicationRef) {
         try {
             return audit.forSubject("Application", applicationRef).stream()
                     .filter(e -> "CAD_COMPLETED".equals(e.getEventType()))
                     .max(Comparator.comparing(AuditEvent::getId))
-                    .map(AuditEvent::getActor).orElse("unrecorded");
+                    .orElse(null);
         } catch (RuntimeException e) {
-            return "unrecorded";
+            return null;
         }
     }
 
