@@ -34,6 +34,23 @@ export function versionStatus(v: SpreadVersion, latest: SpreadVersion | undefine
 
 export const SIMULATED_SOURCE = "SIMULATED";
 
+/** Zero-width / format characters: invisible, so never part of what a reader sees as the marker. */
+const INVISIBLE = /[\u200B-\u200D\u2060\uFEFF\u180E\u00AD]/g;
+/** Unicode whitespace at either end, the no-break spaces (U+00A0, U+2007, U+202F) included. */
+const EDGE_SPACE = /^[\s\u00A0\u2007\u202F]+|[\s\u00A0\u2007\u202F]+$/g;
+
+/**
+ * True when a cell's sourceDocument is the SIMULATED demo marker. Mirrors origination's
+ * SourceMarkers.isSimulated, the rule confirmSpread refuses on (409 SIMULATED_SPREAD): case-insensitive,
+ * every invisible character removed and edge whitespace stripped — so "SIMULATED\u00A0" or
+ * "SIMULATED\u200B" is the marker here exactly as it is on the server, and Confirm is never offered on a
+ * spread the server will refuse. Interior visible spacing is kept ("SIMU LATED" is not the marker).
+ */
+export function isSimulatedSource(sourceDocument: unknown): boolean {
+  if (typeof sourceDocument !== "string") return false;
+  return sourceDocument.replace(INVISIBLE, "").replace(EDGE_SPACE, "").toUpperCase() === SIMULATED_SOURCE;
+}
+
 export type SpreadConfirmCheck = {
   /** The audit-trail read behind the version list (reload it after a spread write). */
   trail: AsyncResult<any[]>;
@@ -74,7 +91,7 @@ export function useSpreadConfirmCheck(refId: string, actor: string | null | unde
   }, [trail.data]);
   const latest = versions[0];
   const cells: any[] = (periods || []).flatMap((p: any) => p?.lines || []);
-  const simulated = cells.some((c) => c?.sourceDocument === SIMULATED_SOURCE);
+  const simulated = cells.some((c) => isSimulatedSource(c?.sourceDocument));
   const overrode = cells.some((c) => c?.overridden && sameActor(actor, c?.overriddenBy));
 
   let block: string | null = null;

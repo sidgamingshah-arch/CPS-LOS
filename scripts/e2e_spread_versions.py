@@ -19,7 +19,10 @@ And the FINANCIALS LOCK (REVIEW-ASSESSMENT 5.3.8), in both directions:
     the lock that engages on a real routed deal. The editable direction is a FRESH deal at PRICING,
     which spreads 200 (never "PATCH back to PRICING", which would certify the bypass).
   - SIMULATED: confirmSpread on a spread holding a cell with sourceDocument SIMULATED is 409 ("Demo
-    data cannot become a spread of record"); the non-simulated control confirms 200.
+    data cannot become a spread of record"); the non-simulated control confirms 200. §10b: the marker
+    with a trailing U+00A0 / U+200B / U+202F, a leading U+FEFF or an interior U+200D is stored verbatim
+    and still refused (409 SIMULATED_SPREAD) — trim() let those through; a source whose name merely
+    starts with SIMULATED confirms 200.
   - FinExtract: up -> adopting a READY run onto a locked deal is 409 and the run stays READY; down ->
     a start is 502 naming the Doc Intelligence fallback. Either way the fallback's from-extraction
     honours the lock and refuses a SYNTHETIC extraction (409 SYNTHETIC_EXTRACTION).
@@ -391,6 +394,39 @@ check("§10: ...and the deal's spread stays UNCONFIRMED", (a or {}).get("spreadC
 must(*call("POST", f"/origination/api/applications/{refC}/spread", SPREAD_BODY, actor="analyst.one"), "real re-spread C")
 st, b = call("POST", f"/origination/api/applications/{refC}/spread/confirm", actor="credit.officer")
 check("§10 control: the same deal re-spread with real lines confirms 200",
+      st == 200 and (b or {}).get("spreadConfirmed") is True, f"{st} {msg(b)}")
+
+# §10b. The marker cannot be escaped with an invisible or no-break character. confirmSpread matched
+# it with trim(), which strips only code points <= U+0020, so "SIMULATED " (no-break space) and
+# "SIMULATED​" (zero-width space) confirmed 200 as a spread of record. Each variant is POSTed
+# verbatim (non-vacuity: the stored cell round-trips the invisible character, so the refusal is the
+# MATCH, not a write-side normalisation) and each confirm must be 409 SIMULATED_SPREAD.
+print("== 10b. A SIMULATED marker with a trailing no-break / zero-width character is still refused ==")
+refC2 = new_deal("C2", 40_000_000)
+SIM_VARIANTS = [("trailing U+00A0", "SIMULATED "), ("trailing U+200B", "SIMULATED​"),
+                ("leading U+FEFF, lower case, trailing space", "﻿simulated "),
+                ("trailing U+202F", "SIMULATED "), ("interior U+200D", "SIMU‍LATED")]
+for label, variant in SIM_VARIANTS:
+    simv = json.loads(json.dumps(SPREAD_BODY))
+    simv["periods"][0]["lines"]["REVENUE"] = {"value": 5e9, "sourceDocument": variant}
+    must(*call("POST", f"/origination/api/applications/{refC2}/spread", simv, actor="analyst.one"),
+         f"spread C2 ({label})")
+    st_a, an = call("GET", f"/origination/api/applications/{refC2}/analysis")
+    stored = next((c.get("sourceDocument") for c in ((an or {}).get("periods") or [{}])[0].get("lines", [])
+                   if c.get("taxonomyKey") == "REVENUE"), None)
+    check(f"§10b non-vacuity ({label}): the cell stores the marker verbatim, invisible character included",
+          stored == variant, repr(stored))
+    st, b = call("POST", f"/origination/api/applications/{refC2}/spread/confirm", actor="credit.officer")
+    check(f"§10b ({label}): confirm is 409 SIMULATED_SPREAD — the old trim() match let it through",
+          st == 409 and "SIMULATED_SPREAD" in msg(b), f"{st} {msg(b)}")
+st, a = call("GET", f"/origination/api/applications/{refC2}")
+check("§10b: ...and the deal's spread stays UNCONFIRMED after every variant", (a or {}).get("spreadConfirmed") is False,
+      str((a or {}).get("spreadConfirmed")))
+ctl = json.loads(json.dumps(SPREAD_BODY))
+ctl["periods"][0]["lines"]["REVENUE"] = {"value": 5e9, "sourceDocument": "SIMULATED_scenario_FY24.pdf"}
+must(*call("POST", f"/origination/api/applications/{refC2}/spread", ctl, actor="analyst.one"), "spread C2 (control)")
+st, b = call("POST", f"/origination/api/applications/{refC2}/spread/confirm", actor="credit.officer")
+check("§10b control: a real source whose NAME merely starts with SIMULATED is not the marker and confirms 200",
       st == 200 and (b or {}).get("spreadConfirmed") is True, f"{st} {msg(b)}")
 
 

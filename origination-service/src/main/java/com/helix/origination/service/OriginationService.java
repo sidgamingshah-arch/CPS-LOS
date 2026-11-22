@@ -2232,9 +2232,10 @@ public class OriginationService {
         // every sample line with sourceDocument SIMULATED (DealWorkspace); the UI disables Confirm
         // while any cell says so, and this is the server half of that promise (UI-REDESIGN-PLAN §25
         // deferred backend item). Checked before segregation of duties: no actor may confirm it.
+        // The marker is matched through SourceMarkers.isSimulated, not trim(): a trailing U+00A0 or
+        // U+200B escaped trim(), so "SIMULATED " demo lines could be confirmed as a spread of record.
         List<SpreadCell> simulated = cells.findByApplicationId(app.getId()).stream()
-                .filter(c -> c.getSourceDocument() != null
-                        && "SIMULATED".equalsIgnoreCase(c.getSourceDocument().trim()))
+                .filter(c -> SourceMarkers.isSimulated(c.getSourceDocument()))
                 .toList();
         if (!simulated.isEmpty()) {
             throw ApiException.conflict(("SIMULATED_SPREAD: Demo data cannot become a spread of record — %d "
