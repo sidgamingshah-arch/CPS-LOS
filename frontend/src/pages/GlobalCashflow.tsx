@@ -203,7 +203,7 @@ function Coverage({ run }: { run: any }) {
         )}
         {fxNotes.length > 0 && (
           <Notice kind="info" lane="det" laneLabel="GOVERNED FX" title={`Combined in ${ccy} at governed FX`}>
-            {fxNotes.join(" ")} Each converted member shows its rate and its converted CFO and debt service below.
+            {fxNotes.map((n) => (/[.!?]$/.test(n) ? n : `${n}.`)).join(" ")} Each converted member shows its rate and its converted CFO and debt service below.
           </Notice>
         )}
         {memberNotes.length > 0 && (
