@@ -8,7 +8,7 @@
  * verified actor). Advisory and source-lane outputs say which lane produced them, per object.
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { collateralRegistry, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
+import { collateralRegistry, config, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
 import { canOpen, focusTarget, useApp } from "../app-context";
 import { authorityLabel, sameActor } from "../authz";
 import { dealModuleRoute, dealScreens } from "../screens";
@@ -17,7 +17,7 @@ import {
   AiBadge, AsyncState, Badge, Button, Card, CodeSelect, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame,
   Field, GateButton, GovFlow, GradeBadge, HumanBadge, KeyValue, Modal, MultiFileInput, NavLink, Notice, Panel,
   ProvenanceBadge, RefusalNotice, Select, SimChip, Stat, StatGrid, StatusChip, TableScroll, Unchanged,
-  PageHeader, provenanceFromActor, useAction, useAiCapability, useAsync, useFocus,
+  PageHeader, humanizeKey, provenanceFromActor, useAction, useAiCapability, useAsync, useFocus,
   type AsyncResult, type Col, type MultiFileStatus,
 } from "../ui";
 import { ExplainCard, type XaiFactor } from "../xai";
@@ -27,9 +27,10 @@ import { CalibrationChip } from "./CalibrationPreview";
 import InboundMailCard from "./InboundMailCard";
 import CollectionsCard from "./CollectionsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
-import { PerFacilityTable, capitalTraceItems } from "./engine-trace";
+import { PerFacilityTable, capitalTraceItems, ratioPct } from "./engine-trace";
 import { ProposalCitations } from "./proposal-citations";
-import { ratioLabel, ratioValue } from "./ratio-format";
+import { RatioFigure, ratioLabel } from "./ratio-format";
+import { exactLineFigure, isCanonicalLine, lineFigure } from "./statement-lines";
 import { ratingConfirmBlock, ratingRefusalRule } from "./rating-sod";
 import { useSpreadConfirmCheck } from "./spread-confirm";
 import {
@@ -891,6 +892,23 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
   const latest = an?.periods?.[0];
   const ccy = latest?.currency ?? deal.currency;
   const lines: any[] = latest?.lines ?? [];
+  // The governed FINANCIAL_TEMPLATE Financial Spreading resolves for this deal: its extra lines and ratios
+  // read under the template's OWN labels here too (they state the unit). Unreachable → the cell labels.
+  const template = useAsync(async () => {
+    const rec = await config.resolveFinancialTemplate(deal?.jurisdiction, deal?.sector, deal?.segment);
+    return rec?.payload ?? null;
+  }, [reference, deal?.jurisdiction, deal?.sector, deal?.segment]);
+  const tmplLabel: Record<string, string> = {};
+  for (const l of [...(template.data?.extraInputLines || []), ...(template.data?.extraDerivedLines || []),
+    ...(template.data?.extraRatios || [])] as any[]) {
+    if (l?.key && l?.label) tmplLabel[String(l.key)] = String(l.label);
+  }
+  /** The line policy (statement-lines.ts): a canonical line keeps its chart label; a template line its template label. */
+  const lineLabel = (c: any): string => {
+    const key = String(c.taxonomyKey ?? "");
+    const cellLabel = c.label && c.label !== key ? String(c.label) : "";
+    return (isCanonicalLine(key) ? cellLabel || tmplLabel[key] : tmplLabel[key] || cellLabel) || humanizeKey(key);
+  };
   // The same maker ≠ checker pre-check as Financial Spreading: the latest version's maker, the
   // FinExtract adopter behind it, and anyone who overrode a cell on ANY period.
   const check = useSpreadConfirmCheck(reference, actor, an?.periods);
@@ -905,7 +923,7 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
     const first = await act.run((inp) => origination.override(c.id, { value: v, reason: str(inp?.reason) || undefined }, actor), {
       confirm: {
         title: `Override ${c.label}`, confirmLabel: "Apply override",
-        body: `${fmt.num(c.value, 0)} → ${fmt.num(v, 0)}. The source value is kept beside the override.`,
+        body: `${exactLineFigure(c.taxonomyKey, c.value, ccy)} → ${exactLineFigure(c.taxonomyKey, v, ccy)}. The source value is kept beside the override.`,
         fields: [{ name: "reason", label: "Reason", kind: "textarea", hint: "Optional here — the server decides whether the override is material and needs one" }],
       },
       success: "Override applied", reload: changed,
@@ -966,27 +984,32 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
                   {/* ui-contract: allow raw-table — the spread override grid is a cell editor */}
                   <table>
                     <thead><tr><th>Line</th><th className="num">Value</th><th>Source</th></tr></thead>
-                    <tbody>{lines.map((c: any) => (
+                    <tbody>{lines.map((c: any) => {
+                      // Money for a canonical chart line; a template line declares no unit → its plain number.
+                      const fig = lineFigure(c.taxonomyKey, c.value, ccy);
+                      return (
                       <tr key={c.id}>
-                        <td>{c.label}{c.derived && <small className="prov"> · derived</small>}</td>
-                        <td className="num">{c.derived ? fmt.money(c.value, ccy) : <SpreadCell cell={c} onCommit={overrideCell} />}</td>
+                        <td title={c.taxonomyKey}>{lineLabel(c)}{c.derived && <small className="prov"> · derived</small>}
+                          {!isCanonicalLine(c.taxonomyKey) && <small className="prov"> · template line</small>}</td>
+                        <td className="num">{c.derived ? <span title={fig.title}>{fig.text}</span> : <SpreadCell cell={c} onCommit={overrideCell} />}</td>
                         <td>{c.overridden ? <StatusChip status={c.materialOverride ? "MAJOR" : "CHANGED"} label={c.materialOverride ? "MATERIAL OVERRIDE" : "OVERRIDE"} />
                           : c.derived ? <span className="muted">—</span>
                           : c.sourceDocument === "SIMULATED" ? <SimChip label="SIMULATED" />
                           : <small className="prov">{c.sourceDocument} {c.sourcePage}</small>}</td>
                       </tr>
-                    ))}</tbody>
+                      );
+                    })}</tbody>
                   </table>
                 </TableScroll>
               </div>
               <div>
                 <h4>Ratios &amp; trends</h4>
                 <KeyValue keyPrefix="ratio" items={Object.entries(latest.ratios || {}).map(([k, v]: any) => [
-                  <span title={k}>{ratioLabel(k)}</span>, <span className="num">{ratioValue(k, v)}</span>])} />
+                  <span title={k}>{ratioLabel(k, tmplLabel[k])}</span>, <RatioFigure code={k} v={v} />])} />
                 {an.trends && Object.keys(an.trends).length > 0 && (
                   <>
                     <h4 className="mt-12">YoY</h4>
-                    <KeyValue keyPrefix="yoy" items={Object.entries(an.trends).map(([k, v]: any) => [<span title={k}>{ratioLabel(k)}</span>, fmt.pct(v as number, 1)])} />
+                    <KeyValue keyPrefix="yoy" items={Object.entries(an.trends).map(([k, v]: any) => [<span title={k}>{ratioLabel(k)}</span>, <RatioFigure code={k} v={v} />])} />
                   </>
                 )}
               </div>
@@ -1095,6 +1118,26 @@ function RatingCard({ reference, deal, summary, onChange }: { reference: string;
 
 /* ------------------------------------------------------------------ capital */
 
+/**
+ * risk-service's capital explanation quotes its amounts as bare integers ("exposure of 800000000", "RWA is
+ * 88000000"). The template (RiskService.explainCapital) puts money at exactly four places — the exposure, the
+ * secured portion, the RWA and the capital requirement — so those four, and only those, read as money in the
+ * deal currency with the quoted figure in a title. Percentages and pack versions are left as written.
+ */
+const EXPLAIN_MONEY = /(exposure of |secured portion |RWA is |capital requirement at \d+(?:\.\d+)?% is )(-?\d+(?:\.\d+)?)(?![\d%])/g;
+function explanationWithMoney(text: string, ccy?: string): ReactNode {
+  const out: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(EXPLAIN_MONEY)) {
+    const at = m.index ?? 0;
+    out.push(text.slice(last, at), m[1]);
+    out.push(<span key={at} className="num" title={`${m[2]} as quoted`}>{fmt.money(Number(m[2]), ccy)}</span>);
+    last = at + m[0].length;
+  }
+  out.push(text.slice(last));
+  return <>{out}</>;
+}
+
 function CapitalCard({ reference, deal, rating, capital, onChange }: { reference: string; deal: any; rating: any; capital: any; onChange: () => void }) {
   const { actor } = useApp();
   const act = useAction();
@@ -1117,15 +1160,15 @@ function CapitalCard({ reference, deal, rating, capital, onChange }: { reference
               <Stat label="Capital required" value={fmt.money(capital.capitalRequired, ccy)} />
             </StatGrid>
             <KeyValue keyPrefix="capital" items={[
-              ["Exposure class", capital.exposureClass],
-              ["Applied risk weight", fmt.pct(capital.appliedRiskWeight, 0)],
+              ["Exposure class", capital.exposureClass ? <span className="mono" title={String(capital.exposureClass)}>{String(capital.exposureClass)}</span> : <span className="muted">—</span>],
+              ["Applied risk weight", <span className="num" title={String(capital.appliedRiskWeight ?? "")}>{ratioPct(capital.appliedRiskWeight)}</span>],
               ["CRM secured portion", fmt.money(capital.securedPortion, ccy)],
-              ["DD uplift applied", String(capital.dueDiligenceUpliftApplied)],
+              ["DD uplift applied", capital.dueDiligenceUpliftApplied == null ? <span className="muted">—</span> : capital.dueDiligenceUpliftApplied ? "Yes" : "No"],
               ["Rule pack", <span className="mono">{capital.capitalPackCode} v{capital.capitalPackVersion}</span>],
             ]} />
             {expl.error && <DegradedNotice source="Capital explanation" error={expl.error}>the explanation is not shown</DegradedNotice>}
             {expl.data?.explanation && (
-              <Notice kind="info" lane="det" laneLabel="TEMPLATE · DETERMINISTIC">{expl.data.explanation}</Notice>
+              <Notice kind="info" lane="det" laneLabel="TEMPLATE · DETERMINISTIC">{explanationWithMoney(String(expl.data.explanation), ccy)}</Notice>
             )}
             {act.refusal && <RefusalNotice message={act.refusal} />}
           </div>

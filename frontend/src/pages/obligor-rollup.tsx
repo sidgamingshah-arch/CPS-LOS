@@ -5,6 +5,14 @@
  * stages and statuses as chips, the recent EWS signals as a small table. Nothing is dropped: a group
  * or key this file does not know is shown under its humanised key through ValueView — never a
  * dotted raw camelCase key, never String(number), never JSON.
+ *
+ * FIGURE POLICY: a unit is shown only when the source declares it. The financials are origination's
+ * credit-inputs.latestFinancials, quoted verbatim: a canonical chart-of-accounts line is money, any other
+ * (FINANCIAL_TEMPLATE) line carries no unit and shows its plain number (statement-lines.ts) — a capacity
+ * utilisation of 82 is never "₹82". Ratios go through the shared ratio table (ratio-format.tsx). Among the
+ * rollup's own fields, RAROC / PD / LGD are fractions (shown as %), utilisationPct is ALREADY a percent
+ * (the platform computes it × 100), and latestVariance is a difference of two RAROC fractions, so it reads
+ * in percentage points ("-13.90 pp"), never as a relative "%".
  */
 import type { ReactNode } from "react";
 import { fmt } from "../api";
@@ -12,6 +20,7 @@ import {
   DataTable, GradeBadge, KeyValue, StatusChip, SubjectLink, ValueView, formatScalar, humanize, humanizeKey, type Col,
 } from "../ui";
 import { RatioTable } from "./ratio-format";
+import { isCanonicalLine, lineFigure } from "./statement-lines";
 import { Readout, type ReadoutItem } from "./readout";
 
 const GROUP_LABEL: Record<string, string> = {
@@ -25,7 +34,7 @@ const KEY_LABEL: Record<string, string> = {
   capitalRequired: "Capital required", rwa: "RWA", ead: "EAD", daysPastDue: "Days past due", status: "Status",
   openSignals: "Open signals", bySeverity: "By severity", recent: "Recent signals", tests: "Tests recorded",
   count: "Covenants", materialMiss: "Material miss", tracked: "Tracked", latestActual: "Latest actual RAROC",
-  latestVariance: "Latest variance", projected: "Projected RAROC (at origination)",
+  latestVariance: "Latest variance (actual − projected)", projected: "Projected RAROC (at origination)",
   reportedProvision: "Reported provision", policy: "Provisioning policy", stage: "Stage",
   industryBenchmark: "Industry benchmark",
 };
@@ -33,11 +42,17 @@ const label = (k: string) => KEY_LABEL[k] ?? humanizeKey(k);
 
 const MONEY = new Set(["capitalRequired", "rwa", "ead", "reportedProvision", "sanctioned", "utilised", "available",
   "outstanding", "exposure", "totalEad", "ecl", "provision"]);
-const PCT = new Set(["latestActual", "latestVariance", "projected", "pd", "lgd", "utilisationPct", "utilisation"]);
+/** Fractions, shown as a percentage. */
+const PCT = new Set(["latestActual", "projected", "pd", "lgd"]);
+/** Already a percent (×100 upstream): shown with "%", never multiplied again. */
+const PCT_POINTS = new Set(["utilisationPct"]);
+/** A difference of two fractions: percentage points. */
+const PP = new Set(["latestVariance"]);
 const GRADES = new Set(["internalRating", "grade", "finalGrade"]);
 const CHIPS = new Set(["status", "stage", "severity"]);
 
-/** Financial-statement line labels the canonical chart uses (FiguresPackageService.LABELS + the cash-flow lines). */
+/** Financial-statement line labels the canonical chart uses (FiguresPackageService.LABELS + the cash-flow lines).
+ *  A line not named here (a FINANCIAL_TEMPLATE line) reads under its humanised key: the rollup carries no template label. */
 const FIN_LABEL: Record<string, string> = {
   COGS: "COGS", TAX: "Tax", PAT: "PAT", PBT: "PBT", EBIT: "EBIT", EBITDA: "EBITDA", CFO: "Cash flow from operations",
   CFO_INDIRECT: "CFO (indirect method)", CFI: "Cash flow from investing", CFF: "Cash flow from financing",
@@ -57,7 +72,9 @@ function value(k: string, v: unknown, ccy?: string): ReactNode {
   if (v === null || v === undefined || v === "") return <span className="muted">—</span>;
   if (typeof v === "number") {
     if (MONEY.has(k)) return money(v, ccy);
-    if (PCT.has(k)) return <span className="num">{fmt.pct(v, 2)}</span>;
+    if (PCT.has(k)) return <span className="num" title={String(v)}>{fmt.pct(v, 2)}</span>;
+    if (PCT_POINTS.has(k)) return <span className="num" title={String(v)}>{formatScalar(v)}%</span>;
+    if (PP.has(k)) return <span className="num" title={`${v} (difference of two fractions)`}>{v > 0 ? "+" : ""}{(v * 100).toFixed(2)} pp</span>;
     if (k === "daysPastDue") return <span className="num">{v} day{v === 1 ? "" : "s"}</span>;
     return <span className="num">{formatScalar(v, k)}</span>;
   }
@@ -129,13 +146,21 @@ function SignalTable({ rows }: { rows: any[] }) {
 function FinancialsTable({ lines, ccy }: { lines: Record<string, unknown>; ccy?: string }) {
   const rows = Object.entries(lines).filter(([, v]) => v !== undefined).map(([code, v]) => ({ code, v }));
   if (!rows.length) return <span className="muted">—</span>;
+  const lineLabel = (code: string) => FIN_LABEL[code] ?? humanizeKey(code);
   const cols: Col<{ code: string; v: unknown }>[] = [
-    { key: "code", header: "Line", value: (r) => FIN_LABEL[r.code] ?? humanizeKey(r.code),
-      render: (r) => <span title={r.code}>{FIN_LABEL[r.code] ?? humanizeKey(r.code)}</span> },
-    { key: "v", header: "Amount", align: "right", nowrap: true,
+    { key: "code", header: "Line", value: (r) => lineLabel(r.code),
+      render: (r) => (
+        <span title={r.code}>{lineLabel(r.code)}
+          {!isCanonicalLine(r.code) && <small className="muted" title="A template line declares no unit: the plain number, under the label that states it"> · template line</small>}
+        </span>
+      ) },
+    { key: "v", header: "Value", align: "right", nowrap: true,
       value: (r) => (typeof r.v === "number" ? r.v : String(r.v ?? "")),
-      render: (r) => (/_DAYS$/.test(r.code) && typeof r.v === "number" ? <span className="num">{formatScalar(r.v)} days</span>
-        : typeof r.v === "number" ? money(r.v, ccy) : <ValueView value={r.v} />) },
+      render: (r) => {
+        if (typeof r.v !== "number") return <ValueView value={r.v} />;
+        const fig = lineFigure(r.code, r.v, ccy);
+        return <span className="num" title={fig.title}>{fig.text}</span>;
+      } },
   ];
   return <DataTable minimal={rows.length <= 12} id="companyrating-rollup-financials" columns={cols} rows={rows}
     rowKey={(r) => r.code} initialPageSize={50} />;

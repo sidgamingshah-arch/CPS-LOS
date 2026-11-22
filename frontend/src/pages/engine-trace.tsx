@@ -7,17 +7,45 @@
  *
  * Shared by the Deal Workspace capital card and the standalone RAROC case trace (the same engines
  * write both shapes).
+ *
+ * FIGURE POLICY: every unit here is DECLARED by the engine's own key (this file's KEYS table names each
+ * field the CapitalEngine / PricingEngine / FtpService writes and how it reads — a rate is a fraction, an
+ * amount is money in the case currency, a tenor is months); a key the table does not know carries no unit
+ * (ValueView). A rate keeps the engine's precision — up to 4 dp of a percent, so the FTP build-up foots
+ * (5.895% = 5.85% + 0.045%; a 4.5 bp premium never reads 0.04%) — with the exact stored fraction in a
+ * title. A facility / collateral type shows its code-value label (useCodes) or, without one, the code
+ * verbatim ("LC", "CAM_TERM_LOAN") — never a sentence-cased guess ("Lc", "Cam term loan").
  */
 import type { ReactNode } from "react";
 import { fmt } from "../api";
+import { useCodes } from "../code-values";
 import { DataTable, GradeBadge, KeyValue, ValueView, formatScalar, humanize, humanizeKey, type Col } from "../ui";
 
-/** A ratio as a percentage: whole percentages without decimals (CCF 100%), otherwise 2 dp (PD 0.30%). */
+/**
+ * A rate (a fraction) as a percentage at the engine's precision: a whole percentage without decimals
+ * (CCF 100%), otherwise 2 to 4 dp with float noise removed (PD 0.30%, FTP 5.895%, premium 0.045%,
+ * required rate 6.9025%).
+ */
 export function ratioPct(v: unknown): string {
   const n = Number(v);
   if (v == null || v === "" || !Number.isFinite(n)) return "—";
-  const p = n * 100;
-  return Math.abs(p - Math.round(p)) < 1e-9 ? `${Math.round(p)}%` : fmt.pct(n, 2);
+  const p = Number((n * 100).toFixed(6));                  // 0.00045 * 100 → 0.045, not 0.045000000000000005
+  if (Math.abs(p - Math.round(p)) < 1e-9) return `${Math.round(p)}%`;
+  return p.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4, useGrouping: false }) + "%";
+}
+
+/** A rate fraction in basis points ("0.00045" → "4.5"), float noise removed. */
+export function ratioBps(v: unknown): string {
+  const n = Number(v);
+  if (v == null || v === "" || !Number.isFinite(n)) return "—";
+  return formatScalar(Number((n * 10000).toFixed(4)));
+}
+
+/** A rate cell: ratioPct, with the exact stored fraction in its title. */
+export function Rate({ v }: { v: unknown }) {
+  const n = Number(v);
+  if (v == null || v === "" || !Number.isFinite(n)) return <span className="muted">—</span>;
+  return <span className="num" title={`${n} (exact stored fraction)`}>{ratioPct(n)}</span>;
 }
 
 /** Money with the exact figure in a title. */
@@ -61,9 +89,19 @@ export function RulePackChips({ packs }: { packs: unknown }) {
   );
 }
 
-/** An enum-like code ("WORKING_CAPITAL") reads as words; a code with digits ("HXPC150331") stays as written. */
+/** An engine code with no code-value domain (method, exposure class): shown verbatim, never re-worded. */
 function CodeText({ code }: { code: string }) {
-  return /^[A-Z][A-Z_]*$/.test(code) ? <span title={code}>{humanize(code)}</span> : <span className="mono">{code}</span>;
+  return <span className="mono" title={code}>{code}</span>;
+}
+
+/** The CODE_VALUE domain that labels a trace field's code, where the platform has one. */
+const CODE_DOMAIN: Record<string, string> = { facilityType: "FACILITY_TYPE", collateralType: "COLLATERAL_TYPE" };
+
+/** A code with its code-value label ("TERM_LOAN" → "Term loan"); a code the domain does not list stays verbatim ("LC"). */
+function CodeLabel({ code, domain }: { code: string; domain: string }) {
+  const values = useCodes(domain);
+  const hit = values.find((x) => x.code === code);
+  return hit?.label ? <span title={code}>{hit.label}</span> : <CodeText code={code} />;
 }
 
 type Kind = "pct" | "money" | "grade" | "bool" | "code" | "count" | "months" | "packs" | "pack" | "bps";
@@ -127,11 +165,11 @@ export function traceValue(k: string, v: unknown, ccy?: string, as?: Kind): Reac
   if (kind === "packs") return <RulePackChips packs={v} />;
   if (typeof v === "object") return <ValueView value={v} k={k} />;
   switch (kind) {
-    case "pct": return <span className="num">{ratioPct(v)}</span>;
+    case "pct": return <Rate v={v} />;
     case "money": return <Money v={v} ccy={ccy} />;
     case "grade": return <GradeBadge grade={String(v)} />;
     case "bool": return typeof v === "boolean" ? (v ? "Yes" : "No") : formatScalar(v, k);
-    case "code": return <CodeText code={String(v)} />;
+    case "code": return CODE_DOMAIN[k] ? <CodeLabel code={String(v)} domain={CODE_DOMAIN[k]} /> : <CodeText code={String(v)} />;
     case "count": return <span className="num">{formatScalar(v, k)}</span>;
     case "months": return <span className="num">{formatScalar(Number(v))} months</span>;
     case "bps": return <span className="num">{formatScalar(Number(v))} bps</span>;
@@ -256,12 +294,17 @@ export function FtpSentence({ ftp }: { ftp: unknown }) {
       s("facilityType") ? `facility type ${s("facilityType")}` : "",
       s("reason"),
     ].filter(Boolean).join("; ");
+    // The premium also in basis points: it is the one leg small enough that a percent alone hides it.
+    const lpBps = f.liquidityPremium != null && Number.isFinite(Number(f.liquidityPremium)) ? ` (${ratioBps(f.liquidityPremium)} bps)` : "";
     sentence = `${ratioPct(f.ftp)} = ${ratioPct(f.baseCurveRate)} base rate${curve ? ` on ${curve}` : ""}`
-      + ` + ${ratioPct(f.liquidityPremium)} liquidity premium${tenor || context ? ` (${[tenor, context].filter(Boolean).join("; ")})` : ""}`
+      + ` + ${ratioPct(f.liquidityPremium)}${lpBps} liquidity premium${tenor || context ? ` (${[tenor, context].filter(Boolean).join("; ")})` : ""}`
       + `${source ? ` · source ${ftpSource(source)}` : ""}.`;
   }
+  // The exact stored fractions, for a reader who wants the engine's own numbers.
+  const exact = ["ftp", "baseCurveRate", "liquidityPremium"].filter((k) => f[k] != null && f[k] !== "")
+    .map((k) => `${k === "ftp" ? "FTP" : traceLabel(k)} ${String(f[k])}`).join(" · ");
   return (
-    <span>
+    <span title={exact ? `Exact stored fractions — ${exact}` : undefined}>
       {sentence}
       {Object.keys(rest).length > 0 && <div className="mt-4"><ValueView value={rest} /></div>}
     </span>
