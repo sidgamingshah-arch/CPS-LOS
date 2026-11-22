@@ -21,7 +21,6 @@ import com.helix.portfolio.repo.EwsSignalRepository;
 import com.helix.portfolio.repo.ExposureRecordRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -50,20 +49,15 @@ public class PortfolioService {
     private final PortfolioUpstreamClient upstream;
     private final AuditService audit;
     private final BookFxClient fx;
-    /** The currency the global summary and stress state their single figures in (named in the response). */
-    private final String reportingCurrency;
-    /** Jurisdiction to the currency its EXPOSURE_LIMITS capital_base is stated in (mirrors decision routing). */
-    private final Map<String, String> jurisdictionCurrency;
+    /** The reporting currency and jurisdiction currencies every book aggregate states its figures in. */
+    private final BookCurrencyPolicy currencies;
 
     public PortfolioService(ExposureRecordRepository exposures, EclResultRepository eclResults,
                             EwsSignalRepository signals, EclEngine eclEngine, EwsService ews,
                             RarocTrackingService raroc, PortfolioUpstreamClient upstream, AuditService audit,
-                            BookFxClient fx,
-                            @Value("${helix.portfolio.reporting-currency:INR}") String reportingCurrency,
-                            @Value("${helix.portfolio.jurisdiction-currency:IN-RBI=INR,AE-CBUAE=AED}") String jurisdictionCurrency) {
+                            BookFxClient fx, BookCurrencyPolicy currencies) {
         this.fx = fx;
-        this.reportingCurrency = BookFxClient.norm(reportingCurrency) == null ? "INR" : BookFxClient.norm(reportingCurrency);
-        this.jurisdictionCurrency = parseJurisdictionCurrency(jurisdictionCurrency);
+        this.currencies = currencies;
         this.exposures = exposures;
         this.eclResults = eclResults;
         this.signals = signals;
@@ -189,7 +183,7 @@ public class PortfolioService {
      */
     @Transactional
     public PortfolioSummary summary(String requestedReportingCurrency) {
-        String reporting = BookMoney.reportingCurrency(requestedReportingCurrency, reportingCurrency);
+        String reporting = currencies.reporting(requestedReportingCurrency);
         List<ExposureRecord> all = exposures.findAll();
         Map<String, Long> countByCcy = new TreeMap<>();
         Map<String, Double> eadByCcy = new TreeMap<>();
@@ -226,7 +220,7 @@ public class PortfolioService {
 
     /**
      * Name / sector / segment concentration against the jurisdiction's EXPOSURE_LIMITS. The pack's
-     * {@code capital_base} is a figure in the jurisdiction's currency ({@link #jurisdictionCurrency}), so each
+     * {@code capital_base} is a figure in the jurisdiction's currency ({@link BookCurrencyPolicy#jurisdictionCurrency}), so each
      * exposure's EAD is converted into that currency at limit-service's governed FX BEFORE anything is
      * aggregated. Shares, utilisations and breaches are then computed in one unit, and the breach text is
      * written in that currency. An exposure whose currency has no governed rate is excluded and named in
@@ -244,138 +238,27 @@ public class PortfolioService {
         double singleNamePct = limits.number("single_name_pct_capital", 0.15);
         double sectorPct = limits.number("sector_cap_pct_portfolio", 0.20);
 
-        FxSnapshot[] read = new FxSnapshot[1];
-        java.util.function.Supplier<FxSnapshot> snap = () -> {
-            if (read[0] == null) read[0] = fx.snapshot();
-            return read[0];
-        };
-        String[] ccySource = new String[1];
-        String ccy = jurisdictionCurrency(limits, jurisdiction, snap, ccySource);
+        java.util.function.Supplier<FxSnapshot> snap = currencies.lazySnapshot();
+        BookCurrencyPolicy.Resolved resolved = currencies.jurisdictionCurrency(limits, jurisdiction, snap);
+        String ccy = resolved.currency();
+        BookConversion conv = currencies.convertEad(all, ccy, snap);
+        List<ExposureRecord> covered = conv.covered();
 
-        Map<String, Double> rawByCcy = new TreeMap<>();
-        Map<String, Long> countByCcy = new TreeMap<>();
-        Map<String, Double> ratesUsed = new TreeMap<>();
-        java.util.Set<String> missing = new java.util.TreeSet<>();
-        List<ExposureRecord> covered = new ArrayList<>();
-        Map<ExposureRecord, Double> converted = new java.util.IdentityHashMap<>();
-        List<String> excluded = new ArrayList<>();
-        boolean allNative = true;
-        for (ExposureRecord e : all) {
-            String c = BookMoney.ccyOf(e);
-            rawByCcy.merge(c, e.getEad(), Double::sum);
-            countByCcy.merge(c, 1L, Long::sum);
-            Double rate = ccy == null || BookMoney.UNSTATED.equals(c) ? null
-                    : c.equals(ccy) ? Double.valueOf(1.0) : snap.get().rate(c, ccy);
-            if (rate == null) {
-                missing.add(c);
-                excluded.add(e.getApplicationReference() + " (" + e.getCounterpartyName() + ", " + c + " "
-                        + round(e.getEad()) + ")");
-                continue;
-            }
-            if (!c.equals(ccy)) {
-                allNative = false;
-                ratesUsed.put(c, rate);
-            }
-            covered.add(e);
-            converted.put(e, e.getEad() * rate);
-        }
-        String basis = !missing.isEmpty() ? BookMoney.FX_UNAVAILABLE
-                : allNative ? BookMoney.SINGLE_CURRENCY : BookMoney.FX_CONVERTED;
-
-        double total = covered.stream().mapToDouble(converted::get).sum();
-        Map<String, Double> byName = aggregate(covered, converted, ExposureRecord::getCounterpartyName);
-        Map<String, Double> bySector = aggregate(covered, converted, ExposureRecord::getSector);
-        Map<String, Double> bySegment = aggregate(covered, converted, ExposureRecord::getSegment);
+        double total = covered.stream().mapToDouble(conv::ead).sum();
+        Map<String, Double> byName = aggregate(covered, conv, ExposureRecord::getCounterpartyName);
+        Map<String, Double> bySector = aggregate(covered, conv, ExposureRecord::getSector);
+        Map<String, Double> bySegment = aggregate(covered, conv, ExposureRecord::getSegment);
 
         List<String> breaches = new ArrayList<>();
         List<ConcentrationLine> nameLines = limitLines(byName, total, capitalBase, singleNamePct, true, breaches, "Single-name", ccy);
         List<ConcentrationLine> sectorLines = limitLines(bySector, total, total, sectorPct, false, breaches, "Sector", ccy);
         List<ConcentrationLine> segmentLines = limitLines(bySegment, total, total, sectorPct, false, breaches, "Segment", ccy);
 
-        List<String> warnings = new ArrayList<>();
-        if (ccy == null) {
-            warnings.add("The currency " + jurisdiction + "'s EXPOSURE_LIMITS capital_base is stated in cannot be"
-                    + " established (the pack names none, no default is configured for the jurisdiction, and"
-                    + " limit-service's FX base could not be read), so no exposure is converted and none is assessed.");
-        } else {
-            for (String c : missing) {
-                long n = countByCcy.getOrDefault(c, 0L);
-                String held = n + " exposure" + (n == 1 ? "" : "s");
-                if (BookMoney.UNSTATED.equals(c)) {
-                    warnings.add(held + " state no currency and are excluded from the " + ccy + " concentration"
-                            + " (no currency is assumed).");
-                } else if (!snap.get().available()) {
-                    warnings.add(held + " in " + c + " are excluded: limit-service's governed FX table could not be"
-                            + " read (" + snap.get().unavailableReason() + "), so they cannot be converted into "
-                            + ccy + ".");
-                } else {
-                    warnings.add(held + " in " + c + " are excluded: limit-service's governed FX table has no rate"
-                            + " converting " + c + " into " + ccy + ". They are not added at an assumed rate.");
-                }
-            }
-        }
-        Map<String, Object> fxEvidence = null;
-        if (read[0] != null) {
-            fxEvidence = new LinkedHashMap<>();
-            fxEvidence.put("source", BookFxClient.FX_SOURCE);
-            fxEvidence.put("available", read[0].available());
-            fxEvidence.put("base", read[0].base());
-            fxEvidence.put("asOf", read[0].asOf());
-            fxEvidence.put("snapshotVersion", read[0].snapshotVersion());
-            fxEvidence.put("into", ccy);
-            fxEvidence.put("ratesUsed", ratesUsed);
-            fxEvidence.put("missingRates", new ArrayList<>(missing));
-            if (read[0].unavailableReason() != null) fxEvidence.put("unavailableReason", read[0].unavailableReason());
-        }
-
         return new ConcentrationView(jurisdiction, round(total), capitalBase,
                 nameLines, sectorLines, segmentLines, breaches,
-                ccy, ccySource[0], basis, BookMoney.rounded(rawByCcy), covered.size(), excluded.size(), excluded,
-                fxEvidence, warnings);
-    }
-
-    /**
-     * The currency a jurisdiction's EXPOSURE_LIMITS amounts are stated in, resolved the way decision-service
-     * resolves the DoA matrix currency: the pack's own {@code currency} key, else the configured default for
-     * the jurisdiction ({@code helix.portfolio.jurisdiction-currency}, the same defaults as
-     * {@code helix.decision.doa.jurisdiction-currency}), else limit-service's FX base. Null when none of the
-     * three can be read.
-     */
-    private String jurisdictionCurrency(RulePackDto pack, String jurisdiction,
-                                        java.util.function.Supplier<FxSnapshot> snap, String[] source) {
-        Map<String, Object> p = pack == null || pack.payload() == null ? Map.of() : pack.payload();
-        Object declared = p.get("currency") != null ? p.get("currency") : p.get("capital_base_currency");
-        String d = declared == null ? null : BookFxClient.norm(String.valueOf(declared));
-        if (d != null) {
-            source[0] = "PACK";
-            return d;
-        }
-        String j = jurisdiction == null ? null : jurisdiction.trim().toUpperCase(Locale.ROOT);
-        String byJurisdiction = j == null ? null : jurisdictionCurrency.get(j);
-        if (byJurisdiction != null) {
-            source[0] = "JURISDICTION_DEFAULT";
-            return byJurisdiction;
-        }
-        FxSnapshot s = snap.get();
-        if (s.available() && s.base() != null) {
-            source[0] = "FX_BASE";
-            return s.base();
-        }
-        source[0] = "UNRESOLVED";
-        return null;
-    }
-
-    private static Map<String, String> parseJurisdictionCurrency(String spec) {
-        Map<String, String> out = new LinkedHashMap<>();
-        if (spec == null) return out;
-        for (String pair : spec.split(",")) {
-            int at = pair.indexOf('=');
-            if (at <= 0) continue;
-            String j = pair.substring(0, at).trim().toUpperCase(Locale.ROOT);
-            String c = BookFxClient.norm(pair.substring(at + 1));
-            if (!j.isEmpty() && c != null) out.put(j, c);
-        }
-        return out;
+                ccy, resolved.source(), conv.basis(), conv.rawEadByCurrency(), conv.coveredCount(),
+                conv.excluded().size(), conv.excluded(), conv.evidence(),
+                conv.warnings(jurisdiction + " concentration"));
     }
 
     private List<ConcentrationLine> limitLines(Map<String, Double> agg, double total, double base,
@@ -402,11 +285,11 @@ public class PortfolioService {
     }
 
     /** Sum of each exposure's EAD already converted into the view's one currency, by {@code key}. */
-    private Map<String, Double> aggregate(List<ExposureRecord> all, Map<ExposureRecord, Double> converted,
+    private Map<String, Double> aggregate(List<ExposureRecord> all, BookConversion conv,
                                           java.util.function.Function<ExposureRecord, String> key) {
         Map<String, Double> m = new LinkedHashMap<>();
         for (ExposureRecord e : all) {
-            m.merge(key.apply(e) == null ? "UNKNOWN" : key.apply(e), converted.get(e), Double::sum);
+            m.merge(key.apply(e) == null ? "UNKNOWN" : key.apply(e), conv.ead(e), Double::sum);
         }
         return m;
     }
@@ -426,7 +309,7 @@ public class PortfolioService {
      */
     @Transactional(readOnly = true)
     public StressResult stress(String requestedReportingCurrency) {
-        String reporting = BookMoney.reportingCurrency(requestedReportingCurrency, reportingCurrency);
+        String reporting = currencies.reporting(requestedReportingCurrency);
         List<ExposureRecord> all = exposures.findAll();
         List<StressScenario> scenarios = List.of(
                 new StressScenario("BASELINE", 1.0, 0.0),

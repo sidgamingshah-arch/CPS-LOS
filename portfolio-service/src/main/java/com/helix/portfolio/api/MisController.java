@@ -29,8 +29,9 @@ public class MisController {
     }
 
     @GetMapping("/portfolio360")
-    public Map<String, Object> portfolio360(@RequestParam(required = false) String rm) {
-        return threeSixty.portfolio360(rm);
+    public Map<String, Object> portfolio360(@RequestParam(required = false) String rm,
+                                            @RequestParam(required = false) String reportingCurrency) {
+        return threeSixty.portfolio360(rm, reportingCurrency);
     }
 
     @GetMapping("/dashboard")
@@ -38,9 +39,14 @@ public class MisController {
         return mis.dashboard();
     }
 
+    /**
+     * Book composition. {@code reportingCurrency} (optional ISO code; default
+     * {@code helix.portfolio.reporting-currency}) is the currency a mixed-currency book's single figures are
+     * converted into at limit-service's governed FX; the response names it and its basis.
+     */
     @GetMapping("/composition")
-    public Map<String, Object> composition() {
-        return mis.bookComposition();
+    public Map<String, Object> composition(@RequestParam(required = false) String reportingCurrency) {
+        return mis.bookComposition(reportingCurrency);
     }
 
     @GetMapping("/raroc-variance")
@@ -54,8 +60,8 @@ public class MisController {
     }
 
     @GetMapping("/ecl-by-stage")
-    public Map<String, Object> eclByStage() {
-        return mis.eclByStage();
+    public Map<String, Object> eclByStage(@RequestParam(required = false) String reportingCurrency) {
+        return mis.eclByStage(reportingCurrency);
     }
 
     @GetMapping("/watchlist")

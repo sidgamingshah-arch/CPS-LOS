@@ -175,6 +175,30 @@ public final class BookMoney {
         return out;
     }
 
+    /**
+     * One money amount per bucket (segment, grade, jurisdiction, ...) kept per currency. {@link #raw()} is the
+     * unconverted truth ({@code bucket → currency → amount}); {@link #stated(Basis)} is one figure per bucket
+     * in the basis's totals currency, null for a bucket whose total cannot be stated.
+     */
+    public static final class Buckets {
+        private final Map<String, Map<String, Double>> byBucket = new TreeMap<>();
+
+        public void add(String bucket, String ccy, double amount) {
+            byBucket.computeIfAbsent(bucket, k -> new TreeMap<>()).merge(ccy, amount, Double::sum);
+        }
+
+        public Map<String, Map<String, Double>> raw() {
+            return roundedNested(byBucket);
+        }
+
+        /** Bucket to its stated total (a null value when the basis is FX_UNAVAILABLE). */
+        public Map<String, Double> stated(Basis basis) {
+            Map<String, Double> out = new TreeMap<>();
+            byBucket.forEach((k, v) -> out.put(k, basis.total(v)));
+            return out;
+        }
+    }
+
     public static double round2(double v) {
         return Math.round(v * 100.0) / 100.0;
     }
