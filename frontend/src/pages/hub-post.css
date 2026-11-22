@@ -1,0 +1,29 @@
+/* The post-sanction stage hubs (pages/hub-release.tsx, pages/hub-monitoring.tsx; docs/CASE-NAV-PLAN.md §6.3).
+   Tokens only (UI contract §10.1). Every line wraps at phone width: refs, codes and long status words never
+   widen the page (§14). */
+
+/* ---- Sanction to draw: seven facts, seven lines, never merged ---- */
+.s2d-stage { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.s2d { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.s2d-row {
+  display: grid; grid-template-columns: minmax(150px, 190px) minmax(0, 1fr); gap: 4px 12px; min-width: 0;
+  padding: 8px 10px; border: 1px solid var(--hairline-soft); border-radius: var(--r-sm); background: var(--canvas);
+}
+.s2d-k { font-weight: 600; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+.s2d-v { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.s2d-head, .s2d-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.s2d-text { color: var(--body); min-width: 0; overflow-wrap: anywhere; }
+.s2d-src { min-width: 0; overflow-wrap: anywhere; }
+.s2d-gates { padding-left: 16px; }
+.s2d .badge.status-chip { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+
+/* ---- Obligations: what the sanction left to monitor ---- */
+.obl { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.obl-counts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.obl-list li { min-width: 0; overflow-wrap: anywhere; }
+.obl-list .badge.status-chip { white-space: normal; overflow-wrap: anywhere; }
+.obl-note { min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .s2d-row { grid-template-columns: minmax(0, 1fr); }
+}
