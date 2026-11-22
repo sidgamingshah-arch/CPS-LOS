@@ -478,6 +478,26 @@ try:
                      actor="credit.ops")
     check("C: the release by a named human WITHOUT a CAD checker role (credit.ops, CREDIT_OPS) is 403",
           st == 403 and "CAD_OPS" in json.dumps(r403b), f"{st} {r403b}")
+    # The release authority is a catalogue ProtectedAction now (helix-common LIMIT_RELEASE), resolved through
+    # ActorDirectory.allowedRolesFor like every other key, rather than a set private to limit-service. Same
+    # permitted roles as before; the refusal names the action key, which the private set never had.
+    check("C: ...the refusal names the catalogue action limit-release and its three roles (it was a private set"
+          " with no action key)",
+          st == 403 and "limit-release" in json.dumps(r403b)
+          and all(r in json.dumps(r403b) for r in ("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN")), f"{st} {r403b}")
+    st, cat = call("GET", "/limits/api/governance/rbac/actions")
+    lr = (cat or {}).get("LIMIT_RELEASE") or {} if st == 200 else {}
+    check("C: limit-service's effective RBAC catalogue lists LIMIT_RELEASE = limit-release over exactly"
+          " CAD_OPS / CAD_HEAD / CREDIT_ADMIN (the roles the release always required)",
+          lr.get("action") == "limit-release" and set(lr.get("roles") or []) == {"CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN"}
+          and lr.get("source") in ("ACTION_ROLE_MASTER", "ENUM_FALLBACK"), f"{st} {lr}")
+    st, ar = call("GET", "/config/api/masters/ACTION_ROLE")
+    ar_lr = [r for r in (ar or []) if st == 200 and r.get("recordKey") == "limit-release"]
+    check("C: config-service seeds the ACTION_ROLE/limit-release record mirroring the enum (absent-only, like"
+          " every ProtectedAction), so the catalogue reads ACTION_ROLE_MASTER and stays byte-identical",
+          len(ar_lr) >= 1 and all(set((r.get("payload") or {}).get("roles") or []) == {"CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN"}
+                                  for r in ar_lr)
+          and lr.get("source") == "ACTION_ROLE_MASTER", f"{st} {ar_lr} {lr.get('source')}")
     check("C: ...and no refusal moved a node", all(n.get("status") == "SANCTIONED" for n in nodes_of(B_REF)))
 
     st, rel = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "CAD release"},
