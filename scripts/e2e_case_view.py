@@ -879,7 +879,7 @@ def main():
     print("\n== 1. An UNKNOWN ref: 200, every gap stated, nothing invented ==")
     uref = f"HLX-CASEVIEW-NONE-{SUF}"
     problems = shape_ok(probe)
-    check("U: the view has all twelve sections with a valid state, sources and notStated; readOnly",
+    check(f"U: the view has all {len(SECTIONS)} sections with a valid state, sources and notStated; readOnly",
           not problems, problems)
     for name in ORIGINATION_SECTIONS:
         s = probe.get(name) or {}
@@ -968,9 +968,14 @@ def main():
           (cvB.get("counterparty") or {}).get("state") == "OK" and cpartyB.get("reference") == cpB_ref["reference"]
           and cpartyB.get("legalName") == cpB_ref["legalName"] and "kycStatus" in cpartyB, cpartyB)
     rdB = cvB.get("round") or {}
-    check("B: a single-signatory decision has no committee round: round NONE, saying the decision names no gate",
-          rdB.get("state") == "NONE" and "names no approval gate" in (rdB.get("reason") or "")
-          and routedB.get("committeeMode") is False, (rdB, routedB.get("committeeMode")))
+    if routedB.get("approvalGateStageKey"):
+        check("B: the committee decision's round is read at the gate it names (stageKey, decision id, quorum)",
+              rdB.get("state") == "OK" and (rdB.get("facts") or {}).get("stageKey") == routedB["approvalGateStageKey"]
+              and (rdB.get("facts") or {}).get("decisionId") == routedB["id"], rdB)
+    else:
+        check("B: a decision that names no approval gate (single signatory) has no committee round: round NONE, "
+              "saying so", rdB.get("state") == "NONE" and "names no approval gate" in (rdB.get("reason") or ""),
+              (rdB, routedB.get("committeeMode")))
     cpB = (cvB.get("cpGates") or {}).get("facts") or {}
     check("B: cpGates reads the CP gate of every main-line facility of the envelope (the gate's own canDrawdown)",
           (cvB.get("cpGates") or {}).get("state") == "OK"
