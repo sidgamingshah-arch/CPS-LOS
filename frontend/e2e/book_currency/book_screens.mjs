@@ -178,6 +178,8 @@ for (const set of SETS) {
     if (set === "unavail") {
       check(`${tag} rating transitions: the NO_GOVERNED_FX_RATE bucket is listed with its count`, has(pop, "No governed FX rate into INR") && new RegExp(`No governed FX rate into INR[\\s\\S]{0,12}?\\b${nExcl}\\s+Not stated`, "i").test(pop || ""), pop);
       check(`${tag} rating transitions: in-scope exposure reads Not stated (never 0)`, has(pop, "Not stated"), pop);
+      const rtFx = (fx["/portfolio/api/rating-transitions"].excluded || []).find((b) => b.reason === "NO_GOVERNED_FX_RATE")?.count ?? 0;
+      check(`${tag} rating transitions: the basis chip counts the excluded exposures`, rtFx > 0 && has(rtAll, `INR · ${rtFx} EXCLUDED`) && has(rtAll, `${rtFx} exposure${rtFx === 1 ? "" : "s"} excluded`), rtAll.slice(0, 600));
     }
     if (set === "aed") check(`${tag} rating transitions: matrix currency still INR (the reporting currency), all AED converted`, has(pop, "EAD (INR)"), pop);
     if (set === "legacy") check(`${tag} rating transitions: legacy keeps 'currency not stated'`, has(pop, "EAD (currency not stated)") && has(rtAll, "Currency basis not stated by the service"), pop);
