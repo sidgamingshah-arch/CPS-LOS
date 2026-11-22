@@ -154,7 +154,8 @@ public class PdCalibrationValidator {
         List<Canonical.PdCalibration.Grade> grades = s.grades() == null ? List.of() : s.grades();
         for (Canonical.PdCalibration.Grade g : grades) if (g.pd() == null) noPd.add(g.grade());
         if (grades.isEmpty() || !s.publishesPd() || !noPd.isEmpty()) {
-            out.add(who + " publishes no PD for grade(s) " + (grades.isEmpty() ? "the whole scale" : HumanText.list(noPd))
+            out.add(who + " publishes no PD for " + (grades.isEmpty() || noPd.isEmpty() ? "the whole scale"
+                    : "grade(s) " + HumanText.list(noPd))
                     + " — a model without PDs (e.g. an SME scale) cannot calibrate RATING_PD_MAP. Nothing is "
                     + "imported; the jurisdiction's active RATING_PD_MAP, which is jurisdiction-wide and prices "
                     + "every segment (SME included), stays in force");
