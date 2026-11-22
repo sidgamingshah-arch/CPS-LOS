@@ -1102,6 +1102,19 @@ check("ONE explicit ratio table = StandardRatios.KEYS + the three growth trends;
       and 'endsWith("_MARGIN")' not in rf_src and ': `${n.toFixed(2)}x`' not in rf_src
       and 'if (unit === "multiple") return `${n.toFixed(2)}x`;' in rf_src and "return plainNumber(n);" in rf_src,
       f"table {[k for k, _ in std_rows]} vs StandardRatios {std_keys}")
+# The AI CAM figures package (decision-service FiguresPackageService) quotes the SAME units to the memo drafter:
+# an explicit table over exactly StandardRatios.KEYS, and an unknown (template) ratio code is NUMBER, never 'x'.
+fps_src = (ROOT / "decision-service" / "src" / "main" / "java" / "com" / "helix" / "decision" / "service"
+           / "FiguresPackageService.java").read_text(encoding="utf-8")
+fps_units = dict(re.findall(r'Map\.entry\("([A-Z_]+)", "(FRACTION|MULTIPLE)"\)',
+                            region(fps_src, "STANDARD_RATIO_UNITS = Map.ofEntries(", ");") or ""))
+check("the figures package's ratio units are the SAME table (StandardRatios.KEYS, fraction / multiple as ratio-format);"
+      " an unknown ratio code is NUMBER, not MULTIPLE",
+      std_keys is not None and sorted(fps_units) == sorted(std_keys)
+      and all(fps_units[k].lower() == u for k, u in std_rows if k in fps_units)
+      and 'return STANDARD_RATIO_UNITS.getOrDefault(k, "NUMBER");' in fps_src
+      and '? "FRACTION" : "MULTIPLE"' not in fps_src,
+      f"FiguresPackageService units {fps_units} vs ratio-format {dict(std_rows)}")
 check("the SAME ratio table drives Spreading, Deal Workspace, Commentary and Company Rating (C13)",
       'from "./ratio-format"' in sp_src and "<RatioFigure code={k} v={v} />" in sp_src
       and "fmt.num(v); }" not in sp_src and "<RatioFigure code={k} v={v} />" in dw_src
