@@ -211,11 +211,23 @@ public class CadService {
      * the case (the matched keys joined), the overall {@code basis}, the per-facility basis and every
      * collateral of the envelope with how it was attached, for the audit.
      *
-     * <p>{@code basis} is {@code PRODUCT_SECURITY} (every security of every facility found a
-     * security-specific record), {@code MIXED} (something matched, but at least one security fell back
-     * to LEGACY) or {@code LEGACY} (nothing matched). There is no FALLBACK any more: a deal origination
-     * does not hold is a 404, and an unreadable envelope or CHECKLIST_MASTER is a 502 — nothing is
-     * opened on a labelled guess (see {@link #isLabelledFallback} for cases opened that way before).</p>
+     * <p>{@code basis} names what actually resolved the list:</p>
+     * <ul>
+     *   <li>{@code PRODUCT_SECURITY} — every security of every facility found a security-specific record,
+     *       and every facility's PRODUCT is named by a record that resolved ({@code <FT>:*} or a
+     *       {@code <FT>:<SEC>});</li>
+     *   <li>{@code WILDCARD} — no security fell back to LEGACY, but at least one facility's product is
+     *       named by no record that resolved: its documents came only from the product-agnostic
+     *       {@code *:<SEC>} records (an unknown product whose security hits {@code *:CASH} / {@code *:NONE}).
+     *       This value is new: such a deal used to be reported {@code PRODUCT_SECURITY}, which claimed a
+     *       product resolution that never happened;</li>
+     *   <li>{@code MIXED} — something matched, but at least one security fell back to LEGACY;</li>
+     *   <li>{@code LEGACY} — nothing matched.</li>
+     * </ul>
+     * <p>Each facility row carries its own {@code basis} by the same rule. There is no FALLBACK any more:
+     * a deal origination does not hold is a 404, and an unreadable envelope or CHECKLIST_MASTER is a 502 —
+     * nothing is opened on a labelled guess (see {@link #isLabelledFallback} for cases opened that way
+     * before).</p>
      */
     record CadChecklistResolution(List<String> items, String checklistKey, String basis, String reason,
                                   String baseKey, List<Map<String, Object>> facilities,
@@ -290,6 +302,9 @@ public class CadService {
         List<String> union = new ArrayList<>(base);
         boolean anyLegacy = false;
         boolean anyMatched = false;
+        // A facility whose product no resolved record names (no <FT>:* and no <FT>:<SEC>): whatever it
+        // carries came from the product-agnostic *:<SEC> records (or LEGACY), never from its product.
+        boolean anyProductUnnamed = false;
         List<com.fasterxml.jackson.databind.JsonNode> facs = new ArrayList<>();
         env.path("facilities").forEach(facs::add);
         facs.sort(java.util.Comparator.comparingInt(f -> f.path("ordinal").asInt(0)));
@@ -333,6 +348,7 @@ public class CadService {
             row.put("securityTypes", distinct(dealWide));
             row.put("matchedKey", legacyKey);
             row.put("tier", "LEGACY");
+            row.put("basis", "LEGACY");
             perFacility.add(row);
             anyLegacy = true;
             keys.add(legacyKey);
@@ -361,6 +377,9 @@ public class CadService {
             // ---- the PRODUCT dimension: <FT>:* ----
             Map<String, Object> product = new LinkedHashMap<>();
             MasterRecordDto productHit = ft == null ? null : facilityTypes.resolve(ft, k -> pick(masters, k + ":*", jurisdiction));
+            boolean productNamed = productHit != null;
+            boolean facLegacy = false;
+            boolean facMatched = productHit != null;
             if (productHit != null) {
                 product.put("matchedKey", productHit.recordKey());
                 product.put("tier", "FACILITY_PRODUCT");
@@ -385,6 +404,7 @@ public class CadService {
                     hit = facilityTypes.resolve(ft, k -> pick(masters, k + ":" + sec, jurisdiction));
                     if (hit != null) {
                         tier = "FACILITY_SECURITY";
+                        productNamed = true;
                         String matchedFt = hit.recordKey().substring(0, hit.recordKey().lastIndexOf(':'));
                         if (!matchedFt.equalsIgnoreCase(ft)) m.put("facilityTypeResolvedTo", matchedFt);
                     }
@@ -397,11 +417,13 @@ public class CadService {
                 if (hit != null) {
                     matchedKey = hit.recordKey();
                     anyMatched = true;
+                    facMatched = true;
                     union.addAll(itemsOf(hit));
                 } else {
                     tier = "LEGACY";
                     matchedKey = legacyKey;
                     anyLegacy = true;
+                    facLegacy = true;
                     if (legacy != null) union.addAll(itemsOf(legacy));
                 }
                 m.put("matchedKey", matchedKey);
@@ -416,15 +438,30 @@ public class CadService {
             row.put("securityTypes", secs);
             row.put("product", product);
             row.put("matches", matches);
+            if (!productNamed) anyProductUnnamed = true;
+            row.put("productNamed", productNamed);
+            row.put("basis", basisOf(facMatched, facLegacy, !productNamed));
             perFacility.add(row);
         }
-        String basis = anyMatched ? (anyLegacy ? "MIXED" : "PRODUCT_SECURITY") : "LEGACY";
+        String basis = basisOf(anyMatched, anyLegacy, anyProductUnnamed);
         String reason = anyOrphan
                 ? "ORPHANED_COLLATERAL: collateral references a facility the deal does not have — applied to every"
                         + " facility as deal-level"
                 : null;
         return new CadChecklistResolution(dedupe(union), joinKeys(keys), basis, reason, baseKey, perFacility,
                 collateralLedger);
+    }
+
+    /**
+     * The basis vocabulary of {@link CadChecklistResolution#basis()}: LEGACY when nothing matched, MIXED
+     * when something matched and a security fell back to LEGACY, WILDCARD when nothing fell back but a
+     * facility's product is named by no resolved record (only {@code *:<SEC>} spoke for it), else
+     * PRODUCT_SECURITY.
+     */
+    static String basisOf(boolean matched, boolean legacy, boolean productUnnamed) {
+        if (!matched) return "LEGACY";
+        if (legacy) return "MIXED";
+        return productUnnamed ? "WILDCARD" : "PRODUCT_SECURITY";
     }
 
     /** The ACTIVE record for one exact key: the deal jurisdiction's override over the default. Null when absent or item-less. */

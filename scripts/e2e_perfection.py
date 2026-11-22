@@ -515,6 +515,11 @@ check("...and its case still carries the base documents (never an empty checklis
 fac_un = (last_detail(cad_initiated(ref_un)).get("facilities") or [{}])[0]
 check("...the basis says why: securitySource NONE, security NONE",
       fac_un.get("securitySource") == "NONE" and fac_un.get("securityTypes") == ["NONE"], str(fac_un))
+det_un = last_detail(cad_initiated(ref_un))
+check("...and no record names TERM_LOAN for NONE, so only the wildcard '*:NONE' spoke: basis WILDCARD, not PRODUCT_SECURITY",
+      det_un.get("basis") == "WILDCARD" and fac_un.get("basis") == "WILDCARD" and fac_un.get("productNamed") is False
+      and ((fac_un.get("matches") or [{}])[0]).get("tier") == "ANY_FACILITY_SECURITY",
+      f"basis={det_un.get('basis')} {fac_un}")
 st, err = call("POST", f"/decision/api/cad/cases/{un['cadCase']['id']}/complete", actor="cad.ops")
 check("an unsecured case does NOT complete with nothing complied -> 409 (the human gate holds)",
       st == 409, f"{st} {err}")
@@ -587,6 +592,33 @@ check("...and the audit names the basis LEGACY with tier LEGACY on the facility"
       det_lg.get("basis") == "LEGACY"
       and ((det_lg.get("facilities") or [{}])[0].get("matches") or [{}])[0].get("tier") == "LEGACY",
       str(det_lg))
+
+print("-- 8d2. An UNKNOWN product whose security hits a wildcard (*:CASH) is WILDCARD, never PRODUCT_SECURITY --")
+# PROJECT_LOAN is named by no CHECKLIST_MASTER record (8d's non-vacuity), so nothing about the product
+# resolved; its cash security resolved only through the product-agnostic '*:CASH'. The basis used to read
+# PRODUCT_SECURITY here, claiming a product x security resolution that never happened (refute minor 4).
+check("non-vacuity: no CHECKLIST_MASTER record names PROJECT_LOAN, and '*:CASH' exists",
+      not any(k.split(":")[0] == "PROJECT_LOAN" for k in ck_keys) and "*:CASH" in ck_keys,
+      str(sorted(k for k in ck_keys if k.startswith("PROJECT_LOAN") or k == "*:CASH")))
+ref_wc2, name_wc2 = new_deal("PLC", "PROJECT_LOAN", "CASH", 60_000_000, amount=60_000_000)
+wc2 = open_cad(ref_wc2, name_wc2)
+det_wc2 = last_detail(cad_initiated(ref_wc2))
+f_wc2 = (det_wc2.get("facilities") or [{}])[0]
+m_wc2 = (f_wc2.get("matches") or [{}])[0]
+check("PROJECT_LOAN x CASH: the case carries the base documents and the '*:CASH' lien letter, not the legacy mortgage list",
+      descs(wc2)[:3] == list(BASE_DOCS) and has(wc2, "lien letter") and "Mortgage deed" not in descs(wc2)
+      and "*:CASH" in (wc2["cadCase"].get("checklistKey") or ""), f"{descs(wc2)} key={wc2['cadCase'].get('checklistKey')}")
+check("...the security matched the wildcard (tier ANY_FACILITY_SECURITY) and the product matched nothing (tier NONE)",
+      m_wc2.get("matchedKey") == "*:CASH" and m_wc2.get("tier") == "ANY_FACILITY_SECURITY"
+      and (f_wc2.get("product") or {}).get("tier") == "NONE", str(f_wc2))
+check("...so the basis is WILDCARD (deal and facility), productNamed false — the old code said PRODUCT_SECURITY",
+      det_wc2.get("basis") == "WILDCARD" and f_wc2.get("basis") == "WILDCARD" and f_wc2.get("productNamed") is False,
+      f"basis={det_wc2.get('basis')} facility={f_wc2.get('basis')} productNamed={f_wc2.get('productNamed')}")
+check("control: TERM_LOAN x PROPERTY (8a) is PRODUCT_SECURITY on the facility too — the record names the product",
+      det.get("basis") == "PRODUCT_SECURITY" and fac0.get("basis") == "PRODUCT_SECURITY" and fac0.get("productNamed") is True,
+      str({k: fac0.get(k) for k in ("basis", "productNamed")}))
+check("control: LEGACY (8d) stays LEGACY on the facility row",
+      ((det_lg.get("facilities") or [{}])[0]).get("basis") == "LEGACY", str(det_lg.get("facilities")))
 
 print("-- 8e. An alias-typed facility (LC) on CASH: the product list AND the security list, unioned --")
 ref_lc, name_lc = new_deal("ALC", "LC", "CASH", 100_000_000)
