@@ -6,7 +6,9 @@ config-service's DoaMatrixValidator runs on every DOA_MATRIX draft (400) and aga
 inactive one (409), like PdCalibrationValidator, with every problem named at once:
 
   A. Preconditions: the FX table limit-service quotes, the active IN-RBI / AE-CBUAE packs and the
-     decision-service routing ladder, snapshotted.
+     decision-service routing ladder, snapshotted; the ladder names the currency its tiers are compared in
+     (INR / AED) and where routing takes it from (PACK when the active pack declares one, else
+     JURISDICTION_DEFAULT), resolved by routing's own DoaExposure.matrixCurrency.
   B. The seeded v1 packs FAIL the validator (no declared currency; CREDIT_COMMITTEE / BOARD_COMMITTEE
      declare no committee) — reported by GET /rulepacks/doa-matrix/status, never re-judged — so corrected
      rbi_doa_matrix_v2 / cbuae_doa_matrix_v2 ship as UNSIGNED, INACTIVE drafts (thresholds unchanged,
@@ -27,7 +29,8 @@ inactive one (409), like PdCalibrationValidator, with every problem named at onc
      signs (the gate does not over-refuse); the FX table down is a 502 at draft and at sign-off that writes
      nothing.
 
-Old code: B's v2 drafts do not exist, C's drafts are all accepted (200), E's sign-offs succeed.
+Old code: B's v2 drafts do not exist, C's drafts are all accepted (200), E's sign-offs succeed; A5's ladder
+carries no matrixCurrency / matrixCurrencySource.
 Reads the gateway on :8080 (and writes only refused drafts there); the isolated instance never touches
 ./data. Binds only OS-assigned ports outside 8080-8093 / 8101-8110 / 5173.
 """
@@ -151,6 +154,24 @@ for j in ("IN-RBI", "AE-CBUAE"):
     st, lad = call("GET", f"/decision/api/decisions/doa/ladder?jurisdiction={j}")
     LADDER0[j] = lad if st == 200 else None
 check("A4 decision-service serves the routing ladder for both", all(LADDER0.values()), "")
+# A5: the ladder NAMES the currency its tiers are compared in, resolved by routing's own DoaExposure.matrixCurrency
+# (the Rule Packs DOA readout used to mirror decision-service's default jurisdiction-currency map to name it).
+# Expected independently: the active pack's declared currency / matrix_currency -> PACK; else the jurisdiction's
+# default (helix.decision.doa.jurisdiction-currency, unset in every shipped config: IN-RBI=INR, AE-CBUAE=AED).
+JUR_DEFAULT_CCY = {"IN-RBI": "INR", "AE-CBUAE": "AED"}
+for j in ("IN-RBI", "AE-CBUAE"):
+    lad, act = LADDER0[j] or {}, ACTIVE0[j] or {}
+    pl = act.get("payload") or {}
+    declared = next((str(pl[k]).strip().upper() for k in ("currency", "matrix_currency")
+                     if isinstance(pl.get(k), str) and pl.get(k).strip()), None)
+    want = (declared, "PACK") if declared else (JUR_DEFAULT_CCY[j], "JURISDICTION_DEFAULT")
+    check(f"A5 [{j}] the ladder names its matrix currency {want[0]} (source {want[1]}) for the active pack"
+          f" {act.get('code')} v{act.get('version')}",
+          (lad.get("matrixCurrency"), lad.get("matrixCurrencySource")) == want
+          and lad.get("pack") == f"{act.get('code')} v{act.get('version')}" and "matrixCurrencyProblem" not in lad
+          and want[0] == JUR_DEFAULT_CCY[j],
+          str({k: lad.get(k, "<absent>") for k in ("pack", "matrixCurrency", "matrixCurrencySource",
+                                                    "matrixCurrencyProblem")}))
 HIST0 = {j: len(history(j)) for j in ("IN-RBI", "AE-CBUAE")}
 
 # =========================================================================== B

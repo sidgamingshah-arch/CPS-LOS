@@ -53,6 +53,8 @@ public class DoaExposure {
     static final String CCY_SOURCE_PACK = "PACK";
     static final String CCY_SOURCE_JURISDICTION = "JURISDICTION_DEFAULT";
     static final String CCY_SOURCE_FX_BASE = "FX_BASE";
+    /** Read-side only (the DoA ladder view): no source could name the currency — routing would refuse (409). */
+    static final String CCY_SOURCE_UNRESOLVED = "UNRESOLVED";
 
     private final LimitClient limits;
     private final Map<String, String> jurisdictionCurrency;

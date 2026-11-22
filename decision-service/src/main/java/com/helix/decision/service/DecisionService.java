@@ -461,11 +461,20 @@ public class DecisionService {
      * quantum×grade tiers (with their named committee + composition), the full PSB committee ladder
      * reference, the cross-cutting escalation matrix and the three lines of defence — all read straight
      * from the DOA_MATRIX pack. Read-only; drives the governance view of "who sanctions what".
+     *
+     * <p><b>The currency the tiers are compared in</b> ({@code matrixCurrency} / {@code matrixCurrencySource})
+     * is resolved by {@link DoaExposure#matrixCurrency} — the SAME call credit-decision routing and facility
+     * amendments make — so a governance view never has to mirror decision-service's configuration to name it:
+     * {@code PACK} (the pack's own {@code currency} / {@code matrix_currency}), else {@code JURISDICTION_DEFAULT}
+     * ({@code helix.decision.doa.jurisdiction-currency}), else {@code FX_BASE} (limit-service's FX base). When
+     * none can be established (no declared currency, no jurisdiction default and the FX table unreadable) the
+     * currency is null, the source {@code UNRESOLVED} and {@code matrixCurrencyProblem} carries the refusal
+     * routing itself would give — never a guessed currency.</p>
      */
     @Transactional(readOnly = true)
     public Map<String, Object> doaLadder(String jurisdiction) {
         RulePackDto doa = upstream.doaMatrix(jurisdiction);
-        Map<String, Object> payload = doa == null ? Map.of() : doa.payload();
+        Map<String, Object> payload = doa == null || doa.payload() == null ? Map.of() : doa.payload();
         java.util.LinkedHashMap<String, Object> out = new java.util.LinkedHashMap<>();
         out.put("jurisdiction", jurisdiction);
         out.put("pack", doa == null ? null : (doa.code() + " v" + doa.version()));
@@ -476,6 +485,15 @@ public class DecisionService {
         out.put("hurdleGrade", payload.get("hurdle_grade"));
         out.put("deviationEscalatesOneLevel", payload.getOrDefault("deviation_escalates_one_level", false));
         out.put("belowHurdleRequiresEscalation", payload.getOrDefault("below_hurdle_requires_escalation", false));
+        try {
+            DoaExposure.MatrixCurrency mc = exposures.matrixCurrency(doa, jurisdiction);
+            out.put("matrixCurrency", mc.currency());
+            out.put("matrixCurrencySource", mc.source());
+        } catch (ApiException e) { // FX_BASE path with limit-service's FX table unreadable
+            out.put("matrixCurrency", null);
+            out.put("matrixCurrencySource", DoaExposure.CCY_SOURCE_UNRESOLVED);
+            out.put("matrixCurrencyProblem", e.getMessage());
+        }
         return out;
     }
 

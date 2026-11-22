@@ -9,7 +9,8 @@ than its last editor) approves. Only approved, still-fresh narrative reaches a c
 
   A. STATUS names the primary path (AICAM, or BUILT_IN_FALLBACK when the module is down).
   B. FIGURES PACKAGE (both branches): read-only and repeatable; every figure resolves byte-for-byte at its
-     own endpoint + JSON pointer; displays follow the exact-decimal rule from an INDEPENDENT unit table;
+     own endpoint + JSON pointer; displays follow the exact-decimal rule from an INDEPENDENT unit table (a
+     template ratio CPS does not define, fin-mfg's ASSET_TURNOVER, is unit NUMBER — a plain number, no 'x');
      nine figure sections, each row equal to its package figure; the text lists the value first.
   C. FIGURE-CHECK VECTORS (both branches): the deterministic number check, through the read-only API.
   OFFLINE (module down): a memo request is 502 naming the built-in drafter; nothing is persisted; the
@@ -114,6 +115,12 @@ AMOUNT_KEYS = {"REVENUE", "EBITDA", "TOTAL_DEBT", "INTEREST_EXPENSE", "PAT", "NE
                "PBT", "GROSS_PROFIT", "TOTAL_ASSETS", "CURRENT_ASSETS", "CURRENT_LIABILITIES", "LONG_TERM_DEBT",
                "SHORT_TERM_DEBT", "WORKING_CAPITAL", "DEBT_SERVICE", "DEPRECIATION", "TAX", "COGS",
                "OPERATING_EXPENSES"}
+# Independent unit table for the STANDARD ratio set (helix-common StandardRatios.KEYS): a fraction reads
+# "0.2 (20%)", a multiple "2.04x". Any other ratio code — an authored FINANCIAL_TEMPLATE ratio such as
+# fin-mfg's ASSET_TURNOVER — declares no unit and reads as its plain number (never an inferred 'x').
+FRACTION_RATIOS = {"EBITDA_MARGIN", "NET_MARGIN", "RETURN_ON_EQUITY", "CFO_TO_DEBT", "CASH_CONVERSION", "FCF_TO_DEBT"}
+MULTIPLE_RATIOS = {"GROSS_LEVERAGE", "NET_LEVERAGE", "INTEREST_COVERAGE", "DSCR", "CURRENT_RATIO", "GEARING",
+                   "CFO_DSCR"}
 
 
 def plain(v):
@@ -131,9 +138,11 @@ def expected_display(key, v, ccy):
         return plain(v)
     if key.startswith("ratio."):
         k = key[6:]
-        if k.endswith("_MARGIN") or k.startswith("RETURN_ON_") or k in ("CFO_TO_DEBT", "CASH_CONVERSION", "FCF_TO_DEBT"):
+        if k in FRACTION_RATIOS:
             return plain(v) + " (" + format((Decimal(repr(v)) * 100).normalize(), "f") + "%)"
-        return plain(v) + "x"
+        if k in MULTIPLE_RATIOS:
+            return plain(v) + "x"
+        return plain(v)
     return None
 
 
@@ -250,6 +259,22 @@ for f in pk["pkg"]["figures"]:
     if want is not None and want != f["display"]:
         bad.append((f["key"], f["display"], want))
 check("every financial/ratio display follows the exact-decimal rule (independent unit table)", not bad, bad[:5])
+# A ratio CPS does not define (the deal's sector MANUFACTURING resolves FINANCIAL_TEMPLATE fin-mfg, whose
+# extraRatio ASSET_TURNOVER = REVENUE / TOTAL_ASSETS) declares no unit, so the memo drafter is handed a plain
+# number — the old default quoted every unknown ratio code as a MULTIPLE ("0.86x"). Old code: unit MULTIPLE.
+FIG = {f["key"]: f for f in pk["pkg"]["figures"]}
+at = FIG.get("ratio.ASSET_TURNOVER") or {}
+at_want = Decimal(EXPECTED["REVENUE"]) / Decimal(EXPECTED["TOTAL_ASSETS"])
+check("a template ratio (fin-mfg ASSET_TURNOVER) is in the package with unit NUMBER and a bare display, no 'x'",
+      at.get("unit") == "NUMBER" and isinstance(at.get("value"), (int, float))
+      and abs(Decimal(repr(at["value"])) - at_want) < Decimal("0.001")
+      and at.get("display") == plain(at["value"]) and not str(at.get("display")).endswith("x"),
+      {k: at.get(k) for k in ("unit", "value", "display")} if at else sorted(FIG))
+std_units = {k[6:]: f.get("unit") for k, f in FIG.items()
+             if k.startswith("ratio.") and k[6:] in FRACTION_RATIOS | MULTIPLE_RATIOS}
+check("the standard ratios keep their declared units (FRACTION / MULTIPLE), byte-identical to before",
+      std_units and all(u == ("FRACTION" if k in FRACTION_RATIOS else "MULTIPLE") for k, u in std_units.items())
+      and {"NET_LEVERAGE", "EBITDA_MARGIN"} <= set(std_units), std_units)
 bad = []
 for tname in ("facilities", "collateral", "covenants"):
     for row in pk["pkg"]["tables"][tname]:
