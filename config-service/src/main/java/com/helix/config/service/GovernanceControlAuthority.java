@@ -1,6 +1,7 @@
 package com.helix.config.service;
 
 import com.helix.common.actor.ActorIdentity;
+import com.helix.common.actor.PrincipalKind;
 import com.helix.common.security.AuthContext;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
@@ -37,9 +38,11 @@ import java.util.TreeSet;
  *
  * <h2>The rule</h2>
  * <ol>
- *   <li><b>A named human.</b> A system principal ({@link ActorIdentity#isSystemPrincipal}) or an
- *       {@value RulePackSignoffAuthority#AI_AGENT_ROLE} holder is refused as maker AND as checker
- *       (403 {@code forbiddenAutonomy}).</li>
+ *   <li><b>A named human.</b> A system principal ({@link ActorIdentity#isSystemPrincipal}), an
+ *       {@value RulePackSignoffAuthority#AI_AGENT_ROLE} holder, or an identity whose ACTOR_ROLE record
+ *       DECLARES {@code payload.principalKind} SERVICE or AI_AGENT (P0-3c, {@link PrincipalKind} — whatever
+ *       its name looks like and whatever roles it holds) is refused as maker AND as checker
+ *       (403 {@code forbiddenAutonomy} naming the declared kind).</li>
  *   <li><b>A named role, on both sides.</b> The maker must hold one of {@link #MAKER_ROLES} and the
  *       checker one of {@link #CHECKER_ROLES}, read from the ACTOR_ROLE master (or a verified
  *       credential for the same actor) — 403 otherwise. The role sets are fixed HERE, in code, and
@@ -112,6 +115,23 @@ public class GovernanceControlAuthority {
     }
 
     /**
+     * The principal kind the ACTOR_ROLE master DECLARES for this actor ({@code payload.principalKind} on an
+     * ACTIVE record keyed exactly by the actor; the last parseable declaration wins, as in
+     * {@code ActorDirectory#principalKind} and {@link RulePackSignoffAuthority#declaredKind}); {@code null}
+     * when no record declares one.
+     */
+    public PrincipalKind declaredKind(String actor) {
+        if (ActorIdentity.isAbsent(actor)) return null;
+        PrincipalKind declared = null;
+        for (MasterRecord r : repo.findByMasterTypeAndStatusOrderByRecordKeyAsc(ACTOR_ROLE, ACTIVE)) {
+            if (!actor.equals(r.getRecordKey())) continue;
+            PrincipalKind k = PrincipalKind.parse(r.getPayload() == null ? null : r.getPayload().get("principalKind"));
+            if (k != null) declared = k;
+        }
+        return declared;
+    }
+
+    /**
      * Refuses a MAKER of a governance-control change (no-op for every other type): a system or AI
      * principal, an actor holding none of {@link #MAKER_ROLES}, or the subject of an ACTOR_ROLE record.
      */
@@ -149,8 +169,12 @@ public class GovernanceControlAuthority {
             why = "its maker '" + (maker == null ? "" : maker) + "' is a system principal, not a named human";
         } else {
             Set<String> roles = rolesFor(maker);
+            PrincipalKind declared = declaredKind(maker);
             if (roles.contains(RulePackSignoffAuthority.AI_AGENT_ROLE)) {
                 why = "its maker '" + maker + "' holds the " + RulePackSignoffAuthority.AI_AGENT_ROLE + " role";
+            } else if (declared != null && !declared.isHuman()) {
+                why = "its maker '" + maker + "' is declared principalKind " + declared.name()
+                        + " in the ACTOR_ROLE master, not a named human";
             } else if (roles.stream().noneMatch(MAKER_ROLES::contains)) {
                 why = "its maker '" + maker + "' holds none of " + HumanText.sorted(MAKER_ROLES) + " (holds "
                         + HumanText.sorted(roles) + ")";
@@ -177,6 +201,18 @@ public class GovernanceControlAuthority {
         if (rolesFor(actor).contains(RulePackSignoffAuthority.AI_AGENT_ROLE)) {
             throw ApiException.forbiddenAutonomy("'" + actor + "' holds the " + RulePackSignoffAuthority.AI_AGENT_ROLE
                     + " role — an AI agent cannot " + verb + " a change to " + type
+                    + ", a governance-control master (who may act is never decided by an agent)");
+        }
+        PrincipalKind declared = declaredKind(actor);
+        if (declared == PrincipalKind.SERVICE) {
+            throw ApiException.forbiddenAutonomy("'" + actor + "' is declared principalKind SERVICE in the "
+                    + "ACTOR_ROLE master — a service integration, not a named human, whatever its name looks like "
+                    + "or roles it holds; " + type + " is a governance-control master and only a named human may "
+                    + verb + " a change to it");
+        }
+        if (declared == PrincipalKind.AI_AGENT) {
+            throw ApiException.forbiddenAutonomy("'" + actor + "' is declared principalKind AI_AGENT in the "
+                    + "ACTOR_ROLE master — an AI agent cannot " + verb + " a change to " + type
                     + ", a governance-control master (who may act is never decided by an agent)");
         }
     }
