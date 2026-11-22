@@ -1291,7 +1291,7 @@ check("the grade approved at sanction is the approving decision's own finalGrade
       'up(d.status) === "DECIDED" && (up(d.outcome) === "APPROVE" || up(d.outcome) === "CONDITIONAL_APPROVE")' in ch_src
       and 'const sanctionGrade = sanctioned && typeof d?.finalGrade === "string" && d.finalGrade ? d.finalGrade : null;' in ch_src
       and "sanctionDiffers: sanctioned && (sanctionGrade == null || sanctionGrade !== grade)," in ch_src
-      and '<CaseFact fact="sanction-grade" k="At sanction" title={gradeTitle}>' in ui_src
+      and '<CaseFact fact="sanction-grade" k="At sanction" title={gradeTitle} value={rating.sanctionGrade ?? "NOT_STATED"}>' in ui_src
       and '<span className="case-fact-v not-stated">NOT STATED</span>' in ui_src,
       "the sanction grade is not read from the decision, or a missing one is filled from the current grade")
 check("the rating validity comes from RatingValidity and names the confirmed rating it belongs to when that is not the grade of record",
@@ -1332,6 +1332,14 @@ check("lint gate-consequence is a WARNING: printed, never counted, never failing
       and "- 2.2a **Case facts**" in contract_src and "- 7.2a **Named consequence.**" in contract_src
       and "export type RoutingBasis = {" in api4i_src and "export type WorkItemView = {" in api4i_src,
       "the warning would fail a build, or the contract / types do not describe the header")
+
+live_ch = (ROOT / "frontend" / "e2e" / "case_header.mjs")
+live_src = live_ch.read_text(encoding="utf-8") if live_ch.is_file() else ""
+check("the live half exists: e2e/case_header.mjs compares the bar's data-amount / data-currency with the routing basis / envelope",
+      "rb.dealExposure != null && rb.currency" in live_src and "sameFigure(r.proposed, e.proposed)" in live_src
+      and "Cancel sent no write" in live_src
+      and 'data-amount={figure && figure.state === "STATED" ? String(figure.amount) : undefined}' in ui_src,
+      "the browser check of the case header is missing, or the bar exposes no machine-readable figure")
 
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
@@ -1391,7 +1399,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 266   # case header + gate consequence +14 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 267   # case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172

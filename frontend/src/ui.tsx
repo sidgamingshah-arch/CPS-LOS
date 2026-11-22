@@ -3597,11 +3597,21 @@ export function DealContextBar({ filter, filterLabel, label = "Deal" }: {
 /* ---------------------------------------------------------------- case header facts (§2.2a) */
 
 /** One label + figure pair; the basis is its title (desktop) and is repeated in the row's InfoDot (touch). */
-function CaseFact({ fact, k, title, tone, children }: {
-  fact: string; k: string; title: string; tone?: string; children: React.ReactNode;
+function CaseFact({ fact, k, title, tone, figure, value, children }: {
+  fact: string; k: string; title: string; tone?: string;
+  /** The figure behind a money fact — exposed as data-state / data-source / data-amount / data-currency for e2e. */
+  figure?: CaseFigure | null;
+  /** A non-money fact's machine-readable value (a grade, a due date), as data-value. */
+  value?: string | null;
+  children: React.ReactNode;
 }) {
   return (
-    <span className={`case-fact${tone ? ` case-fact-tone-${tone}` : ""}`} data-fact={fact} title={title}>
+    <span className={`case-fact${tone ? ` case-fact-tone-${tone}` : ""}`} data-fact={fact} title={title}
+      data-state={figure ? figure.state : figure === null ? "LOADING" : undefined}
+      data-source={figure ? figure.source : undefined}
+      data-amount={figure && figure.state === "STATED" ? String(figure.amount) : undefined}
+      data-currency={figure && figure.state === "STATED" ? figure.currency : undefined}
+      data-value={value ?? undefined}>
       <span className="case-fact-k">{k}</span>
       {children}
     </span>
@@ -3659,23 +3669,24 @@ export function DealCaseFacts({ reference, deal }: { reference: string; deal: an
   );
   return (
     <div className="case-facts" data-case-facts={reference}>
-      <CaseFact fact="proposed" k="Proposed" title={proposed ? figureTitle(proposed) : "Loading"}>
+      <CaseFact fact="proposed" k="Proposed" title={proposed ? figureTitle(proposed) : "Loading"} figure={proposed}>
         {proposed ? figureNode(proposed) : <span className="case-fact-v not-stated">…</span>}
       </CaseFact>
-      <CaseFact fact="existing" k="Existing" title={existing ? figureTitle(existing) : "Loading"}>
+      <CaseFact fact="existing" k="Existing" title={existing ? figureTitle(existing) : "Loading"} figure={existing}>
         {existing ? figureNode(existing) : <span className="case-fact-v not-stated">…</span>}
       </CaseFact>
-      <CaseFact fact="grade" k="Grade" title={gradeTitle}>
+      <CaseFact fact="grade" k="Grade" title={gradeTitle} value={h.summary.loading ? null : rating.grade ?? "NONE"}>
         {h.summary.loading ? <span className="case-fact-v not-stated">…</span>
           : rating.grade ? <><GradeBadge grade={rating.grade} />{!rating.confirmed && <span className="case-fact-alt">unconfirmed</span>}</>
           : <span className="case-fact-v not-stated">Not rated</span>}
       </CaseFact>
       {rating.sanctionDiffers && (
-        <CaseFact fact="sanction-grade" k="At sanction" title={gradeTitle}>
+        <CaseFact fact="sanction-grade" k="At sanction" title={gradeTitle} value={rating.sanctionGrade ?? "NOT_STATED"}>
           {rating.sanctionGrade ? <GradeBadge grade={rating.sanctionGrade} /> : <span className="case-fact-v not-stated">NOT STATED</span>}
         </CaseFact>
       )}
-      <CaseFact fact="validity" k="Rating" title={validity?.title ?? "Loading"} tone={validity?.tone === "neutral" ? undefined : validity?.tone}>
+      <CaseFact fact="validity" k="Rating" title={validity?.title ?? "Loading"} tone={validity?.tone === "neutral" ? undefined : validity?.tone}
+        value={h.validity.loading ? null : h.validity.data?.dueDate ?? "NONE"}>
         <span className={`case-fact-v${validity && validity.tone === "neutral" ? " not-stated" : ""}`}>{validity?.label ?? "…"}</span>
         {validity && h.validity.data?.ratingId != null && rating.ratingId != null && h.validity.data.ratingId !== rating.ratingId && (
           <span className="case-fact-alt">of #{h.validity.data.ratingId}{h.validity.data.grade ? ` · ${h.validity.data.grade}` : ""}</span>
