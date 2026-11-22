@@ -8,7 +8,8 @@ import {
 import { screenMeta, BANNER_SCREENS, isSyndicatedDeal, SANCTIONED_LABEL, SYNDICATED_LABEL } from "./screens";
 import { counterparty as counterpartyApi, fmt, origination, syndication } from "./api";
 import {
-  INCREMENTAL_NOT_STATED, caseRating, existingExposure, proposedExposure, useCaseHeader, validityText, type CaseFigure,
+  INCREMENTAL_NOT_STATED, caseRating, existingExposure, invalidateCaseHeader, proposedExposure, useCaseHeader, validityText,
+  type CaseFigure,
 } from "./case-header";
 
 /** The governance lanes (contract §3.1). One type for every lane prop (critic correction 17). */
@@ -3397,14 +3398,20 @@ export type RunFn = <T>(fn: (input?: AskResult) => Promise<T>, opts?: RunOpts<T>
 export function useAction(): {
   run: RunFn; busy: boolean; refusal: string | null; refusalKind: RefusalKind | null; clearRefusal: () => void;
 } {
-  const { notify } = useApp();
+  const { notify, ref } = useApp();
   const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const refusalKind = useMemo(() => (refusal ? classifyRefusal(refusal) : null), [refusal]);
   const busyRef = useRef(false);
+  // The active deal, read through a ref so `run` keeps its identity across deal changes.
+  const dealRef = useRef<string | undefined>(ref);
+  dealRef.current = ref;
   const run = useCallback(async function run<T>(fn: (input?: AskResult) => Promise<T>, opts: RunOpts<T> = {}): Promise<T | undefined> {
     if (busyRef.current) return undefined;
+    // The deal the write is made on: the one active when the action started, even if the user
+    // navigates to another deal while it is in flight.
+    const writtenOn = dealRef.current;
     let input: AskResult | undefined;
     if (opts.confirm) {
       const r = await confirm(opts.confirm);
@@ -3416,6 +3423,9 @@ export function useAction(): {
     setRefusal(null);
     try {
       const r = await fn(input);
+      // A successful write on a deal page may move the case header's facts (routing, rating, owner,
+      // validity): every mounted header for that deal re-reads — not only the Deal Workspace's.
+      if (writtenOn) invalidateCaseHeader(writtenOn);
       const msg = typeof opts.success === "function" ? opts.success(r) : opts.success;
       if (msg) notify(msg, "ok");
       opts.reload?.();
