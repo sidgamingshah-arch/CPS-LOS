@@ -66,9 +66,9 @@ maker-checker; etc.). When you add a new module, add a section to keep this cont
 |---|---|---|---|
 | config-service | 8081 | `/config` | Jurisdiction profiles + versioned rule packs; **generic Master-Data engine** (`/api/masters/{type}`) with maker-checker + bulk; **governed PD calibration import** `/api/rulepacks/import/autoscoring` (an Auto-scoring PUBLISHED revision, pulled server-side from :8093, lands as an INACTIVE, UNSIGNED RATING_PD_MAP draft with its calibration provenance; `PdCalibrationValidator` runs on every RATING_PD_MAP draft at draft time and again at sign-off; the module down is a 502 naming the hand-authored path) |
 | counterparty-service | 8082 | `/counterparty` | KYC/CDD/UBO/screening + **credit-initiation lifecycle** `/api/initiation` (prospect→obligor, dedup, negative check, source-system check façade, RM ownership, groups, **AI group identification** `POST /counterparties/{id}/group/suggest` — advisory parent-group + sibling fuzzy match, human still tags) |
-| origination-service | 8083 | `/origination` | Applications, document classification, financial spreading with provenance, **proposed facilities + sublimits + interchangeability**, collaterals, **specialised deal structures** (`/api/applications/{ref}/structure` — group / joint / dual-obligor / syndication / FI ICR / copy-from), **GenAI document intelligence** (`/api/doc-intel` — extract / confirm / normalise / translate / checks), **FinExtract adoption** (`/api/applications/{ref}/fin-extract` — the built-in FinExtract module on :8091 extracts the statement; CPS keeps a hashed advisory snapshot; a named human adopts it as ONE batch on a chosen basis, drafting an unconfirmed spread whose adopter cannot confirm it; Doc Intelligence is the labelled offline fallback), **collateral intelligence** (`/api/collateral-intel` — type-aware extraction per PROPERTY/VEHICLE/INSURANCE/TITLE/BOND/PG with missing-mandatory list, LTV-driven revaluation alerts with human apply-gate, and charge-Excel CSV export) |
+| origination-service | 8083 | `/origination` | Applications, document classification, financial spreading with provenance, **structure / financials lock verdict** `GET /api/applications/{ref}/locks` (the write guards' own rule, one owner), **proposed facilities + sublimits + interchangeability**, collaterals, **specialised deal structures** (`/api/applications/{ref}/structure` — group / joint / dual-obligor / syndication / FI ICR / copy-from), **GenAI document intelligence** (`/api/doc-intel` — extract / confirm / normalise / translate / checks), **FinExtract adoption** (`/api/applications/{ref}/fin-extract` — the built-in FinExtract module on :8091 extracts the statement; CPS keeps a hashed advisory snapshot; a named human adopts it as ONE batch on a chosen basis, drafting an unconfirmed spread whose adopter cannot confirm it; Doc Intelligence is the labelled offline fallback), **collateral intelligence** (`/api/collateral-intel` — type-aware extraction per PROPERTY/VEHICLE/INSURANCE/TITLE/BOND/PG with missing-mandatory list, LTV-driven revaluation alerts with human apply-gate, and charge-Excel CSV export) |
 | risk-service | 8084 | `/risk` | Scorecard rating (PD/LGD/EAD, notch-limited overrides), capital projection for RAROC, RAROC pricing, **advisory overlays** (`/api/risk/{ref}/rag`, `/macro-impact`), **pricing optimiser + concession-approval sub-workflow** (`/pricing/optimise`, `/pricing/exception`), **Auto-scoring answers** behind `POST /api/risk/{ref}/model/suggest` (the built-in Auto-scoring module on :8093 answers the qualitative questions a governed `AUTOSCORING_MAP` names, with verified citations; CPS keeps a hashed advisory snapshot; every other question is the built-in heuristic labelled BUILT_IN; adoption is a named human and the adopter cannot confirm), **calibration pins** (every rating stores the PD / LGD / scorecard pack code + version, model key + version and calibration source it was rated under; overrides and modifiers remap through the PINNED pack, never the currently active one) and the **Calibration Impact Preview** `GET /api/risk/calibration/preview?packCode=&version=` (read-only; the model-risk signer records it before a RATING_PD_MAP can activate). All AI / overlay paths are advisory; the authoritative `PricingResult` is never mutated |
-| decision-service | 8085 | `/decision` | DoA approval, **client planning template** `/api/cpt` (AI-drafted, RM-confirmed: client overview · exposure rollup · cross-sell whitespace · 3-scenario wallet sizing · industry headwinds/tailwinds · completeness nudges; deterministic figures quoted verbatim), covenants + **tracking workflow** (`/api/covenants/tracking`) + **covenant intelligence** `/api/covenants/intel` (AI extraction of covenant defs/thresholds from CP free text → human-confirm materialises a real covenant; compliance-certificate assessment with taxonomy-mismatch + deterministic-recompute disagreement detection), credit proposal, **CAD** `/api/cad` (checklist from master, 2-level waiver/deviation, limit-release trigger), **MER** `/api/mer` (deferred docs, renewals, reminders, escalation sweep, DMS feed), **document generation** `/api/docs` (DOC_TEMPLATE / TNC clauses + clause surgery + human-confirm lock), **AI narrative commentary** `/api/commentary` (grounded section drafters, advisory), **group decisioning** `/api/decisions/groups/{ref}` (advisory rollup insights + combined credit proposal across every member, member figures unchanged) |
+| decision-service | 8085 | `/decision` | DoA approval, **case view** `GET /api/case/{ref}` (one read-only, fail-soft aggregation of the case state's facts), **client planning template** `/api/cpt` (AI-drafted, RM-confirmed: client overview · exposure rollup · cross-sell whitespace · 3-scenario wallet sizing · industry headwinds/tailwinds · completeness nudges; deterministic figures quoted verbatim), covenants + **tracking workflow** (`/api/covenants/tracking`) + **covenant intelligence** `/api/covenants/intel` (AI extraction of covenant defs/thresholds from CP free text → human-confirm materialises a real covenant; compliance-certificate assessment with taxonomy-mismatch + deterministic-recompute disagreement detection), credit proposal, **CAD** `/api/cad` (checklist from master, 2-level waiver/deviation, limit-release trigger), **MER** `/api/mer` (deferred docs, renewals, reminders, escalation sweep, DMS feed), **document generation** `/api/docs` (DOC_TEMPLATE / TNC clauses + clause surgery + human-confirm lock), **AI narrative commentary** `/api/commentary` (grounded section drafters, advisory), **group decisioning** `/api/decisions/groups/{ref}` (advisory rollup insights + combined credit proposal across every member, member figures unchanged) |
 | portfolio-service | 8086 | `/portfolio` | ECL/IRAC, EWS, concentration, stress, **RAROC actual/projected tracking**, MIS incl. Customer-360 + Portfolio-360, **CAP** `/api/cap`, **downstream canonical export feeds** `/api/exports` (ERM / Finance-GL / CPR — idempotent ExportBatch per as-of day) |
 | copilot-service | 8087 | `/copilot` | Persona-scoped, grounded, non-binding conversational copilot (read-only fan-out) |
 | limit-service | 8088 | `/limits` | Multi-level limit tree (built from deal facilities/sublimits), fungibility roll-up, exposure norms, product-processor View/Validation/Utilisation APIs (UTILISE/RELEASE/RESERVE/REVERSAL, override, freeze), country + department limits, FI transaction workflow, **EOD batch** `/api/limits/eod` (FX refresh + sanctioned-amount revaluation + utilisation reconciliation, idempotent run history) |
@@ -172,26 +172,65 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   new calibration only by a fresh `POST /rate`, which pins the then-active pack.
 - **Credit-decision routing is on the deal total, and committee-class authority is a real committee.**
   `DecisionService.initiate` routes on the sum of main-line facilities (sublimits / interchangeable
-  groups count once, inside their parent), each converted to the deal currency at limit-service FX — an
-  unknown rate is a 409 before anything is saved; a single-facility deal routes byte-identically on its
-  requested amount. The decision records `routedExposure`, `routingBasis`, the DOA pack code + version,
-  `ruleApplied` and `decisionMode` (decision V99.1; NULL on legacy rows, shown LEGACY_SINGLE_SIGNATORY).
+  groups count once, inside their parent) at their CURRENT amounts, plus the obligor's other live
+  decisions, each converted into the DOA_MATRIX currency (pack `currency`, else the jurisdiction default,
+  else the FX base) at limit-service's governed FX. The snapshot is pinned in `routingBasis.fxSnapshot`;
+  an unknown, ungoverned or moved rate is a 409 before anything is saved (`FX_RATE_UNGOVERNED` /
+  `FX_MOVED_DURING_ROUTING`), and an amendment pins its own (decision V99.7.40). The decision records
+  `routedExposure`, `routingBasis`, the DOA pack code + version, `ruleApplied` and `decisionMode`
+  (decision V99.1; NULL on legacy rows, shown LEGACY_SINGLE_SIGNATORY).
   `DoaRouter` lifts every committee-class authority to committee mode with quorum = max(2, declared,
   committee_default_quorum) for credit decisions; other `route()` callers are unchanged (deferred P0-3b).
 - **Financials of record are locked past PRICING** (409 `FINANCIALS_LOCKED` on spread writes, overrides
   and doc-intel population once the deal is past PRICING or has a routed / decided credit decision), and
   **a spread holding any `SIMULATED` cell can never be confirmed** (409 `SIMULATED_SPREAD`, checked before
   SoD). A document with no extractable text yields a synthetic `NO_SOURCE_TEXT` extraction that cannot
-  populate a spread — never fabricated figures or confidence.
+  populate a spread — never fabricated figures or confidence. The **structure** (facility / collateral /
+  sublimit add, edit, delete) locks on the same rule (409 `STRUCTURE_LOCKED`); both fail closed (502) when
+  decision-service's history cannot be read. To SHOW a lock, read origination's own verdict
+  `GET /origination/api/applications/{ref}/locks` (`structureLocked`, `financialsLocked`, `reasons`,
+  `basis`), computed by the guards' own code — never re-derive the rule in another service or the UI.
 - **RBAC posture defaults to FAIL-CLOSED** (`helix.rbac.fail-closed-default:true` in helix-common
   `ActorDirectory`): when the directory is unreachable, a protected action is refused. Suites that need the
   old posture must set it explicitly; the simulated-outage switch is test-only.
+- **"Is this a person?" is the principal KIND, not the name** (P0-3c). helix-common
+  `ActorDirectory.principalKind` (config-service resolves the same rule in-process): the
+  `system` / `engine` name rule, then the ACTOR_ROLE record's declared `payload.principalKind`, then the
+  AI_AGENT role, else HUMAN. A person-only gate (credit authority, sign-off, governance control, limit
+  release) refuses a non-HUMAN kind with 403 `forbiddenAutonomy` naming it; a name check alone misses an
+  identity DECLARED SERVICE with an ordinary dotted name. `GET /<svc>/api/governance/rbac/principal?actor=`.
 - **The CAD checklist resolves by product × security** (CHECKLIST_MASTER keyed per facility product and
   the securities attached), reported as basis `PRODUCT_SECURITY` / `MIXED` / `LEGACY`. The seeded lists are
   illustrative (`illustrative:true`) until the bank's CAD policy supplies the real ones.
 - **Ports 8091-8093 and 8101-8110 belong to the built-in modules** (FinExtract, AI CAM and its ten
   services, Auto-scoring). A suite that boots a private service must bind an OS-assigned free port
   (see `_free_port()` in `e2e_customer_portal.py`), never a fixed one in that range.
+- **No raw JSON on screen** (UI-CONTRACT §8A). Render values through `ValueView` / `humanizeKey` /
+  `plainText` (`ui.tsx`), never `JSON.stringify`, a `<pre>` dump or an object's default text. Raw JSON is
+  allowed only behind an **Advanced · raw JSON** tab whose container carries `[data-raw-json-editor]`, or
+  in a labelled download. Lint `no-raw-json` (`--strict`) and contract-sweep check **P10** fail on it.
+- **A unit is shown only where the source declares it.** Canonical-chart lines are money;
+  FINANCIAL_TEMPLATE lines show their plain number under the template's label (`pages/statement-lines.ts`);
+  ratios format through the one shared table `pages/ratio-format.tsx`, pinned to helix-common
+  `StandardRatios.KEYS`. Never infer a unit from a key name (`pct`, `days`, `x`).
+- **Book money is stated in ONE currency with a basis.** Keep every aggregate per currency first, then
+  state one figure as `SINGLE_CURRENCY`, `FX_CONVERTED` (at limit-service's governed FX, snapshot recorded)
+  or `FX_UNAVAILABLE` (null + a warning). Never add two currencies as one unit. A null figure reads
+  **Not stated**, never 0 (`BookMoney` in portfolio, `BookAmount` in the UI).
+- **Refusal and list text is for people.** An upstream failure is quoted through helix-common
+  `UpstreamErrors.reason` / `refusal` (the upstream's own message, never its body). A collection in prose
+  goes through `HumanText` (`list` / `sorted` / `pairs`), never a Java `toString`. A plain upstream 404
+  stays a 404 naming what it does not hold; only an outage is a 502.
+- **A domain service closes its own queue row** on the domain act, through helix-common
+  `TaskClient.closeMirror` / `closeMirrorAfterCommit` (inside a transaction): workflow's SERVICE-only
+  `POST /api/tasks/mirror/close`, as `system.<service>`, naming the human in `onBehalfOf` — never by
+  completing the task as the human. A refused close is logged and stamped `QUEUE_MIRROR_CLOSE_FAILED`
+  on the service's own trail, never swallowed, and never blocks the domain act.
+- **The case view `GET /decision/api/case/{ref}` is a pure, fail-soft aggregation.** Each section quotes
+  the existing read it names in `sources`, verbatim. A failed read makes that section (or fact)
+  `NOT_STATED` with the upstream's reason — never a 5xx, never a 0 / false. It derives nothing, writes
+  nothing, and is not `@Transactional`. A new case fact needs an owning service's read first;
+  `e2e_case_view` re-reads every source and compares.
 - **SQL reserved words bite**: column names matching SQLite keywords (`primary`, `limit`)
   fail at DDL time. Use `@Column(name = "is_primary")` / `dept_limit` — the codebase already
   has both fixes; copy the pattern when adding new columns.

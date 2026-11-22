@@ -28,7 +28,9 @@ Order (the default is asserted FIRST, on a fresh stack, before this suite touche
       403, leaving no record. Nobody is maker or checker of their OWN ACTOR_ROLE record (403), and
       the maker is re-verified at approval: a pending change whose maker lost ACCESS_ADMIN is 409
       and stays rejectable. Non-vacuity: config.admin / config.checker hold ACCESS_ADMIN, and
-      their proposal / decision is 200.
+      their proposal / decision is 200. P0-3c: an identity whose ACTOR_ROLE record DECLARES
+      principalKind SERVICE or AI_AGENT, holding ACCESS_ADMIN, is 403 as maker and as checker (naming
+      the declared kind), and a maker re-declared SERVICE after proposing is 409 at approval.
   §4  governed maker-checker flip to FAIL-OPEN (self-approval refused; maker != checker; both
       ACCESS_ADMIN holders): the SAME call is now 200.
   §7  restore the fail-closed baseline (outage cleared, posture FAIL-CLOSED, source MASTER), back
@@ -436,6 +438,77 @@ check("...and a governed checker can still REJECT it, so the queue cannot wedge"
       st == 200 and (rj or {}).get("status") == "REJECTED", f"{st} {rj}")
 st, _ = call("GET", f"/config/api/masters/ASSIGNMENT_POOL/{PROBE_POOL}")
 check("the probe pool never became ACTIVE (404)", st == 404, f"HTTP {st}")
+
+# (e) P0-3c — A DECLARED principalKind. The gate refused a non-human only by the system-principal NAME rule
+# and the AI_AGENT role, so an identity whose ACTOR_ROLE record DECLARES principalKind SERVICE (an
+# integration with an ordinary dotted name) or AI_AGENT, holding ACCESS_ADMIN, could make and check
+# governance-control changes. Now the declared kind is refused on both sides (403 naming it), and a maker
+# re-declared non-human after proposing is re-verified at approval (409).
+SVC_ADMIN = f"posture.feed.{SUF}"              # declared SERVICE, holds ACCESS_ADMIN
+AID_ADMIN = f"posture.agent.{SUF}"             # declared AI_AGENT, holds ACCESS_ADMIN (no AI_AGENT role)
+ADMIN4 = f"posture.admin4.{SUF}"               # a human access admin, later re-declared SERVICE
+PROBE_POOL2 = f"POSTURE_PROBE2_{SUF}"
+
+
+def grant_kind(actor, roles, display, kind):
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": actor, "jurisdiction": None,
+                    "payload": {"displayName": display, "roles": roles, "principalKind": kind}}, actor="config.admin")
+    rec = must(st, rec, f"governed ACTOR_ROLE submit for {actor} ({kind})")
+    return must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+                f"governed ACTOR_ROLE approve for {actor} ({kind})")
+
+
+grant_kind(SVC_ADMIN, [ACCESS_ROLE], f"Posture feed {SUF}", "SERVICE")
+grant_kind(AID_ADMIN, [ACCESS_ROLE], f"Posture agent {SUF}", "AI_AGENT")
+try:
+    check("non-vacuity: both declared probes hold ACCESS_ADMIN (the role gate alone would admit them)",
+          ACCESS_ROLE in (roles_of(SVC_ADMIN) or []) and ACCESS_ROLE in (roles_of(AID_ADMIN) or []),
+          f"{roles_of(SVC_ADMIN)} {roles_of(AID_ADMIN)}")
+    for who, kind in ((SVC_ADMIN, "SERVICE"), (AID_ADMIN, "AI_AGENT")):
+        st, b = probe("POST", "/config/api/masters/GOVERNANCE_POSTURE", PROBE_BODY, actor=who)
+        check(f"P0-3c: an identity DECLARED principalKind {kind} holding ACCESS_ADMIN cannot propose a posture"
+              f" change -> 403 naming the declared kind (the old gate read only the name and the role)",
+              st == 403 and f"principalKind {kind}" in str(b), f"{st} {str(b)[:220]}")
+        st, b = probe("POST", "/config/api/masters/ACTOR_ROLE",
+                      {"recordKey": GRANTEE, "payload": {"displayName": "probe", "roles": ["CREDIT_HEAD"]}}, actor=who)
+        check(f"P0-3c: ...nor propose an ACTOR_ROLE grant (declared {kind}) -> 403",
+              st == 403 and f"principalKind {kind}" in str(b), f"{st} {str(b)[:220]}")
+    st, prop2 = probe("POST", "/config/api/masters/GOVERNANCE_POSTURE", PROBE_BODY, actor="config.admin")
+    prop2 = must(st, prop2, "a governed maker proposes a posture change for the declared-kind checker probes")
+    for who, kind, verb in ((SVC_ADMIN, "SERVICE", "approve"), (AID_ADMIN, "AI_AGENT", "reject")):
+        st, b = call("POST", f"/config/api/masters/records/{prop2['id']}/{verb}", actor=who)
+        check(f"P0-3c: an identity DECLARED principalKind {kind} holding ACCESS_ADMIN cannot {verb.upper()} it"
+              f" -> 403 naming the declared kind", st == 403 and f"principalKind {kind}" in str(b),
+              f"{st} {str(b)[:220]}")
+    row2 = next((r for r in history_of("GOVERNANCE_POSTURE", "rbac") if r.get("id") == prop2["id"]), {})
+    check("P0-3c: ...the probe is still PENDING_APPROVAL with no checker",
+          row2.get("status") == "PENDING_APPROVAL" and not row2.get("checker"), str(row2))
+    call("POST", f"/config/api/masters/records/{prop2['id']}/reject?comment=declared-kind-probe",
+         actor="config.checker")
+
+    # The maker is re-verified at approval: re-declared SERVICE after proposing, it cannot see its change go ACTIVE.
+    grant(ADMIN4, [ACCESS_ROLE], f"Posture access admin4 {SUF}")
+    st, pool2 = probe("POST", "/config/api/masters/ASSIGNMENT_POOL",
+                      {"recordKey": PROBE_POOL2, "payload": {"members": [GHOST], "strategy": "ROUND_ROBIN",
+                                                             "description": "declared-kind probe"}}, actor=ADMIN4)
+    pool2 = must(st, pool2, "ADMIN4 (a human ACCESS_ADMIN) proposes an inert pool")
+    grant_kind(ADMIN4, [ACCESS_ROLE], f"Posture access admin4 {SUF} (now a feed)", "SERVICE")
+    st, b = call("POST", f"/config/api/masters/records/{pool2['id']}/approve", actor="config.checker")
+    check("P0-3c: approving a pending change whose maker is now DECLARED principalKind SERVICE (still holding"
+          " ACCESS_ADMIN) -> 409 naming the maker and the declared kind",
+          st == 409 and ADMIN4 in str(b) and "principalKind SERVICE" in str(b), f"{st} {str(b)[:220]}")
+    st, rj2 = call("POST", f"/config/api/masters/records/{pool2['id']}/reject?comment=maker-declared-service",
+                   actor="config.checker")
+    check("P0-3c: ...and a governed checker can still REJECT it",
+          st == 200 and (rj2 or {}).get("status") == "REJECTED", f"{st} {rj2}")
+finally:
+    # Hygiene: no probe keeps ACCESS_ADMIN once it has served.
+    for who in (SVC_ADMIN, AID_ADMIN, ADMIN4):
+        try:
+            grant(who, [], f"Posture probe {SUF} (retired)")
+        except SystemExit:
+            print(f"  NOTE  could not retire {who}")
 assert_invariant("§1b governance-control gate")
 
 

@@ -102,6 +102,17 @@ public class OriginationController {
         return origination.get(reference);
     }
 
+    /**
+     * Origination's own verdict of the deal's STRUCTURE and FINANCIALS locks — whether a structure / financials
+     * write would be refused now, and the guards' own reasons — computed by the code the write guards run
+     * (one owner of the rule). Read-only; no X-Actor. 404 for an unknown deal; 502 when the status alone
+     * does not lock and decision-service's history cannot be read (the guards fail closed the same way).
+     */
+    @GetMapping("/{reference}/locks")
+    public com.helix.origination.dto.LockVerdict locks(@PathVariable String reference) {
+        return origination.locks(reference);
+    }
+
     @PatchMapping("/{reference}/status")
     public LoanApplication updateStatus(@PathVariable String reference, @Valid @RequestBody StatusUpdateRequest req,
                                         @RequestHeader(value = "X-Actor", defaultValue = "system") String actor) {

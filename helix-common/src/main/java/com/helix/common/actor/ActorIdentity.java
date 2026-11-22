@@ -124,12 +124,18 @@ public final class ActorIdentity {
     /**
      * True for a NON-HUMAN service principal: an absent name, {@code system} / {@code engine}, or a
      * dotted child of either ({@code system.*} / {@code engine.*}), compared case-insensitively on
-     * the canonical form. This is the platform's existing name rule (workflow-service's
-     * {@code ActorTypeResolver.isSystemPrincipal}), lifted here so a second copy cannot drift; that
-     * resolver should delegate to this method when it next changes (open item, P0-3c). It is the NAME
-     * step of the principal kind and delegates to it ({@link PrincipalKind#byName} is SERVICE); the full
-     * kind, which also reads the ACTOR_ROLE directory (declared kind, AI_AGENT role), is
-     * {@code ActorDirectory#principalKind}.
+     * the canonical form. This is the platform's existing name rule, lifted here so a second copy cannot
+     * drift; workflow-service's {@code ActorTypeResolver} now delegates to {@link PrincipalKind} (P0-3c).
+     * It is the NAME step of the principal kind and delegates to it ({@link PrincipalKind#byName} is
+     * SERVICE).
+     *
+     * <p><b>The name rule alone is not a person check.</b> An identity whose ACTOR_ROLE record DECLARES
+     * {@code payload.principalKind} SERVICE or AI_AGENT, or that holds the AI_AGENT role, is not a person
+     * whatever its name looks like. A gate that admits only a person reads the full kind —
+     * {@code ActorDirectory#principalKind}, or the in-process equivalent in config-service — and refuses a
+     * non-HUMAN kind with 403 {@code forbiddenAutonomy} naming it. Today: decision-service credit authority,
+     * config-service rule-pack sign-off and governance-control maker / checker, limit-service limit release,
+     * and workflow-service's actor typing and system-mirror close (which admits only SERVICE).</p>
      */
     public static boolean isSystemPrincipal(String actor) {
         return PrincipalKind.byName(actor) == PrincipalKind.SERVICE;

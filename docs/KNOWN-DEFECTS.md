@@ -7,12 +7,14 @@ full price — this repository has already paid that twice.
 
 Ordered by consequence, not by effort.
 
-> **Status at `4b66b6a` (2026-11-21).** D1, D2, D4, D6, D7, D8 and D9 are closed. D3 is closed in
-> part. **D5 is open**, and so are the D7 and D3 residues. Three rounds landed after this file was
-> last updated (`46f90d3`, 2026-11-20): the UI redesign, the demo-truth round (U1-U6) and the refute
-> round. Their closures and what they left open are in
-> [Ledger since the last update](#ledger-since-the-last-update-46f90d3--4b66b6a) below. The original
-> text of every entry is kept.
+> **Status at `991f959` + the principal-locks unit (2026-11-22).** D1, D2, D4, D6, D7, D8 and D9 are
+> closed. D3 is closed in part. **D5 is open**, and so are the D7 and D3 residues. Since `4b66b6a`
+> seven more rounds landed — open items, no raw JSON (§8A), figure units, book currency, the
+> audit-defects round (queue truth, case header, gate consequence, release-and-record, UI truth), the
+> case view read, and the principal-locks unit. What they closed and what is still open is in
+> [Ledger since `4b66b6a`](#ledger-since-4b66b6a--991f959--principal-locks) below. The earlier
+> [ledger](#ledger-since-the-last-update-46f90d3--4b66b6a) and the original text of every entry are
+> kept.
 
 ---
 
@@ -483,6 +485,75 @@ file's gate) closes the first two is not re-verified here.
 **Migrations over populated rows:** decision `V99.1` / `V99.5` and risk `V109.16` landed after the
 last recorded harness run (`03e5e99`, at `595db3e`). `e2e_cpt_backfill_migration.py` exists for
 `V99.5`. No harness result for any of the three is committed under `regression-reports/`.
+
+---
+
+## Ledger since `4b66b6a` (→ `991f959` + principal-locks)
+
+Every gate is a fresh stack after a clean build; the UI checks ran on the same stack (counts in each
+report's commit message).
+
+| Round | Gate report | At | Suites · assertions · failures |
+|---|---|---|---|
+| Open items (FX pin, DOA_MATRIX validator, P0-1d release, P0-3c kind, queue items) | `20261121T145348` | `e7cbf13` | 149 · 9761 · 0 |
+| No raw JSON on screen (§8A) | `20261121T204838` | `3231dc8` | 150 · 9910 · 0 |
+| …after its adversarial fixes, with figure units merged | `20261122T014907` | `8e093d0` | 150 · 9983 · 0 |
+| Book currency basis | `20261122T072939` | `b2aaaa2` | 151 · 10192 · 0 |
+| Audit defects (queue truth, case header, gate consequence, release-and-record, UI truth) | `20261122T092835` | `b6ed8bd` | 152 · 10383 · 0 |
+| Case view read + backend open items | none yet | `991f959` | build-verified only |
+| Principal-locks (this unit) | none yet | after `991f959` | build-verified only |
+
+### Closed since `4b66b6a`
+
+* **Deferred half of RF-M6.** A credit decision pins the FX snapshot it was routed at and refuses an
+  ungoverned rate (409 `FX_RATE_UNGOVERNED` / `FX_MOVED_DURING_ROUTING`) (`1092a5b`). A facility
+  amendment pins it too (`2af5f45`, decision `V99.7.40`).
+* **DOA pack validation and the v2 packs.** `DoaMatrixValidator` runs at draft (400) and at sign-off
+  (409) (`f8e3825`). The corrected v2 IN-RBI / AE-CBUAE packs ship UNSIGNED and INACTIVE. v1 routes
+  byte-identically until two humans sign v2.
+* **Refute minor 1, in part.** `decide()` refuses a non-HUMAN principal whatever its authority roles
+  (`fbab895`). An authority off the `Authorities` ladder is refused for any new DOA_MATRIX draft. An
+  active pack is reported, not re-judged.
+* **Refute minor 2, for new packs.** The validator refuses a declared committee with quorum < 2.
+  `DoaRouter` itself is unchanged.
+* **P0-3c principalKind.** Built and read by every person-only gate that had a name or role rule:
+  decision credit authority (`fbab895`), workflow actor typing (`0317814`), the system-mirror close
+  (`f8c5295`, SERVICE only), the dedupe-key arm of the person-facing complete (`9bdc8e1`), rule-pack
+  sign-off (`a86914a`), limit release (`76a215a`) and the governance-control maker / checker
+  (`d3519f9`). A declared SERVICE / AI_AGENT is 403 naming the kind.
+* **Queue truth.** A routed decision and an opened CAD case are queue items (`bcc1c40`). Every mirror
+  row now closes on its domain act, as the owning service's SERVICE principal on behalf of the human
+  (`f8c5295`, `ee13a1b`, `b376cd3`). A refused close is `QUEUE_MIRROR_CLOSE_FAILED` on the service's
+  own trail, never swallowed. Reconcile retires stale rows.
+* **No raw JSON on screen.** ValueView / plainText, lint `no-raw-json`, sweep P10 as a failing check
+  (`fdb5618`, `4e1b8cf`, `778da7d`). Backend text goes through `HumanText` / `UpstreamErrors` (`89c65cc`,
+  `031857a`).
+* **Units and currency.** A unit is shown only where the source declares it (`b45c42c`). Book money is
+  stated in one currency with a basis (`7fdb223`, `9a816ba`).
+* **The case view's structure-lock gap.** origination's own `GET /api/applications/{ref}/locks`
+  verdict is quoted by the case view (`be4709a`), not re-derived.
+
+### Still open at `991f959` + principal-locks
+
+* **D5**, the **D3** and **D7** residues — unchanged.
+* **Refute minors 3-14** — unchanged. On minor 3: P0-3c makes a declared kind possible, but no seeded
+  quorum filler is declared. Which identities to declare SERVICE is an owner call
+  (ALIGNMENT-DECISIONS, Step 3b *Still open*).
+* **Known gaps** from the demo-truth units — unchanged except for the two closed above: the
+  unguarded status PATCH (P0-1a), REFER not locking, `initiate` holding the connection, `hurdle_grade`
+  unread, and P0-3b not built.
+* **ROUND-5-VERIFICATION majors** — unchanged (the three R3 majors, `prev_` money lines).
+* **FX writes still use the name rule and the AI_AGENT role only.** limit-service's
+  `FxRefreshAuthority` does not read the declared kind. Whether a declared-SERVICE market-data feed may
+  write a governed rate is an owner call, so it was not changed with the limit release.
+* **Case header residue.** INCREMENTAL exposure is never computed, because there is no request type or
+  parent yet. Engine stage items are counted, not used as the owner (P0-1b).
+* **Not yet gated.** The case view (`ebc07ac`…`991f959`) and this unit have no regression report. The
+  last gate (`374ef8e`) predates them.
+* **Migrations over populated rows.** decision `V99.6.7` was applied over 280 live covenant rows at the
+  `374ef8e` gate, all intact, stamps NULL. That was the live stack, not a harness. decision
+  `V99.7.40` (nullable `fx_snapshot`, no backfill) has no run over populated rows. The earlier
+  `V99.1` / `V99.5` / risk `V109.16` note above still stands.
 
 ---
 
