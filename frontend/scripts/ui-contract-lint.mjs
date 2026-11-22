@@ -302,8 +302,15 @@ const RULES = {
   "inline-style-count": "inline-style count rose above scripts/inline-style-baseline.json",
   "no-raw-json": "JSON.stringify / a <pre> dump in a read view (§8A) — render with ValueView / plainText / formatScalar; JSON text only in a raw-JSON editor tab or a labelled download",
 };
+/**
+ * WARNINGS — reported, never counted in the violation total and never failing --strict. A nudge toward a
+ * contract rule whose detection is too loose to fail a build on.
+ */
+const WARN_RULES = {
+  "gate-consequence": "a GateButton on a credit-consequential action states no consequence= / nextOwner= (§7.2a) — a ui.tsx default may cover its dialog today; state it at the call site",
+};
 const ALIASES = { "optional-read": "no-swallowed-read", "ai-badge": "ai-badge-needs-reason", "inline-color": "no-inline-colour" };
-const canonRule = (r) => (RULES[r] ? r : RULES[`no-${r}`] ? `no-${r}` : ALIASES[r] ?? r);
+const canonRule = (r) => (RULES[r] || WARN_RULES[r] ? r : RULES[`no-${r}`] ? `no-${r}` : ALIASES[r] ?? r);
 
 function lintFile(abs) {
   const raw = fs.readFileSync(abs, "utf8");
@@ -547,7 +554,43 @@ function lintFile(abs) {
   const refAlt = [...refNames].join("|");
   each(new RegExp(`\\buseState\\b[^(]*\\(\\s*(\\(\\)\\s*=>\\s*)?(${refAlt})\\b(?!\\s*:)`, "g"), (m) => add(m.index, "no-local-ref-state", m[2].replace(/\\/g, "")));
 
-  return { file, abs, violations: found.filter((v) => !ONLY.length || ONLY.includes(v.rule)).sort((a, b) => a.line - b.line) };
+  // ---- gate-consequence (WARNING only, tsx): a GateButton whose click posts a credit-consequential write,
+  // or whose label names one, should say what it records and who acts next (§7.2a).
+  const warnings = [];
+  if (isTsx && (!ONLY.length || ONLY.includes("gate-consequence"))) {
+    const CREDIT_CALL = /\b(?:decision\.(?:route|decide)|origination\.confirmSpread|risk\.confirmRating|cad\.(?:complete|limitRelease)|disbursement\.(?:authorize|release))\s*\(/;
+    const CREDIT_LABEL = /^(?:Confirm spread|Confirm rating|Approve score|Route for approval|Re-route|Complete checklist|Trigger limit release)\s*…?$/;
+    // A generic label ("Authorize…", "Release…", "Complete…") counts only in a file that posts that write.
+    const LABEL_BY_CALL = [
+      [/\bdisbursement\.authorize\s*\(/, /^Authorize/], [/\bdisbursement\.release\s*\(/, /^Release/],
+      [/\bcad\.complete\s*\(/, /^Complete/], [/\bcad\.limitRelease\s*\(/, /release/i],
+    ].filter(([call]) => call.test(code)).map(([, lbl]) => lbl);
+    for (const m of code.matchAll(/<GateButton\b/g)) {
+      // the opening tag ends at the first ">" outside braces / strings that is not part of "=>"
+      let i = m.index + m[0].length, depth = 0, q = null;
+      for (; i < code.length; i++) {
+        const ch = code[i];
+        if (q) { if (ch === "\\") i++; else if (ch === q) q = null; continue; }
+        if (ch === '"' || ch === "'" || ch === "`") q = ch;
+        else if (ch === "{") depth++;
+        else if (ch === "}") depth--;
+        else if (ch === ">" && depth === 0 && code[i - 1] !== "=") break;
+      }
+      const tag = code.slice(m.index, i);
+      if (/\b(?:consequence|nextOwner)=/.test(tag) || tag.endsWith("/")) continue;
+      const close = code.indexOf("</GateButton>", i);
+      const inner = close > i ? code.slice(i + 1, close).trim() : "";
+      const label = /[{}<`]/.test(inner) ? "" : inner;   // a computed label is not read
+      if (CREDIT_CALL.test(tag) || CREDIT_LABEL.test(label) || (label && LABEL_BY_CALL.some((re) => re.test(label)))) {
+        const line = lineOf(starts, m.index);
+        if (!allows.get(line)?.has("gate-consequence")) {
+          warnings.push({ line, rule: "gate-consequence", msg: WARN_RULES["gate-consequence"] + (label ? ` ("${label}")` : "") });
+        }
+      }
+    }
+  }
+
+  return { file, abs, warnings, violations: found.filter((v) => !ONLY.length || ONLY.includes(v.rule)).sort((a, b) => a.line - b.line) };
 }
 
 /* ------------------------------------------------------------------ inline styles */
@@ -591,15 +634,18 @@ if (STRICT) {
   }
 }
 const total = results.reduce((a, r) => a + r.violations.length, 0);
+const warnTotal = results.reduce((a, r) => a + (r.warnings?.length ?? 0), 0);
 if (JSON_OUT) {
-  out(JSON.stringify({ strict: STRICT, total, files: results.map(({ file, violations }) => ({ file, violations })) }, null, 2));
+  out(JSON.stringify({ strict: STRICT, total, warnings: warnTotal, files: results.map(({ file, violations, warnings }) => ({ file, violations, warnings })) }, null, 2));
 } else {
   const lines = [];
   for (const r of results) for (const v of r.violations) lines.push(`${r.file}:${v.line}  ${v.rule}  ${v.msg}`);
+  for (const r of results) for (const v of r.warnings ?? []) lines.push(`${r.file}:${v.line}  ${v.rule}  (warning) ${v.msg}`);
   const byRule = {};
   for (const r of results) for (const v of r.violations) byRule[v.rule] = (byRule[v.rule] || 0) + 1;
   const dirty = results.filter((r) => r.violations.length).length;
-  lines.push(`\nui-contract-lint: ${total} violation(s) in ${dirty} of ${results.length} file(s)${STRICT ? " [strict]" : ""}`);
+  lines.push(`\nui-contract-lint: ${total} violation(s) in ${dirty} of ${results.length} file(s)${STRICT ? " [strict]" : ""}`
+    + (warnTotal ? ` · ${warnTotal} warning(s), not counted` : ""));
   for (const [k, v] of Object.entries(byRule).sort((a, b) => b[1] - a[1])) lines.push(`  ${String(v).padStart(5)}  ${k}`);
   out(lines.join("\n"));
 }

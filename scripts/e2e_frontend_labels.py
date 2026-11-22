@@ -1241,6 +1241,106 @@ check("api.ts types carry the served currency truth (summary, limit views, trans
       and 'summary: () => call<PortfolioSummary>("/portfolio/api/portfolio/summary", "GET"),' in api_src,
       "the portfolio response types still describe the pre-rule shape")
 
+print("\n== 4i. case header: proposed / existing exposure, rating at sanction, owner, and the gate's consequence ==")
+# REVIEW-ASSESSMENT 4A.5 / 4A.6 / 4A.7 / 4C (the external review's case-led header). At 56dbffd the DealContextBar
+# showed the requested amount ONLY (a captured input that routing no longer uses), no grade, no validity and no
+# owner, and no confirm dialog said what a credit-consequential act records or who acts next. Every needle below
+# fails on 56dbffd. The live half (a routed multi-facility deal, a single-facility undecided deal, a mixed-currency
+# routed deal, an FX_UNAVAILABLE deal, an obligor-aggregate deal and a legacy no-basis decision, at 1460 and 390 px
+# on workspace / cockpit / spreading) is the Playwright run named in the round's report.
+ch_src = read("case-header.ts")
+ui_src = FILES["ui.tsx"]
+ws_src = FILES["pages/DealWorkspace.tsx"]
+api4i_src = read("api.ts")
+lint_src = (ROOT / "frontend" / "scripts" / "ui-contract-lint.mjs").read_text(encoding="utf-8")
+contract_src = (ROOT / "docs" / "UI-CONTRACT.md").read_text(encoding="utf-8")
+check("the deal bar no longer quotes the bare requested amount as the deal's figure; it renders the case facts",
+      'title="Requested amount (captured input)"' not in ui_src
+      and "{deal && <DealCaseFacts reference={deal.reference} deal={deal} />}" in ui_src
+      and '<div className="case-facts" data-case-facts={reference}>' in ui_src,
+      "DealContextBar still shows only the requested amount")
+check("PROPOSED, once routed, is the decision's own routingBasis.dealExposure in the matrix currency it states "
+      "(the deal-currency figure beside it when they differ)",
+      "const amount = num(rb.dealExposure);" in ch_src and "const currency = ccyOf(rb.currency ?? rb.matrixCurrency);" in ch_src
+      and "const altAmount = num(rb.dealExposureInDealCurrency);" in ch_src
+      and "dealCcy && dealCcy !== currency && altAmount != null" in ch_src,
+      "the routed figure is not read from the routing basis, or its currency is assumed")
+check("PROPOSED before routing is the envelope's main-line total on a stated basis; FX_UNAVAILABLE and an unstated "
+      "basis read Not stated; a deal with no facility quotes its requested amount, as DoaExposure counts it",
+      '(basis === "SINGLE_CURRENCY" || basis === "FX_CONVERTED") && amount != null && currency' in ch_src
+      and 'if (basis === "FX_UNAVAILABLE") {' in ch_src
+      and "The proposed total's basis is not stated by the API, so no total is quoted." in ch_src
+      and 'source: "REQUESTED_AMOUNT"' in ch_src and "if (facilities === 0) {" in ch_src,
+      "the unrouted proposed figure is not the envelope's stated total")
+check("the header never sums figures in the browser (no reduce over amounts) and never guesses 'not routed' on a failed read",
+      ".reduce(" not in ch_src
+      and "so whether the deal is routed, and on what figure, is unknown." in ch_src
+      and "const needEnv = !!k && !dec.loading && !dec.error && !dec.data?.routingBasis;" in ch_src,
+      "case-header.ts adds amounts, or treats a decision read failure as an unrouted deal")
+check("EXISTING is routingBasis.obligorAggregate.otherLiveExposure in its stated currency, else Not stated with the reason",
+      "const amount = num(agg?.otherLiveExposure);" in ch_src and "const currency = ccyOf(agg?.currency ?? rb?.currency);" in ch_src
+      and "stated only by a routed decision's obligor aggregate, and this deal is not routed yet." in ch_src
+      and "Booked exposure without a live decision and group members are not counted." in ch_src,
+      "the existing exposure is not the routed obligor aggregate, or its absence is not stated")
+check("INCREMENTAL is never computed without a request type and parent (4A.3); both the bar and the card say so",
+      "The application records no request type or parent application yet (REVIEW-ASSESSMENT 4A.3), so it is not stated." in ch_src
+      and "<div><b>Incremental.</b> {INCREMENTAL_NOT_STATED}</div>" in ui_src
+      and '<span className="case-basis">{INCREMENTAL_NOT_STATED}</span>' in ws_src,
+      "an incremental figure is shown, or its absence is unexplained")
+check("the grade approved at sanction is the approving decision's own finalGrade, shown where it differs, NOT STATED when absent",
+      'up(d.status) === "DECIDED" && (up(d.outcome) === "APPROVE" || up(d.outcome) === "CONDITIONAL_APPROVE")' in ch_src
+      and 'const sanctionGrade = sanctioned && typeof d?.finalGrade === "string" && d.finalGrade ? d.finalGrade : null;' in ch_src
+      and "sanctionDiffers: sanctioned && (sanctionGrade == null || sanctionGrade !== grade)," in ch_src
+      and '<CaseFact fact="sanction-grade" k="At sanction" title={gradeTitle} value={rating.sanctionGrade ?? "NOT_STATED"}>' in ui_src
+      and '<span className="case-fact-v not-stated">NOT STATED</span>' in ui_src,
+      "the sanction grade is not read from the decision, or a missing one is filled from the current grade")
+check("the rating validity comes from RatingValidity and names the confirmed rating it belongs to when that is not the grade of record",
+      "ratingReview.validity({ reference: ref! })" in ch_src and "not the grade of record" in ch_src
+      and 'label: `Valid to ${due}`' in ch_src and '<CaseFact fact="validity" k="Rating"' in ui_src,
+      "validity is missing, or silently attributed to the grade of record")
+check("the owner comes only from an open WorkItem on the deal — never an engine stage item, never an approval item whose act is done",
+      "tasks.subject(ref!)" in ch_src and 'const OPEN_STATES = new Set(["OPEN", "ASSIGNED"]);' in ch_src
+      and 'up(t.subjectType) === "WORKFLOWINSTANCE"' in ch_src
+      and 'up(item.taskType) === "CREDIT_DECISION_APPROVAL" && up(d?.status) === "DECIDED"' in ch_src
+      and 'up(item.taskType) === "RATING_APPROVAL" && rating?.confirmed' in ch_src,
+      "an owner can be named from the engine's stale stage or from an item that outlived its act")
+check("with no owner the card says 'Owner not tracked yet' with an InfoDot giving the reason (P0-1b) — no faked owner",
+      "<b>Owner not tracked yet</b><InfoDot title=\"Why no owner is shown\" text={OWNER_NOT_TRACKED}" in ws_src
+      and "The workflow engine is not driven by domain events yet (P0-1b)" in ch_src
+      and "<CaseHeaderCard reference={reference} deal={a} refreshKey={caseKey} />" in ws_src,
+      "the workspace has no owner card, or it fills the owner from nothing")
+check("AskSpec and GateButton carry consequence / nextOwner, and the confirm renders 'This records … · Next: …'",
+      "  consequence?: React.ReactNode;\n" in ui_src and "nextOwner?: React.ReactNode;" in ui_src
+      and "export function GateButton({ allowed, reason, consequence, nextOwner, ...rest }" in ui_src
+      and '<span className="ask-consequence" data-consequence="">' in ui_src
+      and '<span className="ask-consequence-k">This records</span>' in ui_src and '<span className="ask-consequence-k">Next:</span>' in ui_src,
+      "the confirm dialog cannot state a consequence or the next owner")
+check("a GateButton's consequence reaches only the confirm ITS click opens (cleared on the next tick)",
+      "gateHandoff = mine;" in ui_src and "window.setTimeout(() => { if (gateHandoff === mine) gateHandoff = null; }, 0);" in ui_src
+      and "spec: withConsequence(spec)" in ui_src,
+      "a stated consequence could attach to a later, unrelated dialog")
+check("ui.tsx defaults state the consequence of today's credit-consequential confirms (spread, rating, decide, CAD, release, drawdown)",
+      all(n in ui_src for n in ('{ label: "Confirm spread", consequence:', '{ label: "Approve score", consequence:',
+                                '{ label: "Record: Approve", consequence:', '{ label: "Record: Decline", consequence:',
+                                '{ label: "Complete checklist", consequence:', '{ label: "Trigger limit release", consequence:',
+                                '{ label: "Authorize", title: /^Authorize drawdown #/', '{ label: "Release", title: /^Release drawdown #/'))
+      and "nextOwner: \"Treasury operations · release (a different person, SoD)\"" in ui_src,
+      "a credit-consequential confirm still records an act without naming it")
+check("lint gate-consequence is a WARNING: printed, never counted, never failing --strict; the contract documents 2.2a / 7.2a",
+      '"gate-consequence": "a GateButton on a credit-consequential action' in lint_src and "const WARN_RULES = {" in lint_src
+      and "process.exit(STRICT && total > 0 ? 1 : 0);" in lint_src and "(warning) ${v.msg}" in lint_src
+      and "- 2.2a **Case facts**" in contract_src and "- 7.2a **Named consequence.**" in contract_src
+      and "export type RoutingBasis = {" in api4i_src and "export type WorkItemView = {" in api4i_src,
+      "the warning would fail a build, or the contract / types do not describe the header")
+
+live_ch = (ROOT / "frontend" / "e2e" / "case_header.mjs")
+live_src = live_ch.read_text(encoding="utf-8") if live_ch.is_file() else ""
+check("the live half exists: e2e/case_header.mjs compares the bar's data-amount / data-currency with the routing basis / envelope",
+      "rb.dealExposure != null && rb.currency" in live_src and "sameFigure(r.proposed, e.proposed)" in live_src
+      and "Cancel sent no write" in live_src
+      and 'data-amount={figure && figure.state === "STATED" ? String(figure.amount) : undefined}' in ui_src,
+      "the browser check of the case header is missing, or the bar exposes no machine-readable figure")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1299,7 +1399,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 252   # book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 267   # case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172

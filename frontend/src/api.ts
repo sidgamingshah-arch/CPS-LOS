@@ -3625,6 +3625,52 @@ export type RatingValidity = {
   reviewItemId?: number | null; reviewStatus?: string | null; configured: boolean; note?: string | null;
 };
 
+// ---- case header reads (types only; the calls are decision.latest / origination.envelope / tasks.subject) ----
+/**
+ * The obligor aggregate a routed decision states (DecisionService.obligorAggregate): the obligor's OTHER live
+ * credit decisions at routing, in the matrix currency. Legacy rows carry no routing basis at all.
+ */
+export type ObligorAggregateBasis = {
+  counterpartyRef?: string | null; currency?: string | null; rule?: string | null; note?: string | null;
+  members?: { applicationReference: string; exposure?: number | null; decisionStatus?: string | null; outcome?: string | null }[];
+  notCounted?: { applicationReference: string; reason?: string | null }[];
+  notCountedTotal?: number | null; otherLiveExposure?: number | null;
+};
+/** CreditDecision.routingBasis (decision V99.1): the exposure the DoA matrix was evaluated on, and how. */
+export type RoutingBasis = {
+  /** The DOA_MATRIX's currency — every figure below except dealExposureInDealCurrency is in it. */
+  currency?: string | null; matrixCurrency?: string | null; matrixCurrencySource?: string | null;
+  dealCurrency?: string | null; requestedAmount?: number | null; facilityCount?: number | null;
+  /** SUM_OF_MAIN_LINE_FACILITIES, or the no-facility basis (the requested amount). */
+  basis?: string | null; fxSource?: string | null; note?: string | null;
+  fxSnapshot?: { snapshotVersion?: number | null; base?: string | null; legs?: Record<string, { rate?: number | null }> } | null;
+  dealExposure?: number | null; dealExposureInDealCurrency?: number | null;
+  obligorAggregate?: ObligorAggregateBasis | null;
+  /** DEAL_TOTAL | OBLIGOR_AGGREGATE */
+  routedOn?: string | null; routedExposure?: number | null;
+};
+/** The fields of GET /decision/api/decisions/{ref} the case header reads. */
+export type CaseDecision = {
+  id: number; applicationReference: string; status: string; outcome?: string | null;
+  /** The grade pinned at routing — the grade the decision was routed and decided on. */
+  finalGrade?: string | null; requiredAuthority?: string | null; decidedAt?: string | null; createdAt?: string | null;
+  routedExposure?: number | null; routingBasis?: RoutingBasis | null; currency?: string | null;
+};
+/** The proposed-total fields of GET /origination/api/applications/{ref}/envelope (DealEnvelope). */
+export type CaseEnvelope = {
+  currency?: string | null; totalProposedAmount?: number | null;
+  /** SINGLE_CURRENCY · FX_CONVERTED · FX_UNAVAILABLE; absent on an older origination-service. */
+  totalProposedBasis?: string | null; totalProposedReason?: string | null;
+  totalProposedFxRates?: Record<string, number> | null; proposedByCurrency?: Record<string, number> | null;
+  facilities?: unknown[] | null;
+};
+/** A workflow WorkItem (GET /workflow/api/tasks/subject) — the same rows the My Workspace task inbox reads. */
+export type WorkItemView = {
+  taskRef: string; subjectType?: string | null; subjectRef?: string | null; taskType?: string | null;
+  queueKey?: string | null; assignee?: string | null; status?: string | null; priority?: number | null;
+  dueAt?: string | null; slaBreached?: boolean | null; createdAt?: string | null; updatedAt?: string | null;
+};
+
 // ---- precedents + rationale synthesis (decision RationaleController) ----
 export const rationale = {
   /** Deterministic precedent retrieval with its published selection rule. */

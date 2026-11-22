@@ -7,7 +7,7 @@
  * stated in advance; every write goes through useAction (typed dialogs, no canned payloads, the
  * verified actor). Advisory and source-lane outputs say which lane produced them, per object.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { collateralRegistry, config, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
 import { canOpen, focusTarget, useApp } from "../app-context";
 import { authorityLabel, sameActor } from "../authz";
@@ -15,12 +15,16 @@ import { dealModuleRoute, dealScreens } from "../screens";
 import { CommitteeGateChip, RatingValidityChip, ReRateBanner } from "../governed";
 import {
   AiBadge, AsyncState, Badge, Button, Card, CodeSelect, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame,
-  Field, GateButton, GovFlow, GradeBadge, HumanBadge, KeyValue, Modal, MultiFileInput, NavLink, Notice, Panel,
+  Field, GateButton, GovFlow, GradeBadge, HumanBadge, InfoDot, KeyValue, Modal, MultiFileInput, NavLink, Notice, Panel,
   ProvenanceBadge, RefusalNotice, Select, SimChip, Stat, StatGrid, StatusChip, TableScroll, Unchanged,
   PageHeader, humanizeKey, provenanceFromActor, useAction, useAiCapability, useAsync, useFocus,
   type AsyncResult, type Col, type MultiFileStatus,
 } from "../ui";
 import { ExplainCard, type XaiFactor } from "../xai";
+import {
+  INCREMENTAL_NOT_STATED, OWNER_NOT_TRACKED, caseRating, caseTasks, existingExposure, invalidateCaseHeader, proposedExposure,
+  useCaseHeader, useCaseTasks, validityText, type CaseFigure,
+} from "../case-header";
 import { useCodes } from "../code-values";
 import CopilotPanel from "../CopilotPanel";
 import { CalibrationChip } from "./CalibrationPreview";
@@ -222,8 +226,18 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
   useSectionPin(focusAnchor, focusSeq);
   const focusIdFor = (name: string) => (focusName === name ? focusId : undefined);
 
+  // The case header (card + the DealContextBar's facts) re-reads when one of the facts it quotes moves on
+  // this screen: the deal's status, the decision, the rating of record or a facility amount. Tracked only
+  // once every read has settled, so the first load does not read twice.
+  const caseKey = docs.loading || summary.loading || dec.loading || facs.loading ? null : [
+    a.status, a.updatedAt, d?.id, d?.status, d?.outcome, rating?.id, rating?.confirmed, rating?.finalGrade,
+    (facs.data ?? []).map((f: any) => `${f.id}:${f.amount}:${f.currency}`).join(","),
+  ].join("|");
+
   return (
     <>
+      <CaseHeaderCard reference={reference} deal={a} refreshKey={caseKey} />
+
       <LifecycleCard reference={reference} counterpartyRef={a.counterpartyRef} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction} />
 
       <nav className="ws-jumpbar" aria-label="Deal sections">
@@ -300,6 +314,140 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
         <CopilotPanel reference={reference} compact />
       </Card>
     </>
+  );
+}
+
+/* ------------------------------------------------------------------ case header (4A.5 / 4A.6 / 4A.7) */
+
+function FigureLine({ f }: { f: CaseFigure }) {
+  if (f.state === "NOT_STATED") {
+    return (
+      <div className="stack">
+        <span className="muted">Not stated</span>
+        <span className="case-basis">{f.reason}{f.perCurrency && f.perCurrency.length > 0
+          && <> Per currency: {f.perCurrency.map((m) => fmt.money(m.amount, m.currency)).join(" · ")}.</>}</span>
+      </div>
+    );
+  }
+  return (
+    <div className="stack">
+      <span><b className="num">{fmt.money(f.amount, f.currency)}</b>
+        {f.alt && <span className="muted"> · {fmt.money(f.alt.amount, f.alt.currency)} in the deal currency</span>}</span>
+      <span className="case-basis">{f.basis}</span>
+    </div>
+  );
+}
+
+/** One labelled fact, the label above its value (the basis is prose, so it is never a right-aligned KeyValue). */
+function CaseRow({ k, fig, children }: { k: string; fig: string; children: ReactNode }) {
+  return (
+    <div className="case-row" data-case-fig={fig}>
+      <span className="case-row-k">{k}</span>
+      <div className="stack">{children}</div>
+    </div>
+  );
+}
+
+/**
+ * The case header cards (REVIEW-ASSESSMENT 4A.5 exposure, 4A.7 rating and validity, 4A.6 owner): every
+ * figure quoted from its owner with its basis visible — the same derivations as the DealContextBar's
+ * compact facts (case-header.ts). The owner is named only by an open queue item for this deal; nothing
+ * else records who holds it until domain events drive the workflow engine (P0-1b).
+ */
+function CaseHeaderCard({ reference, deal, refreshKey }: { reference: string; deal: any; refreshKey: string | null }) {
+  const h = useCaseHeader(reference, deal.status);
+  const tq = useCaseTasks(reference, deal.status);
+  const seen = useRef<string | null>(null);
+  useEffect(() => {
+    if (refreshKey == null) return;
+    if (seen.current != null && seen.current !== refreshKey) invalidateCaseHeader(reference);
+    seen.current = refreshKey;
+  }, [refreshKey, reference]);
+  const dec = h.decision.data;
+  const rating = caseRating(h.summary.data, dec);
+  const proposedLoading = h.decision.loading || (!dec?.routingBasis && h.envelope.loading);
+  const proposed = proposedLoading ? null : proposedExposure(dec, h.envelope.data, deal, { decision: h.decision.error, envelope: h.envelope.error });
+  const existing = h.decision.loading ? null : existingExposure(dec, h.decision.error);
+  const validity = h.validity.loading ? null : validityText(h.validity.data, rating.ratingId);
+  const t = tq.loading || h.decision.loading ? null : caseTasks(tq.data, dec, rating);
+  const loading = <span className="muted">Loading…</span>;
+  return (
+    <Card title="Case header" sub="Exposure, rating and who holds the deal now — each quoted from the service that owns it, with its basis."
+      right={<DeterministicBadge label="QUOTED FROM RECORD" />}>
+      <div className="case-header-grid" data-case-header={reference}>
+        <Panel title="Exposure">
+          <CaseRow k="Proposed" fig="proposed">{proposed ? <FigureLine f={proposed} /> : loading}</CaseRow>
+          <CaseRow k="Existing" fig="existing">{existing ? <FigureLine f={existing} /> : loading}</CaseRow>
+          <CaseRow k="Incremental" fig="incremental">
+            <span className="muted">Not stated</span><span className="case-basis">{INCREMENTAL_NOT_STATED}</span>
+          </CaseRow>
+        </Panel>
+        <Panel title="Rating">
+          {h.summary.error && <DegradedNotice source="Risk rating" error={h.summary.error}>the grade of record is not shown</DegradedNotice>}
+          <CaseRow k="Grade of record" fig="grade">
+            {h.summary.loading ? loading : rating.grade
+              ? <span className="row gap-6"><GradeBadge grade={rating.grade} />{rating.pd != null && <span className="num">PD {fmt.pct(rating.pd, 2)}</span>}
+                  <StatusChip status={rating.confirmed ? "CONFIRMED" : "PENDING"} label={rating.confirmed ? "CONFIRMED" : "NOT CONFIRMED"} /></span>
+              : <span className="muted">Not rated yet</span>}
+            {rating.grade && (rating.confirmedBy || rating.pins.length > 0) && (
+              <span className="case-basis">
+                {rating.confirmedBy && <>Confirmed by <span className="ref">{rating.confirmedBy}</span>. </>}
+                {rating.pins.length > 0 && <>Pinned to {rating.pins.join(" · ")}.</>}
+              </span>
+            )}
+          </CaseRow>
+          <CaseRow k="Approved at sanction" fig="sanction-grade">
+            {h.decision.loading ? loading : !rating.sanctioned
+              ? <span className="muted">{!dec ? "Not sanctioned (not routed yet)"
+                : String(dec.status).toUpperCase() === "PENDING_APPROVAL" ? "Not sanctioned yet (the decision is pending approval)"
+                : `Not sanctioned (decided ${outcomeLabel(dec.outcome)})`}</span>
+              : rating.sanctionGrade == null
+                ? <><b>NOT STATED</b><span className="case-basis">The approving decision records no grade.</span></>
+                : <><span className="row gap-6"><GradeBadge grade={rating.sanctionGrade} />
+                    <span className="small">{rating.sanctionDiffers ? "differs from the grade of record" : "same as the grade of record"}</span></span>
+                  <span className="case-basis">The grade pinned when the decision was routed{dec?.decidedAt ? `; decided ${fmt.date(dec.decidedAt)}` : ""}.</span></>}
+          </CaseRow>
+          <CaseRow k="Validity" fig="validity">
+            {validity ? <><StatusChip status={validity.tone === "ok" ? "ACTIVE" : validity.tone === "bad" ? "EXPIRED" : validity.tone === "warn" ? "DUE" : "NOT_CONFIGURED"}
+              tone={validity.tone} label={validity.label.toUpperCase()} />
+              <span className="case-basis">{validity.title}</span></> : loading}
+          </CaseRow>
+        </Panel>
+        <Panel title="Current owner · task">
+          <div className="stack" data-owner={t ? (t.owners.length > 0 ? "tracked" : "not-tracked") : "loading"}>
+            {tq.error ? (
+              <DegradedNotice source="Workflow tasks" error={tq.error}>the owner is unknown — the deal's queue items could not be read</DegradedNotice>
+            ) : !t ? loading : t.owners.length === 0 ? (
+              <span className="row gap-6"><b>Owner not tracked yet</b><InfoDot title="Why no owner is shown" text={OWNER_NOT_TRACKED} align="right" /></span>
+            ) : (
+              t.owners.slice(0, 3).map(({ item }) => (
+                <div key={item.taskRef} className="stack" data-task={item.taskRef}>
+                  <span className="row gap-6">
+                    <b>{item.assignee ? <span className="ref">{item.assignee}</span> : <>Unclaimed · queue <span className="ref">{item.queueKey ?? "—"}</span></>}</b>
+                    <StatusChip status={item.status ?? undefined} />
+                    {item.slaBreached && <StatusChip status="OVERDUE" label="PAST DUE" title="This queue item is past its own due date (its SLA, not the engine stage)" />}
+                  </span>
+                  <span className="case-basis">
+                    {humanizeKey(String(item.taskType ?? "task"))}{item.createdAt ? ` · open since ${fmt.date(item.createdAt)}` : ""}
+                    {item.dueAt ? ` · due ${fmt.date(item.dueAt)}` : ""}{" · "}
+                    <NavLink to="casework" opts={{ focus: `task:${item.taskRef}` }}>{item.taskRef}</NavLink>
+                  </span>
+                </div>
+              ))
+            )}
+            {t && t.owners.length > 3 && <span className="case-basis">+{t.owners.length - 3} more open queue items on this deal.</span>}
+            {t && t.open.some((x) => x.stale) && (
+              <span className="case-basis">
+                Not used as the owner: {t.open.filter((x) => x.stale).map((x) => `${humanizeKey(String(x.item.taskType ?? "task"))} (${x.item.taskRef}) — ${x.stale}`).join("; ")}.
+              </span>
+            )}
+            {t && t.engineStageItems > 0 && (
+              <span className="case-basis">{t.engineStageItems} workflow-engine stage item{t.engineStageItems === 1 ? "" : "s"} not used: the engine is not driven by domain events yet (P0-1b), so its stage does not follow the deal.</span>
+            )}
+          </div>
+        </Panel>
+      </div>
+    </Card>
   );
 }
 
