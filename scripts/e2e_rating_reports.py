@@ -118,11 +118,52 @@ def check(name, cond, detail=""):
         print(f"  FAIL  {name}  {detail}")
 
 
+def assert_status_never_typed():
+    """P0-1e: this suite never TYPES the application status — past PRICING it is derived from the decision of
+    record. A status PATCH reintroduced here would be a refused or same-value write that hides whether the
+    lifecycle derived the status, so the suite's own source is checked for one."""
+    import re as _re_p
+    with open(__file__, encoding="utf-8") as fh:
+        src = fh.read()
+    hits = _re_p.findall(r'"PATCH",\s*f"/origination/api/applications/\{[^}]+\}/status"', src)
+    check("P0-1e: the suite sends no application-status PATCH (the status is derived, never typed)",
+          not hits, f"{len(hits)} status PATCH call(s) in {__file__}")
+
+
 def must(st, b, label, status=200):
     if st != status:
         print(f"  ERROR {label}: HTTP {st} {b}")
         sys.exit(1)
     return b
+
+
+# The application status past PRICING is DERIVED from the decision of record (LIFECYCLE-PLAN §3): the newest
+# binding DECIDED row gives APPROVED / CONDITIONALLY_APPROVED / DECLINED, else a pending route gives
+# PENDING_APPROVAL, else a REFER gives RETURNED. Nothing types it. This suite's tolerant route + decide used to be
+# followed by a PATCH to APPROVED — a refused or same-value no-op since the lifecycle round (P0-1e); the deal's
+# booking never depended on it. Instead, assert the derived truth origination states, against the decision of
+# record read independently from decision-service: whatever that decision is, the status is the one it gives,
+# on a LIFECYCLE basis naming that decision, in sync.
+_OUTCOME_STATUS = {"APPROVE": "APPROVED", "CONDITIONAL_APPROVE": "CONDITIONALLY_APPROVED", "DECLINE": "DECLINED",
+                   "REFER": "RETURNED"}
+
+
+def assert_lifecycle_truth(ref):
+    st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    d = d if st == 200 and isinstance(d, dict) else {}
+    expected = ("PENDING_APPROVAL" if d.get("status") == "PENDING_APPROVAL"
+                else _OUTCOME_STATUS.get(str(d.get("outcome"))) if d.get("status") == "DECIDED" else None)
+    st2, lv = call("GET", f"/origination/api/applications/{ref}/lifecycle", actor="rm.user")
+    lv = lv if isinstance(lv, dict) else {}
+    check(f"{ref}: the status is DERIVED from decision #{d.get('id')} ({d.get('status')} {d.get('outcome')}) "
+          f"-> {expected}, statusBasis LIFECYCLE, inSync",
+          st == 200 and expected is not None and st2 == 200
+          and lv.get("status") == expected and lv.get("derivedStatus") == expected
+          and lv.get("statusBasis") == "LIFECYCLE" and lv.get("inSync") is True
+          and d.get("id") is not None and lv.get("statusDecisionId") == d.get("id"),
+          f"decision {st} {d.get('status')}/{d.get('outcome')}; lifecycle {st2} "
+          + str({k: lv.get(k) for k in ("status", "derivedStatus", "statusBasis", "inSync",
+                                       "statusDecisionId", "derivation", "derivationReason")}))
 
 
 def ts_key(v):
@@ -204,8 +245,10 @@ def drive_book(cp_name, reg, amount, tenor, segment="MID_CORPORATE"):
     call("POST", f"/decision/api/decisions/{ref}/route", actor="rm.user")
     decide_routed(ref, {"outcome": "APPROVE", "rationale": "Strong cover; standard conditions",
                         "conditions": ["Maintain DSCR >= 1.25x"]}, "credit.officer")
-    call("PATCH", f"/origination/api/applications/{ref}/status", {"status": "APPROVED"},
-         actor="credit.ops")
+    # No status PATCH (P0-1e): the status is whatever the decision of record gives. Today the tolerant decide
+    # above is refused 400 (its body carries no `role`), so the decision of record is the pending route and the
+    # derived status is PENDING_APPROVAL; the assertion follows the decision, whatever it is.
+    assert_lifecycle_truth(ref)
     st, exposure = call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register",
                         {"daysPastDue": 0}, actor="credit.ops")
     exposure = must(st, exposure, "register")
@@ -250,6 +293,7 @@ check("re-booking moves the current grade but PRESERVES the origination grade",
 
 # A second, plain deal so the reports have more than one grade bucket.
 ref2, rating2, _ = drive_book("Rating Reports Bravo Ltd", "RRPTB", 95_000_000, 48, "SME")
+assert_status_never_typed()
 
 # ---- authoritative snapshot taken AFTER every write, BEFORE any report/trail read ----
 st, auth_before = call("GET", f"/risk/api/risk/{ref}/rating")
