@@ -89,6 +89,8 @@ public class ApplicationLifecycleService {
                                        String callers,
                                        @Value("${helix.decision-service.base-url:${DECISION_SERVICE_URL:http://localhost:8085}}")
                                        String decisionBaseUrl,
+                                       @Value("${helix.origination.lifecycle.withdrawn-read-timeout-seconds:15}")
+                                       long withdrawnReadTimeoutSeconds,
                                        @Autowired(required = false) WorkflowClient workflow) {
         this.applications = applications;
         this.origination = origination;
@@ -105,13 +107,20 @@ public class ApplicationLifecycleService {
         JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
                 .version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .connectTimeout(java.time.Duration.ofSeconds(3)).build());
-        f.setReadTimeout(java.time.Duration.ofSeconds(5));
+        // The read timeout of the post-commit WITHDRAWN callback must outlast the callee's worst case (decision's
+        // /lifecycle/withdrawn re-reads the application and closes its queue mirror, bounded there): a shorter wait
+        // records LIFECYCLE_SYNC_FAILED for a call that then succeeds, and the two trails disagree about one act.
+        f.setReadTimeout(java.time.Duration.ofSeconds(Math.max(1, withdrawnReadTimeoutSeconds)));
         this.decisionService = RestClient.builder().requestFactory(f).baseUrl(decisionBaseUrl).build();
     }
 
     // ================================================================== POST /{ref}/lifecycle
 
-    public LifecycleResult postEvent(String ref, Map<String, Object> body, String caller) {
+    /** How many times a lifecycle event is re-derived after a 409 STATUS_MOVED before the 409 is answered. */
+    static final int STATUS_MOVED_RETRIES = 2;
+
+    public LifecycleResult postEvent(String ref, Map<String, Object> body, String rawCaller) {
+        String caller = rawCaller == null ? "" : rawCaller.strip();
         Map<String, Object> b = body == null ? Map.of() : body;
         List<String> ignored = new ArrayList<>(new TreeSet<>(b.keySet()));
         ignored.remove("event");
@@ -123,6 +132,24 @@ public class ApplicationLifecycleService {
         //    so no ACTION_ROLE record can widen it.
         guard(ref, caller, event, rawId);
 
+        // Steps 2-6 are re-run (bounded) when the status moved between the read and the write (409 STATUS_MOVED):
+        // the target is always re-derived from the CURRENT history, so a re-run can only converge on the decision of
+        // record (an overlapping ROUTED that applied first must not drop the newer DECIDED).
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return postEventOnce(ref, caller, event, rawId, ignored);
+            } catch (StatusMoved moved) {
+                if (attempt >= STATUS_MOVED_RETRIES) {
+                    throw refused(ref, caller, event, rawId, moved.refusal());
+                }
+                log.info("Lifecycle {} for {}: the status moved meanwhile (attempt {}); re-reading and re-deriving",
+                        event, ref, attempt + 1);
+            }
+        }
+    }
+
+    private LifecycleResult postEventOnce(String ref, String caller, String event, Object rawId,
+                                          List<String> ignored) {
         // 2. The application.
         LoanApplication before = applications.findByReference(ref)
                 .orElseThrow(() -> ApiException.notFound("No application: " + ref));
@@ -170,24 +197,42 @@ public class ApplicationLifecycleService {
             return new LifecycleResult(ref, "NO_CHANGE", before.getStatus(), before.getStatus(),
                     before.getStatusBasis(), before.getStatusDecisionId(), event, List.copyOf(ignored));
         }
+        boolean written;
         try {
-            apply(before, dv, outcome, event, caller, null);
+            written = tryApply(before, dv, outcome, event, caller, null);
         } catch (ApiException e) {
             throw refused(ref, caller, event, rawId, e);
+        }
+        if (!written) {
+            throw new StatusMoved(statusMoved(before));
         }
         return new LifecycleResult(ref, outcome, before.getStatus(), dv.status(), OriginationService.BASIS_LIFECYCLE,
                 dv.basis().id(), event, List.copyOf(ignored));
     }
 
+    /** A 409 STATUS_MOVED from the write, for {@link #postEvent}'s bounded re-derivation. */
+    private static final class StatusMoved extends RuntimeException {
+        private final ApiException refusal;
+
+        StatusMoved(ApiException refusal) {
+            super(refusal.getMessage(), null, false, false);
+            this.refusal = refusal;
+        }
+
+        ApiException refusal() {
+            return refusal;
+        }
+    }
+
     private void guard(String ref, String caller, String event, Object rawId) {
         String who = caller == null ? "" : caller.strip();
-        PrincipalKind kind = PrincipalKind.byName(who);
         if (!callers.contains(who)) {
-            throw refusedForbidden(ref, who, kind, event, rawId, ("'%s' may not post lifecycle events: "
+            throw refusedForbidden(ref, who, callerKind(who), event, rawId, ("'%s' may not post lifecycle events: "
                     + "application-lifecycle is a SERVICE act reserved to %s (no person holds it; the status is "
                     + "derived from the decision of record, never typed)").formatted(who.isEmpty() ? "anonymous" : who,
                     HumanText.sorted(callers)));
         }
+        PrincipalKind kind;
         try {
             kind = roles.principalKind(who);
         } catch (RuntimeException e) {
@@ -211,9 +256,24 @@ public class ApplicationLifecycleService {
             String m = String.valueOf(e.getMessage());
             int colon = m.indexOf(':');
             String code = colon > 0 && m.substring(0, colon).matches("[A-Z_]+") ? m.substring(0, colon) : "CONFLICT";
-            stampRefused(ref, caller, PrincipalKind.byName(caller), event, rawId, code, m);
+            String who = caller == null ? "" : caller.strip();
+            stampRefused(ref, who, callerKind(who), event, rawId, code, m);
         }
         return e;
+    }
+
+    /**
+     * The caller's kind for the REFUSED line: the name rule, then the directory; null (stamped UNRESOLVED) only when
+     * the directory cannot answer. It never steers a decision — the guard resolves the kind it gates on itself.
+     */
+    private PrincipalKind callerKind(String who) {
+        PrincipalKind byName = PrincipalKind.byName(who);
+        if (byName != null) return byName;
+        try {
+            return roles.principalKind(who);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private void stampRefused(String ref, String caller, PrincipalKind kind, String event, Object rawId,
@@ -300,10 +360,32 @@ public class ApplicationLifecycleService {
      */
     private void apply(LoanApplication before, Derivation dv, String outcome, String event, String recordedBy,
                        String requestedBy) {
+        if (!tryApply(before, dv, outcome, event, recordedBy, requestedBy)) {
+            throw statusMoved(before);
+        }
+    }
+
+    private static ApiException statusMoved(LoanApplication before) {
+        return ApiException.conflict(("STATUS_MOVED: deal %s's status moved while the decision of record was being "
+                + "read (it was %s) — nothing was written; re-send the event").formatted(before.getReference(),
+                before.getStatus()));
+    }
+
+    /**
+     * A status no origination act produces: lifecycle-owned, or DISBURSED (the ADMIN fixture only). Over an empty
+     * history (or a NULL basis) such a status was typed — the rule {@link #verdict} applies for {@code inSync}.
+     */
+    static boolean typedStatus(String status) {
+        return StatusOfRecord.LIFECYCLE_OWNED.contains(status) || ApplicationStatus.DISBURSED.name().equals(status);
+    }
+
+    /** {@link #apply}'s write; false (nothing written) when the row moved since {@code before}. */
+    private boolean tryApply(LoanApplication before, Derivation dv, String outcome, String event, String recordedBy,
+                             String requestedBy) {
         String attributedTo = dv.attributedTo();
         String attributedKind = safeKind(attributedTo);
         boolean overrodeAdmin = OriginationService.BASIS_ADMIN_PATCH.equals(before.getStatusBasis())
-                || (before.getStatusBasis() == null && !OriginationService.isEditableStatus(before.getStatus()));
+                || (before.getStatusBasis() == null && typedStatus(before.getStatus()));
         Boolean moved = tx.execute(s -> {
             LoanApplication app = applications.findById(before.getId()).orElseThrow(
                     () -> ApiException.notFound("No application: " + before.getReference()));
@@ -337,11 +419,7 @@ public class ApplicationLifecycleService {
                             dv.status(), dv.basis().id(), dv.basis().label()), d);
             return Boolean.TRUE;
         });
-        if (!Boolean.TRUE.equals(moved)) {
-            throw ApiException.conflict(("STATUS_MOVED: deal %s's status moved while the decision of record was being "
-                    + "read (it was %s) — nothing was written; re-send the event").formatted(before.getReference(),
-                    before.getStatus()));
-        }
+        return Boolean.TRUE.equals(moved);
     }
 
     private String safeKind(String actor) {
@@ -376,7 +454,9 @@ public class ApplicationLifecycleService {
         String status = app.getStatus();
         boolean inSync;
         if (ApplicationStatus.WITHDRAWN.name().equals(status)) {
-            inSync = true;
+            // Withdrawn is terminal and legal over no decision, a pending route or a send-back; over a BINDING
+            // decision of record (or one the derivation cannot establish) it is a contradiction, never "in sync".
+            inSync = dv != null && !withdrawnOverBinding(dv);
         } else if (dv == null) {
             inSync = false;
         } else if (dv.kind() == Kind.NO_DECISION) {
@@ -392,6 +472,10 @@ public class ApplicationLifecycleService {
                 app.getStatusChangedAt(), app.getStatusAttributedTo(),
                 dv == null ? null : dv.status(), dv == null || dv.basis() == null ? null : dv.basis().id(),
                 dv == null ? null : dv.expectedEvent(), derivation, reason, inSync, StatusOfRecord.RULE);
+    }
+
+    private static boolean withdrawnOverBinding(Derivation dv) {
+        return dv.kind() == Kind.DERIVED && StatusOfRecord.BINDING.contains(dv.status());
     }
 
     // ================================================================== POST /lifecycle/reconcile
@@ -426,8 +510,7 @@ public class ApplicationLifecycleService {
                 continue;
             }
             if (dv.kind() == Kind.NO_DECISION) {
-                if (!OriginationService.isEditableStatus(app.getStatus())
-                        && !ApplicationStatus.WITHDRAWN.name().equals(app.getStatus())) {
+                if (typedStatus(app.getStatus())) {
                     drift.add(row("applicationRef", r, "code", "DRIFT_NO_DECISION", "status", app.getStatus(),
                             "statusBasis", app.getStatusBasis(), "reason", ("deal %s is %s but decision-service holds "
                                     + "no credit decision for it — reported, not moved (the fix is a re-seed)")
@@ -437,12 +520,20 @@ public class ApplicationLifecycleService {
                 }
                 continue;
             }
+            if (ApplicationStatus.WITHDRAWN.name().equals(app.getStatus()) && withdrawnOverBinding(dv)) {
+                drift.add(row("applicationRef", r, "code", "WITHDRAWN_OVER_BINDING", "status", app.getStatus(),
+                        "statusBasis", app.getStatusBasis(), "derivedStatus", dv.status(),
+                        "basisDecisionId", dv.basis().id(), "reason", ("deal %s is WITHDRAWN but its decision of "
+                                + "record is %s — a decided application cannot be withdrawn; reported, not moved "
+                                + "(withdrawn is terminal)").formatted(r, dv.describe())));
+                continue;
+            }
             String outcome;
             try {
                 outcome = moveCheck(app, dv);
             } catch (ApiException e) {
                 if (ApplicationStatus.WITHDRAWN.name().equals(app.getStatus())) {
-                    unchanged++;   // withdrawn is terminal; a pending row beneath it is expected
+                    unchanged++;   // withdrawn is terminal; a pending row or a send-back beneath it is expected
                 } else {
                     drift.add(row("applicationRef", r, "code", "ILLEGAL_TRANSITION", "status", app.getStatus(),
                             "statusBasis", app.getStatusBasis(), "derivedStatus", dv.status(),
@@ -514,11 +605,20 @@ public class ApplicationLifecycleService {
             throw ApiException.conflict(("STATUS_IS_DERIVED: deal %s's status is derived, never typed — %s comes "
                     + "from %s. The status PATCH accepts only WITHDRAWN.").formatted(ref, target, producedBy(target)));
         }
+        if (ApplicationStatus.WITHDRAWN.name().equals(app.getStatus())) {
+            String m = ("APPLICATION_WITHDRAWN: deal %s is WITHDRAWN — a withdrawn application is terminal, so even "
+                    + "the ADMIN fixture cannot move it to %s").formatted(ref, target);
+            stampPatchRefused(app, target.name(), actor, "APPLICATION_WITHDRAWN", m);
+            throw ApiException.conflict(m);
+        }
         if (OriginationService.BASIS_LIFECYCLE.equals(app.getStatusBasis())) {
             throw ApiException.conflict(("STATUS_IS_DERIVED: deal %s is %s, derived from credit decision #%s — even the "
                     + "ADMIN fixture may only re-send it or WITHDRAWN; %s comes from %s.").formatted(ref, app.getStatus(),
                     app.getStatusDecisionId(), target, producedBy(target)));
         }
+        // The ADMIN gate is basis-only by design (LIFECYCLE-PLAN §2.4 (2)): the fixture types a lifecycle-owned status
+        // even while decision-service is unreadable (§7.1(b)); the drift it can leave is loud (GET /lifecycle
+        // inSync=false) and the next event or reconcile overwrites it.
         PrincipalKind kind = adminKind(actor);
         String from = app.getStatus();
         LoanApplication saved = writeTyped(app, target.name(), actor, OriginationService.BASIS_ADMIN_PATCH, kind,
@@ -557,15 +657,13 @@ public class ApplicationLifecycleService {
                     + "carries a binding credit decision cannot be established — the withdrawal is refused")
                     .formatted(e.getMessage(), ref));
         }
-        for (Object o : rows) {
-            if (o instanceof Map<?, ?> d && "DECIDED".equals(String.valueOf(d.get("status")))) {
-                String outcome = String.valueOf(d.get("outcome")).toUpperCase(Locale.ROOT);
-                if (Set.of("APPROVE", "CONDITIONAL_APPROVE", "DECLINE").contains(outcome)) {
-                    throw ApiException.conflict(("DECIDED_CANNOT_WITHDRAW: deal %s has a binding credit decision #%s "
-                            + "(DECIDED, %s) — a decided application cannot be withdrawn").formatted(ref, d.get("id"),
-                            outcome));
-                }
-            }
+        // The SAME derivation the status of record uses: a history it cannot verify (502) or recognise (409)
+        // withdraws nothing, and a binding decision of record anywhere in it cannot be withdrawn.
+        Derivation dv = StatusOfRecord.derive(rows, this::kindOf);
+        if (withdrawnOverBinding(dv)) {
+            throw ApiException.conflict(("DECIDED_CANNOT_WITHDRAW: deal %s has a binding credit decision of record %s "
+                    + "— a decided application cannot be withdrawn; a post-sanction change goes through the "
+                    + "amendment path").formatted(ref, dv.describe()));
         }
         String basis = patchMode.admin() ? OriginationService.BASIS_ADMIN_PATCH : OriginationService.BASIS_ORIGINATION;
         LoanApplication saved = writeTyped(app, ApplicationStatus.WITHDRAWN.name(), actor, basis, kind,
@@ -573,19 +671,46 @@ public class ApplicationLifecycleService {
         return new PatchResult(saved, syncWithdrawn(ref));
     }
 
-    /** The ADMIN path's principal kind, for the audit (an AI agent may not type a status at all). */
+    /**
+     * The ADMIN path's principal kind, for the audit (an AI agent may not type a status at all). The directory's
+     * refusal propagates (fail-closed outage: 403), and a kind it cannot state is refused — never read as HUMAN,
+     * which would let an AI agent type a status and stamp a SERVICE write as a person's.
+     */
     private PrincipalKind adminKind(String actor) {
-        PrincipalKind kind;
-        try {
-            kind = kindOf(actor);
-        } catch (RuntimeException e) {
-            kind = null;
+        PrincipalKind kind = kindOf(actor);
+        if (kind == null) {
+            throw ApiException.forbiddenAutonomy(("the principal kind of '%s' cannot be resolved (the actor directory "
+                    + "cannot answer) — an application status is typed only under a resolved principal kind")
+                    .formatted(actor));
         }
         if (kind == PrincipalKind.AI_AGENT) {
             throw ApiException.forbiddenAutonomy("'" + actor + "' is an AI_AGENT principal: an application status is "
                     + "never typed by an AI agent");
         }
-        return kind == null ? PrincipalKind.HUMAN : kind;
+        return kind;
+    }
+
+    /** Stamps APPLICATION_LIFECYCLE_REFUSED (SYSTEM, its own short transaction) for a refused status PATCH. */
+    private void stampPatchRefused(LoanApplication app, String requested, String actor, String refusal,
+                                   String message) {
+        String who = actor == null ? "" : actor.strip();
+        PrincipalKind kind = callerKind(who);
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("refusal", refusal);
+        d.put("path", patchMode.admin() ? "ADMIN_STATUS_PATCH" : "WITHDRAW");
+        d.put("caller", who);
+        d.put("callerKind", kind == null ? "UNRESOLVED" : kind.name());
+        d.put("from", app.getStatus());
+        d.put("requested", requested);
+        d.put("statusBasis", app.getStatusBasis());
+        d.put("message", message);
+        try {
+            tx.executeWithoutResult(s -> audit.engine("APPLICATION_LIFECYCLE_REFUSED", "Application",
+                    app.getReference(), "Status PATCH refused (" + refusal + ")", d));
+        } catch (RuntimeException ex) {
+            log.warn("APPLICATION_LIFECYCLE_REFUSED could not be stamped for {} ({})", app.getReference(),
+                    ex.getMessage());
+        }
     }
 
     /** One short transaction: re-read, 409 STATUS_MOVED if it moved, write, audit by the caller's REAL kind. */

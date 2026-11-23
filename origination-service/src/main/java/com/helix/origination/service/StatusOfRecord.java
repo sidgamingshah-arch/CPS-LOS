@@ -27,7 +27,8 @@ import java.util.function.Function;
  * else latest row PENDING_APPROVAL              -> PENDING_APPROVAL; event ROUTED
  * else latest row DECIDED REFER                 -> RETURNED; event DECIDED
  * a row whose status / outcome is not known     -> 409 UNRECOGNISED_DECISION (fail closed)
- * binding basis: decidedBy must resolve HUMAN, or be COMMITTEE on a committee row -> else 409 DECIDER_NOT_HUMAN;
+ * binding basis: decidedBy must resolve HUMAN, or be COMMITTEE on a committee row (the marker on any other row
+ *    is not a person) -> else 409 DECIDER_NOT_HUMAN;
  *    a directory that cannot answer -> 502 LIFECYCLE_UNVERIFIABLE
  * </pre>
  */
@@ -156,8 +157,17 @@ public final class StatusOfRecord {
     private static void assertDecidedByAPerson(Row r, Function<String, PrincipalKind> kindOf) {
         String by = r.decidedBy();
         boolean committeeRow = "COMMITTEE".equalsIgnoreCase(r.decisionMode()) || r.committeeMode();
-        if ("COMMITTEE".equals(by) && committeeRow) {
-            return;   // the convened committee's finalisation marker; its members' votes are the human acts
+        if ("COMMITTEE".equals(by)) {
+            if (committeeRow) {
+                return;   // the convened committee's finalisation marker; its members' votes are the human acts
+            }
+            // The marker names no person: on a row that is not a committee decision it attributes the binding
+            // status to nobody (never resolved through the directory, which would read an unknown name HUMAN).
+            throw ApiException.conflict(("DECIDER_NOT_HUMAN: credit decision #%s (%s) records the committee "
+                    + "finalisation marker 'COMMITTEE' as its decider, but it is not a committee decision "
+                    + "(decisionMode %s) — the binding status it would give cannot be attributed to a person, so "
+                    + "the status is not moved").formatted(r.id(), r.label(),
+                    r.decisionMode() == null ? "not stated" : r.decisionMode()));
         }
         if (by == null || by.isBlank()) {
             throw ApiException.conflict(("DECIDER_NOT_HUMAN: credit decision #%s (%s) records no decider, so the "
