@@ -69,6 +69,9 @@ def decide_routed(ref, body, single_actor):
     tier, else one vote from each of `quorumRequired` distinct eligible members until DECIDED.
     Returns (status, last decision body) like call()."""
     st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    body = dict(body)
+    if isinstance(d, dict) and d.get("requiredAuthority") and not body.get("role"):
+        body["role"] = d["requiredAuthority"]   # DecisionRequest's role is @NotBlank: the authority the route requires
     if st != 200 or not isinstance(d, dict) or not d.get("committeeMode"):
         return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=single_actor)
     out = d
@@ -118,6 +121,18 @@ def must(st, b, label, status=200):
 # on a LIFECYCLE basis naming that decision, in sync.
 _OUTCOME_STATUS = {"APPROVE": "APPROVED", "CONDITIONAL_APPROVE": "CONDITIONALLY_APPROVED", "DECLINE": "DECLINED",
                    "REFER": "RETURNED"}
+
+
+def decide_outcome(ref, st, out):
+    """The suite's APPROVE decide either lands (asserted DECIDED APPROVE — the derived status is then APPROVED) or is
+    refused by a DoA tier the suite's decider does not hold; a refusal is stated, never silently absorbed."""
+    if st == 200 and isinstance(out, dict) and out.get("status") == "DECIDED":
+        check(f"{ref}: the APPROVE decide is recorded (DECIDED APPROVE), so the deal is sanctioned, not left pending",
+              out.get("outcome") == "APPROVE", str({k: out.get(k) for k in ("id", "status", "outcome", "decidedBy")}))
+    else:
+        msg = out.get("message") if isinstance(out, dict) else out
+        print(f"  NOTE  {ref}: the APPROVE decide was refused ({st}: {str(msg)[:200]}) — this quantum routes to an "
+              f"authority the suite's decider does not hold; the status assertion follows the decision that stands")
 
 
 def assert_lifecycle_truth(ref):
@@ -253,12 +268,14 @@ def drive_book(cp_name, reg, jurisdiction, segment, amount, tenor, sector="MANUF
     # Route the decision through DoA first — the real endpoint is /route then /decide
     # Committee-aware: a committee-class route is decided by a quorum of distinct members.
     call("POST", f"/decision/api/decisions/{ref}/route", actor="rm.user")
-    decide_routed(ref, {"outcome": "APPROVE",
-                        "rationale": "Strong cover; standard conditions",
-                        "conditions": ["Maintain DSCR >= 1.25x"]}, "credit.officer")
-    # No status PATCH (P0-1e): the status is whatever the decision of record gives. Today the tolerant decide
-    # above is refused 400 (its body carries no `role`), so the decision of record is the pending route and the
-    # derived status is PENDING_APPROVAL; the assertion follows the decision, whatever it is.
+    dst, dout = decide_routed(ref, {"outcome": "APPROVE",
+                                    "rationale": "Strong cover; standard conditions",
+                                    "conditions": ["Maintain DSCR >= 1.25x"]}, "credit.officer")
+    decide_outcome(ref, dst, dout)
+    # No status PATCH (P0-1e): the status is whatever the decision of record gives. The decide now names the
+    # route's required authority, so on a tier the suite's decider holds it is DECIDED APPROVE (asserted in
+    # decide_outcome) and the derived status is APPROVED; a higher tier refuses it LOUDLY (a NOTE naming the
+    # refusal) and the status assertion follows the decision that stands.
     assert_lifecycle_truth(ref)
     call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register",
          {"daysPastDue": 0}, actor="credit.ops")

@@ -848,12 +848,16 @@ public class EvidenceService {
         final String jur = text(app, "jurisdiction");
         final String seg = text(app, "segment");
         return engine.pinnedMasters(masters, () -> tx.execute(status -> {
+            // Re-checked once the one SQLite connection is held: time spent WAITING for it (another write holding
+            // it) counts against the deadline too. A throw here rolls the transaction back before anything is written.
+            requireWithinDeadline(ref, ae, startedNanos);
             if (pack != null) engine.materialiseWith(ref, jur, seg, RECONCILER, pack);
             return applyInTx(ref, ae, recordedBy, fetched);
         }));
     }
 
-    /** 502 EVIDENCE_DEADLINE when the request has spent its deadline; called before the write, nothing is written. */
+    /** 502 EVIDENCE_DEADLINE when the request has spent its deadline; called before the write transaction and again as its
+     *  first statement (after the connection is acquired) — nothing is written either way. */
     private void requireWithinDeadline(String ref, ActEvidence ae, Long startedNanos) {
         if (startedNanos == null || deadlineMs <= 0) return;
         long spentMs = (System.nanoTime() - startedNanos) / 1_000_000L;

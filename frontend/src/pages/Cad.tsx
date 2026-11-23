@@ -186,15 +186,21 @@ export default function Cad() {
 function OpenCaseGate({ frameRef, cs, kind, busy, onClick }: {
   frameRef: string; cs: CaseStateResult | null; kind?: "ghost"; busy: boolean; onClick: () => void;
 }) {
-  const f = cs && cs.ref === frameRef ? cs.facts.decision : null;
+  const own = cs && cs.ref === frameRef ? cs : null;
+  const f = own ? own.facts.decision : null;
+  // The sanction of record origination's lifecycle verdict states under a LATER round (#301): quoted, not re-derived.
+  const standing = own ? own.state.standing : null;
   const word = (v: string | null | undefined) => String(v ?? "").replace(/_/g, " ").trim();
+  const latest = f?.s === "ok"
+    ? `#${f.v.id ?? "—"} reads ${word(f.v.status) || "not stated"}${f.v.outcome ? ` · ${word(f.v.outcome)}` : ""}` : null;
   const stated = f?.s === "none" ? "no credit decision is routed yet"
-    : f?.s === "ok" && !isSanctioned(f.v)
-      ? `its credit decision of record #${f.v.id ?? "—"} reads ${word(f.v.status) || "not stated"}${f.v.outcome ? ` · ${word(f.v.outcome)}` : ""}`
-      : null;
-  const reason = stated
-    ? `A CAD case opens only on an approved deal (the server checks the sanction at limit release): ${frameRef} is not sanctioned — ${stated}.`
-    : null;
+    : f?.s === "ok" && !isSanctioned(f.v) ? `its latest credit decision ${latest}` : null;
+  const reason = !stated ? null
+    : standing
+      // A later round sits on a standing sanction: the deal IS sanctioned, but a CAD case binds the latest decision
+      // only when that decision sanctions (CadService), and limit release waits for it — so the open waits too.
+      ? `${frameRef}'s sanction of record, credit decision #${standing.decisionId} (${word(standing.status)}), stands — origination's lifecycle verdict — but its latest credit decision ${latest} is a later round. A CAD case binds to the latest decision only when that decision sanctions, and limit release waits for it, so open the case once that round is approved.`
+      : `A CAD case opens only on an approved deal (the server checks the sanction at limit release): ${frameRef} is not sanctioned — ${stated}.`;
   return <GateButton kind={kind} allowed={!reason} reason={reason} busy={busy} onClick={onClick}>+ Open case</GateButton>;
 }
 
