@@ -838,7 +838,8 @@ def main():
               len(events(wf_audit(refA), "WORKFLOW_STAGE_EVIDENCED")) == ev0)
         for r in refs_e:
             aud = wf_audit(r)
-            new_rf = events(aud, "WORKFLOW_EVIDENCE_REFUSED")[rf0[r]:]
+            allrf = events(aud, "WORKFLOW_EVIDENCE_REFUSED")  # /api/audit/subject is NEWEST first
+            new_rf = allrf[:len(allrf) - rf0[r]]
             check(f"E: exactly one WORKFLOW_EVIDENCE_REFUSED line per 403/409 ({refused_expected[r]} on {r}), each "
                   f"audit.engine (actorType SYSTEM) carrying detail.httpStatus 403/409; the 400 reconciles added no "
                   f"REFUSED and no RECONCILED line",
@@ -869,7 +870,7 @@ def main():
             ("DECIDED as system.origination-service (a SERVICE, not the act's owner)",
              {"act": "CREDIT_DECISION_DECIDED", "evidenceRef": dref}, ORIGINATION_SVC, 403, "not that act's owner"),
             ("DECIDED as system.risk-service (a SERVICE, not the act's owner)",
-             {"act": "CREDIT_DECISION_DECIDED", "evidenceRef": dref}, RISK_SVC, 403, "not that act's owner"),
+             {"act": "CREDIT_DECISION_DECIDED", "evidenceRef": dref}, RISK_SVC, 403, "'system.risk-service' is a SERVICE principal"),
             ("APPLICATION_WITHDRAWN on a live PENDING deal",
              {"act": "APPLICATION_WITHDRAWN", "evidenceRef": f"application:{refP}"},
              ORIGINATION_SVC, 409, "EVIDENCE_NOT_FOUND"),
@@ -913,7 +914,7 @@ def main():
               and canon(stage_items(refU)) == it0, f"{st} {b}")
         rcU = events(wf_audit(refU), "WORKFLOW_EVIDENCE_RECONCILED")
         check("E: the reconcile stamped one WORKFLOW_EVIDENCE_RECONCILED line, audit.engine (actorType SYSTEM)",
-              len(rcU) == rcU0 + 1 and rcU[-1].get("actorType") == "SYSTEM", [e.get("actorType") for e in rcU])
+              len(rcU) == rcU0 + 1 and rcU[0].get("actorType") == "SYSTEM", [e.get("actorType") for e in rcU])
 
     # ---------------------------------------------------------------- G. REFER rework
     if section("G", "REFER rework (Correction #3): RETURNED, editable, re-route PENDING_APPROVAL") and stack:
@@ -1100,9 +1101,9 @@ def main():
             rcA = events(wf_audit(refA), "WORKFLOW_EVIDENCE_RECONCILED")
             check("L: the workflow reconciles are stamped audit.engine WORKFLOW_EVIDENCE_RECONCILED (actorType SYSTEM), "
                   "and the newest line's detail.changed equals the report's",
-                  len(rcA) >= 2 and all(e.get("actorType") == "SYSTEM" for e in rcA[-2:])
-                  and (rcA[-1].get("detail") or {}).get("changed") == (rep2 or {}).get("changed"),
-                  [(e.get("actorType"), e.get("detail")) for e in rcA[-2:]])
+                  len(rcA) >= 2 and all(e.get("actorType") == "SYSTEM" for e in rcA[:2])   # newest first
+                  and (rcA[0].get("detail") or {}).get("changed") == (rep2 or {}).get("changed"),
+                  [(e.get("actorType"), e.get("detail")) for e in rcA[:2]])
 
     # ---------------------------------------------------------------- M. private boots
     if section("M", "Private boots on OS-assigned ports: dead decision 502, WITHDRAW_ONLY against a stub, the "
