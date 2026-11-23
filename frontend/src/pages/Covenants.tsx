@@ -172,8 +172,8 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
       {breaches.length > 0 && (
         <Notice kind="err" title={`${breaches.length} covenant breach(es) on the latest tests`}>
           {breaches.map((t) => `${t.metric} ${t.operator} ${t.threshold} (observed ${fmt.num(t.observed, 2)})`).join(", ")} — deterministic recompute. Remediation is tracked in{" "}
-          <NavLink to="exceptions" showDisabled>Exceptions · Ticklers</NavLink> and{" "}
-          <NavLink to="monitoring" showDisabled>Monitoring · MER</NavLink>; waivers and extensions are requested on the schedule below.
+          <NavLink to="exceptions" showDisabled>Exceptions & Reminders</NavLink> and{" "}
+          <NavLink to="monitoring" showDisabled>Deferrals & Conditions (MER)</NavLink>; waivers and extensions are requested on the schedule below.
         </Notice>
       )}
 

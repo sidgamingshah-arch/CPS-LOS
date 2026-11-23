@@ -1,6 +1,6 @@
 /**
  * Shared helpers for the counterparty-onboarding screens (Counterparties, its External ratings and
- * Lifecycle tabs, IP Notes). Imported only by those pages.
+ * Lifecycle tabs, In-Principle Notes). Imported only by those pages.
  */
 import { useMemo } from "react";
 import { config, masters } from "../api";

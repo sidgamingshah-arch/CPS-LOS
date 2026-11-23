@@ -6,6 +6,7 @@ import {
 import { auth, governance, llm, LLM_CHANGED_EVENT, masters, origination, setAuthToken } from "./api";
 import {
   resolveWorkspace, resolveNavMode, parseRoleWorkspaceMaster, isNavItemInScope, isNavMode,
+  quickAccessKeys, mayOriginate, QUICK_ACCESS_MAX,
   type NavMode, type RoleWorkspaceMap, type Workspace,
 } from "./role-scope";
 import {
@@ -266,8 +267,9 @@ const NAV_COLLAPSE_KEY = "helix.nav.collapsed.v2";
 const NAV_MODE_KEY = "helix.nav.mode";
 /** A ?nav= opened on the Login screen, held for whoever signs in next (consumed at that sign-in). */
 const NAV_PENDING_KEY = "helix.nav.mode.next";
-/** The "All modules" disclosure in case mode (a UI preference, identity-free). */
-const NAV_ALL_MODULES_KEY = "helix.nav.allModules";
+/** The "All screens" disclosure in case mode (a UI preference, identity-free). A new key: the old one was set
+ *  open for anyone who ever landed on My Workspace, which is exactly the default the redesign drops. */
+const NAV_ALL_MODULES_KEY = "helix.nav.allScreens";
 function readNavModes(): Record<string, NavMode> {
   try {
     const v = JSON.parse(localStorage.getItem(NAV_MODE_KEY) ?? "{}");
@@ -555,6 +557,8 @@ function InternalApp() {
       notify(cannotOpenReason(v, scope), capOff ? "capability" : "authority");
       return;
     }
+    // replace: the URL-sync effect replaces the entry when the view it last reflected is the new view.
+    if (o.replace) lastUrlView.current = known ? v : "notfound";
     setView(known ? v : "notfound");
     setUnknownKey(known ? undefined : v);
     if (rr !== undefined) {
@@ -830,15 +834,43 @@ function InternalApp() {
     () => (framed && ref ? { ref, stage: frameStage, view, state: caseState } : null),
     [framed, ref, frameStage, view, caseState]);
 
+  // ---- open a deal as a CASE (docs/NAV-REDESIGN.md §2.3). Module mode: its Deal Workspace. Case mode: the case at
+  // its ACTIVE stage — the stage the case rules derive (caseState.state.active), never one guessed from the deal
+  // status. Until that state has loaded the case opens on the first stage hub; then, if the active stage is another,
+  // one jump that REPLACES the history entry (Back returns to the list, not to the intermediate hub).
+  const [openAtActive, setOpenAtActive] = useState<string | null>(null);
+  // Read through a ref: openCase sits on the app context, which must not change identity on every case-state update.
+  const caseStateRef = useRef(caseState);
+  caseStateRef.current = caseState;
+  const openCase = useCallback((r: string) => {
+    if (!r) return;
+    if (navMode !== "case") { nav("workspace", r); return; }
+    const cs = caseStateRef.current;
+    const known = cs && cs.ref === r && !cs.loading ? cs.state.active : null;
+    if (known) { nav(stageHubKey(known), r); return; }
+    setOpenAtActive(r);
+    nav(stageHubKey("request"), r);
+  }, [navMode, nav]);
+  useEffect(() => {
+    if (!openAtActive) return;
+    // The user moved on before the case state arrived (another screen, another deal, or another stage picked
+    // on the bar): the jump is dropped, never forced on them.
+    if (ref !== openAtActive || view !== stageHubKey("request")) { setOpenAtActive(null); return; }
+    if (!caseState || caseState.ref !== openAtActive || caseState.loading) return;
+    setOpenAtActive(null);
+    const hub = stageHubKey(caseState.state.active);
+    if (hub !== view) nav(hub, openAtActive, { replace: true });
+  }, [openAtActive, ref, view, caseState, nav]);
+
   const ctx = useMemo<AppCtx>(() => ({
     actor, roles, notify, nav, aiEnabled, ref,
     view, filter, focus, focusSeq, cp,
     setDeal, setCounterparty, setFilter, consumeFocus, refreshAi, refreshLlm: loadLlm,
     llmProvider, recentDeals, workspace, registerDealBar, dealBarMounted: dealBars > 0,
-    navMode, navModeSource: navRes.source, setNavMode, resetNavMode,
+    navMode, navModeSource: navRes.source, setNavMode, resetNavMode, openCase,
   }), [actor, roles, notify, nav, aiEnabled, ref, view, filter, focus, focusSeq, cp, setDeal, setCounterparty,
        setFilter, consumeFocus, refreshAi, loadLlm, llmProvider, recentDeals, workspace, registerDealBar, dealBars,
-       navMode, navRes.source, setNavMode, resetNavMode]);
+       navMode, navRes.source, setNavMode, resetNavMode, openCase]);
 
   const meta: ScreenMeta | undefined = screenMeta(view);
   // The compact active-deal chip: shown while a deal is active and NO DealContextBar is on screen
@@ -849,10 +881,31 @@ function InternalApp() {
   // Breadcrumb (§2.6): the stage label on a framed screen, "Case" on a hub; the screen label is the registry's.
   const crumbGroup = isHubKey(view) ? "Case" : framed && isStageKey(journey) ? stageLabel(frameStage) : (meta?.group ?? "Overview");
 
-  // "All modules" (case mode): collapsed by default, auto-expanded on an All-modules / My-work screen.
-  const [allModulesOpen, setAllModulesOpen] = useState(() => lsGet(NAV_ALL_MODULES_KEY, "0") === "1");
-  useEffect(() => { if (journey === "modules" || journey === "mywork") setAllModulesOpen(true); }, [journey]);
-  useEffect(() => { lsSet(NAV_ALL_MODULES_KEY, allModulesOpen ? "1" : "0"); }, [allModulesOpen]);
+  // Quick access (docs/NAV-REDESIGN.md §2.1): the screens the held roles use every day, above the case and the
+  // full index. A shortcut only: canOpen filters it exactly like the tree.
+  const quick = useMemo(
+    () => quickAccessKeys(actor, roles).filter((k) => k !== "home" && canOpenView(k)).slice(0, QUICK_ACCESS_MAX),
+    [actor, roles, canOpenView]);
+  // "+ New deal" for the holders of an originating role (ProtectedAction.ORIGINATE) — a hint; the server decides.
+  const showNewDeal = mayOriginate(roles) && canOpenView("deals");
+  // "All screens" (case mode): the person's own open / closed choice (stored; collapsed when never chosen). It
+  // REVEALS itself — without storing anything — while the open screen lives only in the index (not My Workspace,
+  // quick access or a stage hub), so the sidebar always shows where you are; closing it there holds for that
+  // screen. Back on a screen shown above, the person's own choice applies again.
+  const [allChoice, setAllChoice] = useState<boolean | null>(() => {
+    const v = lsGet(NAV_ALL_MODULES_KEY, "");
+    return v === "1" ? true : v === "0" ? false : null;
+  });
+  const [allDismissedOn, setAllDismissedOn] = useState<string | null>(null);
+  const shownAbove = view === "home" || quick.includes(view) || isHubKey(view);
+  const revealIndex = (journey === "modules" || journey === "mywork") && !shownAbove;
+  const allModulesOpen = revealIndex ? allDismissedOn !== view : (allChoice ?? false);
+  const toggleAllModules = () => {
+    const next = !allModulesOpen;
+    setAllChoice(next);
+    setAllDismissedOn(revealIndex && !next ? view : null);
+    lsSet(NAV_ALL_MODULES_KEY, next ? "1" : "0");
+  };
 
   // No token → the front door. Everything behind it requires a verified identity.
   if (!token) return <Login onLogin={onLogin} />;
@@ -935,6 +988,28 @@ function InternalApp() {
     );
   });
   const homeMeta = screenMeta("home");
+  const navClick = (k: string) => (e: React.MouseEvent) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    nav(k);
+  };
+  /** The quick-access block (both modes). Its links are ordinary nav items OUTSIDE any .nav-group. */
+  const quickAccess = () => quick.length === 0 ? null : (
+    <div className="nav-quick" role="group" aria-label="Quick access">
+      <div className="nav-quick-title">Quick access</div>
+      {quick.map((k) => {
+        const m = screenMeta(k);
+        if (!m) return null;
+        return (
+          <a key={k} href={buildHash(k, ref)} className={`nav-item nav-quick-item${view === k ? " active" : ""}`}
+            onClick={navClick(k)} title={m.label} data-glyph={m.label.charAt(0)} data-view={k}
+            aria-current={view === k ? "page" : undefined}>
+            <span className="dot" aria-hidden="true" /> <span className="nav-label">{m.label}</span>
+          </a>
+        );
+      })}
+    </div>
+  );
 
   return (
     <AppContext.Provider value={ctx}>
@@ -956,25 +1031,41 @@ function InternalApp() {
             </button>
           </div>
           <nav className="nav" aria-label="Primary" data-nav-mode={navMode}>
+            {showNewDeal && (
+              <div className="nav-cta">
+                <button type="button" className="nav-new-deal" data-glyph="+"
+                  title="Start a new deal: facility, collateral and purpose"
+                  onClick={() => nav("deals", undefined, { focus: "create" })}>
+                  <span className="nav-new-deal-plus" aria-hidden="true">+</span> <span className="nav-label">New deal</span>
+                </button>
+              </div>
+            )}
             {navMode === "case" ? (
               <>
-                {/* Case navigation (contract §12.1): My Workspace · the Case section · All modules ▸ (today's tree). */}
+                {/* Case navigation (contract §12.1, docs/NAV-REDESIGN.md): My Workspace · Quick access · the Case
+                    section · All screens ▸ (the module tree, collapsed). */}
                 <a href={buildHash("home", ref)} className={`nav-item nav-home${view === "home" ? " active" : ""}`}
                   onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); nav("home"); }}
                   title={homeMeta?.label} data-glyph={homeMeta?.label.charAt(0)} data-view="home" aria-current={view === "home" ? "page" : undefined}>
                   <span className="dot" aria-hidden="true" /> <span className="nav-label">{homeMeta?.label}</span>
                 </a>
+                {quickAccess()}
                 <CaseNavSection state={caseState} activeStage={framed ? frameStage : null} />
                 <button className="nav-group-title nav-all-modules" aria-expanded={allModulesOpen} aria-controls="nav-all-modules-tree"
-                  onClick={() => setAllModulesOpen((o) => !o)}>
-                  <span>All modules</span>
+                  onClick={toggleAllModules}>
+                  <span>All screens</span>
                   <span className="chev" aria-hidden="true">{allModulesOpen ? "▾" : "▸"}</span>
                 </button>
                 <div id="nav-all-modules-tree" className={`nav-all-modules-tree${allModulesOpen ? "" : " collapsed"}`}>
                   {moduleTree()}
                 </div>
               </>
-            ) : moduleTree()}
+            ) : (
+              <>
+                {quickAccess()}
+                {moduleTree()}
+              </>
+            )}
           </nav>
           {/* The mode toggle (§2.1): By case / By module, per actor; Reset while an explicit choice is stored. */}
           <div className="nav-mode" role="group" aria-label="Navigation">

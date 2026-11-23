@@ -21,7 +21,7 @@ import { decideConsequence } from "./gate-consequence";
  * browser never tallies a quorum. A vote is cast as the signed-in identity (ctx.actor); the
  * server resolves the qualifying role. The sanction letter is rendered deterministically from the
  * DOC_TEMPLATE_MASTER (DocGenService calls no model on the generate path) and then
- * human-confirmed in Doc Generation. AI never appears in the voter column.
+ * human-confirmed in Document Generation. AI never appears in the voter column.
  */
 const ROUTER_RULE = "ROUTER ≠ VOTER";
 const APPROVING = new Set(["APPROVE", "CONDITIONAL_APPROVE"]);
@@ -395,7 +395,7 @@ function DoaLadder({ jurisdiction, required }: { jurisdiction?: string; required
   );
 }
 
-/** Deterministic template render; a named human confirms it in Doc Generation. */
+/** Deterministic template render; a named human confirms it in Document Generation. */
 function SanctionLetter({ reference }: { reference: string }) {
   const { actor, notify } = useApp();
   const { run, busy, refusal, refusalKind } = useAction();
@@ -405,10 +405,10 @@ function SanctionLetter({ reference }: { reference: string }) {
       {/* NOT "(AI draft)". DocGenService.generate renders from DOC_TEMPLATE_MASTER and calls no model
           under any configuration, which this flow says. */}
       <div className="stack">
-        <GovFlow lane="det" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS" note="rendered from DOC_TEMPLATE_MASTER · confirm-lock in Doc Generation" />
+        <GovFlow lane="det" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS" note="rendered from DOC_TEMPLATE_MASTER · confirm-lock in Document Generation" />
         <div>
           <Button busy={busy} onClick={() => run(() => decision.sanctionLetter(reference, actor), {
-            success: "Sanction letter drafted — confirm it in Doc Generation", onDone: setLetter,
+            success: "Sanction letter drafted — confirm it in Document Generation", onDone: setLetter,
           })}>Generate sanction letter</Button>
         </div>
         {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
@@ -420,15 +420,15 @@ function SanctionLetter({ reference }: { reference: string }) {
               <span className="muted small">clauses: {(letter.clauseOrder || []).join(", ") || "—"}</span>
             </div>
             <div className="row">
-              <NavLink to="docgen" kind="chip" opts={{ focus: `doc:${letter.id}` }}>Confirm in Doc Generation →</NavLink>
+              <NavLink to="docgen" kind="chip" opts={{ focus: `doc:${letter.id}` }}>Confirm in Document Generation →</NavLink>
               <Button kind="ghost" onClick={() => printing.print(printing.documentHtml(letter.id, actor), notify)}>Download PDF</Button>
             </div>
             {letter.html && <DocumentFrame html={letter.html} title="Sanction letter" />}
           </div>
         ) : (
           <EmptyState glyph="§" title="No letter generated in this session"
-            sub="Generated letters are listed and confirmed in Doc Generation."
-            action={<NavLink to="docgen" kind="chip">Doc Generation →</NavLink>} />
+            sub="Generated letters are listed and confirmed in Document Generation."
+            action={<NavLink to="docgen" kind="chip">Document Generation →</NavLink>} />
         )}
       </div>
     </Card>

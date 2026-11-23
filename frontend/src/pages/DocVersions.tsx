@@ -1,5 +1,5 @@
 /**
- * Doc Versions — pre-populated document generation, the DMS version chain, stage ↔ template bindings.
+ * Document Versions — pre-populated document generation, the DMS version chain, stage ↔ template bindings.
  *
  *  1. GENERATE PRE-POPULATED. A document arrives filled from the deal's own deterministic data —
  *     obligor identity, every facility and sublimit, collateral and its perfection state,
@@ -101,7 +101,7 @@ function Body({ dealRef, tab, setTab, chainRef, setChainRef, openVersion, setOpe
       <Card title="Documents of record" sub="Figures quoted from the deal of record into an append-only version chain in the governed DMS."
         right={<DeterministicBadge label="FIGURES QUOTED FROM SOURCE OF RECORD" />}>
         <GovFlow lane="det" ai="SOURCE OF RECORD PRE-POPULATES" human="HUMAN CONFIRMS"
-          note="pre-population supplies figures only, quoted verbatim; the confirm-lock is recorded on Doc Generation" />
+          note="pre-population supplies figures only, quoted verbatim; the confirm-lock is recorded on Document Generation" />
         <div className="mt-8">
           <Tabs active={tab} onChange={(k) => setTab(k as Tab)} tabs={[
             { key: "generate", label: "Generate" },
@@ -188,7 +188,7 @@ function GenerateCard({ dealRef, chains, onDone }: { dealRef: string; chains: Do
         <Notice kind="gate" lane="human" laneLabel="SoD · SIGNER ≠ SUPERSEDER">
           Version {lockedChain.currentVersion} of <span className="ref">{lockedChain.chainRef}</span> is confirm-locked
           {lockedChain.lockedBy ? ` by ${lockedChain.lockedBy}` : ""} on{" "}
-          <NavLink to="docgen" opts={lockedChain.currentSourceDocumentId != null ? { focus: `doc:${lockedChain.currentSourceDocumentId}` } : undefined}>Doc Generation</NavLink>.
+          <NavLink to="docgen" opts={lockedChain.currentSourceDocumentId != null ? { focus: `doc:${lockedChain.currentSourceDocumentId}` } : undefined}>Document Generation</NavLink>.
           Regenerating needs a recorded reason and is refused from the person who signed off.
         </Notice>
       )}

@@ -119,7 +119,7 @@ function documentationLine(cs: CaseStateResult, declined: boolean): Line {
   if (pending) return pending;
   const c = ok(f);
   if (!c) {
-    return { state: "NOT_MET", text: "No CAD case is opened for this deal yet.", link: <NavLink showDisabled to="cad">CAD · Documentation</NavLink> };
+    return { state: "NOT_MET", text: "No CAD case is opened for this deal yet.", link: <NavLink showDisabled to="cad">CAD Checklist</NavLink> };
   }
   const status = up(c.status);
   const done = status === "COMPLETED" || status === "LIMIT_RELEASED";
@@ -240,7 +240,7 @@ function availableLine(cs: CaseStateResult, declined: boolean, cp: string | unde
 function cpGateLine(cs: CaseStateResult, declined: boolean): Line {
   const f = cs.facts.cpGates;
   const source = "decision-service's own gate per main-line facility (canDrawdown), quoted — not predicted";
-  const link = <NavLink showDisabled to="disbursement">Disbursement · CPs</NavLink>;
+  const link = <NavLink showDisabled to="disbursement">Disbursement & CPs</NavLink>;
   const pending = unread(f, "cpGates", declined);
   if (pending) return { ...pending, note: source };
   const g = ok(f);
@@ -275,7 +275,7 @@ function cpGateLine(cs: CaseStateResult, declined: boolean): Line {
 function drawdownLine(cs: CaseStateResult, declined: boolean): Line {
   const f = cs.facts.drawdowns;
   const note = "amounts per currency, as recorded — never added across currencies";
-  const link = <NavLink showDisabled to="disbursement">Disbursement · CPs</NavLink>;
+  const link = <NavLink showDisabled to="disbursement">Disbursement & CPs</NavLink>;
   const pending = unread(f, "drawdowns", declined);
   if (pending) return { ...pending, note };
   const rows: DrawdownFact[] = ok(f) ?? [];

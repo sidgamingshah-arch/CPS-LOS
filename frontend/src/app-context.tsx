@@ -9,8 +9,10 @@ import { isNavItemInScope, type NavMode, type Workspace } from "./role-scope";
  *            A filter NEVER touches the active deal.
  *  - focus   `<kind>:<id>` consumed once by useFocus(kind) to preselect a record / tab / section.
  *  - cp      a counterparty reference for counterparty-scoped screens.
+ *  - replace REPLACE the current history entry instead of pushing one (a redirect the user did not ask
+ *            for — e.g. opening a case and then moving to its active stage — must not become a Back target).
  */
-export type NavOpts = { filter?: string; focus?: string; cp?: string };
+export type NavOpts = { filter?: string; focus?: string; cp?: string; replace?: boolean };
 
 /**
  * nav(view, ref?, opts?). `ref` undefined keeps the active deal; a string sets it; "" clears it.
@@ -107,6 +109,12 @@ export interface AppCtx {
   navMode?: NavMode;
   /** Where the mode came from: the actor's explicit choice, the role's ROLE_WORKSPACE navMode, or the lane default. */
   navModeSource?: "explicit" | "role" | "default";
+  /**
+   * Open a deal as a CASE (docs/NAV-REDESIGN.md §2.3): in case navigation at its ACTIVE stage hub — read from
+   * the case state once it has loaded, the jump replacing the history entry — and in module navigation in its
+   * Deal Workspace. Optional: a consumer without it falls back to nav("workspace", ref).
+   */
+  openCase?: (ref: string) => void;
   /** Store the actor's explicit choice. */
   setNavMode?: (mode: NavMode) => void;
   /** Drop the actor's explicit choice (back to the role default). */

@@ -18,7 +18,7 @@ import {
  *   • My inbox   — the signed-in identity's open tasks.
  *   • My team    — the inbox plus subordinates resolved from the USER_HIERARCHY master (scope=team).
  *   • Queue      — the OPEN (unclaimed) tasks in a named queue, with a Claim (pull) action.
- *   • <assignee> — another assignee's inbox (from TAT · Operations Reports); only their supervisor
+ *   • <assignee> — another assignee's inbox (from Turnaround (TAT) Reports); only their supervisor
  *                  may read it, anyone else is refused server-side (403 → RefusalNotice).
  *
  * Selecting a task opens its detail: metadata, the event timeline (round-robin auto-assign,
@@ -180,7 +180,7 @@ export default function Casework() {
         lanes={["human"]}
         laneLabels={{ human: "HUMAN-GATED · SERVER-ENFORCED" }}
         status={<span className="badge info nowrap" title="The case layer mirrors the authoritative status machines; it approves nothing and holds no credit figures">TASK MIRROR</span>}
-        actions={<NavLink to="tatreports" kind="button">TAT · Operations Reports</NavLink>}
+        actions={<NavLink to="tatreports" kind="button">Turnaround (TAT) Reports</NavLink>}
         context={
           <EntityPicker
             label="Task"
@@ -237,7 +237,7 @@ export default function Casework() {
                 glyph: "◴",
                 title: lens === "queue" ? "No open tasks in this queue" : "Inbox is empty",
                 sub: lens === "queue" ? "Every task here has been claimed or closed." : "No open work-items are assigned here right now.",
-                action: <NavLink to="tatreports" kind="chip">TAT · Operations Reports</NavLink>,
+                action: <NavLink to="tatreports" kind="chip">Turnaround (TAT) Reports</NavLink>,
               }}>
               {() => (
                 <DataTable

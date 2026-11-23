@@ -1,5 +1,5 @@
 /**
- * Disbursement · CPs — the pre-disbursement gate of one approved deal (contract §2.2).
+ * Disbursement & CPs — the pre-disbursement gate of one approved deal (contract §2.2).
  *
  *   1. The drawdown gate per facility: every mandatory condition precedent CLEARED or WAIVED.
  *   2. The CP register seeded from CP_MASTER, with its governance: add, amend (only where the
@@ -215,7 +215,7 @@ function GateCard({ reference, facility, facilities, onFacility, gate, register,
                   </ul>
                   <div className="small mt-4">
                     Documentation items that satisfy a condition are complied in{" "}
-                    <NavLink to="cad" showDisabled>CAD · Documentation</NavLink>.
+                    <NavLink to="cad" showDisabled>CAD Checklist</NavLink>.
                   </div>
                 </Notice>
               </div>

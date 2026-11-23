@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { origination, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  Button, Card, CodeSelect, type Col, DataTable, EmptyState, ErrorState, Field, Modal, NavLink, Notice,
-  PageHeader, QuickCreate, Select, StatusChip, SubjectLink, reloadDeals, useAction, useCounterparties, useDeals,
-  useFilter, useFocus,
+  Button, Card, CodeSelect, type Col, DataTable, EmptyState, ErrorState, Field, GateButton, Modal, NavLink, Notice,
+  PageHeader, QuickCreate, Select, StatusChip, SubjectLink, humanize, reloadDeals, useAction, useCounterparties,
+  useDeals, useFilter, useFocus,
 } from "../ui";
+import { mayOriginate } from "../role-scope";
 import { useCodes } from "../code-values";
 import { evalPolicy, useFieldPolicy } from "../field-policy";
 
@@ -28,14 +29,19 @@ export default function Deals() {
   const purposes = useCodes("PURPOSE");
   // The New-deal modal: null = closed; otherwise the counterparty it opens prefilled with ("" = none).
   const [creating, setCreating] = useState<string | null>(null);
+  // Starting a deal is an originating role's act (helix-common ProtectedAction.ORIGINATE). The pipeline is also in
+  // the credit / CAD / legal scopes so they can find a case; for them + New deal is a gate that says why.
+  const canCreate = mayOriginate(ctx.roles);
+  const createReason = canCreate ? null : "Only an originating role (RM, RM head, analyst or credit ops) can start a deal";
 
   const cpFilter = filter?.startsWith("counterparty:") ? filter.slice("counterparty:".length) : undefined;
   // focus=create[:<counterparty ref>] (e.g. "+ New deal for this counterparty") opens the modal,
   // prefilled with the named counterparty, else with the counterparty the filter names.
-  useFocus("create", (cp) => { reloadCps(); setCreating(cp || cpFilter || ""); });
+  useFocus("create", (cp) => { if (!canCreate) return; reloadCps(); setCreating(cp || cpFilter || ""); });
   useEffect(() => {
     if (ctx.focus !== "create") return;
     ctx.consumeFocus();
+    if (!canCreate) return;
     reloadCps();
     setCreating(cpFilter ?? "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -47,11 +53,22 @@ export default function Deals() {
     : deals;
 
   const openNew = (cp?: string) => { reloadCps(); setCreating(cp ?? ""); };
+  // A row, a new deal and a quick-created deal open the CASE where its work is: in case mode the
+  // shell lands on the active stage hub (read from the case rules, the jump replacing the history
+  // entry so Back returns here); in module mode, the Deal Workspace as before.
+  const openDeal = (ref: string) => (ctx.openCase ? ctx.openCase(ref) : ctx.nav("workspace", ref));
+  // The facility type as the bank's CODE_VALUE label (TERM_LOAN → its label); the raw code only
+  // humanised when the code list does not hold it. Sort and CSV keep the code.
+  const facilityLabel = (code?: string | null) =>
+    (code && facilities.find((x) => x.code === code)?.label) || humanize(code);
 
   const cols: Col<any>[] = [
     { key: "reference", header: "Reference", nowrap: true, render: (a) => <span className="ref">{a.reference}</span> },
     { key: "counterpartyName", header: "Counterparty" },
-    { key: "facilityType", header: "Facility" },
+    {
+      key: "facilityType", header: "Facility",
+      render: (a) => facilityLabel(a.facilityType), value: (a) => a.facilityType ?? "",
+    },
     {
       key: "requestedAmount", header: "Requested amount", align: "right", nowrap: true,
       render: (a) => fmt.money(a.requestedAmount, a.currency ?? ""), value: (a) => a.requestedAmount ?? 0,
@@ -60,7 +77,7 @@ export default function Deals() {
     {
       // §13.3 Deals → Customer-360: the row's own deal, never the active one.
       key: "c360", header: "", sortable: false, filterable: false, csv: false,
-      // The row itself opens the workspace: keep this link's click from reaching the row.
+      // The row itself opens the case: keep this link's click from reaching the row.
       render: (a) => a.reference
         ? <span onClick={(e) => e.stopPropagation()}><NavLink to="customer360" deal={a.reference}>Customer-360</NavLink></span>
         : null,
@@ -100,7 +117,7 @@ export default function Deals() {
         }, ctx.actor), { success: (a: any) => `Created ${a.reference}`, onError: (e) => { failure = e; } });
         if (!app) throw failure ?? new Error("The deal was not created");
         await reloadDeals();
-        ctx.nav("workspace", app.reference);
+        openDeal(app.reference);
       }}
     />
   );
@@ -109,8 +126,8 @@ export default function Deals() {
     <div className="grid">
       <PageHeader lanes={[]}
         actions={<>
-          <Button onClick={() => openNew(cpFilter)}>+ New deal</Button>
-          {quick}
+          <GateButton allowed={canCreate} reason={createReason} onClick={() => openNew(cpFilter)}>+ New deal</GateButton>
+          {canCreate && quick}
         </>} />
 
       {cpFilter && (
@@ -119,7 +136,7 @@ export default function Deals() {
             title="Open the counterparty profile" /></>}>
           <div className="row gap-6">
             <Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>
-            <Button kind="ghost" size="sm" onClick={() => openNew(cpFilter)}>+ New deal for this counterparty</Button>
+            {canCreate && <Button kind="ghost" size="sm" onClick={() => openNew(cpFilter)}>+ New deal for this counterparty</Button>}
             <NavLink to="limits" withoutDeal opts={{ cp: filterCp?.reference ?? cpFilter }} kind="chip">Limits</NavLink>
           </div>
         </Notice>
@@ -135,17 +152,19 @@ export default function Deals() {
             columns={cols}
             rows={rows}
             rowKey={(a) => a.reference}
-            onRowClick={(a) => ctx.nav("workspace", a.reference)}
+            onRowClick={(a) => openDeal(a.reference)}
             loading={loading && deals.length === 0}
             error={error}
             empty={cpFilter ? (
               <EmptyState glyph="✦" title="No deals for this counterparty yet"
-                sub="Start one with + New deal for this counterparty."
-                action={<Button size="sm" onClick={() => openNew(cpFilter)}>+ New deal</Button>} />
+                sub={canCreate ? "Start one with + New deal for this counterparty." : "A deal for this counterparty appears here once its relationship team starts one."}
+                action={canCreate ? <Button size="sm" onClick={() => openNew(cpFilter)}>+ New deal</Button> : undefined} />
             ) : (
               <EmptyState glyph="✦" title="No deals on the pipeline yet"
-                sub="Start a deal with + New deal: facility, sublimits and collateral. The lifecycle takes it from intake through spreading, rating, pricing, approval and booking."
-                action={<Button size="sm" onClick={() => openNew()}>+ New deal</Button>} />
+                sub={canCreate
+                  ? "Start a deal with + New deal: facility, sublimits and collateral. The lifecycle takes it from intake through spreading, rating, pricing, approval and booking."
+                  : "Deals appear here once a relationship team starts one. The lifecycle takes each from intake through spreading, rating, pricing, approval and booking."}
+                action={canCreate ? <Button size="sm" onClick={() => openNew()}>+ New deal</Button> : undefined} />
             )}
           />
         </Card>
@@ -154,7 +173,7 @@ export default function Deals() {
       {creating !== null && (
         <NewDealModal cps={counterparties} cpLoading={cpLoading} initialCp={creating}
           onClose={() => setCreating(null)}
-          onCreated={(ref) => { setCreating(null); ctx.nav("workspace", ref); }} />
+          onCreated={(ref) => { setCreating(null); openDeal(ref); }} />
       )}
     </div>
   );

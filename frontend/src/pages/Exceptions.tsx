@@ -12,7 +12,7 @@ import {
 import { OPEN_REVIEW_STATUSES, RatingReviewQueue, useRatingReviewSweep } from "./RatingReviewQueue";
 
 /**
- * Exceptions · Ticklers (contract §12, §13.2): a READ-ONLY roll-up of open covenant / MER / CAD /
+ * Exceptions & Reminders (contract §12, §13.2): a READ-ONLY roll-up of open covenant / MER / CAD /
  * limit / EWS items (it never mutates a source of record; an unreachable source degrades to a
  * notice), open rating reviews, light manual ticklers resolved maker-checker (resolver ≠ owner),
  * and the rating-review queue. Every rolled-up row links to the screen that resolves it.
@@ -148,7 +148,7 @@ function Rollup({ subjectRef, reloadKey }: { subjectRef?: string; reloadKey: num
             </StatGrid>
             {warnings.map((w, i) => <DegradedNotice key={i} source="A roll-up source">{w}</DegradedNotice>)}
             {reviews.error && <DegradedNotice source="Rating reviews" error={reviews.error}>open rating reviews are not shown</DegradedNotice>}
-            {merItems.error && <DegradedNotice source="The MER register" error={merItems.error}>MER rows open Monitoring · MER without selecting the item</DegradedNotice>}
+            {merItems.error && <DegradedNotice source="The MER register" error={merItems.error}>MER rows open Deferrals & Conditions (MER) without selecting the item</DegradedNotice>}
             {cadCases.error && <DegradedNotice source="The CAD case list" error={cadCases.error}>CAD rows open CAD without selecting the case</DegradedNotice>}
             {!subjectRef && <div className="small muted">Expiring limits are listed per deal; open a deal&apos;s tab to include them.</div>}
             <DataTable id={subjectRef ? "exceptions-rollup-deal" : "exceptions-rollup-book"} columns={cols} rows={rows}

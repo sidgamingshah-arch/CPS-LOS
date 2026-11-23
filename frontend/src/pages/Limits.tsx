@@ -79,8 +79,8 @@ function RelatedLinks() {
   if (!disb && !icr) return null;
   return (
     <div className="row small muted">
-      {disb && <span>Drawdowns book UTILISE from <NavLink to="disbursement">Disbursement · CPs</NavLink>.</span>}
-      {icr && <span>FI renewals by country run in <NavLink to="icrcountry">Country ICR Review</NavLink>.</span>}
+      {disb && <span>Drawdowns book UTILISE from <NavLink to="disbursement">Disbursement & CPs</NavLink>.</span>}
+      {icr && <span>FI renewals by country run in <NavLink to="icrcountry">Country FI Review (ICR)</NavLink>.</span>}
     </div>
   );
 }

@@ -446,8 +446,8 @@ REQUIRED += [
      "the banner is a status region (announced, not dismissable)"),
     ("App.tsx", 'sec === "oidc" || sec === "ldap"',
      "the banner hides only under a real identity provider (securityMode), never on `enforced`"),
-    ("pages/RoleDashboard.tsx", "server enforcement is not yet wired",
-     "My Workspace says FIELD_ACCESS is configuration only"),
+    # NAV-REDESIGN §2.3: the configuration-only statement moved from every user's landing to the FIELD_ACCESS
+    # master itself, where the administrator configures it (needles: scripts/case_nav_needles/nav_redesign.json).
     ("pages/RoleDashboard.tsx", "personasFor(actor, roles)",
      "My Workspace lanes are the union of the held roles' lanes"),
     ("pages/RoleDashboard.tsx", "DEMO SUPER-USER",

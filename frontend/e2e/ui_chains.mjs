@@ -216,9 +216,13 @@ function parseRoute(u) {
 }
 const fmtRoute = (r) => (r ? `#/${r.view}${r.ref ? "/" + r.ref : ""}${["filter", "focus", "cp"].filter((k) => r[k]).map((k, i) => `${i ? "&" : "?"}${k}=${r[k]}`).join("")}` : "∅");
 
+/** Wait for the landing: `view` is a key, or a RegExp over keys (a case-mode jump to the case's active stage hub). */
 async function waitView(page, view, timeout = 20000) {
-  await page.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v
-    && !!document.querySelector(".content .page-header h1"), view, { timeout });
+  const src = view instanceof RegExp ? view.source : null;
+  await page.waitForFunction(({ v, src }) => {
+    const got = document.querySelector(".content")?.getAttribute("data-view") ?? "";
+    return (src ? new RegExp(src).test(got) : got === v) && !!document.querySelector(".content .page-header h1");
+  }, { v: src ? null : view, src }, { timeout });
 }
 
 /** Close any dialog a previous chain left open (it would intercept the next click). */
@@ -470,15 +474,16 @@ async function runChain(c) {
     try { await waitView(page, exp.view, 15000); } catch { /* reported below */ }
     const sel = await checkSelected(page, exp.select);
     const st = await landingState(page, mark);
-    const emitted = parseRoute(st.log.find((u) => parseRoute(u)?.view === exp.view) ?? st.log[0] ?? st.hash);
+    const viewIs = (v) => (exp.view instanceof RegExp ? exp.view.test(v ?? "") : v === exp.view);
+    const emitted = parseRoute(st.log.find((u) => viewIs(parseRoute(u)?.view)) ?? st.log[0] ?? st.hash);
     const cmp = (what, want, got) => {
       if (want === undefined) return;
       if (want === null) { if (got) errs.push(`${what} should be absent, got "${got}"`); return; }
       if (want instanceof RegExp ? !want.test(got ?? "") : want !== got) errs.push(`${what} expected ${want instanceof RegExp ? want : `"${want}"`}, got "${got ?? ""}"`);
     };
     cmp("landing view", exp.view, st.view);
-    if (st.view === exp.view) {
-      if (st.h1.length !== 1 || st.h1[0] !== label(exp.view)) errs.push(`h1 expected ["${label(exp.view)}"], got ${JSON.stringify(st.h1)}`);
+    if (viewIs(st.view)) {
+      if (st.h1.length !== 1 || st.h1[0] !== label(st.view)) errs.push(`h1 expected ["${label(st.view)}"], got ${JSON.stringify(st.h1)}`);
     }
     cmp("emitted view", exp.view, emitted?.view);
     cmp("emitted deal ref", exp.ref, emitted?.ref ?? null);
@@ -590,9 +595,13 @@ function chains(S) {
     from: `#/deals?filter=counterparty:${CPS}`, link: { href: new RegExp(`^#/counterparties\\?cp=${R(CPS ?? "")}`) },
     hint: "pages/Deals.tsx (the 'Showing deals for' notice renders the counterparty as plain text)",
     expect: () => ({ view: "counterparties", cp: CPS, cpBar: CPS }) });
-  add({ id: "§13.3 Deals row → Deal Workspace (same deal)", group: "13.3 counterparty", skipIf: cpGuard,
+  // docs/NAV-REDESIGN.md §2.3: module mode opens the Deal Workspace; case mode opens the CASE at its active stage
+  // hub (which stage is case_nav's oracle check — here, a hub of the same deal, framed).
+  add({ id: "§13.3 Deals row → the deal (Deal Workspace · case mode: its active stage hub)", group: "13.3 counterparty", skipIf: cpGuard,
     from: `#/deals?filter=counterparty:${CPS}`, actDesc: "deal row", act: (p) => clickRow(p, { rowText: new RegExp(R(SAMPLE ?? "")) }),
-    hint: "pages/Deals.tsx onRowClick", expect: () => ({ view: "workspace", ref: SAMPLE, deal: SAMPLE }) });
+    hint: "pages/Deals.tsx onRowClick → ctx.openCase",
+    expect: () => (NAV === "case" ? { view: /^stage-(request|evidence|review|release|monitoring)$/, ref: SAMPLE, deal: SAMPLE }
+      : { view: "workspace", ref: SAMPLE, deal: SAMPLE }) });
   add({ id: "§13.3 Deals → Customer-360", group: "13.3 counterparty", skipIf: cpGuard,
     from: `#/deals?filter=counterparty:${CPS}`, link: { href: /^#\/customer360/ },
     hint: "pages/Deals.tsx (no Customer-360 link; reachable only via the Deal Workspace)", expect: (r) => ({ view: "customer360", deal: r.ref }) });

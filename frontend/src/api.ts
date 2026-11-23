@@ -2151,7 +2151,7 @@ export const ipNotes = {
     call<any>(`/origination/api/ip-notes/${ref}/convert`, "POST", undefined, actor),
 };
 
-// ---- Banking ASR (account statement review) — deterministic conduct metrics + advisory summary ----
+// ---- Account Statement Review (Banking ASR) — deterministic conduct metrics + advisory summary ----
 export const bankingAsr = {
   list: (applicationRef?: string) =>
     call<any[]>(`/origination/api/banking-asr${applicationRef ? `?applicationRef=${encodeURIComponent(applicationRef)}` : ""}`, "GET"),

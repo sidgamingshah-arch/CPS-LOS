@@ -9,7 +9,7 @@ import {
 } from "../ui";
 
 /**
- * Monitoring · MER (Monitoring of Exceptions & Renewals): deferred documents, conditions
+ * Deferrals & Conditions (MER — Monitoring of Exceptions & Renewals): deferred documents, conditions
  * subsequent and recurring renewals. Build the register from a completed CAD case, then work it:
  * the owner submits evidence (DMS feed), a DIFFERENT person verifies (verifier ≠ submitter) or a
  * person other than the owner waives (waiver ≠ owner); the sweep ages past-due items.
@@ -109,8 +109,8 @@ function MerLinks() {
   if (!srm && !exc) return null;
   return (
     <div className="row small muted">
-      {srm && <span>Annual reviews and renewals run in <NavLink to="srm">SRM · Renewals</NavLink>.</span>}
-      {exc && <span>Every open MER item also rolls up in <NavLink to="exceptions">Exceptions · Ticklers</NavLink>.</span>}
+      {srm && <span>Annual reviews and renewals run in <NavLink to="srm">Reviews & Renewals (SRM)</NavLink>.</span>}
+      {exc && <span>Every open MER item also rolls up in <NavLink to="exceptions">Exceptions & Reminders</NavLink>.</span>}
     </div>
   );
 }

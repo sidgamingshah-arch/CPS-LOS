@@ -96,7 +96,7 @@ The UI itself carries the governance story, so the demo simply records it:
   One glance = "AI recommends, humans decide."
 - **Pricing Lab** carries a "price of record · **PRESERVED**" tag beside the
   authoritative pricing.
-- **Doc Intelligence / Doc Generation / AI Commentary** each show a
+- **Document Intelligence / Document Generation / Proposal Commentary** each show a
   **DRAFTS/EXTRACTS → HUMAN CONFIRMS/APPROVES** flow badge whose left half names what actually
   produced the output on that run: the parser or the template on the shipped no-model default, a
   model only when one answered.

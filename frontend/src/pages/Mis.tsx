@@ -12,7 +12,7 @@ import {
 } from "./BookShared";
 
 /*
- * Book MIS — composition, RAROC variance, ECL, days on book, the watchlist and concentration,
+ * Portfolio MIS — composition, RAROC variance, ECL, days on book, the watchlist and concentration,
  * quoted verbatim from portfolio-service (deterministic aggregations over the figures of record).
  * Every drill opens Exposures with a FILTER (contract §2.5) and never moves the active deal; the
  * jurisdiction for the concentration packs comes from config, never a literal.
@@ -118,8 +118,8 @@ function MisBody({ d, drill }: { d: any; drill: (f: string) => void }) {
           <CountTable id="mis-watch-signaltype" keyHeader="Signal" map={watch.bySignalType} empty="No open signals." />
           <div className="row mt-12">
             <NavLink to="dashboard" kind="chip">Watchlist on Portfolio Dashboard</NavLink>
-            <NavLink to="monitoring" kind="chip">Monitoring · MER</NavLink>
-            <NavLink to="exceptions" kind="chip">Exceptions · Ticklers</NavLink>
+            <NavLink to="monitoring" kind="chip">Deferrals & Conditions (MER)</NavLink>
+            <NavLink to="exceptions" kind="chip">Exceptions & Reminders</NavLink>
           </div>
         </Card>
       </div>

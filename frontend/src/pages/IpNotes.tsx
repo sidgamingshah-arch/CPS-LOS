@@ -1,5 +1,5 @@
 /**
- * IP Notes — in-principle sponsorship notes that PRECEDE a full deal (contract §2.4: a record-scoped
+ * In-Principle Notes — in-principle sponsorship notes that PRECEDE a full deal (contract §2.4: a record-scoped
  * screen whose records are not deal-owned, so the header carries a labelled IP note picker).
  *
  * An RM raises a lightweight note for a prospect / obligor with the proposed structure, a different

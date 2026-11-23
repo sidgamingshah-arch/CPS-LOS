@@ -1,5 +1,8 @@
 # Case-led navigation — implementation plan
 
+> **Superseded in part by `docs/NAV-REDESIGN.md`** (the sidebar and flow redesign): the case-mode index is now **All screens** (collapsed unless the open screen lives there), the Case section with no case open lists recent cases and the way to one instead of five stage links, **+ New deal** and **Quick access** sit above it, opening a case lands on its active stage (`ctx.openCase`), and the groups / labels follow the credit lifecycle. Where this plan says *All modules* or names an older group or label, read the current one from `frontend/src/screens.ts` and UI-CONTRACT §12 / §12.1.
+
+
 Built from the winning design (`design-reuse-first.md`). The judge's grafts from `design-prototype-faithful.md` are folded in, and every judge correction is applied. The planner re-read the backend and frontend at HEAD `374ef8e` and found a few more facts; they are applied in place and listed in §15. The contract every screen must meet stays `docs/UI-CONTRACT.md`, and the foundation extends it (§10). **§15 overrides the text above it wherever they conflict.**
 
 The gateway was down while this plan was written, so every backend fact below was read from source and is cited as `File:line`.

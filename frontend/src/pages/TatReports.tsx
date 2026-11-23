@@ -91,8 +91,8 @@ export default function TatReports() {
   const queueCols: Col<any>[] = [
     {
       key: "queueKey", header: "Queue", nowrap: true,
-      // Drill: the queue's open, unclaimed tasks on Delegation · Casework.
-      render: (r) => <NavLink to="casework" opts={{ focus: `queue:${r.queueKey}` }} title={`Open queue ${r.queueKey} on Delegation · Casework`}>
+      // Drill: the queue's open, unclaimed tasks on Queues & Delegation.
+      render: (r) => <NavLink to="casework" opts={{ focus: `queue:${r.queueKey}` }} title={`Open queue ${r.queueKey} on Queues & Delegation`}>
         <span className="ref">{r.queueKey}</span>
       </NavLink>,
       value: (r) => r.queueKey ?? "",
@@ -121,7 +121,7 @@ export default function TatReports() {
     {
       key: "assignee", header: "Assignee", nowrap: true,
       // Drill: that assignee's open inbox (a supervisor may read it; anyone else is refused, 403).
-      render: (r) => <NavLink to="casework" opts={{ focus: `assignee:${r.assignee}` }} title={`Open ${r.assignee}'s inbox on Delegation · Casework`}>
+      render: (r) => <NavLink to="casework" opts={{ focus: `assignee:${r.assignee}` }} title={`Open ${r.assignee}'s inbox on Queues & Delegation`}>
         <span className="ref">{r.assignee}</span>
       </NavLink>,
       value: (r) => r.assignee ?? "",
@@ -144,7 +144,7 @@ export default function TatReports() {
       <PageHeader
         lanes={["det"]}
         laneLabels={{ det: "DETERMINISTIC · REPORT" }}
-        actions={<NavLink to="casework" kind="button">Delegation · Casework</NavLink>}
+        actions={<NavLink to="casework" kind="button">Queues & Delegation</NavLink>}
       />
 
       <Card title="Report filters" right={<Button kind="subtle" size="sm" onClick={() => { report.reload(); book.reload(); }}>Refresh</Button>}>
@@ -189,7 +189,7 @@ export default function TatReports() {
               </StatGrid>
 
               <Card title="Cycle time & SLA by queue" right={<DeterministicBadge />}>
-                <p className="muted small mb-8">From CREATED → COMPLETED on the event timeline; averages and medians are over completed tasks only. A queue opens its open, unclaimed tasks on Delegation · Casework.</p>
+                <p className="muted small mb-8">From CREATED → COMPLETED on the event timeline; averages and medians are over completed tasks only. A queue opens its open, unclaimed tasks on Queues & Delegation.</p>
                 <DataTable id="tat.byQueue" columns={queueCols} rows={data.byQueue ?? []} rowKey={(r) => r.queueKey}
                   initialPageSize={25}
                   empty={<Notice kind="info" title="No tasks in scope">No work-item matches these filters — clear them to see the whole case layer.</Notice>} />
@@ -210,7 +210,7 @@ export default function TatReports() {
                 </Card>
 
                 <Card title="Assignee load" right={<DeterministicBadge />}>
-                  <p className="muted small mb-8">Open (OPEN / ASSIGNED) tasks per assignee; an assignee opens their inbox on Delegation · Casework.</p>
+                  <p className="muted small mb-8">Open (OPEN / ASSIGNED) tasks per assignee; an assignee opens their inbox on Queues & Delegation.</p>
                   <DataTable id="tat.assignees" columns={assigneeCols} rows={data.assigneeLoad ?? []}
                     rowKey={(r) => r.assignee} initialPageSize={10}
                     empty={<Notice kind="info">No open tasks are assigned.</Notice>} />
@@ -251,7 +251,7 @@ export default function TatReports() {
       <Notice kind="info">
         Figures are deterministic aggregations over the WorkItem case layer and query threads. This screen is
         read-only — it never changes a task&apos;s state or a figure of record. Act on a task on{" "}
-        <NavLink to="casework">Delegation · Casework</NavLink>; a deal&apos;s stages live on the{" "}
+        <NavLink to="casework">Queues & Delegation</NavLink>; a deal&apos;s stages live on the{" "}
         <NavLink to="workflowtracker">Workflow Tracker</NavLink>.
       </Notice>
     </div>

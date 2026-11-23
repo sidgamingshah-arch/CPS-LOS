@@ -206,7 +206,7 @@ function CptBody({ cpRef, cp }: { cpRef: string; cp: any }) {
                 ? <span className="muted">No peer insight in this version.</span>
                 : <ul className="mt-4">{(t.peerInsights ?? []).map((p: string, i: number) => <li key={i}>{p}</li>)}</ul>}
               <div className="row mt-8">
-                <NavLink kind="chip" to="mis" withoutDeal>Book MIS · concentration</NavLink>
+                <NavLink kind="chip" to="mis" withoutDeal>Portfolio MIS · concentration</NavLink>
               </div>
             </Card>
 

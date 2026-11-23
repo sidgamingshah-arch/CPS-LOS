@@ -9,7 +9,7 @@ import {
 import { SubjectPicker, SubjectRef, type SubjectType, useContextSubject } from "./monitor-subject";
 
 /**
- * SRM · Renewals — a structured renewal review built ON the Noting engine: creating a review
+ * Reviews & Renewals (SRM) — a structured renewal review built ON the Noting engine: creating a review
  * materialises the SRM_CHECKLIST (config-as-data) and raises a linked SRM_RENEWAL noting. The
  * governed decision runs through that noting on Notings (routed authority + SoD, server-enforced);
  * once it is AUTHORIZED, a refresh here advances the subject's MER next-review date. A review is a
@@ -231,7 +231,7 @@ function SrmDetail({ reviewId, onChange }: { reviewId: number; onChange: () => v
           <div className="small muted">
             Submitting sends the SRM_RENEWAL noting for approval. Once it is AUTHORIZED, a refresh here advances the
             subject&apos;s next review on{" "}
-            <NavLink to="monitoring" deal={r.applicationRef ?? undefined}>Monitoring · MER</NavLink>.
+            <NavLink to="monitoring" deal={r.applicationRef ?? undefined}>Deferrals & Conditions (MER)</NavLink>.
           </div>
         </div>
       </Card>

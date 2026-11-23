@@ -430,7 +430,7 @@ for (const [why, lf, re] of [
   const r = run(f);
   t("DRAFT drawdown: next action authorizeDrawdown (DISBURSEMENT_AUTHORIZE)", r.first.key === "authorizeDrawdown" && r.first.owner.roles.includes("CREDIT_OFFICER"));
   t("credit.officer without Disbursement in scope → YOU_SCOPE", R.viewerStance(r.first, viewer("credit.officer", ["CREDIT_OFFICER"], { scopeDrop: ["disbursement"] })).stance === "YOU_SCOPE");
-  t("YOU_SCOPE names the screen label, not the key", /does not include Disbursement · CPs/.test(R.viewerStance(r.first, viewer("credit.officer", ["CREDIT_OFFICER"], { scopeDrop: ["disbursement"] })).text));
+  t("YOU_SCOPE names the screen label, not the key", /does not include Disbursement & CPs/.test(R.viewerStance(r.first, viewer("credit.officer", ["CREDIT_OFFICER"], { scopeDrop: ["disbursement"] })).text));
   t("credit.officer with Disbursement in scope (owner default) → YOU", R.viewerStance(r.first, viewer("credit.officer", ["CREDIT_OFFICER"])).stance === "YOU");
   t("the requester may not authorise (SoD)", R.viewerStance(r.first, viewer("credit.ops", ["CREDIT_OFFICER"])).sod);
   const g = run({ ...f, cpGates: okf({ gates: [{ facilityRef: "FAC-0", canDrawdown: false, mandatoryOpen: 2, mandatoryTotal: 3, blockers: [{ code: "CP_OPEN", title: "x" }] }], notRead: 0, failed: [] }) });
@@ -497,8 +497,8 @@ const rmV = viewer("rm.user", ["RM"]);
 const stageScope = (st, v) => R.stageInScope(S.stageDef(st).tabs.map((x) => x.key), v.canOpen);
 t("RM: Release and Monitoring are out of scope (status only)", !stageScope("release", rmV) && !stageScope("monitoring", rmV));
 t("RM: Request in scope; Review in scope through Proposal Commentary", stageScope("request", rmV) && stageScope("review", rmV));
-t("credit.officer: Disbursement · CPs now in scope (owner default)", viewer("credit.officer", ["CREDIT_OFFICER"]).canOpen("disbursement"));
-t("credit.ops: Disbursement · CPs now in scope (owner default)", viewer("credit.ops", ["CREDIT_OPS"]).canOpen("disbursement"));
+t("credit.officer: Disbursement & CPs now in scope (owner default)", viewer("credit.officer", ["CREDIT_OFFICER"]).canOpen("disbursement"));
+t("credit.ops: Disbursement & CPs now in scope (owner default)", viewer("credit.ops", ["CREDIT_OPS"]).canOpen("disbursement"));
 t("rm.user: the hubs are always openable (scope Overview)", S.STAGES.every((x) => rmV.canOpen(x.hubKey)));
 const nm = (a, r, o, e) => RS.resolveNavMode(a, r, o, e).mode;
 t("deal lanes default to case: RM, ANALYST, CREDIT_OFFICER, CREDIT_COMMITTEE, CAD_OPS, LOAN_OPS, LIE",
@@ -513,6 +513,29 @@ t("PORTFOLIO, COMPLIANCE, POLICY_APPROVER, ADMIN and no roles default to modules
   ["PORTFOLIO", "COMPLIANCE", "POLICY_APPROVER", "ADMIN"].every((r) => nm("x", [r]) === "modules") && nm("x", []) === "modules");
 t("demo.user (its held roles) and CRO default to case", nm("demo.user", ["CREDIT_OPS", "TREASURY_OPS", "RM"]) === "case" && nm("cro", ["CRO", "CREDIT_COMMITTEE"]) === "case");
 t("an explicit choice wins over the role default", nm("rm.user", ["RM"], {}, "modules") === "modules" && RS.resolveNavMode("rm.user", ["RM"], {}, "modules").source === "explicit");
+// ---- Quick access + "+ New deal" (docs/NAV-REDESIGN.md §2.1): pure, before the shell's canOpen filter and cap
+{
+  const q = (roles) => RS.quickAccessKeys("x", roles);
+  const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  t("quick access · RM: Deal Pipeline, Counterparties", eq(q(["RM"]), ["deals", "counterparties"]));
+  t("quick access · credit officer: Deal Pipeline, Notings", eq(q(["CREDIT_OFFICER"]), ["deals", "notings"]));
+  t("quick access · CAD ops: Deal Pipeline, CAD Checklist, Limits", eq(q(["CAD_OPS"]), ["deals", "cad", "limits"]));
+  t("quick access · compliance: its own desk (Audit Trail, AI Governance) ahead of the portfolio lane's",
+    eq(q(["COMPLIANCE"]).slice(0, 3), ["audit", "governance", "dashboard"]));
+  t("quick access · rule-pack sign-off roles (no lane) get Rule Packs", eq(q(["POLICY_APPROVER"]), ["rulepacks"]) && eq(q(["MODEL_RISK"]), ["rulepacks", "calibrationpreview"]));
+  t("quick access · a multi-role identity leads with its most senior role's work, not a minor desk it also holds",
+    eq(q(["LIE", "TREASURY_OPS", "RM", "CREDIT_OFFICER"]).slice(0, 3), ["deals", "notings", "counterparties"]));
+  t("quick access · the CRO: credit decisions first, then book oversight", eq(q(["CRO"]).slice(0, 4), ["deals", "notings", "dashboard", "exposures"]));
+  t("quick access · no roles → none (the shell shows no block)", eq(q([]), []));
+  t("+ New deal mirrors ProtectedAction.ORIGINATE (RM, RM_HEAD, ANALYST, CREDIT_OPS)",
+    ["RM", "RM_HEAD", "ANALYST", "CREDIT_OPS"].every((r) => RS.mayOriginate([r])) && !RS.mayOriginate(["CREDIT_OFFICER"])
+      && !RS.mayOriginate(["COMPLIANCE"]) && !RS.mayOriginate([]) && RS.mayOriginate(["compliance", "rm"]));
+  t("the Deal Pipeline is in the case-working credit / CAD / legal scopes (owner default)",
+    ["CREDIT_OFFICER", "CREDIT_COMMITTEE", "CAD_OPS", "LEGAL"].every((r) => (RS.FALLBACK[r].items ?? []).includes("deals")));
+  t("Proposal Commentary: an RM / RM head item, no longer in the always-in-scope set",
+    (RS.FALLBACK.RM.items ?? []).includes("commentary") && (RS.FALLBACK.RM_HEAD.items ?? []).includes("commentary")
+      && !(RS.FALLBACK.PORTFOLIO.items ?? []).includes("commentary"));
+}
 const ov = RS.parseRoleWorkspaceMaster([{ recordKey: "RM", payload: { groups: ["Originate"], navMode: "modules", caseLanding: "stage-request" } },
   { recordKey: "PORTFOLIO", payload: { navMode: "sideways", caseLanding: "../x" } }]);
 t("ROLE_WORKSPACE navMode overrides the default; source role", nm("rm.user", ["RM"], ov) === "modules" && RS.resolveNavMode("rm.user", ["RM"], ov).source === "role");

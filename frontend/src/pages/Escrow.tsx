@@ -204,7 +204,7 @@ function AccountView({ escrowRef }: { escrowRef: string }) {
           ["Opened by", `${acct.createdBy ?? "—"} · ${fmt.dateTime(acct.createdAt)}`],
           ["Open in", (
             <span key="o" className="row gap-6">
-              {isFacility && <NavLink to="disbursement" kind="chip" opts={{ focus: `facility:${acct.subjectRef}` }}>Disbursement · CPs</NavLink>}
+              {isFacility && <NavLink to="disbursement" kind="chip" opts={{ focus: `facility:${acct.subjectRef}` }}>Disbursement & CPs</NavLink>}
               {ctx.ref && <NavLink to="customer360" kind="chip" deal={ctx.ref}>Customer-360</NavLink>}
               {ctx.ref && <NavLink to="workspace" kind="chip" deal={ctx.ref}>Deal Workspace</NavLink>}
               {!isFacility && !ctx.ref && "—"}

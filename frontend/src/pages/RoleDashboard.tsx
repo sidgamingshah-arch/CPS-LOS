@@ -331,21 +331,14 @@ export default function RoleDashboard() {
       <Card id="home-tasks" title="What needs my attention?"
         sub={scope === "team"
           ? "Open work items across me and my direct reports (USER_HIERARCHY), each placed in its case stage with its next action."
-          : "Case-management work items assigned to me, each placed in its case stage with its next action. Who may act is a hint, like a gate's pre-check; the server decides."}>
+          : "Case-management work items assigned to me, each placed in its case stage with its next action."}>
         <div className="stack mb-8">
           <Tabs active={scope} onChange={(k) => setScope(k as "self" | "team")}
             tabs={[{ key: "self", label: "My tasks" }, { key: "team", label: "My team" }]} />
-          {/* P0-2b: no write path calls FieldAccessService.enforce and no screen reads fieldAccess.get,
-              so this states configuration only — never enforcement. */}
-          <div className="small muted">
-            Field-level visibility per role (read / write / hidden) is configured in the{" "}
-            {canMasters ? <NavLink to="masters" opts={{ focus: "type:FIELD_ACCESS" }}>FIELD_ACCESS master</NavLink> : "FIELD_ACCESS master"}.
-            {" "}The screens do not apply it yet, and server enforcement is not yet wired.
-          </div>
         </div>
         <AsyncState q={taskLane} what="your tasks" isEmpty={(d) => narrowAll(d).length === 0}
           empty={{ title: scope === "team" ? "No open team tasks" : "No open tasks", sub: "Work items routed to you appear here.",
-            action: <NavLink to="casework" kind="chip">View all in Delegation · Casework →</NavLink> }}>
+            action: <NavLink to="casework" kind="chip">View all in Queues & Delegation →</NavLink> }}>
           {() => (
             <>
               <Tabs active={tab} onChange={(k) => setTab(k as TabChoice)}
@@ -374,7 +367,7 @@ export default function RoleDashboard() {
               <div className="row gap-6 mt-8 small muted">
                 {shown.length > LIMIT && <span>Showing {LIMIT} of {shown.length}</span>}
                 <span title="calendar days · checked in browser; business-day SLA not stated">Age is in calendar days, checked in this browser; the business-day SLA and the escalation owner are not stated by the server.</span>
-                <NavLink to="casework" kind="chip">View all in Delegation · Casework →</NavLink>
+                <NavLink to="casework" kind="chip">View all in Queues & Delegation →</NavLink>
               </div>
               {engineItems.length > 0 && <EnginePanel items={engineItems} dealsByRef={dealsByRef} dealsRead={dealsRead} nowMs={nowMs} />}
             </>
@@ -515,12 +508,12 @@ export default function RoleDashboard() {
           <QueueCard id="home-perfection" title="Perfection cases" sub="Security / MOE perfection open or in progress."
             q={perfCases} select={(d) => d.filter(perfOpen)} what="perfection cases" cols={perfectionCols} rowKey={(p) => String(p.perfRef ?? p.id)}
             empty={{ title: "No perfection cases open", sub: "A perfection case opens per collateral after sanction." }}
-            viewAll={<NavLink to="perfection" kind="chip">View all on MOE Perfection →</NavLink>} />
+            viewAll={<NavLink to="perfection" kind="chip">View all on Security Perfection (MOE) →</NavLink>} />
           <QueueCard id="home-mer" title="MER inbox" sub="Deferred documents and renewals I own."
             right={<HumanBadge label="SoD · VERIFIER ≠ SUBMITTER" />}
             q={merInbox} what="your MER items" cols={merCols} rowKey={(x) => String(x.id)}
             empty={{ title: "No MER items owned by you", sub: "Deferred documents and renewals you own appear here." }}
-            viewAll={<NavLink to="monitoring" kind="chip">View all on Monitoring · MER →</NavLink>} />
+            viewAll={<NavLink to="monitoring" kind="chip">View all on Deferrals & Conditions (MER) →</NavLink>} />
         </Pair>
       )}
 
@@ -774,7 +767,7 @@ const ageText = (createdAt: string | null, nowMs: number) => {
 };
 
 /**
- * The task itself, on Delegation · Casework. It carries the row's OWN deal (contract §13.1), never the active
+ * The task itself, on Queues & Delegation. It carries the row's OWN deal (contract §13.1), never the active
  * one: Casework pre-filters to that deal, so the focused task is on its first page; an item that names no
  * deal opens Casework unscoped.
  */
@@ -786,7 +779,7 @@ function WorkItemCell({ t }: { t: WorkItemRow }) {
     <span>
       {canCasework
         ? <NavLink to="casework" deal={deal ?? undefined} withoutDeal={!deal} opts={{ focus: `task:${t.taskRef}` }}
-            title="Open this task on Delegation · Casework">{label}</NavLink>
+            title="Open this task on Queues & Delegation">{label}</NavLink>
         : label}
       <br /><span className="small muted ref">{t.taskRef}</span>
       {/* tone: a returned (rework) item awaits rework — warn, as SENT_BACK does (contract §5 override) */}
@@ -995,14 +988,14 @@ const cadCols: Col<any>[] = [
 ];
 
 const perfectionCols: Col<any>[] = [
-  { key: "perfRef", header: "Case", nowrap: true, render: (p) => <SubjectLink type="PerfectionCase" id={p.perfRef} deal={p.applicationRef} title="Open this case on MOE Perfection" />, value: (p) => p.perfRef ?? "" },
+  { key: "perfRef", header: "Case", nowrap: true, render: (p) => <SubjectLink type="PerfectionCase" id={p.perfRef} deal={p.applicationRef} title="Open this case on Security Perfection (MOE)" />, value: (p) => p.perfRef ?? "" },
   { key: "applicationRef", header: "Deal", nowrap: true, render: (p) => ref(p.applicationRef), value: (p) => p.applicationRef ?? "" },
   { key: "subjectRef", header: "Subject", render: (p) => <span>{subjectTypeLabel(p.subjectType) || humanize(p.subjectType)} {ref(p.subjectRef)}</span>, value: (p) => p.subjectRef ?? "" },
   { key: "status", header: "Status", render: (p) => <StatusChip status={p.status} />, value: (p) => p.status ?? "" },
 ];
 
 const merCols: Col<any>[] = [
-  { key: "id", header: "Item", nowrap: true, render: (x) => <SubjectLink type="MerItem" id={x.id} deal={x.applicationReference} label={`#${x.id}`} title="Open this item on Monitoring · MER" />, value: (x) => x.id },
+  { key: "id", header: "Item", nowrap: true, render: (x) => <SubjectLink type="MerItem" id={x.id} deal={x.applicationReference} label={`#${x.id}`} title="Open this item on Deferrals & Conditions (MER)" />, value: (x) => x.id },
   { key: "itemType", header: "Type", render: (x) => humanize(x.itemType) || x.description || "—", value: (x) => x.itemType ?? "" },
   { key: "applicationReference", header: "Deal", nowrap: true, render: (x) => ref(x.applicationReference), value: (x) => x.applicationReference ?? "" },
   { key: "dueDate", header: "Due", nowrap: true, render: (x) => fmt.date(x.dueDate || x.nextReviewDate), value: (x) => x.dueDate ?? "" },

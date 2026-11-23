@@ -1652,7 +1652,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                 {cpDeals[0] && <NavLink kind="chip" to="customer360" deal={cpDeals.find((d: any) => d.reference === activeRef)?.reference ?? cpDeals[0].reference}>Customer-360</NavLink>}
                 <NavLink kind="chip" to="cpt" opts={{ cp: c.reference }}>Client Planning</NavLink>
                 {group && <NavLink kind="chip" to="groups" opts={{ focus: `group:${group.reference}` }}>Group {group.name}</NavLink>}
-                <NavLink kind="chip" to="ipnotes" opts={{ cp: c.reference }}>IP Notes</NavLink>
+                <NavLink kind="chip" to="ipnotes" opts={{ cp: c.reference }}>In-Principle Notes</NavLink>
                 <NavLink kind="chip" to="sourcefeeds" opts={{ cp: c.reference }}>Source Feeds</NavLink>
                 <NavLink kind="chip" to="limits" opts={{ cp: c.reference }}>Limits</NavLink>
                 <NavLink kind="chip" to="collateraljourney" opts={{ cp: c.reference }}>Collateral Journey</NavLink>
@@ -2212,7 +2212,7 @@ export default function Counterparties() {
   const [pulling, setPulling] = useState(false);
 
   // A counterparty created or pulled here becomes the counterparty in context (ctx.cp), carried to
-  // Client Planning, Limits, Source Feeds, Collateral Journey and IP Notes.
+  // Client Planning, Limits, Source Feeds, Collateral Journey and In-Principle Notes.
   const select = (reference?: string) => {
     if (!reference) return;
     reloadCounterparties();

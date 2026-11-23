@@ -1922,7 +1922,7 @@ function BookCard({ reference, deal, decided, focusSignalId }: { reference: stri
       <Panel title="Early-warning signals" right={<span className="row gap-6">
         <DeterministicBadge label="SEVERITY · SCORE · DETERMINISTIC" />
         <Button size="sm" kind="subtle" busy={act.busy} onClick={() => act.run(() => portfolio.scan(reference, actor), { success: (r: any) => `EWS scan ran — ${Array.isArray(r) ? r.length : 0} signal(s)`, reload: signals.reload })}>Run EWS scan</Button>
-        <NavLink to="exceptions" deal={reference} kind="chip">Exceptions · Ticklers</NavLink>
+        <NavLink to="exceptions" deal={reference} kind="chip">Exceptions & Reminders</NavLink>
       </span>}>
         {focusMissing && <Notice kind="warn">Early-warning signal #{focusSignalId} not found on this deal.</Notice>}
         <DataTable id="ws-ews" minimal columns={sigCols} rows={signals.data ?? []} rowKey={(s) => String(s.id)} loading={signals.loading} error={signals.error}

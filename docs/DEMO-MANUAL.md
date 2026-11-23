@@ -1,15 +1,25 @@
 # Helix — quick demo manual (live AI)
 
 **Helix is governed AI for wholesale credit: AI where it helps, humans where regulation demands, deterministic figures throughout.**
-Every screen carries three chips top-right (purple **AI · ADVISORY**, green **HUMAN-GATED**, blue **DETERMINISTIC FIGURES** — shortened to AI / HUMAN / DETERMINISTIC on narrower screens). The demo's job is to show all three working together, with a live model. Navigation follows the lifecycle, in 11 groups: Overview · Counterparties · Originate · Assess · Decide · Document & Disburse · Limits · Monitor · Report · Workflow · Configure & Govern. The deal you pick stays active on every deal screen, and the URL (`#/<screen>/<deal>`) can be shared.
+Every screen carries three chips top-right (purple **AI · ADVISORY**, green **HUMAN-GATED**, blue **DETERMINISTIC FIGURES** — shortened to AI / HUMAN / DETERMINISTIC on narrower screens). The demo's job is to show all three working together, with a live model. Navigation follows the credit lifecycle, in nine groups: Overview · Counterparties · Origination · Credit Analysis · Credit Decision · Documentation & Disbursement · Monitoring · Reports & Operations · Administration. The deal you pick stays active on every deal screen, and the URL (`#/<screen>/<deal>`) can be shared.
 
 **Screen names changed in the redesign**, if you know the older build:
 - **Document Intelligence** was *Doc Intelligence*.
 - **Doc Versions** was *Doc Versions · Stages*.
 - **Book MIS** was *MIS · Reports*.
 - **TAT · Operations Reports** was *TAT · MIS Reports*.
-- **Proposal Commentary** is now a nav entry under Decide.
+- **Proposal Commentary** is now a nav entry under Credit Decision.
 - The Customer Portal is no longer in the nav: it is the external `#/portal?token=` route.
+
+**And in the navigation redesign** (`docs/NAV-REDESIGN.md`): the groups follow the credit lifecycle — *Overview ·
+Counterparties · Origination · Credit Analysis · Credit Decision · Documentation & Disbursement · Monitoring · Reports &
+Operations · Administration* — and plain names replace the acronyms: **Deal Pipeline** (Deals), **In-Principle Notes**
+(IP Notes), **Account Statement Review** (Banking ASR), **RAROC Calculator** (RAROC Cases), **CAD Checklist**
+(CAD · Documentation), **Document Generation / Document Versions** (Doc Generation / Doc Versions), **Security Perfection
+(MOE)** (MOE Perfection), **Disbursement & CPs**, **Deferrals & Conditions (MER)** (Monitoring · MER), **Reviews &
+Renewals (SRM)**, **Visits & Monitoring Reports** (Monitoring Artifacts), **Exceptions & Reminders**, **Queues &
+Delegation**, **Turnaround (TAT) Reports**, **Country FI Review (ICR)**, **Portfolio MIS** (Book MIS). In case
+navigation the module tree is under **All screens ▸**; **+ New deal** and **Quick access** sit at the top of the sidebar.
 
 Risk Lab and Pricing Lab keep their names; renaming them is an open owner decision.
 
@@ -31,7 +41,7 @@ Open the UI, click **Sign in**, and pick a persona. Every screen of the signed-i
 
 The default is `provider: none`. That is fully offline and deterministic: every AI capability falls back to its built-in output, and the badges say so. To use a real model, pick **one** of the two options below.
 
-**A. From the UI (no restart).** Go to **Configure & Govern → LLM Configuration** and set:
+**A. From the UI (no restart).** Go to **Administration → LLM Configuration** and set:
 - Provider: `anthropic`, `openai` or `azure-openai`
 - Base URL, for example `https://api.anthropic.com` or `https://api.openai.com/v1`
 - Model: your provider's model id
@@ -61,19 +71,19 @@ The order follows the lifecycle: onboard the borrower, run due diligence on it, 
 |---|---|---|---|---|---|
 | 0 | **Counterparties → + New** | Upload the incorporation/KYC document to pre-fill the borrower, then create it | The document parser (no model) reads legal name, CIN and address from the document | Reviews the pre-filled form and creates the borrower | The parser pre-fills, a human creates. Full field values are in `docs/demo-case/README.md` step 1 |
 | 1 | **Counterparties** (the *KYC & CDD* and *Screening* tabs), then **Counterparties → Borrower Groups** | Run screening and verify KYC (`compliance.officer`); ask for a group suggestion on the obligor | Screening rationale, model-drafted only when a provider answered (the chip says which). A deterministic matcher proposes a parent group and fuzzy-matched siblings; a configured model adds rationale prose | Compliance signs off KYC; a human tags the group (or doesn't) | Only a human clears screening or creates the group link |
-| 2 | **Originate → Deals → new application** | Create the application for the onboarded borrower | — | The RM creates it and proposes the facilities | Full field values are in `docs/demo-case/README.md` step 2 |
-| 3 | **Originate → Financial Spreading → FinExtract** | Pick the deal, choose the audited statements, **Send to FinExtract** | FinExtract reads every statement line; CPS keeps a snapshot of the figures it maps, each with its page and position | **Adopt as one batch** (pick standalone or consolidated), which drafts an *unconfirmed* spread. A **different person** confirms it | Click a "read from" link: the source page opens with the figure highlighted. The adopter's own confirm is refused. Offline? The panel says so, and Document Intelligence's built-in extraction is the labelled fallback |
-| 3b | **Originate → Document Intelligence** | Upload the GST, bank statement, bureau and term-sheet documents, click Extract | Classifies each document; extracts fields with confidence and the source line | **Confirm** or **Reject** each extraction | "Advisory until an analyst confirms". A document with no text yields a **SYNTHETIC** placeholder marked **NO SOURCE TEXT**: nothing was read, so it drafts no spread |
-| 4 | **Assess → Risk Lab** | Pick a deal → **Governance (RAG)** tab, then **Macro** tab | Statistical RAG band and a macro-stress PD overlay | — | The **GovSplit**: AI advisory on the left, authoritative grade on the right, marked **● GRADE / PD PRESERVED** |
-| 5 | **Assess → Pricing Lab** | Set a target RAROC and run the optimiser; raise a concession | Goal-seeks rate / fee / collateral scenarios | Concession approved at **L1, then L2** by two different people | Pricing of record **PRESERVED**. Try approving your own concession and it is refused (SoD) |
-| 6 | **Decide → Proposal Commentary** (also reachable from the Deal Workspace) | Choose a section, add a hint, **Draft section** | Drafts narrative grounded on the deal's figures, with sources cited | **Approve / Edit / Reject** as a reviewer who is not the drafter | Each entry states whether a model drafted it; only approved text reaches the proposal |
-| 7 | **Decide → Credit Proposal** | **Generate proposal** | Narrative sections | Committee reviews it | Deterministic figures are quoted verbatim |
-| 8 | **Decide → Decision Cockpit**, then **Committee Room** | **Route** as `credit.ops`; on a committee tier, two members vote | — | A committee tier takes **two distinct members** holding the routed authority (on BOARD_COMMITTEE: `cro`, then `demo.user`). The router cannot vote and no member votes twice | The routing record names the decision mode, the DoA pack and version, the rule applied, the routed exposure, and per facility the amount and the FX rate used. The deal routes on its **total**, not one facility (see below) |
-| 9 | **Document & Disburse → Doc Generation** | Pick a template, **Generate document** (e.g. sanction letter) | Drafts from the template and the T&C clause library | **Confirm** locks it to the deal | Every generation is a new version; nothing reaches the deal until confirmed |
-| 10 | **Monitor → Covenants** | Use covenant intelligence on CP free text | Extracts covenant definitions and thresholds | **Confirm** each one, which creates a real covenant | It flags disagreement with the deterministic spread recompute |
+| 2 | **Origination → Deal Pipeline → + New deal** | Create the application for the onboarded borrower | — | The RM creates it and proposes the facilities | Full field values are in `docs/demo-case/README.md` step 2 |
+| 3 | **Credit Analysis → Financial Spreading → FinExtract** | Pick the deal, choose the audited statements, **Send to FinExtract** | FinExtract reads every statement line; CPS keeps a snapshot of the figures it maps, each with its page and position | **Adopt as one batch** (pick standalone or consolidated), which drafts an *unconfirmed* spread. A **different person** confirms it | Click a "read from" link: the source page opens with the figure highlighted. The adopter's own confirm is refused. Offline? The panel says so, and Document Intelligence's built-in extraction is the labelled fallback |
+| 3b | **Credit Analysis → Document Intelligence** | Upload the GST, bank statement, bureau and term-sheet documents, click Extract | Classifies each document; extracts fields with confidence and the source line | **Confirm** or **Reject** each extraction | "Advisory until an analyst confirms". A document with no text yields a **SYNTHETIC** placeholder marked **NO SOURCE TEXT**: nothing was read, so it drafts no spread |
+| 4 | **Credit Analysis → Risk Lab** | Pick a deal → **Governance (RAG)** tab, then **Macro** tab | Statistical RAG band and a macro-stress PD overlay | — | The **GovSplit**: AI advisory on the left, authoritative grade on the right, marked **● GRADE / PD PRESERVED** |
+| 5 | **Credit Analysis → Pricing Lab** | Set a target RAROC and run the optimiser; raise a concession | Goal-seeks rate / fee / collateral scenarios | Concession approved at **L1, then L2** by two different people | Pricing of record **PRESERVED**. Try approving your own concession and it is refused (SoD) |
+| 6 | **Credit Decision → Proposal Commentary** (also reachable from the Deal Workspace) | Choose a section, add a hint, **Draft section** | Drafts narrative grounded on the deal's figures, with sources cited | **Approve / Edit / Reject** as a reviewer who is not the drafter | Each entry states whether a model drafted it; only approved text reaches the proposal |
+| 7 | **Credit Decision → Credit Proposal** | **Generate proposal** | Narrative sections | Committee reviews it | Deterministic figures are quoted verbatim |
+| 8 | **Credit Decision → Decision Cockpit**, then **Committee Room** | **Route** as `credit.ops`; on a committee tier, two members vote | — | A committee tier takes **two distinct members** holding the routed authority (on BOARD_COMMITTEE: `cro`, then `demo.user`). The router cannot vote and no member votes twice | The routing record names the decision mode, the DoA pack and version, the rule applied, the routed exposure, and per facility the amount and the FX rate used. The deal routes on its **total**, not one facility (see below) |
+| 9 | **Documentation & Disbursement → Document Generation** | Pick a template, **Generate document** (e.g. sanction letter) | Drafts from the template and the T&C clause library | **Confirm** locks it to the deal | Every generation is a new version; nothing reaches the deal until confirmed |
+| 10 | **Monitoring → Covenants** | Use covenant intelligence on CP free text | Extracts covenant definitions and thresholds | **Confirm** each one, which creates a real covenant | It flags disagreement with the deterministic spread recompute |
 | 11 | **Counterparties → Client Planning** | **Generate CPT** for an obligor | Drafts client overview, cross-sell and wallet scenarios | RM **Approves** | Rating, capital and pricing are never mutated |
 | 12 | **Credit Intel** (purple button, bottom-right) | "Ask about a deal…" | Grounded, persona-scoped answer | — | Non-binding; it cannot act |
-| 13 | **Configure & Govern → Audit Trail** and **LLM Usage** | Filter to the deal | — | — | Every act is stamped **AI / HUMAN / SYSTEM**, and AI events carry `modelCall=true`. Tokens are shown per capability |
+| 13 | **Administration → Audit Trail** and **LLM Usage** | Filter to the deal | — | — | Every act is stamped **AI / HUMAN / SYSTEM**, and AI events carry `modelCall=true`. Tokens are shown per capability |
 
 **How step 8 routes (deal-total DoA).** The router adds up every main-line facility of record at
 its current amount. Sublimits and interchangeable groups count once, inside their parent. Each
@@ -95,7 +105,7 @@ A tier below committee class is decided by one signatory, and the Committee Room
 label: … · decided by one signatory". `demo.user` as a committee voter is a demo convenience, pending an
 owner decision.
 
-**If you continue past the 15 minutes into CAD** (**Document & Disburse → CAD · Documentation**):
+**If you continue past the 15 minutes into CAD** (**Documentation & Disbursement → CAD Checklist**):
 - `cad.maker` complies the checklist items.
 - **Complete** and **limit-release** need a different named CAD role holder: `demo.user` also holds
   CAD_OPS. Whoever complied an item, or raised the waiver that waived it, is refused (403).
@@ -117,5 +127,5 @@ The audit trail (13) is the closing beat. The earlier "switch a capability off o
   - `SIMULATED_SPREAD` — a spread holding sample (SIMULATED) cells can never be confirmed.
   - `COMMITTEE_CLASS_AMENDMENT` — a committee-class amendment cannot be approved by one signature
     yet.
-- **A screen is empty.** Pick the deal in its *Deal* picker, or open it from **Originate → Deal Workspace**; the active deal then carries into every deal screen (and into the URL).
+- **A screen is empty.** Pick the deal in its *Deal* picker, or open it from **Overview → Deal Workspace**; the active deal then carries into every deal screen (and into the URL).
 - **Reset the demo data.** Run `bash scripts/stop-all.sh && rm -rf data && bash scripts/run-all.sh && python3 scripts/seed_demo_data.py`.

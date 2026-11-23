@@ -8,7 +8,7 @@ import {
 } from "../ui";
 
 /**
- * Shared subject helpers for the Monitor record screens (SRM · Renewals, Monitoring Artifacts,
+ * Shared subject helpers for the Monitor record screens (Reviews & Renewals (SRM), Visits & Monitoring Reports,
  * Escrow Monitoring). A record's subject is chosen from context — a counterparty, a deal, one of a
  * deal's facilities, or its exposure — never typed as free text, and is rendered as a link to the
  * screen that holds it. Imported only by limits-monitoring pages.
@@ -134,7 +134,7 @@ export function SubjectRef({ type, id }: { type?: string | null; id?: string | n
   else if (norm === "OBLIGOR" || norm === "COUNTERPARTY") link = <SubjectLink type="Counterparty" id={id} />;
   else if (norm === "FACILITY") {
     link = (
-      <NavLink to="disbursement" opts={{ focus: `facility:${id}` }} title="Open the facility on Disbursement · CPs">
+      <NavLink to="disbursement" opts={{ focus: `facility:${id}` }} title="Open the facility on Disbursement & CPs">
         <span className="ref">{id}</span>
       </NavLink>
     );

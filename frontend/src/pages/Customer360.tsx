@@ -128,7 +128,7 @@ function CustomerView({ c, reference, ccy, spreadConfirmed }: { c: any; referenc
           {cpRef && <NavLink to="deals" withoutDeal opts={{ filter: `counterparty:${cpRef}` }} kind="chip">Deals</NavLink>}
           {cpRef && <NavLink to="limits" opts={{ cp: cpRef }} kind="chip">Limits</NavLink>}
           {cpRef && <NavLink to="exposures" opts={{ filter: `counterparty:${cpRef}` }} kind="chip">Exposures</NavLink>}
-          <NavLink to="monitoring" deal={reference} kind="chip">Monitoring · MER</NavLink>
+          <NavLink to="monitoring" deal={reference} kind="chip">Deferrals & Conditions (MER)</NavLink>
           <NavLink to="exceptions" deal={reference} kind="chip">Exceptions</NavLink>
           <NavLink to="companyrating" deal={reference} kind="chip">Company Rating</NavLink>
           <NavLink to="covenants" deal={reference} kind="chip">Covenants</NavLink>

@@ -310,7 +310,7 @@ function NotingDetail({ refId, onChange, onClose, onDeal }: {
         <div className="row small">
           {n.cadRequired && <NavLink to="cad" kind="chip">CAD →</NavLink>}
           {n.notingType === "SRM_RENEWAL" && <NavLink to="srm" kind="chip">SRM →</NavLink>}
-          {n.notingType === "SRM_RENEWAL" && <NavLink to="monitoring" kind="chip">Monitoring · MER →</NavLink>}
+          {n.notingType === "SRM_RENEWAL" && <NavLink to="monitoring" kind="chip">Deferrals & Conditions (MER) →</NavLink>}
         </div>
         <span className="muted small">
           Approval requires the routed authority and a different person than the raiser (SoD); CAD authorization requires a

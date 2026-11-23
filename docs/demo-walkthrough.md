@@ -297,7 +297,7 @@ router `credit.ops` cannot vote), and the sanction letter is rendered from the t
 confirm.
 
 **Step 10 — Documents, CAD & sanction. `cad.maker` → `loan.checker`**
-Assess & Decide → **Doc Generation** → generate the **facility agreement** / **sanction letter**
+Documentation & Disbursement → **Document Generation** → generate the **facility agreement** / **sanction letter**
 (clause surgery + **confirm-lock**; **Print** to PDF, or download **Word/Excel**). Run the **CAD**
 checklist + 2-level waiver; **Document Execution** → tag the **signatory matrix** (INTERNAL/CUSTOMER)
 and track SENT → SIGNED → RECEIVED.
@@ -336,7 +336,7 @@ digit grouping** (`3,000,000,000`), not lakh/crore. On upload you can leave *dec
 |---|---|---|---|---|---|
 | **A. Audited financials** | **Doc Intelligence** | select the Deccan Cements app → **Choose file → Upload & extract → Confirm** | `analyst.user` | FINANCIAL_STATEMENT | revenue / ebitda / total_debt / reporting_period / auditor → confirmed extraction → **pull into Financial Spreading** |
 | **B. GST return** | **Doc Intelligence** | same, upload → extract | `analyst.user` | TAX_GST | gstin / annual_turnover → hygiene/turnover cross-check |
-| **C. Bank statement** | **Doc Intelligence** | same | `analyst.user` | BANK_STATEMENT | account_number / average_balance → conduct / Banking ASR |
+| **C. Bank statement** | **Doc Intelligence** | same | `analyst.user` | BANK_STATEMENT | account_number / average_balance → conduct / Account Statement Review |
 | **D. Incorporation / MOA** | **Doc Intelligence** | same | `analyst.user` | MOA_AOA (or KYC_ID) | legal_name / cin → KYC evidence |
 | **E. Facility agreement** | **Doc Intelligence** | same | `analyst.user` | FACILITY_DOC | borrower / facility_amount → docs/limits cross-check |
 | **F. Customer-submitted doc** | **Customer Portal** | paste the RFI token → **Upload document** | *"the customer"* (token, no login) | — (stored, not parsed) | stored in the governed **DMS**, tagged to the RFI thread; visible to `rm.user` in the query timeline |

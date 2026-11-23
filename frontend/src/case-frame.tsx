@@ -36,7 +36,7 @@ import type { CaseStateResult } from "./case-state";
 import { buildViewer, describeStep, firstClause, RULE_DERIVED_LABEL } from "./case-next-action";
 import {
   Badge, Button, Card, CaseFact, DegradedNotice, EntityPicker, GradeBadge, InfoDot, NavLink, Notice, StatusChip,
-  dealPickerItems, figureNode, figureTitle, useDeal, useDeals,
+  dealPickerItems, figureNode, figureTitle, useCanOpen, useDeal, useDeals,
 } from "./ui";
 
 /* ------------------------------------------------------------------ shared helpers */
@@ -435,18 +435,65 @@ function StageTabs({ frame }: { frame: CaseFrameValue }) {
 /* ------------------------------------------------------------------ the sidebar's Case section (§2.2) */
 
 /**
- * The case-mode sidebar block: the active deal, then the five stage items with status dots. Stage items
- * always render; with no deal they open the hub, which shows RequireDeal.
+ * The case-mode sidebar block (docs/NAV-REDESIGN.md §2.1).
+ *  - A case is open: the case's name (the counterparty, then the reference), a control that closes it, and the five
+ *    stage items with their status dots.
+ *  - No case is open: the last cases this person opened (at most three, each opening at its ACTIVE stage through
+ *    ctx.openCase) and a link to the Deal Pipeline — never five stage links that lead to a "pick a deal" screen.
  */
 export function CaseNavSection({ state, activeStage }: { state: CaseStateResult | null; activeStage: StageKey | null }) {
   const ctx = useApp();
   const inScope = useStageScope();
   const { deal } = useDeal();
+  // passive: names for the recent cases when the deal list is already cached; the reference stands in otherwise.
+  const { deals } = useDeals({ passive: true });
+  // The way to a case: the pipeline when the viewer's scope holds it, else the Request hub, whose header carries
+  // the deal picker — never a link the shell would bounce.
+  const pipeline = useCanOpen("deals");
+  const nameOf = (r: string) => deals.find((d) => d?.reference === r)?.counterpartyName as string | undefined;
+  const open = (r: string) => (ctx.openCase ? ctx.openCase(r) : ctx.nav("workspace", r));
+  const close = () => {
+    // On a screen that needs the deal, closing the case returns to My Workspace; elsewhere the screen stays.
+    const c = screenMeta(ctx.view)?.context;
+    if (c === "deal" || c === "record-deal") ctx.nav("home", "");
+    else ctx.setDeal(undefined);
+  };
+  if (!ctx.ref) {
+    const recent = (ctx.recentDeals ?? []).slice(0, 3);
+    return (
+      <div className="nav-case nav-case-none" role="group" aria-label="Case">
+        <div className="nav-case-title">Case</div>
+        <div className="nav-case-head" title="No case is open">No case open</div>
+        {recent.length > 0 && <div className="nav-case-sub">Recent</div>}
+        {recent.map((r) => (
+          <a key={r} className="nav-item nav-recent" href={buildHash("workspace", r)} data-recent={r} title={`Open ${nameOf(r) ?? r} at its current stage`}
+            onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); open(r); }}>
+            <span className="dot" aria-hidden="true" />{" "}
+            <span className="nav-label">{nameOf(r) ?? <span className="mono">{r}</span>}</span>
+          </a>
+        ))}
+        {pipeline ? (
+          <a className="nav-case-find" href={buildHash("deals")} data-view-link="deals"
+            onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); ctx.nav("deals"); }}>
+            Find a deal in the pipeline →
+          </a>
+        ) : (
+          <a className="nav-case-find" href={buildHash("stage-request")} data-view-link="stage-request"
+            onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); ctx.nav("stage-request"); }}>
+            Pick a deal →
+          </a>
+        )}
+      </div>
+    );
+  }
+  const name = deal?.counterpartyName as string | undefined;
   return (
     <div className="nav-case" role="group" aria-label="Case">
       <div className="nav-case-title">Case</div>
-      <div className="nav-case-head" title={ctx.ref ? `${ctx.ref}${deal?.counterpartyName ? ` · ${deal.counterpartyName}` : ""}` : "No deal open"}>
-        {ctx.ref ? <><span className="mono">{ctx.ref}</span>{deal?.counterpartyName && <span className="nav-case-cp"> · {deal.counterpartyName}</span>}</> : "No deal open"}
+      <div className="nav-case-head" title={`${name ? `${name} · ` : ""}${ctx.ref}`}>
+        <span className="nav-case-name">{name ?? <span className="mono">{ctx.ref}</span>}</span>
+        {name && <span className="nav-case-ref mono">{ctx.ref}</span>}
+        <button type="button" className="nav-case-close" aria-label={`Close the case ${ctx.ref}`} title="Close this case" onClick={close}>×</button>
       </div>
       {STAGES.map((st) => {
         const s = state?.state.stages.find((x) => x.key === st.key);
@@ -454,10 +501,10 @@ export function CaseNavSection({ state, activeStage }: { state: CaseStateResult 
         const current = activeStage === st.key && ctx.view !== "home";
         return (
           <CaseLink key={st.key} to={st.hubKey} className={`nav-item nav-stage${current ? " active" : ""}`} current={current ? "page" : undefined}
-            title={`${st.n} ${st.label}`} attrs={{ "data-view": st.hubKey, "data-glyph": String(st.n), "data-stage-status": s?.status ?? (ctx.ref ? "LOADING" : "NO_DEAL") }}>
+            title={`${st.n} ${st.label}`} attrs={{ "data-view": st.hubKey, "data-glyph": String(st.n), "data-stage-status": s?.status ?? "LOADING" }}>
             <span className="nav-stage-n" aria-hidden="true">{st.n}</span>
             <span className="nav-label">{st.label}</span>
-            {ctx.ref && <StageDot s={s} withheld={!scoped} />}
+            <StageDot s={s} withheld={!scoped} />
           </CaseLink>
         );
       })}

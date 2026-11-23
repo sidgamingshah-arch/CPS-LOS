@@ -55,11 +55,13 @@ banner (fictional data, demo logins, the gateway's auth mode as reported).
 ### Two ways to navigate: By case (default for deal workers) and By module
 - **Anyone who works a deal** — rm.user, analyst.user, credit.officer, credit.committee, credit.ops,
   cad.maker, loan.ops, treasury.ops, lie.engineer, demo.user, cro, and the collections roles — signs
-  in **By case** and lands on **My Workspace**. The sidebar reads *My Workspace · Case* (the active
-  deal, then its five stages) *· All modules ▸*. **portfolio.manager**, **compliance.officer**, the
-  rule-pack signers and administrators sign in **By module** (today's sidebar).
+  in **By case** and lands on **My Workspace**. The sidebar reads *+ New deal* (originating roles) *· My
+  Workspace · Quick access* (the two to five screens that role uses daily) *· Case* (the open deal and its
+  five stages; with none open, the last cases opened and *Find a deal in the pipeline →*) *· All screens ▸*.
+  **portfolio.manager**, **compliance.officer**, the rule-pack signers and administrators sign in
+  **By module** (Quick access, then the screen tree).
 - **Every screen path in this script** (*Section → Item*) is the module tree. In case mode it is
-  under **All modules ▸** — the same tree, the same items, nothing removed — or switch with the
+  under **All screens ▸** — the same tree, the same items, nothing removed — or switch with the
   **By case / By module** buttons at the sidebar foot. The choice is remembered **per login**
   (not shared with the next presenter) until **Reset to my role's default**.
 - **To present exactly as before** (module navigation), open the UI with `?nav=modules`, e.g.
@@ -115,9 +117,12 @@ deal) for stages 3–5 and any SPREADING-stage deal from the seeded funnel for s
 4. **Scope is honest.** Sign in as **rm.user** and open Showcase-1's *Documentation & release* stage:
    the status shows, the details do not — "Details are on …, outside your workspace scope". As
    **treasury.ops** on a sanctioned deal with no CAD case the next action reads "You hold the
-   authority …; your workspace scope does not include CAD · Documentation".
-5. **Nothing is lost.** Open **All modules ▸**: the module tree is unchanged, and any screen opened
+   authority …; your workspace scope does not include CAD Checklist".
+5. **Nothing is lost.** Open **All screens ▸**: the module tree is unchanged, and any screen opened
    from it that belongs to a stage opens inside the case.
+6. **A case opens where its work is.** From **Deal Pipeline**, click a sanctioned deal: the case opens
+   on its active stage (e.g. *Documentation & release*), not on a generic workspace, and **Back**
+   returns to the pipeline. Close it with **×** in the sidebar; it is then listed under *Recent*.
 
 *Verified, read-only, by* `node frontend/e2e/case_nav.mjs` (every stage status, pill, readiness row and
 next action against the suite's own re-derivation from the records, per persona), `node frontend/e2e/ui_chains.mjs --nav=case`
@@ -134,7 +139,7 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 1. Customer Onboarding & Auto Data Fetch
 
-- **Screen:** *Originate → Counterparties* (then *Originate → Borrower Groups*).
+- **Screen:** *Counterparties → Counterparties* (then *Counterparties → Borrower Groups*).
 - **Click:** Open the counterparties list; pick **Showcase-1**. Show the KYC status, CDD tier and
   dispositioned screening hits. Then open the **Auto Data Fetch** panel on the obligor and show
   the **credit-bureau** and **CRM** cards.
@@ -148,8 +153,8 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 2. Configurable Workflow & Delegation
 
-- **Screen:** *Overview → My Workspace* (Role Dashboard), plus *Limits & Portfolio → Workflow
-  Tracker* and *TAT · MIS Reports*, and *Configure & Govern → Master Data*.
+- **Screen:** *Overview → My Workspace* (Role Dashboard), plus *Reports & Operations → Workflow
+  Tracker* and *Turnaround (TAT) Reports*, and *Administration → Master Data*.
 - **Click:** Log in as **rm.user** (then **analyst.user**) and open **My Workspace** → *My Tasks*.
   Then open *Master Data* and filter to **ASSIGNMENT_POOL** and **OOO_CALENDAR** to show routing
   is **config-as-data**, not code.
@@ -164,7 +169,7 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 3. Intelligent Document Capture
 
-- **Screen:** *Originate → Doc Intelligence*.
+- **Screen:** *Credit Analysis → Document Intelligence*.
 - **Click:** Select **Showcase-1** (or -2/-3). Show the **extraction** with suggested fields, per-field
   **confidence** and the page or line each was read from, then the flow badge: **PARSER EXTRACTS →
   HUMAN CONFIRMS** on the shipped no-model default, **MODEL-ENHANCED EXTRACTION** when a provider
@@ -178,7 +183,7 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 4. Integration Hub
 
-- **Screen:** *Limits & Portfolio → Downstream Exports* (outbound) and the *Auto Data Fetch*
+- **Screen:** *Reports & Operations → Downstream Exports* (outbound) and the *Auto Data Fetch*
   panel from capability 1 (inbound).
 - **Click:** Open **Downstream Exports** and show the batches for **ERM**, **Finance-GL**, **CPR**
   and **CRILC**. Re-run one to show it returns the **same batch** (idempotent per as-of day).
@@ -190,12 +195,12 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 5. AI-Powered Financial Spreading
 
-- **Screen:** *Originate → Financial Spreading* (and *Originate → Banking ASR*).
+- **Screen:** *Credit Analysis → Financial Spreading* (and *Credit Analysis → Account Statement Review*).
 - **Click:** Open **Financial Spreading** for **Showcase-1**; show the two-period **IND_AS / INR**
   spread with **cell-level provenance** (source document / page) and the engine-computed
-  **ratios and trends**. Then open **Banking ASR** to show the account-conduct review.
+  **ratios and trends**. Then open **Account Statement Review** to show the account-conduct review.
 - **Client sees:** Financials captured with provenance and turned into deterministic ratios,
-  leverage, coverage and DSCR — plus a **Banking ASR** whose conduct metrics (average balance,
+  leverage, coverage and DSCR — plus an **Account Statement Review** whose conduct metrics (average balance,
   utilisation, cheque returns) are hand-computable, with an **advisory AI summary** that leaves
   every metric byte-identical and a human **CONFIRMED** sign-off.
 - **Backed by:** confirmed spreads on every obligor from the SPREADING stage upward; a **Banking
@@ -203,8 +208,8 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 6. Security / Compliance / Audit
 
-- **Screen:** *Configure & Govern → Audit Trail*, *Configure & Govern → AI Governance*, and
-  *Assess & Decide → Conflict of Interest*.
+- **Screen:** *Administration → Audit Trail*, *Administration → AI Governance*, and
+  *Credit Decision → Conflict of Interest*.
 - **Click:** In **Audit Trail**, filter by **actorType = AI**, then **HUMAN**, then **SYSTEM**.
   In **AI Governance**, show the capability toggles. In **Conflict of Interest**, show the
   attestation on **Showcase-1**.
@@ -217,8 +222,8 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 7. GenAI Borrower Summarization
 
-- **Screen:** *Assess & Decide → AI Commentary* and *→ Credit Proposal*; *Limits & Portfolio →
-  Global Cash-flow*; *Originate → Borrower Groups* → group decisioning.
+- **Screen:** *Credit Decision → Proposal Commentary* and *→ Credit Proposal*; *Monitoring →
+  Global Cash-flow*; *Counterparties → Borrower Groups* → group decisioning.
 - **Click:** Open **AI Commentary** for **Showcase-1** and show the drafted *financial commentary*
   section with the **AI drafts → human reviews/confirms** gate. Open **Credit Proposal** to show
   the generated proposal. Then open **Global Cash-flow** for the borrower group and the
@@ -233,7 +238,7 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 8. Explainable AI
 
-- **Screen:** *Assess & Decide → Risk Lab* (the signature screen).
+- **Screen:** *Credit Analysis → Risk Lab* (the signature screen).
 - **Click:** Open **Risk Lab** for **Showcase-1**. Show the **GovSplit**: on the left the AI
   **ADVISORY** statistical **RAG band** with its factor **breakdown**; on the right the
   **AUTHORITATIVE grade** carrying the green **● UNCHANGED** tag. Run/inspect the **macro-impact**
@@ -247,11 +252,11 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 9. Approver Decision Cockpit
 
-- **Screen:** *Assess & Decide* group (Committee Room, Risk Notes, CAM Annexures, Notings, CAD ·
-  Documentation, MOE Perfection) and *Limits & Portfolio* group (Disbursement · CPs, Monitoring ·
-  MER, Monitoring Artifacts, Escrow, Exceptions).
+- **Screen:** *Credit Decision* (Committee Room, CAM Annexures, Notings), *Credit Analysis* (Risk Notes),
+  *Documentation & Disbursement* (CAD Checklist, Security Perfection (MOE), Disbursement & CPs) and
+  *Monitoring* (Deferrals & Conditions (MER), Visits & Monitoring Reports, Escrow Monitoring, Exceptions & Reminders).
 - **Click:** Walk the approver's world:
-  - *Deals* / *Committee Room* — the **DECISIONED** cohort shows a mix of APPROVE / CONDITIONAL /
+  - *Deal Pipeline* / *Committee Room* — the **DECISIONED** cohort shows a mix of APPROVE / CONDITIONAL /
     REFER / DECLINE outcomes with named-human decisions. A committee tier takes **two distinct
     members** (the router cannot vote), and the routing record names the decision mode, the DoA
     pack and rule, and the routed exposure (a decision routed before that record existed says
@@ -259,11 +264,11 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
   - *Risk Notes*, *CAM Annexures*, *Notings* — governed records driven to **APPROVED** on each
     showcase obligor (DRAFT → SUBMITTED → REVIEWED → APPROVED, SoD at each gate).
   - *Supply-Chain Finance* — an approved anchor programme with eligible/ineligible spokes.
-  - *IP Notes* — an approved in-principle note.
-  - *MOE Perfection* — a security-perfection case driven to **COMPLETED** through role-gated steps.
-  - *CAD · Documentation* + *Disbursement · CPs* — the golden deal's CAD case (with a 2-level
+  - *In-Principle Notes* — an approved in-principle note.
+  - *Security Perfection (MOE)* — a security-perfection case driven to **COMPLETED** through role-gated steps.
+  - *CAD Checklist* + *Disbursement & CPs* — the golden deal's CAD case (with a 2-level
     waiver), CP register cleared, and a **drawdown released** by three distinct humans.
-  - *Monitoring · MER*, *Monitoring Artifacts*, *Escrow*, *Exceptions* — a materialised MER
+  - *Deferrals & Conditions (MER)*, *Visits & Monitoring Reports*, *Escrow Monitoring*, *Exceptions & Reminders* — a materialised MER
     register, approved call memos, an escrow budget-vs-actual RAG, and an open exception/tickler.
 - **Client sees:** A complete approver cockpit where nothing dead-ends on an empty state — every
   governed artifact is mid-flight or approved, with SoD, DoA routing and maker-checker visible.
@@ -273,8 +278,8 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 10. Demo-Ready Data
 
-- **Screen:** *Overview → Portfolio Dashboard*, *Limits & Portfolio → MIS · Reports* and
-  *→ Customer-360*.
+- **Screen:** *Overview → Portfolio Dashboard*, *Reports & Operations → Portfolio MIS* and
+  *Monitoring → Customer-360*.
 - **Click:** Open the **Portfolio Dashboard** and **MIS** to show the aggregate book; open
   **Customer-360** for **Showcase-1** to show one obligor's full 360 (exposure, rating, artifacts).
 - **Client sees:** A believable, fully-populated India wholesale book — 100+ obligors across every
@@ -294,11 +299,11 @@ diligence, open the application, then extract and spread its documents.
 2. **Counterparties → Showcase-1 → Auto Data Fetch** — onboarding + bureau/CRM pull (cap. 1, 4-in).
 3. **Counterparties → KYC / screening**, then **Borrower Groups** — due diligence and the group
    suggestion a human tags (cap. 1).
-4. **Deals → Showcase-1's application** (Deal Workspace) — the deal the documents attach to.
-5. **Doc Intelligence** (and FinExtract on Financial Spreading) — the extraction a human confirms (cap. 3).
-6. **Financial Spreading** + **Banking ASR** — provenance + deterministic ratios (cap. 5).
+4. **Deal Pipeline → Showcase-1's application** — the case the documents attach to (By module: the Deal Workspace).
+5. **Document Intelligence** (and FinExtract on Financial Spreading) — the extraction a human confirms (cap. 3).
+6. **Financial Spreading** + **Account Statement Review** — provenance + deterministic ratios (cap. 5).
 7. **Risk Lab** — the AI-ADVISORY ↔ AUTHORITATIVE-UNCHANGED split (cap. 8). *This is the money shot.*
-8. **AI Commentary → Credit Proposal** — GenAI writes the prose, not the numbers (cap. 7).
+8. **Proposal Commentary → Credit Proposal** — GenAI writes the prose, not the numbers (cap. 7).
 9. **My Workspace** (as rm.user) → **Workflow Tracker** — tasks + delegation (cap. 2). The engine
    view is not yet driven by domain events, so the Deal Workspace shows no engine stage or SLA.
 10. **Committee Room / CAD / Disbursement / Monitoring** — the approver cockpit (cap. 9).

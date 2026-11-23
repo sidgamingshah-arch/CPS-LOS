@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Book MIS correlation-stressed concentration (POST, a scenario) in the new shape, plus element shots of the
+ * Portfolio MIS correlation-stressed concentration (POST, a scenario) in the new shape, plus element shots of the
  * main book cards at 390 px for review (needs $BOOK_FIXTURES from build_fixtures.py).
  *   E2E_BASE_URL=http://127.0.0.1:5194 node frontend/e2e/book_currency/mis_stress.mjs
  */
@@ -50,7 +50,7 @@ for (const set of ["mixed", "unavail", "legacy"]) {
       return body ? r.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) }) : r.continue();
     });
     await login(page);
-    await gotoView(page, "mis", "Book MIS");
+    await gotoView(page, "mis", "Portfolio MIS");
     const card = page.locator(".content .card", { has: page.locator("h3", { hasText: "Correlation-stressed concentration" }) });
     await card.waitFor({ timeout: 15000 });
     const sel = card.locator("select").first();

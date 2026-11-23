@@ -351,8 +351,8 @@ Three pages crash on a failed fetch (Cad:104-106, Perfection:114-116, Execution:
 | Model answer confirm | **Confirm model answers** (Risk Lab Model tab and Rating Questionnaire) | Confirm model / Confirm questionnaire |
 | Days on book | **Days on book** | Pipeline ageing (Dashboard:192) |
 | RAG | Risk Lab only: **RAG band (advisory)** | RAG on Escrow; there it is "Budget variance band" |
-| Report screens | **Book MIS**, **TAT · Operations Reports** | two "MIS" entries (App.tsx:188,196) |
-| Exceptions | **Exceptions · Ticklers** (cross-module rollup) vs **Monitoring · MER** (deferrals & renewals) | — |
+| Report screens | **Portfolio MIS**, **Turnaround (TAT) Reports** | two "MIS" entries (App.tsx:188,196); Book MIS |
+| Exceptions | **Exceptions & Reminders** (cross-module rollup) vs **Deferrals & Conditions (MER)** (deferred documents, conditions & renewals) | Exceptions · Ticklers, Monitoring · MER |
 | Portal | **Counterparty portal** | Customer Portal, Secure Portal, Customer / vendor Portal |
 | Create | "+ New <thing>" (ASCII +) for the full form; "Quick create" for QuickCreate | ＋ (full-width), New counterparty without + |
 | Governance key | **Capability** | agent, tag (LlmUsage, LlmConfig:192) |
@@ -361,37 +361,43 @@ Three pages crash on a failed fetch (Cad:104-106, Perfection:114-116, Execution:
 | Copilot | **Credit Intel** everywhere | Conversational Credit Intel, assistant, copilot |
 | Abbreviations | Acknowledge, False positive | Ack, False+ |
 | The five case stages (nav labels and hub titles) | **Request & structure · Evidence & appraisal · Review & sanction · Documentation & release · Monitoring** | Intake, Origination stage, Workflow stage (the engine's stage names are not the case's) |
-| Case-navigator words | **Next action**, **Waiting on <role>**, **Case readiness** (Request definition · Financial verification · Sanction · Facility release), **All modules**, **By case / By module**, **Switch deal**, **Full case file →** | Next best action, NBA, Pending with, Checklist score |
+| Case-navigator words | **Next action**, **Waiting on <role>**, **Case readiness** (Request definition · Financial verification · Sanction · Facility release), **All screens**, **Quick access**, **No case open**, **+ New deal**, **By case / By module**, **Switch deal**, **Full case file →** | Next best action, NBA, Pending with, Checklist score |
 | The stored deal status in the case head | **Deal status (origination)** <STATUS> | Application: <STATUS>, Stage (it is never the case pill) |
 
 ---
 
 ## 12. Navigation IA
 
-Groups follow the lifecycle. Every item keeps its **legacy role-scope group** (role-scope.ts and the ROLE_WORKSPACE master records are keyed by the old titles), so the RBAC-shaped nav does not change while the display moves. Appended push-blocks (App.tsx:226-363) are folded into one registry literal (`frontend/src/screens.ts`).
+Groups follow the credit lifecycle (docs/NAV-REDESIGN.md). Every item keeps its **legacy role-scope group** (role-scope.ts and the ROLE_WORKSPACE master records are keyed by the old titles), so the RBAC-shaped nav does not change while the display moves. The registry is one literal (`frontend/src/screens.ts`); its `DISPLAY_GROUPS` order is the sidebar's.
 
-**Access decision (critic 34).** Deal Workspace and Proposal Commentary are always allowed (legacy scopeGroup `Overview`), exactly as they were reachable before as non-nav routes — nobody loses access. So for a role-scoped persona: *new nav keys = previous keys − {portal} ∪ {workspace, commentary}*. The portal leaves the nav (external shell).
+**Access decisions.** Deal Workspace is always allowed (legacy scopeGroup `Overview`). Proposal Commentary is scoped to the credit roles (`Assess & Decide`) with the RM and RM head keeping it as an item, so a portfolio, compliance, loan / treasury ops or LIE identity no longer meets a lone "Proposal Commentary". The Deal Pipeline joins the CREDIT_OFFICER, CREDIT_COMMITTEE, CAD_OPS and LEGAL scopes (owner default, reversible): the list is how a case worker finds a case; it is a read, originating stays refused to those roles, and the pipeline's **+ New deal** is a `GateButton` stating why. Each change is stated in `e2e/fixtures/nav-baseline.json` deltas (`add` / `remove`), which the sweep's M1 applies.
 
-1. **Overview**: My Workspace · Portfolio Dashboard · Credit Intel
-2. **Counterparties**: Counterparties · Borrower Groups · Client Planning · Source Feeds · IP Notes
-3. **Originate**: Deal Workspace (new nav item) · Deals · Deal Structuring · Financial Spreading · Document Intelligence · Banking ASR · Collateral Journey · Supply-Chain Finance · Syndication · Syndication IM
-4. **Assess**: Risk Lab · Rating Questionnaire · Rating Modifiers · Projections · Risk Notes · Pricing Lab · RAROC Cases
-5. **Decide**: Credit Proposal · Proposal Commentary (new nav item) · CAM Annexures · Document Compare · Decision Cockpit · Committee Room · Conflict of Interest · Notings
-6. **Document & Disburse**: CAD · Documentation · Doc Generation · Doc Versions · Document Execution · MOE Perfection · Disbursement · CPs · Drawing Power
-7. **Limits**: Limits · Country ICR Review
-8. **Monitor**: Monitoring · MER · Covenants · SRM · Renewals · Monitoring Artifacts · Escrow Monitoring · Exceptions · Ticklers · Customer-360 · Exposures · Global Cash-flow
-9. **Report**: Book MIS · Ad-hoc Reports · Rating Transitions · Company Rating · RAROC Roll-ups · Downstream Exports
-10. **Workflow**: Delegation · Casework · Workflow Tracker · TAT · Operations Reports
-11. **Configure & Govern**: Jurisdictions & Rule Packs · Calibration Impact Preview · Master Data · Borrower Profile Policy · Model Builder · Formula Builder · Approval Rules · AI Governance · LLM Configuration · LLM Usage · Integration Hub · Notifications · Audit Trail
+1. **Overview**: My Workspace · Portfolio Dashboard · Deal Workspace · Credit Intel · Queues & Delegation
+2. **Counterparties**: Counterparties · Borrower Groups · Client Planning · Source Feeds · In-Principle Notes
+3. **Origination**: Deal Pipeline · Deal Structuring · Collateral Journey · Supply-Chain Finance · Syndication · Syndication IM
+4. **Credit Analysis**: Financial Spreading · Document Intelligence · Account Statement Review · Risk Lab · Rating Questionnaire · Rating Modifiers · Projections · Pricing Lab · RAROC Calculator · Risk Notes
+5. **Credit Decision**: Decision Cockpit · Committee Room · Credit Proposal · Proposal Commentary · CAM Annexures · Conflict of Interest · Document Compare · Notings
+6. **Documentation & Disbursement**: CAD Checklist · Document Generation · Document Versions · Document Execution · Security Perfection (MOE) · Disbursement & CPs · Drawing Power · Limits · Country FI Review (ICR)
+7. **Monitoring**: Covenants · Deferrals & Conditions (MER) · Exceptions & Reminders · Reviews & Renewals (SRM) · Visits & Monitoring Reports · Escrow Monitoring · Customer-360 · Exposures · Global Cash-flow
+8. **Reports & Operations**: Portfolio MIS · Ad-hoc Reports · Rating Transitions · Company Rating · RAROC Roll-ups · Turnaround (TAT) Reports · Workflow Tracker · Downstream Exports
+9. **Administration**: Jurisdictions & Rule Packs · Calibration Impact Preview · Master Data · Borrower Profile Policy · Model Builder · Formula Builder · Approval Rules · AI Governance · LLM Configuration · LLM Usage · Integration Hub · Notifications · Audit Trail
 
-Non-nav routes: `portal` (token link, external shell) and `notfound`. Overview and the active group are expanded by default; the rest are collapsed. Nav labels are the page titles; card titles never restate them.
+Non-nav routes: `portal` (token link, external shell) and `notfound`. Overview and the active group are expanded by default; the rest are collapsed (a group the person opened or closed keeps that choice). Nav labels are the page titles; card titles never restate them. A label is a plain name a new analyst can read: an acronym only in parentheses after the words it stands for, never a "·" breadcrumb.
+
+**Above the tree, in both modes:**
+- **+ New deal** (`button.nav-new-deal`, `nav("deals", …, { focus: "create" })`) for the holders of an originating role — `mayOriginate` mirrors helix-common `ProtectedAction.ORIGINATE` (RM, RM_HEAD, ANALYST, CREDIT_OPS); a hint, the server decides.
+- **Quick access** (`div.nav-quick[role=group]`, its links `a.nav-item.nav-quick-item[data-view]`, OUTSIDE every `.nav-group`): `quickAccessKeys` — the held roles in landing precedence, each contributing its own desk (`ROLE_QUICK`) then its lane's shortcuts (`LANE_QUICK`) — filtered by `canOpen` exactly like the tree, at most five. A shortcut never widens scope.
 
 ### 12.1 Case navigator (two navigation modes)
 
-- **Case mode** (the default for anyone working a deal: RELATIONSHIP / CREDIT / RISK / CAD lanes, and COLLECTIONS_OPS / COLLECTIONS_HEAD) — the sidebar is **My Workspace** · **Case** (the active deal, then the five stage items `a.nav-item.nav-stage[data-view=stage-*][data-stage-status]` with status dots that never rely on colour alone) · **All modules ▸** (`button.nav-all-modules`: today's tree, unchanged — same canOpen filter, per-group collapse, hrefs) · the mode toggle **By case / By module** (`.nav-mode`, `aria-pressed`) with **Reset to my role's default** while an explicit choice is stored. **Module mode** is today's sidebar plus the toggle and nothing else.
+- **Case mode** (the default for anyone working a deal: RELATIONSHIP / CREDIT / RISK / CAD lanes, and COLLECTIONS_OPS / COLLECTIONS_HEAD) — the sidebar is **+ New deal** (when shown) · **My Workspace** · **Quick access** · **Case** · **All screens ▸** · the mode toggle **By case / By module** (`.nav-mode`, `aria-pressed`) with **Reset to my role's default** while an explicit choice is stored. **Module mode** is + New deal · Quick access · the tree · the toggle.
+- **The Case section.** With a case open: `.nav-case-head` names it (counterparty, mono ref, `title` holding the ref) with a close button `button.nav-case-close` (× — on a deal screen it returns to My Workspace with no case open; elsewhere it only clears the deal), then the five stage items `a.nav-item.nav-stage[data-view=stage-*][data-stage-status]` with status dots that never rely on colour alone. With **no case open** it never lists the stages (five links to a "pick a deal" screen): `.nav-case.nav-case-none` says **No case open**, lists up to three recent cases (`a.nav-item.nav-recent[data-recent]`, no `data-view`) and offers the way to one — **Find a deal in the pipeline →** (`a.nav-case-find[data-view-link=deals]`) when the viewer can open the pipeline, else **Pick a deal →** to the Request hub, whose header carries the deal picker. Never a link the shell would bounce.
+- **All screens ▸** (`button.nav-all-modules`, `#nav-all-modules-tree`: today's module tree, unchanged — same canOpen filter, per-group collapse, hrefs) follows the person's own stored choice, **collapsed** when never chosen. It **reveals itself** (without storing anything) while the open screen lives only in the index — not My Workspace, a quick-access item or a stage hub — so the sidebar always shows where you are; closing it there holds for that screen.
+- **Opening a case lands where its work is.** `ctx.openCase(ref)` (a Deals row, a new or quick-created deal, a recent case) opens, in case mode, the stage hub of the case's ACTIVE stage as the case rules derive it (`caseState.state.active`, never guessed from the deal status): the shell opens the Request hub, waits for the case state to settle (`!loading`), and jumps with `nav(hub, ref, { replace: true })` — the jump REPLACES the history entry, so Back returns to the list. The jump is dropped when the person moved on first (another screen, deal or stage). Module mode opens the Deal Workspace.
 - **`JOURNEY` (`frontend/src/case-stages.ts`) is binding**: every registry key has exactly one place — a stage, `mywork` (home, deals, casework), `modules` (book, analytics, configuration, administration) or `shell` (portal, notfound) — and every stage tab's place is its stage (Deal Workspace is case-wide, the last tab of every stage). Lint `journey-place` enforces it. The 39 stage-mapped screens render inside the case frame in case mode; the five hubs are always framed; nothing else is.
-- **No screen becomes unreachable**: All modules is today's tree; a stage's tabs are filtered by `canOpen`; hubs use scopeGroup Overview (always openable). No role gains a screen through the case navigator (the one owner default — Disbursement · CPs in the CREDIT_OFFICER and CREDIT_OPS scopes — is a role-scope change, stated in `e2e/fixtures/nav-baseline.json` deltas).
+- **No screen becomes unreachable**: All screens is today's tree; a stage's tabs are filtered by `canOpen`; hubs use scopeGroup Overview (always openable). No role gains a screen through the case navigator; the owner-default scope changes (Disbursement & CPs for CREDIT_OFFICER / CREDIT_OPS; the Deal Pipeline for the credit, CAD and legal roles) are role-scope changes, stated in `e2e/fixtures/nav-baseline.json` deltas.
 - **Out-of-scope stages are status-only**: a stage none of whose tabs the viewer can open shows the status word and "Waiting on <role>" only — counts, amounts, item names and record ids are withheld with "Details are on <screens>, outside your workspace scope" (`data-withheld="true"`), and the hub's stage summary renders one Notice.
+- **The landing carries no implementation notes.** A statement of how far a control is applied lives where it is configured (FIELD_ACCESS's configuration-only note is on its Master Data type), never on every user's My Workspace.
 
 ---
 
@@ -420,7 +426,7 @@ Non-nav routes: `portal` (token link, external shell) and `notfound`. Overview a
   | Prior-charge finding, pending revaluation | Collateral Journey `holding:` |
   | Pending master approval | owning screen (`routeForMaster`) |
   | Pending noting / pricing exception | Notings / Pricing Lab focus |
-  | Sanction letter draft | Doc Generation `doc:` |
+  | Sanction letter draft | Document Generation `doc:` |
   | MER item | Monitoring `item:` |
   | SLA breach / committee gate blocked | Workflow Tracker `stage:` |
   | Stage notification failed | Notifications |
@@ -438,7 +444,7 @@ Non-nav routes: `portal` (token link, external shell) and `notfound`. Overview a
   - Groups ↔ Global Cash-flow ↔ Projections `tab:consolidated`
   - Spreading → Risk Lab → Pricing Lab → Credit Proposal → Decision Cockpit ↔ Committee Room ↔ Conflict of Interest
   - Structuring ↔ Syndication ↔ Syndication IM
-  - Doc Generation → Document Execution → Doc Versions → Document Compare
+  - Document Generation → Document Execution → Document Versions → Document Compare
   - CAD → Disbursement → Limits
   - Monitoring ↔ SRM ↔ Notings
   - Risk Lab Model tab ↔ Rating Questionnaire
@@ -549,7 +555,7 @@ This is the API **as landed** by the foundation unit (it supersedes `foundationU
 | `isSyndicatedDeal(d, refs?)`, `SYNDICATED_LABEL` | `structureType === "SYNDICATION"` on the object, else membership of `refs` (see `useSyndicatedDeals`) |
 | `CODE_DOMAINS`, `CodeDomain` | the seeded CODE_VALUE domains (§9.1) |
 
-Renames: Doc Intelligence → **Document Intelligence**, MIS · Reports → **Book MIS**, TAT · MIS Reports → **TAT · Operations Reports**, Doc Versions · Stages → **Doc Versions**; Customer Portal leaves the nav; `commentary` is the nav item **Proposal Commentary**.
+Renames: Doc Intelligence → **Document Intelligence**, MIS · Reports → **Book MIS**, TAT · MIS Reports → **TAT · Operations Reports**, Doc Versions · Stages → **Doc Versions**; Customer Portal leaves the nav; `commentary` is the nav item **Proposal Commentary**. Then (docs/NAV-REDESIGN.md §2.2): Deals → **Deal Pipeline**, IP Notes → **In-Principle Notes**, Banking ASR → **Account Statement Review**, RAROC Cases → **RAROC Calculator**, CAD · Documentation → **CAD Checklist**, Doc Generation → **Document Generation**, Doc Versions → **Document Versions**, MOE Perfection → **Security Perfection (MOE)**, Disbursement · CPs → **Disbursement & CPs**, Monitoring · MER → **Deferrals & Conditions (MER)**, SRM · Renewals → **Reviews & Renewals (SRM)**, Monitoring Artifacts → **Visits & Monitoring Reports**, Exceptions · Ticklers → **Exceptions & Reminders**, Delegation · Casework → **Queues & Delegation**, TAT · Operations Reports → **Turnaround (TAT) Reports**, Country ICR Review → **Country FI Review (ICR)**, Book MIS → **Portfolio MIS**.
 
 ### 16.2 `app-context.tsx` — the context
 

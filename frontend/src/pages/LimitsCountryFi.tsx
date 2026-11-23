@@ -129,7 +129,7 @@ function CountryDetail({ country, onEdit, reloadKey }: { country: string; onEdit
               ["Status", <StatusChip key="s" status={v.status} />],
               ["External rating", v.externalRating ?? "—"],
               ["Currency", v.currency],
-              ...(canIcr ? [["FI review", <NavLink key="icr" to="icrcountry" kind="chip">Country ICR Review →</NavLink>] as [React.ReactNode, React.ReactNode]] : []),
+              ...(canIcr ? [["FI review", <NavLink key="icr" to="icrcountry" kind="chip">Country FI Review (ICR) →</NavLink>] as [React.ReactNode, React.ReactNode]] : []),
             ]} />
             <div className="row">
               <Button kind="ghost" onClick={() => onEdit({ country, overallLimit: v.overallLimit, currency: v.currency, externalRating: v.externalRating })}>

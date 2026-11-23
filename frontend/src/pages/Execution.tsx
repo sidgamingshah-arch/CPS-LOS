@@ -69,7 +69,7 @@ export default function Execution() {
       <PageHeader lanes={["human", "det"]} context="deal"
         actions={<>
           <GateButton allowed={!!ref} reason={ref ? null : "Pick a deal first"} onClick={() => { setTab("deal"); setBuilding(true); }}>+ Build package</GateButton>
-          <NavLink to="docversions" kind="chip">Doc Versions →</NavLink>
+          <NavLink to="docversions" kind="chip">Document Versions →</NavLink>
         </>} />
       <DealInboxTabs active={tab} onChange={setTab} count={inbox.data ? openPackages.length : null} />
       {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
@@ -166,7 +166,7 @@ function BuildPackage({ dealRef, onClose, onDone }: { dealRef: string; onClose: 
         <Button busy={busy} disabled={chosen.length === 0} onClick={submit}>Open package ({chosen.length})</Button>
       </>}>
       <AsyncState q={docList} what="generated documents" isEmpty={(d) => (d ?? []).length === 0}
-        empty={{ title: "No generated documents on this deal", sub: "Generate and confirm them first.", action: <NavLink to="docgen">Doc Generation →</NavLink> }}>
+        empty={{ title: "No generated documents on this deal", sub: "Generate and confirm them first.", action: <NavLink to="docgen">Document Generation →</NavLink> }}>
         {(rows) => (
           <>
             <Notice kind="info">Only a CONFIRMED or ISSUED document can be enrolled — its confirm-lock is the gate.</Notice>
@@ -234,8 +234,8 @@ function PackageDetail({ execRef, onChange }: { execRef: string; onChange: () =>
               </div>
               {p.status === "COMPLETED" && (
                 <Notice kind="ok" title="Execution complete">
-                  Every document is received or waived. Next: <NavLink to="cad">CAD · Documentation →</NavLink>{" "}
-                  <NavLink to="disbursement">Disbursement · CPs →</NavLink>
+                  Every document is received or waived. Next: <NavLink to="cad">CAD Checklist →</NavLink>{" "}
+                  <NavLink to="disbursement">Disbursement & CPs →</NavLink>
                 </Notice>
               )}
               {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}

@@ -10,7 +10,7 @@
  * from $BOOK_FIXTURES/<set>.json (default <tmp>/helix-book-fixtures; built by build_fixtures.py from the live
  * regression book in the portfolio-service book-currency shape); everything else goes to the live gateway.
  * Screenshots go to $BOOK_SHOTS (default <tmp>/helix-book-screens). Exit 1 on any failed check. Per set and width, it opens Portfolio
- * Dashboard, Book MIS, Rating Transitions, Customer-360 (an AED deal), Credit Proposal (its peers, AED) and
+ * Dashboard, Portfolio MIS, Rating Transitions, Customer-360 (an AED deal), Credit Proposal (its peers, AED) and
  * Risk Lab (an ad-hoc peer subject with no currency), asserts the rendered currency truth, and screenshots.
  */
 import fs from "fs";
@@ -162,8 +162,8 @@ for (const set of SETS) {
       check(`${tag} dashboard: one basis chip per card (the corner's, not repeated on the basis line)`, titles.every((t) => n[t] === 1), JSON.stringify(n));
     }
 
-    // ---------------- Book MIS
-    await gotoView(page, "mis", "Book MIS");
+    // ---------------- Portfolio MIS
+    await gotoView(page, "mis", "Portfolio MIS");
     const mseg = await waitCard(page, "Composition by segment", "EAD");
     const mecl = await waitCard(page, "ECL by stage × jurisdiction", "Stage 1");
     const mconc = await waitCard(page, "Multi-dimensional concentration", "Dimension");

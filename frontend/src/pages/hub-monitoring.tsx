@@ -176,7 +176,7 @@ export function ObligationsCard({ reference, cs }: { reference: string; cs: Case
         </Panel>
 
         <div className="small muted">
-          Book-wide RAROC tracking is on <NavLink showDisabled to="rarocrollup" withoutDeal>RAROC Roll-ups</NavLink> (All modules).
+          Book-wide RAROC tracking is on <NavLink showDisabled to="rarocrollup" withoutDeal>RAROC Roll-ups</NavLink> (All screens).
         </div>
       </div>
     </Card>

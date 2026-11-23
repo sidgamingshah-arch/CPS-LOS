@@ -10,7 +10,7 @@ import {
 } from "../ui";
 
 /**
- * MOE Perfection (contract §2.4: a record-deal screen). Steps are materialised from the
+ * Security Perfection (MOE) — contract §2.4: a record-deal screen. Steps are materialised from the
  * CHECKLIST_MASTER PERFECTION_MOE row (title search → legal opinion → valuation → MOE execution →
  * MOE vetting → CERSAI filing). Each step is completed or waived by an actor who HOLDS its owner
  * role (resolved server-side from ACTOR_ROLE — the declared role is a hint the server never
@@ -256,7 +256,7 @@ function CaseDetail({ perfRef, counterpartyRef, onChange }: { perfRef: string; c
               <div className="row mt-8 small">
                 <span>Subject {subjectNode}</span>
                 {c.applicationRef && <span>Deal <SubjectLink type="Application" id={c.applicationRef} deal={c.applicationRef} /></span>}
-                <NavLink to="cad">CAD · Documentation →</NavLink>
+                <NavLink to="cad">CAD Checklist →</NavLink>
               </div>
               {vendors.error && <DegradedNotice source="Vendor master" error={vendors.error}>vendor RFQs cannot be raised</DegradedNotice>}
               <div className="mt-8">

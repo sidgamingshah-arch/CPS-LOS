@@ -16,7 +16,7 @@ import { ReleaseStatusBlock, releaseGatesUtilisation, releaseMeaning, releasePos
 import { cadCompleteConsequence, limitReleaseConsequence } from "./gate-consequence";
 
 /**
- * CAD · Documentation (contract §2.4: a record-deal screen). The header carries the deal; the body
+ * CAD Checklist (contract §2.4: a record-deal screen). The header carries the deal; the body
  * shows that deal's CAD case (auto-selected when it has one) with Tabs "This deal | CAD inbox".
  * Comply / waive / deviation per item with the server's two-level SoD, complete, then the
  * limit-release trigger with explicit human attestations. Nothing here is pre-filled for the human.
@@ -436,7 +436,7 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
                 // release status below — never asserted from the case status alone.
                 <Notice kind="ok" title="CAD limit release recorded">
                   The CAD case is LIMIT_RELEASED. <NavLink to="limits" opts={deal?.counterpartyRef ? { cp: deal.counterpartyRef } : undefined} showDisabled>Open Limits →</NavLink>{" "}
-                  <NavLink to="disbursement" showDisabled>Disbursement · CPs →</NavLink>
+                  <NavLink to="disbursement" showDisabled>Disbursement & CPs →</NavLink>
                 </Notice>
               )}
               {c.applicationRef && (
@@ -447,7 +447,7 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
                   ? "On release a LIMIT_RELEASE_TRIGGER event feeds limit-service; this deal's SANCTIONED nodes are usable only once limit-service records them released (the status above)."
                   : "On release a LIMIT_RELEASE_TRIGGER event is recorded for the audit trail; utilisation of this deal is not gated by it (the status above)."}{" "}
                 Building the monitoring register carries deferred documents and renewals (insurance, valuation, annual review) into{" "}
-                <NavLink to="monitoring" showDisabled>Monitoring · MER</NavLink>.
+                <NavLink to="monitoring" showDisabled>Deferrals & Conditions (MER)</NavLink>.
               </div>
               {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
             </Card>

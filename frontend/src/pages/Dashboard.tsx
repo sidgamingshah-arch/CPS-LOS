@@ -38,7 +38,7 @@ export default function Dashboard() {
     summary.reload(); watch.reload(); stress.reload(); dash.reload(); p360.reload(); book.reload();
     conc.reload(); multi.reload();
   };
-  // Portfolio Dashboard is open to every role, but Exposures / Book MIS are Portfolio-scoped: a drill
+  // Portfolio Dashboard is open to every role, but Exposures / Portfolio MIS are Portfolio-scoped: a drill
   // the identity cannot open renders as a plain figure (never a click the scope guard bounces).
   const canExposures = useCanOpen("exposures");
   const canMis = useCanOpen("mis");
@@ -167,7 +167,7 @@ export default function Dashboard() {
 
       <Card title="Multi-dimensional concentration"
         sub={multi.data
-          ? `${multi.data.dimensionCount ?? multi.data.dimensions?.length ?? 0} dimensions · ${multi.data.totalBreaches ?? 0} breach(es) · thresholds from the ${jur} CONCENTRATION_LIMITS pack. The full drill-down is on Book MIS.`
+          ? `${multi.data.dimensionCount ?? multi.data.dimensions?.length ?? 0} dimensions · ${multi.data.totalBreaches ?? 0} breach(es) · thresholds from the ${jur} CONCENTRATION_LIMITS pack. The full drill-down is on Portfolio MIS.`
           : "Thresholds from the selected jurisdiction's CONCENTRATION_LIMITS pack."}
         right={<span className="row gap-6"><DeterministicBadge />{multi.data && <BookBasisChip t={limitTruth(multi.data)} />}</span>}>
         <AsyncState q={multi} what="multi-dimensional concentration"
@@ -179,7 +179,7 @@ export default function Dashboard() {
               <MultiDimTable dims={m.dimensions} onPick={canMis ? () => nav("mis") : undefined} />
               <ExcludedExposures t={limitTruth(m)} />
               <BookWarnings t={limitTruth(m)} />
-              <div className="row mt-12"><NavLink to="mis" kind="chip">Full concentration view on Book MIS</NavLink></div>
+              <div className="row mt-12"><NavLink to="mis" kind="chip">Full concentration view on Portfolio MIS</NavLink></div>
             </>
           )}
         </AsyncState>
@@ -204,7 +204,7 @@ export default function Dashboard() {
             );
           }}
         </AsyncState>
-        <div className="row mt-12"><NavLink to="mis" kind="chip">Correlation stress on Book MIS</NavLink></div>
+        <div className="row mt-12"><NavLink to="mis" kind="chip">Correlation stress on Portfolio MIS</NavLink></div>
       </Card>
     </div>
   );

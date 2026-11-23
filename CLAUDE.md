@@ -317,7 +317,7 @@ When adding a new screen, reuse these primitives from `frontend/src/ui.tsx`:
   authoritative grade); reuse it whenever an AI output should sit next to an unchanged
   source-of-record value.
 - `GovFlow({ai, human, note})` — an inline "AI EXTRACTS → HUMAN CONFIRMS" flow badge for
-  suggest/confirm screens (Doc Intelligence / Doc Generation / AI Commentary).
+  suggest/confirm screens (Document Intelligence / Document Generation / Proposal Commentary).
 - `gov-banner` (CSS class) — a dark hero banner with the one-line governance message
   for a screen (used at the top of Risk Lab and Pricing Lab). Use sparingly — one per page.
 
@@ -332,7 +332,7 @@ output's provenance comes from the object's own flag via `ProvenanceBadge` / `Go
 (`modelDrafted` true / false), and with no flag the honest third state is **PROVENANCE NOT STATED**.
 Screens and navigation come from the registry in `frontend/src/screens.ts`.
 
-**Case navigator** (`docs/CASE-NAV-PLAN.md`; contract §12.1 / §17): two navigation modes, **By case** (the default for deal workers: My Workspace, five stage hubs `#/stage-*`, a case frame with stage bar, Next action and Case readiness) and **By module** (today's tree, also under All modules) — the stage map is `case-stages.ts`, status / readiness / next action come only from the pure `case-rules.ts` (selftest `npm run case:selftest`), and `case-state.ts` reads the server case view `GET /decision/api/case/{ref}` once, falling back to the per-endpoint reads only when it fails.
+**Case navigator** (`docs/CASE-NAV-PLAN.md`; contract §12.1 / §17): two navigation modes, **By case** (the default for deal workers: My Workspace, five stage hubs `#/stage-*`, a case frame with stage bar, Next action and Case readiness) and **By module** (today's tree, also under **All screens**) — the stage map is `case-stages.ts`, status / readiness / next action come only from the pure `case-rules.ts` (selftest `npm run case:selftest`), and `case-state.ts` reads the server case view `GET /decision/api/case/{ref}` once, falling back to the per-endpoint reads only when it fails. The sidebar (`docs/NAV-REDESIGN.md`, contract §12): **+ New deal** for originating roles, **Quick access** per held role (filtered by `canOpen`, never widening scope), a Case section that with no case open lists recent cases and the way to one (never five dead stage links), and All screens collapsed unless the open screen lives there. A Deals row / new deal / recent case goes through `ctx.openCase`, which lands on the case's ACTIVE stage hub per the case rules, REPLACING the history entry.
 
 The CSS variables are scoped under `:root` in `frontend/src/styles.css`: `--ai`, `--ai-soft`,
 `--human`, `--human-soft`, `--det`, `--det-soft`. Stick to those tokens so the language stays

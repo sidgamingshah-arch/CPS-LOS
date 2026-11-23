@@ -1,5 +1,5 @@
 /**
- * Shared pieces of the BOOK screens (Portfolio Dashboard, Book MIS, Rating Transitions, peers).
+ * Shared pieces of the BOOK screens (Portfolio Dashboard, Portfolio MIS, Rating Transitions, peers).
  *
  *  - Jurisdiction comes from config (contract §9.1), never a literal: useJurisdictions() +
  *    JurisdictionSelect. The book screens pass it as the PageHeader context.

@@ -1,0 +1,168 @@
+{
+  "_about": "nav-redesign (docs/NAV-REDESIGN.md): the sidebar offers + New deal to originating roles, Quick access per lane and role, a Case section that with no case open names the recent cases and the way to one (never five stage links to a 'pick a deal' screen), and All screens collapsed unless the open screen lives there; a Deals row, a new deal and a recent case open the case at its ACTIVE stage (case rules), the jump replacing the history entry; the pipeline humanises facility types; the FIELD_ACCESS configuration-only note moved from My Workspace to its master type. Paths are relative to frontend/src. Live half: e2e/case_nav.mjs sections personas + opencase, e2e/ui_contract_sweep.mjs C5 / M1 (deltas add / remove), e2e/ui_chains.mjs (Deals row → the case).",
+  "min": 14,
+  "required": [
+    [
+      "App.tsx",
+      "<span>All screens</span>",
+      "the case-mode index is called All screens"
+    ],
+    [
+      "App.tsx",
+      "const revealIndex = (journey === \"modules\" || journey === \"mywork\") && !shownAbove;",
+      "All screens reveals itself only while the open screen lives only in the index"
+    ],
+    [
+      "App.tsx",
+      "const allModulesOpen = revealIndex ? allDismissedOn !== view : (allChoice ?? false);",
+      "...and otherwise follows the person's own stored choice, collapsed when never chosen"
+    ],
+    [
+      "App.tsx",
+      "className=\"nav-new-deal\"",
+      "the sidebar carries + New deal"
+    ],
+    [
+      "App.tsx",
+      "const showNewDeal = mayOriginate(roles) && canOpenView(\"deals\");",
+      "...for the holders of an originating role only"
+    ],
+    [
+      "App.tsx",
+      "<div className=\"nav-quick\" role=\"group\" aria-label=\"Quick access\">",
+      "Quick access is a labelled group outside every .nav-group"
+    ],
+    [
+      "App.tsx",
+      "quickAccessKeys(actor, roles).filter((k) => k !== \"home\" && canOpenView(k)).slice(0, QUICK_ACCESS_MAX)",
+      "Quick access is filtered by canOpen exactly like the tree, and capped"
+    ],
+    [
+      "App.tsx",
+      "if (hub !== view) nav(hub, openAtActive, { replace: true });",
+      "openCase jumps to the active stage hub, REPLACING the history entry"
+    ],
+    [
+      "App.tsx",
+      "if (ref !== openAtActive || view !== stageHubKey(\"request\")) { setOpenAtActive(null); return; }",
+      "...and drops the jump when the person moved on (another screen, deal or stage) before the case state arrived"
+    ],
+    [
+      "app-context.tsx",
+      "openCase?: (ref: string) => void;",
+      "the shell exposes openCase on the app context"
+    ],
+    [
+      "case-frame.tsx",
+      "<div className=\"nav-case-head\" title=\"No case is open\">No case open</div>",
+      "with no case open the Case section says so"
+    ],
+    [
+      "case-frame.tsx",
+      "className=\"nav-item nav-recent\"",
+      "...lists the recent cases"
+    ],
+    [
+      "case-frame.tsx",
+      "Find a deal in the pipeline →",
+      "...and the way to the pipeline"
+    ],
+    [
+      "case-frame.tsx",
+      "Pick a deal →",
+      "...or, for a viewer whose scope lacks the pipeline, the Request hub's deal picker"
+    ],
+    [
+      "case-frame.tsx",
+      "className=\"nav-case-close\"",
+      "an open case can be closed from the sidebar"
+    ],
+    [
+      "pages/Deals.tsx",
+      "const openDeal = (ref: string) => (ctx.openCase ? ctx.openCase(ref) : ctx.nav(\"workspace\", ref));",
+      "a Deals row / new deal / quick-created deal opens the case where its work is"
+    ],
+    [
+      "pages/Deals.tsx",
+      "render: (a) => facilityLabel(a.facilityType), value: (a) => a.facilityType ?? \"\",",
+      "the pipeline shows the facility type's label (the code stays the sort / CSV value)"
+    ],
+    [
+      "pages/Deals.tsx",
+      "<GateButton allowed={canCreate} reason={createReason} onClick={() => openNew(cpFilter)}>+ New deal</GateButton>",
+      "+ New deal on the pipeline is a gate that says why for a non-originating viewer"
+    ],
+    [
+      "pages/Masters.tsx",
+      "server enforcement is not yet wired",
+      "Master Data says FIELD_ACCESS is configuration only, on the type itself"
+    ],
+    [
+      "pages/Masters.tsx",
+      "{meta.note && <Notice kind=\"info\" title={meta.label}>{meta.note}</Notice>}",
+      "...shown with the type's records"
+    ],
+    [
+      "role-scope.ts",
+      "CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: [\"deals\"], landing: \"home\" },",
+      "the Deal Pipeline joins the credit committee's scope (owner default, reversible)"
+    ],
+    [
+      "role-scope.ts",
+      "RM:               { groups: [GROUP_ORIGINATE], items: [\"commentary\"], landing: \"home\" },",
+      "Proposal Commentary stays with the RM as an item (it left the always-in-scope set)"
+    ],
+    [
+      "screens.ts",
+      "S(\"commentary\", \"Proposal Commentary\", \"Credit Decision\", GROUP_ASSESS, \"deal\",",
+      "Proposal Commentary is scoped to the credit roles (Assess & Decide)"
+    ],
+    [
+      "screens.ts",
+      "  \"Overview\",\n  \"Counterparties\",\n  \"Origination\",\n  \"Credit Analysis\",\n  \"Credit Decision\",",
+      "the index reads as the credit lifecycle (nine groups)"
+    ]
+  ],
+  "banned": [
+    [
+      "pages/RoleDashboard.tsx",
+      "Who may act is a hint",
+      "My Workspace carries no developer caveat about gates"
+    ],
+    [
+      "pages/RoleDashboard.tsx",
+      "server enforcement is not yet wired",
+      "the FIELD_ACCESS note is no longer on every user's landing"
+    ],
+    [
+      "pages/Masters.tsx",
+      "the server enforces it",
+      "the FIELD_ACCESS note never claims enforcement"
+    ],
+    [
+      "App.tsx",
+      "<span>All modules</span>",
+      "the old All modules label is gone"
+    ],
+    [
+      "screens.ts",
+      "\"Banking ASR\"",
+      "no acronym-only label: Account Statement Review"
+    ],
+    [
+      "screens.ts",
+      "\"Book MIS\"",
+      "Portfolio MIS, not Book MIS"
+    ],
+    [
+      "screens.ts",
+      "\"Exceptions · Ticklers\"",
+      "no breadcrumb-style label: Exceptions & Reminders"
+    ],
+    [
+      "pages/Deals.tsx",
+      "onRowClick={(a) => ctx.nav(\"workspace\", a.reference)}",
+      "a Deals row no longer always opens the Deal Workspace"
+    ]
+  ]
+}

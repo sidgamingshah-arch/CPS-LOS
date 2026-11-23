@@ -8,7 +8,7 @@ import {
 } from "../ui";
 
 /**
- * Banking ASR (Account Statement Review) — account-conduct analysis captured during origination
+ * Account Statement Review (Banking ASR) — account-conduct analysis captured during origination
  * (CLoM R1-10). An analyst captures a counterparty's banking-arrangement monthly statement lines;
  * the service computes conduct metrics DETERMINISTICALLY (average balance, peak/avg utilisation,
  * credit/debit summations, cheque returns, min/max). An OPTIONAL advisory narrative is drafted at
@@ -298,7 +298,7 @@ function AsrDetail({ asrRef, onResolved, onChange }: {
 
   return (
     <>
-      <Card title={`Banking ASR · ${a.asrRef}`}
+      <Card title={`Account Statement Review · ${a.asrRef}`}
         sub={`${a.bankName}${a.accountNoMasked ? ` · ${a.accountNoMasked}` : ""} · deal ${a.applicationRef}`}
         right={<span className="row gap-6"><DeterministicBadge label="DETERMINISTIC METRICS" /><StatusChip status={st} /></span>}>
         <p className="muted small">

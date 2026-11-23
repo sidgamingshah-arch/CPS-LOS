@@ -53,7 +53,7 @@
  *   NAVIGATION MODES (--nav=modules [default] | case | case,modules) — case navigator, contract §15:
  *     modules  today's shell: every check above, plus
  *       M1 sidebar-baseline  (once) each persona's sidebar [data-view] list and landing equal
- *                            e2e/fixtures/nav-baseline.json (captured on 3b086af) + its stated deltas
+ *                            e2e/fixtures/nav-baseline.json (captured on 3b086af) + its stated deltas (add / remove)
  *       M2 no-case-reads     a non-hub route mounts no case state (.content has no data-case-state) and,
  *                            on a book / config / record screen, the network shows no case-only read
  *     case     the same F / P checks with the case frame on, plus (FOUNDATION-owned)
@@ -62,7 +62,10 @@
  *                            visible .deal-bar-picker outside .case-head (an in-body "Deal" picker is a WARN)
  *       C3 stage-bar         framed: 5 .stage-seg[data-status] in the case-rules vocabulary
  *       C4 next-action       framed: a .nba-strip or [data-nba-card]; its control, if any, is a.navlink-btn to a key
- *       C5 case-sidebar      the sidebar has home + 5 .nav-stage + .nav-all-modules
+ *       C5 case-sidebar      the sidebar has home + .nav-all-modules (All screens) + the Case section: with a case
+ *                            open, headed by it (.nav-case-head names the ref) with its 5 .nav-stage; with none, the
+ *                            .nav-case-none state with Find a deal (→ deals; → stage-request when the viewer's scope
+ *                            lacks the pipeline) and NO .nav-stage (docs/NAV-REDESIGN.md)
  *       C6 h1-top            ≥ 1280: with the cards closed the page h1 starts ≤ 380 px (390: P2 covers overflow)
  *       C7 no-writes         zero non-GET requests from the browser during the case pass
  *       C8 cp-unframed       (once per width) #/<cp screen>?cp=<another counterparty> is unframed and shows the
@@ -257,7 +260,8 @@ async function sidebarBaseline() {
           roles: localStorage.getItem("helix.roles"),
         }));
         const add = BASELINE.deltas?.[persona]?.add ?? [];
-        const want = [...new Set([...b.items, ...add])].sort();
+        const remove = new Set(BASELINE.deltas?.[persona]?.remove ?? []);
+        const want = [...new Set([...b.items, ...add])].filter((k) => !remove.has(k)).sort();
         const have = [...got.items].sort();
         const missing = want.filter((k) => !have.includes(k)), extra = have.filter((k) => !want.includes(k));
         checks.push({ id: "M1 sidebar-baseline", owner: "foundation", pass: !missing.length && !extra.length && got.landing === b.landing,
@@ -554,6 +558,9 @@ for (const width of WIDTHS) {
               segs, nba: !!nba, controls,
               sideHome: !!side?.querySelector('a.nav-item[data-view="home"]'), sideStages: side?.querySelectorAll(".nav-stage").length ?? 0,
               sideAll: !!side?.querySelector(".nav-all-modules"),
+              sideNone: !!side?.querySelector(".nav-case-none"),
+              sideFind: side?.querySelector(".nav-case-none .nav-case-find")?.getAttribute("data-view-link") ?? null,
+              sideHead: side?.querySelector(".nav-case:not(.nav-case-none) .nav-case-head")?.getAttribute("title") ?? null,
               h1Top: h1 ? Math.round(h1.getBoundingClientRect().top + window.scrollY) : null,
               cardsOpen: !!frame?.querySelector("details.case-cards[open]"),
             };
@@ -570,7 +577,11 @@ for (const width of WIDTHS) {
               `nba=${c.nba} controls=${JSON.stringify(c.controls).slice(0, 200)}`);
             if (width >= 1280) add("C6 h1-top", "foundation", !c.cardsOpen && c.h1Top != null && c.h1Top <= 380, `h1 top ${c.h1Top}px (cards ${c.cardsOpen ? "open" : "closed"})`);
           }
-          add("C5 case-sidebar", "foundation", c.sideHome && c.sideStages === 5 && c.sideAll, `home=${c.sideHome} stages=${c.sideStages} allModules=${c.sideAll}`);
+          // with no case open, the way to one follows the viewer's scope: the pipeline, else the Request hub's picker
+          const wantFind = inScope("deals") ? "deals" : "stage-request";
+          const caseOk = c.sideNone ? c.sideStages === 0 && c.sideFind === wantFind : c.sideStages === 5 && !!c.sideHead;
+          add("C5 case-sidebar", "foundation", c.sideHome && c.sideAll && caseOk,
+            `home=${c.sideHome} allScreens=${c.sideAll} ${c.sideNone ? `no case open (find → ${c.sideFind})` : `case ${c.sideHead ?? "(no head)"}`} stages=${c.sideStages}`);
         } else if (!hub) {
           const m2 = await page.evaluate(() => document.querySelector(".content")?.getAttribute("data-case-state") ?? null);
           const caseOnly = ["config", "book", "record", "none"].includes(s.context)

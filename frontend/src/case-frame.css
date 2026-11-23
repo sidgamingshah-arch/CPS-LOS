@@ -108,8 +108,35 @@ a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: 
 /* ---- the sidebar's Case section and the mode toggle (App.tsx) ---- */
 .nav-case { margin-bottom: 6px; }
 .nav-case-title { color: var(--on-dark-soft); padding: 12px 10px 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
-.nav-case-head { padding: 0 12px 6px; font-size: 12px; color: var(--on-dark); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-case-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; position: relative;
+  padding: 0 28px 6px 12px; font-size: 12px; color: var(--on-dark);
+}
+.nav-case-none .nav-case-head { color: var(--on-dark-soft); }
+.nav-case-name { flex: 1 1 100%; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-case-ref { font-size: 11px; color: var(--on-dark-soft); }
+.nav-case-close {
+  position: absolute; top: -2px; right: 6px; width: 20px; height: 20px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--on-dark-soft); font-size: 15px; line-height: 20px; cursor: pointer;
+}
+.nav-case-close:hover, .nav-case-close:focus-visible { background: var(--surface-dark-2); color: var(--on-dark); }
+.nav-case-sub { padding: 4px 12px 2px; font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--on-dark-soft); }
+.nav .nav-recent .nav-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-case-find { display: block; padding: 6px 12px 2px; font-size: 12px; color: var(--ocean-4); }
+.nav-case-find:hover { color: #fff; text-decoration: none; }
 .nav-case-cp { color: var(--on-dark-soft); }
+
+/* ---- the sidebar's quick access and + New deal (docs/NAV-REDESIGN.md §2.1) ---- */
+.nav-cta { padding: 4px 0 8px; }
+.nav-new-deal {
+  display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; padding: 8px 10px;
+  border: 1px solid var(--ocean-6, #3b8ea5); border-radius: var(--r-sm); background: transparent; color: #fff;
+  font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.nav-new-deal:hover, .nav-new-deal:focus-visible { background: var(--ocean-8); }
+.nav-new-deal-plus { font-size: 15px; line-height: 1; }
+.nav-quick { margin: 2px 0 4px; }
+.nav-quick-title { color: var(--on-dark-soft); padding: 10px 10px 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
 .nav .nav-stage { gap: 8px; }
 .nav-stage-n {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
@@ -141,7 +168,9 @@ a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: 
 /* rail-collapsed: stage items show their number; the mode toggle shows C / M */
 @media (min-width: 981px) {
   .app.rail-collapsed .nav-case-title, .app.rail-collapsed .nav-case-head, .app.rail-collapsed .nav-stage-n,
-  .app.rail-collapsed .nav-stage .stage-dot { display: none; }
+  .app.rail-collapsed .nav-stage .stage-dot, .app.rail-collapsed .nav-quick-title, .app.rail-collapsed .nav-case-sub,
+  .app.rail-collapsed .nav-case-find, .app.rail-collapsed .nav-new-deal .nav-label { display: none; }
+  .app.rail-collapsed .nav-new-deal { padding: 8px 0; }
   .app.rail-collapsed .nav-mode { padding: 8px 6px; justify-content: center; }
   .app.rail-collapsed .nav-mode-label, .app.rail-collapsed .nav-mode .nav-mode-reset, .app.rail-collapsed .nav-mode-long { display: none; }
 }

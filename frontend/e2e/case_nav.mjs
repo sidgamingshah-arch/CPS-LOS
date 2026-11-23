@@ -19,7 +19,7 @@
  *             cover the shapes the book does not hold (labelled FIXTURE · SYNTHETIC). A failed decision read on
  *             the fallback path reads NOT STATED everywhere, never "not routed".
  *   personas  rm · analyst · credit.officer · credit.committee · cad.maker · credit.ops · treasury.ops · demo.user:
- *             the All-modules tree equals the persona's module sidebar; on each hub the stage tabs are exactly the
+ *             the All-screens tree equals the persona's module sidebar; on each hub the stage tabs are exactly the
  *             stage's tabs the persona can open (per its module sidebar), in order, conditional tabs per the
  *             records; out-of-scope stages are status-only (data-withheld, no record id); the next action's
  *             data-nba-stance equals the oracle's stance (YOU · YOU_SCOPE · WAITING · CLOSED · NONE).
@@ -33,6 +33,9 @@
  *             legacy URLs keep their meaning (#/limits?cp=<other> unframed with the picker + mismatch Notice, a
  *             hub's ?focus=row:<key> opens that readiness row, a tab is current on its own screen).
  *   history   Back / Forward walk tabs and stages; Switch deal replaces the URL (no new history entry).
+ *   opencase  a Deal Pipeline row opens the case at its ACTIVE stage (the oracle's), the jump replacing the history
+ *             entry so Back returns to the pipeline; closing the case (×) lands on My Workspace with no case open and
+ *             the Recent list opens the case at its stage again; module mode keeps the Deal Workspace.
  *   remount   framing on / off never remounts the page: a probe on the page root survives the mode toggle and
  *             picking a deal on #/cad with no deal open.
  *   getcount  across ≥ 4 tab changes, (case GETs − module-mode GETs) ≤ 1 per case-state endpoint on the fallback
@@ -246,7 +249,7 @@ function readCase(page) {
   });
 }
 
-/** Sidebar keys: module mode = the whole tree; case mode = the All-modules tree. */
+/** Sidebar keys: module mode = the whole tree; case mode = the All-screens tree. */
 const sidebarKeys = (page, scope) => page.evaluate((scope) =>
   [...document.querySelectorAll(`${scope} .nav-group a.nav-item[data-view]`)].map((a) => a.getAttribute("data-view")), scope);
 
@@ -555,17 +558,31 @@ if (on("personas")) await guarded("personas", async () => {
     const modKeys = await sidebarKeys(page, ".sidebar");
     const roles = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem("helix.roles") ?? "[]"); } catch { return []; } });
     const viewer = viewerOf(actor, roles, modKeys);
-    // By case: the All-modules tree IS today's module tree
+    // By case: the All-screens tree IS today's module tree
     await page.click('.nav-mode button:has-text("By case")');
     await page.waitForFunction(() => document.querySelector(".nav")?.getAttribute("data-nav-mode") === "case", null, { timeout: 10000 });
     const caseKeys = await sidebarKeys(page, "#nav-all-modules-tree");
-    check(`${actor}: the All-modules tree equals the module sidebar (${modKeys.length} items)`, eq([...caseKeys].sort(), [...modKeys].sort()),
+    check(`${actor}: the All-screens tree equals the module sidebar (${modKeys.length} items)`, eq([...caseKeys].sort(), [...modKeys].sort()),
       `missing ${modKeys.filter((k) => !caseKeys.includes(k))} extra ${caseKeys.filter((k) => !modKeys.includes(k))}`);
+    // docs/NAV-REDESIGN.md §2.1: with no case open the Case section offers the way to one (recent cases, Find a deal
+    // → the pipeline) and NO stage links, which would each open a hub that only says "pick a deal".
     const sidebar = await page.evaluate(() => ({
       home: !!document.querySelector('.sidebar a.nav-item[data-view="home"]'), stages: [...document.querySelectorAll(".sidebar .nav-stage")].map((a) => a.getAttribute("data-view")),
+      none: !!document.querySelector(".sidebar .nav-case-none"),
+      find: document.querySelector(".sidebar .nav-case-none .nav-case-find")?.getAttribute("data-view-link") ?? null,
       all: !!document.querySelector(".sidebar .nav-all-modules"),
+      view: document.querySelector(".content")?.getAttribute("data-view") ?? null,
+      allOpen: document.querySelector(".sidebar .nav-all-modules")?.getAttribute("aria-expanded") ?? null,
+      quickInGroup: !!document.querySelector(".sidebar .nav-group .nav-quick, .sidebar .nav-quick .nav-group"),
     }));
-    check(`${actor}: the case sidebar is My Workspace + 5 stages + All modules`, sidebar.home && eq(sidebar.stages, ST.STAGES.map((s) => s.hubKey)) && sidebar.all, JSON.stringify(sidebar));
+    // the way to a case follows the viewer's scope: the pipeline when the module sidebar holds it, else the Request
+    // hub (its header carries the deal picker) — never a link the shell would bounce
+    const wantFind = modKeys.includes("deals") ? "deals" : "stage-request";
+    check(`${actor}: with no case open the case sidebar is My Workspace + "No case open" (${wantFind === "deals" ? "Find a deal → the pipeline" : "Pick a deal → the Request hub; the pipeline is outside its scope"}) + All screens, with no dead stage links`,
+      sidebar.home && sidebar.none && sidebar.find === wantFind && sidebar.stages.length === 0 && sidebar.all && !sidebar.quickInGroup, JSON.stringify(sidebar));
+    if (sidebar.view === "home") {
+      check(`${actor}: on My Workspace, All screens starts collapsed (it is not the module tree with a case menu on top)`, sidebar.allOpen === "false", JSON.stringify(sidebar));
+    }
     const inScope = (stage) => ST.stageDef(stage).tabs.filter((t) => !t.caseWide).some((t) => viewer.canOpen(t.key));
 
     // ---- tabs on each hub of the sample deal (the stage's tabs the persona can open, in order)
@@ -575,6 +592,17 @@ if (on("personas")) await guarded("personas", async () => {
       await goHash(page, `#/${st.hubKey}/${SAMPLE}`, st.hubKey);
       await settleCase(page, { hub: true });
       const got = await readCase(page);
+      if (st.key === "request") {
+        // ...and with a case open, the section is headed by that case and lists its five stages, each with a status
+        const side = await page.evaluate(() => ({
+          stages: [...document.querySelectorAll(".sidebar .nav-stage")].map((a) => a.getAttribute("data-view")),
+          head: document.querySelector(".sidebar .nav-case-head")?.getAttribute("title") ?? "",
+          none: !!document.querySelector(".sidebar .nav-case-none"),
+          close: !!document.querySelector(".sidebar .nav-case-close"),
+        }));
+        check(`${actor}: with ${SAMPLE} open the case section is headed by it, can close it, and lists its 5 stages`,
+          eq(side.stages, ST.STAGES.map((s) => s.hubKey)) && side.head.includes(SAMPLE) && !side.none && side.close, JSON.stringify(side));
+      }
       const want = expectedTabs(st.key, flags, viewer.canOpen);
       check(`${actor} ${st.hubKey}: tabs ${want.slice(1).join(", ") || "(none but Overview)"}`, eq(got.tabs, want), got.tabs.join(", "));
       const scoped = inScope(st.key);
@@ -867,6 +895,78 @@ if (on("history")) await guarded("history", async () => {
   check(`Switch deal ${SAMPLE} → ${other} on CAD: the frame follows, the URL is replaced (no new history entry), no "Switched to" line (Switch deal was the cause)`,
     after.ref === other && after.hash.startsWith(`#/cad/${other}`) && after.len === len0 && after.view === "cad" && !after.status, JSON.stringify({ len0, ...after }));
   await hc.context.close();
+});
+
+/* ================================================================== open a case where its work is */
+
+/**
+ * docs/NAV-REDESIGN.md §2.3: in case mode a Deals row opens the case at its ACTIVE stage — this suite's oracle's, from
+ * the same reads (the fallback path) — the jump REPLACING the history entry, so Back returns to the pipeline; with no
+ * case open the sidebar's Recent list names the case, and it opens at its active stage too. Module mode keeps the
+ * Deal Workspace. Read-only (rows and links only).
+ */
+if (on("opencase")) await guarded("opencase", async () => {
+  section = "opencase";
+  // a deal past Request, so the jump from the Request hub (where the shell lands first) to the active stage shows
+  let target = null, exp = null;
+  for (const r of [FOUND.released, FOUND.monitoringAttention, FOUND.sanctionedNoCad, FOUND.pendingSingle, SAMPLE].filter(Boolean)) {
+    const c = await caseOf(r);
+    if (c.fan.active !== "request") { target = r; exp = c.fan; break; }
+  }
+  if (!target) { skip("open a case at its active stage", "no deal in this book is past Request"); return; }
+  const cpRef = APPS.find((a) => a.reference === target)?.counterpartyRef;
+  const hub = HUB_OF[exp.active];
+  const viewOf = (page) => page.evaluate(() => document.querySelector(".content")?.getAttribute("data-view") ?? null);
+  const clickTargetRow = async (page) => {
+    await goHash(page, `#/deals${cpRef ? `?filter=counterparty:${encodeURIComponent(cpRef)}` : ""}`, "deals");
+    const row = page.locator(".content table tbody tr.rowlink", { hasText: target }).first();
+    await row.waitFor({ timeout: 15000 }).catch(() => {});
+    if (!(await row.count())) return false;
+    await row.click();
+    return true;
+  };
+  for (const mode of ["case", "modules"]) {
+    const oc = await newContext(`opencase-${mode}`);
+    const page = oc.page;
+    await signIn(page, "rm.user", mode);
+    await goHash(page, "#/home", "home");
+    const len0 = await page.evaluate(() => history.length);
+    if (!(await clickTargetRow(page))) { check(`${mode} mode: the Deal Pipeline lists ${target}`, false, `no row for ${target}`); await oc.context.close(); continue; }
+    const want = mode === "case" ? hub : "workspace";
+    await page.waitForFunction(({ v, r }) => document.querySelector(".content")?.getAttribute("data-view") === v && location.hash.startsWith(`#/${v}/${r}`),
+      { v: want, r: target }, { timeout: 25000 }).catch(() => {});
+    const got = await page.evaluate(() => ({ view: document.querySelector(".content")?.getAttribute("data-view"), hash: location.hash, len: history.length }));
+    check(`${mode} mode: a Deal Pipeline row opens ${target} ${mode === "case" ? `at its active stage — ${exp.active}, the oracle's (${hub})` : "in the Deal Workspace"}`,
+      got.view === want && got.hash.startsWith(`#/${want}/${target}`), JSON.stringify(got));
+    if (mode === "case") {
+      // home → deals → the case: two entries; the Request hub the shell opened first was REPLACED, never stacked
+      check("case mode: the jump to the active stage replaces the history entry (home → pipeline → case, nothing in between)",
+        got.len === len0 + 2, JSON.stringify({ before: len0, after: got.len }));
+      await page.goBack();
+      await page.waitForFunction(() => document.querySelector(".content")?.getAttribute("data-view") === "deals", null, { timeout: 15000 }).catch(() => {});
+      const back = await viewOf(page);
+      check("case mode: Back from the case returns to the Deal Pipeline", back === "deals", String(back));
+      // close the case (×) on a deal screen: My Workspace, no case open; the Recent list names the case and opens it at its stage
+      await page.goForward();
+      await page.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v, hub, { timeout: 15000 }).catch(() => {});
+      await page.click(".sidebar .nav-case-close").catch(() => {});
+      await page.waitForFunction(() => !!document.querySelector(".sidebar .nav-case-none"), null, { timeout: 15000 }).catch(() => {});
+      const closed = await page.evaluate(() => ({
+        view: document.querySelector(".content")?.getAttribute("data-view"),
+        recent: [...document.querySelectorAll(".sidebar .nav-case-none a.nav-recent")].map((a) => a.getAttribute("data-recent")),
+      }));
+      check(`case mode: closing the case (×) on its hub returns to My Workspace with no case open, and Recent lists ${target}`,
+        closed.view === "home" && closed.recent.includes(target), JSON.stringify(closed));
+      if (closed.recent.includes(target)) {
+        await page.click(`.sidebar .nav-case-none a.nav-recent[data-recent="${target}"]`);
+        await page.waitForFunction(({ v, r }) => document.querySelector(".content")?.getAttribute("data-view") === v && location.hash.startsWith(`#/${v}/${r}`),
+          { v: hub, r: target }, { timeout: 25000 }).catch(() => {});
+        const re = await page.evaluate(() => ({ view: document.querySelector(".content")?.getAttribute("data-view"), hash: location.hash }));
+        check(`case mode: a Recent case opens ${target} at its active stage (${hub})`, re.view === hub && re.hash.startsWith(`#/${hub}/${target}`), JSON.stringify(re));
+      }
+    }
+    await oc.context.close();
+  }
 });
 
 /* ================================================================== framing never remounts the page */

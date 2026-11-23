@@ -98,30 +98,34 @@ export type RoleWorkspaceMap = Record<string, RoleScope>;
  * existing portfolio dashboard (kept as the PORTFOLIO / see-all landing).
  */
 export const FALLBACK: RoleWorkspaceMap = {
-  RM:               { groups: [GROUP_ORIGINATE], landing: "home" },
-  RM_HEAD:          { groups: [GROUP_ORIGINATE], landing: "home" },
+  // Proposal Commentary is drafted by the relationship side too, so the RM keeps it as an item (it left the
+  // always-in-scope Overview set: a portfolio or compliance identity no longer meets a lone "Proposal Commentary").
+  RM:               { groups: [GROUP_ORIGINATE], items: ["commentary"], landing: "home" },
+  RM_HEAD:          { groups: [GROUP_ORIGINATE], items: ["commentary"], landing: "home" },
   ANALYST:          { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
-  // Disbursement · CPs (owner default, reversible — docs/CASE-NAV-PLAN.md §14 Q2): CREDIT_OPS holds
+  // Disbursement & CPs (owner default, reversible — docs/CASE-NAV-PLAN.md §14 Q2): CREDIT_OPS holds
   // DISBURSEMENT_REQUEST (ProtectedAction.java:18), so the drawdown request screen is in its scope.
   CREDIT_OPS:       { groups: [GROUP_ORIGINATE, GROUP_ASSESS], items: ["disbursement"], landing: "home" },
   // The spread's checker: Confirm spread is a maker-checker gate whose maker is the analyst (or the
   // adopter of a FinExtract batch), so the credit officer who confirms it needs the grid itself.
-  // Disbursement · CPs (same owner default): CREDIT_OFFICER holds DISBURSEMENT_AUTHORIZE (ProtectedAction.java:21).
-  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement"], landing: "home" },
-  CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], landing: "home" },
+  // Disbursement & CPs (same owner default): CREDIT_OFFICER holds DISBURSEMENT_AUTHORIZE (ProtectedAction.java:21).
+  // Deal Pipeline (owner default, reversible — docs/NAV-REDESIGN.md §2.2): the list is how a case worker FINDS a
+  // case; it is a read, and originating stays refused to these roles (ProtectedAction.ORIGINATE; + New deal hidden).
+  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement", "deals"], landing: "home" },
+  CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: ["deals"], landing: "home" },
   // Compliance is a control function (2nd/3rd line): oversight of governance + audit, NOT origination.
   // The backend also blocks a COMPLIANCE actor from originating (ProtectedAction.ORIGINATE).
   COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications"], landing: "home" },
   // Ops roles own limit setup / disbursement / drawing power → the Limits section; monitoring roles
   // own the Portfolio & Monitoring section. Roles that do both get both (the split is structural).
   PORTFOLIO:        { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], landing: "dashboard" },
-  CAD_OPS:          { groups: [GROUP_ASSESS, GROUP_LIMITS, GROUP_PORTFOLIO], landing: "home" },
+  CAD_OPS:          { groups: [GROUP_ASSESS, GROUP_LIMITS, GROUP_PORTFOLIO], items: ["deals"], landing: "home" },
   LOAN_OPS:         { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], landing: "home" },
   TREASURY_OPS:     { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], landing: "home" },
   LIE:              { groups: [GROUP_PORTFOLIO], landing: "home" },
   COLLECTIONS_OPS:  { groups: [GROUP_PORTFOLIO], landing: "home" },
   COLLECTIONS_HEAD: { groups: [GROUP_PORTFOLIO, GROUP_ASSESS], landing: "home" },
-  LEGAL:            { groups: [GROUP_ASSESS], landing: "home" },
+  LEGAL:            { groups: [GROUP_ASSESS], items: ["deals"], landing: "home" },
   // See-all roles — explicit for clarity; seesAll() also short-circuits on them.
   CRO:              { seeAll: true, landing: "dashboard" },
   BOARD_COMMITTEE:  { seeAll: true, landing: "dashboard" },
@@ -336,6 +340,66 @@ export function resolveNavMode(actor: string, roles: string[], overrides?: RoleW
 /** True for the demo super-user identity (badged DEMO SUPER-USER on My Workspace; owner decision (h)7 is open). */
 export function isDemoSuperUser(actor: string): boolean {
   return SEE_ALL_ACTORS.has(actor);
+}
+
+/* ---- the sidebar's quick access (docs/NAV-REDESIGN.md §2.1) ---- */
+
+/**
+ * The screens each lane reaches for every day, most-used first. The sidebar shows the union for the lanes an
+ * identity holds (PERSONA_ORDER), filtered by what it can open (canOpen), up to QUICK_ACCESS_MAX. A shortcut, never
+ * a scope: it adds nothing the role scope does not already allow.
+ */
+const LANE_QUICK: Record<Persona, readonly string[]> = {
+  RELATIONSHIP: ["deals", "counterparties"],
+  CREDIT: ["deals", "notings"],
+  RISK: ["deals"],
+  CAD: ["deals", "cad", "limits"],
+  PORTFOLIO: ["dashboard", "exposures", "exceptions", "mis"],
+  ADMIN: ["masters", "rulepacks", "audit"],
+};
+/**
+ * A role's own daily screens, shown AHEAD of its lane's: rule-pack sign-off and access administration (roles with
+ * no lane), and the desks a lane's shortcuts do not name — compliance oversees governance and the trail, the
+ * independent engineer files visit reports and watches escrow, loan ops releases drawdowns against drawing power,
+ * treasury ops keeps the country / FI limits.
+ */
+const ROLE_QUICK: Record<string, readonly string[]> = {
+  POLICY_APPROVER: ["rulepacks"],
+  MODEL_RISK: ["rulepacks", "calibrationpreview"],
+  ACCESS_ADMIN: ["masters"],
+  COMPLIANCE: ["audit", "governance"],
+  LIE: ["monitoringartifacts", "escrow"],
+  LOAN_OPS: ["disbursement", "drawingpower"],
+  TREASURY_OPS: ["icrcountry"],
+};
+export const QUICK_ACCESS_MAX = 5;
+
+/**
+ * The quick-access keys for an identity (before the canOpen filter and the cap), in display order: the held roles
+ * in landing precedence (the role that decides the landing leads; any other held role after it), each contributing
+ * its own desk (ROLE_QUICK) and then its lane's shortcuts. A single-role identity gets its desk first; a multi-role
+ * one leads with its most senior role's work rather than with whichever minor desk it also holds.
+ */
+export function quickAccessKeys(actor: string, roles: string[]): string[] {
+  void actor; // like the lanes, shortcuts come from roles only
+  const held = (roles ?? []).map((r) => String(r).toUpperCase());
+  const ordered = [...LANDING_PRIORITY.filter((r) => held.includes(r)), ...held.filter((r) => !LANDING_PRIORITY.includes(r))];
+  const out: string[] = [];
+  const push = (k: string) => { if (!out.includes(k)) out.push(k); };
+  for (const r of ordered) {
+    (ROLE_QUICK[r] ?? []).forEach(push);
+    for (const lane of ROLE_LANES[r] ?? []) LANE_QUICK[lane].forEach(push);
+  }
+  return out;
+}
+
+/**
+ * The roles that may originate a deal (helix-common ProtectedAction.ORIGINATE: RM, RM_HEAD, ANALYST, CREDIT_OPS).
+ * The sidebar's "+ New deal" is shown to their holders only — a hint that mirrors the server, which decides.
+ */
+export const ORIGINATE_ROLES: ReadonlySet<string> = new Set(["RM", "RM_HEAD", "ANALYST", "CREDIT_OPS"]);
+export function mayOriginate(roles: string[]): boolean {
+  return (roles ?? []).some((r) => ORIGINATE_ROLES.has(String(r).toUpperCase()));
 }
 
 /** Human-friendly label for a persona lane (dashboard heading). */

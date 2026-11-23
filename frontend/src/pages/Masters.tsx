@@ -23,7 +23,8 @@ import { CP_MASTER, CpMasterEditor, CpPendingQueue, CpScreensPreview } from "./C
  * default). The Advanced · raw JSON tab stays available. CP_MASTER has its own structured editor with
  * the validator's live analysis and the checker's finding view (CpMasterEditor.tsx).
  */
-type MasterType = { key: string; label: string; family: string; linkOnly?: boolean };
+/** `note`: a standing, honest statement about how far the type is applied, shown with its records. */
+type MasterType = { key: string; label: string; family: string; linkOnly?: boolean; note?: string };
 
 const FAMILY_ORDER = [
   "Initiation, KYC & Screening",
@@ -100,7 +101,10 @@ const TYPES: MasterType[] = [
   { key: "ACTION_ROLE", label: "Action → role catalogue", family: "Workflow & RBAC" },
   { key: "ASSIGNMENT_POOL", label: "Assignment pools (work queues)", family: "Workflow & RBAC" },
   { key: "ROLE_WORKSPACE", label: "Role → workspace scope", family: "Workflow & RBAC" },
-  { key: "FIELD_ACCESS", label: "Field access by role", family: "Workflow & RBAC" },
+  // P0-2b: no write path calls FieldAccessService.enforce and no screen reads fieldAccess.get, so this
+  // master is configuration only — said here, where it is configured, not on every user's landing.
+  { key: "FIELD_ACCESS", label: "Field access by role", family: "Workflow & RBAC",
+    note: "Configuration only. Field-level visibility per role (read / write / hidden) is recorded here; the screens do not apply it yet, and server enforcement is not yet wired." },
   { key: "USER_HIERARCHY", label: "User hierarchy", family: "Workflow & RBAC" },
   { key: "GOVERNANCE_POSTURE", label: "RBAC governance posture", family: "Workflow & RBAC" },
 
@@ -272,6 +276,7 @@ export default function Masters() {
 
       {tab === "records" && (
         <>
+          {meta.note && <Notice kind="info" title={meta.label}>{meta.note}</Notice>}
           {owner && (
             <Notice kind="info" title={`${owner.verb} ${owner.label}`}>
               {meta.linkOnly

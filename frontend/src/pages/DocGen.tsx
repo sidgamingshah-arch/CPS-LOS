@@ -1,5 +1,5 @@
 /**
- * Doc Generation — template-driven documents with clause surgery and a human confirm-lock.
+ * Document Generation — template-driven documents with clause surgery and a human confirm-lock.
  *
  * Generates formal credit documents (sanction letters, term sheets, facility agreements) from
  * versioned DOC_TEMPLATE_MASTER templates held in decision-service. Each document starts as a
@@ -242,7 +242,7 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
         <div className="row mt-8 small">
           <span className="muted">Related:</span>
           <NavLink to="execution">Document Execution</NavLink>
-          <NavLink to="docversions">Doc Versions</NavLink>
+          <NavLink to="docversions">Document Versions</NavLink>
           <NavLink to="doccompare">Document Compare</NavLink>
         </div>
         {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}

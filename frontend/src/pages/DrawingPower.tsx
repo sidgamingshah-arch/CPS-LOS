@@ -198,8 +198,8 @@ function DrawingPowerBody({ reference, deal }: { reference: string; deal: any })
           {result.capped && (
             <Notice kind="warn" title="Drawing-power shortfall">
               Outstanding exceeds the eligible drawing power by {ccy(result.shortfall, result.currency)}. Track it in{" "}
-              <NavLink to="exceptions" showDisabled>Exceptions · Ticklers</NavLink> and hold further draws in{" "}
-              <NavLink to="disbursement" opts={{ focus: `facility:${result.facilityRef}` }} showDisabled>Disbursement · CPs</NavLink>.
+              <NavLink to="exceptions" showDisabled>Exceptions & Reminders</NavLink> and hold further draws in{" "}
+              <NavLink to="disbursement" opts={{ focus: `facility:${result.facilityRef}` }} showDisabled>Disbursement & CPs</NavLink>.
             </Notice>
           )}
           <div className="mt-8">

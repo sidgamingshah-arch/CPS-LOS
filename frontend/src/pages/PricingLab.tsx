@@ -575,7 +575,7 @@ function Concessions({ dealRef, focusExc }: { dealRef: string; focusExc?: string
           <span className="small muted">Approved concession — next:</span>
           <NavLink to="cockpit" kind="chip">Decision Cockpit</NavLink>
           <NavLink to="committee" kind="chip">Committee Room</NavLink>
-          <NavLink to="raroccase" kind="chip">RAROC Cases</NavLink>
+          <NavLink to="raroccase" kind="chip">RAROC Calculator</NavLink>
         </div>
       )}
       {sameActor(actor, rows.find((r) => r.status.startsWith("PENDING"))?.proposedBy) && (

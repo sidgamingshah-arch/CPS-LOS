@@ -8,7 +8,7 @@
     ["../e2e/case_nav.mjs", "the book holds at least 8 of the 14 core deal shapes", "case_nav: the ≥ 8-of-14 shape floor"],
     ["../e2e/case_nav.mjs", "per-endpoint reads \\(fallback\\): the case view read", "case_nav: the fallback path names itself and why"],
     ["../e2e/case_nav.mjs", "ONE case-view read, none of the fallback's per-endpoint reads", "case_nav: the case-view path is one read"],
-    ["../e2e/case_nav.mjs", "the All-modules tree equals the module sidebar", "case_nav: All modules is today's tree"],
+    ["../e2e/case_nav.mjs", "the All-screens tree equals the module sidebar", "case_nav: All screens is today's tree"],
     ["../e2e/case_nav.mjs", "out of scope — status only (data-withheld, no record id)", "case_nav: out-of-scope stages are status-only"],
     ["../e2e/case_nav.mjs", "YOU_SCOPE: treasury.ops (CAD lane, by convention)", "case_nav: YOU_SCOPE asserted on a live deal"],
     ["../e2e/case_nav.mjs", "credit.officer on a DRAFT drawdown requested by", "case_nav: the DRAFT-drawdown stance (owner default + SoD)"],

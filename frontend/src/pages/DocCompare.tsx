@@ -32,7 +32,7 @@ export default function DocCompare() {
         actions={
           <>
             <NavLink to="creditproposal" kind="chip">Credit Proposal →</NavLink>
-            <NavLink to="docgen" kind="chip">Doc Generation →</NavLink>
+            <NavLink to="docgen" kind="chip">Document Generation →</NavLink>
           </>
         } />
       <RequireDeal title="Pick the deal whose artifact versions you want to compare">
@@ -131,7 +131,7 @@ function CompareBody({ reference }: { reference: string }) {
                 : {
                   title: "At least two generated documents are needed",
                   sub: "Generate more than one document for this deal to compare them.",
-                  action: <NavLink to="docgen" kind="button">Open Doc Generation</NavLink>,
+                  action: <NavLink to="docgen" kind="button">Open Document Generation</NavLink>,
                   glyph: "⇄",
                 }}>
               {() => null}
