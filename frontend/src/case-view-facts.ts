@@ -576,7 +576,7 @@ export function trackedOwner(t: CaseTracker | null | undefined): TrackedOwner | 
   const ref = str(o.dedupeKey) ?? str(o.taskRef);
   const gate = obj(o.gate);
   const from = basis === "LIVE_GATE"
-    ? `${OWNER_BASIS_TEXT.LIVE_GATE}${gate ? ` (${[str(gate.mode), num(gate.votesCast) != null && num(gate.quorum) != null ? `${gate.votesCast} of ${gate.quorum} votes` : null].filter(Boolean).join(", ")})` : ""}`
+    ? `${OWNER_BASIS_TEXT.LIVE_GATE}${gate ? ` (${[str(gate.mode), gateVotesText(gate)].filter(Boolean).join(", ")})` : ""}`
     : basis === "DOMAIN_ROW" || basis === "STAGE_ROW"
       ? `${OWNER_BASIS_TEXT[basis]}${ref ? ` (${ref})` : ""}`
       : OWNER_BASIS_TEXT[basis] ?? `basis ${basis}`;
@@ -587,6 +587,33 @@ export function trackedOwner(t: CaseTracker | null | undefined): TrackedOwner | 
   const title = `Owner verdict of the workflow tracker (basis ${basis}${str(o.stageKey) ? `, stage ${o.stageKey}` : ""})${str(o.reason) ? `: ${o.reason}` : ""}`;
   return { basis, who, value, text, title };
 }
+
+/**
+ * The live gate's votes as the server counts them. votesCast counts dissents too, so it is never read as approvals:
+ * with approvals stated, "<approvals> of <quorum> approving · <dissents> dissent(s)"; with only votesCast,
+ * "<votesCast> vote(s) cast · quorum <quorum>".
+ */
+export function gateVotesText(gate: Record<string, any>): string | null {
+  const q = num(gate.quorum);
+  const approvals = num(gate.approvals);
+  if (approvals != null) {
+    const dissents = num(gate.dissents);
+    return `${approvals}${q != null ? ` of ${q}` : ""} approving${dissents != null ? ` · ${dissents} dissent${dissents === 1 ? "" : "s"}` : ""}`;
+  }
+  const cast = num(gate.votesCast);
+  if (cast == null) return q != null ? `quorum ${q}` : null;
+  return `${cast} vote${cast === 1 ? "" : "s"} cast${q != null ? ` · quorum ${q}` : ""}`;
+}
+
+/** Whether the tracker's instance is closed (DECLINED / WITHDRAWN / COMPLETED): no stage is current, no SLA runs. */
+export function trackerClosedStatus(t: CaseTracker | null | undefined): string | null {
+  if (!t || t.state !== "OK") return null;
+  const st = up(t.instanceStatus);
+  return st && CLOSED_INSTANCE.has(st) ? st : null;
+}
+
+/** The instance statuses workflow-service closes a lifecycle with (WorkflowEngine: declined / withdrawn / completed). */
+const CLOSED_INSTANCE = new Set(["DECLINED", "WITHDRAWN", "COMPLETED"]);
 
 /**
  * Why no owner verdict is used — re-worded from the tracker's own gap reason when it states one. Shown beside the
@@ -619,6 +646,12 @@ export function stageSlaView(t: CaseTracker | null | undefined): StageSlaView {
       title: `Stage SLA not stated: the workflow tracker does not follow this deal's evidence${t.gapStageKey ? ` (gap at ${t.gapStageKey})` : ""}${t.gapReason ? ` — ${t.gapReason}` : ""}.` };
   }
   const s = t.stageSla;
+  const closed = trackerClosedStatus(t);
+  if (closed || (s && up(s.slaBasis) === "CLOSED")) {
+    const st = closed ?? "closed";
+    return { value: "CLOSED", label: `Closed · ${st}`, dueAt: null, tone: null,
+      title: `No stage SLA runs: ${s && str(s.reason) ? s.reason : `the lifecycle is ${st}`} (workflow-service's instance status).` };
+  }
   if (!s) return { value: "NOT_STATED", label: "NOT STATED", dueAt: null, tone: null, title: "Stage SLA not stated: the tracker states no stage SLA." };
   const basis = up(s.slaBasis);
   const stage = str(s.stageKey) ?? t.currentStageKey ?? "the current stage";
@@ -639,12 +672,38 @@ export function stageSlaView(t: CaseTracker | null | undefined): StageSlaView {
 /** One stage of the tracker strip: how it was closed, as the server records it. DECLINED is never a tick. */
 export type TrackerStageLabel = { stageKey: string; label: string; status: string; tone: "ok" | "warn" | "bad" | "info" | "neutral"; title: string; done: boolean };
 
-export function trackerStageLabel(st: Record<string, any>): TrackerStageLabel {
+/**
+ * The instance the strip belongs to: a DECLINED / WITHDRAWN instance labels its cursor stage with that outcome (the
+ * server closes APPROVAL EVIDENCED and declines the INSTANCE), and a closed instance shows no stage as CURRENT.
+ */
+export type TrackerInstance = { instanceStatus: string | null; currentStageKey: string | null };
+
+/** The strip for a tracker: each stage labelled in the light of its instance (see trackerStageLabel). */
+export function trackerStageLabels(t: CaseTracker | null | undefined): TrackerStageLabel[] {
+  if (!t || t.state !== "OK") return [];
+  return t.stages.map((st) => trackerStageLabel(st, t));
+}
+
+export function trackerStageLabel(st: Record<string, any>, inst?: TrackerInstance | null): TrackerStageLabel {
   const stageKey = str(st.stageKey) ?? "stage";
   const status = up(st.status);
   const basis = up(st.completionBasis);
   const who = str(st.attributedTo);
   const ev = str(st.evidenceRef);
+  const instStatus = up(inst?.instanceStatus);
+  const closed = instStatus && CLOSED_INSTANCE.has(instStatus) ? instStatus : null;
+  const isCursor = !!inst && str(inst.currentStageKey) === stageKey;
+  if (isCursor && (closed === "DECLINED" || closed === "WITHDRAWN")) {
+    const declined = closed === "DECLINED";
+    return { stageKey, label: closed, status: closed, tone: declined ? "bad" : "neutral", done: false,
+      title: `The lifecycle is ${closed} at ${stageKey}${who ? ` — attributed to ${who}` : ""}${ev ? ` (${ev})` : ""} (workflow-service's instance status)` };
+  }
+  if (basis === "NOT_RECORDED" && (status === "SKIPPED" || status === "COMPLETE" || status === "COMPLETED")) {
+    const kind = str(st.evidenceKind);
+    const behind = [kind, ev].filter(Boolean).join(" ");
+    return { stageKey, label: "NOT RECORDED", status: "NOT_RECORDED", tone: "warn", done: false,
+      title: `${stageKey} passed without a recorded act${behind ? ` behind ${behind}` : " (the engine retired it behind a later act)"}` };
+  }
   if (status === "DECLINED") {
     return { stageKey, label: "DECLINED", status: "DECLINED", tone: "bad", done: false, title: `${stageKey} closed DECLINED${who ? ` — attributed to ${who}` : ""}${ev ? ` (${ev})` : ""}` };
   }
@@ -653,15 +712,15 @@ export function trackerStageLabel(st: Record<string, any>): TrackerStageLabel {
       return { stageKey, label: `EVIDENCED${who ? ` · attributed to ${who}` : ""}`, status: "EVIDENCED", tone: "ok", done: true,
         title: `${stageKey} closed on the domain act's evidence${ev ? ` (${ev})` : ""}${str(st.completedBy) ? `, recorded by ${st.completedBy}` : ""}` };
     }
-    if (basis === "NOT_RECORDED") {
-      return { stageKey, label: "NOT RECORDED", status: "NOT_RECORDED", tone: "warn", done: true,
-        title: `${stageKey} was retired by the engine behind a later act; no evidence of it was recorded` };
-    }
     const b = basis || "MANUAL";
     return { stageKey, label: `${b.replace(/_/g, " ")}${str(st.completedBy) ? ` · ${st.completedBy}` : ""}`, status: "COMPLETED", tone: "ok", done: true,
       title: `${stageKey} completed (${basis ? `basis ${basis}` : "basis not recorded — a legacy row"})` };
   }
   if (status === "SKIPPED") return { stageKey, label: "SKIPPED", status: "SKIPPED", tone: "neutral", done: false, title: `${stageKey} was skipped` };
+  if (closed && (status === "IN_PROGRESS" || status === "BLOCKED" || status === "PENDING")) {
+    return { stageKey, label: `Closed · ${closed}`, status: "CLOSED", tone: "neutral", done: false,
+      title: `${stageKey} is not current: the lifecycle is ${closed}` };
+  }
   if (status === "IN_PROGRESS" || status === "BLOCKED") {
     return { stageKey, label: status === "BLOCKED" ? "BLOCKED" : "CURRENT", status, tone: status === "BLOCKED" ? "bad" : "info", done: false,
       title: `${stageKey} is ${status.replace(/_/g, " ").toLowerCase()}` };
