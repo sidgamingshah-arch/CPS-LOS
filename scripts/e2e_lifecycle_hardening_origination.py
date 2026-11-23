@@ -34,7 +34,11 @@ stub workflow / decision / counterparty services that script an HTTP code per po
        header tokens unchanged; (b) a 503 stays PENDING ('; outbox=2 pending'), sweep-now delivers it,
        LIFECYCLE_SYNC_DELIVERED, the re-delivery is the same post and a second sweep sends nothing; (c) a 409 is
        REFUSED and never retried; (d) 5xx past max-attempts is FAILED (LIFECYCLE_SYNC_FAILED once); (e) sweep-now
-       is SERVICE-or-ops; (f) the CRASH case: immediate=false, SIGKILL, restart over the same dir, sweep delivers.
+       is SERVICE-or-ops; (f) the CRASH case: immediate=false, SIGKILL, restart over the same dir, sweep delivers;
+       (g) a burst of withdrawals: every row settles on attempt 1 exactly as the receiver answered.
+       The stubs read the request body in full, CHUNKED included (read_body; a stub self-check runs first with no
+       JVM): the JDK client streams small bodies chunked, and a stub that answered with the chunks unread made
+       about one post in five fail 'Broken pipe' on origination's side, so single-attempt checks were lucky.
   #407 opt-in flags, defaults = today: helix.origination.withdraw.owner-only (owner RM / RM_HEAD / CREDIT_HEAD,
        a counterparty outage 502, an unknown counterparty 404) and helix.origination.lifecycle.reconcile-roles
        (a role-less caller 403; directory down 403) — each proved ON and OFF.
@@ -128,6 +132,26 @@ ACTORS = {
 JVM_FLAGS = ["-Xmx384m", "-XX:+UseSerialGC"]
 
 
+def read_body(h):
+    """The request body, honouring Transfer-Encoding: chunked. The JDK RestClient streams its small JSON bodies
+    CHUNKED with no Content-Length; a stub that reads only Content-Length leaves the chunks unread, answers, and
+    closes the HTTP/1.0 connection while the client is still writing — origination then sees 'Broken pipe' (a
+    transport failure, so its outbox row stays PENDING) although the stub answered. Read every chunk first."""
+    if "chunked" in (h.headers.get("Transfer-Encoding") or "").lower():
+        out = b""
+        while True:
+            size = int(h.rfile.readline().split(b";")[0].strip() or b"0", 16)
+            if size == 0:
+                while h.rfile.readline() not in (b"\r\n", b"\n", b""):
+                    pass   # the (empty) trailer section
+                break
+            out += h.rfile.read(size)
+            h.rfile.readline()   # the CRLF after each chunk
+        return out.decode()
+    n = int(h.headers.get("Content-Length") or 0)
+    return h.rfile.read(n).decode() if n else ""
+
+
 def start_config_stub(down):
     """GET /api/masters/{ACTOR_ROLE|ACTION_ROLE|GOVERNANCE_POSTURE}; `down` answers 503 to every read."""
     records = [{"id": i + 1, "masterType": "ACTOR_ROLE", "recordKey": k, "payload": v, "status": "ACTIVE",
@@ -202,13 +226,11 @@ class DecisionStub:
                 return self._send(404, {"message": "not found"})
 
             def do_POST(self):
-                n = int(self.headers.get("Content-Length") or 0)
-                if n:
-                    self.rfile.read(n)
+                raw = read_body(self)
                 parts = self.path.split("?")[0].strip("/").split("/")
                 ref = urllib.parse.unquote(parts[2]) if len(parts) > 2 else ""
                 with stub.lock:
-                    stub.posts.append({"path": self.path, "actor": self.headers.get("X-Actor")})
+                    stub.posts.append({"path": self.path, "actor": self.headers.get("X-Actor"), "body": raw})
                     delay = stub.withdrawn_delay.get(ref, 0)
                 if delay:
                     time.sleep(delay)
@@ -632,8 +654,7 @@ class PostStub:
                 return self._send(404, {"message": "not found"})
 
             def do_POST(self):
-                n = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(n).decode() if n else ""
+                raw = read_body(self)
                 parts = self.path.split("?")[0].strip("/").split("/")
                 ref = urllib.parse.unquote(parts[3] if parts[:3] == ["api", "workflow", "instances"] else
                                            (parts[2] if len(parts) > 2 else ""))
@@ -661,6 +682,44 @@ class PostStub:
     def for_ref(self, ref):
         with self.lock:
             return [p for p in self.posts if p["ref"] == ref]
+
+
+def section_stub_selfcheck():
+    """No JVM: the stubs read a CHUNKED body (the JDK client's shape) as well as a Content-Length one, and the
+    client gets the answer — the precondition for every single-attempt check in the #402 sections."""
+    import http.client
+    print("\n== stub self-check: a chunked request body is read in full before the answer ==")
+    s = PostStub({"outcome": "CLOSED"})
+    port = s.srv.server_address[1]
+    sent = json.dumps({"act": "APPLICATION_WITHDRAWN", "evidenceRef": "application:STUB-SELF"})
+    answers = []
+    for chunked in (True, False):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        hdrs = {"Content-Type": "application/json", "X-Actor": "system.origination-service"}
+        if chunked:
+            hdrs["Transfer-Encoding"] = "chunked"
+            c.request("POST", "/api/workflow/instances/STUB-SELF/evidence",
+                      body=iter([sent[:7].encode(), sent[7:].encode()]), headers=hdrs, encode_chunked=True)
+        else:
+            c.request("POST", "/api/workflow/instances/STUB-SELF/evidence", body=sent.encode(), headers=hdrs)
+        r = c.getresponse()
+        answers.append((r.status, r.read().decode()))
+        c.close()
+    got = [p["body"] for p in s.for_ref("STUB-SELF")]
+    check("stub self-check: a CHUNKED post (two chunks, no Content-Length) is recorded byte-for-byte and answered "
+          "200", len(got) == 2 and got[0] == sent and answers[0][0] == 200, f"{got} {answers}")
+    check("stub self-check: a Content-Length post is recorded byte-for-byte and answered 200",
+          len(got) == 2 and got[1] == sent and answers[1][0] == 200, f"{got} {answers}")
+    s.srv.shutdown()
+    s.srv.server_close()
+    SERVERS.remove(s.srv)
+
+
+def parsed(body):
+    try:
+        return json.loads(body) if body else None
+    except ValueError:
+        return None
 
 
 def outbox(b, ref):
@@ -708,6 +767,13 @@ def section_outbox(b, dec, wf):
           and all(r.get("status") == "DELIVERED" and r.get("attempts") == 1 for r in rows)
           and all(r.get("act") == "APPLICATION_WITHDRAWN" for r in rows)
           and t["WORKFLOW_EVIDENCE"].get("evidenceRef") == f"application:{H1}", f"{so} {rows}")
+    wp, dp = wf.for_ref(H1), dec.for_ref(H1)
+    check("#402a: the stubs received the posted BODIES (read in full, chunked): workflow's is {act "
+          "APPLICATION_WITHDRAWN, evidenceRef application:<ref>}, decision-service's is {} — each once, as "
+          "system.origination-service",
+          len(wp) == 1 and parsed(wp[0]["body"]) == {"act": "APPLICATION_WITHDRAWN", "evidenceRef": f"application:{H1}"}
+          and len(dp) == 1 and parsed(dp[0]["body"]) == {}
+          and all(p["actor"] == "system.origination-service" for p in wp + dp), f"{wp} {dp}")
 
     print("\n== #402 (b) a transient failure is retried by the sweep; a late success is stamped ==")
     wf.codes[T1] = [503, 200]
@@ -739,8 +805,11 @@ def section_outbox(b, dec, wf):
                                for e in ld), ld)
     wp, dp = wf.for_ref(T1), dec.for_ref(T1)
     check("#402b: the re-delivery is the SAME post (same act / evidenceRef body, as system.origination-service), "
-          "so the receivers' idempotency applies", len(wp) == 2 and wp[0]["body"] == wp[1]["body"]
-          and len(dp) == 2 and all(p["actor"] == "system.origination-service" for p in wp + dp), f"{wp} {dp}")
+          "so the receivers' idempotency applies",
+          len(wp) == 2 and parsed(wp[0]["body"]) == {"act": "APPLICATION_WITHDRAWN", "evidenceRef": f"application:{T1}"}
+          and wp[0]["body"] == wp[1]["body"] and len(dp) == 2 and parsed(dp[0]["body"]) == {}
+          and dp[0]["body"] == dp[1]["body"]
+          and all(p["actor"] == "system.origination-service" for p in wp + dp), f"{wp} {dp}")
     ss2, sw2 = sweep(b)
     chg = events(audit(b, T1), "APPLICATION_STATUS_CHANGED")
     check("#402b: a second sweep re-sends nothing (attempted 0, no new post) and the status moved exactly once",
@@ -752,12 +821,17 @@ def section_outbox(b, dec, wf):
     st, body, h = patch(b, P1, "WITHDRAWN", "rm.user")
     so, rows = outbox(b, P1)
     t = by_target(rows)
-    # (only the DECISION row is under test here: the REFUSED row is never counted as pending)
-    check("#402c: decision-service's 409 leaves its row REFUSED (attempts 1); the header says REFUSED(409 and does "
-          "not count the refused row as pending",
+    check("#402c: decision-service's 409 leaves its row REFUSED (attempts 1, lastHttpStatus 409); the header says "
+          "REFUSED(409",
           st == 200 and t.get("DECISION_WITHDRAWN", {}).get("status") == "REFUSED"
-          and t.get("DECISION_WITHDRAWN", {}).get("attempts") == 1 and "decision=REFUSED(409" in hdr_of(h)
-          and "outbox=2 pending" not in hdr_of(h), f"{st} {rows} {hdr_of(h)}")
+          and t.get("DECISION_WITHDRAWN", {}).get("attempts") == 1
+          and t.get("DECISION_WITHDRAWN", {}).get("lastHttpStatus") == 409 and "decision=REFUSED(409" in hdr_of(h),
+          f"{st} {rows} {hdr_of(h)}")
+    check("#402c: the workflow row beside it is DELIVERED on attempt 1, so nothing is pending and the header carries "
+          "no outbox segment (a REFUSED row is never counted as pending)",
+          t.get("WORKFLOW_EVIDENCE", {}).get("status") == "DELIVERED"
+          and t.get("WORKFLOW_EVIDENCE", {}).get("attempts") == 1 and "workflow=EVIDENCED" in hdr_of(h)
+          and "outbox=" not in hdr_of(h), f"{rows} {hdr_of(h)}")
     time.sleep(0.5)
     sweep(b)
     so, rows = outbox(b, P1)
@@ -799,6 +873,34 @@ def section_outbox(b, dec, wf):
                       actor="rm.user")
     check("#407b OFF: with helix.origination.lifecycle.reconcile-roles unset, any named X-Actor reconciles (200)",
           sr == 200, f"{sr} {msg(rep)}")
+
+
+def section_burst(b, dec, wf, n=15):
+    """Many withdrawals in a row: every row settles on its FIRST attempt as the stub answered it. With a stub that
+    leaves the chunked body unread, about one post in five failed 'Broken pipe' and stayed PENDING — so this is
+    the check that the single-attempt assertions above are deterministic, not lucky."""
+    print(f"\n== #402 (g) {n} withdrawals in a row: every row settles on attempt 1 as the receiver answered ==")
+    R = refs_of(b, n)
+    for r in R:
+        fixture(b, r, "SPREADING", "ORIGINATION")
+        dec.codes[r] = [409]
+    statuses = [patch(b, r, "WITHDRAWN", "rm.user")[0] for r in R]
+    rows = []
+    for r in R:
+        rows += outbox(b, r)[1]
+    bad = [(r.get("applicationRef"), r.get("target"), r.get("status"), r.get("attempts"), r.get("lastHttpStatus"),
+            r.get("lastError")) for r in rows
+           if not ((r.get("target") == "WORKFLOW_EVIDENCE" and r.get("status") == "DELIVERED")
+                   or (r.get("target") == "DECISION_WITHDRAWN" and r.get("status") == "REFUSED"
+                       and r.get("lastHttpStatus") == 409)) or r.get("attempts") != 1]
+    check(f"#402g: all {n} withdrawals commit (200) and all {2 * n} rows settle on attempt 1 (workflow DELIVERED, "
+          "decision REFUSED 409) — no transport failure ('Broken pipe') against a receiver that answered",
+          statuses == [200] * n and len(rows) == 2 * n and not bad, f"{statuses} {bad}")
+    multi = [r for r in R if len(wf.for_ref(r)) != 1 or len(dec.for_ref(r)) != 1]
+    check(f"#402g: each receiver got exactly one post per withdrawal ({n} + {n}), each carrying its body",
+          not multi and all(parsed(wf.for_ref(r)[0]["body"]) == {"act": "APPLICATION_WITHDRAWN",
+                                                                  "evidenceRef": f"application:{r}"} for r in R),
+          f"{multi}")
 
 
 def section_crash(cfg_up, dec, wf):
@@ -899,6 +1001,7 @@ def main_outbox_and_flags(cfg_up, cfg_down):
         check("the private flags origination came up on an OS-assigned port", up_fl, fl["base"])
         if up_ob:
             section_outbox(ob, dec, wf)
+            section_burst(ob, dec, wf)
         if up_fl:
             section_flags(fl, dec_fl, cfg_down)
     finally:
@@ -923,6 +1026,7 @@ def main():
         print(f"== {SUITE}: 0 passed, 1 failed ==")
         sys.exit(1)
     print(f"== {SUITE}: jar {JAR}; seed {SEED_DB or '(empty data dirs)'} ==")
+    section_stub_selfcheck()
     cfg_up = start_config_stub(False)
     cfg_down = start_config_stub(True)
     stub_wo, stub_ad, stub_dn = DecisionStub(), DecisionStub(), DecisionStub()
