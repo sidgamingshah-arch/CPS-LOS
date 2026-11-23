@@ -536,7 +536,7 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
             : `The tracker's stages are not shown on the case file${tracker ? `: ${tracker.reason}` : ""}.`}</span>}
       </div>
       {follows && trackerStages.length > 0 && (
-        <div className="ws-tracker-stages row gap-6" data-tracker-stages={trackerStages.length}>
+        <div className="ws-tracker-stages row gap-6 mb-8" data-tracker-stages={trackerStages.length}>
           {trackerStages.map((st) => (
             <span key={st.stageKey} className="row gap-6" data-stage={st.stageKey} data-stage-status={st.status}>
               <span className="small">{humanizeKey(st.stageKey)}</span>
