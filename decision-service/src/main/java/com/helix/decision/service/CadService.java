@@ -165,11 +165,14 @@ public class CadService {
         c.setStatus("CHECKLIST");
         c.setCreatedBy(actor);
         c.setChecklistKey(res.checklistKey());
-        // The decision this case is opened for: the application's sanction of record NOW (local rows only, no
-        // HTTP inside this transaction). Null when there is none — the case then binds to no decision.
-        com.helix.decision.entity.CreditDecision approved = approvedDecisionAt(
-                decisions.findByApplicationReferenceOrderByCreatedAtDesc(req.applicationRef()), java.time.Instant.now());
-        c.setDecisionId(approved == null ? null : approved.getId());
+        // The decision this case is opened for: the application's LATEST credit decision — the very row
+        // limitRelease gates on — when that row is itself a sanction (DECIDED APPROVE / CONDITIONAL_APPROVE).
+        // Local rows only, no HTTP inside this transaction. Null otherwise: a case opened while a re-route is
+        // PENDING (or after a REFER / DECLINE) is tied to no decision, so workflow binds it by time as before,
+        // never to the approval that re-route is superseding.
+        com.helix.decision.entity.CreditDecision latest = decisions
+                .findFirstByApplicationReferenceOrderByCreatedAtDesc(req.applicationRef()).orElse(null);
+        c.setDecisionId(isSanction(latest) ? latest.getId() : null);
         CadCase saved = cases.save(c);
 
         List<String> itemList = res.items();
@@ -205,24 +208,15 @@ public class CadService {
     private static final java.util.Set<String> APPROVING = java.util.Set.of("APPROVE", "CONDITIONAL_APPROVE");
 
     /**
-     * The credit decision a CAD case is opened for: of {@code history} (one application's decisions), the newest
-     * — by {@code decidedAt}, then id — DECIDED APPROVE / CONDITIONAL_APPROVE decision decided at or before
-     * {@code at}. A later re-route or REFER does not lift it (the case view's sanction-of-record rule). Null when
-     * there is none: the case is then tied to no decision. V99.7.48 backfills pre-existing cases by this same
-     * rule, with {@code at} = the case's created time.
+     * Whether {@code d} is a sanction: DECIDED with APPROVE / CONDITIONAL_APPROVE. The one predicate behind both
+     * the decision a CAD case is opened for ({@link #persistInitiated}: the application's latest decision, when it
+     * is a sanction, else NULL) and the limit-release gate ({@link #limitRelease}: the latest decision must be
+     * one, and must be the case's own). V99.7.48 backfills pre-existing cases by the same rule, against the
+     * application's newest decision created at or before the case.
      */
-    static com.helix.decision.entity.CreditDecision approvedDecisionAt(
-            List<com.helix.decision.entity.CreditDecision> history, java.time.Instant at) {
-        if (history == null || at == null) {
-            return null;
-        }
-        return history.stream()
-                .filter(d -> d.getId() != null && "DECIDED".equals(d.getStatus()) && d.getOutcome() != null
-                        && APPROVING.contains(d.getOutcome().toUpperCase(java.util.Locale.ROOT))
-                        && d.getDecidedAt() != null && !d.getDecidedAt().isAfter(at))
-                .max(java.util.Comparator.comparing(com.helix.decision.entity.CreditDecision::getDecidedAt)
-                        .thenComparing(com.helix.decision.entity.CreditDecision::getId))
-                .orElse(null);
+    static boolean isSanction(com.helix.decision.entity.CreditDecision d) {
+        return d != null && d.getId() != null && "DECIDED".equals(d.getStatus())
+                && d.getOutcome() != null && APPROVING.contains(d.getOutcome());
     }
 
     /**
@@ -894,13 +888,21 @@ public class CadService {
         com.helix.decision.entity.CreditDecision sanction = decisions
                 .findFirstByApplicationReferenceOrderByCreatedAtDesc(c.getApplicationRef()).orElse(null);
         String outcome = sanction == null || sanction.getOutcome() == null ? "" : sanction.getOutcome();
-        if (sanction == null || !"DECIDED".equals(sanction.getStatus())
-                || !("APPROVE".equals(outcome) || "CONDITIONAL_APPROVE".equals(outcome))) {
+        if (!isSanction(sanction)) {
             throw ApiException.conflict("NO_APPROVED_DECISION: " + c.getApplicationRef() + " has "
                     + (sanction == null ? "no credit decision"
                     : "credit decision #" + sanction.getId() + " " + sanction.getStatus()
                     + (outcome.isEmpty() ? "" : " " + outcome))
                     + " — limits are released for disbursement only under an APPROVED sanction");
+        }
+        // A case opened for an EARLIER sanction is not this sanction's documentation: a re-route superseded it.
+        // workflow's id rule treats that case as STALE for the current approval cycle, so its limits are never
+        // released here either, and CAD_LIMIT_RELEASE never names a decision other than the one authorising it.
+        // A case tied to no decision (NULL: legacy, or opened while a re-route was pending) is bound by time.
+        if (c.getDecisionId() != null && !c.getDecisionId().equals(sanction.getId())) {
+            throw ApiException.conflict("CAD_CASE_SUPERSEDED: CAD case #" + c.getId() + " was opened for decision #"
+                    + c.getDecisionId() + "; the sanction of record is #" + sanction.getId()
+                    + " — open a new CAD case for it");
         }
         if (!(req.processingFeeAmortised() && req.lienMarked())) {
             throw ApiException.badRequest("Limit-release checklist incomplete (processing fee / lien)");
