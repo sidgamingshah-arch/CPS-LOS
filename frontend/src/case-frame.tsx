@@ -219,12 +219,14 @@ function CaseCards({ reference, deal, cs }: { reference: string; deal: any; cs: 
   // LIFECYCLE-PLAN §6.2: the tracker's owner verdict (workflow-service's, quoted by the case view) is used only
   // while the tracker follows the deal's evidence; otherwise the open-queue-item display below, unchanged.
   const tracker = cs?.raw.tracker ?? null;
-  const tracked = trackedOwner(tracker);
+  // The case view (and its tracker) still in flight: owner and stage SLA read as loading, never NOT STATED.
+  const trackerLoading = !cs || cs.loading;
+  const tracked = trackerLoading ? null : trackedOwner(tracker);
   const notTracked = ownerNotTrackedText(tracker);
   const sla = stageSlaView(tracker);
   const owner = tracked ? null : tasks?.owners[0]?.item ?? null;
   const nba = cs?.steps[0];
-  const ownerText = tracked ? tracked.text
+  const ownerText = trackerLoading ? "…" : tracked ? tracked.text
     : t.loading ? "…"
     : owner ? `${owner.assignee ?? `Unclaimed · ${owner.queueKey ?? "queue"}`} · ${String(owner.taskType ?? "item").replace(/_/g, " ")} · from an open queue item`
     : nba && !nba.terminal ? `${nba.owner.label} (role, from the next action): no queue item names a person`
@@ -265,11 +267,11 @@ function CaseCards({ reference, deal, cs }: { reference: string; deal: any; cs: 
           <div className="case-card-k">Current owner · task</div>
           <div className="case-card-v">
             <CaseFact fact="owner" k="Owner" title={ownerTitle}
-              value={tracked ? tracked.value : t.loading ? null : owner ? (owner.assignee ?? "UNCLAIMED") : nba && !nba.terminal ? "ROLE" : "NOT_TRACKED"}>
-              <span className={`case-fact-v${tracked || owner ? "" : " not-stated"}`} data-owner-basis={tracked ? tracked.basis : owner ? "QUEUE_ITEM" : "NOT_TRACKED"}>{ownerText}</span>
+              value={trackerLoading ? null : tracked ? tracked.value : t.loading ? null : owner ? (owner.assignee ?? "UNCLAIMED") : nba && !nba.terminal ? "ROLE" : "NOT_TRACKED"}>
+              <span className={`case-fact-v${tracked || owner ? "" : " not-stated"}`} data-owner-basis={trackerLoading ? undefined : tracked ? tracked.basis : owner ? "QUEUE_ITEM" : "NOT_TRACKED"}>{ownerText}</span>
             </CaseFact>
-            <CaseFact fact="stage-sla" k="Stage SLA" title={sla.title} tone={sla.tone ?? undefined} value={sla.value}>
-              <span className={`case-fact-v${sla.tone ? "" : " not-stated"}`}>{sla.dueAt ? `${sla.label} ${fmt.date(sla.dueAt)}` : sla.label}</span>
+            <CaseFact fact="stage-sla" k="Stage SLA" title={trackerLoading ? "Loading" : sla.title} tone={trackerLoading ? undefined : sla.tone ?? undefined} value={trackerLoading ? null : sla.value}>
+              <span className={`case-fact-v${!trackerLoading && sla.tone ? "" : " not-stated"}`}>{trackerLoading ? "…" : sla.dueAt ? `${sla.label} ${fmt.dateTime(sla.dueAt)}` : sla.label}</span>
             </CaseFact>
             <InfoDot title="Who holds this deal" align="right" text={<div className="stack">
               {tracked

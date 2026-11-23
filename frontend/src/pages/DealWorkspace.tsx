@@ -27,7 +27,7 @@ import {
   useCaseHeader, useCaseTasks, validityText, type CaseFigure,
 } from "../case-header";
 import {
-  ownerNotTrackedText, stageSlaView, trackedOwner, trackerFollows, trackerFromWorkflowView, trackerStageLabel, type CaseTracker,
+  ownerNotTrackedText, stageSlaView, trackedOwner, trackerClosedStatus, trackerFollows, trackerFromWorkflowView, trackerStageLabels, type CaseTracker,
 } from "../case-view-facts";
 import { useCodes } from "../code-values";
 import CopilotPanel from "../CopilotPanel";
@@ -488,10 +488,11 @@ function CaseHeaderCard({ reference, deal, refreshKey, wf }: {
             {!verdict && t && t.engineStageItems > 0 && (
               <span className="case-basis">{t.engineStageItems} workflow-engine stage item{t.engineStageItems === 1 ? "" : "s"} not used: the tracker does not follow this deal's evidence, so its stage does not follow the deal.</span>
             )}
-            <span className="row gap-6" data-fact="stage-sla" data-value={sla.value}>
+            <span className="row gap-6" data-fact="stage-sla" data-value={wf.loading ? undefined : sla.value}>
               <span className="small">Stage SLA</span>
-              {sla.tone ? <StatusChip status={sla.tone === "bad" ? "OVERDUE" : sla.value === "GAP_BEHIND_ACT" ? "GAP_BEHIND_ACT" : "ACTIVE"} tone={sla.tone}
-                label={sla.dueAt ? `${sla.label.toUpperCase()} ${fmt.date(sla.dueAt)}` : sla.label.toUpperCase()} title={sla.title} />
+              {wf.loading ? <span className="muted" title="Reading the workflow tracker">…</span>
+                : sla.tone ? <StatusChip status={sla.tone === "bad" ? "OVERDUE" : sla.value === "GAP_BEHIND_ACT" ? "GAP_BEHIND_ACT" : "ACTIVE"} tone={sla.tone}
+                label={sla.dueAt ? `${sla.label.toUpperCase()} ${fmt.dateTime(sla.dueAt)}` : sla.label.toUpperCase()} title={sla.title} />
                 : <span className="muted" title={sla.title}>{sla.label}</span>}
             </span>
           </div>
@@ -513,7 +514,8 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
   // LIFECYCLE-PLAN §6.2: the engine's stages are shown only while the tracker follows the deal's evidence.
   const tracker = wf.loading ? null : trackerFromWorkflowView(wf.data, wf.error ? String(wf.error) : null, reference);
   const follows = trackerFollows(tracker);
-  const trackerStages = follows && tracker?.state === "OK" ? tracker.stages.map(trackerStageLabel) : [];
+  const trackerStages = follows ? trackerStageLabels(tracker) : [];
+  const closedStatus = trackerClosedStatus(tracker);
   // Only the modules this user can open (NavLink renders nothing for the rest), and no group heading
   // left standing over an empty row — a role-scoped user otherwise saw bare LIMITS / REPORT labels.
   const app = useApp();
@@ -532,7 +534,7 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
         <NavLink to="workflowtracker" deal={reference} kind="chip"
           opts={inst?.currentStageKey ? { focus: `stage:${inst.currentStageKey}` } : undefined}>Workflow Tracker (engine view)</NavLink>
         {follows
-          ? <span className="wsw-note">The tracker follows this deal's evidence: each stage below is closed by the domain act that evidences it.</span>
+          ? <span className="wsw-note" data-instance-status={closedStatus ?? undefined}>The tracker follows this deal's evidence: each stage below is closed by the domain act that evidences it.{closedStatus ? ` The lifecycle is ${closedStatus}: no stage is current.` : ""}</span>
           : <span className="wsw-note">{tracker && tracker.state === "OK"
             ? `The tracker does not follow this deal's evidence${tracker.gapStageKey ? ` (gap at ${tracker.gapStageKey})` : ""}${tracker.gapReason ? ` — ${tracker.gapReason}` : ""}, so its stages are not shown on the case file.`
             : `The tracker's stages are not shown on the case file${tracker ? `: ${tracker.reason}` : ""}.`}</span>}

@@ -719,7 +719,7 @@ t("caseViewProblem: a case view of this deal is usable; another deal's, a non-ob
 /* ================================================================== 5. the workflow tracker (LIFECYCLE-PLAN §6) */
 console.log("\n== 5. the workflow tracker: owner verdict, stage SLA and strip, only while the tracker follows evidence ==");
 {
-  const trk = (tracking, stages = []) => sOK({ instance: { status: "IN_PROGRESS", currentStageKey: "APPROVAL", definitionCode: "d", definitionVersion: 1 }, tracking, stages });
+  const trk = (tracking, stages = []) => sOK({ instance: { status: "ACTIVE", currentStageKey: "APPROVAL", definitionCode: "d", definitionVersion: 1 }, tracking, stages });
   const follows = { followsEvidence: true, gapStageKey: null, gapReason: null, lastEvidenceAct: "CREDIT_DECISION_ROUTED", catchUpMode: "OFF",
     stageSla: { stageKey: "APPROVAL", slaBasis: "DECLARED", slaHours: 48, slaDueAt: "2026-11-25T10:00:00Z", slaBreached: false },
     owner: { basis: "DOMAIN_ROW", assignee: "credit.officer", dedupeKey: "DEC:41", taskRef: "WI-9", queueKey: "approval.queue", reason: "the open approval item" } };
@@ -747,9 +747,42 @@ console.log("\n== 5. the workflow tracker: owner verdict, stage SLA and strip, o
   const L = CV.trackerStageLabel;
   t("strip labels: EVIDENCED · attributed to X (ok, ticked) / NOT RECORDED (warn) / GATE / DECLINED is bad and never a tick",
     L({ stageKey: "APPROVAL", status: "COMPLETE", completionBasis: "EVIDENCED", attributedTo: "credit.officer" }).label === "EVIDENCED · attributed to credit.officer"
-    && L({ stageKey: "RATING", status: "COMPLETE", completionBasis: "NOT_RECORDED" }).tone === "warn"
     && /^GATE/.test(L({ stageKey: "APPROVAL", status: "COMPLETE", completionBasis: "GATE" }).label)
     && L({ stageKey: "APPROVAL", status: "DECLINED" }).tone === "bad" && L({ stageKey: "APPROVAL", status: "DECLINED" }).done === false);
+  // #20: the server retires a stage behind a later act as SKIPPED + completionBasis NOT_RECORDED (EvidenceService.retireNotRecorded).
+  const nr = L({ stageKey: "PRICING", status: "SKIPPED", completionBasis: "NOT_RECORDED", evidenceKind: "CREDIT_DECISION", evidenceRef: "DEC:41" });
+  t("a SKIPPED / NOT_RECORDED stage (the server's shape) reads NOT RECORDED in warn, naming the act it passed behind — never a neutral SKIPPED",
+    nr.label === "NOT RECORDED" && nr.tone === "warn" && nr.done === false && nr.title === "PRICING passed without a recorded act behind CREDIT_DECISION DEC:41", JSON.stringify(nr));
+  t("…a deliberate SKIPPED (no NOT_RECORDED basis) stays a neutral SKIPPED", L({ stageKey: "KYC_CDD", status: "SKIPPED" }).label === "SKIPPED");
+  // #19: a declined deal — the server closes APPROVAL COMPLETE / EVIDENCED and sets the INSTANCE DECLINED.
+  const decl = CV.trackerFromWorkflowView({ instance: { status: "DECLINED", currentStageKey: "APPROVAL" }, tracking: { ...follows, owner: { basis: "CLOSED" } },
+    stages: [{ stageKey: "RATING", status: "COMPLETE", completionBasis: "EVIDENCED", attributedTo: "risk.analyst" },
+      { stageKey: "APPROVAL", status: "COMPLETE", completionBasis: "EVIDENCED", attributedTo: "cro", evidenceRef: "DEC:7" }] }, null, "HLX-T");
+  const dl = CV.trackerStageLabels(decl);
+  const ap = dl.find((x) => x.stageKey === "APPROVAL");
+  t("a DECLINED instance labels its cursor stage DECLINED (bad, never ticked), though the stage row is COMPLETE / EVIDENCED",
+    ap && ap.label === "DECLINED" && ap.tone === "bad" && ap.done === false && dl.find((x) => x.stageKey === "RATING").done === true, JSON.stringify(dl));
+  const wd = CV.trackerStageLabels(CV.trackerFromWorkflowView({ instance: { status: "WITHDRAWN", currentStageKey: "INTAKE" }, tracking: follows,
+    stages: [{ stageKey: "INTAKE", status: "IN_PROGRESS" }, { stageKey: "RATING", status: "PENDING" }] }, null, "HLX-T"));
+  t("a WITHDRAWN instance: the cursor stage reads WITHDRAWN (neutral) and no stage reads CURRENT",
+    wd[0].label === "WITHDRAWN" && wd[0].tone === "neutral" && wd.every((x) => x.label !== "CURRENT"), JSON.stringify(wd));
+  // #21: a closed instance runs no stage SLA, whatever the stageSla block (an older server still states DECLARED / breached).
+  const wdT = CV.trackerFromWorkflowView({ instance: { status: "WITHDRAWN", currentStageKey: "INTAKE" },
+    tracking: { ...follows, stageSla: { stageKey: "INTAKE", slaBasis: "DECLARED", slaDueAt: "2026-11-20T10:00:00Z", slaBreached: true } }, stages: [] }, null, "HLX-T");
+  const wsla = CV.stageSlaView(wdT);
+  t("a WITHDRAWN instance's stage SLA reads 'Closed · WITHDRAWN' (no due date, no tone) — never BREACHED",
+    wsla.value === "CLOSED" && wsla.label === "Closed · WITHDRAWN" && wsla.dueAt === null && wsla.tone === null, JSON.stringify(wsla));
+  const csla = CV.stageSlaView(CV.trackerFromWorkflowView({ instance: { status: "DECLINED", currentStageKey: "APPROVAL" },
+    tracking: { ...follows, stageSla: { stageKey: "APPROVAL", slaBasis: "CLOSED", reason: "the lifecycle is DECLINED" } }, stages: [] }, null, "HLX-T"));
+  t("…the server's slaBasis CLOSED reads 'Closed · DECLINED' quoting its reason",
+    csla.value === "CLOSED" && csla.label === "Closed · DECLINED" && /the lifecycle is DECLINED/.test(csla.title), JSON.stringify(csla));
+  // #22: votesCast counts dissents too — never shown as "N of Q votes".
+  const gateOwner = (gate) => CV.trackedOwner(CV.trackerFromCaseView({ ...caseViewOf(), tracker: trk({ ...follows, owner: { basis: "LIVE_GATE", assignee: "credit.officer", gate } }) }, "HLX-T"));
+  const g1 = gateOwner({ mode: "COMMITTEE", quorum: 2, votesCast: 2, approvals: 0, dissents: 2 });
+  t("a live gate with approvals stated reads '0 of 2 approving · 2 dissents', never '2 of 2 votes'",
+    /\(COMMITTEE, 0 of 2 approving · 2 dissents\)/.test(g1.text) && !/2 of 2/.test(g1.text), g1.text);
+  const g2 = gateOwner({ mode: "COMMITTEE", quorum: 2, votesCast: 2 });
+  t("…a gate with only votesCast reads '2 votes cast · quorum 2'", /\(COMMITTEE, 2 votes cast · quorum 2\)/.test(g2.text) && !/2 of 2/.test(g2.text), g2.text);
   const direct = CV.trackerFromWorkflowView(null, null, "HLX-T");
   t("the workflow view read directly: a 404 (null) is NONE, an error is NOT_STATED, a view without tracking is NOT_STATED",
     direct.state === "NONE" && CV.trackerFromWorkflowView(null, "HTTP 502", "HLX-T").state === "NOT_STATED"
