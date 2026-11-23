@@ -88,6 +88,13 @@ public class CadService {
     /** The credit decisions of record — a limit release needs an APPROVED one. */
     private final com.helix.decision.repo.CreditDecisionRepository decisions;
 
+    /**
+     * The lifecycle OUTBOX (LIFECYCLE-PLAN §12.2): a CAD completion / limit release writes its workflow evidence row
+     * IN ITS OWN transaction ({@link LifecycleNotifier} delivers it after the commit; the sweep retries).
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    private LifecycleOutbox lifecycleOutbox;
+
     public CadService(CadCaseRepository cases, ChecklistItemRepository items, DeviationRepository deviations,
                       UpstreamClient upstream, LimitClient limits, AuditService audit,
                       PerfectionService perfection, NotificationService notifications,
@@ -635,6 +642,29 @@ public class CadService {
         }
     }
 
+    /**
+     * A case opened for a decision the application's CURRENT credit decision has superseded (a re-route, pending or
+     * decided, after the sanction the case was opened for) belongs to a closed cycle: workflow treats its acts as
+     * STALE, and its limits cannot be released ({@link #limitRelease}). Every state-moving CAD write on it — an item
+     * update, a deviation raised or decided, the completion — is therefore refused too: 409 {@code CAD_CASE_SUPERSEDED}
+     * naming the case's decision and the current one, before anything is written. Reads stay open. A case tied to no
+     * decision (NULL: legacy, or opened while a re-route was pending) keeps today's behaviour (bound by time).
+     * Local rows only: no HTTP, so it is safe inside the caller's transaction.
+     */
+    private void refuseSuperseded(CadCase c, String what) {
+        if (c == null || c.getDecisionId() == null) return;
+        com.helix.decision.entity.CreditDecision current = decisions
+                .findFirstByApplicationReferenceOrderByCreatedAtDesc(c.getApplicationRef()).orElse(null);
+        if (current != null && c.getDecisionId().equals(current.getId())) return;
+        String now = current == null ? "none (the application holds no credit decision)"
+                : "#" + current.getId() + " (" + current.getStatus()
+                + (current.getOutcome() == null || current.getOutcome().isBlank() ? "" : " " + current.getOutcome()) + ")";
+        throw ApiException.conflict("CAD_CASE_SUPERSEDED: CAD case #" + c.getId() + " was opened for decision #"
+                + c.getDecisionId() + "; the application's current credit decision is " + now + " — the case belongs to"
+                + " a superseded cycle, so it cannot " + what + " and nothing was recorded; open a new CAD case for "
+                + c.getApplicationRef() + " (the case stays readable)");
+    }
+
     /** A case opened on the pre-fix labelled fallback (FALLBACK / CONFIG_UNAVAILABLE) perfects nothing real. */
     private static void refuseLabelledFallback(CadCase c, String what) {
         if (isLabelledFallback(c.getChecklistKey())) {
@@ -681,6 +711,7 @@ public class CadService {
             }
         }
         ChecklistItem item = items.findById(itemId).orElseThrow(() -> ApiException.notFound("No item: " + itemId));
+        refuseSuperseded(cases.findById(item.getCadCaseId()).orElse(null), "update checklist item #" + itemId);
         if ("WAIVED".equals(item.getStatus())) {
             throw ApiException.conflict("Checklist item #" + itemId + " was WAIVED through an approved deviation —"
                     + " a direct update cannot re-open or overwrite a two-level waiver");
@@ -702,6 +733,8 @@ public class CadService {
     public Deviation raiseDeviation(Long itemId, RaiseDeviationRequest req, String actor) {
         requireNamedActor(actor, "raise a CAD deviation");
         ChecklistItem item = items.findById(itemId).orElseThrow(() -> ApiException.notFound("No item: " + itemId));
+        refuseSuperseded(cases.findById(item.getCadCaseId()).orElse(null),
+                "raise a deviation on checklist item #" + itemId);
         Deviation d = new Deviation();
         d.setCadCaseId(item.getCadCaseId());
         d.setChecklistItemId(itemId);
@@ -753,6 +786,7 @@ public class CadService {
         if (actor.equalsIgnoreCase(d.getRaisedBy())) {
             throw ApiException.forbiddenAutonomy("Approver cannot be the raiser (segregation of duties)");
         }
+        refuseSuperseded(cases.findById(d.getCadCaseId()).orElse(null), "decide CAD deviation #" + devId);
         if (!approve) {
             // A rejection disposes of a deviation that is still PENDING its level (L1 or L2) — nothing else.
             // There used to be no status guard here: an L2-APPROVED deviation (its item already WAIVED) could
@@ -820,6 +854,7 @@ public class CadService {
         requireCadChecker(actor, "complete a CAD case");
         CadCase c = getCase(caseId);
         refuseLabelledFallback(c, "complete");
+        refuseSuperseded(c, "be completed");
         List<ChecklistItem> all = items.findByCadCaseIdOrderByIdAsc(caseId);
         requireNotAMaker(actor, caseId, all, "complete the case");
         List<ChecklistItem> unresolved = all.stream()
@@ -833,6 +868,7 @@ public class CadService {
         cases.save(c);
         audit.human(actor, "CAD_COMPLETED", "Application", c.getApplicationRef(),
                 "All mandatory documentation complied/waived", actDetail(c, "items", all.size()));
+        lifecycleOutbox.enqueueCad(c.getId(), c.getApplicationRef(), "CAD_COMPLETED");
         return view(caseId);
     }
 
@@ -997,6 +1033,7 @@ public class CadService {
         cases.save(c);
         audit.human(actor, "CAD_LIMIT_RELEASE", "Application", c.getApplicationRef(),
                 "Limit-release checklist complete", actDetail(c, "lienMarked", req.lienMarked()));
+        lifecycleOutbox.enqueueCad(c.getId(), c.getApplicationRef(), "CAD_LIMIT_RELEASED");
         // THE NOTIFICATION SAYS WHAT ACTUALLY HAPPENED.
         //
         // It used to be enqueued BEFORE the release, with the fixed text "the limit release trigger

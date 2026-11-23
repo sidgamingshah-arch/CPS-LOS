@@ -26,6 +26,15 @@ cycle: a case opened DURING a re-route records NULL (workflow binds it by time) 
 new sanction; a case opened for a sanction a re-route then SUPERSEDED (workflow: STALE) cannot release limits
 (409 CAD_CASE_SUPERSEDED), and nothing is recorded.
 
+#401: the emitters now deliver through decision-service's transactional OUTBOX (V99.7.49). The header keeps every
+token and its order; what a failed post leaves pending is stated in a final '; outbox=<n> pending' segment (the
+decide with both owners hung: 2; a CAD completion / limit release with workflow hung: 1).
+
+#403: a CAD case whose decision a later round SUPERSEDED (case 911, opened for #920: a re-route #921 is pending, then
+approved) refuses every state-moving write — completion, an item update, a deviation — with 409
+CAD_CASE_SUPERSEDED naming the case's decision and the current one, before anything is written; its reads stay open;
+a case tied to no decision (NULL) keeps today's behaviour (section 7a completes and releases one).
+
 Boots a PRIVATE decision-service jar on an OS-assigned port (-Xmx384m, serial GC), with:
   * origination-service = a python stub whose GET /api/applications/{ref} either answers or hangs, whose
     GET /api/applications/{ref}/envelope always answers (one TERM_LOAN, no collateral), and whose
@@ -78,6 +87,7 @@ REROUTE_DECISION = 15
 # Synthetic (inserted at the floor): case 910 opened for sanction 920; decision 921 is a later re-route, PENDING
 # until section 7 approves it, which supersedes the case's sanction.
 SUP_REF, SUP_CASE, SUP_OLD, SUP_NEW = "HLX-SUP-1", 910, 920, 921
+SUP_OPEN = 911   # #403: a CHECKLIST case for #920 too — superseded by #921 (pending, then approved)
 CAD_CASE = 4
 CAD_REF = "HLX-2026-KLDYFR"           # decision 10 DECIDED APPROVE, decided before case 4 was created
 CAD_REF_DECISION = 10
@@ -340,15 +350,18 @@ def backfill_rows(fixture):
         case(908, "HLX-MIG-I", T0 + 100),
         case(909, "HLX-MIG-K", T0 + 100),
         dict(case(SUP_CASE, SUP_REF, T0 + 100), checklist_key="TERM_LOAN:PROPERTY", status="COMPLETED"),
+        # #403: a second case for the same sanction #920, still CHECKLIST (its items complied by cad.officer)
+        dict(case(SUP_OPEN, SUP_REF, T0 + 100), checklist_key="TERM_LOAN:PROPERTY"),
     ]
     # case 910 is COMPLETED: its checklist copies case 4's (every item COMPLIED by cad.officer, not the checker)
     items = []
     for k, it in enumerate(r for r in fixture["cad_checklist_items"] if r["cad_case_id"] == CAD_CASE):
         items.append(dict(it, id=930 + k, cad_case_id=SUP_CASE))
+        items.append(dict(it, id=940 + k, cad_case_id=SUP_OPEN))
     # 902: the newest decision at open is the PENDING re-route 906 (the pre-fix rule borrowed 903); 909: likewise
     # 913 was still pending (the pre-fix rule borrowed 914).
     expected = {901: 901, 902: None, 903: None, 904: None, 905: None, 906: 910, 907: None, 908: 912, 909: None,
-                SUP_CASE: SUP_OLD, CAD_CASE: CAD_REF_DECISION}
+                SUP_CASE: SUP_OLD, SUP_OPEN: SUP_OLD, CAD_CASE: CAD_REF_DECISION}
     return {"credit_decisions": decisions, "cad_cases": cases, "cad_checklist_items": items}, expected
 
 
@@ -523,6 +536,9 @@ def main():
         check("#305 the header keeps its order: application= then workflow= (though workflow failed first)",
               hdr.count("application=") == 1 and hdr.count("workflow=") == 1
               and hdr.index("application=") < hdr.index("workflow="), hdr)
+        check("#401 both failed posts stay in the outbox: the header ENDS '; outbox=2 pending' (after workflow=)",
+              hdr.endswith("; outbox=2 pending") and hdr.count("outbox=") == 1
+              and hdr.index("workflow=") < hdr.index("; outbox="), hdr)
         t_orig = arrival(ORIG["log"], "POST", f"/api/applications/{DECIDE_REF}/lifecycle", t_start)
         t_ev = arrival(WF["log"], "POST", f"/api/workflow/instances/{DECIDE_REF}/evidence", t_start)
         gap = None if t_orig is None or t_ev is None else abs(t_ev - t_orig)
@@ -571,6 +587,8 @@ def main():
               st != 0 and dt < 22 + slack(), f"{dt:.1f}s")
         check("CAD complete header states workflow=FAILED(502 ...) and no application= part",
               "workflow=FAILED(502" in hdr and "application=" not in hdr, hdr)
+        check("#401 CAD complete: the failed evidence post stays in the outbox ('; outbox=1 pending')",
+              hdr.endswith("; outbox=1 pending"), hdr)
         cc = (b or {}).get("cadCase") if isinstance(b, dict) else None
         check("CAD case is COMPLETED", isinstance(cc, dict) and cc.get("status") == "COMPLETED", b)
         want4 = CAD_REF_DECISION if fixture is not None else (cc or {}).get("decisionId")
@@ -595,6 +613,8 @@ def main():
               st == 200 and isinstance(cc, dict) and cc.get("status") == "LIMIT_RELEASED", (st, b))
         check("CAD limit release answers inside its bound (mirror 10s + evidence 5s + slack < 22s)",
               st != 0 and dt < 22 + slack(), f"{dt:.1f}s")
+        check("#401 CAD limit release: workflow=FAILED(502 ...) and '; outbox=1 pending'",
+              "workflow=FAILED(502" in hdr and hdr.endswith("; outbox=1 pending"), hdr)
         check(f"#303 the limit-release response's cadCase carries decisionId = {want4}",
               isinstance(cc, dict) and "decisionId" in cc and cc.get("decisionId") == want4, cc)
         d = detail_of(audit(base, "CAD_LIMIT_RELEASE", CAD_REF), CAD_CASE)
@@ -784,7 +804,52 @@ def main():
 
         # 7b. a case opened for a sanction a later re-route SUPERSEDED cannot release limits under the new one
         if fixture is not None:
+            def sup_open_state():
+                st_, v_, _, _ = call(base, "GET", f"/api/cad/cases/{SUP_OPEN}", timeout=60)
+                c_ = (v_ or {}).get("cadCase") if isinstance(v_, dict) else None
+                its = sorted(((i.get("id"), i.get("status"), i.get("updatedBy"), i.get("docRef"))
+                              for i in ((v_ or {}).get("items") or [])), key=lambda t: t[0]) if isinstance(v_, dict) else []
+                devs = (v_ or {}).get("deviations") if isinstance(v_, dict) else None
+                return st_, c_, its, devs
+
+            def refused_superseded(st_, b_, current):
+                m = json.dumps(b_)
+                return (st_ == 409 and "CAD_CASE_SUPERSEDED" in m and f"#{SUP_OLD}" in m and f"#{current}" in m)
+
+            # #403 (a): the re-route #921 is still PENDING — the case's sanction #920 is no longer the current decision
+            st0, c0, items0, devs0 = sup_open_state()
+            check(f"#403 setup: case #{SUP_OPEN} is CHECKLIST for decision #{SUP_OLD}, every item complied",
+                  st0 == 200 and isinstance(c0, dict) and c0.get("status") == "CHECKLIST"
+                  and c0.get("decisionId") == SUP_OLD and items0 and all(t[1] == "COMPLIED" for t in items0),
+                  (st0, c0, items0))
+            st, b, _, _ = call(base, "POST", f"/api/cad/cases/{SUP_OPEN}/complete", None, "cad.maker",
+                               timeout=ACT_TIMEOUT)
+            print(f"   CAD complete #{SUP_OPEN} (opened for #{SUP_OLD}; #{SUP_NEW} pending) -> {st}")
+            check(f"#403 complete of case #{SUP_OPEN} while re-route #{SUP_NEW} is pending: 409 CAD_CASE_SUPERSEDED"
+                  f" naming #{SUP_OLD} and #{SUP_NEW}", refused_superseded(st, b, SUP_NEW), (st, b))
             decide_approve(SUP_REF, SUP_NEW)
+            # #403 (b): the re-route is now the sanction of record — every state-moving write on the case is refused
+            st, b, _, _ = call(base, "POST", f"/api/cad/cases/{SUP_OPEN}/complete", None, "cad.maker",
+                               timeout=ACT_TIMEOUT)
+            check(f"#403 complete of case #{SUP_OPEN} after #{SUP_NEW} is approved: 409 CAD_CASE_SUPERSEDED naming both",
+                  refused_superseded(st, b, SUP_NEW), (st, b))
+            item0 = items0[0][0] if items0 else None
+            st, b, _, _ = call(base, "POST", f"/api/cad/items/{item0}", {"status": "PENDING", "docRef": "DMS-SUP"},
+                               "cad.officer", timeout=60)
+            check(f"#403 an item update on case #{SUP_OPEN} is 409 CAD_CASE_SUPERSEDED", refused_superseded(st, b, SUP_NEW),
+                  (st, b))
+            st, b, _, _ = call(base, "POST", f"/api/cad/items/{item0}/deviation",
+                               {"type": "WAIVER", "reason": "superseded-case probe"}, "cad.officer", timeout=60)
+            check(f"#403 raising a deviation on case #{SUP_OPEN} is 409 CAD_CASE_SUPERSEDED",
+                  refused_superseded(st, b, SUP_NEW), (st, b))
+            st1, c1, items1, devs1 = sup_open_state()
+            check(f"#403 the refusals wrote nothing: case #{SUP_OPEN} still CHECKLIST for #{SUP_OLD}, its items and"
+                  " deviations byte-identical — and its read stays open (200)",
+                  st1 == 200 and isinstance(c1, dict) and c1.get("status") == "CHECKLIST"
+                  and c1.get("decisionId") == SUP_OLD and items1 == items0 and devs1 == devs0
+                  and c1.get("updatedAt") == (c0 or {}).get("updatedAt"), (c0, c1, items0, items1, devs1))
+            check(f"#403 no CAD_COMPLETED line names case #{SUP_OPEN}",
+                  detail_of(audit(base, "CAD_COMPLETED", SUP_REF), SUP_OPEN) is None, audit(base, "CAD_COMPLETED", SUP_REF))
             st, b, _, dt = call(base, "POST", f"/api/cad/cases/{SUP_CASE}/limit-release", release_body, "cad.maker",
                                 timeout=ACT_TIMEOUT)
             msg = json.dumps(b)
