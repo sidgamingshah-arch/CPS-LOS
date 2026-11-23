@@ -115,7 +115,10 @@ public class WorkflowEngine {
      * can reach either ({@link #materialise}, {@link #advance}, {@link #record}, {@link #openApprovalGate},
      * {@link #recordApproval}, {@link #sendBack}, the auto-movement sweep, the evidence path) prefetches them
      * BEFORE its one transaction and runs it pinned to that snapshot ({@link #writeTx}), so no HTTP call is
-     * made while the single SQLite connection is held. {@link #block}, {@link #unblock}, {@link #withdraw}
+     * made while the single SQLite connection is held. The ACTOR_ROLE directory's answers about the request's
+     * principal (its kind, its roles, the one re-read for an unknown one, the gated actions' roles) are read
+     * there too and replayed inside ({@link DirectoryPin}); so is origination's spread-maker read when a
+     * routed owner may close SPREAD_CONFIRM. {@link #block}, {@link #unblock}, {@link #withdraw}
      * and the SLA sweep read no master; the master client refuses an unpinned read inside a transaction anyway.
      */
     private final WorkItemService workItems;
@@ -195,8 +198,10 @@ public class WorkflowEngine {
         WorkflowDefinitionDto def = definitions.resolve(jurisdiction, segment);
         Map<String, List<WorkflowMasterClient.MasterRecordDto>> snap = masterSnapshot(def.stages().stream()
                 .anyMatch(st -> st.get("queueKey") != null && !String.valueOf(st.get("queueKey")).isBlank()));
-        return pinnedMasters(snap, () -> txTemplate.execute(status ->
+        DirectoryPin.Pin pin = pinActor(actor);   // the actorType of the MATERIALISED row, read outside (#302)
+        java.util.function.Supplier<WorkflowInstance> body = () -> pinnedMasters(snap, () -> txTemplate.execute(status ->
                 materialiseWith(applicationReference, jurisdiction, segment, actor, def)));
+        return pin == null ? body.get() : DirectoryPin.pinned(pin, body);
     }
 
     /** Prefetch the assignment masters (outside any transaction) when a stage entry may mint a row. */
@@ -220,12 +225,39 @@ public class WorkflowEngine {
      * stage reads no master and takes no snapshot. Same propagation as the {@code @Transactional} it
      * replaces (REQUIRED, rolled back on any runtime exception).
      */
-    private <T> T writeTx(String applicationReference, java.util.function.Supplier<T> work) {
-        if (masters != null && routesToAQueue(applicationReference)) {
-            return masters.prefetched(WorkflowMasterClient.ASSIGNMENT_TYPES,
-                    () -> txTemplate.execute(status -> work.get()));
+    private <T> T writeTx(String applicationReference, String actor, String closingStageKey,
+                          java.util.function.Supplier<T> work) {
+        DirectoryPin.Pin pin = pinActor(actor);
+        if (pin != null && applicationReference != null && spreadMakers != null
+                && SPREAD_CONFIRM_STAGE.equals(closingStageKey) && pin.mayNeedRoutedOwnerDoor()) {
+            // The routed-owner door on SPREAD_CONFIRM asks origination who made the spread: asked here, outside
+            // the transaction, only when the principal is one WORKFLOW_ADVANCE would refuse (#302).
+            pin = pin.withMakers(applicationReference,
+                    DirectoryPin.Answer.of(() -> spreadMakers.makersOf(applicationReference)));
         }
-        return txTemplate.execute(status -> work.get());
+        java.util.function.Supplier<T> body = () -> {
+            if (masters != null && routesToAQueue(applicationReference)) {
+                return masters.prefetched(WorkflowMasterClient.ASSIGNMENT_TYPES,
+                        () -> txTemplate.execute(status -> work.get()));
+            }
+            return txTemplate.execute(status -> work.get());
+        };
+        return pin == null ? body.get() : DirectoryPin.pinned(pin, body);
+    }
+
+    /**
+     * The ACTOR_ROLE directory's answers about this principal, read now - OUTSIDE the transaction - and
+     * replayed inside it by {@link #requireRole}, {@link #isRoutedOwner}, the actor-type resolver and the
+     * work-item service ({@link DirectoryPin}). A slow or hung config-service then delays only this request,
+     * never another deal's read waiting on the one SQLite connection (#302). Null with no directory wired.
+     */
+    private DirectoryPin.Pin pinActor(String actor) {
+        return directory == null ? null : DirectoryPin.take(directory, actorTypes, actor);
+    }
+
+    /** {@link #block}, {@link #unblock}, {@link #withdraw}: one transaction, the principal pinned before it. */
+    private <T> T actorTx(String actor, java.util.function.Supplier<T> work) {
+        return writeTx(null, actor, null, work);
     }
 
     /** Read OUTSIDE the write transaction: whether this deal's lifecycle declares any queue-keyed stage. */
@@ -347,7 +379,8 @@ public class WorkflowEngine {
 
     public WorkflowInstance advance(String applicationReference, String targetStageKey,
                                      String note, String actor) {
-        return writeTx(applicationReference, () -> advanceInTx(applicationReference, targetStageKey, note, actor));
+        return writeTx(applicationReference, actor, targetStageKey,
+                () -> advanceInTx(applicationReference, targetStageKey, note, actor));
     }
 
     private WorkflowInstance advanceInTx(String applicationReference, String targetStageKey,
@@ -656,7 +689,8 @@ public class WorkflowEngine {
         if (!"HUMAN".equals(actorType) || workItems == null || directory == null) return false;
         String queueKey = stage.getQueueKey();
         if (queueKey == null || queueKey.isBlank() || actor == null || actor.isBlank()) return false;
-        java.util.Set<String> held = directory.rolesFor(actor);
+        DirectoryPin.Pin pin = DirectoryPin.forActor(actor);
+        java.util.Set<String> held = pin != null && pin.roles() != null ? pin.roles().get() : directory.rolesFor(actor);
         if (held == null || held.isEmpty()) return false;
         return workItems.routesTo(queueKey, actor);
     }
@@ -772,7 +806,10 @@ public class WorkflowEngine {
         }
         Optional<SpreadMakerClient.SpreadMakers> found;
         try {
-            found = spreadMakers.makersOf(applicationReference);
+            DirectoryPin.Pin pin = DirectoryPin.current();
+            found = pin != null && pin.makers() != null && applicationReference.equals(pin.makersRef())
+                    ? pin.makers().get()     // read before the transaction opened (#302)
+                    : spreadMakers.makersOf(applicationReference);
         } catch (SpreadMakerClient.Unverifiable e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "Cannot establish who made the spread of "
                     + applicationReference + " (" + e.getMessage() + "), so its routed owner '" + actor
@@ -820,6 +857,26 @@ public class WorkflowEngine {
                     actor, action.key(), stageKey);
             return;
         }
+        DirectoryPin.Pin pin = DirectoryPin.forActor(actor);
+        if (pin != null && pin.roles() != null) {
+            // Answered from what was read BEFORE the transaction opened (#302), the one re-read for a principal
+            // the snapshot held no record for included: the same check ActorDirectory.require makes.
+            java.util.Set<String> roles = pin.roles().get();   // a fail-closed outage throws here, as rolesFor would
+            if (roles == null) {
+                log.warn("ACTOR_ROLE directory unavailable and no snapshot cached — allowing '{}' for {} (fail-open)",
+                        actor, action.key());
+                return;
+            }
+            java.util.Set<String> permitted = pin.allowed().get(action);
+            if (permitted == null) permitted = action.allowedRoles();
+            if (roles.stream().noneMatch(permitted::contains)) {
+                throw ApiException.forbiddenAutonomy(
+                        "Actor '" + actor + "' does not hold a role permitted to perform " + action.key()
+                        + " (needs one of " + HumanText.sorted(permitted) + "; has " + HumanText.sorted(roles)
+                        + ") — see the ACTOR_ROLE + ACTION_ROLE masters");
+            }
+            return;
+        }
         try {
             directory.require(actor, action);
         } catch (ApiException denied) {
@@ -845,7 +902,8 @@ public class WorkflowEngine {
      */
     public WorkflowInstance record(String applicationReference, String stageKey,
                                     String note, String actor) {
-        return writeTx(applicationReference, () -> recordInTx(applicationReference, stageKey, note, actor));
+        return writeTx(applicationReference, actor, stageKey,
+                () -> recordInTx(applicationReference, stageKey, note, actor));
     }
 
     private WorkflowInstance recordInTx(String applicationReference, String stageKey,
@@ -1009,7 +1067,7 @@ public class WorkflowEngine {
      */
     public GateView openApprovalGate(String applicationReference, String stageKey, int quorum,
                                      String excludedActor, String note, String actor) {
-        return writeTx(applicationReference,
+        return writeTx(applicationReference, actor, null,
                 () -> openApprovalGateInTx(applicationReference, stageKey, quorum, excludedActor, note, actor));
     }
 
@@ -1148,7 +1206,7 @@ public class WorkflowEngine {
     public GateView recordApproval(String applicationReference, String stageKey, String outcome,
                                    String approverRole, String rationale, List<String> conditions,
                                    String note, String actor) {
-        return writeTx(applicationReference, () -> recordApprovalInTx(applicationReference, stageKey, outcome,
+        return writeTx(applicationReference, actor, null, () -> recordApprovalInTx(applicationReference, stageKey, outcome,
                 approverRole, rationale, conditions, note, actor));
     }
 
@@ -1350,9 +1408,13 @@ public class WorkflowEngine {
      * actor is required too; a blank X-Actor derives SYSTEM, which no lifecycle-moving path accepts
      * as an identity.
      */
-    @Transactional
     public WorkflowStageState block(String applicationReference, String stageKey,
                                      String reason, String actor) {
+        return actorTx(actor, () -> blockInTx(applicationReference, stageKey, reason, actor));
+    }
+
+    private WorkflowStageState blockInTx(String applicationReference, String stageKey,
+                                         String reason, String actor) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to block a workflow stage");
         }
@@ -1384,8 +1446,11 @@ public class WorkflowEngine {
     }
 
     /** Resume a BLOCKED stage. The same named-actor + {@code WORKFLOW_ADVANCE} gate as {@link #block}. */
-    @Transactional
     public WorkflowStageState unblock(String applicationReference, String stageKey, String actor) {
+        return actorTx(actor, () -> unblockInTx(applicationReference, stageKey, actor));
+    }
+
+    private WorkflowStageState unblockInTx(String applicationReference, String stageKey, String actor) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to unblock a workflow stage");
         }
@@ -1436,7 +1501,7 @@ public class WorkflowEngine {
      * would refuse an advance.</p>
      */
     public WorkflowInstance sendBack(String applicationReference, String toStageKey, String note, String actor) {
-        return writeTx(applicationReference, () -> sendBackInTx(applicationReference, toStageKey, note, actor));
+        return writeTx(applicationReference, actor, null, () -> sendBackInTx(applicationReference, toStageKey, note, actor));
     }
 
     private WorkflowInstance sendBackInTx(String applicationReference, String toStageKey, String note,
@@ -1551,8 +1616,11 @@ public class WorkflowEngine {
      * X-Actor: a name the directory does not hold at all — refused an advance with a 403 naming
      * workflow-advance — could withdraw the same deal with a 200, stamped HUMAN.</p>
      */
-    @Transactional
     public WorkflowInstance withdraw(String applicationReference, String note, String actor) {
+        return actorTx(actor, () -> withdrawInTx(applicationReference, note, actor));
+    }
+
+    private WorkflowInstance withdrawInTx(String applicationReference, String note, String actor) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to withdraw a workflow");
         }

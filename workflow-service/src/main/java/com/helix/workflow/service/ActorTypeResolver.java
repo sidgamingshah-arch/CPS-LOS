@@ -106,6 +106,10 @@ public class ActorTypeResolver {
         if (byName != null) {
             return byName;
         }
+        DirectoryPin.Pin pin = DirectoryPin.forActor(actor);
+        if (pin != null) {
+            return pin.kind();   // read before the write transaction opened (#302), with the same safe directions
+        }
         if (directory == null) {
             return PrincipalKind.HUMAN;
         }

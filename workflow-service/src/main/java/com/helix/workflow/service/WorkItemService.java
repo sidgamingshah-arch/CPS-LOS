@@ -594,6 +594,10 @@ public class WorkItemService {
         PrincipalKind byName = PrincipalKind.byName(actor);
         if (byName != null) return byName;
         if (actorDirectory == null) return PrincipalKind.HUMAN;
+        DirectoryPin.Pin pin = DirectoryPin.forActor(actor);
+        if (pin != null && pin.principalKind() != null) {
+            return pin.principalKind().get();   // read before the engine's write transaction opened (#302)
+        }
         return actorDirectory.principalKind(actor);
     }
 
@@ -1221,6 +1225,10 @@ public class WorkItemService {
     private Set<String> rolesFor(String actor) {
         if (actorDirectory == null) return null;
         try {
+            DirectoryPin.Pin pin = DirectoryPin.forActor(actor);
+            if (pin != null && pin.roles() != null) {
+                return pin.roles().get();   // the engine's write read it before its transaction opened (#302)
+            }
             return actorDirectory.rolesFor(actor);
         } catch (Exception e) {
             log.warn("ACTOR_ROLE lookup failed for {} ({}) — treating as no roles", actor, e.getMessage());
