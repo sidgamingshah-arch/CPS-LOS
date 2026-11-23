@@ -13,7 +13,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The application lifecycle (LIFECYCLE-PLAN §3): the status is DERIVED from decision-service's decision of
@@ -26,7 +30,12 @@ import java.util.Map;
  *       when the event / decisionId does not fit the decision of record; 409 for an illegal move.</li>
  *   <li>{@code GET /api/applications/{ref}/lifecycle} — the stored status beside the derived one. Read-only.</li>
  *   <li>{@code POST /api/applications/lifecycle/reconcile[?ref=]} — the same derivation over every application;
- *       400 {@code RECONCILE_DERIVES_STATUS} when steered; drift reported, never invented.</li>
+ *       400 {@code RECONCILE_DERIVES_STATUS} when steered; drift reported, never invented. With
+ *       {@code helix.origination.lifecycle.reconcile-roles} set, the caller must hold one of them (403).</li>
+ *   <li>{@code GET /api/applications/lifecycle/outbox[?ref=&status=]} — the WITHDRAWN emitters' outbox rows.
+ *       Read-only.</li>
+ *   <li>{@code POST /api/applications/lifecycle/outbox/sweep} — run the retry sweep now (a SERVICE principal or an
+ *       operator holding {@code helix.origination.lifecycle-outbox.sweep-roles}, default CREDIT_OPS).</li>
  * </ul>
  */
 @RestController
@@ -34,9 +43,29 @@ import java.util.Map;
 public class ApplicationLifecycleController {
 
     private final ApplicationLifecycleService lifecycle;
+    private final Set<String> sweepRoles;
 
-    public ApplicationLifecycleController(ApplicationLifecycleService lifecycle) {
+    public ApplicationLifecycleController(ApplicationLifecycleService lifecycle,
+                                          @org.springframework.beans.factory.annotation.Value(
+                                                  "${helix.origination.lifecycle-outbox.sweep-roles:CREDIT_OPS}")
+                                          String sweepRoles) {
         this.lifecycle = lifecycle;
+        Set<String> r = new LinkedHashSet<>();
+        for (String s : (sweepRoles == null ? "" : sweepRoles).split(",")) {
+            if (!s.isBlank()) r.add(s.strip().toUpperCase(Locale.ROOT));
+        }
+        this.sweepRoles = Set.copyOf(r);
+    }
+
+    @GetMapping("/lifecycle/outbox")
+    public List<Map<String, Object>> outbox(@RequestParam(value = "ref", required = false) String ref,
+                                            @RequestParam(value = "status", required = false) String status) {
+        return lifecycle.outboxRows(ref, status);
+    }
+
+    @PostMapping("/lifecycle/outbox/sweep")
+    public Map<String, Object> sweep(@RequestHeader(value = "X-Actor", required = false) String actor) {
+        return lifecycle.sweepOutbox(actor, sweepRoles);
     }
 
     @PostMapping("/{reference}/lifecycle")

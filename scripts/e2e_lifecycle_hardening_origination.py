@@ -109,7 +109,10 @@ ACTORS = {
     "ai.holder": {"roles": ["AI_AGENT", "RM"]},
     "decl.ai": {"roles": ["RM"], "principalKind": "AI_AGENT"},
     "svc.declared": {"roles": ["RM"], "principalKind": "SERVICE"},
+    "rm.owner": {"roles": ["RM"]},
+    "rm.head": {"roles": ["RM_HEAD"]},
 }
+JVM_FLAGS = ["-Xmx384m", "-XX:+UseSerialGC"]
 
 
 def start_config_stub(down):
@@ -236,9 +239,39 @@ def boot(name, mode, config_url, decision_url):
                LIMIT_SERVICE_URL=released(), WORKFLOW_SERVICE_URL=released(), FINEXTRACT_SERVICE_URL=released(),
                HELIX_ORIGINATION_STATUS_PATCH_MODE=mode, HELIX_SECURITY_MODE="none")
     log = open(os.path.join(d, "boot.log"), "w")
-    p = subprocess.Popen(["java", "-jar", JAR], env=env, stdout=log, stderr=subprocess.STDOUT)
+    p = subprocess.Popen(["java", *JVM_FLAGS, "-jar", JAR], env=env, stdout=log, stderr=subprocess.STDOUT)
     PROCS.append(p)
     return {"name": name, "base": f"http://127.0.0.1:{port}", "dir": d, "proc": p}
+
+
+def boot2(name, config_url, decision_url, workflow_url, counterparty_url, props, data_dir=None):
+    """A WITHDRAW_ONLY boot with -D properties; `data_dir` re-uses an earlier boot's private dir (a restart)."""
+    d = data_dir
+    if d is None:
+        d = tempfile.mkdtemp(prefix=f"lc-harden-{name}-")
+        DIRS.append(d)
+        copy_db(d)
+    port = free_port()
+    env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=d, CONFIG_SERVICE_URL=config_url,
+               DECISION_SERVICE_URL=decision_url, COUNTERPARTY_SERVICE_URL=counterparty_url,
+               LIMIT_SERVICE_URL=released(), WORKFLOW_SERVICE_URL=workflow_url, FINEXTRACT_SERVICE_URL=released(),
+               HELIX_ORIGINATION_STATUS_PATCH_MODE="WITHDRAW_ONLY", HELIX_SECURITY_MODE="none")
+    log = open(os.path.join(d, f"boot-{name}-{port}.log"), "w")
+    args = ["java", *JVM_FLAGS] + [f"-D{k}={v}" for k, v in props.items()] + ["-jar", JAR]
+    p = subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
+    PROCS.append(p)
+    return {"name": name, "base": f"http://127.0.0.1:{port}", "dir": d, "proc": p}
+
+
+def stop(b, hard=False):
+    p = b["proc"]
+    if p.poll() is None:
+        p.send_signal(signal.SIGKILL if hard else signal.SIGTERM)
+    try:
+        p.wait(timeout=30)
+    except Exception:
+        p.kill()
+        p.wait(timeout=10)
 
 
 def wait_up(b):
@@ -545,6 +578,332 @@ def section_dn(b):
           st == 200 and chg and chg[-1].get("actorType") == "SYSTEM", f"{st} {msg(body)} {chg}")
 
 
+# ------------------------------------------------------------------------------------------------ #402 / #407
+class PostStub:
+    """One stub for decision-service (GET history -> [], POST /lifecycle/withdrawn), workflow-service (POST
+    /api/workflow/instances/{ref}/evidence) and counterparty-service (GET /api/counterparties/{id} -> rmId).
+    codes[ref]: a list of HTTP codes consumed one per POST (the last is sticky; default 200). owners[id]: the
+    counterparty's rmId, or an int code to answer instead. Every POST is recorded (path, actor, body)."""
+
+    def __init__(self, ok_body):
+        self.codes = {}
+        self.owners = {}
+        self.posts = []
+        self.cp_reads = []
+        self.ok_body = ok_body
+        self.lock = threading.Lock()
+        stub = self
+
+        class H(BaseHTTPRequestHandler):
+            def _send(self, code, obj):
+                b = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def do_GET(self):
+                parts = self.path.split("?")[0].strip("/").split("/")
+                if len(parts) == 4 and parts[:2] == ["api", "decisions"] and parts[3] == "history":
+                    return self._send(200, [])
+                if len(parts) == 3 and parts[:2] == ["api", "counterparties"]:
+                    with stub.lock:
+                        stub.cp_reads.append(parts[2])
+                    o = stub.owners.get(parts[2])
+                    if o is None:
+                        return self._send(404, {"message": f"Counterparty not found: {parts[2]}"})
+                    if isinstance(o, int):
+                        return self._send(o, {"message": "counterparty-service stub: unavailable"})
+                    return self._send(200, {"id": int(parts[2]), "rmId": o})
+                return self._send(404, {"message": "not found"})
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n).decode() if n else ""
+                parts = self.path.split("?")[0].strip("/").split("/")
+                ref = urllib.parse.unquote(parts[3] if parts[:3] == ["api", "workflow", "instances"] else
+                                           (parts[2] if len(parts) > 2 else ""))
+                with stub.lock:
+                    seq = stub.codes.get(ref, [200])
+                    k = sum(1 for p in stub.posts if p["ref"] == ref)
+                    code = seq[min(k, len(seq) - 1)]
+                    stub.posts.append({"ref": ref, "path": self.path, "actor": self.headers.get("X-Actor"),
+                                       "body": raw, "code": code})
+                if code == 200:
+                    return self._send(200, stub.ok_body)
+                return self._send(code, {"message": f"stub answered {code}"})
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", free_port()), H)
+        self.srv.daemon_threads = True
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        SERVERS.append(self.srv)
+
+    def url(self):
+        return f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def for_ref(self, ref):
+        with self.lock:
+            return [p for p in self.posts if p["ref"] == ref]
+
+
+def outbox(b, ref):
+    st, rows, _ = call(b["base"], "GET", f"/api/applications/lifecycle/outbox?ref={urllib.parse.quote(ref)}")
+    return st, (rows if isinstance(rows, list) else [])
+
+
+def sweep(b, actor="credit.ops"):
+    st, body, _ = call(b["base"], "POST", "/api/applications/lifecycle/outbox/sweep", {}, actor=actor)
+    return st, (body if isinstance(body, dict) else {"raw": body})
+
+
+def by_target(rows):
+    return {r.get("target"): r for r in rows}
+
+
+def hdr_of(h):
+    return h.get("X-Helix-Lifecycle") or h.get("x-helix-lifecycle") or ""
+
+
+OUTBOX_PROPS = {"helix.origination.lifecycle-outbox.backoff-base-ms": "300",
+                "helix.origination.lifecycle-outbox.first-attempt-guard-ms": "300",
+                "helix.origination.lifecycle-outbox.max-attempts": "3",
+                "helix.origination.lifecycle-outbox.sweep-interval-ms": "3600000"}
+
+
+def section_outbox(b, dec, wf):
+    R = refs_of(b, 5)
+    H1, T1, P1, M1, G1 = R
+    for r in R:
+        fixture(b, r, "SPREADING", "ORIGINATION")
+
+    print("\n== #402 (a) the WITHDRAWN posts go through the outbox: a healthy delivery ==")
+    st, body, h = patch(b, H1, "WITHDRAWN", "rm.user")
+    lh = hdr_of(h)
+    so, rows = outbox(b, H1)
+    t = by_target(rows)
+    check("#402a: the withdrawal commits (200 WITHDRAWN) and the header keeps its tokens (workflow=EVIDENCED..., "
+          "decision=CLOSED) with no outbox segment when nothing is left pending",
+          st == 200 and (body or {}).get("status") == "WITHDRAWN" and "workflow=EVIDENCED" in lh
+          and "decision=CLOSED" in lh and "outbox=" not in lh, f"{st} {msg(body)} {lh}")
+    check("#402a: GET /lifecycle/outbox?ref= lists one WORKFLOW_EVIDENCE and one DECISION_WITHDRAWN row, both "
+          "DELIVERED after one attempt (act APPLICATION_WITHDRAWN, evidenceRef application:<ref>)",
+          so == 200 and len(rows) == 2 and set(t) == {"WORKFLOW_EVIDENCE", "DECISION_WITHDRAWN"}
+          and all(r.get("status") == "DELIVERED" and r.get("attempts") == 1 for r in rows)
+          and all(r.get("act") == "APPLICATION_WITHDRAWN" for r in rows)
+          and t["WORKFLOW_EVIDENCE"].get("evidenceRef") == f"application:{H1}", f"{so} {rows}")
+
+    print("\n== #402 (b) a transient failure is retried by the sweep; a late success is stamped ==")
+    wf.codes[T1] = [503, 200]
+    dec.codes[T1] = [503, 200]
+    st, body, h = patch(b, T1, "WITHDRAWN", "rm.user")
+    lh = hdr_of(h)
+    so, rows = outbox(b, T1)
+    check("#402b: the act still commits (200 WITHDRAWN); the header reads the failures and '; outbox=2 pending'",
+          st == 200 and app(b, T1).get("status") == "WITHDRAWN" and "workflow=FAILED" in lh
+          and "decision=REFUSED(503" in lh and lh.endswith("; outbox=2 pending"), f"{st} {lh}")
+    check("#402b: both rows are PENDING after attempt 1, with the receiver's own message as lastError",
+          len(rows) == 2 and all(r.get("status") == "PENDING" and r.get("attempts") == 1 for r in rows)
+          and all("503" in str(r.get("lastError")) or "stub answered" in str(r.get("lastError")) for r in rows),
+          rows)
+    sf = events(audit(b, T1), "LIFECYCLE_SYNC_FAILED")
+    check("#402b: the first failure is loud as before: one LIFECYCLE_SYNC_FAILED per target (SYSTEM, outboxStatus "
+          "PENDING)", len(sf) == 2 and all(e.get("actorType") == "SYSTEM" for e in sf)
+          and {(e.get("detail") or {}).get("target") for e in sf} == {"workflow-service", "decision-service"}
+          and all((e.get("detail") or {}).get("outboxStatus") == "PENDING" for e in sf), sf)
+    time.sleep(0.8)   # past the 300 ms backoff step
+    ss, sw = sweep(b)
+    so, rows = outbox(b, T1)
+    check("#402b: sweep-now (credit.ops) re-posts both and they are DELIVERED on attempt 2",
+          ss == 200 and len(rows) == 2 and all(r.get("status") == "DELIVERED" and r.get("attempts") == 2 for r in rows),
+          f"{ss} {sw} {rows}")
+    ld = events(audit(b, T1), "LIFECYCLE_SYNC_DELIVERED")
+    check("#402b: LIFECYCLE_SYNC_DELIVERED is stamped once per target (SYSTEM, attempts 2)",
+          len(ld) == 2 and all(e.get("actorType") == "SYSTEM" and (e.get("detail") or {}).get("attempts") == 2
+                               for e in ld), ld)
+    wp, dp = wf.for_ref(T1), dec.for_ref(T1)
+    check("#402b: the re-delivery is the SAME post (same act / evidenceRef body, as system.origination-service), "
+          "so the receivers' idempotency applies", len(wp) == 2 and wp[0]["body"] == wp[1]["body"]
+          and len(dp) == 2 and all(p["actor"] == "system.origination-service" for p in wp + dp), f"{wp} {dp}")
+    ss2, sw2 = sweep(b)
+    chg = events(audit(b, T1), "APPLICATION_STATUS_CHANGED")
+    check("#402b: a second sweep re-sends nothing (attempted 0, no new post) and the status moved exactly once",
+          ss2 == 200 and sw2.get("attempted") == 0 and len(wf.for_ref(T1)) == 2 and len(dec.for_ref(T1)) == 2
+          and len(chg) == 1 and app(b, T1).get("status") == "WITHDRAWN", f"{sw2} {chg}")
+
+    print("\n== #402 (c) a 4xx is PERMANENT: REFUSED, never retried ==")
+    dec.codes[P1] = [409]
+    st, body, h = patch(b, P1, "WITHDRAWN", "rm.user")
+    so, rows = outbox(b, P1)
+    t = by_target(rows)
+    # (only the DECISION row is under test here: the REFUSED row is never counted as pending)
+    check("#402c: decision-service's 409 leaves its row REFUSED (attempts 1); the header says REFUSED(409 and does "
+          "not count the refused row as pending",
+          st == 200 and t.get("DECISION_WITHDRAWN", {}).get("status") == "REFUSED"
+          and t.get("DECISION_WITHDRAWN", {}).get("attempts") == 1 and "decision=REFUSED(409" in hdr_of(h)
+          and "outbox=2 pending" not in hdr_of(h), f"{st} {rows} {hdr_of(h)}")
+    time.sleep(0.5)
+    sweep(b)
+    so, rows = outbox(b, P1)
+    check("#402c: the sweep does not retry a REFUSED row (one post only, still REFUSED attempts 1)",
+          len(dec.for_ref(P1)) == 1 and by_target(rows).get("DECISION_WITHDRAWN", {}).get("status") == "REFUSED"
+          and by_target(rows).get("DECISION_WITHDRAWN", {}).get("attempts") == 1, f"{dec.for_ref(P1)} {rows}")
+
+    print("\n== #402 (d) 5xx past the maximum attempts is FAILED (and still visible) ==")
+    dec.codes[M1] = [503]
+    st, body, h = patch(b, M1, "WITHDRAWN", "rm.user")
+    for _ in range(4):
+        time.sleep(1.4)   # backoff 300 / 600 ms
+        sweep(b)
+    so, rows = outbox(b, M1)
+    d = by_target(rows).get("DECISION_WITHDRAWN", {})
+    fl = [e for e in events(audit(b, M1), "LIFECYCLE_SYNC_FAILED")
+          if (e.get("detail") or {}).get("outboxStatus") == "FAILED"]
+    check("#402d: after max-attempts (3) the row is FAILED, no further post, and LIFECYCLE_SYNC_FAILED (outboxStatus "
+          "FAILED) is stamped once", d.get("status") == "FAILED" and d.get("attempts") == 3
+          and len(dec.for_ref(M1)) == 3 and len(fl) == 1, f"{d} {len(dec.for_ref(M1))} {fl}")
+    so, frows = call(b["base"], "GET", "/api/applications/lifecycle/outbox?status=FAILED")[:2]
+    check("#402d: GET /lifecycle/outbox?status=FAILED lists it", so == 200 and any(
+        r.get("applicationRef") == M1 for r in (frows or [])), f"{so} {frows}")
+
+    print("\n== #402 (e) sweep-now is SERVICE-or-ops; #407 flags OFF (defaults = today) ==")
+    s1, b1 = sweep(b, "rm.user")
+    s2, b2 = sweep(b, "svc.declared")
+    s3, b3 = sweep(b, "ai.holder")
+    s4, b4, _ = call(b["base"], "POST", "/api/applications/lifecycle/outbox/sweep", {})
+    check("#402e: sweep-now refuses an RM (403), an AI_AGENT (403) and a missing X-Actor (400); a declared SERVICE "
+          "runs it (200)", s1 == 403 and s3 == 403 and s4 == 400 and s2 == 200, f"{s1} {s3} {s4} {s2}")
+    # owner-only OFF: an RM that is NOT the counterparty's owner withdraws (today), and counterparty is never read
+    dec_reads = len(dec.cp_reads)
+    dec.owners["1"] = "rm.owner"
+    st, body, h = patch(b, G1, "WITHDRAWN", "rm.user")
+    check("#407a OFF: with helix.origination.withdraw.owner-only unset, a non-owner RM withdraws (200), and no "
+          "counterparty read is made", st == 200 and len(dec.cp_reads) == dec_reads, f"{st} {msg(body)}")
+    sr, rep, _ = call(b["base"], "POST", f"/api/applications/lifecycle/reconcile?ref={urllib.parse.quote(G1)}",
+                      actor="rm.user")
+    check("#407b OFF: with helix.origination.lifecycle.reconcile-roles unset, any named X-Actor reconciles (200)",
+          sr == 200, f"{sr} {msg(rep)}")
+
+
+def section_crash(cfg_up, dec, wf):
+    print("\n== #402 (f) CRASH between commit and post: immediate=false, SIGKILL, restart, sweep delivers ==")
+    props = dict(OUTBOX_PROPS)
+    props["helix.origination.lifecycle-outbox.immediate"] = "false"
+    b = boot2("crash", cfg_up, dec.url(), wf.url(), released(), props)
+    if not wait_up(b):
+        check("the private crash origination came up", False, b["base"])
+        return
+    (C1,) = refs_of(b, 1)
+    fixture(b, C1, "SPREADING", "ORIGINATION")
+    st, body, h = patch(b, C1, "WITHDRAWN", "rm.user")
+    so, rows = outbox(b, C1)
+    check("#402f: with immediate=false the withdrawal commits (200 WITHDRAWN), the header reads QUEUED with "
+          "'; outbox=2 pending', and nothing has been posted", st == 200 and "QUEUED" in hdr_of(h)
+          and hdr_of(h).endswith("; outbox=2 pending") and not wf.for_ref(C1) and not dec.for_ref(C1)
+          and len(rows) == 2 and all(r.get("status") == "PENDING" and r.get("attempts") == 0 for r in rows),
+          f"{st} {hdr_of(h)} {rows}")
+    stop(b, hard=True)
+    check("#402f: the JVM is KILLED (SIGKILL) before any post", b["proc"].returncode is not None
+          and not wf.for_ref(C1) and not dec.for_ref(C1), b["proc"].returncode)
+    b2 = boot2("crash2", cfg_up, dec.url(), wf.url(), released(), OUTBOX_PROPS, data_dir=b["dir"])
+    if not wait_up(b2):
+        check("the restarted crash origination came up over the same data dir", False, b2["base"])
+        return
+    so, rows = outbox(b2, C1)
+    check("#402f: after the restart the rows survived the crash (2 PENDING)", so == 200 and len(rows) == 2
+          and all(r.get("status") == "PENDING" for r in rows), f"{so} {rows}")
+    ss, sw = sweep(b2, "svc.declared")
+    so, rows = outbox(b2, C1)
+    check("#402f: sweep-now delivers both (DELIVERED, attempts 1) to workflow and decision-service",
+          ss == 200 and len(rows) == 2 and all(r.get("status") == "DELIVERED" and r.get("attempts") == 1 for r in rows)
+          and len(wf.for_ref(C1)) == 1 and len(dec.for_ref(C1)) == 1, f"{ss} {sw} {rows}")
+    ld = events(audit(b2, C1), "LIFECYCLE_SYNC_DELIVERED")
+    check("#402f: each late delivery is stamped LIFECYCLE_SYNC_DELIVERED (SYSTEM), and the status is still "
+          "WITHDRAWN (moved once)", len(ld) == 2 and all(e.get("actorType") == "SYSTEM" for e in ld)
+          and app(b2, C1).get("status") == "WITHDRAWN"
+          and len(events(audit(b2, C1), "APPLICATION_STATUS_CHANGED")) == 1, ld)
+    stop(b2)
+
+
+def section_flags(b, dec, cfg_down_url):
+    R = refs_of(b, 5)
+    O1, O2, O3, O4, O5 = R
+    for i, r in enumerate(R):
+        fixture(b, r, "SPREADING", "ORIGINATION")
+        with db(b) as c:
+            c.execute("update loan_applications set counterparty_id=? where reference=?", (100 + i, r))
+    dec.owners.update({"100": "rm.owner", "101": "rm.owner", "102": "rm.owner", "103": 503})   # 104: unknown (404)
+
+    print("\n== #407 (a) helix.origination.withdraw.owner-only=true ==")
+    st, body, _ = patch(b, O1, "WITHDRAWN", "rm.user")
+    check("#407a ON: a non-owner RM is 403 forbiddenAutonomy naming the owner (rm.owner), status unchanged, "
+          "nothing written", st == 403 and "rm.owner" in msg(body) and app(b, O1).get("status") == "SPREADING"
+          and not events(audit(b, O1), "APPLICATION_STATUS_CHANGED"), f"{st} {msg(body)}")
+    st, body, _ = patch(b, O2, "WITHDRAWN", "rm.owner")
+    check("#407a ON: the owning RM withdraws (200 WITHDRAWN)", st == 200 and app(b, O2).get("status") == "WITHDRAWN",
+          f"{st} {msg(body)}")
+    st, body, _ = patch(b, O3, "WITHDRAWN", "rm.head")
+    check("#407a ON: an RM_HEAD withdraws a deal it does not own (200)", st == 200
+          and app(b, O3).get("status") == "WITHDRAWN", f"{st} {msg(body)}")
+    st, body, _ = patch(b, O4, "WITHDRAWN", "rm.user")
+    check("#407a ON: counterparty-service unreadable (503) is 502 fail CLOSED, status unchanged",
+          st == 502 and app(b, O4).get("status") == "SPREADING", f"{st} {msg(body)}")
+    st, body, _ = patch(b, O5, "WITHDRAWN", "rm.user")
+    check("#407a ON: a counterparty counterparty-service does not hold is a 404 naming it, status unchanged",
+          st == 404 and "104" in msg(body) and app(b, O5).get("status") == "SPREADING", f"{st} {msg(body)}")
+
+    print("\n== #407 (b) helix.origination.lifecycle.reconcile-roles=CREDIT_OPS ==")
+    q = f"/api/applications/lifecycle/reconcile?ref={urllib.parse.quote(O2)}"
+    s1, b1, _ = call(b["base"], "POST", q, actor="rm.user")
+    s2, b2, _ = call(b["base"], "POST", q, actor="credit.ops")
+    check("#407b ON: a caller without CREDIT_OPS is 403 (naming the required role); a CREDIT_OPS holder reconciles "
+          "(200)", s1 == 403 and "CREDIT_OPS" in msg(b1) and s2 == 200, f"{s1} {msg(b1)} / {s2} {msg(b2)}")
+
+
+def section_flags_down(b):
+    (D1,) = refs_of(b, 1)
+    s1, b1, _ = call(b["base"], "POST", f"/api/applications/lifecycle/reconcile?ref={urllib.parse.quote(D1)}",
+                     actor="credit.ops")
+    check("#407b ON + directory down: the reconcile role cannot be resolved -> 403 (fail CLOSED)", s1 == 403,
+          f"{s1} {msg(b1)}")
+
+
+def main_outbox_and_flags(cfg_up, cfg_down):
+    dec = PostStub({"outcome": "CLOSED"})
+    wf = PostStub({"outcome": "EVIDENCED", "stageKey": "APPLICATION"})
+    ob = boot2("outbox", cfg_up, dec.url(), wf.url(), dec.url(), OUTBOX_PROPS)
+    fl_props = dict(OUTBOX_PROPS)
+    fl_props["helix.origination.withdraw.owner-only"] = "true"
+    fl_props["helix.origination.lifecycle.reconcile-roles"] = "CREDIT_OPS"
+    dec_fl = PostStub({"outcome": "CLOSED"})
+    fl = boot2("flags", cfg_up, dec_fl.url(), released(), dec_fl.url(), fl_props)
+    try:
+        up_ob, up_fl = wait_up(ob), wait_up(fl)
+        check("the private outbox origination came up on an OS-assigned port", up_ob, ob["base"])
+        check("the private flags origination came up on an OS-assigned port", up_fl, fl["base"])
+        if up_ob:
+            section_outbox(ob, dec, wf)
+        if up_fl:
+            section_flags(fl, dec_fl, cfg_down)
+    finally:
+        stop(ob)
+        stop(fl)
+    dn = boot2("flagsdn", cfg_down, released(), released(), released(), fl_props)
+    crash_dec = PostStub({"outcome": "CLOSED"})
+    crash_wf = PostStub({"outcome": "EVIDENCED", "stageKey": "APPLICATION"})
+    try:
+        if wait_up(dn):
+            section_flags_down(dn)
+        else:
+            check("the private flags (directory down) origination came up", False, dn["base"])
+        section_crash(cfg_up, crash_dec, crash_wf)
+    finally:
+        stop(dn)
+
+
 def main():
     if not os.path.exists(JAR):
         print(f"  FAIL  need {JAR} (mvn -pl origination-service -am package -DskipTests)")
@@ -560,10 +919,13 @@ def main():
         ups = [wait_up(b) for b in boots]
         for b, up in zip(boots, ups):
             check(f"the private {b['name']} origination came up on an OS-assigned port", up, b["base"])
-        if all(ups):
+        if all(ups) and not os.environ.get("HELIX_ONLY_OUTBOX"):
             section_wo(boots[0], stub_wo)
             section_ad(boots[1], stub_ad)
             section_dn(boots[2])
+        for b in boots:   # at most three private JVMs alive at once
+            stop(b)
+        main_outbox_and_flags(cfg_up, cfg_down)
     finally:
         for p in PROCS:
             if p.poll() is None:

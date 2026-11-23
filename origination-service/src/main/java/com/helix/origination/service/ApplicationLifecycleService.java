@@ -79,18 +79,27 @@ public class ApplicationLifecycleService {
     private final TransactionTemplate tx;
     private final StatusPatchModeGuard patchMode;
     private final WorkflowClient workflow;
-    private final RestClient decisionService;
+    private final LifecycleOutbox outbox;
     private final Set<String> callers;
+    private final boolean withdrawOwnerOnly;
+    private final Set<String> reconcileRoles;
+    private final RestClient counterpartyService;
+
+    /** Roles that may withdraw any application when {@code helix.origination.withdraw.owner-only} is on. */
+    static final Set<String> WITHDRAW_OVERRIDE_ROLES = Set.of("RM_HEAD", "CREDIT_HEAD");
 
     public ApplicationLifecycleService(LoanApplicationRepository applications, OriginationService origination,
                                        ActorDirectory roles, AuditService audit, PlatformTransactionManager txm,
                                        StatusPatchModeGuard patchMode,
                                        @Value("${helix.origination.lifecycle.callers:system.decision-service}")
                                        String callers,
-                                       @Value("${helix.decision-service.base-url:${DECISION_SERVICE_URL:http://localhost:8085}}")
-                                       String decisionBaseUrl,
-                                       @Value("${helix.origination.lifecycle.withdrawn-read-timeout-seconds:15}")
-                                       long withdrawnReadTimeoutSeconds,
+                                       LifecycleOutbox outbox,
+                                       @Value("${helix.origination.withdraw.owner-only:false}")
+                                       boolean withdrawOwnerOnly,
+                                       @Value("${helix.origination.lifecycle.reconcile-roles:}")
+                                       String reconcileRoles,
+                                       @Value("${helix.counterparty-service.base-url:http://localhost:8082}")
+                                       String counterpartyBaseUrl,
                                        @Autowired(required = false) WorkflowClient workflow) {
         this.applications = applications;
         this.origination = origination;
@@ -104,14 +113,18 @@ public class ApplicationLifecycleService {
             if (!s.isBlank()) c.add(s.strip());
         }
         this.callers = Set.copyOf(c);
+        this.outbox = outbox;
+        this.withdrawOwnerOnly = withdrawOwnerOnly;
+        Set<String> rr = new TreeSet<>();
+        for (String s : (reconcileRoles == null ? "" : reconcileRoles).split(",")) {
+            if (!s.isBlank()) rr.add(s.strip().toUpperCase(Locale.ROOT));
+        }
+        this.reconcileRoles = Set.copyOf(rr);
         JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
                 .version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .connectTimeout(java.time.Duration.ofSeconds(3)).build());
-        // The read timeout of the post-commit WITHDRAWN callback must outlast the callee's worst case (decision's
-        // /lifecycle/withdrawn re-reads the application and closes its queue mirror, bounded there): a shorter wait
-        // records LIFECYCLE_SYNC_FAILED for a call that then succeeds, and the two trails disagree about one act.
-        f.setReadTimeout(java.time.Duration.ofSeconds(Math.max(1, withdrawnReadTimeoutSeconds)));
-        this.decisionService = RestClient.builder().requestFactory(f).baseUrl(decisionBaseUrl).build();
+        f.setReadTimeout(java.time.Duration.ofSeconds(10));
+        this.counterpartyService = RestClient.builder().requestFactory(f).baseUrl(counterpartyBaseUrl).build();
     }
 
     // ================================================================== POST /{ref}/lifecycle
@@ -493,6 +506,7 @@ public class ApplicationLifecycleService {
         if (requestedBy == null || requestedBy.isBlank()) {
             throw ApiException.badRequest("X-Actor is required: a reconcile is recorded under the name that asked for it");
         }
+        requireReconcileRole(requestedBy.strip());
         List<LoanApplication> targets = ref == null || ref.isBlank()
                 ? applications.findAll() : List.of(origination.get(ref));
         List<Map<String, Object>> moved = new ArrayList<>();
@@ -622,7 +636,7 @@ public class ApplicationLifecycleService {
         PrincipalKind kind = adminKind(actor);
         String from = app.getStatus();
         LoanApplication saved = writeTyped(app, target.name(), actor, OriginationService.BASIS_ADMIN_PATCH, kind,
-                "ADMIN_STATUS_PATCH");
+                "ADMIN_STATUS_PATCH", null);
         log.info("ADMIN status PATCH {} {} -> {} by {} ({})", ref, from, target, actor, kind);
         return new PatchResult(saved, null);
     }
@@ -640,6 +654,7 @@ public class ApplicationLifecycleService {
                         kind == null ? "unresolved" : kind));
             }
             roles.require(actor, ProtectedAction.APPLICATION_WITHDRAW);
+            if (withdrawOwnerOnly) requireOwner(app, actor);
             if (StatusOfRecord.BINDING.contains(app.getStatus())
                     || ApplicationStatus.DISBURSED.name().equals(app.getStatus())) {
                 throw ApiException.conflict(("DECIDED_CANNOT_WITHDRAW: deal %s is %s — a decided application cannot "
@@ -666,9 +681,102 @@ public class ApplicationLifecycleService {
                     + "amendment path").formatted(ref, dv.describe()));
         }
         String basis = patchMode.admin() ? OriginationService.BASIS_ADMIN_PATCH : OriginationService.BASIS_ORIGINATION;
+        // The downstream posts are written to the outbox IN the withdrawal's transaction (they commit with the
+        // status or not at all), then delivered after the commit; what is left is retried by the sweep.
+        List<Long> outboxIds = new ArrayList<>();
         LoanApplication saved = writeTyped(app, ApplicationStatus.WITHDRAWN.name(), actor, basis, kind,
-                patchMode.admin() ? "ADMIN_STATUS_PATCH" : "WITHDRAW");
-        return new PatchResult(saved, syncWithdrawn(ref));
+                patchMode.admin() ? "ADMIN_STATUS_PATCH" : "WITHDRAW", outboxIds);
+        return new PatchResult(saved, syncWithdrawn(ref, outboxIds));
+    }
+
+    /**
+     * {@code helix.origination.withdraw.owner-only} (opt-in, default false): the withdrawer must be the
+     * application's owning RM or hold RM_HEAD / CREDIT_HEAD. The application carries no RM of its own, so the owner
+     * is counterparty-service's RM of record for the application's counterparty ({@code rmId}, moved by an accepted
+     * ownership transfer). Read with no transaction open; an outage is 502 (fail CLOSED), a counterparty it does
+     * not hold a 404; a non-owner is 403 forbiddenAutonomy naming the owner.
+     */
+    private void requireOwner(LoanApplication app, String actor) {
+        Set<String> held = roles.rolesFor(actor);   // fail-closed outage: 403
+        if (held == null) {
+            throw ApiException.forbiddenAutonomy(("the roles of '%s' cannot be read (the actor directory cannot "
+                    + "answer), so whether it may withdraw deal %s (owner-only) cannot be established")
+                    .formatted(actor, app.getReference()));
+        }
+        if (held.stream().anyMatch(WITHDRAW_OVERRIDE_ROLES::contains)) return;
+        String owner;
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> cp = counterpartyService.get().uri("/api/counterparties/{id}", app.getCounterpartyId())
+                    .retrieve().body(Map.class);
+            Object rm = cp == null ? null : cp.get("rmId");
+            owner = rm == null ? null : String.valueOf(rm).strip();
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() == 404) {
+                throw ApiException.notFound(("counterparty-service holds no counterparty #%s (deal %s), so its owning "
+                        + "RM cannot be established — the withdrawal is refused (owner-only)")
+                        .formatted(app.getCounterpartyId(), app.getReference()));
+            }
+            throw new ApiException(HttpStatus.BAD_GATEWAY, ("%s, so the owning RM of deal %s cannot be established — "
+                    + "the withdrawal is refused (owner-only)").formatted(UpstreamErrors.reason("counterparty-service", e),
+                    app.getReference()));
+        } catch (RuntimeException e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, ("counterparty-service is unavailable (%s), so the owning "
+                    + "RM of deal %s cannot be established — the withdrawal is refused (owner-only)")
+                    .formatted(UpstreamErrors.reason("counterparty-service", e), app.getReference()));
+        }
+        if (owner == null || owner.isEmpty()) {
+            throw ApiException.forbiddenAutonomy(("deal %s's counterparty records no owning RM, so only RM_HEAD / "
+                    + "CREDIT_HEAD may withdraw it (owner-only); '%s' holds neither").formatted(app.getReference(), actor));
+        }
+        if (!owner.equals(actor)) {
+            throw ApiException.forbiddenAutonomy(("deal %s is owned by RM '%s': only its owning RM, or RM_HEAD / "
+                    + "CREDIT_HEAD, may withdraw it (owner-only); '%s' is neither").formatted(app.getReference(), owner,
+                    actor));
+        }
+    }
+
+    /**
+     * {@code helix.origination.lifecycle.reconcile-roles} (opt-in, default empty = any named X-Actor): when set, the
+     * reconcile caller must hold one of the roles. Resolved through the directory, fail CLOSED (an outage is 403).
+     */
+    private void requireReconcileRole(String actor) {
+        if (reconcileRoles.isEmpty()) return;
+        Set<String> held = roles.rolesFor(actor);   // fail-closed outage: 403
+        if (held == null || held.stream().noneMatch(reconcileRoles::contains)) {
+            throw ApiException.forbiddenAutonomy(("'%s' holds none of the roles a lifecycle reconcile requires (%s)")
+                    .formatted(actor, HumanText.list(new ArrayList<>(reconcileRoles))));
+        }
+    }
+
+    /**
+     * Sweep-now ({@code POST /api/applications/lifecycle/outbox/sweep}): a SERVICE principal, or an operator holding
+     * one of {@code helix.origination.lifecycle-outbox.sweep-roles} (default CREDIT_OPS). Fail CLOSED.
+     */
+    public Map<String, Object> sweepOutbox(String rawActor, Set<String> sweepRoles) {
+        String actor = rawActor == null ? "" : rawActor.strip();
+        if (actor.isEmpty()) {
+            throw ApiException.badRequest("X-Actor is required: an outbox sweep is recorded under the name that asked for it");
+        }
+        PrincipalKind kind = kindOf(actor);   // fail-closed outage: 403
+        if (kind != PrincipalKind.SERVICE) {
+            if (kind != PrincipalKind.HUMAN) {
+                throw ApiException.forbiddenAutonomy(("'%s' resolves as a %s principal: an outbox sweep is run by a "
+                        + "SERVICE principal or a named operator").formatted(actor, kind == null ? "unresolved" : kind));
+            }
+            Set<String> held = roles.rolesFor(actor);
+            if (held == null || held.stream().noneMatch(sweepRoles::contains)) {
+                throw ApiException.forbiddenAutonomy(("'%s' holds none of the roles an outbox sweep requires (%s)")
+                        .formatted(actor, HumanText.list(new ArrayList<>(new TreeSet<>(sweepRoles)))));
+            }
+        }
+        Map<String, Object> out = outbox.sweep();
+        log.info("lifecycle outbox sweep-now by {} ({}): {}", actor, kind, out);
+        return out;
+    }
+
+    public List<Map<String, Object>> outboxRows(String ref, String status) {
+        return outbox.list(ref, status);
     }
 
     /**
@@ -715,7 +823,7 @@ public class ApplicationLifecycleService {
 
     /** One short transaction: re-read, 409 STATUS_MOVED if it moved, write, audit by the caller's REAL kind. */
     private LoanApplication writeTyped(LoanApplication before, String target, String actor, String basis,
-                                       PrincipalKind kind, String path) {
+                                       PrincipalKind kind, String path, List<Long> outboxIds) {
         LoanApplication saved = tx.execute(s -> {
             LoanApplication app = applications.findById(before.getId()).orElseThrow(
                     () -> ApiException.notFound("No application: " + before.getReference()));
@@ -744,6 +852,7 @@ public class ApplicationLifecycleService {
             } else {
                 audit.human(actor, "APPLICATION_STATUS_CHANGED", "Application", app.getReference(), summary, d);
             }
+            if (outboxIds != null) outboxIds.addAll(outbox.enqueueWithdrawn(app.getReference()));
             return out;
         });
         if (saved == null) {
@@ -754,47 +863,16 @@ public class ApplicationLifecycleService {
     }
 
     /**
-     * After a WITHDRAWN commit (LIFECYCLE-PLAN §3.4): the engine's evidence and decision-service's withdrawn
-     * endpoint, both as {@link #SELF}, both outside any transaction, both fail-soft but never silent (WARN,
-     * LIFECYCLE_SYNC_FAILED on this trail, and the returned X-Helix-Lifecycle value).
+     * After a WITHDRAWN commit (LIFECYCLE-PLAN 3.4): the outbox rows the withdrawal wrote (workflow's evidence and
+     * decision-service's withdrawn endpoint) are delivered at once, as {@link #SELF}, outside any transaction, both
+     * fail-soft but never silent (WARN, LIFECYCLE_SYNC_FAILED on this trail, the returned X-Helix-Lifecycle value);
+     * what is not delivered stays in the outbox for the sweep ({@link LifecycleOutbox}).
      */
-    String syncWithdrawn(String ref) {
-        if (TransactionSynchronizationManager.isActualTransactionActive()) {
-            log.warn("WITHDRAWN sync for {} skipped: called inside a transaction (the single SQLite connection "
-                    + "would be held across the calls)", ref);
-            return "workflow=SKIPPED(in transaction); decision=SKIPPED(in transaction)";
-        }
-        String wf;
-        if (workflow == null) {
-            wf = "NOT_CONFIGURED";
+    String syncWithdrawn(String ref, List<Long> outboxIds) {
+        if (!outbox.workflowConfigured()) {
             syncFailed(ref, "workflow-service", 0, "the workflow client is not configured");
-        } else {
-            WorkflowClient.EvidenceOutcome e = workflow.evidence(ref, "APPLICATION_WITHDRAWN", "application:" + ref, SELF);
-            wf = e.headerValue();
-            if (!e.delivered()) syncFailed(ref, "workflow-service", e.httpStatus(), e.message());
         }
-        String dec;
-        try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> answer = decisionService.post().uri("/api/decisions/{ref}/lifecycle/withdrawn", ref)
-                    .header("X-Actor", SELF).body(Map.of()).retrieve().body(Map.class);
-            Object outcome = answer == null ? null : answer.get("outcome");
-            dec = outcome == null ? "OK" : String.valueOf(outcome);
-        } catch (RestClientResponseException e) {
-            String why = UpstreamErrors.reason("decision-service", e);
-            dec = "REFUSED(" + e.getStatusCode().value() + " " + clean(why) + ")";
-            syncFailed(ref, "decision-service", e.getStatusCode().value(), why);
-        } catch (RuntimeException e) {
-            String why = UpstreamErrors.reason("decision-service", e);
-            dec = "FAILED(502 decision-service " + clean(why) + ")";
-            syncFailed(ref, "decision-service", 0, why);
-        }
-        return "workflow=" + wf + "; decision=" + dec;
-    }
-
-    private static String clean(String s) {
-        String m = s == null ? "" : WorkflowClient.printableAscii(s.replaceAll("[\\r\\n;]+", " ").strip());
-        return m.length() > 160 ? m.substring(0, 160) + "..." : m;
+        return outbox.deliverNow(ref, outboxIds);
     }
 
     private void syncFailed(String ref, String target, int httpStatus, String message) {
