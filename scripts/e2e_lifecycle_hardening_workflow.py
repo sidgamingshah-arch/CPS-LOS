@@ -815,6 +815,19 @@ def run302(NR):
           stage_of(v, "S0").get("status") == "COMPLETE" and stage_of(v, "S1").get("status") == "IN_PROGRESS",
           [(s["stageKey"], s["status"]) for s in (v or {}).get("stages", [])][:3])
 
+    # The routed-owner door reads the stage's pool too: analyst.user holds no workflow-advance role and is
+    # admitted on a probe stage only as its queue's member.
+    ro = f"HX302R-{SUF}"
+    materialise(NR, ro)
+    st, b = call(NR, "POST", f"/api/workflow/instances/{ro}/advance", {"stageKey": "S0"}, actor="analyst.user")
+    routed = [e for e in audit_of(NR, ro) if e.get("eventType") == "WORKFLOW_STAGE_ADVANCED"
+              and (e.get("detail") or {}).get("routedOwnerQueue") == "analyst.queue"]
+    check("#302 healthy: the stage's routed owner is admitted through the pinned pool (routedOwnerQueue on the trail)",
+          st == 200 and len(routed) == 1, f"{st} {msg(b) if st != 200 else ''} {len(routed)}")
+    under_slow_pool(NR, "routed-owner door (pool unreadable: refused, never waited on in the transaction)",
+                    lambda: call(NR, "POST", f"/api/workflow/instances/{ro}/advance", {"stageKey": "S1"},
+                                 actor="analyst.user"), other, expect=403)
+
     tk = f"P302-{SUF}"
 
     def mk(dedupe, queue="probe.queue", assignee=None, task_type="PROBE"):
