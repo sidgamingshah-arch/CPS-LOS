@@ -8,6 +8,7 @@ import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
 import com.helix.workflow.client.DefinitionClient;
 import com.helix.workflow.client.SpreadMakerClient;
+import com.helix.workflow.client.WorkflowMasterClient;
 import com.helix.workflow.dto.WorkflowDefinitionDto;
 import com.helix.workflow.entity.WorkItem;
 import com.helix.workflow.entity.WorkflowApproval;
@@ -108,8 +109,11 @@ public class WorkflowEngine {
      * Optional case-management mirror. When a stage declares a {@code queueKey},
      * entering it auto-creates a WorkItem — a best-effort mirror that must NEVER
      * fail the domain transition (every call is wrapped in try/catch + log). Same
-     * module / same DB / same transaction, so no cross-service or cross-connection
-     * concern (mirrors how {@code AuditService} joins the caller's transaction).
+     * module / same DB / same transaction (mirrors how {@code AuditService} joins the
+     * caller's transaction). Creating the row reads the ASSIGNMENT_POOL / OOO_CALENDAR
+     * masters from config-service: {@link #materialise} and the evidence path prefetch them
+     * BEFORE their write transaction and run it pinned to that snapshot (no HTTP inside it);
+     * the other paths read them with the master client's bounded timeouts.
      */
     private final WorkItemService workItems;
 
@@ -144,6 +148,7 @@ public class WorkflowEngine {
                           @Autowired(required = false) ActorDirectory directory,
                           @Autowired(required = false) WorkItemService workItems,
                           SpreadMakerClient spreadMakers,
+                          @Autowired(required = false) WorkflowMasterClient masters,
                           PlatformTransactionManager txManager,
                           @Value("${helix.workflow.auto-movement.enabled:true}") boolean autoMovementEnabled,
                           @Value("${helix.workflow.evidence.catch-up:OFF}") String evidenceCatchUpMode) {
@@ -157,10 +162,14 @@ public class WorkflowEngine {
         this.directory = directory;
         this.workItems = workItems;
         this.spreadMakers = spreadMakers;
+        this.masters = masters;
         this.txTemplate = new TransactionTemplate(txManager);
         this.autoMovementEnabled = autoMovementEnabled;
         this.evidenceCatchUpMode = evidenceCatchUpMode == null ? "OFF" : evidenceCatchUpMode.trim().toUpperCase(Locale.ROOT);
     }
+
+    /** The assignment masters, prefetched OUTSIDE a write transaction and pinned inside it (no HTTP in a tx). */
+    private final WorkflowMasterClient masters;
 
     /** {@code helix.workflow.evidence.catch-up}, quoted on {@code view().tracking} (EvidenceService applies it). */
     private final String evidenceCatchUpMode;
@@ -171,12 +180,40 @@ public class WorkflowEngine {
      * Idempotent: if an instance already exists for this application reference,
      * returns the existing view (no re-materialise). Pins the resolved pack's
      * {@code code}+{@code version}.
+     *
+     * <p>Never {@code @Transactional}: the pack and the assignment masters are read FIRST, outside any
+     * transaction, and the write runs in one short transaction pinned to that snapshot, so the single SQLite
+     * connection is never held across an HTTP call.</p>
      */
-    @Transactional
     public WorkflowInstance materialise(String applicationReference, String jurisdiction,
                                          String segment, String actor) {
+        Optional<WorkflowInstance> existing = instances.findByApplicationReference(applicationReference);
+        if (existing.isPresent()) return existing.get();
+        WorkflowDefinitionDto def = definitions.resolve(jurisdiction, segment);
+        Map<String, List<WorkflowMasterClient.MasterRecordDto>> snap = masterSnapshot(def.stages().stream()
+                .anyMatch(st -> st.get("queueKey") != null && !String.valueOf(st.get("queueKey")).isBlank()));
+        return pinnedMasters(snap, () -> txTemplate.execute(status ->
+                materialiseWith(applicationReference, jurisdiction, segment, actor, def)));
+    }
+
+    /** Prefetch the assignment masters (outside any transaction) when a stage entry may mint a row. */
+    Map<String, List<WorkflowMasterClient.MasterRecordDto>> masterSnapshot(boolean needed) {
+        if (!needed || masters == null) return null;
+        return masters.snapshot(WorkflowMasterClient.ASSIGNMENT_TYPES);
+    }
+
+    <T> T pinnedMasters(Map<String, List<WorkflowMasterClient.MasterRecordDto>> snap,
+                        java.util.function.Supplier<T> work) {
+        return masters == null ? work.get() : masters.pinned(snap, work);
+    }
+
+    /**
+     * Materialise from an ALREADY-RESOLVED pack in the CALLER's transaction (no HTTP here): the evidence
+     * path resolves the pack and its catch-up evidence first, then materialises and applies in one write.
+     */
+    WorkflowInstance materialiseWith(String applicationReference, String jurisdiction, String segment,
+                                     String actor, WorkflowDefinitionDto def) {
         return instances.findByApplicationReference(applicationReference).orElseGet(() -> {
-            WorkflowDefinitionDto def = definitions.resolve(jurisdiction, segment);
             WorkflowInstance wf = new WorkflowInstance();
             wf.setApplicationReference(applicationReference);
             wf.setDefinitionCode(def.code());
@@ -1389,6 +1426,12 @@ public class WorkflowEngine {
         String from = wf.getCurrentStageKey();
         Instant now = Instant.now();
         for (WorkflowStageState s : all) {
+            if (s.getOrdinal() >= target.getOrdinal()) {
+                // A re-armed stage's open entry row is withdrawn (the evidence path's rearm does the same);
+                // re-entering the target mints a fresh one below.
+                closeStageRows(applicationReference, s.getStageKey(), "WITHDRAWN", actor, "WORKFLOW_SENT_BACK",
+                        "SENT_BACK");
+            }
             if (s.getOrdinal() == target.getOrdinal()) {
                 s.setStatus("IN_PROGRESS");
                 s.setEnteredAt(now);
@@ -1548,7 +1591,17 @@ public class WorkflowEngine {
         t.put("lastEvidenceAt", wf.getLastEvidenceAt());
         t.put("catchUpMode", evidenceCatchUpMode);
         Map<String, Object> sla = new LinkedHashMap<>();
-        if (cursor != null) {
+        if (!"ACTIVE".equals(wf.getStatus())) {
+            // An ended lifecycle has no live stage clock: no due date, never breached, whatever the cursor says.
+            sla.put("stageKey", cursor == null ? null : cursor.getStageKey());
+            sla.put("lifecycleRole", cursor == null ? null : cursor.getLifecycleRole());
+            sla.put("slaBasis", "CLOSED");
+            sla.put("reason", "the lifecycle is " + wf.getStatus());
+            sla.put("slaDueAt", null);
+            sla.put("slaBreached", false);
+            sla.put("dueAt", null);
+            sla.put("breached", false);
+        } else if (cursor != null) {
             sla.put("stageKey", cursor.getStageKey());
             sla.put("lifecycleRole", cursor.getLifecycleRole());
             sla.put("enteredAt", cursor.getEnteredAt());
@@ -1565,7 +1618,10 @@ public class WorkflowEngine {
             gate = new LinkedHashMap<>();
             gate.put("mode", "COMMITTEE");
             gate.put("quorum", Math.max(1, cursor.getApprovalQuorum()));
+            long approving = approvingCount(round);
             gate.put("votesCast", round.size());
+            gate.put("approvals", approving);
+            gate.put("dissents", round.size() - approving);
         }
         List<WorkItem> items = workItems == null ? List.of() : workItems.forDeal(wf.getApplicationReference());
         t.put("owner", OwnerVerdict.compute(wf, cursor, items, follows, gapReason, gate));
@@ -1624,7 +1680,12 @@ public class WorkflowEngine {
         List<WorkflowStageState> overdue = stages.findBySlaDueAtBeforeAndStatusIn(
                 cutoff, List.of("IN_PROGRESS", "PENDING", "BLOCKED"));
         int flagged = 0;
+        Map<Long, Boolean> activeById = new java.util.HashMap<>();
         for (WorkflowStageState s : overdue) {
+            // An ended lifecycle (WITHDRAWN / DECLINED / COMPLETED) has no live stage clock: never breached.
+            boolean active = activeById.computeIfAbsent(s.getInstanceId(), id -> instances.findById(id)
+                    .map(w -> "ACTIVE".equals(w.getStatus())).orElse(false));
+            if (!active) continue;
             if (!s.isSlaBreached()) {
                 s.setSlaBreached(true);
                 stages.save(s);

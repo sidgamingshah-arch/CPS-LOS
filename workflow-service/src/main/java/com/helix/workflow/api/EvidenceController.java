@@ -30,13 +30,14 @@ public class EvidenceController {
      * {@code {act, evidenceRef}} from the act's owning SERVICE principal. Every other body key is ignored and
      * echoed in {@code ignoredFields}. 403 for any other caller; 409 {@code EVIDENCE_NOT_FOUND} for a ref the
      * owner does not hold on this deal; 502 when an owner cannot be read; 200 {@code NO_STAGE_FOR_ROLE} when
-     * the instance's pack has no stage for the act's role.
+     * the instance's pack has no stage for the act's role. The body is read RAW so that the kind gate runs
+     * before it is parsed, and a body that is not a JSON object is a 400 (never a 500).
      */
     @PostMapping("/instances/{ref}/evidence")
     public Map<String, Object> record(@PathVariable String ref,
-                                      @RequestBody(required = false) Map<String, Object> body,
+                                      @RequestBody(required = false) String body,
                                       @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return evidence.evidence(ref, body, actor);
+        return evidence.evidenceRaw(ref, body, actor);
     }
 
     /**
