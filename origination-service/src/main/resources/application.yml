@@ -62,6 +62,20 @@ helix:
   # Unreachable -> the endpoints answer 502 and name the built-in extraction as the offline fallback.
   finextract:
     base-url: ${FINEXTRACT_SERVICE_URL:http://localhost:8091}
+  # The decision of record (LIFECYCLE-PLAN §2.2): read for the structure / financials locks and for every
+  # derived status. Fail-closed: unreadable is a 502, never "unlocked" or "moved".
+  decision-service:
+    base-url: ${DECISION_SERVICE_URL:http://localhost:8085}
+  origination:
+    # LIFECYCLE-PLAN §2.4 / §9. EXPLICIT placeholder: relaxed binding alone would map the env name to the
+    # wrong key. WITHDRAW_ONLY (default): the status PATCH accepts only WITHDRAWN, by a named human holding
+    # application-withdraw. ADMIN: the test-stack fixture (run-all.sh exports it); it refuses to start unless
+    # helix.security.mode=none, and it can never relabel a status derived from the decision of record.
+    status-patch:
+      mode: ${HELIX_ORIGINATION_STATUS_PATCH_MODE:WITHDRAW_ONLY}
+    lifecycle:
+      # Who may post lifecycle events (a SERVICE principal on this list; comma-separated).
+      callers: ${HELIX_ORIGINATION_LIFECYCLE_CALLERS:system.decision-service}
 
 management:
   endpoints:

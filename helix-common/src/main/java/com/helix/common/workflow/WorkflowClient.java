@@ -6,6 +6,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -72,6 +73,81 @@ public class WorkflowClient {
         } catch (Exception e) {
             log.warn("workflow stage-record skipped for {}/{} ({})",
                     applicationReference, stageKey, e.getMessage());
+        }
+    }
+
+    /**
+     * The outcome of an {@link #evidence} post, stated rather than swallowed. {@code delivered} is true only
+     * on a 2xx; {@code httpStatus} is the workflow answer's status (0 when nothing answered); {@code outcome}
+     * is the body's {@code outcome} on success (e.g. {@code EVIDENCED}, {@code ALREADY},
+     * {@code NO_STAGE_FOR_ROLE}); {@code message} is the refusal or failure in human words (the upstream's
+     * own message via {@link com.helix.common.web.UpstreamErrors}, never its body).
+     *
+     * <p>{@link #headerValue()} is the {@code X-Helix-Lifecycle} fragment an emitter puts on its own
+     * response: {@code EVIDENCED:APPROVAL}, {@code REFUSED(409 …)} or {@code FAILED(502 …)}.</p>
+     */
+    public record EvidenceOutcome(boolean delivered, int httpStatus, String outcome, String stageKey,
+                                  String message, Map<String, Object> body) {
+        /** A 4xx: workflow answered and refused the act (the caller logs it and stamps its own trail). */
+        public boolean refused() {
+            return !delivered && httpStatus >= 400 && httpStatus < 500;
+        }
+
+        /** The {@code X-Helix-Lifecycle} fragment for this outcome (no ';' or line breaks). */
+        public String headerValue() {
+            if (delivered) {
+                return (outcome == null ? "OK" : outcome) + (stageKey == null ? "" : ":" + stageKey);
+            }
+            String m = message == null ? "" : " " + message.replaceAll("[\\r\\n;]+", " ").strip();
+            if (m.length() > 160) m = m.substring(0, 160) + "...";
+            return (refused() ? "REFUSED(" : "FAILED(") + (httpStatus == 0 ? 502 : httpStatus) + m + ")";
+        }
+    }
+
+    /**
+     * Post a domain ACT to the workflow engine's evidence endpoint ({@code POST
+     * /api/workflow/instances/{ref}/evidence {act, evidenceRef}}, LIFECYCLE-PLAN §5.2) as the act's owning
+     * SERVICE principal. The engine re-fetches the act from its owner; the body never carries an
+     * attributedTo, an outcome or a time.
+     *
+     * <p>Unlike {@link #record}, this is NEVER swallowed: every answer — success, refusal or outage — comes
+     * back as an {@link EvidenceOutcome}, and the caller (after its own commit, outside any transaction)
+     * must log a failure at WARN, stamp {@code LIFECYCLE_SYNC_FAILED} on its own trail and state it in its
+     * {@code X-Helix-Lifecycle} response header. It never throws.</p>
+     *
+     * @param applicationReference the deal
+     * @param act                  {@code CREDIT_DECISION_ROUTED} / {@code CREDIT_DECISION_DECIDED} /
+     *                             {@code CAD_COMPLETED} / {@code CAD_LIMIT_RELEASED} / {@code APPLICATION_WITHDRAWN}
+     * @param evidenceRef          the owner's reference for the act ({@code decision:<id>}, {@code cad:<id>},
+     *                             {@code application:<ref>})
+     * @param servicePrincipal     the SERVICE principal sending it ({@code system.decision-service} /
+     *                             {@code system.origination-service}); sent as X-Actor
+     */
+    @SuppressWarnings("unchecked")
+    public EvidenceOutcome evidence(String applicationReference, String act, String evidenceRef,
+                                    String servicePrincipal) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("act", act);
+        body.put("evidenceRef", evidenceRef);
+        try {
+            var resp = client.post().uri("/api/workflow/instances/{r}/evidence", applicationReference)
+                    .header("X-Actor", servicePrincipal)
+                    .body(body)
+                    .retrieve().toEntity(Map.class);
+            Map<String, Object> answer = resp.getBody() == null ? Map.of() : (Map<String, Object>) resp.getBody();
+            Object outcome = answer.get("outcome");
+            Object stage = answer.get("stageKey");
+            return new EvidenceOutcome(true, resp.getStatusCode().value(),
+                    outcome == null ? null : String.valueOf(outcome), stage == null ? null : String.valueOf(stage),
+                    null, answer);
+        } catch (RestClientResponseException e) {
+            String why = com.helix.common.web.UpstreamErrors.reason("workflow-service", e);
+            log.warn("workflow evidence {} {} for {} refused: {}", act, evidenceRef, applicationReference, why);
+            return new EvidenceOutcome(false, e.getStatusCode().value(), null, null, why, Map.of());
+        } catch (Exception e) {
+            String why = com.helix.common.web.UpstreamErrors.reason("workflow-service", e);
+            log.warn("workflow evidence {} {} for {} failed: {}", act, evidenceRef, applicationReference, why);
+            return new EvidenceOutcome(false, 0, null, null, "workflow-service " + why, Map.of());
         }
     }
 }

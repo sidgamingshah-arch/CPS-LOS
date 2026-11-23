@@ -54,12 +54,15 @@ public class OriginationController {
     private final OriginationService origination;
     private final DocIntelligenceService docIntel;
     private final com.helix.common.rbac.ActorDirectory roles;
+    private final com.helix.origination.service.ApplicationLifecycleService lifecycle;
 
     public OriginationController(OriginationService origination, DocIntelligenceService docIntel,
-                                 com.helix.common.rbac.ActorDirectory roles) {
+                                 com.helix.common.rbac.ActorDirectory roles,
+                                 com.helix.origination.service.ApplicationLifecycleService lifecycle) {
         this.origination = origination;
         this.docIntel = docIntel;
         this.roles = roles;
+        this.lifecycle = lifecycle;
     }
 
     /**
@@ -113,10 +116,26 @@ public class OriginationController {
         return origination.locks(reference);
     }
 
+    /**
+     * The narrowed status PATCH (LIFECYCLE-PLAN §2.4, §3.4). Mode {@code WITHDRAW_ONLY} (default): only WITHDRAWN,
+     * by a HUMAN holding {@code application-withdraw}; a same-status PATCH is a 200 no-op; any other value is 409
+     * {@code STATUS_IS_DERIVED}; a binding decision is 409 {@code DECIDED_CANNOT_WITHDRAW}. Mode {@code ADMIN}
+     * (test-stack fixture, fenced at boot unless {@code helix.security.mode=none}): today's typed write for the
+     * statuses the lifecycle does not own, audited by the caller's REAL kind; never over a LIFECYCLE basis.
+     * After a WITHDRAWN commit the engine and decision-service are told, and the outcome is stated in the
+     * {@code X-Helix-Lifecycle} response header.
+     */
     @PatchMapping("/{reference}/status")
-    public LoanApplication updateStatus(@PathVariable String reference, @Valid @RequestBody StatusUpdateRequest req,
-                                        @RequestHeader(value = "X-Actor", defaultValue = "system") String actor) {
-        return origination.updateStatus(reference, req.status(), actor);
+    public org.springframework.http.ResponseEntity<LoanApplication> updateStatus(
+            @PathVariable String reference, @Valid @RequestBody StatusUpdateRequest req,
+            @RequestHeader(value = "X-Actor", defaultValue = "system") String actor) {
+        com.helix.origination.service.ApplicationLifecycleService.PatchResult r =
+                lifecycle.patchStatus(reference, req.status(), actor);
+        org.springframework.http.ResponseEntity.BodyBuilder ok = org.springframework.http.ResponseEntity.ok();
+        if (r.lifecycleHeader() != null) {
+            ok.header(com.helix.origination.service.ApplicationLifecycleService.HEADER, r.lifecycleHeader());
+        }
+        return ok.body(r.application());
     }
 
     // ---- documents ----

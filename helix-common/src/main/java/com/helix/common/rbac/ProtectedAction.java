@@ -114,7 +114,22 @@ public enum ProtectedAction {
      * Hardening it to {@link ActorDirectory#require} needs that seed first. WAIVED is never a value this
      * action may write: a waiver is the two-level deviation flow's outcome, never a direct status edit.
      */
-    CAD_ITEM_UPDATE("cad-item-update", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "CREDIT_OPS"));
+    CAD_ITEM_UPDATE("cad-item-update", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "CREDIT_OPS")),
+    /**
+     * Post a lifecycle EVENT to origination ({@code POST /api/applications/{ref}/lifecycle}, LIFECYCLE-PLAN
+     * §2.4). The role set is deliberately EMPTY: no person holds this action. Origination enforces it as
+     * {@code PrincipalKind == SERVICE} AND the caller in {@code helix.origination.lifecycle.callers}
+     * (default {@code system.decision-service}); the key is never resolved through
+     * {@link ActorDirectory#require}, so no ACTION_ROLE record can widen it. The event never chooses the
+     * status: origination re-reads decision-service's history and derives it.
+     */
+    APPLICATION_LIFECYCLE("application-lifecycle", Set.of()),
+    /**
+     * Withdraw an application ({@code PATCH /api/applications/{ref}/status} with WITHDRAWN, LIFECYCLE-PLAN
+     * §2.4): the one status a named human may still type. HARD gate ({@link ActorDirectory#require},
+     * fail-closed) and a HUMAN principal only; refused 409 after a binding credit decision.
+     */
+    APPLICATION_WITHDRAW("application-withdraw", Set.of("RM", "RM_HEAD", "CREDIT_OPS"));
 
     private final String key;
     private final Set<String> allowedRoles;

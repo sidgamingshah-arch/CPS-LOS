@@ -140,7 +140,38 @@ public class OriginationService {
     private static final Set<String> STRUCTURE_EDITABLE_STATUSES = Set.of(
             ApplicationStatus.DRAFT.name(), ApplicationStatus.INTAKE.name(),
             ApplicationStatus.SPREADING.name(), ApplicationStatus.RATING.name(),
-            ApplicationStatus.CAPITAL.name(), ApplicationStatus.PRICING.name());
+            ApplicationStatus.CAPITAL.name(), ApplicationStatus.PRICING.name(),
+            // A deal sent back (DECIDED REFER, LIFECYCLE-PLAN §3.5 / Correction #3) is reworked: its
+            // structure and financials are editable again until the re-route.
+            ApplicationStatus.RETURNED.name());
+
+    /** {@code status_basis}: the status was derived from decision-service's history (LIFECYCLE-PLAN §2.1). */
+    public static final String BASIS_LIFECYCLE = "LIFECYCLE";
+    /** {@code status_basis}: origination's own act (create / spread / a human WITHDRAWN). */
+    public static final String BASIS_ORIGINATION = "ORIGINATION";
+    /** {@code status_basis}: the fenced test-stack ADMIN PATCH fixture. */
+    public static final String BASIS_ADMIN_PATCH = "ADMIN_PATCH";
+
+    /** The statuses before a route, from which a ROUTED / DECIDED event may move the deal. */
+    public static boolean isEditableStatus(String status) {
+        return STRUCTURE_EDITABLE_STATUSES.contains(status);
+    }
+
+    private static boolean lifecycleBasis(LoanApplication app) {
+        return app != null && BASIS_LIFECYCLE.equals(app.getStatusBasis()) && app.getStatusDecisionId() != null;
+    }
+
+    /** "PENDING_APPROVAL" / "DECIDED, APPROVE" / … — the decision label a LIFECYCLE status stands for. */
+    private static String lifecycleLabel(String status) {
+        if (status == null) return "not stated";
+        return switch (status) {
+            case "APPROVED" -> "DECIDED, APPROVE";
+            case "CONDITIONALLY_APPROVED" -> "DECIDED, CONDITIONAL_APPROVE";
+            case "DECLINED" -> "DECIDED, DECLINE";
+            case "RETURNED" -> "DECIDED, REFER";
+            default -> status;
+        };
+    }
 
     private final LoanApplicationRepository applications;
     private final DocumentRepository documents;
@@ -277,6 +308,9 @@ public class OriginationService {
         app.setCollateralValue(req.collateralValue() == null ? 0.0 : req.collateralValue());
         app.setSecured(req.secured());
         app.setStatus(ApplicationStatus.INTAKE.name());
+        app.setStatusBasis(BASIS_ORIGINATION);
+        app.setStatusChangedAt(java.time.Instant.now());
+        app.setStatusAttributedTo(actor);
         LoanApplication saved = applications.save(app);
 
         // The application carries a "primary" proposed facility for backward compatibility.
@@ -350,21 +384,8 @@ public class OriginationService {
                 .orElseThrow(() -> ApiException.notFound("No application: " + reference));
     }
 
-    @Transactional
-    public LoanApplication updateStatus(String reference, String status, String actor) {
-        LoanApplication app = get(reference);
-        ApplicationStatus target;
-        try {
-            target = ApplicationStatus.valueOf(status.toUpperCase());
-        } catch (IllegalArgumentException e) {
-            throw ApiException.badRequest("Unknown status: " + status);
-        }
-        String previous = app.getStatus();
-        app.setStatus(target.name());
-        audit.human(actor, "APPLICATION_STATUS_CHANGED", "Application", reference,
-                "Status %s -> %s".formatted(previous, target), Map.of("from", previous, "to", target.name()));
-        return applications.save(app);
-    }
+    // The status PATCH (WITHDRAW_ONLY / ADMIN modes) and every derived status write live in
+    // ApplicationLifecycleService (LIFECYCLE-PLAN §2.4, §3): no caller types a lifecycle-owned status.
 
     // ---------------------------------------------------------------- documents
 
@@ -601,6 +622,14 @@ public class OriginationService {
         if (STRUCTURE_EDITABLE_STATUSES.contains(app.getStatus())) {
             return null;
         }
+        if (lifecycleBasis(app)) {
+            // A status DERIVED from the decision of record (LIFECYCLE-PLAN §3.5): worded from that decision,
+            // as the decision half words it — this is the in-transaction race guard behind it.
+            return ("FINANCIALS_LOCKED: deal %s has credit decision #%s (%s) — financials are locked once a "
+                    + "deal is routed for approval: the approver is deciding on the spread of record, and it "
+                    + "cannot be replaced, overridden or re-drafted underneath that decision.")
+                    .formatted(app.getReference(), app.getStatusDecisionId(), lifecycleLabel(app.getStatus()));
+        }
         return ("FINANCIALS_LOCKED: deal %s is %s — financials are locked past PRICING. The spread of "
                 + "record that rating, capital and pricing were computed from cannot be replaced, "
                 + "overridden or re-drafted once the deal is submitted for approval or decided.")
@@ -648,14 +677,9 @@ public class OriginationService {
     private LockingDecision lockingDecision(String reference, String what) {
         List<?> rows;
         try {
-            rows = decisionService.get().uri("/api/decisions/{ref}/history", reference).retrieve().body(List.class);
-        } catch (Exception e) {
-            // Including a 404: the history endpoint answers an un-routed deal with an EMPTY list, so a
-            // 404 at that address is a mis-pointed base URL — an unverifiable lock, not an open one.
-            throw lockUnverifiable(reference, what, UpstreamErrors.reason("decision-service", e));
-        }
-        if (rows == null) {
-            throw lockUnverifiable(reference, what, "empty response");
+            rows = decisionHistory(reference);
+        } catch (DecisionHistoryUnreadable e) {
+            throw lockUnverifiable(reference, what, e.getMessage());
         }
         Object latestId = null;
         for (int i = 0; i < rows.size(); i++) {
@@ -685,6 +709,34 @@ public class OriginationService {
             return row;       // APPROVE / CONDITIONAL_APPROVE / DECLINE, or an outcome not known: locks
         }
         return null;
+    }
+
+    /**
+     * decision-service's WHOLE credit-decision history for the deal ({@code GET /api/decisions/{ref}/history},
+     * newest first) — the one read both the lock guards and the lifecycle derivation
+     * ({@code ApplicationLifecycleService}) make. FAIL-CLOSED: any failure, a 404 included (the endpoint
+     * answers an un-routed deal with an EMPTY list, so a 404 there is a mis-pointed base URL), and a null
+     * body are {@link DecisionHistoryUnreadable} carrying the upstream's reason in human words. HTTP: call it
+     * outside any transaction.
+     */
+    public List<?> decisionHistory(String reference) {
+        List<?> rows;
+        try {
+            rows = decisionService.get().uri("/api/decisions/{ref}/history", reference).retrieve().body(List.class);
+        } catch (Exception e) {
+            throw new DecisionHistoryUnreadable(UpstreamErrors.reason("decision-service", e));
+        }
+        if (rows == null) {
+            throw new DecisionHistoryUnreadable("empty response");
+        }
+        return rows;
+    }
+
+    /** decision-service's history could not be read; the message is the reason, in human words. */
+    public static final class DecisionHistoryUnreadable extends RuntimeException {
+        public DecisionHistoryUnreadable(String reason) {
+            super(reason);
+        }
     }
 
     /** One row of decision-service's history that locks the deal, and the id of the latest row. */
@@ -756,6 +808,16 @@ public class OriginationService {
             return "No application: " + reference;
         }
         String reason = statusLockReason(app);
+        if (lifecycleBasis(app)) {
+            // LIFECYCLE basis (LIFECYCLE-PLAN §3.5): the decision half first, so its text is today's; the
+            // status half answers only when the history cannot be read (or contradicts the status).
+            try {
+                String byDecision = decisionLockReason(reference);
+                return byDecision != null ? byDecision : reason;
+            } catch (ApiException e) {
+                return reason != null ? reason : "LOCK_UNVERIFIABLE: " + e.getMessage();
+            }
+        }
         if (reason != null) {
             return reason;
         }
@@ -805,14 +867,19 @@ public class OriginationService {
             decisionRead = false;
         }
         List<String> reasons = new ArrayList<>();
-        if (structureByStatus != null) reasons.add(structureByStatus);
-        if (financialsByStatus != null) reasons.add(financialsByStatus);
+        // A LIFECYCLE status IS the decision of record (LIFECYCLE-PLAN §3.5): when the decision half locks,
+        // the status half adds no second reason and the verdict's basis is DECISION. With no locking row
+        // (a contradiction) or an unreadable history, the status half stands alone as STATUS, worded from
+        // the decision the status was derived from, with decisionRecordRead stated.
+        boolean statusHalfShown = statusLocks && !(lifecycleBasis(app) && d != null);
+        if (statusHalfShown && structureByStatus != null) reasons.add(structureByStatus);
+        if (statusHalfShown && financialsByStatus != null) reasons.add(financialsByStatus);
         if (d != null) {
             reasons.add(structureLockMessage(reference, d));
             reasons.add(financialsLockMessage(reference, d));
         }
-        String basis = statusLocks && d != null ? "STATUS_AND_DECISION"
-                : statusLocks ? "STATUS" : d != null ? "DECISION" : "OPEN";
+        String basis = statusHalfShown && d != null ? "STATUS_AND_DECISION"
+                : statusHalfShown ? "STATUS" : d != null ? "DECISION" : "OPEN";
         return new LockVerdict(app.getReference(), app.getStatus(),
                 structureByStatus != null || d != null, financialsByStatus != null || d != null,
                 List.copyOf(reasons), basis, d == null ? null : d.id(), d == null ? null : d.status(),
@@ -875,7 +942,26 @@ public class OriginationService {
      * checked AGAIN inside the write transaction, so a PATCH racing in between cannot slip past.
      */
     private void assertFinancialsLockOpen(String reference) {
-        applications.findByReference(reference).ifPresent(OriginationService::assertFinancialsEditable);
+        LoanApplication app = applications.findByReference(reference).orElse(null);
+        if (lifecycleBasis(app)) {
+            // LIFECYCLE basis (LIFECYCLE-PLAN §3.5): the decision half FIRST, so the refusal is today's
+            // decision-worded text byte for byte; on a 502 the status half answers (a status-frozen deal is
+            // still a 409 during a decision-service outage), worded from the decision of record.
+            try {
+                assertNoLockingDecision(reference);
+            } catch (ApiException e) {
+                String byStatus = statusLockReason(app);
+                if (e.getStatus() == org.springframework.http.HttpStatus.BAD_GATEWAY && byStatus != null) {
+                    throw ApiException.conflict(byStatus);
+                }
+                throw e;
+            }
+            assertFinancialsEditable(app);   // the history no longer locks but the status does: still 409
+            return;
+        }
+        if (app != null) {
+            assertFinancialsEditable(app);
+        }
         assertNoLockingDecision(reference);
     }
 
@@ -1277,8 +1363,18 @@ public class OriginationService {
         }
         app.setSpreadConfirmed(false);
         // Reached only inside the editable set (assertFinancialsEditable above), so this can no longer
-        // knock an approved deal back to SPREADING. Removing the side-effect outright waits for P0-1a.
-        app.setStatus(ApplicationStatus.SPREADING.name());
+        // knock an approved deal back to SPREADING. A RETURNED deal (sent back, LIFECYCLE basis) stays
+        // RETURNED: a re-spread is part of its rework, and only the re-route moves it on.
+        if (!ApplicationStatus.RETURNED.name().equals(app.getStatus())) {
+            if (!ApplicationStatus.SPREADING.name().equals(app.getStatus())
+                    || app.getStatusBasis() == null) {
+                app.setStatusChangedAt(java.time.Instant.now());
+                app.setStatusAttributedTo(actor);
+            }
+            app.setStatus(ApplicationStatus.SPREADING.name());
+            app.setStatusBasis(BASIS_ORIGINATION);
+            app.setStatusDecisionId(null);
+        }
         applications.save(app);
 
         boolean multiCurrency = req.periods().stream()
@@ -2661,6 +2757,15 @@ public class OriginationService {
         if (STRUCTURE_EDITABLE_STATUSES.contains(app.getStatus())) {
             return null;
         }
+        if (lifecycleBasis(app)) {
+            // A status DERIVED from the decision of record (LIFECYCLE-PLAN §3.5): worded from that decision.
+            return ("STRUCTURE_LOCKED: deal %s has credit decision #%s (%s) — the facility / collateral / "
+                    + "sublimit structure is locked once a deal is routed for approval: the DoA tier was chosen "
+                    + "on this structure, so it cannot be added to, edited or removed underneath that decision. "
+                    + "Before sanction a change goes back through a send-back (REFER) and a re-route; after "
+                    + "sanction, through the approved amendment path.")
+                    .formatted(app.getReference(), app.getStatusDecisionId(), lifecycleLabel(app.getStatus()));
+        }
         return ("Deal %s is %s — the facility / collateral / sublimit structure is frozen after "
                 + "the structuring phase; a post-sanction change must go through the approved "
                 + "amendment path (applyAmendment), not a direct edit")
@@ -2695,6 +2800,25 @@ public class OriginationService {
     void assertStructureLockOpen(String reference) {
         LoanApplication app = applications.findByReference(reference)
                 .orElseThrow(() -> ApiException.notFound("No application: " + reference));
+        if (lifecycleBasis(app)) {
+            // LIFECYCLE basis (LIFECYCLE-PLAN §3.5): the decision half FIRST (today's text); on a 502 the
+            // status half answers 409, worded from the decision of record.
+            LockingDecision d;
+            try {
+                d = lockingDecision(reference, "structure");
+            } catch (ApiException e) {
+                String byStatus = structureStatusLockReason(app);
+                if (e.getStatus() == org.springframework.http.HttpStatus.BAD_GATEWAY && byStatus != null) {
+                    throw ApiException.conflict(byStatus);
+                }
+                throw e;
+            }
+            if (d != null) {
+                throw ApiException.conflict(structureLockMessage(reference, d));
+            }
+            assertStructureEditable(app);
+            return;
+        }
         assertStructureEditable(app);
         LockingDecision d = lockingDecision(reference, "structure");
         if (d != null) {

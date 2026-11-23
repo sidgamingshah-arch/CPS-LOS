@@ -1,0 +1,704 @@
+package com.helix.origination.service;
+
+import com.helix.common.actor.PrincipalKind;
+import com.helix.common.audit.AuditService;
+import com.helix.common.model.Enums.ApplicationStatus;
+import com.helix.common.rbac.ActorDirectory;
+import com.helix.common.rbac.ProtectedAction;
+import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
+import com.helix.common.web.UpstreamErrors;
+import com.helix.common.workflow.WorkflowClient;
+import com.helix.origination.config.StatusPatchModeGuard;
+import com.helix.origination.dto.LifecycleDtos.LifecycleResult;
+import com.helix.origination.dto.LifecycleDtos.LifecycleVerdict;
+import com.helix.origination.dto.LifecycleDtos.ReconcileReport;
+import com.helix.origination.entity.LoanApplication;
+import com.helix.origination.repo.LoanApplicationRepository;
+import com.helix.origination.service.StatusOfRecord.Derivation;
+import com.helix.origination.service.StatusOfRecord.Kind;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+
+/**
+ * The application lifecycle (LIFECYCLE-PLAN §2, §3): the status is DERIVED from the decision of record, never
+ * typed. An ORCHESTRATOR with no transaction of its own — every decision-service read is an HTTP round trip made
+ * with no transaction open (the pool holds one SQLite connection), and every write is one short
+ * {@link TransactionTemplate} that re-reads the row and refuses 409 {@code STATUS_MOVED} if it moved meanwhile.
+ *
+ * <ul>
+ *   <li>{@link #postEvent}: {@code POST /api/applications/{ref}/lifecycle}. SERVICE-only; the body names an event
+ *       and a decision id, never the status. Origination re-reads decision-service's whole history (502 when it
+ *       cannot), derives the status ({@link StatusOfRecord#derive}), refuses an event that does not fit the
+ *       decision of record (409 {@code LIFECYCLE_EVENT_MISMATCH}), runs the legal-move check and writes.</li>
+ *   <li>{@link #verdict}: the read twin of {@code /locks}.</li>
+ *   <li>{@link #reconcile}: the same derivation over every (or one) application; drift is reported, never
+ *       invented; a steering parameter is 400.</li>
+ *   <li>{@link #patchStatus}: the narrowed PATCH (WITHDRAW_ONLY / the fenced ADMIN fixture) and the WITHDRAWN
+ *       emitters after commit.</li>
+ * </ul>
+ */
+@Service
+public class ApplicationLifecycleService {
+
+    private static final Logger log = LoggerFactory.getLogger(ApplicationLifecycleService.class);
+
+    /** This service's own principal, for the post-commit WITHDRAWN calls. */
+    public static final String SELF = "system.origination-service";
+    public static final String HEADER = "X-Helix-Lifecycle";
+
+    /** Body / query keys a reconcile refuses: the status is derived, never steered. */
+    private static final Set<String> STEERING_KEYS = Set.of("status", "outcome", "decisionId", "evidenceRef");
+
+    private final LoanApplicationRepository applications;
+    private final OriginationService origination;
+    private final ActorDirectory roles;
+    private final AuditService audit;
+    private final TransactionTemplate tx;
+    private final StatusPatchModeGuard patchMode;
+    private final WorkflowClient workflow;
+    private final RestClient decisionService;
+    private final Set<String> callers;
+
+    public ApplicationLifecycleService(LoanApplicationRepository applications, OriginationService origination,
+                                       ActorDirectory roles, AuditService audit, PlatformTransactionManager txm,
+                                       StatusPatchModeGuard patchMode,
+                                       @Value("${helix.origination.lifecycle.callers:system.decision-service}")
+                                       String callers,
+                                       @Value("${helix.decision-service.base-url:${DECISION_SERVICE_URL:http://localhost:8085}}")
+                                       String decisionBaseUrl,
+                                       @Autowired(required = false) WorkflowClient workflow) {
+        this.applications = applications;
+        this.origination = origination;
+        this.roles = roles;
+        this.audit = audit;
+        this.tx = new TransactionTemplate(txm);
+        this.patchMode = patchMode;
+        this.workflow = workflow;
+        Set<String> c = new LinkedHashSet<>();
+        for (String s : (callers == null ? "" : callers).split(",")) {
+            if (!s.isBlank()) c.add(s.strip());
+        }
+        this.callers = Set.copyOf(c);
+        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
+                .version(java.net.http.HttpClient.Version.HTTP_1_1)
+                .connectTimeout(java.time.Duration.ofSeconds(3)).build());
+        f.setReadTimeout(java.time.Duration.ofSeconds(5));
+        this.decisionService = RestClient.builder().requestFactory(f).baseUrl(decisionBaseUrl).build();
+    }
+
+    // ================================================================== POST /{ref}/lifecycle
+
+    public LifecycleResult postEvent(String ref, Map<String, Object> body, String caller) {
+        Map<String, Object> b = body == null ? Map.of() : body;
+        List<String> ignored = new ArrayList<>(new TreeSet<>(b.keySet()));
+        ignored.remove("event");
+        ignored.remove("decisionId");
+        String event = b.get("event") == null ? null : String.valueOf(b.get("event")).strip().toUpperCase(Locale.ROOT);
+        Object rawId = b.get("decisionId");
+
+        // 1. Guard: SERVICE principal AND on the callers allowlist; never resolved through ActorDirectory.require,
+        //    so no ACTION_ROLE record can widen it.
+        guard(ref, caller, event, rawId);
+
+        // 2. The application.
+        LoanApplication before = applications.findByReference(ref)
+                .orElseThrow(() -> ApiException.notFound("No application: " + ref));
+
+        // 3. Re-read the decision of record, outside any transaction (fail closed).
+        Derivation dv = deriveFor(ref, caller, event, rawId);
+
+        // 4. An empty history moves nothing.
+        if (dv.kind() == Kind.NO_DECISION) {
+            throw refused(ref, caller, event, rawId, ApiException.conflict(("NO_DECISION_OF_RECORD: decision-service "
+                    + "holds no credit decision for %s, so no lifecycle event can move its status").formatted(ref)));
+        }
+
+        // 5. The event and decisionId must fit the decision of record.
+        if (!"ROUTED".equals(event) && !"DECIDED".equals(event)) {
+            throw refused(ref, caller, event, rawId, ApiException.conflict(("LIFECYCLE_EVENT_MISMATCH: '%s' is not a "
+                    + "lifecycle event (ROUTED or DECIDED); the decision of record is %s")
+                    .formatted(event == null ? "no event" : event, dv.describe())));
+        }
+        Long id = StatusOfRecord.parseLong(rawId);
+        if (id == null) {
+            throw refused(ref, caller, event, rawId, ApiException.conflict(("LIFECYCLE_EVENT_MISMATCH: decisionId is "
+                    + "required%s; the decision of record is %s")
+                    .formatted(rawId == null ? "" : " and must be a number (got '" + rawId + "')", dv.describe())));
+        }
+        StatusOfRecord.Row named = dv.find(id);
+        if (named == null) {
+            throw refused(ref, caller, event, rawId, ApiException.conflict(("LIFECYCLE_EVENT_MISMATCH: #%s is not a "
+                    + "credit decision of %s; the decision of record is %s").formatted(id, ref, dv.describe())));
+        }
+        if ("DECIDED".equals(event) && !"DECIDED".equals(named.status())) {
+            throw refused(ref, caller, event, rawId, ApiException.conflict(("LIFECYCLE_EVENT_MISMATCH: credit decision "
+                    + "#%s is %s, not DECIDED, so a DECIDED event does not fit it; the decision of record is %s")
+                    .formatted(id, named.label(), dv.describe())));
+        }
+
+        // 6. The legal-move check, then one short transaction.
+        String outcome;
+        try {
+            outcome = moveCheck(before, dv);
+        } catch (ApiException e) {
+            throw refused(ref, caller, event, rawId, e);
+        }
+        if ("NO_CHANGE".equals(outcome)) {
+            return new LifecycleResult(ref, "NO_CHANGE", before.getStatus(), before.getStatus(),
+                    before.getStatusBasis(), before.getStatusDecisionId(), event, List.copyOf(ignored));
+        }
+        try {
+            apply(before, dv, outcome, event, caller, null);
+        } catch (ApiException e) {
+            throw refused(ref, caller, event, rawId, e);
+        }
+        return new LifecycleResult(ref, outcome, before.getStatus(), dv.status(), OriginationService.BASIS_LIFECYCLE,
+                dv.basis().id(), event, List.copyOf(ignored));
+    }
+
+    private void guard(String ref, String caller, String event, Object rawId) {
+        String who = caller == null ? "" : caller.strip();
+        PrincipalKind kind = PrincipalKind.byName(who);
+        if (!callers.contains(who)) {
+            throw refusedForbidden(ref, who, kind, event, rawId, ("'%s' may not post lifecycle events: "
+                    + "application-lifecycle is a SERVICE act reserved to %s (no person holds it; the status is "
+                    + "derived from the decision of record, never typed)").formatted(who.isEmpty() ? "anonymous" : who,
+                    HumanText.sorted(callers)));
+        }
+        try {
+            kind = roles.principalKind(who);
+        } catch (RuntimeException e) {
+            kind = null;
+        }
+        if (kind != PrincipalKind.SERVICE) {
+            throw refusedForbidden(ref, who, kind, event, rawId, ("'%s' resolves as a %s principal, not a SERVICE: "
+                    + "application-lifecycle is a SERVICE act").formatted(who, kind == null ? "unresolved" : kind));
+        }
+    }
+
+    private ApiException refusedForbidden(String ref, String caller, PrincipalKind kind, String event, Object rawId,
+                                          String message) {
+        stampRefused(ref, caller, kind, event, rawId, "FORBIDDEN", message);
+        return ApiException.forbiddenAutonomy(message);
+    }
+
+    /** Stamps APPLICATION_LIFECYCLE_REFUSED for every 403 / 409 and returns the refusal to throw. */
+    private ApiException refused(String ref, String caller, String event, Object rawId, ApiException e) {
+        if (e.getStatus() == HttpStatus.CONFLICT || e.getStatus() == HttpStatus.FORBIDDEN) {
+            String m = String.valueOf(e.getMessage());
+            int colon = m.indexOf(':');
+            String code = colon > 0 && m.substring(0, colon).matches("[A-Z_]+") ? m.substring(0, colon) : "CONFLICT";
+            stampRefused(ref, caller, PrincipalKind.byName(caller), event, rawId, code, m);
+        }
+        return e;
+    }
+
+    private void stampRefused(String ref, String caller, PrincipalKind kind, String event, Object rawId,
+                              String refusal, String message) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("refusal", refusal);
+        d.put("caller", caller);
+        d.put("callerKind", kind == null ? "UNRESOLVED" : kind.name());
+        d.put("event", event);
+        d.put("decisionId", rawId == null ? null : String.valueOf(rawId));
+        d.put("message", message);
+        try {
+            tx.executeWithoutResult(s -> audit.engine("APPLICATION_LIFECYCLE_REFUSED", "Application", ref,
+                    "Lifecycle event refused (" + refusal + ")", d));
+        } catch (RuntimeException ex) {
+            log.warn("APPLICATION_LIFECYCLE_REFUSED could not be stamped for {} ({})", ref, ex.getMessage());
+        }
+    }
+
+    /** History read (502) + derivation, stamping a 409 derivation refusal for the POST. */
+    private Derivation deriveFor(String ref, String caller, String event, Object rawId) {
+        List<?> rows = history(ref);
+        try {
+            return StatusOfRecord.derive(rows, this::kindOf);
+        } catch (ApiException e) {
+            throw refused(ref, caller, event, rawId, e);
+        }
+    }
+
+    private List<?> history(String ref) {
+        try {
+            return origination.decisionHistory(ref);
+        } catch (OriginationService.DecisionHistoryUnreadable e) {
+            log.warn("Lifecycle for {}: decision-service history unreadable ({}); nothing is moved", ref, e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, ("LIFECYCLE_UNVERIFIABLE: decision-service is unavailable "
+                    + "(%s), so the decision of record for %s cannot be re-read — the status is not moved")
+                    .formatted(e.getMessage(), ref));
+        }
+    }
+
+    private PrincipalKind kindOf(String actor) {
+        PrincipalKind byName = PrincipalKind.byName(actor);
+        return byName != null ? byName : roles.principalKind(actor);
+    }
+
+    // ================================================================== the legal-move check (§2.3)
+
+    /** MOVED / REBASED / NO_CHANGE, or a 409 (APPLICATION_WITHDRAWN / ILLEGAL_TRANSITION). Writes nothing. */
+    static String moveCheck(LoanApplication app, Derivation dv) {
+        String cur = app.getStatus();
+        String target = dv.status();
+        Long basisId = dv.basis().id();
+        if (ApplicationStatus.WITHDRAWN.name().equals(cur)) {
+            throw ApiException.conflict(("APPLICATION_WITHDRAWN: deal %s is WITHDRAWN — a withdrawn application is "
+                    + "terminal, so no lifecycle event moves it (the decision of record is %s)")
+                    .formatted(app.getReference(), dv.describe()));
+        }
+        if (ApplicationStatus.DISBURSED.name().equals(cur)) {
+            if ("APPROVED".equals(target) || "CONDITIONALLY_APPROVED".equals(target)) {
+                return "NO_CHANGE";
+            }
+            throw illegal(app, target, dv);
+        }
+        boolean lifecycle = OriginationService.BASIS_LIFECYCLE.equals(app.getStatusBasis());
+        if (lifecycle && cur.equals(target) && basisId.equals(app.getStatusDecisionId())) {
+            return "NO_CHANGE";
+        }
+        if (lifecycle && StatusOfRecord.BINDING.contains(cur) && !StatusOfRecord.BINDING.contains(target)) {
+            throw illegal(app, target, dv);
+        }
+        return cur.equals(target) ? "REBASED" : "MOVED";
+    }
+
+    private static ApiException illegal(LoanApplication app, String target, Derivation dv) {
+        return ApiException.conflict(("ILLEGAL_TRANSITION: deal %s is %s (basis %s); the decision of record %s "
+                + "would make it %s, which is not a legal move — the status is unchanged")
+                .formatted(app.getReference(), app.getStatus(),
+                        app.getStatusBasis() == null ? "not stated" : app.getStatusBasis(), dv.describe(), target));
+    }
+
+    /**
+     * One short transaction: re-read the row, 409 STATUS_MOVED if its status / basis / decision moved since
+     * {@code before}, else write the derived status and stamp APPLICATION_STATUS_DERIVED (SYSTEM).
+     */
+    private void apply(LoanApplication before, Derivation dv, String outcome, String event, String recordedBy,
+                       String requestedBy) {
+        String attributedTo = dv.attributedTo();
+        String attributedKind = safeKind(attributedTo);
+        boolean overrodeAdmin = OriginationService.BASIS_ADMIN_PATCH.equals(before.getStatusBasis())
+                || (before.getStatusBasis() == null && !OriginationService.isEditableStatus(before.getStatus()));
+        Boolean moved = tx.execute(s -> {
+            LoanApplication app = applications.findById(before.getId()).orElseThrow(
+                    () -> ApiException.notFound("No application: " + before.getReference()));
+            if (!Objects.equals(app.getStatus(), before.getStatus())
+                    || !Objects.equals(app.getStatusBasis(), before.getStatusBasis())
+                    || !Objects.equals(app.getStatusDecisionId(), before.getStatusDecisionId())) {
+                return Boolean.FALSE;
+            }
+            app.setStatus(dv.status());
+            app.setStatusBasis(OriginationService.BASIS_LIFECYCLE);
+            app.setStatusDecisionId(dv.basis().id());
+            app.setStatusChangedAt(Instant.now());
+            app.setStatusAttributedTo(attributedTo);
+            applications.save(app);
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("from", before.getStatus());
+            d.put("to", dv.status());
+            d.put("outcome", outcome);
+            d.put("event", event);
+            d.put("basisDecisionId", dv.basis().id());
+            d.put("basisStatus", dv.basis().status());
+            d.put("basisOutcome", dv.basis().outcome());
+            d.put("attributedTo", attributedTo);
+            d.put("attributedToKind", attributedKind);
+            d.put("recordedBy", recordedBy);
+            if (requestedBy != null) d.put("requestedBy", requestedBy);
+            d.put("priorBasis", before.getStatusBasis());
+            d.put("overrodeAdminStatus", overrodeAdmin);
+            audit.engine("APPLICATION_STATUS_DERIVED", "Application", before.getReference(),
+                    "Status %s -> %s, derived from credit decision #%s (%s)".formatted(before.getStatus(),
+                            dv.status(), dv.basis().id(), dv.basis().label()), d);
+            return Boolean.TRUE;
+        });
+        if (!Boolean.TRUE.equals(moved)) {
+            throw ApiException.conflict(("STATUS_MOVED: deal %s's status moved while the decision of record was being "
+                    + "read (it was %s) — nothing was written; re-send the event").formatted(before.getReference(),
+                    before.getStatus()));
+        }
+    }
+
+    private String safeKind(String actor) {
+        if (actor == null) return null;
+        if ("COMMITTEE".equals(actor)) return "COMMITTEE";
+        try {
+            PrincipalKind k = kindOf(actor);
+            return k == null ? "UNRESOLVED" : k.name();
+        } catch (RuntimeException e) {
+            return "UNRESOLVED";
+        }
+    }
+
+    // ================================================================== GET /{ref}/lifecycle
+
+    public LifecycleVerdict verdict(String ref) {
+        LoanApplication app = origination.get(ref);
+        List<?> rows = history(ref);
+        Derivation dv = null;
+        String derivation;
+        String reason = null;
+        try {
+            dv = StatusOfRecord.derive(rows, this::kindOf);
+            derivation = dv.kind().name();
+        } catch (ApiException e) {
+            if (e.getStatus() != HttpStatus.CONFLICT) throw e;
+            String m = String.valueOf(e.getMessage());
+            int colon = m.indexOf(':');
+            derivation = colon > 0 ? m.substring(0, colon) : "CONFLICT";
+            reason = m;
+        }
+        String status = app.getStatus();
+        boolean inSync;
+        if (ApplicationStatus.WITHDRAWN.name().equals(status)) {
+            inSync = true;
+        } else if (dv == null) {
+            inSync = false;
+        } else if (dv.kind() == Kind.NO_DECISION) {
+            inSync = !StatusOfRecord.LIFECYCLE_OWNED.contains(status)
+                    && !ApplicationStatus.DISBURSED.name().equals(status);
+        } else if (ApplicationStatus.DISBURSED.name().equals(status)) {
+            inSync = "APPROVED".equals(dv.status()) || "CONDITIONALLY_APPROVED".equals(dv.status());
+        } else {
+            inSync = status.equals(dv.status()) && OriginationService.BASIS_LIFECYCLE.equals(app.getStatusBasis())
+                    && dv.basis().id().equals(app.getStatusDecisionId());
+        }
+        return new LifecycleVerdict(app.getReference(), status, app.getStatusBasis(), app.getStatusDecisionId(),
+                app.getStatusChangedAt(), app.getStatusAttributedTo(),
+                dv == null ? null : dv.status(), dv == null || dv.basis() == null ? null : dv.basis().id(),
+                dv == null ? null : dv.expectedEvent(), derivation, reason, inSync, StatusOfRecord.RULE);
+    }
+
+    // ================================================================== POST /lifecycle/reconcile
+
+    public ReconcileReport reconcile(String ref, Map<String, String> query, Map<String, Object> body,
+                                     String requestedBy) {
+        Set<String> steering = new TreeSet<>();
+        if (query != null) query.keySet().stream().filter(STEERING_KEYS::contains).forEach(steering::add);
+        if (body != null) body.keySet().stream().filter(STEERING_KEYS::contains).forEach(steering::add);
+        if (!steering.isEmpty()) {
+            throw ApiException.badRequest(("RECONCILE_DERIVES_STATUS: a reconcile derives every status from the "
+                    + "decision of record and takes no steering — %s may not be supplied").formatted(
+                    HumanText.list(new ArrayList<>(steering))));
+        }
+        if (requestedBy == null || requestedBy.isBlank()) {
+            throw ApiException.badRequest("X-Actor is required: a reconcile is recorded under the name that asked for it");
+        }
+        List<LoanApplication> targets = ref == null || ref.isBlank()
+                ? applications.findAll() : List.of(origination.get(ref));
+        List<Map<String, Object>> moved = new ArrayList<>();
+        List<Map<String, Object>> drift = new ArrayList<>();
+        List<Map<String, Object>> failures = new ArrayList<>();
+        int unchanged = 0;
+        for (LoanApplication app : targets) {
+            String r = app.getReference();
+            Derivation dv;
+            try {
+                dv = StatusOfRecord.derive(history(r), this::kindOf);
+            } catch (ApiException e) {
+                failures.add(row("applicationRef", r, "status", app.getStatus(), "httpStatus", e.getStatus().value(),
+                        "reason", e.getMessage()));
+                continue;
+            }
+            if (dv.kind() == Kind.NO_DECISION) {
+                if (!OriginationService.isEditableStatus(app.getStatus())
+                        && !ApplicationStatus.WITHDRAWN.name().equals(app.getStatus())) {
+                    drift.add(row("applicationRef", r, "code", "DRIFT_NO_DECISION", "status", app.getStatus(),
+                            "statusBasis", app.getStatusBasis(), "reason", ("deal %s is %s but decision-service holds "
+                                    + "no credit decision for it — reported, not moved (the fix is a re-seed)")
+                                    .formatted(r, app.getStatus())));
+                } else {
+                    unchanged++;
+                }
+                continue;
+            }
+            String outcome;
+            try {
+                outcome = moveCheck(app, dv);
+            } catch (ApiException e) {
+                if (ApplicationStatus.WITHDRAWN.name().equals(app.getStatus())) {
+                    unchanged++;   // withdrawn is terminal; a pending row beneath it is expected
+                } else {
+                    drift.add(row("applicationRef", r, "code", "ILLEGAL_TRANSITION", "status", app.getStatus(),
+                            "statusBasis", app.getStatusBasis(), "derivedStatus", dv.status(),
+                            "basisDecisionId", dv.basis().id(), "reason", e.getMessage()));
+                }
+                continue;
+            }
+            if ("NO_CHANGE".equals(outcome)) {
+                unchanged++;
+                continue;
+            }
+            try {
+                apply(app, dv, outcome, "RECONCILE", "engine", requestedBy);
+                moved.add(row("applicationRef", r, "outcome", outcome, "from", app.getStatus(), "to", dv.status(),
+                        "basisDecisionId", dv.basis().id()));
+            } catch (ApiException e) {
+                failures.add(row("applicationRef", r, "status", app.getStatus(), "httpStatus", e.getStatus().value(),
+                        "reason", e.getMessage()));
+            }
+        }
+        int examined = targets.size();
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("requestedBy", requestedBy);
+        d.put("scope", ref == null || ref.isBlank() ? "ALL" : ref);
+        d.put("examined", examined);
+        d.put("moved", moved.size());
+        d.put("unchanged", unchanged);
+        d.put("drift", drift.size());
+        d.put("failures", failures.size());
+        try {
+            tx.executeWithoutResult(s -> audit.engine("APPLICATION_LIFECYCLE_RECONCILED", "Application",
+                    ref == null || ref.isBlank() ? "ALL" : ref,
+                    "Lifecycle reconcile: %d examined, %d moved, %d drift, %d failures".formatted(examined,
+                            moved.size(), drift.size(), failures.size()), d));
+        } catch (RuntimeException e) {
+            log.warn("APPLICATION_LIFECYCLE_RECONCILED could not be stamped ({})", e.getMessage());
+        }
+        return new ReconcileReport(requestedBy, examined, moved, unchanged, drift, failures, StatusOfRecord.RULE);
+    }
+
+    private static Map<String, Object> row(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) m.put(String.valueOf(kv[i]), kv[i + 1]);
+        return m;
+    }
+
+    // ================================================================== PATCH /{ref}/status (§2.4, §3.4)
+
+    /** The PATCH's answer: the application, and the X-Helix-Lifecycle header value (null when no sync ran). */
+    public record PatchResult(LoanApplication application, String lifecycleHeader) {
+    }
+
+    public PatchResult patchStatus(String ref, String status, String actor) {
+        ApplicationStatus target;
+        try {
+            target = ApplicationStatus.valueOf(String.valueOf(status).strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw ApiException.badRequest("Unknown status: " + status + " (one of "
+                    + HumanText.list(Arrays.stream(ApplicationStatus.values()).map(Enum::name).toList()) + ")");
+        }
+        LoanApplication app = origination.get(ref);
+        if (target.name().equals(app.getStatus())) {
+            return new PatchResult(app, null);   // a same-status PATCH is a no-op in both modes
+        }
+        if (target == ApplicationStatus.WITHDRAWN) {
+            return withdraw(app, actor);
+        }
+        if (!patchMode.admin()) {
+            throw ApiException.conflict(("STATUS_IS_DERIVED: deal %s's status is derived, never typed — %s comes "
+                    + "from %s. The status PATCH accepts only WITHDRAWN.").formatted(ref, target, producedBy(target)));
+        }
+        if (OriginationService.BASIS_LIFECYCLE.equals(app.getStatusBasis())) {
+            throw ApiException.conflict(("STATUS_IS_DERIVED: deal %s is %s, derived from credit decision #%s — even the "
+                    + "ADMIN fixture may only re-send it or WITHDRAWN; %s comes from %s.").formatted(ref, app.getStatus(),
+                    app.getStatusDecisionId(), target, producedBy(target)));
+        }
+        PrincipalKind kind = adminKind(actor);
+        String from = app.getStatus();
+        LoanApplication saved = writeTyped(app, target.name(), actor, OriginationService.BASIS_ADMIN_PATCH, kind,
+                "ADMIN_STATUS_PATCH");
+        log.info("ADMIN status PATCH {} {} -> {} by {} ({})", ref, from, target, actor, kind);
+        return new PatchResult(saved, null);
+    }
+
+    private PatchResult withdraw(LoanApplication app, String actor) {
+        String ref = app.getReference();
+        PrincipalKind kind;
+        if (patchMode.admin()) {
+            kind = adminKind(actor);
+        } else {
+            kind = kindOf(actor);
+            if (kind != PrincipalKind.HUMAN) {
+                throw ApiException.forbiddenAutonomy(("'%s' resolves as a %s principal: withdrawing an application "
+                        + "(application-withdraw) is a named person's act").formatted(actor,
+                        kind == null ? "unresolved" : kind));
+            }
+            roles.require(actor, ProtectedAction.APPLICATION_WITHDRAW);
+            if (StatusOfRecord.BINDING.contains(app.getStatus())
+                    || ApplicationStatus.DISBURSED.name().equals(app.getStatus())) {
+                throw ApiException.conflict(("DECIDED_CANNOT_WITHDRAW: deal %s is %s — a decided application cannot "
+                        + "be withdrawn; a post-sanction change goes through the amendment path")
+                        .formatted(ref, app.getStatus()));
+            }
+        }
+        // Re-read the decision of record first (502 when unreadable): a binding decision cannot be withdrawn.
+        List<?> rows;
+        try {
+            rows = origination.decisionHistory(ref);
+        } catch (OriginationService.DecisionHistoryUnreadable e) {
+            log.warn("Withdraw of {} refused: decision-service history unreadable ({})", ref, e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, ("decision-service is unavailable (%s), so whether deal %s "
+                    + "carries a binding credit decision cannot be established — the withdrawal is refused")
+                    .formatted(e.getMessage(), ref));
+        }
+        for (Object o : rows) {
+            if (o instanceof Map<?, ?> d && "DECIDED".equals(String.valueOf(d.get("status")))) {
+                String outcome = String.valueOf(d.get("outcome")).toUpperCase(Locale.ROOT);
+                if (Set.of("APPROVE", "CONDITIONAL_APPROVE", "DECLINE").contains(outcome)) {
+                    throw ApiException.conflict(("DECIDED_CANNOT_WITHDRAW: deal %s has a binding credit decision #%s "
+                            + "(DECIDED, %s) — a decided application cannot be withdrawn").formatted(ref, d.get("id"),
+                            outcome));
+                }
+            }
+        }
+        String basis = patchMode.admin() ? OriginationService.BASIS_ADMIN_PATCH : OriginationService.BASIS_ORIGINATION;
+        LoanApplication saved = writeTyped(app, ApplicationStatus.WITHDRAWN.name(), actor, basis, kind,
+                patchMode.admin() ? "ADMIN_STATUS_PATCH" : "WITHDRAW");
+        return new PatchResult(saved, syncWithdrawn(ref));
+    }
+
+    /** The ADMIN path's principal kind, for the audit (an AI agent may not type a status at all). */
+    private PrincipalKind adminKind(String actor) {
+        PrincipalKind kind;
+        try {
+            kind = kindOf(actor);
+        } catch (RuntimeException e) {
+            kind = null;
+        }
+        if (kind == PrincipalKind.AI_AGENT) {
+            throw ApiException.forbiddenAutonomy("'" + actor + "' is an AI_AGENT principal: an application status is "
+                    + "never typed by an AI agent");
+        }
+        return kind == null ? PrincipalKind.HUMAN : kind;
+    }
+
+    /** One short transaction: re-read, 409 STATUS_MOVED if it moved, write, audit by the caller's REAL kind. */
+    private LoanApplication writeTyped(LoanApplication before, String target, String actor, String basis,
+                                       PrincipalKind kind, String path) {
+        LoanApplication saved = tx.execute(s -> {
+            LoanApplication app = applications.findById(before.getId()).orElseThrow(
+                    () -> ApiException.notFound("No application: " + before.getReference()));
+            if (!Objects.equals(app.getStatus(), before.getStatus())
+                    || !Objects.equals(app.getStatusBasis(), before.getStatusBasis())) {
+                return null;
+            }
+            String from = app.getStatus();
+            app.setStatus(target);
+            app.setStatusBasis(basis);
+            app.setStatusDecisionId(null);
+            app.setStatusChangedAt(Instant.now());
+            app.setStatusAttributedTo(actor);
+            LoanApplication out = applications.save(app);
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("from", from);
+            d.put("to", target);
+            d.put("path", path);
+            d.put("statusBasis", basis);
+            d.put("principalKind", kind.name());
+            d.put("priorBasis", before.getStatusBasis());
+            String summary = "Status %s -> %s".formatted(from, target);
+            if (kind == PrincipalKind.SERVICE) {
+                d.put("actor", actor);
+                audit.engine("APPLICATION_STATUS_CHANGED", "Application", app.getReference(), summary, d);
+            } else {
+                audit.human(actor, "APPLICATION_STATUS_CHANGED", "Application", app.getReference(), summary, d);
+            }
+            return out;
+        });
+        if (saved == null) {
+            throw ApiException.conflict(("STATUS_MOVED: deal %s's status moved while the PATCH was being checked (it "
+                    + "was %s) — nothing was written").formatted(before.getReference(), before.getStatus()));
+        }
+        return saved;
+    }
+
+    /**
+     * After a WITHDRAWN commit (LIFECYCLE-PLAN §3.4): the engine's evidence and decision-service's withdrawn
+     * endpoint, both as {@link #SELF}, both outside any transaction, both fail-soft but never silent (WARN,
+     * LIFECYCLE_SYNC_FAILED on this trail, and the returned X-Helix-Lifecycle value).
+     */
+    String syncWithdrawn(String ref) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            log.warn("WITHDRAWN sync for {} skipped: called inside a transaction (the single SQLite connection "
+                    + "would be held across the calls)", ref);
+            return "workflow=SKIPPED(in transaction); decision=SKIPPED(in transaction)";
+        }
+        String wf;
+        if (workflow == null) {
+            wf = "NOT_CONFIGURED";
+            syncFailed(ref, "workflow-service", 0, "the workflow client is not configured");
+        } else {
+            WorkflowClient.EvidenceOutcome e = workflow.evidence(ref, "APPLICATION_WITHDRAWN", "application:" + ref, SELF);
+            wf = e.headerValue();
+            if (!e.delivered()) syncFailed(ref, "workflow-service", e.httpStatus(), e.message());
+        }
+        String dec;
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> answer = decisionService.post().uri("/api/decisions/{ref}/lifecycle/withdrawn", ref)
+                    .header("X-Actor", SELF).body(Map.of()).retrieve().body(Map.class);
+            Object outcome = answer == null ? null : answer.get("outcome");
+            dec = outcome == null ? "OK" : String.valueOf(outcome);
+        } catch (RestClientResponseException e) {
+            String why = UpstreamErrors.reason("decision-service", e);
+            dec = "REFUSED(" + e.getStatusCode().value() + " " + clean(why) + ")";
+            syncFailed(ref, "decision-service", e.getStatusCode().value(), why);
+        } catch (RuntimeException e) {
+            String why = UpstreamErrors.reason("decision-service", e);
+            dec = "FAILED(502 decision-service " + clean(why) + ")";
+            syncFailed(ref, "decision-service", 0, why);
+        }
+        return "workflow=" + wf + "; decision=" + dec;
+    }
+
+    private static String clean(String s) {
+        String m = s == null ? "" : s.replaceAll("[\\r\\n;]+", " ").strip();
+        return m.length() > 160 ? m.substring(0, 160) + "..." : m;
+    }
+
+    private void syncFailed(String ref, String target, int httpStatus, String message) {
+        log.warn("LIFECYCLE_SYNC_FAILED {} -> {} (APPLICATION_WITHDRAWN): {} {}", ref, target, httpStatus, message);
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("target", target);
+        d.put("act", "APPLICATION_WITHDRAWN");
+        d.put("httpStatus", httpStatus);
+        d.put("message", message);
+        try {
+            tx.executeWithoutResult(s -> audit.engine("LIFECYCLE_SYNC_FAILED", "Application", ref,
+                    "WITHDRAWN could not be delivered to " + target, d));
+        } catch (RuntimeException e) {
+            log.warn("LIFECYCLE_SYNC_FAILED could not be stamped for {} ({})", ref, e.getMessage());
+        }
+    }
+
+    /** The act that produces a status, for the STATUS_IS_DERIVED text. */
+    static String producedBy(ApplicationStatus s) {
+        return switch (s) {
+            case PENDING_APPROVAL -> "the ROUTED event (decision-service routing a credit decision for approval)";
+            case APPROVED, CONDITIONALLY_APPROVED, DECLINED ->
+                    "the DECIDED event (a named person's binding credit decision)";
+            case RETURNED -> "the DECIDED event of a REFER (a send-back for rework)";
+            case DRAFT, INTAKE -> "origination's create";
+            case SPREADING -> "a spread of the deal's financials";
+            case RATING, CAPITAL, PRICING -> "no product act yet (the ADMIN test-stack fixture only)";
+            case DISBURSED -> "the drawdown act (P0-1d/e; the ADMIN test-stack fixture only)";
+            case WITHDRAWN -> "the WITHDRAWN PATCH";
+        };
+    }
+}
