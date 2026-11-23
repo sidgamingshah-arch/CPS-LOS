@@ -763,8 +763,12 @@ its own service's unit. `run-all.sh`, `docker-compose.yml` and `run_regression.p
    service. A future caller from inside a transaction would deadlock the one-connection pool, and the notifier's own guard refuses it.
 4. **Decide gains an origination dependency** for the WITHDRAWN guard: 502 when origination is down. The kill switch
    reverts it.
-5. **Route and decide latency** grows by two synchronous calls with up to five upstream reads in total. Timeouts are tight
-   (3 s / 5 s), and failures are reported, not retried. `e2e_100_obligors` measures it.
+5. **Route and decide latency** grows by two synchronous calls with up to five upstream reads in total. Every emitter is
+   bounded (review fix #25): origination lifecycle post connect 3 s / read 10 s; workflow evidence connect 3 s / read 20 s;
+   the route / decide WITHDRAWN guard connect 3 s / read 5 s; the withdrawn callback's re-read 1 s / 3 s plus its approval-row
+   close 1 s / 3 s (8 s worst case, inside origination's 15 s wait). A timeout is `FAILED(502 ...)` on `X-Helix-Lifecycle`
+   plus `LIFECYCLE_SYNC_FAILED`, never a hang and never a rollback; failures are reported, not retried. `e2e_100_obligors`
+   measures the healthy path (59.9 s for the 100-obligor book at the integrated round, unchanged from before it).
 6. **New engine close paths (graft 4) change who closes STAGE rows.** That breaks `e2e_queue_truth`'s path asserts, which are rebased in U4.
    Assertion pins elsewhere may exist that grep did not find, and only the full regression proves there are none.
 7. **NOT_RECORDED** is a SYSTEM retirement of human-gated stages. It is confined to the test stack until D-L2. With OFF,

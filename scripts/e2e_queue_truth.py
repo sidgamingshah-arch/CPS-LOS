@@ -412,11 +412,16 @@ check("non-vacuity: before the route the deal had an open STAGE_INTAKE entry row
       len(approvalRows) >= 1 and len(intakeRows) >= 1
       and all(pl(t).get("source") == "WORKFLOW_STAGE_ENTRY" for t in approvalRows + intakeRows),
       str([brief(t) for t in stagesB]))
+_, wfB = call("GET", f"/workflow/api/workflow/instances/{refB}")
+intakeAttr = next((s.get("attributedTo") for s in (wfB or {}).get("stages") or []
+                   if s.get("stageKey") == "INTAKE"), None)
 check("THE ROUTE IS EVIDENCE: every STAGE_INTAKE row open before the route is COMPLETED by the ENGINE "
-      "(ENGINE_STAGE_CLOSED, system.workflow-service) on behalf of the router credit.ops — it closed its own "
-      "stage's row when the routed decision's re-fetched evidence closed INTAKE",
-      all(engine_closed(stagesB_by.get(t["taskRef"]), "credit.ops") for t in intakeRows),
-      str([brief(stagesB_by.get(t["taskRef"])) for t in intakeRows]))
+      "(ENGINE_STAGE_CLOSED, system.workflow-service) on behalf of INTAKE's own attributed human (the spread's "
+      "maker, LIFECYCLE-PLAN §5.5), never the router — it closed its own stage's row when the routed decision's "
+      "re-fetched evidence closed INTAKE",
+      intakeAttr is not None
+      and all(engine_closed(stagesB_by.get(t["taskRef"]), intakeAttr) for t in intakeRows),
+      f"{intakeAttr} " + str([brief(stagesB_by.get(t["taskRef"])) for t in intakeRows]))
 st, b = call("POST", "/workflow/api/tasks/mirror/close", {
     "subjectType": "QueueTruth", "subjectRef": refB, "taskType": "QT_MADE_UP", "dedupeKey": f"QT-FAKE:{SUF}",
     "onBehalfOf": "nobody", "domainAct": "PROBE", "stagesThrough": "APPROVAL"}, actor=DECISION_SVC)
@@ -450,7 +455,7 @@ check("THE STAGE ROWS: every STAGE_APPROVAL row open before the decision is now 
       "closing member — by the engine's gate close (ENGINE_STAGE_CLOSED) or the decision's mirror (SYSTEM_MIRROR), "
       "whichever ran first (was: open beside a DECIDED decision); the STAGE_INTAKE rows stay closed by the route",
       all(either_path(stagesB2.get(t["taskRef"]), closer) for t in approvalRows)
-      and all(engine_closed(stagesB2.get(t["taskRef"]), "credit.ops") for t in intakeRows),
+      and all(engine_closed(stagesB2.get(t["taskRef"]), intakeAttr) for t in intakeRows),
       str([brief(stagesB2.get(t["taskRef"])) for t in approvalRows + intakeRows]))
 docRows = [t for t in stagesB2.values() if t.get("taskType") == "STAGE_DOCUMENTATION"]
 check("STAGE_DOCUMENTATION (documentation still owed) is minted by the engine and left OPEN by the decision",

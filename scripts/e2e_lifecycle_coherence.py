@@ -607,9 +607,12 @@ def main():
         evidence_trail_check("A", refA, PRE_APPROVAL_EVIDENCED + [k for k in NOT_RECORDED_GAPS if k in sg],
                              DECISION_SVC, sg)
         intake_rows = [t for t in stage_items(refA) if t.get("taskType") == "STAGE_INTAKE"]
-        check("A: the STAGE_INTAKE row is COMPLETED by the engine (ENGINE_STAGE_CLOSED) on behalf of the router",
-              intake_rows and all(engine_closed(t, decA.get("routedBy")) for t in intake_rows),
-              [brief(t) for t in intake_rows])
+        intake_attr = (sg.get("INTAKE") or {}).get("attributedTo")
+        check("A: the STAGE_INTAKE row is COMPLETED by the engine (ENGINE_STAGE_CLOSED) on behalf of INTAKE's own "
+              "attributed human (the spread's maker, LIFECYCLE-PLAN §5.5), never the router",
+              intake_rows and intake_attr is not None
+              and all(engine_closed(t, intake_attr) for t in intake_rows),
+              [intake_attr] + [brief(t) for t in intake_rows])
         own = tr.get("owner") or {}
         check("A: tracking.followsEvidence is true and the owner verdict is DOMAIN_ROW naming the DEC: approval row",
               tr.get("followsEvidence") is True and own.get("basis") == "DOMAIN_ROW"

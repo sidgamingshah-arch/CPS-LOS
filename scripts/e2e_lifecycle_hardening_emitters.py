@@ -18,7 +18,7 @@ The emitter read bounds are tuned DOWN for speed (origination post 2 s, workflow
 2 s); the withdrawn callback runs on its DEFAULT bounds and must answer inside 8 s. The shared TaskClient
 bean keeps its default 10 s read, so a decide's mirror close costs ~10 s before the emitters run.
 
-Env: HELIX_EMIT_SEED_DATA (dir holding decision.db; default the review seed copy), HELIX_DECISION_JAR,
+Env: HELIX_EMIT_SEED_DATA (optional dir holding a seeded decision.db; default: scripts/fixtures/lifecycle_emitters_seed.json inserted after Flyway), HELIX_DECISION_JAR,
 HELIX_EMIT_CONFIG_URL (default http://localhost:8081).
 """
 import json
@@ -37,8 +37,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JAR = os.environ.get("HELIX_DECISION_JAR", os.path.join(ROOT, "decision-service", "target", "decision-service.jar"))
-SEED = os.environ.get("HELIX_EMIT_SEED_DATA",
-                      "/tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-reg18")
+# Optional: a data dir holding a seeded decision.db (copied with sqlite backup, never written). By default the
+# committed fixture rows are inserted into the private service's own freshly migrated decision.db instead.
+SEED = os.environ.get("HELIX_EMIT_SEED_DATA")
+FIXTURE = os.path.join(ROOT, "scripts", "fixtures", "lifecycle_emitters_seed.json")
+FIXTURE_TABLES = ["credit_decisions", "cad_cases", "cad_checklist_items", "cad_deviations", "cad_doc_verifications"]
 CONFIG_URL = os.environ.get("HELIX_EMIT_CONFIG_URL", "http://localhost:8081")
 
 # Seeded rows (decision.db of the seed): single-signatory RM_HEAD PENDING_APPROVAL decisions and a COMPLETED
@@ -199,22 +202,48 @@ def audit(base, event, subject_id):
     return []
 
 
+def insert_fixture(db_path):
+    """Insert the committed fixture rows (the single-signatory RM_HEAD PENDING decisions, the decided rows beneath
+    them and CAD case 4 with its checklist) into the private service's migrated decision.db, naming each column
+    explicitly and only the columns the live schema has. Any conflict raises: the fixture never silently merges."""
+    rows = json.load(open(FIXTURE))
+    con = sqlite3.connect(db_path, timeout=30)
+    n = 0
+    try:
+        for t in FIXTURE_TABLES:
+            live = [c[1] for c in con.execute(f'pragma table_info("{t}")')]
+            for r in rows.get(t, []):
+                cols = [c for c in r if c in live]
+                con.execute(f'INSERT INTO "{t}" ({", ".join(chr(34) + c + chr(34) for c in cols)}) '
+                            f'VALUES ({", ".join("?" for _ in cols)})', [r[c] for c in cols])
+                n += 1
+        con.commit()
+    finally:
+        con.close()
+    return n
+
+
 def main():
     if not os.path.isfile(JAR):
         print("decision-service jar not found:", JAR)
         print("== e2e_lifecycle_hardening_emitters: 0 passed, 1 failed ==")
         sys.exit(1)
-    src_db = os.path.join(SEED, "decision.db")
-    if not os.path.isfile(src_db):
-        print("seed decision.db not found:", src_db)
+    data = tempfile.mkdtemp(prefix="emit-bounds-")
+    if SEED:
+        src_db = os.path.join(SEED, "decision.db")
+        if not os.path.isfile(src_db):
+            print("seed decision.db not found:", src_db)
+            print("== e2e_lifecycle_hardening_emitters: 0 passed, 1 failed ==")
+            sys.exit(1)
+        src = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)
+        dst = sqlite3.connect(os.path.join(data, "decision.db"))
+        src.backup(dst)
+        dst.close()
+        src.close()
+    elif not os.path.isfile(FIXTURE):
+        print("fixture not found:", FIXTURE)
         print("== e2e_lifecycle_hardening_emitters: 0 passed, 1 failed ==")
         sys.exit(1)
-    data = tempfile.mkdtemp(prefix="emit-bounds-")
-    src = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)
-    dst = sqlite3.connect(os.path.join(data, "decision.db"))
-    src.backup(dst)
-    dst.close()
-    src.close()
 
     hole = Hole()
     orig = ThreadingHTTPServer(("127.0.0.1", 0), OrigHandler)
@@ -254,6 +283,9 @@ def main():
         check("private decision-service boots", up, open(os.path.join(data, "decision.log")).read()[-1500:])
         if not up:
             return
+        if not SEED:
+            n = insert_fixture(os.path.join(data, "decision.db"))
+            check(f"fixture rows inserted into the private decision.db after Flyway ({n} rows)", n > 0, n)
 
         # ---- 1. decide: origination's lifecycle post and workflow's evidence both hang
         ORIG.update(get="answer", status="PENDING_APPROVAL")
