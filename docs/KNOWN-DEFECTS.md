@@ -709,12 +709,25 @@ verifier tried to break the fix.
 | 306 | The loading owner / stage SLA and the SLA due time are asserted in the browser (`case_header` §2b, both nav modes; fails on the pre-fix tree). | `case_header` |
 | 307 | The five suites' status PATCH no-ops are gone (P0-1e); where a deal has a decision the derived status is asserted; `e2e_rating_reports` / `e2e_reporting` now decide for real (the body names the route's authority) and assert DECIDED APPROVE. | the five suites |
 
+**Closed by the remaining-items round (401-407):**
+
+| Item | Closed | Proof |
+|---|---|---|
+| 401 two commits per act | decision-service's lifecycle / evidence posts go through a **transactional outbox** (decision `V99.7.49`, CREATE-only): rows are written in the act's own transaction, delivered after commit with the same header tokens (`; outbox=<n> pending` only when something is left), and a scheduled sweep retries PENDING rows with per-row backoff; a 4xx is REFUSED (never retried), a 5xx / timeout past max attempts FAILED (still listed); late delivery stamps `LIFECYCLE_SYNC_DELIVERED`. A crash between commit and post is delivered after restart. | `e2e_lifecycle_outbox` (36 fail pre-fix), `e2e_lifecycle_hardening_emitters`, `regression-reports/migration-decision-service-V99.7.49-*` |
+| 402 | origination's WITHDRAWN emitters use the same outbox (origination `V106.6`, CREATE-only); the first-attempt guard covers both posts' bounds, sweep-now stamps its operator, and the post-commit delivery stays fail-soft. | `e2e_lifecycle_hardening_origination`, `regression-reports/migration-origination-service-V106.6-*` |
+| 403 | a CAD case opened for a superseded decision refuses complete / item / deviation writes (409 `CAD_CASE_SUPERSEDED`, nothing written); legacy NULL cases keep today's behaviour. | `e2e_lifecycle_hardening_emitters` |
+| 404 | the case view's `cad` section quotes each case's `decisionId` verbatim. | `e2e_case_view`, `e2e_lifecycle_outbox` |
+| 405 P0-2c | `run-all.sh` no longer exports `ADMIN`: the shared test stack runs the shipped `WITHDRAW_ONLY`; every §7.1(b) fixture reaches its status through real acts or a WITHDRAWN by a holder of `application-withdraw`; the ADMIN audit-kind and never-relabel proofs run on coherence's private ADMIN boots. | `e2e_lifecycle_coherence`, `e2e_cp_lifecycle`, `e2e_spread_versions`, `e2e_deal_edit`, `e2e_collateral_marketdata` |
+| 406 minor-5 residue | opt-in `helix.rbac.invalidate-keeps-stale` (default false = shipped). | `e2e_lifecycle_hardening_workflow` |
+| 407 owner calls | opt-in `helix.origination.withdraw.owner-only`, `helix.origination.lifecycle.reconcile-roles`, `helix.workflow.evidence.reconcile-roles` (defaults = shipped). | both hardening suites |
+
+`scripts/e2e_flyway_migration.py` now proves a CREATE-only migration honestly (new tables exist with their indexes, every
+pre-existing table byte-identical) instead of demanding a populated touched table.
+
 **Still open (named):**
-* **Owner calls:** D-L2 (catch-up of unevidenced gated stages), the RM-owner withdrawal check, the reconcile role, minor 3
-  (which seeded identities to declare SERVICE).
-* **ADMIN-mode retirement (P0-2c)** — the test stack keeps the fenced typed-status door for the §7.1(b) fixtures that have no
-  real flow (a status lock with decision-service down).
-* **Two commits per act** (plan §12.2): loud, not atomic.
-* **A CAD complete on a superseded case** answers 200 (workflow treats its evidence as STALE and the release through it is
-  refused); only the release is gated.
-* **The case view's `cad` section** does not yet quote the case's `decisionId` (its oracle pins the field list).
+* **Owner calls** (now one flag each, defaults = shipped): D-L2 catch-up mode, owner-only withdrawal, the reconcile role,
+  keeps-stale across an invalidate; and minor 3 (which seeded identities to declare SERVICE — data, not code).
+* **The browser CR-01 "contradiction" shape** has no producer on a fresh WITHDRAW_ONLY stack (no typed status exists any
+  more); the pure rule stays covered by `case:selftest`, and `case_nav` says so with a NOTE.
+* **Outbox housekeeping:** rows are never pruned, and a receiver that does not answer is retried row by row (no circuit
+  breaker).
