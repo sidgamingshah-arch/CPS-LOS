@@ -254,6 +254,11 @@ export const PERSONA_ORDER: readonly Persona[] = ["RELATIONSHIP", "CREDIT", "RIS
  *  - The authority roles CREDIT_COMMITTEE / BOARD_COMMITTEE / CRO decide routed deals → CREDIT; the
  *    CRO also owns book oversight → PORTFOLIO. CRO and BOARD_COMMITTEE widen the NAV scope
  *    (SEE_ALL_ROLES in `resolveWorkspace`), but they never grant the ADMIN lane.
+ *  - CREDIT_HEAD → CREDIT (KNOWN-DEFECTS refute minor 9): pricing concessions, notings and re-rates
+ *    route to CREDIT_HEAD (ApprovalRouter's CREDIT_OFFICER → CREDIT_HEAD → CREDIT_COMMITTEE ladder), and
+ *    the CREDIT lane is where those queues render. With no entry, credit.head had no lane at all — and,
+ *    holding no deal lane, defaulted to module navigation; it now defaults to case navigation like the
+ *    other credit roles (`resolveNavMode`, DEAL_LANES).
  *  - ADMIN comes only from ADMIN or SUPER.
  *  - POLICY_APPROVER / MODEL_RISK (rule-pack sign-off) have no queue lane today; their work opens on
  *    Rule Packs, which their nav scope reaches.
@@ -262,6 +267,7 @@ const ROLE_LANES: Record<string, Persona[]> = {
   RM: ["RELATIONSHIP"],
   RM_HEAD: ["RELATIONSHIP"],
   CREDIT_OFFICER: ["CREDIT"],
+  CREDIT_HEAD: ["CREDIT"],
   CREDIT_COMMITTEE: ["CREDIT"],
   BOARD_COMMITTEE: ["CREDIT"],
   CRO: ["CREDIT", "PORTFOLIO"],

@@ -440,6 +440,11 @@ const nm = (a, r, o, e) => RS.resolveNavMode(a, r, o, e).mode;
 t("deal lanes default to case: RM, ANALYST, CREDIT_OFFICER, CREDIT_COMMITTEE, CAD_OPS, LOAN_OPS, LIE",
   ["RM", "ANALYST", "CREDIT_OFFICER", "CREDIT_COMMITTEE", "CAD_OPS", "LOAN_OPS", "LIE"].every((r) => nm("x", [r]) === "case"));
 t("collections roles default to case (correction)", nm("c", ["COLLECTIONS_OPS"]) === "case" && nm("c", ["COLLECTIONS_HEAD"]) === "case");
+t("CREDIT_HEAD holds the CREDIT lane (concessions / notings / re-rates route to it) and so defaults to case (refute minor 9)",
+  JSON.stringify(RS.personasFor("credit.head", ["CREDIT_HEAD"])) === JSON.stringify(["CREDIT"])
+  && nm("credit.head", ["CREDIT_HEAD"]) === "case" && RS.resolveNavMode("credit.head", ["CREDIT_HEAD"]).source === "default"
+  && JSON.stringify(RS.personasFor("x", ["credit_head"])) === JSON.stringify(["CREDIT"]),
+  JSON.stringify(RS.personasFor("credit.head", ["CREDIT_HEAD"])));
 t("PORTFOLIO, COMPLIANCE, POLICY_APPROVER, ADMIN and no roles default to modules",
   ["PORTFOLIO", "COMPLIANCE", "POLICY_APPROVER", "ADMIN"].every((r) => nm("x", [r]) === "modules") && nm("x", []) === "modules");
 t("demo.user (its held roles) and CRO default to case", nm("demo.user", ["CREDIT_OPS", "TREASURY_OPS", "RM"]) === "case" && nm("cro", ["CRO", "CREDIT_COMMITTEE"]) === "case");
