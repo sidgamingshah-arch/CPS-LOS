@@ -284,6 +284,15 @@ const referOnTop = (o = {}) => dec({ id: 9, status: "DECIDED", outcome: "REFER",
     JSON.stringify([r.cs.pill, r.cs.derivedFrom]));
   t("#301 …the next action is the later round's (re-route — limit release still needs the LATEST decision approving), not 'not stated'",
     r.first.key === "route" && /Re-route/.test(r.first.headline) && r.cs.standing?.decisionId === 7, JSON.stringify(r.first));
+  // #101 (verifier): the release hub's Sanction-to-draw "Sanctioned" line reads the standing sanction — MET quoting #7 —
+  // never the later round's REFER as BLOCKED under a frame that says the sanction of record stands.
+  const sl = fn("standingSanctionLine")(r.cs.standing, r.cs.standing ? referOnTop().v : null);
+  t("#101 the Sanctioned line over a standing APPROVE + later REFER: MET, chip names #7, text quotes #7, the later round #9 referred back, and NO_APPROVED_DECISION",
+    sl?.state === "MET" && /SANCTIONED · APPROVED · #7/.test(sl.chipLabel) && /credit decision #7/.test(sl.text)
+    && /decision #9, was referred back on 2026-11-04/.test(sl.text) && /NO_APPROVED_DECISION/.test(sl.text) && /latest decision approving/.test(sl.text),
+    JSON.stringify(sl));
+  t("#101 …no standing sanction → no Sanctioned-line override (null): the latest row's own line applies",
+    fn("standingSanctionLine")(null, referOnTop().v) === null && fn("standingSanctionLine")(run(base({ decision: referOnTop() })).cs.standing, referOnTop().v) === null);
 }
 {
   const r = run(post({ decision: dec({ id: 9 }), lifecycle: life() }));
@@ -291,6 +300,10 @@ const referOnTop = (o = {}) => dec({ id: 9, status: "DECIDED", outcome: "REFER",
     !r.cs.contradiction && r.s.review.status === "DONE" && r.s.review.label === "SANCTIONED · LATER ROUND PENDING" && /decision #9, is pending approval at CREDIT OFFICER/.test(r.s.review.detail)
     && r.cs.pill.state === "AWAITING_DECISION" && /sanction #7 stands/.test(r.cs.pill.label) && r.first.key === "decide" && r.first.ref?.decisionId === 9,
     JSON.stringify([r.s.review, r.cs.pill, r.first]));
+  const sl = fn("standingSanctionLine")(r.cs.standing, dec({ id: 9 }).v);
+  t("#101 the Sanctioned line over a standing APPROVE + later round PENDING: MET quoting #7 (never NOT_MET 'pending approval'), naming the pending round #9",
+    sl?.state === "MET" && /#7/.test(sl.chipLabel) && /credit decision #7/.test(sl.text) && /decision #9, is pending approval at CREDIT OFFICER/.test(sl.text)
+    && /NO_APPROVED_DECISION/.test(sl.text), JSON.stringify(sl));
 }
 for (const [why, lf, re] of [
   ["no lifecycle verdict (not read)", undefined, /was not read/],

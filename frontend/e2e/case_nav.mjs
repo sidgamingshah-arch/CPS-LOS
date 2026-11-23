@@ -174,6 +174,25 @@ async function goHash(page, hash, view) {
     && !!document.querySelector(".content .page-header h1"), view, { timeout: 20000 });
 }
 
+/**
+ * #101 (verifier): on the Documentation & release hub, the Sanction-to-draw "Sanctioned" line of a laterRound deal reads
+ * the standing sanction — data-state MET, its text quoting #<standing> — never the later round's REFER (BLOCKED) or
+ * pending row (NOT_MET) under a frame that says the sanction of record stands. Opens the release hub when it is not open.
+ */
+async function checkStandingS2d(page, tag, ref, active, standing) {
+  if (active !== "release") { await goHash(page, `#/${HUB_OF.release}/${ref}`, HUB_OF.release); await settleCase(page, { hub: true }); }
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-s2d="sanctioned"]');
+    return !!el && el.getAttribute("data-state") !== "LOADING";
+  }, null, { timeout: 20000 }).catch(() => {});
+  const got = await page.evaluate(() => {
+    const el = document.querySelector('[data-s2d="sanctioned"]');
+    return el ? { state: el.getAttribute("data-state"), text: (el.querySelector(".s2d-text")?.textContent ?? "").trim() } : null;
+  });
+  check(`laterRound ${tag}: the release hub's Sanctioned line [data-s2d=sanctioned] reads MET quoting the sanction of record #${standing} (#101)`,
+    standing != null && !!got && got.state === "MET" && got.text.includes(`#${standing}`), JSON.stringify(got)?.slice(0, 400));
+}
+
 /** Wait until the frame's case state settled (no LOADING segment / readiness row / pill) and is stable. */
 async function settleCase(page, { hub = false } = {}) {
   await page.waitForFunction((hub) => {
@@ -410,6 +429,7 @@ if (on("shapes")) await guarded("shapes", async () => {
     await goHash(demo.page, `#/${HUB_OF[c.fan.active]}/${ref}`, HUB_OF[c.fan.active]);
     await settleCase(demo.page, { hub: true });
     compareCase(`${s.id} ${ref} [fallback]`, await readCase(demo.page), c.fan, "fallback");
+    if (s.id === "laterRound") await checkStandingS2d(demo.page, `${ref} [fallback]`, ref, c.fan.active, c.fan.standing);
   }
   await demo.context.close();
 
@@ -435,6 +455,7 @@ if (on("shapes")) await guarded("shapes", async () => {
       : `${s.id} ${ref} [case view]: ONE case-view read, none of the fallback's per-endpoint reads`,
       (reopen ? caseReads.length <= 1 : caseReads.length === 1) && fallbackReads.length === 0,
       `${caseReads.length} case read(s); fallback reads: ${fallbackReads.join(" | ").slice(0, 300)}`);
+    if (s.id === "laterRound") await checkStandingS2d(cv.page, `${ref} [case view]`, ref, c.cv.active, c.cv.standing);
   }
   await cv.context.close();
 
