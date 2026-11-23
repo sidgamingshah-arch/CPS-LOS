@@ -264,6 +264,57 @@ console.log("\n== 2. stage rules (§5.4), pill (§5.5), readiness (§8) ==");
   t("CR-01: stored status APPROVED, decision pending → review/release/monitoring NOT_STATED", ["review", "release", "monitoring"].every((k) => r.s[k].status === "NOT_STATED") && /CR-01/.test(r.s.review.detail));
   t("CR-01: pill NOT_STATED; readiness sanction NOT_STATED", r.cs.pill.state === "NOT_STATED" && r.rd.sanction.state === "NOT_STATED" && r.cs.contradiction);
 }
+/* ---- CR-01 vs the decision of record (#301): origination's lifecycle verdict, quoted. route → APPROVE (#7) → re-route →
+ * REFER (#9): the latest row is the REFER, the stored status APPROVED, and the verdict states the APPROVE of record. */
+const life = (o = {}) => okf({ status: "APPROVED", statusBasis: "LIFECYCLE", derivedStatus: "APPROVED", derivedBasisDecisionId: 7, derivation: "DERIVED",
+  derivationReason: null, inSync: true, ...o });
+const referOnTop = (o = {}) => dec({ id: 9, status: "DECIDED", outcome: "REFER", decidedBy: "credit.officer", decidedAt: "2026-11-04T00:00:00Z", ...o });
+{
+  const r = run(post({ decision: referOnTop(), lifecycle: life() }));
+  t("#301 REFER over a standing APPROVE (verdict DERIVED · inSync · APPROVED #7): no contradiction; review DONE quoting decision #7 and the later round #9",
+    !r.cs.contradiction && r.s.review.status === "DONE" && /^SANCTIONED · LATER ROUND REFERRED BACK$/.test(r.s.review.label)
+    && /credit decision #7/.test(r.s.review.detail) && /decision #9, was referred back on 2026-11-04/.test(r.s.review.detail) && /does not lift the sanction of record/.test(r.s.review.detail),
+    JSON.stringify(r.s.review));
+  t("#301 …the sanction stands downstream: release NOT_STARTED 'Sanctioned; no CAD case', monitoring NOT_STARTED (never NOT_STATED); readiness sanction MET",
+    r.s.release.status === "NOT_STARTED" && /no CAD case/.test(r.s.release.detail) && r.s.monitoring.status !== "NOT_STATED" && r.rd.sanction.state === "MET"
+    && r.rd.release.facts.find((x) => x.k === "Sanctioned")?.v.startsWith("decision #7"), JSON.stringify([r.s.release, r.rd.sanction.state]));
+  t("#301 …pill REFERRED_BACK reads 'Later round referred back · sanction #7 stands'; derived-from names the sanction of record and the later round",
+    r.cs.pill.state === "REFERRED_BACK" && /^Later round referred back · sanction #7 stands$/.test(r.cs.pill.label)
+    && r.cs.derivedFrom.some((x) => /sanction of record: credit decision #7 APPROVED/.test(x.text)) && r.cs.derivedFrom.some((x) => /later round: credit decision #9 DECIDED REFER/.test(x.text)),
+    JSON.stringify([r.cs.pill, r.cs.derivedFrom]));
+  t("#301 …the next action is the later round's (re-route — limit release still needs the LATEST decision approving), not 'not stated'",
+    r.first.key === "route" && /Re-route/.test(r.first.headline) && r.cs.standing?.decisionId === 7, JSON.stringify(r.first));
+}
+{
+  const r = run(post({ decision: dec({ id: 9 }), lifecycle: life() }));
+  t("#301 a re-route PENDING over a standing APPROVE: review DONE 'SANCTIONED · LATER ROUND PENDING'; pill AWAITING_DECISION naming sanction #7; next action decide #9",
+    !r.cs.contradiction && r.s.review.status === "DONE" && r.s.review.label === "SANCTIONED · LATER ROUND PENDING" && /decision #9, is pending approval at CREDIT OFFICER/.test(r.s.review.detail)
+    && r.cs.pill.state === "AWAITING_DECISION" && /sanction #7 stands/.test(r.cs.pill.label) && r.first.key === "decide" && r.first.ref?.decisionId === 9,
+    JSON.stringify([r.s.review, r.cs.pill, r.first]));
+}
+for (const [why, lf, re] of [
+  ["no lifecycle verdict (not read)", undefined, /was not read/],
+  ["the verdict read failed", FAILED("HTTP 502 — origination unreachable"), /could not be read \(HTTP 502/],
+  ["inSync false", life({ inSync: false }), /out of sync/],
+  ["no approving decision derived (RETURNED from the REFER)", life({ derivedStatus: "RETURNED", derivedBasisDecisionId: 9, inSync: false }), /derives RETURNED from decision #9 — no approving decision of record/],
+  ["a derivation refusal", life({ derivation: "DECIDER_NOT_HUMAN", derivedStatus: null, derivedBasisDecisionId: null, inSync: false, derivationReason: "DECIDER_NOT_HUMAN: system.bot" }), /DECIDER NOT HUMAN: DECIDER_NOT_HUMAN: system\.bot/],
+]) {
+  const r = run(post({ decision: referOnTop(), lifecycle: lf }));
+  t(`#301 CR-01 stays — ${why}: review / release / monitoring NOT_STATED, pill NOT_STATED, next action notStated, the reason named`,
+    !!r.cs.contradiction && /CR-01/.test(r.cs.contradiction) && re.test(r.cs.contradiction) && ["review", "release", "monitoring"].every((k) => r.s[k].status === "NOT_STATED")
+    && r.cs.pill.state === "NOT_STATED" && r.first.key === "notStated" && !r.cs.standing, JSON.stringify([r.cs.contradiction, r.first.key]));
+}
+{
+  const r = run(post({ decision: referOnTop(), lifecycle: { s: "loading" } }));
+  t("#301 the verdict still in flight: the case reads 'Reading the case' (LOADING), never a guessed contradiction",
+    !r.cs.contradiction && r.s.review.status === "LOADING" && r.cs.pill.state === "LOADING", JSON.stringify([r.s.review.status, r.cs.pill.state]));
+  t("#301 lifecycleNeeded: only a sanctioned stored status over a non-sanction latest row asks for the verdict",
+    R.lifecycleNeeded({ status: "DECIDED", outcome: "REFER" }, "APPROVED") === true && R.lifecycleNeeded({ status: "DECIDED", outcome: "APPROVE" }, "APPROVED") === false
+    && R.lifecycleNeeded({ status: "DECIDED", outcome: "REFER" }, "RETURNED") === false && R.lifecycleNeeded(null, "DISBURSED") === true);
+  const plain = run(base({ decision: referOnTop() }));
+  t("#301 a plain REFER (status not sanctioned) is unchanged: review BLOCKED REFER, pill 'Referred back · rework'",
+    plain.s.review.status === "BLOCKED" && plain.cs.pill.label === "Referred back · rework" && !plain.cs.standing);
+}
 {
   const r = run(post());
   t("sanctioned, no CAD: review SANCTIONED with authority · mode · date · grade", r.s.review.label === "SANCTIONED" && /SINGLE SIGNATORY · 2026-11-02 · grade A/.test(r.s.review.detail));
@@ -533,6 +584,30 @@ const preView = (o = {}) => caseViewOf({ deal: dealSec({ status: "PRICING", stru
 const mapV = (v) => CV.factsFromCaseView("HLX-T", v, DEPS);
 const runV = (v) => { const m = mapV(v); return { m, ...run(m.facts) }; };
 
+{
+  // #301 on the ONE-read path: the case view's `lifecycle` section (origination's verdict, quoted) is mapped and read
+  // only where it can change the case; the same rules then quote the sanction of record.
+  const lifeSec = (o = {}) => sOK({ status: "APPROVED", statusBasis: "LIFECYCLE", statusDecisionId: 7, statusChangedAt: "t", statusAttributedTo: "credit.officer",
+    derivedStatus: "APPROVED", derivedBasisDecisionId: 7, expectedEvent: "DECIDED", derivation: "DERIVED", derivationReason: null, inSync: true, rule: "r", ...o });
+  const referView = (o = {}) => caseViewOf({ decision: sOK({ latest: latestDec({ id: 9, outcome: "REFER", decidedAt: "2026-11-04T00:00:00Z" }), historyCount: 3,
+    approvingOfRecord: { id: 7, status: "DECIDED", outcome: "APPROVE" }, approvingOfRecordBasis: "b" }), lifecycle: lifeSec(), ...o });
+  const a = runV(referView());
+  t("#301 case view: REFER over the APPROVE of record — the lifecycle section maps to the fact; review DONE quoting #7; pill names sanction #7",
+    a.m.facts.lifecycle?.s === "ok" && a.m.facts.lifecycle.v.derivedBasisDecisionId === 7 && a.m.facts.lifecycle.v.inSync === true
+    && !a.cs.contradiction && a.s.review.status === "DONE" && /credit decision #7/.test(a.s.review.detail) && /sanction #7 stands/.test(a.cs.pill.label),
+    JSON.stringify([a.m.facts.lifecycle, a.s.review, a.cs.pill]));
+  const b = runV(referView({ lifecycle: lifeSec({ inSync: false }) }));
+  t("#301 case view: inSync false → CR-01 stays (NOT STATED naming the verdict)", !!b.cs.contradiction && /out of sync/.test(b.cs.contradiction) && b.s.review.status === "NOT_STATED");
+  const c = runV(referView({ lifecycle: sNS("origination-service answered the lifecycle read with HTTP 502") }));
+  t("#301 case view: the lifecycle section NOT_STATED → CR-01 stays, quoting the server's reason",
+    !!c.cs.contradiction && /could not be read \(origination-service answered the lifecycle read with HTTP 502\)/.test(c.cs.contradiction), c.cs.contradiction);
+  const dd2 = runV(referView({ lifecycle: undefined }));
+  t("#301 case view without a lifecycle section (an older decision-service): CR-01 stays, saying the view carries none",
+    !!dd2.cs.contradiction && /carries no lifecycle section/.test(dd2.cs.contradiction), dd2.cs.contradiction);
+  const e = runV(caseViewOf({ lifecycle: lifeSec() }));
+  t("#301 case view: an APPROVE latest row needs no verdict — lifecycle skipped NOT_CONTESTED, review SANCTIONED as before",
+    e.m.facts.lifecycle?.s === "skipped" && e.m.facts.lifecycle.why === "NOT_CONTESTED" && e.s.review.label === "SANCTIONED");
+}
 {
   const r = runV(caseViewOf());
   t("case view, every section OK: deal / decision / summary / envelope / CAD / release map field for field",

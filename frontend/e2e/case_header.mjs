@@ -26,8 +26,11 @@
  * with no horizontal overflow and a ≥ 40 px InfoDot at touch widths. On the Deal Workspace the owner card is the
  * workflow tracker's owner verdict while the tracker follows the deal's evidence (LIFECYCLE-PLAN §6.2: "tracked",
  * or "none" for a CLOSED / NONE verdict); otherwise it says "tracked" exactly when an open, non-engine WorkItem
- * whose act is not visibly done exists, else "Owner not tracked yet". Finally a credit-consequential confirm
- * (Confirm spread) states "This records … · Next: …".
+ * whose act is not visibly done exists, else "Owner not tracked yet". Section 2b (both nav modes) HOLDS the case-view
+ * and workflow-instance reads with page.route on a deal whose tracker follows evidence with a DECLARED stage SLA: while
+ * held, the owner card and the stage SLA read LOADING (never NOT STATED, never the queue-item fallback — #23); released,
+ * they state the tracker's verdict and due, and the due text carries its time HH:MM (#24, fmt.dateTime). Finally a
+ * credit-consequential confirm (Confirm spread) states "This records … · Next: …".
  *
  * At 56dbffd none of .case-facts, [data-case-header] or [data-consequence] exists, so every check fails there.
  * Exit 1 on any failure.
@@ -200,6 +203,120 @@ for (const nav of NAVS) for (const w of WIDTHS) {
       }
     }
   }
+  await browser.close();
+}
+
+/* ---------------------------------------------------------------- #23 / #24: owner and stage SLA while their reads are held */
+// KNOWN-DEFECTS (lifecycle review, UI): the owner card and the stage SLA stay LOADING until the read that decides them
+// answers (the workflow tracker: the case view's `tracker` section in the case frame, the workflow instance read on the
+// Deal Workspace) — "NOT STATED" or the queue-item fallback before it answers would be a guess (#23); and the stage SLA
+// due shows its TIME, not only the date (#24, fmt.dateTime). Both are asserted in both headers by HOLDING those reads.
+console.log("\n== 2b. the owner and the stage SLA read loading while the tracker reads are held, then the verdict; the SLA due shows its time ==");
+let slaDeal = null;
+for (const a of [...apps].reverse().slice(0, 200)) {
+  const v = await get(`/workflow/api/workflow/instances/${encodeURIComponent(a.reference)}`);
+  const tr = v && !v.__error ? v.tracking : null;
+  const s = tr?.stageSla;
+  if (tr?.followsEvidence === true && up(s?.slaBasis) === "DECLARED" && s?.slaDueAt && !["DECLINED", "WITHDRAWN", "COMPLETED"].includes(up(v.instance?.status))
+      && up(tr.owner?.basis) && up(tr.owner?.basis) !== "NOT_TRACKED") {
+    slaDeal = { ref: a.reference, due: String(s.slaDueAt), ownerBasis: up(tr.owner.basis) };
+    break;
+  }
+}
+const HELD = /\/(decision\/api\/case\/|workflow\/api\/workflow\/instances\/)/;
+const HHMM = /\b\d{2}:\d{2}\b/;
+if (!slaDeal) {
+  check("the book holds a deal whose tracker follows evidence with a DECLARED stage SLA due (for #23 / #24)", false, "none among the newest 200 deals");
+} else {
+  // fmt.dateTime's time part ("HH:MM", en-GB 24 h), in the same host time zone the browser renders in.
+  const dueTime = new Date(slaDeal.due).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const wantOwner = ["CLOSED", "NONE"].includes(slaDeal.ownerBasis) ? "none" : "tracked";
+  console.log(`  deal ${slaDeal.ref}: stage SLA due ${slaDeal.due} (${dueTime}), owner verdict ${slaDeal.ownerBasis}`);
+  for (const nav of NAVS) {
+    const { browser, page } = await launch({ width: 1460, height: 900 });
+    await login(page, undefined, { nav });
+    let holding = true;
+    const held = [];
+    await page.route(HELD, (route) => { if (holding) held.push(route); else route.continue().catch(() => {}); });
+    const sel = nav === "case"
+      ? { owner: '.content > .case-frame .case-facts [data-fact="owner"]', sla: '.content > .case-frame .case-facts [data-fact="stage-sla"]', ownerKey: "Owner" }
+      : { owner: '[data-case-header] [data-owner]', sla: '[data-case-header] [data-fact="stage-sla"]', ownerKey: "" };
+    const tag = `[${nav}] 1460px workspace ${slaDeal.ref}`;
+    await gotoView(page, "workspace", LABEL.workspace, slaDeal.ref);
+    if (nav === "case") {
+      await page.waitForSelector(".content > .case-frame details.case-cards", { timeout: 20000 }).catch(() => {});
+      if (await page.evaluate(() => !document.querySelector(".content > .case-frame details.case-cards")?.open)) {
+        await page.click(".content > .case-frame details.case-cards > summary").catch(() => {});
+      }
+    }
+    await page.waitForSelector(sel.owner, { timeout: 20000 }).catch(() => {});
+    await page.waitForSelector(sel.sla, { timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(1500); // every other read settles; the held ones stay in flight
+    const snap = () => page.evaluate((sel) => {
+      const o = document.querySelector(sel.owner), s = document.querySelector(sel.sla);
+      const strip = (t, k) => String(t ?? "").trim().replace(new RegExp(`^${k}`), "").trim();
+      return {
+        owner: o ? { dataOwner: o.getAttribute("data-owner"), value: o.hasAttribute("data-value") ? o.getAttribute("data-value") : null,
+          text: strip(o.textContent, sel.ownerKey), tasks: o.querySelectorAll("[data-task]").length } : null,
+        sla: s ? { value: s.hasAttribute("data-value") ? s.getAttribute("data-value") : null, text: strip(s.textContent, "Stage SLA") } : null,
+      };
+    }, sel);
+    const h = await snap();
+    check(`${tag}: the tracker reads are held (${held.length} held) — the check is not vacuous`, held.length > 0, String(held.length));
+    const ownerLoading = nav === "case"
+      ? !!h.owner && h.owner.value === null && h.owner.text === "…"
+      : !!h.owner && h.owner.dataOwner === "loading" && h.owner.tasks === 0 && !/Owner not tracked yet/.test(h.owner.text);
+    check(`${tag}: while held, the owner card reads LOADING (${nav === "case" ? "no data-value, '…'" : "data-owner=loading"}) — not 'not tracked', not the queue-item fallback (#23)`,
+      ownerLoading, JSON.stringify(h.owner));
+    check(`${tag}: while held, the stage SLA reads LOADING (no data-value, '…') — never NOT STATED (#23)`,
+      !!h.sla && h.sla.value === null && h.sla.text === "…" && !/NOT STATED/i.test(h.sla.text), JSON.stringify(h.sla));
+    holding = false;
+    for (const r of held.splice(0)) await r.continue().catch(() => {});
+    await page.waitForFunction((sel) => {
+      const o = document.querySelector(sel.owner), s = document.querySelector(sel.sla);
+      const ownerDone = sel.ownerKey ? !!o?.hasAttribute("data-value") : !!o && o.getAttribute("data-owner") !== "loading";
+      return ownerDone && !!s?.hasAttribute("data-value");
+    }, sel, { timeout: 25000 }).catch(() => {});
+    const a = await snap();
+    const ownerOk = nav === "case"
+      ? (wantOwner === "none" ? ["CLOSED", "NONE"].includes(a.owner?.value ?? "") : !!a.owner?.value && !["ROLE", "NOT_TRACKED", "CLOSED", "NONE"].includes(a.owner.value))
+      : a.owner?.dataOwner === wantOwner;
+    check(`${tag}: released, the owner card states the tracker's verdict (${wantOwner}, basis ${slaDeal.ownerBasis})`, ownerOk, JSON.stringify(a.owner));
+    check(`${tag}: released, the stage SLA states the tracker's due (data-value ${slaDeal.due})`, a.sla?.value === slaDeal.due, JSON.stringify(a.sla));
+    check(`${tag}: the stage SLA due text includes its time (HH:MM, ${dueTime}) — not only the date (#24)`,
+      !!a.sla && HHMM.test(a.sla.text) && a.sla.text.includes(dueTime), JSON.stringify(a.sla));
+    await browser.close();
+  }
+}
+
+/* ---------------------------------------------------------------- #301: a later round on top of the sanction of record */
+// A deal whose stored status reads sanctioned while its latest decision row is a later round (re-route pending, or a REFER)
+// and origination's lifecycle verdict states the earlier sanction of record (DERIVED, inSync). The Deal Workspace's case
+// header reads only the latest row, so its "Approved at sanction" row must not claim "Not sanctioned".
+console.log("\n== 2c. a later round on top of the sanction of record: the workspace header never says 'Not sanctioned' (#301) ==");
+let laterRef = null;
+for (const a of apps) {
+  if (!["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"].includes(up(a.status))) continue;
+  const d = await get(`/decision/api/decisions/${encodeURIComponent(a.reference)}`);
+  if (!d || d.__error || (up(d.status) === "DECIDED" && ["APPROVE", "CONDITIONAL_APPROVE"].includes(up(d.outcome)))) continue;
+  const lf = await get(`/origination/api/applications/${encodeURIComponent(a.reference)}/lifecycle`);
+  if (lf && !lf.__error && up(lf.derivation) === "DERIVED" && lf.inSync === true && ["APPROVED", "CONDITIONALLY_APPROVED"].includes(up(lf.derivedStatus))) {
+    laterRef = { ref: a.reference, sanction: lf.derivedBasisDecisionId, latest: d.id };
+    break;
+  }
+}
+if (!laterRef) console.log("  SKIP  no deal in this book has a later round on top of a sanction of record the lifecycle verdict states");
+else if (NAVS.includes("modules")) {
+  const { browser, page } = await launch({ width: 1460, height: 900 });
+  await login(page, undefined, { nav: "modules" });
+  await gotoView(page, "workspace", LABEL.workspace, laterRef.ref);
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-case-header] [data-case-fig="sanction-grade"]');
+    return !!el && !/Loading/.test(el.textContent ?? "");
+  }, null, { timeout: 20000 }).catch(() => {});
+  const txt = await page.evaluate(() => document.querySelector('[data-case-header] [data-case-fig="sanction-grade"]')?.textContent?.trim() ?? null);
+  check(`[modules] 1460px workspace ${laterRef.ref} (sanction of record #${laterRef.sanction}, later round #${laterRef.latest}): 'Approved at sanction' does not claim 'Not sanctioned' — it names the later round`,
+    !!txt && !/Not sanctioned/.test(txt) && txt.includes(`#${laterRef.latest}`) && /later round|lifecycle verdict/.test(txt), String(txt));
   await browser.close();
 }
 

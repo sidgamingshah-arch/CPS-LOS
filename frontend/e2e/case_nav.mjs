@@ -56,6 +56,7 @@ import path from "path";
 import { BASE, GW, FRONTEND, registry, stageMap, loadPlaywright, chromePath } from "./e2e_common.mjs";
 import { liveReads, caseViewFrom, synth } from "./case_view_fixture.mjs";
 import { fromReads, fromView, expectCase, stanceFor, viewerOf, stepStage } from "./case_oracle.mjs";
+import { standingOf } from "./case_oracle.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (k) => { const a = argv.find((x) => x.startsWith(`--${k}=`)); return a ? a.slice(k.length + 3) : undefined; };
@@ -256,6 +257,16 @@ async function pmap(items, fn, conc = 10) {
 const DEC = new Map();
 await pmap(APPS, async (a) => { const r = await get(`/decision/api/decisions/${encodeURIComponent(a.reference)}`); DEC.set(a.reference, r.ok ? r.body : r.status === 404 ? null : undefined); });
 const sanctionedDec = (d) => !!d && up(d.status) === "DECIDED" && ["APPROVE", "CONDITIONAL_APPROVE"].includes(up(d.outcome));
+const SANCTIONED_ST = ["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"];
+// Pass 1b (#301): origination's lifecycle verdict for every deal whose stored status reads sanctioned while its latest
+// decision is not a sanction (CR-01's question) — the verdict decides whether it is a contradiction or a later round
+// on top of a standing sanction of record. One GET each, only for those deals.
+const LIFE = new Map();
+await pmap(APPS.filter((a) => SANCTIONED_ST.includes(up(a.status)) && DEC.get(a.reference) !== undefined && !sanctionedDec(DEC.get(a.reference))), async (a) => {
+  const r = await get(`/origination/api/applications/${encodeURIComponent(a.reference)}/lifecycle`);
+  LIFE.set(a.reference, r.ok ? r.body : null);
+});
+const standingFor = (ref) => standingOf(LIFE.get(ref) ?? null);
 
 /**
  * The deal shapes. `core` marks the 14 the plan's floor counts (≥ 8 must be present on the fixture stack);
@@ -269,10 +280,12 @@ const SHAPES = [
   { id: "ratingPending", core: true, what: "a rating pending approval (approveOverride)", kind: "pre", t: (x) => x.rating?.ap === "PENDING_APPROVAL" && x.env?.basis !== "FX_UNAVAILABLE" },
   { id: "pendingSingle", core: true, what: "routed, PENDING_APPROVAL, single signatory (decide)", kind: "dec", t: (d, a) => up(d?.status) === "PENDING_APPROVAL" && d.committeeMode === false && !!d.routingBasis && !["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"].includes(up(a.status)) },
   { id: "pendingCommittee", core: true, what: "routed, PENDING_APPROVAL, committee (committeeVote)", kind: "dec", t: (d, a) => up(d?.status) === "PENDING_APPROVAL" && d.committeeMode === true && !["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"].includes(up(a.status)) },
-  { id: "referred", core: true, what: "DECIDED REFER (Review BLOCKED · referred back)", kind: "dec", t: (d) => up(d?.status) === "DECIDED" && up(d.outcome) === "REFER" },
+  { id: "referred", core: true, what: "DECIDED REFER (Review BLOCKED · referred back)", kind: "dec", t: (d, a) => up(d?.status) === "DECIDED" && up(d.outcome) === "REFER" && standingFor(a.reference) == null && !SANCTIONED_ST.includes(up(a.status)) },
   { id: "declined", core: true, what: "DECIDED DECLINE (Review CLOSED; Release / Monitoring NOT APPLICABLE)", kind: "dec", t: (d) => up(d?.status) === "DECIDED" && up(d.outcome) === "DECLINE" },
   { id: "withdrawn", core: true, what: "deal WITHDRAWN (CLOSED · WITHDRAWN)", kind: "app", t: (a) => up(a.status) === "WITHDRAWN" },
-  { id: "contradiction", core: true, what: "deal status reads sanctioned with no approving decision (CR-01 NOT STATED)", kind: "app", t: (a, d) => ["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"].includes(up(a.status)) && d !== undefined && !sanctionedDec(d) },
+  { id: "contradiction", core: true, what: "deal status reads sanctioned, no approving decision, and the lifecycle verdict states no sanction of record (CR-01 NOT STATED)", kind: "app", t: (a, d) => SANCTIONED_ST.includes(up(a.status)) && d !== undefined && !sanctionedDec(d) && standingFor(a.reference) == null },
+  // #301: a later round (re-route / REFER) on top of a sanction of record origination's lifecycle verdict states — Review DONE quoting it
+  { id: "laterRound", what: "a re-route / REFER on top of the sanction of record the lifecycle verdict states (#301: Review SANCTIONED · LATER ROUND)", kind: "app", t: (a, d) => SANCTIONED_ST.includes(up(a.status)) && !!d && !sanctionedDec(d) && standingFor(a.reference) != null },
   { id: "sanctionedNoCad", core: true, what: "sanctioned, no CAD case, nothing drawn (openCad)", kind: "post", t: (p) => !p.cad && p.released === 0 },
   { id: "cadOpen", core: true, what: "a CAD case CHECKLIST / IN_PROGRESS / DEVIATION (workChecklist / completeCad)", kind: "post", t: (p) => ["CHECKLIST", "IN_PROGRESS", "DEVIATION"].includes(p.cad?.status) },
   { id: "released", core: true, what: "LIMIT_RELEASED, utilisation open (Facility released)", kind: "post", t: (p) => p.cad?.status === "LIMIT_RELEASED" && ["NOT_REQUIRED", "REQUIRED_RELEASED"].includes(p.posture) },
@@ -388,6 +401,11 @@ if (on("shapes")) await guarded("shapes", async () => {
     if (!ref) { skip(`${s.core ? "core" : "extra"} shape ${s.id}`, `no deal in this book is ${s.what}`); continue; }
     const c = await caseOf(ref);
     views[ref] = c.view;
+    if (s.id === "laterRound") {
+      check(`laterRound ${ref}: the oracle reads Review DONE on both read paths, quoting the sanction of record the lifecycle verdict states (#${c.fan.standing}) (#301)`,
+        c.fan.stages.review === "DONE" && c.cv.stages.review === "DONE" && c.fan.standing != null && c.fan.standing === c.cv.standing,
+        JSON.stringify({ fan: c.fan.stages, cv: c.cv.stages, standing: [c.fan.standing, c.cv.standing] }));
+    }
     // ---- the fallback path (the per-endpoint reads; the case view answers 404)
     await goHash(demo.page, `#/${HUB_OF[c.fan.active]}/${ref}`, HUB_OF[c.fan.active]);
     await settleCase(demo.page, { hub: true });
@@ -891,7 +909,9 @@ const CASE_STATE = [/^\/decision\/api\/decisions\/\{ref\}$/, /^\/risk\/api\/risk
   /^\/decision\/api\/cad\/cases\/\{id\}$/, /^\/limits\/api\/limits\/by-application\/\{ref\}\/release-status$/, /^\/decision\/api\/disbursement\/\{ref\}$/,
   /^\/decision\/api\/perfection\/cases\?subjectRef$/, /^\/decision\/api\/cps\/gate\/\{ref\}\//, /^\/decision\/api\/decisions\/\{ref\}\/covenants$/,
   /^\/decision\/api\/covenants\/tracking\/\{ref\}$/, /^\/decision\/api\/mer\/\{ref\}$/, /^\/decision\/api\/collections\?reference$/, /^\/risk\/api\/rating-review\?reference$/,
-  /^\/decision\/api\/case\/\{ref\}$/];
+  /^\/decision\/api\/case\/\{ref\}$/,
+  // #301: origination's lifecycle verdict (the fallback reads it only for a sanctioned status over a non-sanction latest row)
+  /^\/origination\/api\/applications\/\{ref\}\/lifecycle$/];
 const isCaseState = (e) => CASE_STATE.some((re) => re.test(e));
 const tally = (log, from, to, ref) => {
   const m = {};

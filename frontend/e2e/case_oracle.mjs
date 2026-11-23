@@ -26,6 +26,17 @@ const PENDING_L = new Set(["PENDING_L1", "PENDING_L2"]);
 
 /* ================================================================== inputs */
 
+/**
+ * The sanction of record origination's lifecycle verdict STATES (GET /origination/api/applications/{ref}/lifecycle),
+ * or null: derivation DERIVED, inSync true, a sanctioned derivedStatus, and the decision it derived it from. The
+ * oracle reads the verdict's own fields; it never re-derives the status of record from the decision history.
+ */
+export function standingOf(life) {
+  if (!life || isFailed(life)) return null;
+  return up(life.derivation) === "DERIVED" && life.inSync === true && ["APPROVED", "CONDITIONALLY_APPROVED"].includes(up(life.derivedStatus))
+    && typeof life.derivedBasisDecisionId === "number" ? life.derivedBasisDecisionId : null;
+}
+
 const countsOf = (rows) => { const o = {}; for (const r of rows) { const k = up(r.status) || "NOT_STATED"; o[k] = (o[k] ?? 0) + 1; } return o; };
 const n = (by, set) => Object.entries(by ?? {}).reduce((a, [k, v]) => a + (set.has(up(k)) && typeof v === "number" ? v : 0), 0);
 
@@ -93,6 +104,8 @@ export function fromReads(R) {
     rrev: !post ? null : listFact(R.rrev),
     cov: !post ? null : R.cov.ok ? list(R.cov.body).length : R.cov.status === 404 ? 0 : FAILED,
     locks: null,
+    // origination's lifecycle verdict, as the fan-out reads it (a 404 is "no verdict"; any other failure FAILED)
+    life: R.life?.ok ? R.life.body : R.life && R.life.status !== 404 ? FAILED : null,
   };
 }
 function listFact(r) {
@@ -166,6 +179,8 @@ export function fromView(v) {
     sched: tallied("schedules"), mer: merFact, coll: tallied("collections"), rrev: tallied("ratingReviews"),
     cov: !post ? null : st("covenants") === "NOT_STATED" ? FAILED : F("covenants").total ?? 0,
     locks: { structure: lock("structureLock"), financials: lock("financialsLock") },
+    // the view's `lifecycle` section (origination's verdict, quoted): NOT_STATED or absent → no verdict to quote
+    life: st("lifecycle") === "OK" ? F("lifecycle") : st("lifecycle") === "NOT_STATED" ? FAILED : null,
   };
 }
 
@@ -187,11 +202,16 @@ export function expectCase(O) {
   const decFailed = isFailed(O.dec);
   const routed = !!d && !!d.status;
   const status = up(d?.status), outcome = up(d?.outcome);
-  const sanctioned = routed && status === "DECIDED" && APPROVING.has(outcome);
+  const sanctionedLatest = routed && status === "DECIDED" && APPROVING.has(outcome);
   const declined = routed && status === "DECIDED" && outcome === "DECLINE";
   const refer = routed && status === "DECIDED" && outcome === "REFER";
   const dealStatus = up(O.dealStatus);
-  const contradiction = !decFailed && SANCTIONED_STATUSES.has(dealStatus) && !sanctioned;
+  // CR-01's question (a sanctioned stored status over a non-sanction latest row), answered by origination's lifecycle
+  // verdict: a sanction of record it states stands (a later round on top); anything else is the contradiction.
+  const contested = !decFailed && SANCTIONED_STATUSES.has(dealStatus) && !sanctionedLatest;
+  const standing = contested ? standingOf(O.life) : null;
+  const contradiction = contested && standing == null;
+  const sanctioned = sanctionedLatest || standing != null;
   const ana = ok(O.ana) ? O.ana : null;
   const sum = ok(O.summary) ? O.summary : null;
   const rating = sum?.rating ?? null;
@@ -227,6 +247,7 @@ export function expectCase(O) {
   let s3;
   if (decFailed) s3 = "NOT_STATED";
   else if (contradiction) s3 = "NOT_STATED";
+  else if (standing != null) s3 = "DONE";                          // the sanction of record stands; a later round on top
   else if (!routed) {
     const shown = (ok(O.proposals) ? O.proposals : 0) + (ok(O.commentary) ? O.commentary : 0);
     s3 = shown === 0 && (isFailed(O.proposals) || isFailed(O.commentary)) ? "NOT_STATED" : shown === 0 ? "NOT_STARTED" : "IN_PROGRESS";
@@ -281,6 +302,7 @@ export function expectCase(O) {
   else if (withdrawn) pill = "WITHDRAWN";
   else if (declined) pill = "DECLINED";
   else if (refer) pill = "REFERRED_BACK";
+  else if (standing != null && status === "PENDING_APPROVAL") pill = "AWAITING_DECISION";
   else if (sanctioned) {
     if ([O.cad, O.release, O.dd].some(isFailed)) pill = "NOT_STATED";
     else if (releasedDd > 0) pill = "DRAWN";
@@ -322,8 +344,9 @@ export function expectCase(O) {
   // a declined deal is NOT_APPLICABLE; an undecided, non-contradicting deal too ("opens after sanction")
   if (declined) rl = "NOT_APPLICABLE";
 
-  const nba = nextAction(O, { d, routed, status, outcome, sanctioned, refer, contradiction, decFailed, ana, sum, rating, docs, periods, cad, rel, active, withdrawn });
-  return { stages, active, pill, readiness: { request: rq, evidence: ev, sanction: sa, release: rl }, nba };
+  // The next action keys on the LATEST row (limit release needs it approving; a later round is decided / re-routed).
+  const nba = nextAction(O, { d, routed, status, outcome, sanctioned: sanctionedLatest, refer, contradiction, decFailed, ana, sum, rating, docs, periods, cad, rel, active, withdrawn });
+  return { stages, active, pill, readiness: { request: rq, evidence: ev, sanction: sa, release: rl }, nba, standing };
 }
 
 /* ================================================================== next action (§7.1) */
