@@ -59,7 +59,9 @@ const FIXTURES = process.env.E2E_FIXTURES || path.join(os.tmpdir(), "helix-contr
 const SETTLE = Number(process.env.E2E_SETTLE_MS || 9000);
 const SANCTIONED = new Set(["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"]);
 const REG = new Map(registry().map((s) => [s.key, s]));
-const label = (k) => REG.get(k)?.label ?? k;
+// a stage hub's label too (registry() leaves the hubs out of REG): a case-mode landing is a hub
+const HUB_LABEL = new Map(registry({ hubs: true }).filter((s) => s.group === CASE_GROUP).map((s) => [s.key, s.label]));
+const label = (k) => REG.get(k)?.label ?? HUB_LABEL.get(k) ?? k;
 /** The navigation modes to run (case navigator): each pass signs its personas in with that mode. */
 const NAVS = (opt("nav") || "modules").split(",").map((s) => s.trim()).filter((x) => x === "modules" || x === "case");
 if (!NAVS.length) { console.error("--nav must name modules and / or case"); process.exit(2); }
