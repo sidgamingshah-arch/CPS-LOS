@@ -33,6 +33,14 @@ Order (the default is asserted FIRST, on a fresh stack, before this suite touche
       the declared kind), and a maker re-declared SERVICE after proposing is 409 at approval.
   §4  governed maker-checker flip to FAIL-OPEN (self-approval refused; maker != checker; both
       ACCESS_ADMIN holders): the SAME call is now 200.
+  §5  a REAL config-service outage (configUnreachable: the posture unreadable too) after the posture
+      was read — KNOWN-DEFECTS refute minor 5: (a) decision, an invalidate during the outage keeps the
+      LAST-KNOWN governed posture (MASTER_LAST_KNOWN) and it decides (200, not the property's 403);
+      (b) workflow, the requireRole path (an empty-role actor makes the engine invalidate and re-read)
+      after a single ordinary directory read — that read also read the posture, so the governed
+      fail-open record decides (200 BLOCKED); (c) a genuine cold start (nothing ever read) — the
+      deployment property decides (PROPERTY_FALLBACK, 403 FAIL-CLOSED + RBAC_POSTURE_DENY on
+      workflow-service, a known actor refused too).
   §7  restore the fail-closed baseline (outage cleared, posture FAIL-CLOSED, source MASTER), back
       on the healthy-directory ACTOR_ROLE refusal.
   INVARIANT — the posture decides WHO may act, never a figure: a rated deal's rating and pricing
@@ -164,11 +172,14 @@ def _safety_net():
     """The stack is shared: never leave it with a simulated outage or a fail-open posture behind,
     even when a must() above aborted the run part-way. Best-effort, silent on success."""
     try:
+        # Both simulated outages (ACTOR_ROLE-only and the whole config-service) on every service §5 touches.
+        for svc in ("workflow", "decision"):
+            st, ps = call("GET", f"/{svc}/api/governance/rbac/posture")
+            if st == 200 and isinstance(ps, dict) and (ps.get("simulateOutage") or ps.get("simulateConfigUnreachable")):
+                call("POST", f"/{svc}/api/governance/rbac/_simulate-outage", {"enabled": False}, actor="ops.admin")
         st, p = call("GET", "/decision/api/governance/rbac/posture")
         if st != 200 or not isinstance(p, dict):
             return
-        if p.get("simulateOutage") is True:
-            call("POST", "/decision/api/governance/rbac/_simulate-outage", {"enabled": False}, actor="ops.admin")
         if p.get("failClosed") is False and RESTORE_ON_EXIT:
             print("  NOTE  restoring the fail-closed posture after an aborted run")
             set_posture(True, SEEDED_DESCRIPTION)
@@ -568,9 +579,133 @@ check("the SAME unknown-actor call succeeds under FAIL-OPEN + outage (200)", st 
 assert_invariant("§4 outage, fail-open")
 
 
+print("\n== 5. A REAL config-service outage after the posture was read: the GOVERNED posture decides ==")
+# KNOWN-DEFECTS refute minor 5. The posture record was read only on the cold-start branch and
+# ActorDirectory.invalidate() dropped it with the directory, so in a real outage (config-service down:
+# the posture unreadable too) anything that invalidated the cache — the per-service cache endpoint, or
+# WorkflowEngine.requireRole re-reading for an empty-role actor — handed the decision to the deployment
+# property (helix.rbac.fail-closed-default), and the governed record never decided. Now the posture is
+# read WITH every directory fetch, an invalidate EXPIRES it (the last-known governed posture still
+# answers when the re-read fails), and the property decides only when nothing was ever read.
+# The governed record is FAIL-OPEN here (§4) while the property is the shipped fail-closed default, so
+# WHICH ONE decided is visible in the outcome (200 vs 403), not only in a label.
+# configUnreachable makes every config read the directory makes FAIL inside its try block (the posture's
+# included) — the real failure branches run; coldStart first returns the directory to its boot state.
+WF = "/workflow/api/governance/rbac"
+
+
+def simulate_on(base, enabled, unreachable=False, cold=False):
+    st, r = call("POST", f"{base}/_simulate-outage",
+                 {"enabled": enabled, "configUnreachable": unreachable, "coldStart": cold}, actor="ops.admin")
+    return must(st, r, f"simulate-outage on {base}")
+
+
+def posture_on(base):
+    st, p = call("GET", f"{base}/posture")
+    return must(st, p, f"posture on {base}")
+
+
+def wf_posture_denies_for(actor):
+    st, t = call("GET", f"/workflow/api/audit/subject?type=Actor&id={actor}")
+    t = t if st == 200 and isinstance(t, list) else []
+    return [e for e in t if e.get("eventType") == "RBAC_POSTURE_DENY"]
+
+
+# (a) decision-service, the explicit cache-invalidate path.
+r = simulate_on("/decision/api/governance/rbac", True, unreachable=True)
+check("(a) the full config-service outage is simulated on decision-service (directory AND posture unreadable)",
+      r.get("simulateConfigUnreachable") is True and r.get("simulateOutage") is True, str(r))
+must(*call("POST", "/decision/api/governance/rbac/cache/invalidate", actor="config.admin"),
+     "invalidate decision's cache DURING the outage")
+pa = posture()
+check("(a) after an invalidate during the outage the posture is still the GOVERNED record, as last read"
+      " (FAIL-OPEN, source MASTER_LAST_KNOWN) — the invalidate used to drop it and hand the decision to the"
+      " deployment property", pa.get("failClosed") is False and pa.get("source") == "MASTER_LAST_KNOWN"
+      and pa.get("postureReadAt"), str(pa))
+check("(a) ...and the deployment property it did NOT defer to is the shipped fail-closed default",
+      pa.get("propertyDefault") is True, str(pa))
+deny_a0 = len(posture_denies_for(GHOST))
+st, d = drawdown_request(GHOST)
+check("(a) the unknown actor's role-gated write is decided by the last-known GOVERNED fail-open posture (200),"
+      " not by the fail-closed property (it was 403 RBAC_POSTURE_DENY)", st == 200, f"{st} {str(d)[:200]}")
+check("(a) ...and no posture deny was stamped for it", len(posture_denies_for(GHOST)) == deny_a0,
+      f"{deny_a0} -> {len(posture_denies_for(GHOST))}")
+simulate_on("/decision/api/governance/rbac", True)          # back to §4's ACTOR_ROLE-only outage
+assert_invariant("§5a decision outage + invalidate")
+
+# (b) workflow-service, the requireRole path: a principal the directory holds NO record for makes the
+# engine invalidate and re-read once. With config-service down, that re-read finds nothing.
+must(*call("POST", "/workflow/api/workflow/instances",
+           {"applicationReference": REF, "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE"}, actor="rm.user"),
+     "materialise the posture deal's workflow instance")
+
+
+def pending_stage():
+    v = must(*call("GET", f"/workflow/api/workflow/instances/{REF}"), "view the posture deal's workflow")
+    keys = [s["stageKey"] for s in v.get("stages", []) if s.get("status") == "PENDING"]
+    return keys[-1] if keys else None
+
+
+STAGE = pending_stage()
+check("non-vacuity: the posture deal's workflow has a PENDING stage to block", STAGE is not None, str(STAGE))
+BLOCK = f"/workflow/api/workflow/instances/{REF}/stages/{STAGE}"
+r = simulate_on(WF, False, cold=True)
+check("(b) workflow-service's directory is back at its boot state (nothing read) with config-service reachable",
+      r.get("coldStart") is True and r.get("simulateConfigUnreachable") is False, str(r))
+st, pk = call("GET", f"{WF}/principal?actor={KNOWN}")
+check(f"(b) an ordinary directory read on workflow-service ({KNOWN} -> HUMAN) — the only read before the outage",
+      st == 200 and (pk or {}).get("principalKind") == "HUMAN", f"{st} {pk}")
+simulate_on(WF, False, unreachable=True)
+pb = posture_on(WF)
+check("(b) the directory read ALSO read the governed posture: with config-service now unreachable the"
+      " posture is the governed FAIL-OPEN record (source MASTER / MASTER_LAST_KNOWN), not the property",
+      pb.get("failClosed") is False and pb.get("source") in ("MASTER", "MASTER_LAST_KNOWN")
+      and pb.get("postureReadAt"), str(pb))
+deny_b0 = len(wf_posture_denies_for(GHOST))
+st, blk = call("POST", f"{BLOCK}/block", {"reason": "posture probe (outage)"}, actor=GHOST)
+check("(b) an EMPTY-ROLE actor on the requireRole path (invalidate + one re-read, which fails) is decided by"
+      " the last-known GOVERNED fail-open posture -> 200 BLOCKED (the property used to decide: 403)",
+      st == 200 and (blk or {}).get("status") == "BLOCKED", f"{st} {str(blk)[:200]}")
+check("(b) ...no posture deny was stamped on workflow-service for it",
+      len(wf_posture_denies_for(GHOST)) == deny_b0, f"{deny_b0} -> {len(wf_posture_denies_for(GHOST))}")
+pb2 = posture_on(WF)
+check("(b) after that invalidate the posture is the governed record as last read (MASTER_LAST_KNOWN, FAIL-OPEN)",
+      pb2.get("failClosed") is False and pb2.get("source") == "MASTER_LAST_KNOWN", str(pb2))
+st, ub = call("POST", f"{BLOCK}/unblock", None, actor=KNOWN)
+check(f"(b) {KNOWN} unblocks it under the same governed posture (200)", st == 200, f"{st} {str(ub)[:200]}")
+
+# (c) a GENUINE cold start: nothing was ever read, config-service is unreachable -> the property decides.
+r = simulate_on(WF, False, unreachable=True, cold=True)
+check("(c) workflow-service is at its boot state with config-service unreachable",
+      r.get("coldStart") is True and r.get("simulateConfigUnreachable") is True, str(r))
+pc = posture_on(WF)
+check("(c) nothing was ever read, so the DEPLOYMENT PROPERTY decides (source PROPERTY_FALLBACK, FAIL-CLOSED,"
+      " no postureReadAt) though the governed record says fail-open",
+      pc.get("source") == "PROPERTY_FALLBACK" and pc.get("failClosed") is True
+      and pc.get("failClosed") == pc.get("propertyDefault") and not pc.get("postureReadAt"), str(pc))
+st, b = call("POST", f"{BLOCK}/block", {"reason": "posture probe (cold start)"}, actor=GHOST)
+check("(c) the unknown actor's block is 403 naming the FAIL-CLOSED posture (the property decided)",
+      st == 403 and "FAIL-CLOSED" in str(b).upper(), f"{st} {str(b)[:200]}")
+check("(c) ...with an RBAC_POSTURE_DENY audit on workflow-service",
+      len(wf_posture_denies_for(GHOST)) > deny_b0, f"{deny_b0} -> {len(wf_posture_denies_for(GHOST))}")
+st, b = call("POST", f"{BLOCK}/block", {"reason": "posture probe (cold start)"}, actor=KNOWN)
+check(f"(c) {KNOWN} is refused too — with nothing ever read the directory cannot vouch for anyone (403)",
+      st == 403 and "FAIL-CLOSED" in str(b).upper(), f"{st} {str(b)[:200]}")
+r = simulate_on(WF, False)
+pd_ = posture_on(WF)
+check("(c) outage cleared on workflow-service: the governed record decides again (MASTER)",
+      r.get("simulateConfigUnreachable") is False and pd_.get("source") == "MASTER", str(pd_))
+st, sv = call("GET", f"/workflow/api/workflow/instances/{REF}")
+sv = next((s for s in (sv or {}).get("stages", []) if s.get("stageKey") == STAGE), {})
+check(f"(c) {STAGE} is not left BLOCKED by any probe", sv.get("status") != "BLOCKED", str(sv.get("status")))
+assert_invariant("§5 outage postures")
+
+
 print("\n== 7. Restore: outage cleared, the FAIL-CLOSED baseline back ==")
 simulate(False)
+simulate_on(WF, False)
 set_posture(True, SEEDED_DESCRIPTION)
+must(*call("POST", "/workflow/api/governance/rbac/cache/invalidate", actor="config.admin"), "invalidate workflow")
 p3 = posture()
 check("posture restored to FAIL-CLOSED", p3["failClosed"] is True, str(p3))
 check("restored posture comes from the MASTER", p3.get("source") == "MASTER", str(p3))

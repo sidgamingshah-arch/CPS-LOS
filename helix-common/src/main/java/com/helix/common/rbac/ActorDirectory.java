@@ -39,6 +39,19 @@ import java.util.TreeSet;
  * same fail-closed answer (REVIEW-ASSESSMENT (i)#6). An actor that is simply absent from
  * a HEALTHY directory is denied — that is the point of a directory — and a healthy
  * directory is unaffected by the posture either way.</p>
+ *
+ * <p><b>Who decides in a REAL outage</b> (KNOWN-DEFECTS refute minor 5). The posture record used to
+ * be read only on the cold-start branch, and {@link #invalidate()} dropped it together with the
+ * directory — so when config-service really was down (the posture unreadable too) and anything
+ * invalidated the cache (the per-service cache endpoint, or {@code WorkflowEngine.requireRole}
+ * re-fetching for an empty-role actor), the deployment property answered and the governed record
+ * never did. Now: (1) every successful ACTOR_ROLE fetch also reads the posture record (its own TTL
+ * caches it), so whenever a directory snapshot was ever read the governed posture was read with it;
+ * (2) {@link #invalidate()} EXPIRES the posture rather than dropping it — the next lookup re-reads
+ * it, and if that re-read fails the LAST-KNOWN governed posture still answers (reported as
+ * {@code MASTER_LAST_KNOWN}); (3) the property decides only when no posture record was ever read
+ * (a genuine cold start) or the record read holds no {@code rbac} entry
+ * ({@code PROPERTY_FALLBACK}).</p>
  */
 @Component
 @ConditionalOnProperty(name = "helix.config-service.base-url")
@@ -54,8 +67,13 @@ public class ActorDirectory {
     private final Object refreshLock = new Object();
     private final Object postureLock = new Object();
     private volatile Snapshot snapshot;         // null until the first successful ACTOR_ROLE fetch
-    private volatile Snapshot postureSnapshot;  // null until the first successful GOVERNANCE_POSTURE fetch
+    private volatile Snapshot postureSnapshot;  // null until the first successful GOVERNANCE_POSTURE fetch;
+                                                // invalidate() EXPIRES it (last-known kept), never drops it
+    private volatile boolean postureServedStale; // the last posture read served the last-known record (re-read failed)
+    private volatile Instant postureReadAt;     // when the governed posture record was last read successfully
     private volatile boolean simulateOutage;    // test-only: forces the real cold-start (records==null) branch
+    private volatile boolean simulateConfigUnreachable; // test-only: every config read FAILS inside its try,
+                                                        // so the genuine stale-serving branches run
 
     public ActorDirectory(@Value("${helix.config-service.base-url}") String baseUrl,
                           @Value("${helix.rbac.cache-ttl-seconds:5}") long ttlSeconds,
@@ -253,6 +271,7 @@ public class ActorDirectory {
                 return s.records;
             }
             try {
+                failIfSimulatedUnreachable();
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> recs = client.get()
                         .uri("/api/masters/ACTION_ROLE")
@@ -273,41 +292,95 @@ public class ActorDirectory {
         }
     }
 
-    /** Drop both snapshots so the next lookup re-fetches. Exposed per-service via the cache endpoint. */
+    /**
+     * Make the next lookup re-fetch, so an approved ACTOR_ROLE / ACTION_ROLE / GOVERNANCE_POSTURE change
+     * takes effect now instead of after the TTL. Exposed per-service via the cache endpoint, and called by
+     * {@code WorkflowEngine.requireRole} to re-read the directory once for an empty-role actor.
+     *
+     * <p>The directory and action-role snapshots are dropped (a role change, a revocation above all, must
+     * not be answered from the copy it replaced). The posture snapshot is EXPIRED, not dropped: the next
+     * {@link #failClosed()} re-reads the governed record, and if config-service is unreachable then, the
+     * last-known governed posture still decides — not the deployment property, which answers only when no
+     * posture record was ever read (KNOWN-DEFECTS refute minor 5).</p>
+     */
     public void invalidate() {
         snapshot = null;
-        postureSnapshot = null;
         actionRoleSnapshot = null;
+        Snapshot p = postureSnapshot;
+        if (p != null) {
+            postureSnapshot = new Snapshot(p.records, Instant.EPOCH);
+        }
+    }
+
+    /**
+     * Test-only: return this directory to its BOOT state — nothing ever read (no directory, action-role
+     * or posture snapshot, no last-known posture) — so an e2e can observe a genuine cold start on a
+     * running service. Reachable only through {@link RbacOutageSimulationController}, which does not exist
+     * unless {@code helix.rbac.simulate-outage-enabled=true}.
+     */
+    public void forgetEverything() {
+        synchronized (refreshLock) {
+            snapshot = null;
+            actionRoleSnapshot = null;
+        }
+        synchronized (postureLock) {
+            postureSnapshot = null;
+            postureServedStale = false;
+            postureReadAt = null;
+        }
     }
 
     // ---- governance posture (G7) --------------------------------------------------------------
 
     /**
      * True when the current posture is FAIL-CLOSED (deny on directory outage). The
-     * {@code GOVERNANCE_POSTURE/rbac} record decides; with no record readable yet, or none present,
-     * the cold-start property {@code helix.rbac.fail-closed-default} does — default {@code true}.
+     * {@code GOVERNANCE_POSTURE/rbac} record decides — as read now, or, when config-service cannot be
+     * read, as LAST read (an {@link #invalidate()} keeps it). Only when no posture record was ever read,
+     * or the record read holds no {@code rbac} entry, does the cold-start property
+     * {@code helix.rbac.fail-closed-default} decide — default {@code true}.
      */
     public boolean failClosed() {
+        return postureDecision().failClosed();
+    }
+
+    /** The posture in force and what decided it: {@code MASTER}, {@code MASTER_LAST_KNOWN} or {@code PROPERTY_FALLBACK}. */
+    private PostureDecision postureDecision() {
         List<Map<String, Object>> recs = postureRecords();
-        if (recs == null) return failClosedDefault;   // never fetched — cold-start property fallback
+        if (recs == null) {
+            return new PostureDecision(failClosedDefault, "PROPERTY_FALLBACK");   // never read: a genuine cold start
+        }
+        String source = postureServedStale ? "MASTER_LAST_KNOWN" : "MASTER";
         for (Map<String, Object> r : recs) {
             if (!"rbac".equals(r.get("recordKey"))) continue;
             if (r.get("payload") instanceof Map<?, ?> p) {
                 Object v = p.get("failClosed");
-                if (v instanceof Boolean b) return b;
-                if (v instanceof String s) return Boolean.parseBoolean(s);
+                if (v instanceof Boolean b) return new PostureDecision(b, source);
+                if (v instanceof String s) return new PostureDecision(Boolean.parseBoolean(s), source);
             }
         }
-        return failClosedDefault;
+        return new PostureDecision(failClosedDefault, "PROPERTY_FALLBACK");       // read, but no governed rbac record
     }
 
-    /** Examiner/health view of the effective posture on this service. */
+    private record PostureDecision(boolean failClosed, String source) { }
+
+    /**
+     * Examiner/health view of the effective posture on this service: {@code failClosed}, and the
+     * {@code source} that decided it — {@code MASTER} (the governed record, read fresh),
+     * {@code MASTER_LAST_KNOWN} (the governed record as last read; config-service could not be read
+     * now) or {@code PROPERTY_FALLBACK} (no governed rbac record was ever read: the deployment property
+     * {@code helix.rbac.fail-closed-default} decides). {@code postureReadAt} is the last successful read.
+     */
     public Map<String, Object> postureStatus() {
+        PostureDecision d = postureDecision();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("service", serviceName);
-        out.put("failClosed", failClosed());
-        out.put("source", postureSnapshot != null ? "MASTER" : "PROPERTY_FALLBACK");
+        out.put("failClosed", d.failClosed());
+        out.put("source", d.source());
+        Instant readAt = postureReadAt;
+        out.put("postureReadAt", readAt == null ? null : readAt.toString());
+        out.put("propertyDefault", failClosedDefault);
         out.put("simulateOutage", simulateOutage);
+        out.put("simulateConfigUnreachable", simulateConfigUnreachable);
         return out;
     }
 
@@ -318,6 +391,26 @@ public class ActorDirectory {
 
     public boolean isSimulateOutage() {
         return simulateOutage;
+    }
+
+    /**
+     * Test-only: every config-service read this directory makes (ACTOR_ROLE, ACTION_ROLE,
+     * GOVERNANCE_POSTURE) FAILS inside its try block, as a real network failure would, so the genuine
+     * stale-serving / last-known / cold-start branches run. Unlike {@link #setSimulateOutage} it hides
+     * the posture record too — that is what a real config-service outage does.
+     */
+    public void setSimulateConfigUnreachable(boolean on) {
+        this.simulateConfigUnreachable = on;
+    }
+
+    public boolean isSimulateConfigUnreachable() {
+        return simulateConfigUnreachable;
+    }
+
+    private void failIfSimulatedUnreachable() {
+        if (simulateConfigUnreachable) {
+            throw new IllegalStateException("simulated: config-service unreachable (test-only switch)");
+        }
     }
 
     private List<Map<String, Object>> postureRecords() {
@@ -333,6 +426,7 @@ public class ActorDirectory {
                 return s.records;
             }
             try {
+                failIfSimulatedUnreachable();
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> recs = client.get()
                         .uri("/api/masters/GOVERNANCE_POSTURE")
@@ -341,13 +435,19 @@ public class ActorDirectory {
                 Snapshot fresh = new Snapshot(recs == null ? List.of() : recs,
                         Instant.now().plusSeconds(postureTtlSeconds));
                 postureSnapshot = fresh;
+                postureServedStale = false;
+                postureReadAt = Instant.now();
                 return fresh.records;
             } catch (Exception e) {
                 if (s != null) {
-                    log.warn("GOVERNANCE_POSTURE refresh failed ({}); serving stale posture", e.getMessage());
+                    // The LAST-KNOWN governed posture (kept across invalidate()) still decides.
+                    log.warn("GOVERNANCE_POSTURE refresh failed ({}); serving the last-known governed posture",
+                            e.getMessage());
+                    postureServedStale = true;
                     return s.records;
                 }
-                log.warn("GOVERNANCE_POSTURE fetch failed and no snapshot cached ({})", e.getMessage());
+                log.warn("GOVERNANCE_POSTURE fetch failed and no posture was ever read ({}) — the deployment"
+                        + " property helix.rbac.fail-closed-default decides", e.getMessage());
                 return null;
             }
         }
@@ -359,12 +459,14 @@ public class ActorDirectory {
         if (s != null && s.until.isAfter(Instant.now())) {
             return s.records;
         }
+        List<Map<String, Object>> out;
         synchronized (refreshLock) {
             s = snapshot;
             if (s != null && s.until.isAfter(Instant.now())) {
                 return s.records;
             }
             try {
+                failIfSimulatedUnreachable();
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> recs = client.get()
                         .uri("/api/masters/ACTOR_ROLE")
@@ -373,7 +475,7 @@ public class ActorDirectory {
                 Snapshot fresh = new Snapshot(recs == null ? List.of() : recs,
                         Instant.now().plusSeconds(ttlSeconds));
                 snapshot = fresh;
-                return fresh.records;
+                out = fresh.records;
             } catch (Exception e) {
                 if (s != null) {
                     log.warn("ACTOR_ROLE refresh failed ({}); serving stale snapshot", e.getMessage());
@@ -383,6 +485,12 @@ public class ActorDirectory {
                 return null;
             }
         }
+        // A fresh directory read reads the governed posture WITH it (the posture's own TTL caches it;
+        // outside the directory lock, so no directory reader waits on the second round-trip). Whenever a
+        // directory snapshot was ever read, a later outage is decided by the governed record, never by
+        // the deployment property, which is for a genuine cold start alone (KNOWN-DEFECTS refute minor 5).
+        postureRecords();
+        return out;
     }
 
     private record Snapshot(List<Map<String, Object>> records, Instant until) { }
