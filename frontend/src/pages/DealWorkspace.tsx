@@ -449,9 +449,11 @@ function CaseHeaderCard({ reference, deal, refreshKey, wf }: {
           </CaseRow>
         </Panel>
         <Panel title="Current owner · task">
-          <div className="stack" data-owner={verdict ? (verdict.who || verdict.basis === "STAGE_QUEUE" || verdict.basis === "LIVE_GATE" || verdict.basis === "DOMAIN_ROW" || verdict.basis === "STAGE_ROW" ? "tracked" : "none")
-            : t ? (t.owners.length > 0 ? "tracked" : "not-tracked") : "loading"} data-owner-basis={verdict ? verdict.basis : t ? (t.owners.length > 0 ? "QUEUE_ITEM" : "NOT_TRACKED") : undefined}>
-            {verdict ? (
+          {/* The tracker's verdict decides the owner while it follows the deal, so nothing is stated until that read
+              has answered: "not tracked" before it does would be a guess (LIFECYCLE-PLAN §6.2). */}
+          <div className="stack" data-owner={wf.loading ? "loading" : verdict ? (verdict.who || verdict.basis === "STAGE_QUEUE" || verdict.basis === "LIVE_GATE" || verdict.basis === "DOMAIN_ROW" || verdict.basis === "STAGE_ROW" ? "tracked" : "none")
+            : t ? (t.owners.length > 0 ? "tracked" : "not-tracked") : "loading"} data-owner-basis={wf.loading ? undefined : verdict ? verdict.basis : t ? (t.owners.length > 0 ? "QUEUE_ITEM" : "NOT_TRACKED") : undefined}>
+            {wf.loading ? loading : verdict ? (
               <div className="stack" data-owner-verdict={verdict.basis}>
                 <span className="row gap-6"><b>{verdict.text}</b><InfoDot title="Where the owner comes from" text={verdict.title} align="right" /></span>
                 <span className="case-basis">The workflow tracker follows this deal's evidence; the owner is its own verdict.</span>

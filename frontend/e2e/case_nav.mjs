@@ -398,10 +398,13 @@ if (on("shapes")) await guarded("shapes", async () => {
   // ---- the case-view path: one read per deal open, none of the fallback's reads
   const cv = await newContext("shapes-caseview", { caseView: USE_LIVE_VIEW ? "live" : "view", fixtures: views });
   await signIn(cv.page, "demo.user", "case");
+  const opened = new Set(); // one deal can fill two shapes; a re-open in the same session is served from case-state's cache
   for (const s of SHAPES) {
     const ref = FOUND[s.id];
     if (!ref) continue;
     const c = await caseOf(ref);
+    const reopen = opened.has(ref);
+    opened.add(ref);
     const mark = cv.log.length;
     await goHash(cv.page, `#/${HUB_OF[c.cv.active]}/${ref}`, HUB_OF[c.cv.active]);
     await settleCase(cv.page, { hub: true });
@@ -409,7 +412,10 @@ if (on("shapes")) await guarded("shapes", async () => {
     const reqs = cv.log.slice(mark).filter((e) => e.method === "GET").map((e) => e.url);
     const caseReads = reqs.filter((u) => u.startsWith(`/decision/api/case/${encodeURIComponent(ref)}`) || u.startsWith(`/decision/api/case/${ref}`));
     const fallbackReads = reqs.filter((u) => u.includes(ref) && FALLBACK_ONLY_READS.some((re) => re.test(u)));
-    check(`${s.id} ${ref} [case view]: ONE case-view read, none of the fallback's per-endpoint reads`, caseReads.length === 1 && fallbackReads.length === 0,
+    check(reopen
+      ? `${s.id} ${ref} [case view]: re-opened deal — at most one case-view read (cached), none of the fallback's per-endpoint reads`
+      : `${s.id} ${ref} [case view]: ONE case-view read, none of the fallback's per-endpoint reads`,
+      (reopen ? caseReads.length <= 1 : caseReads.length === 1) && fallbackReads.length === 0,
       `${caseReads.length} case read(s); fallback reads: ${fallbackReads.join(" | ").slice(0, 300)}`);
   }
   await cv.context.close();
