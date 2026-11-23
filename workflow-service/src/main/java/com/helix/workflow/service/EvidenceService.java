@@ -579,15 +579,16 @@ public class EvidenceService {
     }
 
     /**
-     * A CAD act belongs to the cycle its CASE was opened in. A case opened before APPROVAL or DOCUMENTATION was
-     * re-armed (a re-route, a REFER, a send-back) is a superseded cycle's case: its acts are STALE_EVIDENCE and
-     * close nothing, however late the completion line itself is.
+     * A CAD act belongs to the DECISION cycle its CASE was opened in. A case opened before APPROVAL was re-armed
+     * (a re-route, a REFER, a send-back to APPROVAL or earlier) is a superseded cycle's case: its acts are
+     * STALE_EVIDENCE and close nothing, however late the completion line itself is. A send-back that re-arms only
+     * DOCUMENTATION or a later stage is rework inside the SAME approval: its one CAD case stays current, and a
+     * completion line from before that send-back is already refused by the act's own {@code stale} check.
      */
     static boolean cycleStale(List<WorkflowStageState> all, Ev ev) {
         if (ev == null || ev.cycleAt() == null) return false;
         for (WorkflowStageState s : all) {
-            String r = s.getLifecycleRole();
-            if (!LifecycleRole.APPROVAL.name().equals(r) && !LifecycleRole.DOCUMENTATION.name().equals(r)) continue;
+            if (!LifecycleRole.APPROVAL.name().equals(s.getLifecycleRole())) continue;
             if (s.getRearmedAt() != null && ev.cycleAt().isBefore(s.getRearmedAt())) return true;
         }
         return false;
@@ -774,7 +775,7 @@ public class EvidenceService {
         if (stale(target, ev.occurredAt()) || cycleStale(all, ev)) {
             boolean cycle = !stale(target, ev.occurredAt());
             stampStale(wf, target, ev, recordedBy, out, act + " " + ae.evidenceRef()
-                    + (cycle ? " belongs to a superseded cycle (its case was opened before the lifecycle was re-armed)"
+                    + (cycle ? " belongs to a superseded decision cycle (its case was opened before APPROVAL was re-armed)"
                     : " predates the re-arming of " + target.getStageKey()));
             return finish(out, wf, "STALE_EVIDENCE", target.getStageKey());
         }
