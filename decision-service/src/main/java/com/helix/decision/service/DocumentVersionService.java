@@ -70,6 +70,14 @@ public class DocumentVersionService {
     private static final Set<String> LOCKED_STATUSES = Set.of("CONFIRMED", "ISSUED");
     private static final int MIN_SUPERSEDE_REASON = 10;
 
+    /**
+     * The governed capability that produces every committed snapshot: {@code commit} takes its html
+     * from {@code DocGenService.generatePrepopulated}, which stamps this same capability on its
+     * {@code DOCUMENT_GENERATED} event. Recorded on the version beside {@code modelDrafted}, which is
+     * what says whether a model authored any of it.
+     */
+    static final String PRODUCING_CAPABILITY = "doc-generator";
+
     private final DocumentVersionRepository versions;
     private final GeneratedDocumentRepository docs;
     private final DocGenService docGen;
@@ -184,6 +192,10 @@ public class DocumentVersionService {
         v.setChangeSummary(changeSummary(next, current, changed, locked, reason));
         v.setCurrent(true);
         v.setGeneratedBy(actor);
+        // Authorship (D7 residue): the PRODUCING artefact's own flag, observed on the exact document
+        // whose html is snapshotted above — never inferred, and never re-read from the source later.
+        v.setModelDrafted(doc.isModelAuthored());
+        v.setDraftedByCapability(PRODUCING_CAPABILITY);
         DocumentVersion saved = versions.save(v);
 
         if (current != null) {
@@ -207,6 +219,8 @@ public class DocumentVersionService {
         detail.put("storedDocumentId", stored.getId());
         detail.put("prepopulatedFields", pack.fields().size());
         detail.put("changedFields", changed.size());
+        detail.put("modelDrafted", saved.getModelDrafted());
+        detail.put("draftedByCapability", saved.getDraftedByCapability());
         audit.engine("DOCUMENT_VERSION_COMMITTED", "DocumentVersion", chainRef,
                 "Committed version %d of %s (%d pre-populated fields, %d changed, sha256 %s)"
                         .formatted(next, chainRef, pack.fields().size(), changed.size(), sha.substring(0, 12)),

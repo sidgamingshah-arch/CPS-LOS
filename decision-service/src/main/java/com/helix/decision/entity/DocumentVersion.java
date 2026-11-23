@@ -41,6 +41,10 @@ import java.util.Map;
  * <p>Figures here are DETERMINISTIC: {@code prepopulatedFields} carries each substituted value
  * exactly as the source of record holds it (no rounding, no restatement), which is why the
  * document can be reconciled field-by-field back to origination / risk / the credit decision.</p>
+ *
+ * <p><b>Authorship.</b> {@code modelDrafted} / {@code draftedByCapability} are content columns too:
+ * written once at commit from the producing {@link GeneratedDocument}'s own flag, and {@code null}
+ * on a version committed before they existed (PROVENANCE NOT STATED).</p>
  */
 @Entity
 // Index metadata is DOCUMENTATION only: Flyway owns the schema (ddl-auto: none), so the real
@@ -156,6 +160,29 @@ public class DocumentVersion {
 
     @Column(length = 120)
     private String generatedBy;
+
+    /**
+     * Whether a MODEL authored any of this version's content — the version's OWN authorship record
+     * (KNOWN-DEFECTS D7 residue). Read at commit time off the producing artefact's own flag,
+     * {@link GeneratedDocument#isModelAuthored()} (a clause row's {@code llmDrafted}, which
+     * {@code DocGenService.addClause} stamps only when its polish actually ran), and written once with
+     * the content columns, never rewritten: it describes THIS snapshot even after the editable source
+     * document has moved on, which is exactly why it is not read off the source at display time.
+     *
+     * <p>{@code null} on every version committed before decision {@code V99.7.47} added the column.
+     * That record was never made, so the honest reading is PROVENANCE NOT STATED — no backfill
+     * derives it, because a version does not carry its clause rows and the source document may have
+     * gained a polished clause after the commit.</p>
+     */
+    @Column(name = "model_drafted")
+    private Boolean modelDrafted;
+
+    /**
+     * The governed capability whose run produced this snapshot ({@code doc-generator}), recorded on
+     * both branches of {@link #modelDrafted}; {@code null} on a legacy version, like the flag.
+     */
+    @Column(name = "drafted_by_capability", length = 60)
+    private String draftedByCapability;
 
     @CreationTimestamp
     @Column(updatable = false)

@@ -16,8 +16,10 @@
  *     EMAIL_TEMPLATE master. An unbound stage is shown as such rather than hidden.
  *
  * Governance language: pre-population supplies FIGURES only, quoted verbatim from the source of
- * record — deterministic. A committed version snapshots html + clauseOrder but not the clause
- * rows, so the snapshot's clause provenance is NOT STATED here; Doc Generation carries it.
+ * record — deterministic. A committed version records its OWN authorship (decision V99.7.47):
+ * `modelDrafted` is the producing document's modelAuthored at commit, written once and never
+ * re-read from the source document, which may have moved on since. A version committed before
+ * that column existed carries no record, and reads PROVENANCE NOT STATED — never a guessed lane.
  */
 
 import { useMemo, useState } from "react";
@@ -35,6 +37,16 @@ import {
 
 type Tab = "generate" | "history" | "stages";
 const MIN_SUPERSEDE_REASON = 10;
+
+/**
+ * KNOWN-DEFECTS D7 residue: the version's OWN authorship record (decision V99.7.47) — the producing
+ * GeneratedDocument's modelAuthored, observed at commit. Absent / null on a version committed before
+ * the column existed, which ProvenanceBadge renders as its third state, PROVENANCE NOT STATED.
+ */
+type VersionAuthorship = { modelDrafted?: boolean | null; draftedByCapability?: string | null };
+const versionDrafted = (v: DocVersion): boolean | null => (v as DocVersion & VersionAuthorship).modelDrafted ?? null;
+const authorshipText = (drafted: boolean | null) =>
+  drafted === true ? "MODEL-POLISHED" : drafted === false ? "TEMPLATE-ASSEMBLED" : "NOT STATED";
 
 function LockChip({ chain }: { chain: DocVersionChain }) {
   return chain.locked
@@ -223,6 +235,11 @@ function ChainVersions({ chain, reloadKey, openVersion, setOpenVersion }: {
                     </span>
                   ),
                 },
+                {
+                  // D7: the version's own authorship record; a legacy version (no record) reads NOT STATED.
+                  key: "authorship", header: "Authorship", value: (v) => authorshipText(versionDrafted(v)),
+                  render: (v) => <ProvenanceBadge modelDrafted={versionDrafted(v)} aiLabel="MODEL-POLISHED CLAUSES" engineLabel="TEMPLATE-ASSEMBLED" />,
+                },
                 { key: "contentSha256", header: "SHA-256", render: (v) => <span className="ref" title={v.contentSha256}>{v.contentSha256.slice(0, 12)}…</span> },
                 { key: "changed", header: "Changed", align: "right", value: (v) => v.changedFields?.length ?? 0, render: (v) => v.changedFields?.length ?? 0 },
                 {
@@ -278,9 +295,12 @@ function ChainVersions({ chain, reloadKey, openVersion, setOpenVersion }: {
                     { key: "source", header: "Source of record", value: (k) => sources[k] ?? "", render: (k) => <span className="muted">{sources[k] ?? "—"}</span> },
                   ]} />
               </Card>
-              {/* A committed version snapshots html + clauseOrder, NOT the clause rows, so the version
-                  endpoint cannot say whether a model polished any clause — PROVENANCE NOT STATED. */}
-              <Card title={`v${d.version.version} — rendered snapshot`} right={<ProvenanceBadge />}>
+              {/* D7: the chip follows the version's OWN modelDrafted, recorded at commit from the producing
+                  document's flag — never the source document's current state. A version committed
+                  before the record existed carries null, and the chip says PROVENANCE NOT STATED. */}
+              <Card title={`v${d.version.version} — rendered snapshot`}
+                right={<ProvenanceBadge modelDrafted={versionDrafted(d.version)}
+                  aiLabel="CONTAINS MODEL-POLISHED CLAUSES · ADVISORY" engineLabel="TEMPLATE-ASSEMBLED · NO MODEL CALLED" />}>
                 {d.version.html
                   ? <DocumentFrame html={d.version.html} title={`Snapshot of ${chain.chainRef} v${d.version.version}`} maxHeight={520} />
                   : <span className="muted">No rendered snapshot on this version.</span>}

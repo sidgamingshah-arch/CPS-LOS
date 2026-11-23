@@ -20,7 +20,11 @@ notification transport all existed separately:
      changed-field list names exactly what moved. A CONFIRM-LOCKED version is never silently
      superseded: regenerating over it is 409 without an explicit reason, 403 (SoD) when the person
      who signed it off tries to unwind their own lock, and only then a governed supersede that
-     leaves the locked version intact and lands the replacement as a fresh DRAFT.
+     leaves the locked version intact and lands the replacement as a fresh DRAFT. Each version
+     records its OWN authorship (KNOWN-DEFECTS D7 residue): modelDrafted is the producing
+     document's modelAuthored at commit, draftedByCapability names doc-generator, and both are
+     immutable content (a legacy NULL reads PROVENANCE NOT STATED — proved over populated rows by
+     `scripts/e2e_flyway_migration.py --service decision-service --version 99.7.47`).
 
   3. PER-STAGE E-MAIL TEMPLATES. An EMAIL_TEMPLATE bound to a lifecycle stage as master DATA
      (payload `stage`) is rendered and sent by a stage transition with the same exact
@@ -305,6 +309,31 @@ check("the editable source document is a DRAFT (clause surgery + confirm-lock st
 check("version snapshot carries a SHA-256 and a DMS row", bool(v1.get("contentSha256"))
       and v1.get("storedDocumentId") is not None, str(v1.get("storedDocumentId")))
 
+# D7 residue (KNOWN-DEFECTS D7, decision V99.7.47): a committed version records its OWN authorship,
+# read at commit off the producing GeneratedDocument's own flag. Before it, the version published no
+# such field at all (`.get()` -> None), so the `is False` / key-present checks below fail on the old
+# code rather than passing on an absent value.
+doc1 = c1["document"]
+check("D7: the producing document publishes its own modelAuthored flag (generation calls no model -> False)",
+      doc1.get("modelAuthored") is False, str(doc1.get("modelAuthored")))
+check("D7: version 1 carries the generator's OWN flag (modelDrafted == document.modelAuthored, published)",
+      "modelDrafted" in v1 and v1.get("modelDrafted") is doc1.get("modelAuthored")
+      and v1.get("modelDrafted") is False, f"{v1.get('modelDrafted')!r} vs {doc1.get('modelAuthored')!r}")
+check("D7: version 1 names the capability that produced it (doc-generator)",
+      v1.get("draftedByCapability") == "doc-generator", str(v1.get("draftedByCapability")))
+st, v1_read = call("GET", f"/decision/api/doc-versions/chains/{chain}/versions/1")
+check("D7: the version read endpoint serves the same persisted flag (not a commit-response echo)",
+      st == 200 and (v1_read or {}).get("version", {}).get("modelDrafted") is False
+      and (v1_read or {}).get("version", {}).get("draftedByCapability") == "doc-generator",
+      f"{st} {str((v1_read or {}).get('version', {}).get('modelDrafted'))}")
+aud_c1 = [e for e in (call("GET", f"/decision/api/audit/subject?type=DocumentVersion&id={chain}")[1] or [])
+          if isinstance(e, dict) and e.get("eventType") == "DOCUMENT_VERSION_COMMITTED"]
+check("D7: the DOCUMENT_VERSION_COMMITTED stamp carries the same authorship it persisted",
+      any(isinstance(e.get("detail"), dict) and e["detail"].get("version") == 1
+          and e["detail"].get("modelDrafted") is False
+          and e["detail"].get("draftedByCapability") == "doc-generator" for e in aud_c1),
+      str([e.get("detail") for e in aud_c1][:1])[:240])
+
 fields = v1["prepopulatedFields"]
 sources = v1["fieldSources"]
 html1 = v1["html"]
@@ -478,6 +507,13 @@ check("only version 1's supersede POINTER moved (no longer current, points at v2
       and v1_after["version"]["supersededByVersion"] == 2
       and v1_after["version"]["supersededBy"] == "cad.officer",
       str({k: v1_after["version"].get(k) for k in ("current", "supersededByVersion", "supersededBy")}))
+check("D7: version 1's authorship record is part of its immutable content (unchanged after v2)",
+      v1_after["version"].get("modelDrafted") is False
+      and v1_after["version"].get("draftedByCapability") == "doc-generator",
+      str({k: v1_after["version"].get(k) for k in ("modelDrafted", "draftedByCapability")}))
+check("D7: version 2 records its own generator's flag (modelDrafted == its document.modelAuthored)",
+      v2.get("modelDrafted") is c2["document"].get("modelAuthored") and v2.get("modelDrafted") is False,
+      f"{v2.get('modelDrafted')!r} vs {c2['document'].get('modelAuthored')!r}")
 st, v1_bytes_after, _ = call_raw(f"/decision/api/doc-versions/chains/{chain}/versions/1/download",
                                  actor="auditor.user")
 check("version 1's DMS bytes are byte-identical after the regeneration",
@@ -580,6 +616,13 @@ check("the superseded locked version records who superseded it, when, why, and w
            ("supersededBy", "supersedeReason", "supersededLockConfirmedBy")}))
 check("the superseded version's DMS bytes still verify (nothing rewritten)",
       v3_after["bytesIntact"] is True, str(v3_after.get("sha256Recomputed")))
+check("D7: the confirm-locked, superseded version keeps the authorship it was committed with",
+      v3_after["version"].get("modelDrafted") is v3.get("modelDrafted") is False
+      and v3_after["version"].get("draftedByCapability") == "doc-generator",
+      str({k: v3_after["version"].get(k) for k in ("modelDrafted", "draftedByCapability")}))
+check("D7: the governed replacement records its own generator's flag",
+      v4.get("modelDrafted") is c4["document"].get("modelAuthored") and v4.get("modelDrafted") is False,
+      f"{v4.get('modelDrafted')!r} vs {c4['document'].get('modelAuthored')!r}")
 st, doc3_now = call("GET", f"/decision/api/docs/{doc3_id}")
 check("the overridden confirm-lock itself is NOT unwound (source doc still CONFIRMED)",
       st == 200 and doc3_now["status"] == "CONFIRMED", str(doc3_now.get("status")))
