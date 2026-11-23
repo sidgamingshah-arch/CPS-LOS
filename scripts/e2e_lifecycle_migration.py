@@ -52,6 +52,9 @@ ORIG_NEW = ["status_basis", "status_decision_id", "status_changed_at", "status_a
 LEGACY_STATUSES = ["DRAFT", "INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING", "PENDING_APPROVAL", "APPROVED",
                    "CONDITIONALLY_APPROVED", "DECLINED", "DISBURSED", "WITHDRAWN"]
 T0 = 1795396721000
+# A due date the SLA sweep can never reach while this harness runs (finding 206): T0 + 1 day went overdue on
+# 2026-11-24 and the */5 sweep then flipped sla_breached between the two snapshots.
+FAR_DUE = 4102444800000   # 2100-01-01T00:00Z
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--from", dest="from_dir", default=None, help="a populated data dir to also prove over (copied)")
@@ -264,7 +267,7 @@ def populate_workflow(db):
                 "completed_at": T0 + 100 + i if st in ("COMPLETE", "SKIPPED") else None,
                 "completed_by": "legacy.user" if st == "COMPLETE" else None,
                 "completed_by_type": "HUMAN" if st == "COMPLETE" else None,
-                "sla_due_at": T0 + 86_400_000 if st == "IN_PROGRESS" else None,
+                "sla_due_at": FAR_DUE if st == "IN_PROGRESS" else None,
                 "blocked_reason": "legacy hold" if st == "BLOCKED" else None})
             sid += 1
     wid = 5001
@@ -327,7 +330,9 @@ def prove_workflow(scratch, copy_from=None):
     so, sd = Stub(orig_get), Stub(dec_get)
     env = dict(deadenv, CONFIG_SERVICE_URL=ARGS.config, ORIGINATION_SERVICE_URL=so.url, DECISION_SERVICE_URL=sd.url,
                HELIX_WORKFLOW_EVIDENCE_CATCH_UP="OFF")
-    p, base, log = boot("workflow-service", ddir, env, (), f"new-{label}")
+    # The SLA sweep is switched off for the upgrade boot: the "every pre-existing column byte-identical" check must not
+    # depend on whether a */5 tick lands between boot and the after-snapshot (--from copies real, possibly overdue rows).
+    p, base, log = boot("workflow-service", ddir, env, ["--helix.workflow.sla-sweep-cron=-"], f"new-{label}")
     try:
         check(f"wf/{label}: the NEW workflow-service boots over the populated DB (V1.20 applied)",
               base is not None and "1.20" in history_versions(db), log)
@@ -372,7 +377,10 @@ def prove_workflow(scratch, copy_from=None):
               and intake.get("stageCompletionBasis") == "LEGACY_RECONCILE" and items[5002][1] == "ASSIGNED",
               f"{st} {b} {items[5001]}")
         st, b2 = call(base, "POST", "/api/workflow/evidence/reconcile?ref=HLX-MIG-WF-PACK", actor="ops.migration")
-        check("wf: a second reconcile changes 0", st == 200 and (b2 or {}).get("changed") == 0, f"{st} {b2}")
+        check("wf: a second reconcile changes 0 — and it examined the one instance and swallowed no failure (a "
+              "reconcile that threw per instance also reports changed 0)",
+              st == 200 and (b2 or {}).get("changed") == 0 and (b2 or {}).get("failures") == []
+              and (b2 or {}).get("examined") == 1, f"{st} {b2}")
         st, b = call(base, "POST", "/api/workflow/instances/HLX-MIG-WF-FB/evidence",
                      {"act": "APPLICATION_WITHDRAWN", "evidenceRef": "application:HLX-MIG-WF-FB"},
                      actor="system.origination-service")
@@ -486,8 +494,12 @@ def prove_origination(scratch, copy_from=None):
               and a.get("statusBasis") is None, f"{st} {rep}")
         untouched = [r for r in snapshot(db, "loan_applications", ["id", "reference", "status"] + ORIG_NEW)
                      if r[1] not in ("HLX-MIG-OR-INTAKE", "HLX-MIG-OR-PRICING")]
-        check("or: every other migrated row is still unchanged (status as before, new columns NULL)",
-              all(all(v is None for v in r[3:]) for r in untouched), untouched[:4])
+        i_id, i_st = old.index("id"), old.index("status")
+        status0 = {r[i_id]: r[i_st] for r in before}
+        moved = [(r[1], status0.get(r[0]), r[2]) for r in untouched if status0.get(r[0]) != r[2]]
+        check("or: every other migrated row is still unchanged (status as before the calls, new columns NULL)",
+              untouched and not moved and all(all(v is None for v in r[3:]) for r in untouched),
+              moved or untouched[:4])
     finally:
         stop(p)
         sd.stop()
