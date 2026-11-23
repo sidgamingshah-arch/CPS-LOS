@@ -706,3 +706,11 @@ verifier tried to break the fix.
   decision id.
 * **No live positive `stagesThrough` mirror sweep** assertion (review minor 208): no fixture leaves an engine-minted stage
   row open for the mirror to sweep.
+* **The workflow evidence read bound (20 s) is below the engine's own worst case** for an act whose catch-up makes several
+  bounded upstream reads, so a slow-but-answering engine can be reported `FAILED(502 ...)` while it applied the act (the
+  next event / reconcile shows the truth). The better fix is a total wall-clock deadline inside `EvidenceService` below the
+  client's read (verifier minor).
+* **Two UI fixes have no automated assertion yet** (verifier minor): the loading owner / stage SLA (#23) was verified by a
+  browser probe that delays the reads, and the SLA due time (#24, `fmt.dateTime`) by inspection.
+* **CAD case cycle binding** now checks only the APPROVAL-role stage's re-arm (a human send-back to DOCUMENTATION keeps the
+  approval's own CAD case current; review fix-up).
