@@ -20,8 +20,10 @@ Proves three things about editing a deal's STRUCTURE (facilities / collaterals /
      is frozen: facility / collateral / sublimit ADDS, edits and deletes are rejected 409 and must go
      through the amendment path (the adds used to be ungated, the sublimit add deliberately so).
 
-  4. DECISION LOCK — nothing in the product moves a deal's status past PRICING, so the status freeze
-     never engages on a real deal. A deal ROUTED for approval (decision PENDING_APPROVAL) and the same
+  4. DECISION LOCK — the route DERIVES the deal's status (PENDING_APPROVAL, basis LIFECYCLE), so the
+     status half of the lock also engages; the refusal must still come from the DECISION half (its
+     text alone carries "routed exposure"), or a deal whose status sync failed would be unguarded.
+     A deal ROUTED for approval (decision PENDING_APPROVAL) and the same
      deal DECIDED APPROVE refuse every structure write — facility add / amount edit / rate type /
      delete, sublimit add / edit / delete, collateral add / edit / delete — with 409 STRUCTURE_LOCKED
      naming the decision, and the envelope stays byte-identical, its total equal to the routed
@@ -272,7 +274,8 @@ check("INVARIANT: the frozen deal's envelope is byte-identical after the refused
 
 
 # ============================================================ 5. decision lock: routed / decided deal -> 409
-print("\n== 5. Routed and decided deal — the CREDIT DECISION locks the structure (status never moved) ==")
+print("\n== 5. Routed and decided deal — the CREDIT DECISION locks the structure (status DERIVED; the refusal "
+      "is the decision half's) ==")
 # Nothing in the product moves a deal's status past PRICING, so the status freeze above never engages on
 # a real deal: one routed to a single signatory on 40M took a 900M facility while PENDING and 500M more
 # after the APPROVE, and the limit tree was built on 1.44bn against a routed exposure of 40M. The
@@ -332,8 +335,12 @@ def structure_of(r):
 
 
 def refuse_every_structure_write(label, r, wc, sub, col, dec_id):
-    """Every structure write on the deal is 409 STRUCTURE_LOCKED naming the decision."""
-    named = f"credit decision #{dec_id} "
+    """Every structure write on the deal is 409 STRUCTURE_LOCKED naming the decision — and worded by the DECISION
+    half of the guard (finding 201): only the decision-read text carries ", routed exposure "; the status-half text
+    (a LIFECYCLE-derived status) names the same "credit decision #N (" and would pass the needle alone even with the
+    decision read deleted."""
+    named = f"credit decision #{dec_id} ("
+    decision_half = ", routed exposure "
     writes = [
         ("POST facility (900M)", "POST", f"/origination/api/applications/{r}/facilities",
          {"facilityType": "WORKING_CAPITAL", "amount": 900_000_000, "currency": "INR", "tenorMonths": 12,
@@ -358,8 +365,10 @@ def refuse_every_structure_write(label, r, wc, sub, col, dec_id):
     ]
     for what, method, path, body, actor in writes:
         st, b = call(method, path, body, actor=actor)
-        check(f"{label}: {what} is 409 STRUCTURE_LOCKED naming decision #{dec_id}",
-              st == 409 and "STRUCTURE_LOCKED" in msg_of(b) and named in msg_of(b), f"{st} {msg_of(b)}")
+        check(f"{label}: {what} is 409 STRUCTURE_LOCKED naming decision #{dec_id}, from the decision half "
+              f"(\"routed exposure\")",
+              st == 409 and "STRUCTURE_LOCKED" in msg_of(b) and named in msg_of(b) and decision_half in msg_of(b),
+              f"{st} {msg_of(b)}")
 
 
 # ---- 5a. ROUTED (PENDING_APPROVAL): the approver is deciding on THIS structure ----

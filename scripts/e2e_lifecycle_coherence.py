@@ -196,6 +196,36 @@ def stages_of(v):
     return {s.get("stageKey"): s for s in (v.get("stages") or [])}
 
 
+EVIDENCE_EVENTS = ("WORKFLOW_STAGE_EVIDENCED", "WORKFLOW_STAGE_NOT_RECORDED", "WORKFLOW_EVIDENCE_RECONCILED",
+                   "WORKFLOW_EVIDENCE_REFUSED")
+
+
+def evidence_trail_check(label, ref, stage_keys, recorder, sg):
+    """Finding 204: every WORKFLOW_STAGE_EVIDENCED / NOT_RECORDED line for these stages is audit.engine (actorType
+    SYSTEM, actor engine) with detail.recordedBy = the caller; an EVIDENCED line's detail.attributedTo / Kind equal
+    the stage row's; and no evidence-event line on the deal is HUMAN (§5.9: never an audit.human for an evidence
+    close)."""
+    aud = wf_audit(ref)
+    lines = [e for e in aud if e.get("eventType") in ("WORKFLOW_STAGE_EVIDENCED", "WORKFLOW_STAGE_NOT_RECORDED")
+             and (e.get("detail") or {}).get("stageKey") in stage_keys]
+    bad = []
+    for e in lines:
+        d = e.get("detail") or {}
+        row = sg.get(d.get("stageKey")) or {}
+        ok = e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" and d.get("recordedBy") == recorder
+        if e.get("eventType") == "WORKFLOW_STAGE_EVIDENCED":
+            ok = ok and (d.get("attributedTo") or None) == row.get("attributedTo") \
+                and (d.get("attributedToKind") or None) == row.get("attributedToKind")
+        if not ok:
+            bad.append((e.get("eventType"), e.get("actor"), e.get("actorType"), d))
+    keyed = {(e.get("detail") or {}).get("stageKey") for e in lines}
+    human = [e.get("eventType") for e in aud if e.get("eventType") in EVIDENCE_EVENTS and e.get("actorType") == "HUMAN"]
+    check(f"{label}: every WORKFLOW_STAGE_EVIDENCED / NOT_RECORDED line for {', '.join(stage_keys)} is audit.engine "
+          f"(SYSTEM, actor engine), recordedBy {recorder}, attributed as the stage row; no evidence line is HUMAN",
+          lines and set(stage_keys) <= keyed and not bad and not human,
+          {"missing": sorted(set(stage_keys) - keyed), "bad": bad[:3], "human": human})
+
+
 def wf_audit(ref):
     st, rows = call("GET", f"/workflow/api/audit/subject?type=WorkflowInstance&id={q(ref)}")
     return rows if st == 200 and isinstance(rows, list) else []
@@ -571,6 +601,8 @@ def main():
         human_fake = [k for k, s in sg.items() if s.get("status") == "COMPLETE" and s.get("completedByType") == "HUMAN"]
         check("A: no stage reads COMPLETE with completedByType HUMAN (no human wrote any stage of this deal)",
               not human_fake, human_fake)
+        evidence_trail_check("A", refA, PRE_APPROVAL_EVIDENCED + [k for k in NOT_RECORDED_GAPS if k in sg],
+                             DECISION_SVC, sg)
         intake_rows = [t for t in stage_items(refA) if t.get("taskType") == "STAGE_INTAKE"]
         check("A: the STAGE_INTAKE row is COMPLETED by the engine (ENGINE_STAGE_CLOSED) on behalf of the router",
               intake_rows and all(engine_closed(t, decA.get("routedBy")) for t in intake_rows),
@@ -674,6 +706,7 @@ def main():
               apr.get("status") == "COMPLETE" and apr.get("completionBasis") == "EVIDENCED"
               and apr.get("attributedTo") == decider and apr.get("attributedToKind") == "HUMAN"
               and apr.get("completedBy") == DECISION_SVC and apr.get("completedByType") == "SYSTEM", apr)
+        evidence_trail_check("D", refA, ["APPROVAL"], DECISION_SVC, sg)
         doc = sg.get("DOCUMENTATION") or {}
         check("D: the cursor is DOCUMENTATION with a fresh declared SLA (slaDueAt = enteredAt + slaHours)",
               (v.get("instance") or {}).get("currentStageKey") == "DOCUMENTATION"
@@ -720,6 +753,7 @@ def main():
         tr = v.get("tracking") or {}
         check("F: LIMIT_SETUP_BOOKING is COMPLETE/EVIDENCED", lsb.get("status") == "COMPLETE"
               and lsb.get("completionBasis") == "EVIDENCED", lsb)
+        evidence_trail_check("F", refA, ["DOCUMENTATION", "LIMIT_SETUP_BOOKING"], DECISION_SVC, sg)
         check("F: the cursor is MONITORING with slaDueAt null, slaBasis NO_SLA, slaBreached false, owner NONE",
               (v.get("instance") or {}).get("currentStageKey") == "MONITORING" and mon.get("slaDueAt") is None
               and mon.get("slaBasis") == "NO_SLA" and mon.get("slaBreached") is False
@@ -743,22 +777,49 @@ def main():
     if section("E", "Forged and fabricated evidence (the Correction): 409 / 403 / 400, nothing closes") and A.get("ref"):
         refA = A["ref"]
         ev0 = len(events(wf_audit(refA), "WORKFLOW_STAGE_EVIDENCED"))
+        # The refusal / reconcile trail (finding 204): every 403/409 stamps exactly one audit.engine
+        # WORKFLOW_EVIDENCE_REFUSED; a 400 RECONCILE_DERIVES_EVIDENCE stamps nothing.
+        refs_e = [r for r in (refA, Z.get("ref")) if r]
+        rf0 = {r: len(events(wf_audit(r), "WORKFLOW_EVIDENCE_REFUSED")) for r in refs_e}
+        rc0 = {r: len(events(wf_audit(r), "WORKFLOW_EVIDENCE_RECONCILED")) for r in refs_e}
+        refused_expected = {r: 0 for r in refs_e}
         st, b = evidence_post(refA, {"act": "CAD_COMPLETED", "evidenceRef": "cad:999999"}, DECISION_SVC)
+        refused_expected[refA] += 1
         check("E: CAD_COMPLETED cad:999999 as decision-service is 409 EVIDENCE_NOT_FOUND",
               st == 409 and msg(b).startswith("EVIDENCE_NOT_FOUND"), f"{st} {msg(b)}")
         if A.get("cad") and Z.get("ref"):
+            # Z is APPROVED with no CAD case of its own: its DOCUMENTATION is OPEN, so this is the one forged CAD post
+            # that reaches an open stage — wrap it in a byte-for-byte before/after (finding 203).
+            zv0 = wf_view(Z["ref"])
+            zs0, zi0 = canon(zv0.get("stages")), canon(stage_items(Z["ref"]))
+            zev0 = len(events(wf_audit(Z["ref"]), "WORKFLOW_STAGE_EVIDENCED"))
+            zdoc0 = stages_of(zv0).get("DOCUMENTATION") or {}
             st, b = evidence_post(Z["ref"], {"act": "CAD_COMPLETED", "evidenceRef": f"cad:{A['cad']}"}, DECISION_SVC)
-            check("E: ANOTHER deal's CAD case is 409 (EVIDENCE_NOT_FOUND on this application)", st == 409,
-                  f"{st} {msg(b)}")
+            refused_expected[Z["ref"]] += 1
+            check("E: precondition — deal Z's DOCUMENTATION is OPEN (not COMPLETE/SKIPPED), so the foreign CAD post "
+                  "could close it", zdoc0.get("status") not in (None, "COMPLETE", "SKIPPED"), zdoc0)
+            check("E: ANOTHER deal's CAD case is 409 EVIDENCE_NOT_FOUND on this application",
+                  st == 409 and msg(b).startswith("EVIDENCE_NOT_FOUND"), f"{st} {msg(b)}")
+            check("E: …and deal Z's stage rows, STAGE_* items and WORKFLOW_STAGE_EVIDENCED count are byte-identical "
+                  "after it",
+                  canon(wf_view(Z["ref"]).get("stages")) == zs0 and canon(stage_items(Z["ref"])) == zi0
+                  and len(events(wf_audit(Z["ref"]), "WORKFLOW_STAGE_EVIDENCED")) == zev0)
+            stgA0, itA0 = canon(wf_view(refA).get("stages")), canon(stage_items(refA))
             st, b = evidence_post(refA, {"act": "CAD_COMPLETED", "evidenceRef": f"cad:{A['cad']}"}, "credit.ops")
-            check("E: the same evidence posted by a human is 403", st == 403, f"{st} {msg(b)}")
-            doc0 = stages_of(wf_view(refA)).get("DOCUMENTATION") or {}
+            refused_expected[refA] += 1
+            check("E: the same evidence posted by a human is 403 (the kind gate), stages and items byte-identical",
+                  st == 403 and canon(wf_view(refA).get("stages")) == stgA0
+                  and canon(stage_items(refA)) == itA0, f"{st} {msg(b)}")
+            # A re-post of deal A's own CAD act at its already-COMPLETE DOCUMENTATION: a closed stage is never
+            # rewritten. The body-field probe on a CLOSING call is M4 (the private workflow the notifier never
+            # reaches). The exact outcome name is not pinned here — only that nothing closed or moved.
             st, b = evidence_post(refA, {"act": "CAD_COMPLETED", "evidenceRef": f"cad:{A['cad']}",
                                          "attributedTo": "mallory"}, DECISION_SVC)
-            doc1 = stages_of(wf_view(refA)).get("DOCUMENTATION") or {}
-            check("E: an attributedTo in the body is ignored (echoed in ignoredFields; the stage keeps the checker)",
-                  st == 200 and "attributedTo" in ((b or {}).get("ignoredFields") or [])
-                  and doc1.get("attributedTo") == doc0.get("attributedTo") != "mallory", f"{st} {b}")
+            check("E: a re-post at the already-COMPLETE DOCUMENTATION is 200 but not EVIDENCED, echoes attributedTo in "
+                  "ignoredFields, and leaves every stage row and STAGE_* item byte-identical",
+                  st == 200 and (b or {}).get("outcome") != "EVIDENCED"
+                  and "attributedTo" in ((b or {}).get("ignoredFields") or [])
+                  and canon(wf_view(refA).get("stages")) == stgA0 and canon(stage_items(refA)) == itA0, f"{st} {b}")
         for ref in [r for r in (refA, Z.get("ref")) if r]:
             stg0, it0 = canon(wf_view(ref).get("stages")), canon(stage_items(ref))
             st, b = call("POST", f"/workflow/api/workflow/evidence/reconcile?ref={q(ref)}&evidenceRef=decision:999999999",
@@ -772,13 +833,84 @@ def main():
                   canon(wf_view(ref).get("stages")) == stg0 and canon(stage_items(ref)) == it0)
         check("E: no WORKFLOW_STAGE_EVIDENCED line was added by any forged / fabricated attempt",
               len(events(wf_audit(refA), "WORKFLOW_STAGE_EVIDENCED")) == ev0)
+        for r in refs_e:
+            aud = wf_audit(r)
+            new_rf = events(aud, "WORKFLOW_EVIDENCE_REFUSED")[rf0[r]:]
+            check(f"E: exactly one WORKFLOW_EVIDENCE_REFUSED line per 403/409 ({refused_expected[r]} on {r}), each "
+                  f"audit.engine (actorType SYSTEM) carrying detail.httpStatus 403/409; the 400 reconciles added no "
+                  f"REFUSED and no RECONCILED line",
+                  len(new_rf) == refused_expected[r]
+                  and all(e.get("actorType") == "SYSTEM" and (e.get("detail") or {}).get("httpStatus") in (403, 409)
+                          for e in new_rf)
+                  and len(events(aud, "WORKFLOW_EVIDENCE_RECONCILED")) == rc0[r],
+                  [(e.get("actorType"), (e.get("detail") or {}).get("httpStatus")) for e in new_rf])
+        # Engine-side forgeries of the CONSEQUENTIAL acts (finding 202), on a fresh PENDING deal whose APPROVAL is
+        # open: a DECIDED naming a pending / fabricated / foreign id, a non-owner SERVICE, and a WITHDRAWN on a live
+        # deal. Every one is refused and nothing closes or ends.
+        _, refP, _ = new_deal("EP")
+        st, decP = route(refP)
+        decP = must(st, decP, "route deal EP")
+        vP0 = wf_view(refP)
+        check("E: precondition — the pending deal's APPROVAL is IN_PROGRESS and its instance ACTIVE",
+              (stages_of(vP0).get("APPROVAL") or {}).get("status") == "IN_PROGRESS"
+              and (vP0.get("instance") or {}).get("status") == "ACTIVE", vP0.get("instance"))
+        stgP, itP, insP = canon(vP0.get("stages")), canon(stage_items(refP)), canon(vP0.get("instance"))
+        audP = wf_audit(refP)
+        evP, rfP = len(events(audP, "WORKFLOW_STAGE_EVIDENCED")), len(events(audP, "WORKFLOW_EVIDENCE_REFUSED"))
+        dref = f"decision:{decP['id']}"
+        probes = [
+            ("DECIDED naming the PENDING id", {"act": "CREDIT_DECISION_DECIDED", "evidenceRef": dref},
+             DECISION_SVC, 409, "EVIDENCE_NOT_FOUND"),
+            ("DECIDED naming a fabricated id", {"act": "CREDIT_DECISION_DECIDED", "evidenceRef": "decision:999999999"},
+             DECISION_SVC, 409, "EVIDENCE_NOT_FOUND"),
+            ("DECIDED as system.origination-service (a SERVICE, not the act's owner)",
+             {"act": "CREDIT_DECISION_DECIDED", "evidenceRef": dref}, ORIGINATION_SVC, 403, "not that act's owner"),
+            ("DECIDED as system.risk-service (a SERVICE, not the act's owner)",
+             {"act": "CREDIT_DECISION_DECIDED", "evidenceRef": dref}, RISK_SVC, 403, "not that act's owner"),
+            ("APPLICATION_WITHDRAWN on a live PENDING deal",
+             {"act": "APPLICATION_WITHDRAWN", "evidenceRef": f"application:{refP}"},
+             ORIGINATION_SVC, 409, "EVIDENCE_NOT_FOUND"),
+            ("APPLICATION_WITHDRAWN as system.decision-service (not the act's owner)",
+             {"act": "APPLICATION_WITHDRAWN", "evidenceRef": f"application:{refP}"}, DECISION_SVC, 403,
+             "not that act's owner"),
+        ]
+        if Z.get("dec"):
+            probes.insert(1, ("DECIDED naming ANOTHER deal's DECIDED APPROVE id",
+                              {"act": "CREDIT_DECISION_DECIDED", "evidenceRef": f"decision:{Z['dec']['id']}"},
+                              DECISION_SVC, 409, "EVIDENCE_NOT_FOUND"))
+        for what, body, actor, code, needle in probes:
+            st, b = evidence_post(refP, body, actor)
+            ok = st == code and (msg(b).startswith(needle) if code == 409 else needle in msg(b))
+            check(f"E: {what} is {code} ({needle})", ok, f"{st} {msg(b)}")
+        vP1 = wf_view(refP)
+        audP1 = wf_audit(refP)
+        check("E: on the pending deal every stage row, STAGE_* item and the instance row are byte-identical — APPROVAL "
+              "still IN_PROGRESS, the instance still ACTIVE",
+              canon(vP1.get("stages")) == stgP and canon(stage_items(refP)) == itP
+              and canon(vP1.get("instance")) == insP
+              and (stages_of(vP1).get("APPROVAL") or {}).get("status") == "IN_PROGRESS"
+              and (vP1.get("instance") or {}).get("status") == "ACTIVE", vP1.get("instance"))
+        newP = events(audP1, "WORKFLOW_EVIDENCE_REFUSED")[rfP:]
+        check("E: no WORKFLOW_STAGE_EVIDENCED line was added on the pending deal; one SYSTEM WORKFLOW_EVIDENCE_REFUSED "
+              "line per probe",
+              len(events(audP1, "WORKFLOW_STAGE_EVIDENCED")) == evP and len(newP) == len(probes)
+              and all(e.get("actorType") == "SYSTEM" for e in newP),
+              (len(newP), len(probes), [e.get("actorType") for e in newP]))
+        hP = history(refP)
+        check("E: …and the pending decision itself is unchanged (still PENDING_APPROVAL, the same id)",
+              any(h.get("id") == decP["id"] and h.get("status") == "PENDING_APPROVAL" for h in hP), hP)
         _, refU, _ = new_deal("U", rate=False, price=False)
         stg0, it0 = canon(wf_view(refU).get("stages")), canon(stage_items(refU))
+        rcU0 = len(events(wf_audit(refU), "WORKFLOW_EVIDENCE_RECONCILED"))
         st, b = call("POST", f"/workflow/api/workflow/evidence/reconcile?ref={q(refU)}", actor="credit.ops")
         check("E: reconcile WITHOUT an evidenceRef on an un-routed deal closes nothing either (stages and items "
-              "byte-identical)",
-              st == 200 and (b or {}).get("stagesEvidenced") in (0, None) and canon(wf_view(refU).get("stages")) == stg0
+              "byte-identical) — it examined the one instance and swallowed no failure",
+              st == 200 and (b or {}).get("stagesEvidenced") in (0, None) and (b or {}).get("failures") == []
+              and (b or {}).get("examined") == 1 and canon(wf_view(refU).get("stages")) == stg0
               and canon(stage_items(refU)) == it0, f"{st} {b}")
+        rcU = events(wf_audit(refU), "WORKFLOW_EVIDENCE_RECONCILED")
+        check("E: the reconcile stamped one WORKFLOW_EVIDENCE_RECONCILED line, audit.engine (actorType SYSTEM)",
+              len(rcU) == rcU0 + 1 and rcU[-1].get("actorType") == "SYSTEM", [e.get("actorType") for e in rcU])
 
     # ---------------------------------------------------------------- G. REFER rework
     if section("G", "REFER rework (Correction #3): RETURNED, editable, re-route PENDING_APPROVAL") and stack:
@@ -955,11 +1087,19 @@ def main():
             check("L: workflow reconcile finds every old act STALE_EVIDENCE: nothing re-closes and the cursor stays at "
                   "the re-entered INTAKE",
                   st == 200 and ((rep or {}).get("stale") or 0) > 0 and (rep or {}).get("stagesEvidenced") in (0, None)
+                  and (rep or {}).get("failures") == [] and (rep or {}).get("examined") == 1
                   and (v.get("instance") or {}).get("currentStageKey") == "INTAKE"
                   and len(events(wf_audit(refA), "WORKFLOW_STAGE_EVIDENCED")) == ev0, f"{st} {rep}")
             st, rep2 = call("POST", f"/workflow/api/workflow/evidence/reconcile?ref={q(refA)}", actor="credit.ops")
-            check("L: a second workflow reconcile changes 0", st == 200 and (rep2 or {}).get("changed") == 0,
-                  f"{st} {rep2}")
+            check("L: a second workflow reconcile changes 0 — it examined the one instance and swallowed no failure",
+                  st == 200 and (rep2 or {}).get("changed") == 0 and (rep2 or {}).get("failures") == []
+                  and (rep2 or {}).get("examined") == 1, f"{st} {rep2}")
+            rcA = events(wf_audit(refA), "WORKFLOW_EVIDENCE_RECONCILED")
+            check("L: the workflow reconciles are stamped audit.engine WORKFLOW_EVIDENCE_RECONCILED (actorType SYSTEM), "
+                  "and the newest line's detail.changed equals the report's",
+                  len(rcA) >= 2 and all(e.get("actorType") == "SYSTEM" for e in rcA[-2:])
+                  and (rcA[-1].get("detail") or {}).get("changed") == (rep2 or {}).get("changed"),
+                  [(e.get("actorType"), e.get("detail")) for e in rcA[-2:]])
 
     # ---------------------------------------------------------------- M. private boots
     if section("M", "Private boots on OS-assigned ports: dead decision 502, WITHDRAW_ONLY against a stub, the "
@@ -1107,7 +1247,40 @@ def private_boots():
                   st == 200 and (b or {}).get("status") == "WITHDRAWN" and post
                   and post[0]["actor"] == ORIGINATION_SVC, f"{st} {msg(b)} {stub.calls[n0:]}")
             check("M2: the PATCH response carries X-Helix-Lifecycle (workflow unreachable → FAILED; decision → the "
-                  "stub's outcome)", "workflow=" in hdr and "decision=CLOSED" in hdr, hdr)
+                  "stub's outcome)", "workflow=FAILED" in hdr and "decision=CLOSED" in hdr, hdr)
+            sf = events(orig_audit(refB, base=base), "LIFECYCLE_SYNC_FAILED")
+            check("M2: the unreachable workflow is LOUD: exactly one LIFECYCLE_SYNC_FAILED line on the private "
+                  "origination's Application trail, audit.engine (SYSTEM), target workflow-service, act "
+                  "APPLICATION_WITHDRAWN — and none for the decision-service that answered",
+                  len(sf) == 1 and sf[0].get("actorType") == "SYSTEM"
+                  and (sf[0].get("detail") or {}).get("target") == "workflow-service"
+                  and (sf[0].get("detail") or {}).get("act") == "APPLICATION_WITHDRAWN", sf)
+            # The DECISION half of both write guards, on its own (finding 201): an INTAKE row (structure-editable,
+            # basis ORIGINATION — the status half lets every write through) whose decision history holds a PENDING
+            # route. This is the deal whose status sync failed (LIFECYCLE_SYNC_FAILED, or the kill switch off):
+            # only the decision read can refuse here.
+            st, a = create_private_app(base, cp, "H")
+            refH = (a or {}).get("reference")
+            stub.history[refH] = [hist_row(7301, "PENDING_APPROVAL")]
+            trip0 = status_triple(app(refH, base=base))
+            check("M2/201: precondition — the decision-half fixture is INTAKE, basis ORIGINATION (the status half "
+                  "would let every write through)", st == 200 and trip0[:2] == ("INTAKE", "ORIGINATION"), trip0)
+            st, b = call("POST", f"/api/applications/{refH}/facilities",
+                         {"facilityType": "WORKING_CAPITAL", "amount": 1_000_000, "currency": "INR", "tenorMonths": 12,
+                          "purpose": "decision-half lock probe"}, actor="rm.user", base=base)
+            check("M2/201: a facility add is 409 STRUCTURE_LOCKED from the decision read alone — credit decision #7301 "
+                  "(PENDING_APPROVAL, routed exposure …)",
+                  st == 409 and msg(b).startswith("STRUCTURE_LOCKED")
+                  and "credit decision #7301 (PENDING_APPROVAL, routed exposure " in msg(b), f"{st} {msg(b)}")
+            st, b = call("POST", f"/api/applications/{refH}/spread", SPREAD, actor="analyst.user", base=base)
+            check("M2/201: a spread write is 409 FINANCIALS_LOCKED naming #7301 from the decision read alone",
+                  st == 409 and msg(b).startswith("FINANCIALS_LOCKED") and "#7301" in msg(b), f"{st} {msg(b)}")
+            st, lk = call("GET", f"/api/applications/{q(refH)}/locks", base=base)
+            check("M2/201: /locks reports both locked, basis DECISION, naming #7301",
+                  st == 200 and lk.get("structureLocked") is True and lk.get("financialsLocked") is True
+                  and lk.get("basis") == "DECISION" and "#7301" in str(lk.get("reasons")), f"{st} {lk}")
+            check("M2/201: …and the status, basis and decision id are unchanged by the refusals",
+                  status_triple(app(refH, base=base)) == trip0, status_triple(app(refH, base=base)))
             st, a = create_private_app(base, cp, "C")
             refC = (a or {}).get("reference")
             stub.history[refC] = [hist_row(7002, "DECIDED", "APPROVE", decided_by="credit.officer")]
@@ -1221,6 +1394,42 @@ def private_boots():
                       and tr.get("gapStageKey") == "PRICING" and "PRICING" in str(own.get("reason") or tr.get("gapReason")),
                       tr)
             stop(p4)
+            # ---- M5: body fields on a CLOSING call (finding 203) ----------------------------------------------
+            # The stack's notifier closes every stage before the suite can post, so a closing call with body
+            # fields is only observable on a private workflow decision-service never reaches. Catch-up
+            # NOT_RECORDED (the stack's mode) so the DECIDED act lands on an open APPROVAL.
+            w5dir = os.path.join(work, "wf5")
+            os.makedirs(w5dir)
+            env5 = dict(env4, HELIX_WORKFLOW_EVIDENCE_CATCH_UP="NOT_RECORDED")
+            p5, w5, log5 = boot("workflow-service", env5, w5dir)
+            procs.append(p5)
+            check("M5: a second private workflow-service (catch-up NOT_RECORDED, own data dir) came up", w5 is not None,
+                  log5)
+            if w5:
+                st, b = evidence_post(refW, {"act": "CREDIT_DECISION_ROUTED", "evidenceRef": f"decision:{decW['id']}"},
+                                      DECISION_SVC, base=w5)
+                apr0 = stages_of(wf_view(refW, base=w5)).get("APPROVAL") or {}
+                check("M5: precondition — ROUTED is EVIDENCED and APPROVAL is IN_PROGRESS on the private workflow",
+                      st == 200 and (b or {}).get("outcome") == "EVIDENCED" and apr0.get("status") == "IN_PROGRESS",
+                      f"{st} {b} {apr0}")
+                st, finW, deciderW, _ = decide(refW, decW, "APPROVE", "Lifecycle coherence M5.")
+                must(st, finW, "approve deal W on the stack")
+                st, b = evidence_post(refW, {"act": "CREDIT_DECISION_DECIDED", "evidenceRef": f"decision:{decW['id']}",
+                                             "attributedTo": "mallory", "outcome": "DECLINE"}, DECISION_SVC, base=w5)
+                v5 = wf_view(refW, base=w5)
+                apr = stages_of(v5).get("APPROVAL") or {}
+                check("M5: a CLOSING DECIDED carrying {attributedTo: mallory, outcome: DECLINE} is 200 EVIDENCED and "
+                      "echoes both in ignoredFields",
+                      st == 200 and (b or {}).get("outcome") == "EVIDENCED"
+                      and {"attributedTo", "outcome"} <= set((b or {}).get("ignoredFields") or []), f"{st} {b}")
+                check("M5: APPROVAL closes COMPLETE/EVIDENCED attributed to the real decider (HUMAN), never mallory, and "
+                      "the instance follows the decision history (ACTIVE, not DECLINED)",
+                      apr.get("status") == "COMPLETE" and apr.get("completionBasis") == "EVIDENCED"
+                      and apr.get("attributedTo") == deciderW and deciderW != "mallory"
+                      and apr.get("attributedToKind") == "HUMAN"
+                      and (v5.get("instance") or {}).get("status") == "ACTIVE",
+                      (deciderW, apr, v5.get("instance")))
+            stop(p5)
     finally:
         for p in procs:
             stop(p)
