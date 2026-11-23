@@ -15,7 +15,8 @@ The binding Correction (REVIEW-ASSESSMENT (i)#1), asserted directly:
 
 Sections (plan §10.1): A route · B lock texts · C forged lifecycle (literal) · D decide APPROVE · E forged and
 fabricated evidence · F CAD -> limits, SME · G REFER rework · H DECLINE · I WITHDRAWN while pending · J fail-loud ·
-K committee · L reconcile and staleness · M private boots · N ADMIN audit kind · O queue truth · P safety contract.
+K committee · L reconcile and staleness · M private boots (incl. the ADMIN audit kind, M1/N) · N typed PATCH
+refused on the shared stack · O queue truth · P safety contract.
 
 Runs on the run-all.sh stack (the SHIPPED status-PATCH mode WITHDRAW_ONLY since P0-2c — run-all.sh no longer
 exports ADMIN; HELIX_WORKFLOW_EVIDENCE_CATCH_UP=NOT_RECORDED). On the shared stack a typed non-WITHDRAWN status
