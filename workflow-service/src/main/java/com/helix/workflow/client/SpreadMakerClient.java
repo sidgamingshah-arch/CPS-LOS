@@ -141,6 +141,29 @@ public class SpreadMakerClient {
         return Optional.of(new SpreadMakers(versionNo, maker, source, overrideAuthors));
     }
 
+    // ------------------------------------------------------------------ lifecycle evidence reads (§5.4)
+
+    /**
+     * The application's spread-version timeline (oldest first), as origination records it: each version's
+     * {@code versionNo / createdBy / createdAt / confirmedBy / confirmedAt}. Empty on a 404 (no such
+     * application) or when no version exists; a 502 {@link com.helix.common.web.ApiException} otherwise. The
+     * evidence path calls this OUTSIDE any transaction.
+     */
+    public java.util.List<JsonNode> spreadVersions(String reference) {
+        return DecisionEvidenceClient.list("origination-service", "the spread versions of " + reference,
+                () -> origination.get().uri("/api/applications/{ref}/spread/versions", reference)
+                        .retrieve().body(JsonNode.class));
+    }
+
+    /**
+     * The application as origination records it (status, jurisdiction, segment, counterpartyId, and the
+     * lifecycle columns when origination carries them). Null on a 404; a 502 otherwise.
+     */
+    public JsonNode application(String reference) {
+        return DecisionEvidenceClient.one("origination-service", "application " + reference,
+                () -> origination.get().uri("/api/applications/{ref}", reference).retrieve().body(JsonNode.class));
+    }
+
     private static String text(JsonNode n) {
         if (n == null || n.isMissingNode() || n.isNull()) return null;
         String s = n.asText();

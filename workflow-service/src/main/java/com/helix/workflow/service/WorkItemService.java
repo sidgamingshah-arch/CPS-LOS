@@ -461,6 +461,86 @@ public class WorkItemService {
         return out;
     }
 
+    /** Marker written on a stage-entry row the ENGINE closed because its stage closed (LIFECYCLE-PLAN §5.5). */
+    public static final String ENGINE_STAGE_CLOSED_PATH = "ENGINE_STAGE_CLOSED";
+    /** The principal the engine records as the closer of its own stage-entry rows. */
+    public static final String ENGINE_PRINCIPAL = "system.workflow-service";
+
+    /**
+     * ENGINE-OWNED STAGE ROWS CLOSE WHEN THEIR STAGE CLOSES, by any path (graft 4). Closes the open
+     * {@code STAGE_<stageKey>} entry rows the engine minted for this deal ({@code payload.source ==
+     * WORKFLOW_STAGE_ENTRY}), in the CALLER's transaction (same module, same DB; no REQUIRES_NEW).
+     * {@code stageKey == null} closes every open stage-entry row of the deal (an instance that ended).
+     *
+     * <p>{@code completedBy} is {@value #ENGINE_PRINCIPAL} (SYSTEM), {@code onBehalfOf} the human who acted
+     * (or the attributed human; the recorder when none is named). Idempotent with {@link #mirrorClose}:
+     * whichever runs second finds nothing open.</p>
+     *
+     * @param closeAs COMPLETED for a stage that COMPLETED, WITHDRAWN for a skip or an ended instance
+     * @return the rows closed (empty when none was open)
+     */
+    @Transactional
+    public List<WorkItem> closeEngineStageRows(String applicationReference, String stageKey, String closeAs,
+                                               String onBehalfOf, String domainAct, String stageCompletionBasis) {
+        List<WorkItem> out = new ArrayList<>();
+        if (blank(applicationReference)) return out;
+        String as = MIRROR_CLOSE_AS.contains(closeAs) ? closeAs : "COMPLETED";
+        for (WorkItem w : items.findBySubjectTypeAndSubjectRefOrderByIdDesc("WorkflowInstance", applicationReference)) {
+            if (!OPEN_STATES.contains(w.getStatus())) continue;
+            if (w.getTaskType() == null || !w.getTaskType().startsWith("STAGE_")) continue;
+            if (stageKey != null && !w.getTaskType().equals("STAGE_" + stageKey)) continue;
+            Object source = w.getPayload() == null ? null : w.getPayload().get("source");
+            if (!STAGE_ENTRY_SOURCE.equals(source)) continue;
+            out.add(closeAsEngine(w, as, blank(onBehalfOf) ? ENGINE_PRINCIPAL : onBehalfOf, domainAct,
+                    stageCompletionBasis));
+        }
+        return out;
+    }
+
+    private WorkItem closeAsEngine(WorkItem wi, String closeAs, String onBehalfOf, String domainAct, String basis) {
+        Instant now = Instant.now();
+        if (wi.getDueAt() != null && now.isAfter(wi.getDueAt())) {
+            wi.setSlaBreached(true);
+        }
+        String priorStatus = wi.getStatus();
+        String priorAssignee = wi.getAssignee();
+        boolean completed = "COMPLETED".equals(closeAs);
+        wi.setStatus(closeAs);
+        Map<String, Object> p = new LinkedHashMap<>(wi.getPayload() == null ? Map.of() : wi.getPayload());
+        p.put("completedBy", ENGINE_PRINCIPAL);
+        p.put("onBehalfOf", onBehalfOf);
+        p.put("domainAct", str(domainAct));
+        p.put("completionPath", ENGINE_STAGE_CLOSED_PATH);
+        p.put("stageCompletionBasis", str(basis));
+        p.put("closedAt", now.toString());
+        wi.setPayload(p);
+        WorkItem saved = items.save(wi);
+        appendEvent(saved.getTaskRef(), closeAs, ENGINE_PRINCIPAL, "SYSTEM",
+                "%s with its stage on behalf of %s (%s, %s)".formatted(completed ? "Closed" : "Withdrawn",
+                        onBehalfOf, blank(domainAct) ? "stage closed" : domainAct, str(basis)));
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("subjectRef", str(wi.getSubjectRef()));
+        detail.put("dedupeKey", str(wi.getDedupeKey()));
+        detail.put("completedBy", ENGINE_PRINCIPAL);
+        detail.put("onBehalfOf", onBehalfOf);
+        detail.put("domainAct", str(domainAct));
+        detail.put("completionPath", ENGINE_STAGE_CLOSED_PATH);
+        detail.put("stageCompletionBasis", str(basis));
+        detail.put("priorStatus", str(priorStatus));
+        detail.put("priorAssignee", str(priorAssignee));
+        stampActed("SYSTEM", ENGINE_PRINCIPAL, completed ? "TASK_COMPLETED" : "TASK_WITHDRAWN", "WorkItem",
+                saved.getTaskRef(), "%s %s for %s: its stage closed (%s), on behalf of %s".formatted(
+                        completed ? "Completed" : "Withdrew", wi.getTaskType(), wi.getSubjectRef(), str(basis),
+                        onBehalfOf), detail);
+        return saved;
+    }
+
+    /** Every work item of a deal (stage rows, DEC: and CAD: mirrors), oldest first, for the owner verdict. */
+    @Transactional(readOnly = true)
+    public List<WorkItem> forDeal(String applicationReference) {
+        return items.findBySubjectRefOrderByIdAsc(applicationReference);
+    }
+
     private WorkItem closeAsMirror(WorkItem wi, String closeAs, String actor, MirrorCloseRequest req) {
         Instant now = Instant.now();
         if (wi.getDueAt() != null && now.isAfter(wi.getDueAt())) {
