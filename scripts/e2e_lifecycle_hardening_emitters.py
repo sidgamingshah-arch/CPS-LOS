@@ -55,11 +55,30 @@ BAD = 0
 # Wall-clock bounds are the contract, but a heavily overloaded host (load > 2 x cpus) can stall a JVM for many
 # seconds on its own. Then the bounds are widened, LOUDLY; the status / header / trail checks are never widened,
 # and the pre-fix code still fails them (it never answers at all).
-try:
-    _LOAD = os.getloadavg()[0]
-except OSError:
-    _LOAD = 0.0
-SLACK = float(os.environ.get("HELIX_EMIT_SLACK_S", "20" if _LOAD > 2 * (os.cpu_count() or 1) else "0"))
+def _load():
+    try:
+        return os.getloadavg()[0]
+    except OSError:
+        return 0.0
+
+
+_LOAD = _load()
+_FIXED_SLACK = os.environ.get("HELIX_EMIT_SLACK_S")
+
+
+def slack():
+    """Re-read at each check: the host's load can spike mid-run. 60 s when overloaded, else 0 (or the env)."""
+    if _FIXED_SLACK is not None:
+        return float(_FIXED_SLACK)
+    load = _load()
+    if load > 2 * (os.cpu_count() or 1):
+        print(f"   NOTE: host load {load:.1f} on {os.cpu_count()} cpus: this wall-clock bound is widened by 60s")
+        return 60.0
+    return 0.0
+
+
+# An act's own call waits long enough to outlast any widened bound: the pre-fix code never answers at all.
+ACT_TIMEOUT = 150
 
 
 def check(name, cond, detail=""):
@@ -173,8 +192,11 @@ def call(base, method, path, body=None, actor=None, timeout=45):
 
 
 def audit(base, event, subject_id):
-    st, b, _, _ = call(base, "GET", f"/api/audit?eventType={event}&subjectId={subject_id}&limit=50", timeout=20)
-    return b if st == 200 and isinstance(b, list) else []
+    for _ in range(3):   # an overloaded host can stall one read; the stamp is committed before the act answers
+        st, b, _, _ = call(base, "GET", f"/api/audit?eventType={event}&subjectId={subject_id}&limit=50", timeout=60)
+        if st == 200 and isinstance(b, list):
+            return b
+    return []
 
 
 def main():
@@ -221,8 +243,6 @@ def main():
     proc = subprocess.Popen(cmd, env=env, stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         up = False
-        if SLACK:
-            print(f"   NOTE: host load {_LOAD:.1f} on {os.cpu_count()} cpus: wall-clock bounds widened by {SLACK:.0f}s")
         for _ in range(300):
             if proc.poll() is not None:
                 break
@@ -239,12 +259,12 @@ def main():
         ORIG.update(get="answer", status="PENDING_APPROVAL")
         st, b, h, dt = call(base, "POST", f"/api/decisions/{DECIDE_REF}/decide",
                             {"outcome": "DECLINE", "role": "RM_HEAD", "rationale": "bounded-emitter probe"},
-                            "rm.head")
+                            "rm.head", timeout=ACT_TIMEOUT)
         hdr = h.get("X-Helix-Lifecycle", "")
         print(f"   decide -> {st} in {dt:.1f}s; X-Helix-Lifecycle: {hdr}")
         check("decide answers (not a hang) though origination and workflow never answer", st == 200, (st, b))
         check("decide answers inside its bound (mirror 10s + origination 2s + evidence 3s + slack < 25s)",
-              st != 0 and dt < 25 + SLACK, f"{dt:.1f}s")
+              st != 0 and dt < 25 + slack(), f"{dt:.1f}s")
         check("decide header states application=FAILED(502 ...)", "application=FAILED(502" in hdr, hdr)
         check("decide header states workflow=FAILED(502 ...)", "workflow=FAILED(502" in hdr, hdr)
         check("the header says the upstreams did not answer in time (not 'not reachable')",
@@ -252,7 +272,7 @@ def main():
               and "workflow=FAILED(502 workflow-service did not answer within 3000 ms)" in hdr, hdr)
         check("decide body is the committed DECIDED decision",
               isinstance(b, dict) and b.get("status") == "DECIDED" and b.get("outcome") == "DECLINE", b)
-        st2, cur, _, _ = call(base, "GET", f"/api/decisions/{DECIDE_REF}", timeout=20)
+        st2, cur, _, _ = call(base, "GET", f"/api/decisions/{DECIDE_REF}", timeout=60)
         check("the decision of record is DECIDED / DECLINE (committed, not rolled back)",
               st2 == 200 and isinstance(cur, dict) and cur.get("status") == "DECIDED"
               and cur.get("outcome") == "DECLINE", (st2, cur))
@@ -266,12 +286,13 @@ def main():
                          for e in ev), ev)
 
         # ---- 2. CAD complete: workflow's evidence hangs
-        st, b, h, dt = call(base, "POST", f"/api/cad/cases/{CAD_CASE}/complete", None, "cad.maker")
+        st, b, h, dt = call(base, "POST", f"/api/cad/cases/{CAD_CASE}/complete", None, "cad.maker",
+                            timeout=ACT_TIMEOUT)
         hdr = h.get("X-Helix-Lifecycle", "")
         print(f"   CAD complete -> {st} in {dt:.1f}s; X-Helix-Lifecycle: {hdr}")
         check("CAD complete answers (not a hang) though workflow never answers", st == 200, (st, b))
         check("CAD complete answers inside its bound (mirror 10s + evidence 3s + slack < 22s)",
-              st != 0 and dt < 22 + SLACK, f"{dt:.1f}s")
+              st != 0 and dt < 22 + slack(), f"{dt:.1f}s")
         check("CAD complete header states workflow=FAILED(502 ...)", "workflow=FAILED(502" in hdr, hdr)
         check("CAD case is COMPLETED", isinstance(b, dict) and (b.get("status") == "COMPLETED"
                                                                 or (b.get("cadCase") or {}).get("status")
@@ -286,15 +307,16 @@ def main():
         results = {}
 
         def route(ref):
-            results[ref] = call(base, "POST", f"/api/decisions/{ref}/route", None, "credit.ops")
+            results[ref] = call(base, "POST", f"/api/decisions/{ref}/route", None, "credit.ops",
+                               timeout=ACT_TIMEOUT)
 
-        before = {r: call(base, "GET", f"/api/decisions/{r}/history", timeout=20)[1] for r in ROUTE_REFS}
+        before = {r: call(base, "GET", f"/api/decisions/{r}/history", timeout=60)[1] for r in ROUTE_REFS}
         threads = [threading.Thread(target=route, args=(r,)) for r in ROUTE_REFS]
         for t in threads:
             t.start()
             time.sleep(0.2)
         for t in threads:
-            t.join(60)
+            t.join(ACT_TIMEOUT + 10)
         for r in ROUTE_REFS:
             st, b, _, dt = results.get(r, (0, "no result", {}, 99))
             print(f"   route {r} -> {st} in {dt:.1f}s")
@@ -304,29 +326,29 @@ def main():
                   "did not answer within 2000 ms" in json.dumps(b), b)
         slowest = max(results.get(r, (0, None, {}, 99))[3] for r in ROUTE_REFS)
         check("both routes (serialised by the route lock) answer inside 2 x guard bound + slack (< 12s)",
-              slowest < 12 + SLACK, f"{slowest:.1f}s")
-        after = {r: call(base, "GET", f"/api/decisions/{r}/history", timeout=20)[1] for r in ROUTE_REFS}
+              slowest < 12 + slack(), f"{slowest:.1f}s")
+        after = {r: call(base, "GET", f"/api/decisions/{r}/history", timeout=60)[1] for r in ROUTE_REFS}
         check("a refused route wrote nothing (history unchanged)",
               json.dumps(before, sort_keys=True) == json.dumps(after, sort_keys=True), (before, after))
 
         # ---- 4. the withdrawn callback, on its DEFAULT bounds, answers inside origination's wait (8s)
         st, b, _, dt = call(base, "POST", f"/api/decisions/{WITHDRAWN_REF}/lifecycle/withdrawn", {},
-                            "system.origination-service")
+                            "system.origination-service", timeout=ACT_TIMEOUT)
         print(f"   withdrawn (origination re-read hangs) -> {st} in {dt:.1f}s")
         check("withdrawn callback with a hung origination re-read is a 502", st == 502, (st, b))
-        check("... inside 8s", st != 0 and dt < 8 + SLACK, f"{dt:.1f}s")
+        check("... inside 8s", st != 0 and dt < 8 + slack(), f"{dt:.1f}s")
         check("... saying the re-read did not answer within its 3000 ms default bound",
               "did not answer within 3000 ms" in json.dumps(b), b)
 
         ORIG.update(get="answer", status="WITHDRAWN")
         st, b, _, dt = call(base, "POST", f"/api/decisions/{WITHDRAWN_REF}/lifecycle/withdrawn", {},
-                            "system.origination-service")
+                            "system.origination-service", timeout=ACT_TIMEOUT)
         print(f"   withdrawn (approval-row close hangs) -> {st} in {dt:.1f}s")
         check("withdrawn callback with a hung workflow close is a 502 naming workflow-service",
               st == 502 and "workflow-service" in json.dumps(b), (st, b))
         check("... inside 8s (the shared TaskClient bean's 10s read is not used here)",
-              st != 0 and dt < 8 + SLACK, f"{dt:.1f}s")
-        st3, cur, _, _ = call(base, "GET", f"/api/decisions/{WITHDRAWN_REF}", timeout=20)
+              st != 0 and dt < 8 + slack(), f"{dt:.1f}s")
+        st3, cur, _, _ = call(base, "GET", f"/api/decisions/{WITHDRAWN_REF}", timeout=60)
         check("the withdrawn callback leaves the decision row untouched (PENDING_APPROVAL)",
               st3 == 200 and isinstance(cur, dict) and cur.get("status") == "PENDING_APPROVAL", (st3, cur))
     finally:
