@@ -17,7 +17,8 @@ import java.util.Map;
  * <ol>
  *   <li>{@code NOT_TRACKED}: the tracker does not follow the deal's evidence; no owner is chosen.</li>
  *   <li>{@code CLOSED}: the instance has ended.</li>
- *   <li>{@code LIVE_GATE}: a live approval gate on the cursor; the open {@code DEC:} row names the owner.</li>
+ *   <li>{@code LIVE_GATE}: a live approval gate on the cursor, always with its tally ({@code gate {mode, quorum,
+ *       votesCast, approvals, dissents}}); the open {@code DEC:} row names the owner, else the stage queueKey.</li>
  *   <li>{@code DOMAIN_ROW}: an open domain mirror row for the cursor's role (APPROVAL: CREDIT_DECISION_APPROVAL,
  *       DOCUMENTATION: CAD_DOCUMENTATION).</li>
  *   <li>{@code STAGE_ROW}: an open {@code STAGE_<cursor>} row: its assignee, else its queue.</li>
@@ -58,9 +59,19 @@ public final class OwnerVerdict {
         }
         String role = cursor.getLifecycleRole();
         WorkItem dec = open(items, DECISION_TASK, null);
-        if (gate != null && cursor.getApprovalQuorum() != null && "IN_PROGRESS".equals(cursor.getStatus())
-                && dec != null) {
-            fill(o, "LIVE_GATE", dec, "from the open approval item (" + dec.getDedupeKey() + ") on a live approval gate");
+        if (gate != null && cursor.getApprovalQuorum() != null && "IN_PROGRESS".equals(cursor.getStatus())) {
+            // A live gate is ALWAYS the verdict, with its tally: the open DEC: row names the owner, else the
+            // stage's own approval queue (a mirror-create failure must not drop the gate from the verdict).
+            if (dec != null) {
+                fill(o, "LIVE_GATE", dec, "from the open approval item (" + dec.getDedupeKey() + ") on a live approval gate");
+            } else {
+                o.put("basis", "LIVE_GATE");
+                o.put("assignee", null);
+                o.put("queueKey", cursor.getQueueKey());
+                o.put("reason", (cursor.getQueueKey() == null || cursor.getQueueKey().isBlank()
+                        ? "stage " + cursor.getStageKey() + " declares no queueKey"
+                        : cursor.getQueueKey()) + ", a live approval gate with no open approval item");
+            }
             o.put("gate", gate);
             return o;
         }

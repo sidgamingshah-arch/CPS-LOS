@@ -1,7 +1,9 @@
 package com.helix.workflow.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.actor.PrincipalKind;
+import com.helix.common.audit.AuditEvent;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
@@ -44,12 +46,16 @@ import java.util.Set;
  *
  * <h2>Order of operations (the binding Correction)</h2>
  * <ol>
- *   <li>Kind gate: the caller is a SERVICE principal AND the act's owner, else 403 (stamped).</li>
+ *   <li>Kind gate FIRST: the caller is a SERVICE principal that owns an act, else 403 (stamped); then the body
+ *       must be a JSON object (400), the kill switch is read, the act is parsed, and the caller must own THAT
+ *       act (403).</li>
  *   <li>Re-fetch the act OUTSIDE any transaction: an upstream outage is 502 with nothing changed; a ref that
  *       does not resolve to that act on this application is 409 {@code EVIDENCE_NOT_FOUND} (stamped).</li>
- *   <li>Materialise a missing instance (its own short transaction, as {@code ensureInstance} does).</li>
- *   <li>Fetch the catch-up evidence for the open stages before the act's stage, still outside any transaction.</li>
- *   <li>Apply in ONE short {@link TransactionTemplate} that re-reads the instance.</li>
+ *   <li>Fetch the catch-up evidence for the open stages before the act's stage (from the pack when the
+ *       instance does not exist yet), and the assignment masters, still outside any transaction: a 502 here
+ *       writes nothing, not even the instance.</li>
+ *   <li>Apply in ONE short {@link TransactionTemplate} (pinned to the master snapshot, so no HTTP call is made
+ *       inside it) that materialises a missing instance and re-reads it.</li>
  * </ol>
  *
  * <p>{@code completedBy} is always the recorder ({@code completedByType SYSTEM}); {@code attributedTo} /
@@ -96,7 +102,11 @@ public class EvidenceService {
 
     /** One piece of re-fetched evidence: the owner's record for one stage (or for the act itself). */
     record Ev(String evidenceKind, String evidenceRef, Instant occurredAt, String attributedTo,
-              String attributedToKind, String maker) {
+              String attributedToKind, String maker, Instant cycleAt) {
+        Ev(String evidenceKind, String evidenceRef, Instant occurredAt, String attributedTo,
+           String attributedToKind, String maker) {
+            this(evidenceKind, evidenceRef, occurredAt, attributedTo, attributedToKind, maker, null);
+        }
     }
 
     /** The act as the OWNER records it. */
@@ -185,11 +195,54 @@ public class EvidenceService {
 
     // =============================================================== POST /instances/{ref}/evidence
 
+    private static final ObjectMapper JSON = new ObjectMapper();
+
     /**
-     * Record one domain act as evidence. Never {@code @Transactional}: every upstream read happens before the
-     * one short write transaction, so the single SQLite connection is never held across an HTTP call.
+     * Record one domain act as evidence, from the raw request body. Never {@code @Transactional}: every
+     * upstream read (the act, the catch-up evidence, the pack and the assignment masters) happens before the
+     * one short write transaction, and that transaction is pinned to the master snapshot, so the single
+     * SQLite connection is never held across an HTTP call.
      */
+    public Map<String, Object> evidenceRaw(String ref, String rawBody, String actor) {
+        // 1. KIND GATE FIRST — before the body, the kill switch or the act name is even looked at.
+        requireActOwnerKind(ref, actor);
+        Object parsed;
+        try {
+            parsed = rawBody == null || rawBody.isBlank() ? null : JSON.readValue(rawBody, Object.class);
+        } catch (Exception e) {
+            throw ApiException.badRequest("EVIDENCE_BODY_UNREADABLE: the evidence body is not JSON; send"
+                    + " {act, evidenceRef}");
+        }
+        if (parsed != null && !(parsed instanceof Map<?, ?>)) {
+            throw ApiException.badRequest("EVIDENCE_BODY_UNREADABLE: the evidence body must be a JSON object"
+                    + " {act, evidenceRef}, not a " + (parsed instanceof List<?> ? "list" : "plain value"));
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) parsed;
+        return evidence(ref, body, actor);
+    }
+
+    /** The first gate: a SERVICE principal that owns at least one act. A human or an AI agent never records one. */
+    private void requireActOwnerKind(String ref, String actor) {
+        PrincipalKind kind = kindOf(actor);
+        boolean named = actor != null && !actor.isBlank();
+        boolean anOwner = named && java.util.Arrays.stream(Act.values())
+                .anyMatch(a -> a.owner.equalsIgnoreCase(actor.trim()));
+        if (kind != PrincipalKind.SERVICE || !anOwner) {
+            List<String> owners = new ArrayList<>();
+            for (Act a : Act.values()) if (!owners.contains(a.owner)) owners.add(a.owner);
+            throw refuse(ref, actor, null, null, HttpStatus.FORBIDDEN, "FORBIDDEN",
+                    "Only an act's owning SERVICE principal (" + HumanText.list(owners) + ") records lifecycle"
+                            + " evidence; " + (!named ? "no X-Actor was given"
+                            : "'" + actor + "' is " + (kind == null ? "an unresolved principal" : "a " + kind
+                            + " principal") + (kind == PrincipalKind.SERVICE ? " that owns no act" : ""))
+                            + ". The engine re-fetches every act from its owner; nobody types one in");
+        }
+    }
+
+    /** Record one domain act as evidence (the body already read as an object). */
     public Map<String, Object> evidence(String ref, Map<String, Object> body, String actor) {
+        requireActOwnerKind(ref, actor);
         Map<String, Object> b = body == null ? Map.of() : body;
         List<String> ignored = new ArrayList<>();
         for (String k : b.keySet()) {
@@ -207,14 +260,12 @@ public class EvidenceService {
                     "UNKNOWN_ACT: '" + rawAct + "' is not a domain act this engine records (expected one of "
                             + HumanText.list(List.of(Act.values())) + ")");
         }
-        // 1. KIND GATE — a SERVICE principal AND the act's owner. A human or an AI agent never records an act.
-        PrincipalKind kind = kindOf(actor);
-        if (kind != PrincipalKind.SERVICE || actor == null || !act.owner.equalsIgnoreCase(actor.trim())) {
+        // The caller must own THIS act (a SERVICE principal that owns another act is still refused).
+        if (!act.owner.equalsIgnoreCase(actor.trim())) {
             throw refuse(ref, actor, act, evidenceRef, HttpStatus.FORBIDDEN, "FORBIDDEN",
-                    "Only " + act.owner + " (a SERVICE principal) records " + act + "; '" + actor + "' is "
-                            + (kind == null ? "an unresolved principal" : "a " + kind + " principal")
-                            + (kind == PrincipalKind.SERVICE ? " but not that act's owner" : "")
-                            + ". The engine re-fetches every act from its owner; nobody types one in");
+                    "Only " + act.owner + " (a SERVICE principal) records " + act + "; '" + actor + "' is a"
+                            + " SERVICE principal but not that act's owner. The engine re-fetches every act from"
+                            + " its owner; nobody types one in");
         }
         if (evidenceRef == null || evidenceRef.isBlank()) {
             throw refuse(ref, actor, act, evidenceRef, HttpStatus.CONFLICT, "EVIDENCE_NOT_FOUND",
@@ -405,6 +456,11 @@ public class EvidenceService {
                     } else if ("SKIPPED".equals(st.getStatus())) {
                         closed += workItems.closeEngineStageRows(ref, st.getStageKey(), "WITHDRAWN", RECONCILER,
                                 "WORKFLOW_STAGE_SKIPPED", "LEGACY_RECONCILE").size();
+                    } else if ("PENDING".equals(st.getStatus()) && st.getRearmedAt() != null) {
+                        // A RE-ARMED PENDING stage (a send-back or a re-route reset it) holds no live entry: its
+                        // open row is a leftover. (An unblocked stage back at PENDING was never re-armed.)
+                        closed += workItems.closeEngineStageRows(ref, st.getStageKey(), "WITHDRAWN", RECONCILER,
+                                "WORKFLOW_STAGE_REARMED", "LEGACY_RECONCILE").size();
                     }
                 }
             }
@@ -445,8 +501,7 @@ public class EvidenceService {
                 String outcome = row.path("outcome").asText("").toUpperCase(Locale.ROOT);
                 String by = text(row, "decidedBy");
                 String mode = text(row, "decisionMode");
-                String kind = "COMMITTEE".equalsIgnoreCase(by) && (row.path("committeeMode").asBoolean(false)
-                        || "COMMITTEE".equalsIgnoreCase(mode)) ? "HUMAN" : kindName(by);
+                String kind = decidedByKind(row, by);
                 String kindOfEvidence = "DECLINE".equals(outcome) ? "CREDIT_DECISION_DECLINED" : act.name();
                 return new ActEvidence(act, evidenceRef, new Ev(kindOfEvidence, evidenceRef,
                         instant(row, "decidedAt"), by, kind, null), outcome, mode);
@@ -506,7 +561,36 @@ public class EvidenceService {
         }
         if (best == null) return null;
         String by = text(best, "actor");
-        return new Ev(evidenceKind, evidenceRef, instant(best, "occurredAt"), by, kindName(by), null);
+        // cycleAt = the CASE's createdAt: the act belongs to the cycle the case was opened in (see cycleStale).
+        return new Ev(evidenceKind, evidenceRef, instant(best, "occurredAt"), by, kindName(by), null, notBefore);
+    }
+
+    /**
+     * {@code decidedBy} as an attribution: the literal {@code COMMITTEE} is a HUMAN act only on a committee-mode
+     * decision (origination's DECIDER_NOT_HUMAN rule); on any other row it is decision-service's own SYSTEM
+     * finalisation, never a person.
+     */
+    private String decidedByKind(JsonNode row, String by) {
+        if ("COMMITTEE".equalsIgnoreCase(by)) {
+            return row.path("committeeMode").asBoolean(false)
+                    || "COMMITTEE".equalsIgnoreCase(text(row, "decisionMode")) ? "HUMAN" : "SYSTEM";
+        }
+        return kindName(by);
+    }
+
+    /**
+     * A CAD act belongs to the cycle its CASE was opened in. A case opened before APPROVAL or DOCUMENTATION was
+     * re-armed (a re-route, a REFER, a send-back) is a superseded cycle's case: its acts are STALE_EVIDENCE and
+     * close nothing, however late the completion line itself is.
+     */
+    static boolean cycleStale(List<WorkflowStageState> all, Ev ev) {
+        if (ev == null || ev.cycleAt() == null) return false;
+        for (WorkflowStageState s : all) {
+            String r = s.getLifecycleRole();
+            if (!LifecycleRole.APPROVAL.name().equals(r) && !LifecycleRole.DOCUMENTATION.name().equals(r)) continue;
+            if (s.getRearmedAt() != null && ev.cycleAt().isBefore(s.getRearmedAt())) return true;
+        }
+        return false;
     }
 
     /** One read per role, for the open stages before the act's stage. Absent evidence is simply not in the map. */
@@ -572,7 +656,7 @@ public class EvidenceService {
             }
             if (best != null) {
                 String by = text(best, "decidedBy");
-                String kind = "COMMITTEE".equalsIgnoreCase(by) ? "HUMAN" : kindName(by);
+                String kind = decidedByKind(best, by);
                 out.put(LifecycleRole.APPROVAL, new Ev(Act.CREDIT_DECISION_DECIDED.name(),
                         "decision:" + best.path("id").asLong(), instant(best, "decidedAt"), by, kind, null));
             }
@@ -601,16 +685,20 @@ public class EvidenceService {
     // =============================================================== apply
 
     private Applied apply(String ref, ActEvidence ae, String recordedBy, JsonNode app) {
-        // 3. Missing instance: materialise as SYSTEM in its own short transaction (as ensureInstance does).
-        if (instances.findByApplicationReference(ref).isEmpty()) {
+        boolean catchUp = ae.act() != Act.APPLICATION_WITHDRAWN
+                && !(ae.act() == Act.CREDIT_DECISION_DECIDED && "REFER".equals(ae.outcome()));
+        Set<LifecycleRole> roles = EnumSet.noneOf(LifecycleRole.class);
+        boolean anyQueue;
+        com.helix.workflow.dto.WorkflowDefinitionDto def = null;
+        WorkflowInstance snap = instances.findByApplicationReference(ref).orElse(null);
+        if (snap == null) {
+            // 3. Missing instance: the pack is resolved first, outside any transaction. Nothing is written for
+            // an act the deal's pack has no stage for (or a withdrawal of a lifecycle that never started).
             if (app == null) {
                 throw ApiException.conflict("EVIDENCE_NOT_FOUND: origination holds no application " + ref
                         + ", so there is no lifecycle to record " + ae.act() + " on");
             }
-            // Nothing is written for an act the deal's pack has no stage for (or a withdrawal of a lifecycle
-            // that never started): the pack is resolved first, outside any transaction.
-            com.helix.workflow.dto.WorkflowDefinitionDto def =
-                    definitions.resolve(text(app, "jurisdiction"), text(app, "segment"));
+            def = definitions.resolve(text(app, "jurisdiction"), text(app, "segment"));
             boolean hasRole = ae.act().role != null && def.stages().stream().anyMatch(st ->
                     LifecycleRole.resolve(st.get("lifecycleRole"), String.valueOf(st.get("key"))) == ae.act().role);
             if (!hasRole) {
@@ -618,24 +706,40 @@ public class EvidenceService {
                 none.outcome = ae.act().role == null ? "NO_INSTANCE" : "NO_STAGE_FOR_ROLE";
                 return none;
             }
-            engine.materialise(ref, text(app, "jurisdiction"), text(app, "segment"), RECONCILER);
-        }
-        // 4. Catch-up evidence for the open stages before the act's stage, still outside any transaction.
-        WorkflowInstance snap = instances.findByApplicationReference(ref).orElseThrow();
-        List<WorkflowStageState> snapStages = stages.findByInstanceIdOrderByOrdinalAsc(snap.getId());
-        WorkflowStageState target = ae.act().role == null ? null : byRole(snapStages, ae.act().role);
-        Set<LifecycleRole> roles = EnumSet.noneOf(LifecycleRole.class);
-        if (target != null && ae.act() != Act.APPLICATION_WITHDRAWN
-                && !(ae.act() == Act.CREDIT_DECISION_DECIDED && "REFER".equals(ae.outcome()))) {
-            for (WorkflowStageState s : snapStages) {
-                if (s.getOrdinal() >= target.getOrdinal()) break;
-                LifecycleRole r = LifecycleRole.parse(s.getLifecycleRole());
-                if (r != null && FETCHABLE.contains(r) && isOpen(s)) roles.add(r);
+            anyQueue = def.stages().stream().anyMatch(st -> st.get("queueKey") != null
+                    && !String.valueOf(st.get("queueKey")).isBlank());
+            // Every stage of a fresh instance is open: the roles before the act's stage are fetched.
+            if (catchUp) {
+                for (Map<String, Object> st : def.stages()) {
+                    LifecycleRole r = LifecycleRole.resolve(st.get("lifecycleRole"), String.valueOf(st.get("key")));
+                    if (r == ae.act().role) break;
+                    if (r != null && FETCHABLE.contains(r)) roles.add(r);
+                }
+            }
+        } else {
+            List<WorkflowStageState> snapStages = stages.findByInstanceIdOrderByOrdinalAsc(snap.getId());
+            anyQueue = snapStages.stream().anyMatch(st -> st.getQueueKey() != null && !st.getQueueKey().isBlank());
+            WorkflowStageState target = ae.act().role == null ? null : byRole(snapStages, ae.act().role);
+            if (target != null && catchUp) {
+                for (WorkflowStageState s : snapStages) {
+                    if (s.getOrdinal() >= target.getOrdinal()) break;
+                    LifecycleRole r = LifecycleRole.parse(s.getLifecycleRole());
+                    if (r != null && FETCHABLE.contains(r) && isOpen(s)) roles.add(r);
+                }
             }
         }
+        // 4. Catch-up evidence and the assignment masters, still outside any transaction (a 502 writes nothing).
         Map<LifecycleRole, Ev> fetched = fetchCatchUp(ref, roles, app);
-        // 5. Apply in ONE short transaction that re-reads the instance.
-        return tx.execute(status -> applyInTx(ref, ae, recordedBy, fetched));
+        Map<String, List<com.helix.workflow.client.WorkflowMasterClient.MasterRecordDto>> masters =
+                engine.masterSnapshot(anyQueue);
+        // 5. Apply in ONE short transaction (materialising a missing instance first) that re-reads the instance.
+        final com.helix.workflow.dto.WorkflowDefinitionDto pack = def;
+        final String jur = text(app, "jurisdiction");
+        final String seg = text(app, "segment");
+        return engine.pinnedMasters(masters, () -> tx.execute(status -> {
+            if (pack != null) engine.materialiseWith(ref, jur, seg, RECONCILER, pack);
+            return applyInTx(ref, ae, recordedBy, fetched);
+        }));
     }
 
     private Applied applyInTx(String ref, ActEvidence ae, String recordedBy, Map<LifecycleRole, Ev> fetched) {
@@ -662,12 +766,16 @@ public class EvidenceService {
             return finish(out, wf, "NO_STAGE_FOR_ROLE", null);
         }
         out.stageKey = target.getStageKey();
-        // Staleness of the act itself against its stage's current arming.
-        if (stale(target, ev.occurredAt())) {
-            out.stale.add(target.getStageKey());
-            audit.engine("WORKFLOW_EVIDENCE_STALE", "WorkflowInstance", ref,
-                    act + " " + ae.evidenceRef() + " predates the re-arming of " + target.getStageKey(),
-                    evidenceDetail(target.getStageKey(), ev, recordedBy));
+        // A human hold is never overridden: a BLOCKED target refuses the act (nothing is written).
+        if ("BLOCKED".equals(target.getStatus())) {
+            throw blocked(ref, target, act);
+        }
+        // Staleness of the act itself against its stage's current arming, and (a CAD act) of its case's cycle.
+        if (stale(target, ev.occurredAt()) || cycleStale(all, ev)) {
+            boolean cycle = !stale(target, ev.occurredAt());
+            stampStale(wf, target, ev, recordedBy, out, act + " " + ae.evidenceRef()
+                    + (cycle ? " belongs to a superseded cycle (its case was opened before the lifecycle was re-armed)"
+                    : " predates the re-arming of " + target.getStageKey()));
             return finish(out, wf, "STALE_EVIDENCE", target.getStageKey());
         }
         if (act == Act.CREDIT_DECISION_DECIDED && "REFER".equals(ae.outcome())) {
@@ -689,13 +797,12 @@ public class EvidenceService {
         for (WorkflowStageState s : all) {
             if (s.getOrdinal() >= target.getOrdinal()) break;
             if ("BLOCKED".equals(s.getStatus())) {
-                throw ApiException.conflict("STAGE_BLOCKED: stage " + s.getStageKey() + " of " + ref
-                        + " is BLOCKED (" + (s.getBlockedReason() == null ? "a human hold" : s.getBlockedReason())
-                        + "); " + act + " does not override a human hold");
+                throw blocked(ref, s, act);
             }
         }
         // Catch-up (§5.4): close the closable set in ordinal order; everything else is a gap.
         List<WorkflowStageState> gaps = new ArrayList<>();
+        List<String> gapReasons = new ArrayList<>();
         for (WorkflowStageState s : all) {
             if (s.getOrdinal() >= target.getOrdinal()) break;
             if (!isOpen(s)) continue;
@@ -704,48 +811,64 @@ public class EvidenceService {
             String why;
             if (role == null || !role.evidenceClosable()) why = "NOT_EVIDENCE_DRIVEN";
             else if (se == null) why = "NO_RECORDED_ACT";
-            else if (stale(s, se.occurredAt())) {
+            else if (stale(s, se.occurredAt()) || cycleStale(all, se)) {
                 why = "STALE_EVIDENCE";
-                out.stale.add(s.getStageKey());
+                stampStale(wf, s, se, recordedBy, out, se.evidenceKind() + " " + se.evidenceRef()
+                        + " predates the current arming of " + s.getStageKey());
             } else if (engine.approvalGateOpen(s)) why = "GATE_OPEN";
             else if (!closable(s, se)) why = "EVIDENCE_NOT_ATTRIBUTABLE";
             else why = null;
             if (why == null) {
-                // The stage row closes on behalf of the act's human (the router, at ROUTE), as the queue reads it.
-                closeEvidenced(wf, s, se, recordedBy, out, ev.attributedTo());
+                // The stage row closes on behalf of the stage's OWN attributed human; the act's human only when
+                // the stage's evidence names nobody (CAPITAL_PROJECTION is the engine's own computation).
+                closeEvidenced(wf, s, se, recordedBy, out,
+                        se.attributedTo() != null ? se.attributedTo() : ev.attributedTo());
             } else {
                 Map<String, Object> g = new LinkedHashMap<>();
                 g.put("stageKey", s.getStageKey());
                 g.put("reason", why);
+                if (se != null) g.put("evidenceRef", se.evidenceRef());
                 out.gaps.add(g);
                 gaps.add(s);
+                gapReasons.add(why);
             }
         }
-        // Gaps follow the catch-up mode. NOT_RECORDED retires them only behind a re-fetched HUMAN act.
+        // Gaps follow the catch-up mode. NOT_RECORDED retires them only behind a re-fetched HUMAN act, and only
+        // a gap for which NO record exists: a refused (not attributable), stale or gate-held record leaves the
+        // stage OPEN and the catch-up stops there (the cursor waits at it, GAP_BEHIND_ACT). An APPROVAL-role
+        // stage is never retired: it closes only through DECIDED evidence or the gate's votes.
         if (mode == CatchUpMode.NOT_RECORDED && "HUMAN".equals(ev.attributedToKind())) {
-            for (WorkflowStageState g : gaps) {
-                if (engine.approvalGateOpen(g)) continue;
-                retireNotRecorded(wf, g, ae, recordedBy, out);
+            for (int i = 0; i < gaps.size(); i++) {
+                WorkflowStageState g = gaps.get(i);
+                String why = gapReasons.get(i);
+                boolean noRecord = "NO_RECORDED_ACT".equals(why) || "NOT_EVIDENCE_DRIVEN".equals(why);
+                if (!noRecord || LifecycleRole.APPROVAL.name().equals(g.getLifecycleRole())
+                        || engine.approvalGateOpen(g)) {
+                    break;
+                }
+                retireNotRecorded(wf, g, ae, recordedBy, out, why);
             }
             out.gaps.removeIf(m -> out.notRecorded.contains(String.valueOf(m.get("stageKey"))));
         }
         // The act's own stage.
         boolean closingAct = act != Act.CREDIT_DECISION_ROUTED;
+        String targetHeld = null;
         if (closingAct) {
             if (isClosed(target)) {
                 // Already closed: by the committee gate's HUMAN votes, or by this very evidence before. Untouched.
             } else if (!act.role.evidenceClosable() || engine.approvalGateOpen(target)) {
-                Map<String, Object> g = new LinkedHashMap<>();
-                g.put("stageKey", target.getStageKey());
-                g.put("reason", "GATE_OPEN");
-                out.gaps.add(g);
+                targetHeld = "GATE_OPEN";
             } else if (!closable(target, ev)) {
-                Map<String, Object> g = new LinkedHashMap<>();
-                g.put("stageKey", target.getStageKey());
-                g.put("reason", "EVIDENCE_NOT_ATTRIBUTABLE");
-                out.gaps.add(g);
+                targetHeld = "EVIDENCE_NOT_ATTRIBUTABLE";
             } else {
                 closeEvidenced(wf, target, ev, recordedBy, out, ev.attributedTo());
+            }
+            if (targetHeld != null) {
+                Map<String, Object> g = new LinkedHashMap<>();
+                g.put("stageKey", target.getStageKey());
+                g.put("reason", targetHeld);
+                out.gaps.add(g);
+                stampHeld(wf, target, ev, recordedBy, targetHeld);
             }
             if ("DECLINE".equals(ae.outcome())) {
                 return declined(wf, ae, recordedBy, out);
@@ -754,6 +877,11 @@ public class EvidenceService {
         // Cursor: only the resulting cursor stage is entered (fireStageEntryHook runs once).
         placeCursor(wf, all, target, closingAct, ev, recordedBy, out);
         if (out.changes == 0) {
+            if (targetHeld != null) {
+                // The act's own stage was NOT closed (its record is not attributable, or a gate holds it): a
+                // distinct outcome, never the idempotent "already evidenced" (its engine line is stamped once).
+                return finish(out, wf, targetHeld, target.getStageKey());
+            }
             // The same act and ref again: nothing moved, so nothing is written and nothing is stamped.
             return finish(out, wf, "ALREADY_EVIDENCED", target.getStageKey());
         }
@@ -844,6 +972,9 @@ public class EvidenceService {
     private void closeEvidenced(WorkflowInstance wf, WorkflowStageState s, Ev ev, String recordedBy, Applied out,
                                 String actHuman) {
         Instant at = ev.occurredAt() == null ? Instant.now() : ev.occurredAt();
+        // A stage reached and done by the owner's act at `at` was entered no later than that: never record a
+        // completion BEFORE the entry (the tracker may have materialised the stage after the act happened).
+        if (s.getEnteredAt() == null || s.getEnteredAt().isAfter(at)) s.setEnteredAt(at);
         s.setStatus("COMPLETE");
         s.setCompletedAt(at);
         s.setCompletedBy(recordedBy);
@@ -880,9 +1011,10 @@ public class EvidenceService {
     }
 
     private void retireNotRecorded(WorkflowInstance wf, WorkflowStageState s, ActEvidence ae, String recordedBy,
-                                   Applied out) {
+                                   Applied out, String gapReason) {
         Ev ev = ae.ev();
         Instant at = ev.occurredAt() == null ? Instant.now() : ev.occurredAt();
+        if (s.getEnteredAt() == null || s.getEnteredAt().isAfter(at)) s.setEnteredAt(at);
         s.setStatus("SKIPPED");
         s.setCompletedAt(at);
         s.setCompletedBy(recordedBy);
@@ -893,8 +1025,12 @@ public class EvidenceService {
         s.setEvidenceKind(ae.act().name());
         s.setEvidenceRef(ae.evidenceRef());
         s.setEvidencedAt(Instant.now());
-        s.setNote("Passed without a recorded act (NOT_RECORDED), behind " + ae.act() + " " + ae.evidenceRef()
-                + " by " + ev.attributedTo() + ". No completion was recorded; this claims no check happened or was waived");
+        s.setNote("Passed without a recorded act (NOT_RECORDED, " + gapReason + "), behind " + ae.act() + " "
+                + ae.evidenceRef() + " by " + ev.attributedTo() + ". "
+                + ("NOT_EVIDENCE_DRIVEN".equals(gapReason)
+                    ? "This stage is not evidence-driven and no completion was recorded for it"
+                    : "Its owner holds no record of this stage's act, so no completion was recorded")
+                + "; this claims no check happened or was waived");
         if (s.getSlaDueAt() != null && at.isAfter(s.getSlaDueAt())) s.setSlaBreached(true);
         stages.save(s);
         out.rowsClosed += workItems.closeEngineStageRows(wf.getApplicationReference(), s.getStageKey(), "WITHDRAWN",
@@ -913,6 +1049,7 @@ public class EvidenceService {
         Map<String, Object> d = evidenceDetail(s.getStageKey(), ev, recordedBy);
         d.put("onBehalfOf", ev.attributedTo());
         d.put("catchUpMode", mode.name());
+        d.put("gapReason", gapReason);
         audit.engine("WORKFLOW_STAGE_NOT_RECORDED", "WorkflowInstance", wf.getApplicationReference(),
                 "Stage " + s.getStageKey() + " passed without a recorded act behind " + ae.act() + " "
                         + ae.evidenceRef(), d);
@@ -969,6 +1106,13 @@ public class EvidenceService {
                        String recordedBy, String onBehalfOf, String note, Applied out) {
         Instant when = at == null ? Instant.now() : at;
         String fromKey = wf.getCurrentStageKey();
+        // A human hold is never overridden: a BLOCKED stage this re-arm would reset refuses the act (before
+        // anything is written; the caller's transaction rolls back).
+        for (WorkflowStageState s : all) {
+            if (s.getOrdinal() >= from.getOrdinal() && "BLOCKED".equals(s.getStatus())) {
+                throw blocked(wf.getApplicationReference(), s, null);
+            }
+        }
         for (WorkflowStageState s : all) {
             if (s.getOrdinal() < from.getOrdinal()) continue;
             if ("PENDING".equals(s.getStatus()) && s.getRearmedAt() != null && !when.isAfter(s.getRearmedAt())) continue;
@@ -980,7 +1124,6 @@ public class EvidenceService {
             s.setSlaDueAt(null);
             s.setSlaBasis(null);
             s.setSlaBreached(false);
-            s.setBlockedReason(null);
             WorkflowEngine.clearEvidence(s, when);
             stages.save(s);
             // A re-armed stage's open entry row is withdrawn; re-entering it mints a fresh one.
@@ -1073,6 +1216,61 @@ public class EvidenceService {
             if (ev.maker() != null && ev.maker().equalsIgnoreCase(ev.attributedTo())) return false;
         }
         return true;
+    }
+
+    /** 409 STAGE_BLOCKED (the orchestrator stamps WORKFLOW_EVIDENCE_REFUSED): a human hold is never overridden. */
+    private static ApiException blocked(String ref, WorkflowStageState s, Act act) {
+        return ApiException.conflict("STAGE_BLOCKED: stage " + s.getStageKey() + " of " + ref + " is BLOCKED ("
+                + (s.getBlockedReason() == null ? "a human hold" : s.getBlockedReason()) + "); "
+                + (act == null ? "this act" : act.name()) + " does not override a human hold, and nothing was changed");
+    }
+
+    /**
+     * WORKFLOW_EVIDENCE_STALE, once per (stage, evidence, arming): a re-delivery or a reconcile re-run of the same
+     * stale evidence is not newly stale, so it is neither stamped nor counted again.
+     */
+    private void stampStale(WorkflowInstance wf, WorkflowStageState s, Ev ev, String recordedBy, Applied out,
+                            String summary) {
+        String armed = s.getRearmedAt() == null ? "" : s.getRearmedAt().toString();
+        if (stampedBefore(wf.getApplicationReference(), "WORKFLOW_EVIDENCE_STALE", s.getStageKey(), ev.evidenceRef(),
+                "rearmedAt", armed)) {
+            return;
+        }
+        out.stale.add(s.getStageKey());
+        Map<String, Object> d = evidenceDetail(s.getStageKey(), ev, recordedBy);
+        d.put("rearmedAt", armed);
+        d.put("cycleAt", ev.cycleAt() == null ? "" : ev.cycleAt().toString());
+        audit.engine("WORKFLOW_EVIDENCE_STALE", "WorkflowInstance", wf.getApplicationReference(), trim(summary), d);
+    }
+
+    /** WORKFLOW_EVIDENCE_NOT_APPLIED, once per (stage, evidence, reason): the act's own stage was not closed. */
+    private void stampHeld(WorkflowInstance wf, WorkflowStageState s, Ev ev, String recordedBy, String reason) {
+        if (stampedBefore(wf.getApplicationReference(), "WORKFLOW_EVIDENCE_NOT_APPLIED", s.getStageKey(),
+                ev.evidenceRef(), "reason", reason)) {
+            return;
+        }
+        Map<String, Object> d = evidenceDetail(s.getStageKey(), ev, recordedBy);
+        d.put("reason", reason);
+        audit.engine("WORKFLOW_EVIDENCE_NOT_APPLIED", "WorkflowInstance", wf.getApplicationReference(),
+                "Stage " + s.getStageKey() + " was not closed by " + ev.evidenceKind() + " " + ev.evidenceRef() + ": "
+                        + ("GATE_OPEN".equals(reason) ? "an open approval gate holds it (a gate closes by its votes)"
+                        : "the owner's record is not attributable to a person who may close it"
+                        + (ev.attributedTo() == null ? "" : " (" + ev.attributedTo() + ", "
+                        + (ev.attributedToKind() == null ? "unresolved" : ev.attributedToKind()) + ")")), d);
+    }
+
+    private boolean stampedBefore(String ref, String eventType, String stageKey, String evidenceRef,
+                                  String extraKey, String extraValue) {
+        for (AuditEvent e : audit.forSubject("WorkflowInstance", ref)) {
+            if (!eventType.equals(e.getEventType()) || e.getDetail() == null) continue;
+            Map<String, Object> d = e.getDetail();
+            if (String.valueOf(stageKey).equals(String.valueOf(d.get("stageKey")))
+                    && String.valueOf(evidenceRef).equals(String.valueOf(d.get("evidenceRef")))
+                    && String.valueOf(extraValue).equals(String.valueOf(d.get(extraKey)))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean stale(WorkflowStageState s, Instant occurredAt) {
