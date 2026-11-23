@@ -490,11 +490,11 @@ def run_lifecycle(cp, b, stop_at, stats, existing=False):
     if stop_at == "DECISIONED":
         return "DECISIONED" if decided else "PENDING"
 
-    # BOOKED: register + ECL + RAROC. Register needs a rating (present); we also flip the
-    # application status to APPROVED to mirror the operational flow.
+    # BOOKED: register + ECL + RAROC. Register needs a rating (present). The application status is
+    # NOT typed here: origination derives it from the decision of record (LIFECYCLE-PLAN §2), so an
+    # APPROVE already reads APPROVED and a CONDITIONAL_APPROVE reads CONDITIONALLY_APPROVED.
     if not (decided and outcome in ("APPROVE", "CONDITIONAL_APPROVE")):
         return "DECISIONED"   # non-approving/undecided deal cannot be booked
-    call("PATCH", f"/origination/api/applications/{ref}/status", {"status": "APPROVED"}, actor="credit.ops.bot")
     dpd = random.choices([0, 0, 0, 15, 45, 95], weights=[55, 20, 8, 8, 5, 4])[0]
     st, exp = call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register",
                    {"daysPastDue": dpd}, actor="credit.ops.bot")

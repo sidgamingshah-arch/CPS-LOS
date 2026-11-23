@@ -314,7 +314,10 @@ print(f"  {len(ca)} assessment row(s): " + ", ".join(
     f"agreement={a.get('agreement')}" for a in ca))
 
 step(11, "Book the exposure, run ECL, build the limit tree")
-call("PATCH", f"/origination/api/applications/{ref}/status", {"status": "APPROVED"}, actor="credit.ops")
+# The application status is derived from the decision of record (LIFECYCLE-PLAN §2); nobody types it.
+st, lc = call("GET", f"/origination/api/applications/{ref}/lifecycle")
+print(f"  engine: application {(lc or {}).get('status')} (basis {(lc or {}).get('statusBasis')}, "
+      f"decision #{(lc or {}).get('statusDecisionId')}, in sync {(lc or {}).get('inSync')})")
 st, ex = call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops")
 ex = must(st, ex, "book")
 st, ecl = call("POST", f"/portfolio/api/portfolio/exposures/{ref}/ecl", actor="credit.ops")
