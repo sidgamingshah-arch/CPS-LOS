@@ -64,6 +64,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WF_JAR = os.environ.get("WF_JAR", os.path.join(ROOT, "workflow-service", "target", "workflow-service.jar"))
 CONFIG_JAR = os.environ.get("CONFIG_JAR", os.path.join(ROOT, "config-service", "target", "config-service.jar"))
 SUITE = "e2e_lifecycle_hardening_workflow"
+ONLY = os.environ.get("WF_HARDENING_ONLY", "")   # "302dir": run that section alone (pre-fix comparison)
 SUF = str(int(time.time()))[-6:]
 
 PASS = 0
@@ -90,7 +91,7 @@ def free_port():
 
 # ------------------------------------------------------------------ the owners' stub (in-process)
 STATE = {"apps": {}, "versions": {}, "history": {}, "cad": {}, "audit": {}, "risk": {}, "cp": {},
-         "fail": [], "slowPool": 0, "delay": [], "packs": {}}
+         "fail": [], "slowPool": 0, "slowRole": 0, "delay": [], "packs": {}}
 LOCK = threading.Lock()
 CONFIG_BASE = None
 
@@ -114,6 +115,7 @@ class Stub(BaseHTTPRequestHandler):
         with LOCK:
             fails = list(STATE["fail"])
             slow = STATE["slowPool"]
+            slow_role = STATE["slowRole"]
             delays = list(STATE["delay"])
             packs = dict(STATE["packs"])
         for f in fails:
@@ -131,6 +133,8 @@ class Stub(BaseHTTPRequestHandler):
                 or p.startswith("/api/users") or p.startswith("/api/jurisdictions"):
             if "ASSIGNMENT_POOL" in p and slow:
                 time.sleep(slow)
+            if "ACTOR_ROLE" in p and slow_role:       # the RBAC directory hangs (#302 residue)
+                time.sleep(slow_role)
             try:
                 with urllib.request.urlopen(CONFIG_BASE + self.path, timeout=30) as r:
                     return self.send(r.status, raw=r.read())
@@ -146,6 +150,10 @@ class Stub(BaseHTTPRequestHandler):
             if m:
                 a = STATE["apps"].get(m.group(1))
                 return self.send(200, a) if a else self.send(404, {"message": "no application " + m.group(1)})
+            m = re.fullmatch(r"/api/applications/([^/]+)/analysis", p)
+            if m:
+                return self.send(200, {"periods": []}) if m.group(1) in STATE["apps"] \
+                    else self.send(404, {"message": "no app"})
             m = re.fullmatch(r"/api/applications/([^/]+)/spread/versions", p)
             if m:
                 if m.group(1) not in STATE["apps"]:
@@ -172,7 +180,7 @@ class Stub(BaseHTTPRequestHandler):
 def stub(**kw):
     with LOCK:
         for k, v in kw.items():
-            if k in ("fail", "slowPool", "delay"):
+            if k in ("fail", "slowPool", "slowRole", "delay"):
                 STATE[k] = v
             else:
                 STATE[k].update(v)
@@ -291,6 +299,10 @@ def wait_health(port, secs=180):
     return False
 
 
+class SectionDone(Exception):
+    """WF_HARDENING_ONLY ran its one section."""
+
+
 def main():
     global CONFIG_BASE
     for j in (WF_JAR, CONFIG_JAR):
@@ -323,10 +335,15 @@ def main():
         if not (wait_health(wn) and wait_health(wo)):
             print(f"== {SUITE}: a private workflow-service did not start (logs under {work}) ==")
             sys.exit(1)
-        stub(packs={PROBE_JUR: probe_pack(PROBE_JUR), AUTO_JUR: probe_pack(AUTO_JUR, auto=True)})
+        stub(packs={PROBE_JUR: probe_pack(PROBE_JUR), AUTO_JUR: probe_pack(AUTO_JUR, auto=True),
+                    SPREAD_JUR: spread_pack(SPREAD_JUR)})
         NRB, OFFB = f"http://127.0.0.1:{wn}", f"http://127.0.0.1:{wo}"
+        if ONLY == "302dir":          # a pre-fix comparison of the directory section alone
+            run302dir(NRB)
+            raise SectionDone()
         run(NRB, OFFB)
         run302(NRB)
+        run302dir(NRB)
         run303(NRB, OFFB)
         run305(OFFB)
         # #304 needs an engine whose evidence path is switched OFF: the OFF engine is retired first (at most
@@ -342,6 +359,8 @@ def main():
             print(f"== {SUITE}: the evidence-disabled workflow-service did not start (logs under {work}) ==")
             sys.exit(1)
         run304(f"http://127.0.0.1:{wd}")
+    except SectionDone:
+        pass
     finally:
         for p in PROCS:
             p.terminate()
@@ -899,6 +918,120 @@ def run302(NR):
     st, b = call(NR, "POST", f"/api/tasks/{refA}/complete", {"note": "done"}, actor="analyst.user")
     st_t, t = call(NR, "GET", f"/api/tasks/{refA}")
     check("#302 complete: the assignee completes it", st == 200 and t.get("status") == "COMPLETED", f"{st} {b} {t}")
+
+
+SPREAD_JUR = "ZZ-SPR302"    # a probe lifecycle opening on a human-gated SPREAD_CONFIRM routed to analyst.queue
+SLOW_ROLE = 4               # seconds the stub holds an ACTOR_ROLE read (the directory client sets no timeout)
+SLOW_SPREAD = 3             # seconds origination's spread-version read takes (the reader gives up at 5 s)
+DIR_TTL = 5                 # helix.rbac.cache-ttl-seconds (default): past it the next lookup re-reads ACTOR_ROLE
+
+
+def spread_pack(jur):
+    p = probe_pack(jur)
+    p["payload"]["stages"][0].update({"key": "SPREAD_CONFIRM", "label": "Spread confirmation", "humanGate": True})
+    p["id"] = 9400 + len(jur)
+    return p
+
+
+def under_slow_upstream(base, label, fn, other_ref, expect, slow_role=0, delay=None, lapse=True):
+    """Run fn() while an upstream the WRITE reads is slow, and meanwhile read ANOTHER deal (#302 residue).
+
+    lapse: wait out the directory's TTL first, so the write's first ACTOR_ROLE lookup is a re-read."""
+    if lapse:
+        time.sleep(DIR_TTL + 0.7)
+    res = {}
+
+    def work():
+        t0 = time.time()
+        try:
+            res["r"] = fn()
+        except Exception as e:
+            res["r"] = ("EXC", str(e))
+        res["secs"] = time.time() - t0
+
+    stub(slowRole=slow_role, delay=delay or [])
+    try:
+        th = threading.Thread(target=work)
+        th.start()
+        time.sleep(0.5)
+        t0 = time.time()
+        st_g, _ = call(base, "GET", f"/api/workflow/instances/{other_ref}", timeout=30)
+        g = time.time() - t0
+        th.join(60)
+    finally:
+        stub(slowRole=0, delay=[])
+    st_w, body = res.get("r", ("?", None))
+    secs = res.get("secs", 99.0)
+    check(f"#302 {label}: another deal's read is served while it waits (sub-second)",
+          st_g == 200 and g < READ_BOUND, f"read {st_g} {g:.2f}s; the write {st_w} {secs:.2f}s")
+    check(f"#302 {label}: the write itself answers {expect}", st_w == expect,
+          f"{st_w} {secs:.2f}s {str(body)[:300]}")
+    return st_w, body
+
+
+def run302dir(NR):
+    print("== #302 residue: the ACTOR_ROLE directory and the spread-maker read happen before the transaction ==")
+    other = f"HX302Q-{SUF}"
+    st, b = materialise(NR, other)
+    check("#302r setup: another probe deal materialises", st == 200, f"{st} {b}")
+    a = f"HX302K-{SUF}"
+    materialise(NR, a)
+    adv = lambda: call(NR, "POST", f"/api/workflow/instances/{a}/advance", {"stageKey": "S0", "note": "probe"},
+                       actor="credit.officer")
+    under_slow_upstream(NR, "advance (ACTOR_ROLE hangs)", adv, other, 200, slow_role=SLOW_ROLE)
+    rec = lambda: call(NR, "POST", f"/api/workflow/instances/{a}/stages/S1/record", {"note": "probe"},
+                       actor="credit.officer")
+    under_slow_upstream(NR, "record (ACTOR_ROLE hangs)", rec, other, 200, slow_role=SLOW_ROLE)
+    blk = lambda: call(NR, "POST", f"/api/workflow/instances/{a}/stages/S3/block", {"reason": "probe hold"},
+                       actor="credit.officer")
+    under_slow_upstream(NR, "block (ACTOR_ROLE hangs)", blk, other, 200, slow_role=SLOW_ROLE)
+    ubl = lambda: call(NR, "POST", f"/api/workflow/instances/{a}/stages/S3/unblock", None, actor="credit.officer")
+    under_slow_upstream(NR, "unblock (ACTOR_ROLE hangs)", ubl, other, 200, slow_role=SLOW_ROLE)
+    # requireRole re-reads the directory once for a name it holds no record for - even on a WARM snapshot.
+    call(NR, "POST", f"/api/workflow/instances/{a}/advance", {"stageKey": "NO_SUCH"}, actor="credit.officer")
+    unk = lambda: call(NR, "POST", f"/api/workflow/instances/{a}/advance", {"stageKey": "S2"},
+                       actor="nobody.302")
+    st, b = under_slow_upstream(NR, "an unknown name's one re-read (ACTOR_ROLE hangs, snapshot warm)", unk, other,
+                                403, slow_role=SLOW_ROLE, lapse=False)
+    check("#302r the unknown name is refused naming workflow-advance (the re-read answer, not a posture deny)",
+          st == 403 and "workflow-advance" in msg(b), f"{st} {msg(b)[:200]}")
+    wd = lambda: call(NR, "POST", f"/api/workflow/instances/{a}/withdraw", {"note": "probe"}, actor="credit.officer")
+    under_slow_upstream(NR, "withdraw (ACTOR_ROLE hangs)", wd, other, 200, slow_role=SLOW_ROLE)
+    v = view(NR, a)
+    inst = (v or {}).get("instance") or {}
+    check("#302r the withdrawn instance reads WITHDRAWN", inst.get("status") == "WITHDRAWN", inst.get("status"))
+
+    # The routed owner closing SPREAD_CONFIRM: origination is asked who made the spread before the transaction.
+    sp = f"HX302S-{SUF}"
+    stub(apps={sp: app(sp)},
+         versions={sp: [{"versionNo": 1, "createdBy": "maker.302", "createdAt": "2026-11-02T09:00:00Z"}]})
+    st, b = materialise(NR, sp, SPREAD_JUR)
+    check("#302r setup: a lifecycle opening on a routed, human-gated SPREAD_CONFIRM materialises",
+          st == 200, f"{st} {b}")
+    door = lambda: call(NR, "POST", f"/api/workflow/instances/{sp}/advance", {"stageKey": "SPREAD_CONFIRM"},
+                        actor="analyst.user")
+    st, b = under_slow_upstream(NR, "routed owner confirms the spread (origination slow)", door, other, 200,
+                                delay=[(rf"/api/applications/{sp}/spread/versions", SLOW_SPREAD)], lapse=False)
+    routed = [e for e in audit_of(NR, sp) if e.get("eventType") == "WORKFLOW_STAGE_ADVANCED"
+              and (e.get("detail") or {}).get("routedOwnerQueue") == "analyst.queue"]
+    check("#302r the routed owner was admitted through the pre-read makers (routedOwnerQueue on the trail)",
+          st == 200 and len(routed) == 1, f"{st} {len(routed)}")
+    mk = f"HX302M-{SUF}"
+    stub(apps={mk: app(mk)},
+         versions={mk: [{"versionNo": 1, "createdBy": "analyst.user", "createdAt": "2026-11-02T09:00:00Z"}]})
+    materialise(NR, mk, SPREAD_JUR)
+    st, b = call(NR, "POST", f"/api/workflow/instances/{mk}/advance", {"stageKey": "SPREAD_CONFIRM"},
+                 actor="analyst.user")
+    check("#302r the pre-read makers still refuse the spread's own maker (403, maker must differ from checker)",
+          st == 403 and "maker must differ" in msg(b), f"{st} {msg(b)[:200]}")
+    stub(fail=[rf"/api/applications/{mk}/spread/versions"])
+    try:
+        st, b = call(NR, "POST", f"/api/workflow/instances/{mk}/advance", {"stageKey": "SPREAD_CONFIRM"},
+                     actor="analyst.user")
+    finally:
+        stub(fail=[])
+    check("#302r origination unreadable: the routed owner is refused 502 (fail closed), nothing advanced",
+          st == 502 and stage_of(view(NR, mk), "SPREAD_CONFIRM").get("status") != "COMPLETE", f"{st} {msg(b)[:200]}")
 
 
 def cad_case(i, status, created, decision_id=None):
