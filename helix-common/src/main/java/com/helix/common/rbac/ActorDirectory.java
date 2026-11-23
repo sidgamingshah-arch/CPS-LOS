@@ -54,6 +54,15 @@ import java.util.TreeSet;
  * {@code MASTER_LAST_KNOWN}); (3) the property decides only when no posture record was ever read
  * (a genuine cold start) or the record read holds no {@code rbac} entry
  * ({@code PROPERTY_FALLBACK}).</p>
+ *
+ * <p><b>The directory across an invalidate in a real outage</b> (the minor-5 residue) is an OWNER CALL, opt-in:
+ * {@code helix.rbac.invalidate-keeps-stale}. At its default ({@code false}) {@link #invalidate()} DROPS the
+ * ACTOR_ROLE / ACTION_ROLE snapshots, so when config-service is down the re-read after it finds nothing and every
+ * later actor is decided by the governed posture alone (fail-closed: denied) until config-service returns — a
+ * just-revoked role is never served from the copy it replaced. Set {@code true}, {@link #invalidate()} only EXPIRES
+ * them: the next lookup is forced to refresh, and a refresh that fails keeps serving the stale snapshot exactly as a
+ * lapsed TTL does (an actor the stale directory holds no record for is still refused by every role gate). The
+ * setting is reported on the posture view ({@code invalidateKeepsStale}).</p>
  */
 @Component
 @ConditionalOnProperty(name = "helix.config-service.base-url")
@@ -65,6 +74,7 @@ public class ActorDirectory {
     private final long ttlSeconds;
     private final long postureTtlSeconds;
     private final boolean failClosedDefault;
+    private final boolean invalidateKeepsStale; // opt-in owner call: invalidate() EXPIRES the directory, never drops it
     private final String serviceName;
     private final Object refreshLock = new Object();
     private final Object postureLock = new Object();
@@ -73,6 +83,7 @@ public class ActorDirectory {
                                                 // invalidate() EXPIRES it (last-known kept), never drops it
     private volatile boolean postureServedStale; // the last posture read served the last-known record (re-read failed)
     private volatile Instant postureReadAt;     // when the governed posture record was last read successfully
+    private volatile boolean directoryServedStale; // the last ACTOR_ROLE read served the stale snapshot (refresh failed)
     private volatile boolean simulateOutage;    // test-only: forces the real cold-start (records==null) branch
     private volatile boolean simulateConfigUnreachable; // test-only: every config read FAILS inside its try,
                                                         // so the genuine stale-serving branches run
@@ -83,7 +94,8 @@ public class ActorDirectory {
                           @Value("${helix.rbac.fail-closed-default:true}") boolean failClosedDefault,
                           @Value("${spring.application.name:unknown}") String serviceName,
                           @Value("${helix.rbac.connect-timeout-ms:2000}") long connectMs,
-                          @Value("${helix.rbac.read-timeout-ms:3000}") long readMs) {
+                          @Value("${helix.rbac.read-timeout-ms:3000}") long readMs,
+                          @Value("${helix.rbac.invalidate-keeps-stale:false}") boolean invalidateKeepsStale) {
         // Bounded: a TTL refresh can happen while a caller's transaction holds the single SQLite connection
         // (workflow engine / task paths), so a hung config-service must become a bounded failure — the
         // fail-closed posture then refuses — never an indefinitely held connection.
@@ -94,6 +106,7 @@ public class ActorDirectory {
         this.ttlSeconds = ttlSeconds;
         this.postureTtlSeconds = postureTtlSeconds;
         this.failClosedDefault = failClosedDefault;
+        this.invalidateKeepsStale = invalidateKeepsStale;
         this.serviceName = serviceName;
     }
 
@@ -308,14 +321,24 @@ public class ActorDirectory {
      * {@code WorkflowEngine.requireRole} to re-read the directory once for an empty-role actor.
      *
      * <p>The directory and action-role snapshots are dropped (a role change, a revocation above all, must
-     * not be answered from the copy it replaced). The posture snapshot is EXPIRED, not dropped: the next
+     * not be answered from the copy it replaced) — unless the owner opted into
+     * {@code helix.rbac.invalidate-keeps-stale}: then they are EXPIRED, so the next lookup still re-reads them,
+     * but a re-read that fails serves the stale copy (as a lapsed TTL does) instead of handing every later actor
+     * to the posture alone. The posture snapshot is EXPIRED, not dropped, either way: the next
      * {@link #failClosed()} re-reads the governed record, and if config-service is unreachable then, the
      * last-known governed posture still decides — not the deployment property, which answers only when no
      * posture record was ever read (KNOWN-DEFECTS refute minor 5).</p>
      */
     public void invalidate() {
-        snapshot = null;
-        actionRoleSnapshot = null;
+        if (invalidateKeepsStale) {
+            Snapshot d = snapshot;
+            if (d != null) snapshot = new Snapshot(d.records, Instant.EPOCH);
+            Snapshot a = actionRoleSnapshot;
+            if (a != null) actionRoleSnapshot = new Snapshot(a.records, Instant.EPOCH);
+        } else {
+            snapshot = null;
+            actionRoleSnapshot = null;
+        }
         Snapshot p = postureSnapshot;
         if (p != null) {
             postureSnapshot = new Snapshot(p.records, Instant.EPOCH);
@@ -332,6 +355,7 @@ public class ActorDirectory {
         synchronized (refreshLock) {
             snapshot = null;
             actionRoleSnapshot = null;
+            directoryServedStale = false;
         }
         synchronized (postureLock) {
             postureSnapshot = null;
@@ -389,6 +413,10 @@ public class ActorDirectory {
         Instant readAt = postureReadAt;
         out.put("postureReadAt", readAt == null ? null : readAt.toString());
         out.put("propertyDefault", failClosedDefault);
+        // The owner's call on the directory across an invalidate during an outage (helix.rbac.invalidate-keeps-stale):
+        // false = dropped (the posture alone decides until config-service returns), true = expired (stale served).
+        out.put("invalidateKeepsStale", invalidateKeepsStale);
+        out.put("directoryServedStale", directoryServedStale);
         out.put("simulateOutage", simulateOutage);
         out.put("simulateConfigUnreachable", simulateConfigUnreachable);
         return out;
@@ -485,10 +513,12 @@ public class ActorDirectory {
                 Snapshot fresh = new Snapshot(recs == null ? List.of() : recs,
                         Instant.now().plusSeconds(ttlSeconds));
                 snapshot = fresh;
+                directoryServedStale = false;
                 out = fresh.records;
             } catch (Exception e) {
                 if (s != null) {
                     log.warn("ACTOR_ROLE refresh failed ({}); serving stale snapshot", e.getMessage());
+                    directoryServedStale = true;
                     return s.records;
                 }
                 log.warn("ACTOR_ROLE fetch failed and no snapshot cached ({})", e.getMessage());
