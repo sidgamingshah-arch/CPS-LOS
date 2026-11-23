@@ -559,6 +559,10 @@ def version_mode(svc, version, base_dir, keep=False):
     for suffix in ("", "-wal", "-shm"):
         if os.path.exists(base_db + suffix):
             shutil.copy2(base_db + suffix, os.path.join(datadir, dbname + suffix))
+    # The governed DMS keeps its bytes under ${HELIX_DATA_DIR}/documents: a stored_document row whose
+    # bytes are not copied would read as "missing" and blame the migration for a copy artefact.
+    if os.path.isdir(os.path.join(base_dir, "documents")):
+        shutil.copytree(os.path.join(base_dir, "documents"), os.path.join(datadir, "documents"))
     db = os.path.join(datadir, dbname)
     port, dead = _free_port(), _free_port()
     ups = _upstream_vars(yml)
@@ -651,16 +655,21 @@ def version_mode(svc, version, base_dir, keep=False):
         check(f"exactly V{version} was applied in phase 2, and it succeeded",
               [(v, s) for v, _, s in newly] == [(version, 1)], str(newly))
         check("no migration in the history failed", all(s == 1 for *_, s in h2), str([h for h in h2 if h[2] != 1]))
-        added_cols = {c for cs in plan["added"].values() for c, _ in cs}
+        added_pairs = {(t, c) for t, cs in plan["added"].items() for c, _ in cs}
         fails = (sh2.get("failures") or []) if isinstance(sh2, dict) else []
-        blamed = [f for f in fails if any(c in str(f.get("message", "")) for c in added_cols)]
+
+        def _missing(f):   # the driver names the ONE column it could not find ("no such column: a.col")
+            mm = _re.search(r"no such column: (?:\w+\.)?(\w+)", str(f.get("message", "")))
+            return (f.get("table"), mm.group(1)) if mm else (f.get("table"), None)
+        blamed = [f for f in fails if _missing(f) in added_pairs or _missing(f)[1] is None
+                  and f.get("table") in plan["added"]]
         if _vt(version) == _vt(head):
             check("schema self-check at the head: every mapped entity reads over the migrated rows",
                   sh2.get("ok") is True, str(sh2)[:300])
         else:
             note(f"schema self-check at V{version} (below head V{head}): {sh2.get('status')} — "
                  f"{len(fails)} probe(s) miss a column a LATER migration adds: "
-                 f"{sorted({str(f.get('table')) for f in fails})}")
+                 f"{sorted('%s.%s' % _missing(f) for f in fails)}")
             check(f"no entity probe misses a column V{version} itself adds", not blamed, str(blamed)[:300])
         s2 = _snapshot(db)
 
