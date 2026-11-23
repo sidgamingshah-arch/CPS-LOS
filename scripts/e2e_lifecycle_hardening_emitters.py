@@ -88,6 +88,7 @@ REROUTE_DECISION = 15
 # until section 7 approves it, which supersedes the case's sanction.
 SUP_REF, SUP_CASE, SUP_OLD, SUP_NEW = "HLX-SUP-1", 910, 920, 921
 SUP_OPEN = 911   # #403: a CHECKLIST case for #920 too — superseded by #921 (pending, then approved)
+SUP_DEV = 950    # #403: a PENDING_L1 deviation on case 911 (its approve / reject decide is refused)
 CAD_CASE = 4
 CAD_REF = "HLX-2026-KLDYFR"           # decision 10 DECIDED APPROVE, decided before case 4 was created
 CAD_REF_DECISION = 10
@@ -362,7 +363,12 @@ def backfill_rows(fixture):
     # 913 was still pending (the pre-fix rule borrowed 914).
     expected = {901: 901, 902: None, 903: None, 904: None, 905: None, 906: 910, 907: None, 908: 912, 909: None,
                 SUP_CASE: SUP_OLD, SUP_OPEN: SUP_OLD, CAD_CASE: CAD_REF_DECISION}
-    return {"credit_decisions": decisions, "cad_cases": cases, "cad_checklist_items": items}, expected
+    # #403: a PENDING_L1 deviation on the superseded open case, raised by cad.officer — its decide must be refused too
+    devs = [dict(id=SUP_DEV, cad_case_id=SUP_OPEN, checklist_item_id=940, created_at=T0 + 100, raised_by="cad.officer",
+                 reason="superseded-case probe (fixture)", status="PENDING_L1", type="WAIVER", approverl1=None,
+                 approverl2=None, decision_comment=None)]
+    return {"credit_decisions": decisions, "cad_cases": cases, "cad_checklist_items": items,
+            "cad_deviations": devs}, expected
 
 
 def cad_snapshot(db_path, cols=None):
@@ -842,6 +848,12 @@ def main():
                                {"type": "WAIVER", "reason": "superseded-case probe"}, "cad.officer", timeout=60)
             check(f"#403 raising a deviation on case #{SUP_OPEN} is 409 CAD_CASE_SUPERSEDED",
                   refused_superseded(st, b, SUP_NEW), (st, b))
+            for approve in (True, False):
+                st, b, _, _ = call(base, "POST", f"/api/cad/deviations/{SUP_DEV}/decision",
+                                   {"approve": approve, "comment": "superseded-case probe"}, "cad.checker", timeout=60)
+                check(f"#403 {'approving' if approve else 'rejecting'} deviation #{SUP_DEV} on case #{SUP_OPEN} (by a"
+                      f" different actor) is 409 CAD_CASE_SUPERSEDED naming #{SUP_OLD} and #{SUP_NEW}",
+                      refused_superseded(st, b, SUP_NEW), (st, b))
             st1, c1, items1, devs1 = sup_open_state()
             check(f"#403 the refusals wrote nothing: case #{SUP_OPEN} still CHECKLIST for #{SUP_OLD}, its items and"
                   " deviations byte-identical — and its read stays open (200)",

@@ -591,6 +591,11 @@ def main():
               " outboxStatus REFUSED",
               len(sf) == 1 and (sf[0].get("detail") or {}).get("httpStatus") == 409
               and (sf[0].get("detail") or {}).get("outboxStatus") == "REFUSED", sf)
+        sr0 = [e for e in audit(base, "LIFECYCLE_SYNC_REFUSED", ref) if (e.get("detail") or {}).get("target") == "workflow-service"]
+        check("(c) ...and states the outbox outcome too: one LIFECYCLE_SYNC_REFUSED (SYSTEM, 409, attempts 1)",
+              len(sr0) == 1 and sr0[0].get("actorType") == "SYSTEM"
+              and (sr0[0].get("detail") or {}).get("httpStatus") == 409
+              and (sr0[0].get("detail") or {}).get("attempts") == 1, sr0)
         WF["mode"] = "ok"
         n_w = len(posts(WF["posts"], ref))
         time.sleep(1.3)
@@ -767,6 +772,21 @@ def main():
         check("(d) setup: the delivered origination row of the clean decide is put back to PENDING (a mark lost in"
               " the crash)", lost, None if lost else lost_err)
         status_h = ORIG["status"].get(refs["H"])
+        # The kill switch stops EVERY lifecycle post, the sweep's too: booted with helix.decision.lifecycle-sync
+        # .enabled=false over the same rows, sweep-now posts nothing and every row stays PENDING.
+        ks = Service(env, data, "killswitch", tuned + ["-Dhelix.decision.lifecycle-sync.enabled=false"])
+        ks_up = ks.wait_up()
+        check("(k) a kill-switch boot over the crashed rows comes up", ks_up, ks.tail())
+        if ks_up:
+            n_o, n_wf = len(ORIG["posts"]), len(WF["posts"])
+            st_k, sw_k, _, _ = sweep(ks.base)
+            rows_k = rows_by_target(ks.base, ref)
+            check("(k) with the kill switch off, sweep-now posts NOTHING (attempted 0, no post) and the rows stay PENDING",
+                  st_k == 200 and isinstance(sw_k, dict) and sw_k.get("attempted") == 0
+                  and len(ORIG["posts"]) == n_o and len(WF["posts"]) == n_wf
+                  and all(r.get("status") == "PENDING" and r.get("attempts") == 0 for r in rows_k.values())
+                  and len(rows_k) == 2, (st_k, sw_k, rows_k))
+        ks.kill()
         svc = Service(env, data, "restart", tuned)
         up = svc.wait_up()
         check("(b) the KILLED service restarts over the same data dir", up, svc.tail())

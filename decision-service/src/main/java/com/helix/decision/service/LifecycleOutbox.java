@@ -410,10 +410,13 @@ public class LifecycleOutbox {
                     cur.setStatus("REFUSED");
                     cur.setLastError(trim(p.message(), 1000));
                     cur.setNextAttemptAt(null);
-                    // The first attempt keeps the emitters' contract (LIFECYCLE_SYNC_FAILED); a sweep's refusal is
-                    // LIFECYCLE_SYNC_REFUSED. Either way the row is REFUSED for good and never retried.
-                    stamp(cur, late ? SYNC_REFUSED : SYNC_FAILED, "Lifecycle sync to %s refused for %s (%s): %s"
-                            .formatted(upstream(cur), cur.getAct(), cur.getEvidenceRef(), said(p)), p);
+                    // The first attempt keeps the emitters' contract (LIFECYCLE_SYNC_FAILED) AND states the outbox
+                    // outcome (LIFECYCLE_SYNC_REFUSED); a sweep's refusal is LIFECYCLE_SYNC_REFUSED. Either way the row
+                    // is REFUSED for good and never retried.
+                    String why = "Lifecycle sync to %s refused for %s (%s): %s"
+                            .formatted(upstream(cur), cur.getAct(), cur.getEvidenceRef(), said(p));
+                    if (!late) stamp(cur, SYNC_FAILED, why, p);
+                    stamp(cur, SYNC_REFUSED, why, p);
                 } else {
                     cur.setLastError(trim(p.message(), 1000));
                     if (cur.getAttempts() >= maxAttempts) {
@@ -513,6 +516,13 @@ public class LifecycleOutbox {
     public Map<String, Object> sweep() {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("the lifecycle outbox sweep posts outside any transaction");
+        }
+        if (!enabled) {
+            // The kill switch (helix.decision.lifecycle-sync.enabled=false) stops EVERY lifecycle post, the sweep's too.
+            Map<String, Object> off = new LinkedHashMap<>();
+            off.put("attempted", 0);
+            off.put("note", "lifecycle sync is switched off (helix.decision.lifecycle-sync.enabled=false): nothing is posted");
+            return off;
         }
         synchronized (sweepLock) {
             Instant now = Instant.now();

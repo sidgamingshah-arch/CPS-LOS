@@ -485,8 +485,21 @@ class Stub:
                 return self._send(404, {"message": f"stub: no {self.path}"})
 
             def do_POST(self):
-                n = int(self.headers.get("Content-Length") or 0)
-                body = self.rfile.read(n).decode() if n else ""
+                # Read the WHOLE body before answering (the JDK client may send it chunked); an unread body leaves
+                # the pooled connection half-consumed and the next call meets a Broken pipe.
+                if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                    parts = []
+                    while True:
+                        size = int(self.rfile.readline().strip().split(b";")[0] or b"0", 16)
+                        if size == 0:
+                            self.rfile.readline()
+                            break
+                        parts.append(self.rfile.read(size))
+                        self.rfile.readline()
+                    body = b"".join(parts).decode()
+                else:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = self.rfile.read(n).decode() if n else ""
                 parts = urllib.parse.urlparse(self.path).path.strip("/").split("/")
                 stub.calls.append({"method": "POST", "path": self.path, "actor": self.headers.get("X-Actor"),
                                    "body": body})

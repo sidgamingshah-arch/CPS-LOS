@@ -339,6 +339,7 @@ public class ActorDirectory {
         } else {
             snapshot = null;
             actionRoleSnapshot = null;
+            directoryServedStale = false;   // nothing is served now: until a read succeeds the posture alone decides
         }
         Snapshot p = postureSnapshot;
         if (p != null) {
