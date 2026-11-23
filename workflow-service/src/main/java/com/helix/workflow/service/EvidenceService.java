@@ -691,7 +691,8 @@ public class EvidenceService {
             else if (!closable(s, se)) why = "EVIDENCE_NOT_ATTRIBUTABLE";
             else why = null;
             if (why == null) {
-                closeEvidenced(wf, s, se, recordedBy, out);
+                // The stage row closes on behalf of the act's human (the router, at ROUTE), as the queue reads it.
+                closeEvidenced(wf, s, se, recordedBy, out, ev.attributedTo());
             } else {
                 Map<String, Object> g = new LinkedHashMap<>();
                 g.put("stageKey", s.getStageKey());
@@ -724,7 +725,7 @@ public class EvidenceService {
                 g.put("reason", "EVIDENCE_NOT_ATTRIBUTABLE");
                 out.gaps.add(g);
             } else {
-                closeEvidenced(wf, target, ev, recordedBy, out);
+                closeEvidenced(wf, target, ev, recordedBy, out, ev.attributedTo());
             }
             if ("DECLINE".equals(ae.outcome())) {
                 return declined(wf, ae, recordedBy, out);
@@ -819,7 +820,8 @@ public class EvidenceService {
         transitions.save(t);
     }
 
-    private void closeEvidenced(WorkflowInstance wf, WorkflowStageState s, Ev ev, String recordedBy, Applied out) {
+    private void closeEvidenced(WorkflowInstance wf, WorkflowStageState s, Ev ev, String recordedBy, Applied out,
+                                String actHuman) {
         Instant at = ev.occurredAt() == null ? Instant.now() : ev.occurredAt();
         s.setStatus("COMPLETE");
         s.setCompletedAt(at);
@@ -837,8 +839,8 @@ public class EvidenceService {
         if (s.getSlaDueAt() != null && at.isAfter(s.getSlaDueAt())) s.setSlaBreached(true);
         stages.save(s);
         out.rowsClosed += workItems.closeEngineStageRows(wf.getApplicationReference(), s.getStageKey(), "COMPLETED",
-                ev.attributedTo() == null ? recordedBy : ev.attributedTo(), ev.evidenceKind(),
-                WorkflowEngine.BASIS_EVIDENCED).size();
+                actHuman != null ? actHuman : ev.attributedTo() != null ? ev.attributedTo() : recordedBy,
+                ev.evidenceKind(), WorkflowEngine.BASIS_EVIDENCED).size();
         out.evidenced.add(s.getStageKey());
         out.changes++;
         WorkflowTransition t = new WorkflowTransition();
