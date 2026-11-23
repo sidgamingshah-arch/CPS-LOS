@@ -9,6 +9,8 @@ assignment masters can be made slow). Nothing on the shared stack is touched.
 What it pins (each assertion fails on the pre-fix engine):
   #8   a superseded cycle's CAD completion is STALE_EVIDENCE and closes nothing; APPROVAL is never retired
        NOT_RECORDED (it closes only through DECIDED evidence or the gate) — both catch-up modes;
+  #108 a human send-back to DOCUMENTATION is rework inside the SAME approval: its CAD case stays current, so
+       the case's later limit release is EVIDENCED (only an APPROVAL re-arm supersedes the decision cycle);
   #9   a BLOCKED target, or a BLOCKED stage a REFER / re-route would re-arm, refuses the act 409 STAGE_BLOCKED
        (stamped WORKFLOW_EVIDENCE_REFUSED) and the hold and its reason survive;
   #10  NOT_RECORDED retires only a gap with NO record; a refused (self-confirmed) spread leaves the stage open
@@ -326,6 +328,25 @@ def superseded_cycle(base, ref):
     return st_r, b_r, ev(base, ref, "CAD_COMPLETED", "cad:41")
 
 
+def rework_same_approval(base, ref, release_at):
+    """APPROVE #1 -> CAD case 41 completed (DOCUMENTATION closes) -> human send-back to DOCUMENTATION (rework
+    inside the SAME approval: APPROVAL is not re-armed) -> case 41 releases limits with a line at release_at."""
+    good(ref)
+    ev(base, ref, "CREDIT_DECISION_ROUTED", "decision:1")
+    stub(history={ref: [APPROVED_1]})
+    ev(base, ref, "CREDIT_DECISION_DECIDED", "decision:1")
+    stub(cad={ref: [{"id": 41, "status": "COMPLETED", "createdAt": "2026-11-07T10:00:00Z"}]},
+         audit={ref: [{"eventType": "CAD_COMPLETED", "occurredAt": "2026-11-08T09:00:00Z", "actor": "cad.checker"}]})
+    st_c, b_c = ev(base, ref, "CAD_COMPLETED", "cad:41")
+    dk = by_role(view(base, ref), "DOCUMENTATION")["stageKey"]
+    st_s, b_s = call(base, "POST", f"/api/workflow/instances/{ref}/send-back",
+                     {"toStageKey": dk, "note": "documentation deficiency found at booking"}, actor="credit.officer")
+    stub(cad={ref: [{"id": 41, "status": "LIMIT_RELEASED", "createdAt": "2026-11-07T10:00:00Z"}]},
+         audit={ref: [{"eventType": "CAD_COMPLETED", "occurredAt": "2026-11-08T09:00:00Z", "actor": "cad.checker"},
+                      {"eventType": "CAD_LIMIT_RELEASE", "occurredAt": release_at, "actor": "cad.checker"}]})
+    return (st_c, b_c), (st_s, b_s), ev(base, ref, "CAD_LIMIT_RELEASED", "cad:41")
+
+
 def run(NR, OFF):
     print("== #8 a superseded cycle's CAD completion closes nothing; APPROVAL is never retired NOT_RECORDED ==")
     r = f"HX8N-{SUF}"
@@ -359,6 +380,34 @@ def run(NR, OFF):
     appr = by_role(view(NR, r), "APPROVAL") if st == 200 else {"status": "?"}
     check("#8/#15 NR: an APPROVAL behind a CAD act whose decider is not a person is neither closed nor retired",
           appr["status"] not in ("SKIPPED", "COMPLETE"), f"{st} {b} {appr.get('status')} {appr.get('completionBasis')}")
+
+    print("== #108 a send-back to DOCUMENTATION is rework inside the same approval: its CAD case stays current ==")
+    # The release line is stamped after the send-back (the send-back's re-arm is wall-clock now).
+    # NOT_RECORDED only: with catch-up OFF the cursor waits at the first gap (PRICING), so DOCUMENTATION is
+    # ahead of it and a send-back to it is (rightly) refused; the scenario cannot arise there.
+    after = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+    for base, tag in ((NR, "NR"),):
+        r = f"HX108{tag[0]}-{SUF}"
+        (st_c, b_c), (st_s, b_s), (st, b) = rework_same_approval(base, r, after)
+        v = view(base, r)
+        lim = by_role(v, "LIMIT_SETUP_BOOKING")
+        check(f"#108 {tag} setup: CAD_COMPLETED is EVIDENCED and the human send-back to DOCUMENTATION is accepted",
+              st_c == 200 and b_c.get("outcome") == "EVIDENCED" and st_s == 200, f"{st_c} {b_c} / {st_s} {b_s}")
+        check(f"#108 {tag}: the same approval's case releasing limits after the send-back is EVIDENCED",
+              st == 200 and b.get("outcome") == "EVIDENCED", f"{st} {b}")
+        check(f"#108 {tag}: LIMIT_SETUP_BOOKING closes COMPLETE on that evidence",
+              lim is not None and lim["status"] == "COMPLETE" and lim.get("completionBasis") == "EVIDENCED",
+              lim and f"{lim['status']} {lim.get('completionBasis')}")
+        check(f"#108 {tag}: the trail does not call the current approval's case a superseded cycle",
+              not any("superseded" in json.dumps(e) for e in audit_of(base, r)
+                      if e.get("eventType") == "WORKFLOW_EVIDENCE_STALE"), "")
+    # The act's own staleness still holds: a release line from BEFORE the send-back closes nothing.
+    r = f"HX108S-{SUF}"
+    _, (st_s, _), (st, b) = rework_same_approval(NR, r, "2026-11-10T09:00:00Z")
+    lim = by_role(view(NR, r), "LIMIT_SETUP_BOOKING")
+    check("#108 NR: a limit-release line from before the send-back is STALE_EVIDENCE and closes nothing",
+          st_s == 200 and st == 200 and b.get("outcome") == "STALE_EVIDENCE" and lim["status"] != "COMPLETE",
+          f"{st_s} {st} {b} {lim and lim['status']}")
 
     print("== #9 evidence never overrides a human hold ==")
     r = f"HX9A-{SUF}"
