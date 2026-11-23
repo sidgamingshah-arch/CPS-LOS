@@ -1,0 +1,64 @@
+
+================================================================
+ Helix · 100-obligor distributed lifecycle test
+================================================================
+ elapsed                : 59.9s
+ counterparties onboarded: 100 / 100
+ KYC blocked (severe screening) : 7
+ applications created   : 129 (existing-borrower repeats: 29)
+ approved               : 106
+ conditionally approved : 3
+ referred               : 1
+ declined               : 19
+ booked                 : 109
+ committee-routed       : 111 (decided by quorum: 91)
+ ECL computed           : 109
+ RAROC snapshots        : 109
+
+ distribution by segment :
+   MID_CORPORATE             26
+   SME                       34
+   LARGE_CORPORATE           29
+   PROJECT_FINANCE            8
+   TRADE_FINANCE             15
+   FINANCIAL_INSTITUTION     17
+ distribution by jurisdiction :
+   IN-RBI                    85
+   AE-CBUAE                  15
+ distribution by final grade :
+     AAA   2
+      AA  30
+       A  37
+     BBB  37
+      BB   3
+     CCC   1
+      CC  15
+       C   4
+ book :
+   total EAD             893,950,000,000 INR
+   total RWA             136,984,938,387 INR
+   total provision         5,283,668,884 INR
+   basis                FX_CONVERTED {'AED': 21538000000.0, 'INR': 402784000000.0, 'USD': 1200000.0}
+   by stage             {'STAGE_1': 243, 'STAGE_2': 13, 'STAGE_3': 9}
+ concentration breaches:
+   - Single-name limit breached: Titan Mega Corp at ₹900 Cr vs limit ₹750 Cr
+   - Single-name limit breached: Gulf Star Trading FZE at ₹2,052 Cr vs limit ₹750 Cr
+   - Single-name limit breached: Mumbai Auto 001 Pvt Ltd at ₹1,638.2 Cr vs limit ₹750 Cr
+   - Single-name limit breached: Dubai Foods 005 LLC at ₹1,048.8 Cr vs limit ₹750 Cr
+   - Single-name limit breached: Mumbai Finance #006 Pvt Ltd at ₹860 Cr vs limit ₹750 Cr
+ RAROC variance: tracked=107, material misses=71, avg variance=-0.3166
+
+ distribution assertions:
+ PASS 100 counterparties onboarded  100
+ PASS at least 5 of every segment present  {"SME": 34, "LARGE_CORPORATE": 29, "MID_CORPORATE": 26, "FINANCIAL_INSTITUTION": 17, "TRADE_FINANCE": 15, "PROJECT_FINANCE": 8}
+ PASS both jurisdictions used
+ PASS approval rate plausible (>30%)  109/129
+ PASS declines/refers present (population spans the policy)
+ PASS at least 20 booked exposures
+ PASS RAROC snapshots match booked deals
+ PASS existing borrowers had a prior deal
+ PASS MIS dashboard populated
+ PASS committee-class tiers are reached and decided by a quorum of distinct members  routed=111 decided=91
+ PASS no internal errors during the run  []
+
+ALL ASSERTIONS PASSED ✓
