@@ -128,6 +128,18 @@ def check(name, cond, detail=""):
         print(f"  FAIL  {name}  {detail}")
 
 
+def assert_status_never_typed():
+    """P0-1e: this suite never TYPES the application status — past PRICING it is derived from the decision of
+    record. A status PATCH reintroduced here would be a refused or same-value write that hides whether the
+    lifecycle derived the status, so the suite's own source is checked for one."""
+    import re as _re_p
+    with open(__file__, encoding="utf-8") as fh:
+        src = fh.read()
+    hits = _re_p.findall(r'"PATCH",\s*f"/origination/api/applications/\{[^}]+\}/status"', src)
+    check("P0-1e: the suite sends no application-status PATCH (the status is derived, never typed)",
+          not hits, f"{len(hits)} status PATCH call(s) in {__file__}")
+
+
 def must(st, b, label, status=200):
     if st != status:
         print(f"  ERROR {label}: HTTP {st} {b}")
@@ -202,7 +214,18 @@ st, prop = call("POST", f"/decision/api/decisions/{REF}/credit-proposal/generate
 prop = must(st, prop, "credit proposal")
 st, tree = call("POST", f"/limits/api/limits/build/{REF}", actor="credit.ops")
 check("limit tree built from the deal", st == 200, f"{st}")
-call("PATCH", f"/origination/api/applications/{REF}/status", {"status": "APPROVED"}, actor="credit.ops")
+# The status past PRICING is DERIVED from the decision of record (LIFECYCLE-PLAN §3); the PATCH to APPROVED this
+# suite used to send here was a same-value no-op (P0-1e). Assert the derived truth instead: APPROVED on a
+# LIFECYCLE basis naming the decision above, in sync with the evidence.
+st, lv = call("GET", f"/origination/api/applications/{REF}/lifecycle", actor="rm.user")
+lv = lv if isinstance(lv, dict) else {}
+check("the application status is DERIVED from the decision: APPROVED, statusBasis LIFECYCLE, inSync",
+      st == 200 and lv.get("status") == "APPROVED" and lv.get("derivedStatus") == "APPROVED"
+      and lv.get("statusBasis") == "LIFECYCLE" and lv.get("inSync") is True
+      and isinstance(dec, dict) and dec.get("id") is not None and lv.get("statusDecisionId") == dec.get("id"),
+      f"{st} " + str({k: lv.get(k) for k in ("status", "derivedStatus", "statusBasis", "inSync",
+                                             "statusDecisionId", "derivation", "derivationReason")}))
+assert_status_never_typed()
 st, exp = call("POST", f"/portfolio/api/portfolio/exposures/{REF}/register", {"daysPastDue": 0}, actor="credit.ops")
 check("exposure booked into the portfolio book", st == 200, f"{st} {exp}")
 must(*call("POST", f"/portfolio/api/portfolio/exposures/{REF}/ecl", actor="credit.ops"), "ecl")

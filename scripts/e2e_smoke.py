@@ -79,6 +79,18 @@ def check(name, cond, detail=""):
         print(f"  FAIL  {name}  {detail}")
 
 
+def assert_status_never_typed():
+    """P0-1e: this suite never TYPES the application status — past PRICING it is derived from the decision of
+    record. A status PATCH reintroduced here would be a refused or same-value write that hides whether the
+    lifecycle derived the status, so the suite's own source is checked for one."""
+    import re as _re_p
+    with open(__file__, encoding="utf-8") as fh:
+        src = fh.read()
+    hits = _re_p.findall(r'"PATCH",\s*f"/origination/api/applications/\{[^}]+\}/status"', src)
+    check("P0-1e: the suite sends no application-status PATCH (the status is derived, never typed)",
+          not hits, f"{len(hits)} status PATCH call(s) in {__file__}")
+
+
 def fill_min_profile(cp_id, actor):
     # IN-RBI borrower-profile hard gate: the 3 mandatory profile tabs must be set
     # before CDD sign-off (kyc/verify), else verify -> 409. Full-object PUT; harmless
@@ -492,7 +504,27 @@ check("ONE named signatory decides the individual tier (DECIDED, decidedBy the h
       st == 200 and sfin.get("status") == "DECIDED" and sfin.get("decidedBy") == "credit.officer", f"{st} {sfin}")
 
 print("== 9-12. Portfolio: book, ECL, EWS, concentration, stress ==")
-call("PATCH", f"/origination/api/applications/{ref}/status", {"status": "APPROVED"}, actor="credit.ops")
+# The application status past PRICING is DERIVED from the decision of record (LIFECYCLE-PLAN §3); nothing
+# types it. Where this suite used to PATCH it to APPROVED (a refused or same-value no-op since the lifecycle
+# round, P0-1e), it now asserts the derived truth origination itself states: the status the decision gives,
+# on a LIFECYCLE basis naming THIS decision, in sync with the evidence.
+
+
+def lifecycle_truth(r, expected, decision_id, label):
+    st, lv = call("GET", f"/origination/api/applications/{r}/lifecycle", actor="rm.user")
+    lv = lv if isinstance(lv, dict) else {}
+    check(f"lifecycle: {label} reads {expected}, DERIVED (statusBasis LIFECYCLE, inSync) from decision #{decision_id}",
+          st == 200 and lv.get("status") == expected and lv.get("derivedStatus") == expected
+          and lv.get("statusBasis") == "LIFECYCLE" and lv.get("inSync") is True
+          and decision_id is not None and lv.get("statusDecisionId") == decision_id,
+          f"{st} " + str({k: lv.get(k) for k in ("status", "derivedStatus", "statusBasis", "inSync",
+                                                 "statusDecisionId", "derivation", "derivationReason")}))
+
+
+lifecycle_truth(ref, "CONDITIONALLY_APPROVED", dec.get("id"), "the committee's CONDITIONAL_APPROVE deal")
+lifecycle_truth(sref, "APPROVED", sfin.get("id") if isinstance(sfin, dict) else None,
+                "the single signatory's APPROVE deal")
+assert_status_never_typed()
 st, exp = call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops")
 check("exposure booked", st == 200, f"{st} {exp}")
 st, ecl = call("POST", f"/portfolio/api/portfolio/exposures/{ref}/ecl", actor="credit.ops")
@@ -540,7 +572,7 @@ st, ecl2 = call("GET", f"/portfolio/api/portfolio/exposures/{ref}/ecl/latest")
 check("ECL latest readable (GET)", st == 200 and ecl2["stage"].startswith("STAGE"), f"{st}")
 
 print("== 16. Structure of record is LOCKED by the credit decision ==")
-# The committee DECIDED the deal on the structure built in §7b (and §9 moved its status to APPROVED).
+# The committee DECIDED the deal on the structure built in §7b (§9 asserts the status it derives: CONDITIONALLY_APPROVED).
 # Every structure write is now refused 409 — the ADD paths too, which used to have no gate at all (a
 # facility or a collateral could be added to a decided deal, and a sublimit add was "permissive at any
 # status") — and the envelope, whose total IS the routed exposure, stays byte-identical.
