@@ -974,7 +974,7 @@ public class EvidenceService {
         Instant at = ev.occurredAt() == null ? Instant.now() : ev.occurredAt();
         // A stage reached and done by the owner's act at `at` was entered no later than that: never record a
         // completion BEFORE the entry (the tracker may have materialised the stage after the act happened).
-        if (s.getEnteredAt() == null || s.getEnteredAt().isAfter(at)) s.setEnteredAt(at);
+        if (s.getEnteredAt() != null && s.getEnteredAt().isAfter(at)) s.setEnteredAt(at);
         s.setStatus("COMPLETE");
         s.setCompletedAt(at);
         s.setCompletedBy(recordedBy);
@@ -1014,7 +1014,7 @@ public class EvidenceService {
                                    Applied out, String gapReason) {
         Ev ev = ae.ev();
         Instant at = ev.occurredAt() == null ? Instant.now() : ev.occurredAt();
-        if (s.getEnteredAt() == null || s.getEnteredAt().isAfter(at)) s.setEnteredAt(at);
+        if (s.getEnteredAt() != null && s.getEnteredAt().isAfter(at)) s.setEnteredAt(at);
         s.setStatus("SKIPPED");
         s.setCompletedAt(at);
         s.setCompletedBy(recordedBy);

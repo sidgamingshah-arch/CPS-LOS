@@ -109,8 +109,11 @@ public class WorkflowEngine {
      * Optional case-management mirror. When a stage declares a {@code queueKey},
      * entering it auto-creates a WorkItem — a best-effort mirror that must NEVER
      * fail the domain transition (every call is wrapped in try/catch + log). Same
-     * module / same DB / same transaction, so no cross-service or cross-connection
-     * concern (mirrors how {@code AuditService} joins the caller's transaction).
+     * module / same DB / same transaction (mirrors how {@code AuditService} joins the
+     * caller's transaction). Creating the row reads the ASSIGNMENT_POOL / OOO_CALENDAR
+     * masters from config-service: {@link #materialise} and the evidence path prefetch them
+     * BEFORE their write transaction and run it pinned to that snapshot (no HTTP inside it);
+     * the other paths read them with the master client's bounded timeouts.
      */
     private final WorkItemService workItems;
 
