@@ -23,10 +23,14 @@ onBehalfOf. This suite proves, every assertion failing on the old code unless ma
      completing someone else's row on the normal path (preserved), a person gets 403 on the mirror path, and
      another service cannot close this service's mirror (mirroredBy);
      the rating's RATING_APPROVAL row is closed the same way by system.risk-service;
-  3. a committee decision closes its DEC row on behalf of the member whose vote closed the round, and
-     retires the engine's STAGE_INTAKE / STAGE_APPROVAL rows of that deal, leaving STAGE_DOCUMENTATION open;
+  3. a committee decision closes its DEC row on behalf of the member whose vote closed the round; the
+     engine's STAGE_INTAKE row is closed AT ROUTE by the engine itself (ENGINE_STAGE_CLOSED, completedBy
+     system.workflow-service, on behalf of the router: the route is evidence, LIFECYCLE-PLAN §5.5), and
+     the STAGE_APPROVAL rows are closed on the decision by EITHER path (the engine's gate close or the
+     decision's mirror) on behalf of the closing member, leaving STAGE_DOCUMENTATION open;
   4. CAD: a decided deviation closes its CAD_DEVIATION_APPROVAL row; CAD complete by a non-assignee checker
-     closes CAD_DOCUMENTATION and the STAGE_DOCUMENTATION row; limit release is an idempotent re-close;
+     closes CAD_DOCUMENTATION and (by either path) the STAGE_DOCUMENTATION row; limit release is an
+     idempotent re-close;
   5. notings: reject, CAD-authorise and withdraw (WITHDRAWN, not COMPLETED) close the NOTING_APPROVAL row;
      concessions: L1 reject and L2 approve close PRICING_EXCEPTION_APPROVAL (an L1-approved two-level one
      stays open), pricing of record byte-identical; IP notes: approve closes, withdraw is WITHDRAWN;
@@ -56,6 +60,10 @@ RISK_SVC = "system.risk-service"
 ORIGINATION_SVC = "system.origination-service"
 OPEN = ("OPEN", "ASSIGNED")
 MIRROR_PATH = "SYSTEM_MIRROR"
+# LIFECYCLE-PLAN §5.5: whenever the ENGINE closes a stage (evidence, gate, carry, sweep), it closes that
+# stage's own STAGE_<key> rows itself, as system.workflow-service on behalf of the domain human.
+WORKFLOW_SVC = "system.workflow-service"
+ENGINE_PATH = "ENGINE_STAGE_CLOSED"
 
 
 def call(method, path, body=None, actor=None):
@@ -130,6 +138,19 @@ def mirror_closed(t, service, on_behalf, status="COMPLETED"):
     p = pl(t)
     return ((t or {}).get("status") == status and p.get("completedBy") == service
             and p.get("onBehalfOf") == on_behalf and p.get("completionPath") == MIRROR_PATH)
+
+
+def engine_closed(t, on_behalf, status="COMPLETED"):
+    """A STAGE_<key> row the workflow engine closed itself when it closed the stage (LIFECYCLE-PLAN §5.5)."""
+    p = pl(t)
+    return ((t or {}).get("status") == status and p.get("completedBy") == WORKFLOW_SVC
+            and p.get("onBehalfOf") == on_behalf and p.get("completionPath") == ENGINE_PATH)
+
+
+def either_path(t, on_behalf, status="COMPLETED"):
+    """A STAGE row closed on the domain act by EITHER the engine (its own stage close, on the evidence or the
+    gate) or the domain service's mirror — whichever ran first; both name the same human."""
+    return mirror_closed(t, DECISION_SVC, on_behalf, status) or engine_closed(t, on_behalf, status)
 
 
 def brief(t):
@@ -366,6 +387,8 @@ print("== 3. Committee decision closes its row and retires the deal's STAGE_* ro
 cpB, refB = new_deal("B", 400_000_000)
 whoB, saB, st, confB = rate_and_confirm(refB, "B")
 check("deal B's rating confirmed", st == 200 and (confB or {}).get("confirmed") is True, f"{st} {confB}")
+# Before the route: the engine's entry row for INTAKE is open (the instance has sat at INTAKE).
+intakeRows = [t for t in one(tasks_for("WorkflowInstance", refB), "STAGE_INTAKE") if t.get("status") in OPEN]
 st, decB = call("POST", f"/decision/api/decisions/{refB}/route", actor="credit.ops")
 decB = must(st, decB, "route deal B")
 check("deal B routes to a committee-class authority (committee mode, quorum >= 2, gate on APPROVAL)",
@@ -382,19 +405,26 @@ st, ass = call("POST", f"/workflow/api/tasks/{trefB}/assign",
 check("the committee row is reassigned to credit.officer, who does not vote (fixture)",
       st == 200 and (ass or {}).get("assignee") == "credit.officer", f"{st} {ass}")
 stagesB = tasks_for("WorkflowInstance", refB)
+stagesB_by = {t["taskRef"]: t for t in stagesB}
 approvalRows = [t for t in one(stagesB, "STAGE_APPROVAL") if t.get("status") in OPEN]
-intakeRows = [t for t in one(stagesB, "STAGE_INTAKE") if t.get("status") in OPEN]
-check("non-vacuity: convening the committee left open STAGE_APPROVAL and STAGE_INTAKE rows",
+check("non-vacuity: before the route the deal had an open STAGE_INTAKE entry row, and convening the committee "
+      "left an open STAGE_APPROVAL entry row",
       len(approvalRows) >= 1 and len(intakeRows) >= 1
       and all(pl(t).get("source") == "WORKFLOW_STAGE_ENTRY" for t in approvalRows + intakeRows),
       str([brief(t) for t in stagesB]))
+check("THE ROUTE IS EVIDENCE: every STAGE_INTAKE row open before the route is COMPLETED by the ENGINE "
+      "(ENGINE_STAGE_CLOSED, system.workflow-service) on behalf of the router credit.ops — it closed its own "
+      "stage's row when the routed decision's re-fetched evidence closed INTAKE",
+      all(engine_closed(stagesB_by.get(t["taskRef"]), "credit.ops") for t in intakeRows),
+      str([brief(stagesB_by.get(t["taskRef"])) for t in intakeRows]))
 st, b = call("POST", "/workflow/api/tasks/mirror/close", {
     "subjectType": "QueueTruth", "subjectRef": refB, "taskType": "QT_MADE_UP", "dedupeKey": f"QT-FAKE:{SUF}",
     "onBehalfOf": "nobody", "domainAct": "PROBE", "stagesThrough": "APPROVAL"}, actor=DECISION_SVC)
 stillOpen = {t["taskRef"]: t for t in tasks_for("WorkflowInstance", refB)}
-check("a service naming a MADE-UP identity sweeps no stage row (NO_TASK, stageRowsClosed empty, rows open)",
+check("a service naming a MADE-UP identity sweeps no stage row (NO_TASK, stageRowsClosed empty, the "
+      "STAGE_APPROVAL row still open)",
       st == 200 and (b or {}).get("outcome") == "NO_TASK" and b.get("stageRowsClosed") == []
-      and all(stillOpen.get(t["taskRef"], {}).get("status") in OPEN for t in approvalRows + intakeRows),
+      and all(stillOpen.get(t["taskRef"], {}).get("status") in OPEN for t in approvalRows),
       f"{st} {b}")
 members = committee_members(decB.get("requiredAuthority"), ["credit.ops", "credit.officer"],
                             decB.get("quorumRequired"))
@@ -416,9 +446,11 @@ check("the committee's approval row is COMPLETED as system.decision-service on b
       "vote closed the round",
       mirror_closed(rowB, DECISION_SVC, closer) and rowB.get("assignee") == "credit.officer", str(brief(rowB)))
 stagesB2 = {t["taskRef"]: t for t in tasks_for("WorkflowInstance", refB)}
-check("THE STAGE ROWS: every STAGE_APPROVAL / STAGE_INTAKE row open before the decision is now COMPLETED "
-      "by system.decision-service on behalf of the closing member (was: open beside a DECIDED decision)",
-      all(mirror_closed(stagesB2.get(t["taskRef"]), DECISION_SVC, closer) for t in approvalRows + intakeRows),
+check("THE STAGE ROWS: every STAGE_APPROVAL row open before the decision is now COMPLETED on behalf of the "
+      "closing member — by the engine's gate close (ENGINE_STAGE_CLOSED) or the decision's mirror (SYSTEM_MIRROR), "
+      "whichever ran first (was: open beside a DECIDED decision); the STAGE_INTAKE rows stay closed by the route",
+      all(either_path(stagesB2.get(t["taskRef"]), closer) for t in approvalRows)
+      and all(engine_closed(stagesB2.get(t["taskRef"]), "credit.ops") for t in intakeRows),
       str([brief(stagesB2.get(t["taskRef"])) for t in approvalRows + intakeRows]))
 docRows = [t for t in stagesB2.values() if t.get("taskType") == "STAGE_DOCUMENTATION"]
 check("STAGE_DOCUMENTATION (documentation still owed) is minted by the engine and left OPEN by the decision",
@@ -469,8 +501,9 @@ check("THE DEFECT: the CAD_DOCUMENTATION row is COMPLETED — system.decision-se
       mirror_closed(cadRow, DECISION_SVC, "cad.maker") and pl(cadRow).get("domainAct") == "CAD_COMPLETED"
       and cadRow.get("assignee") == "cad.ops", str(brief(cadRow)))
 stagesB3 = {t["taskRef"]: t for t in tasks_for("WorkflowInstance", refB)}
-check("the deal's STAGE_DOCUMENTATION row is COMPLETED on the same act",
-      all(mirror_closed(stagesB3.get(t["taskRef"]), DECISION_SVC, "cad.maker") for t in docRows),
+check("the deal's STAGE_DOCUMENTATION row is COMPLETED on the same act, on behalf of the checker, by either path "
+      "(the decision's mirror or the engine closing DOCUMENTATION on the re-fetched CAD_COMPLETED evidence)",
+      all(either_path(stagesB3.get(t["taskRef"]), "cad.maker") for t in docRows),
       str([brief(stagesB3.get(t["taskRef"])) for t in docRows]))
 st, rel = call("POST", f"/decision/api/cad/cases/{case_id}/limit-release",
                {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True, "comment": "ok"},

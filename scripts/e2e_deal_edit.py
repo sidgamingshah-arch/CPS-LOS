@@ -367,11 +367,15 @@ lref, lwc, lsub, lcol = structured_rated_deal("A")
 st, dec = call("POST", f"/decision/api/decisions/{lref}/route", actor="credit.ops")
 dec = must(st, dec, "route the lock deal")
 st, app_now = call("GET", f"/origination/api/applications/{lref}")
-check("5a precondition: the deal is ROUTED (PENDING_APPROVAL, one signatory) while its status was never moved "
-      "past PRICING — the status freeze alone would let every write through",
+check("5a precondition: the deal is ROUTED (PENDING_APPROVAL, one signatory) and its status is DERIVED from that "
+      "decision of record (PENDING_APPROVAL, basis LIFECYCLE, statusDecisionId = the routed id) — the route moved it, "
+      "nobody typed it (LIFECYCLE-PLAN §2)",
       dec.get("status") == "PENDING_APPROVAL" and dec.get("committeeMode") is False
-      and (app_now or {}).get("status") in ("DRAFT", "INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING"),
-      f"{dec.get('status')} {dec.get('committeeMode')} {(app_now or {}).get('status')}")
+      and (app_now or {}).get("status") == "PENDING_APPROVAL"
+      and (app_now or {}).get("statusBasis") == "LIFECYCLE"
+      and (app_now or {}).get("statusDecisionId") == dec.get("id"),
+      f"{dec.get('status')} {dec.get('committeeMode')} {(app_now or {}).get('status')} "
+      f"{(app_now or {}).get('statusBasis')} #{(app_now or {}).get('statusDecisionId')}")
 st, before, env_before = structure_of(lref)
 check("5a non-vacuity: the routed structure is two facilities (40M + 5M), a sublimit and two collaterals, and "
       "its total IS the routed exposure",
