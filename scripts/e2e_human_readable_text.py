@@ -904,13 +904,13 @@ public class DecisionRefusals {
               System.out.println("RESULT\taicam_422\tNO_ERROR\t"); } catch (Throwable t) { out("aicam_422", t); }
         try { new AiCamClient(base + "/aicam-html", 5, om).run("r1", "e2e.harness");
               System.out.println("RESULT\taicam_html\tNO_ERROR\t"); } catch (Throwable t) { out("aicam_html", t); }
-        UpstreamClient up = new UpstreamClient(base + "/cps", base + "/cps", base + "/cps", base + "/cps", null);
+        UpstreamClient up = new UpstreamClient(base + "/cps", base + "/cps", base + "/cps", base + "/cps", 3000, 5000, 1000, 3000, null);  // the bounded-client timeouts (ms), as wired by default
         try { up.creditInputs("HLX-STUB-1"); System.out.println("RESULT\tcps_404\tNO_ERROR\t"); }
         catch (Throwable t) { out("cps_404", t); }
-        UpstreamClient five = new UpstreamClient(base + "/cps5", base + "/cps5", base + "/cps5", base + "/cps5", null);
+        UpstreamClient five = new UpstreamClient(base + "/cps5", base + "/cps5", base + "/cps5", base + "/cps5", 3000, 5000, 1000, 3000, null);  // the bounded-client timeouts (ms), as wired by default
         try { five.creditInputs("HLX-STUB-1"); System.out.println("RESULT\tcps_500\tNO_ERROR\t"); }
         catch (Throwable t) { out("cps_500", t); }
-        UpstreamClient down = new UpstreamClient(dead, dead, dead, dead, null);
+        UpstreamClient down = new UpstreamClient(dead, dead, dead, dead, 3000, 5000, 1000, 3000, null);  // the bounded-client timeouts (ms), as wired by default
         try { down.creditInputs("HLX-STUB-1"); System.out.println("RESULT\tcps_down\tNO_ERROR\t"); }
         catch (Throwable t) { out("cps_down", t); }
     }
