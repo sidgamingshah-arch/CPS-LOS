@@ -106,6 +106,8 @@ public class EvidenceService {
     /** What one apply did (the response and reconcile's counters). */
     static final class Applied {
         String outcome;
+        /** What the applied evidence did: CLOSED | ENTERED | SENT_BACK | DECLINED | WITHDRAWN (null when nothing). */
+        String effect;
         String stageKey;
         final List<String> evidenced = new ArrayList<>();
         final List<String> notRecorded = new ArrayList<>();
@@ -137,6 +139,7 @@ public class EvidenceService {
     private final RiskEvidenceClient risk;
     private final CounterpartyEvidenceClient counterparties;
     private final SpreadMakerClient origination;
+    private final com.helix.workflow.client.DefinitionClient definitions;
     private final TransactionTemplate tx;
     private final boolean enabled;
     private final CatchUpMode mode;
@@ -147,6 +150,7 @@ public class EvidenceService {
                            @Autowired(required = false) ActorDirectory directory,
                            DecisionEvidenceClient decisions, RiskEvidenceClient risk,
                            CounterpartyEvidenceClient counterparties, SpreadMakerClient origination,
+                           com.helix.workflow.client.DefinitionClient definitions,
                            PlatformTransactionManager txManager,
                            @Value("${helix.workflow.evidence.enabled:true}") boolean enabled,
                            @Value("${helix.workflow.evidence.catch-up:OFF}") String catchUp) {
@@ -162,6 +166,7 @@ public class EvidenceService {
         this.risk = risk;
         this.counterparties = counterparties;
         this.origination = origination;
+        this.definitions = definitions;
         this.tx = new TransactionTemplate(txManager);
         this.enabled = enabled;
         CatchUpMode m;
@@ -598,6 +603,17 @@ public class EvidenceService {
                 throw ApiException.conflict("EVIDENCE_NOT_FOUND: origination holds no application " + ref
                         + ", so there is no lifecycle to record " + ae.act() + " on");
             }
+            // Nothing is written for an act the deal's pack has no stage for (or a withdrawal of a lifecycle
+            // that never started): the pack is resolved first, outside any transaction.
+            com.helix.workflow.dto.WorkflowDefinitionDto def =
+                    definitions.resolve(text(app, "jurisdiction"), text(app, "segment"));
+            boolean hasRole = ae.act().role != null && def.stages().stream().anyMatch(st ->
+                    LifecycleRole.resolve(st.get("lifecycleRole"), String.valueOf(st.get("key"))) == ae.act().role);
+            if (!hasRole) {
+                Applied none = new Applied();
+                none.outcome = ae.act().role == null ? "NO_INSTANCE" : "NO_STAGE_FOR_ROLE";
+                return none;
+            }
             engine.materialise(ref, text(app, "jurisdiction"), text(app, "segment"), RECONCILER);
         }
         // 4. Catch-up evidence for the open stages before the act's stage, still outside any transaction.
@@ -741,7 +757,8 @@ public class EvidenceService {
         wf.setLastEvidenceAt(Instant.now());
         engine.rollupSlaBreach(wf);
         instances.save(wf);
-        return finish(out, wf, closingAct && isClosed(target) ? "EVIDENCED" : "ENTERED", target.getStageKey());
+        out.effect = closingAct && isClosed(target) ? "CLOSED" : "ENTERED";
+        return finish(out, wf, "EVIDENCED", target.getStageKey());
     }
 
     private void placeCursor(WorkflowInstance wf, List<WorkflowStageState> all, WorkflowStageState target,
@@ -935,7 +952,8 @@ public class EvidenceService {
         wf.setLastEvidenceAct(ae.act().name());
         wf.setLastEvidenceAt(Instant.now());
         instances.save(wf);
-        return finish(out, wf, "SENT_BACK", rework.getStageKey());
+        out.effect = "SENT_BACK";
+        return finish(out, wf, "EVIDENCED", rework.getStageKey());
     }
 
     /**
@@ -1008,7 +1026,8 @@ public class EvidenceService {
         transitions.save(t);
         audit.engine("WORKFLOW_DECLINED", "WorkflowInstance", wf.getApplicationReference(),
                 "Lifecycle DECLINED by " + ae.evidenceRef(), evidenceDetail(wf.getCurrentStageKey(), ev, recordedBy));
-        return finish(out, wf, "DECLINED", wf.getCurrentStageKey());
+        out.effect = "DECLINED";
+        return finish(out, wf, "EVIDENCED", wf.getCurrentStageKey());
     }
 
     private Applied withdrawn(WorkflowInstance wf, ActEvidence ae, String recordedBy, Applied out) {
@@ -1034,7 +1053,8 @@ public class EvidenceService {
         audit.engine("WORKFLOW_WITHDRAWN", "WorkflowInstance", wf.getApplicationReference(),
                 "Lifecycle WITHDRAWN on the application's own WITHDRAWN status",
                 evidenceDetail(wf.getCurrentStageKey(), ev, recordedBy));
-        return finish(out, wf, "WITHDRAWN", wf.getCurrentStageKey());
+        out.effect = "WITHDRAWN";
+        return finish(out, wf, "EVIDENCED", wf.getCurrentStageKey());
     }
 
     // =============================================================== guard clause 5 + helpers
@@ -1098,6 +1118,7 @@ public class EvidenceService {
     private Map<String, Object> describe(String ref, ActEvidence ae, String recordedBy, Applied done) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("outcome", done.outcome);
+        out.put("effect", done.effect);
         out.put("applicationReference", ref);
         out.put("act", ae.act().name());
         out.put("evidenceRef", ae.evidenceRef());
