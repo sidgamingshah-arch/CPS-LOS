@@ -25,8 +25,9 @@ import java.util.Map;
  * {@code X-Helix-Lifecycle} header and, on failure, to stamp {@code LIFECYCLE_SYNC_FAILED}.</p>
  *
  * <p><b>BOUNDED</b> (connect 3 s, read 10 s by default — {@code helix.decision.lifecycle-sync.origination-*}):
- * the post runs after the act has committed, on the request thread that still owes the caller its committed
- * body. With no read timeout a hung origination held that response forever, and the caller saw a timeout on an
+ * the post runs after the act has committed, while the request thread still owes the caller its committed body
+ * (it waits for this post, which runs beside the workflow evidence post — {@code LifecycleNotifier}). With no
+ * read timeout a hung origination held that response forever, and the caller saw a timeout on an
  * act that had already been recorded. The read bound sits above origination's own worst case (it re-reads this
  * service's history before it answers). A timeout is an ordinary failure: {@code FAILED(502 ...)}.</p>
  */

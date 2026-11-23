@@ -46,6 +46,16 @@ public class CadCase {
     private String checklistKey;      // CHECKLIST_MASTER record used
     private String createdBy;
 
+    /**
+     * The credit decision this case was opened for (V99.7.48): the application's sanction of record when the
+     * case opened — the newest DECIDED APPROVE / CONDITIONAL_APPROVE decision decided at or before that moment
+     * ({@code CadService#approvedDecisionAt}). Set once at open and never moved by a later write. NULL when the
+     * application had no such decision at open, and on a pre-V99.7.48 case the migration could not derive one
+     * for — never invented. workflow-service binds the case's CAD acts to the approval cycle by this id.
+     */
+    @Column(name = "decision_id", updatable = false)
+    private Long decisionId;
+
     @CreationTimestamp
     @Column(updatable = false)
     private Instant createdAt;

@@ -165,6 +165,11 @@ public class CadService {
         c.setStatus("CHECKLIST");
         c.setCreatedBy(actor);
         c.setChecklistKey(res.checklistKey());
+        // The decision this case is opened for: the application's sanction of record NOW (local rows only, no
+        // HTTP inside this transaction). Null when there is none — the case then binds to no decision.
+        com.helix.decision.entity.CreditDecision approved = approvedDecisionAt(
+                decisions.findByApplicationReferenceOrderByCreatedAtDesc(req.applicationRef()), java.time.Instant.now());
+        c.setDecisionId(approved == null ? null : approved.getId());
         CadCase saved = cases.save(c);
 
         List<String> itemList = res.items();
@@ -179,6 +184,8 @@ public class CadService {
             items.save(item);
         }
         Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("caseId", saved.getId());
+        detail.put("decisionId", saved.getDecisionId());
         detail.put("checklistKey", c.getChecklistKey());
         detail.put("items", itemList.size());
         detail.put("basis", res.basis());
@@ -192,6 +199,42 @@ public class CadService {
                         c.getCpType(), itemList.size(), c.getChecklistKey(), res.basis()),
                 detail);
         return view(saved.getId());
+    }
+
+    /** The outcomes that make a DECIDED credit decision a sanction. */
+    private static final java.util.Set<String> APPROVING = java.util.Set.of("APPROVE", "CONDITIONAL_APPROVE");
+
+    /**
+     * The credit decision a CAD case is opened for: of {@code history} (one application's decisions), the newest
+     * — by {@code decidedAt}, then id — DECIDED APPROVE / CONDITIONAL_APPROVE decision decided at or before
+     * {@code at}. A later re-route or REFER does not lift it (the case view's sanction-of-record rule). Null when
+     * there is none: the case is then tied to no decision. V99.7.48 backfills pre-existing cases by this same
+     * rule, with {@code at} = the case's created time.
+     */
+    static com.helix.decision.entity.CreditDecision approvedDecisionAt(
+            List<com.helix.decision.entity.CreditDecision> history, java.time.Instant at) {
+        if (history == null || at == null) {
+            return null;
+        }
+        return history.stream()
+                .filter(d -> d.getId() != null && "DECIDED".equals(d.getStatus()) && d.getOutcome() != null
+                        && APPROVING.contains(d.getOutcome().toUpperCase(java.util.Locale.ROOT))
+                        && d.getDecidedAt() != null && !d.getDecidedAt().isAfter(at))
+                .max(java.util.Comparator.comparing(com.helix.decision.entity.CreditDecision::getDecidedAt)
+                        .thenComparing(com.helix.decision.entity.CreditDecision::getId))
+                .orElse(null);
+    }
+
+    /**
+     * The detail of a CAD act's audit line: the case and the decision it was opened for, verbatim (decisionId
+     * null on a case tied to no decision), then the act's own facts.
+     */
+    private static Map<String, Object> actDetail(CadCase c, String key, Object value) {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("caseId", c.getId());
+        detail.put("decisionId", c.getDecisionId());
+        detail.put(key, value);
+        return detail;
     }
 
     // ============================================================ checklist by product × security
@@ -795,7 +838,7 @@ public class CadService {
         c.setStatus("COMPLETED");
         cases.save(c);
         audit.human(actor, "CAD_COMPLETED", "Application", c.getApplicationRef(),
-                "All mandatory documentation complied/waived", Map.of("items", all.size()));
+                "All mandatory documentation complied/waived", actDetail(c, "items", all.size()));
         return view(caseId);
     }
 
@@ -951,7 +994,7 @@ public class CadService {
         c.setStatus("LIMIT_RELEASED");
         cases.save(c);
         audit.human(actor, "CAD_LIMIT_RELEASE", "Application", c.getApplicationRef(),
-                "Limit-release checklist complete", Map.of("lienMarked", req.lienMarked()));
+                "Limit-release checklist complete", actDetail(c, "lienMarked", req.lienMarked()));
         // THE NOTIFICATION SAYS WHAT ACTUALLY HAPPENED.
         //
         // It used to be enqueued BEFORE the release, with the fixed text "the limit release trigger
