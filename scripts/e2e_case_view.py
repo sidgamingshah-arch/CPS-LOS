@@ -345,7 +345,9 @@ def exp_decision(ref):
     return "OK", facts, None, notes
 
 
-CAD_CASE_FIELDS = ["id", "status", "cpType", "checklistKey", "createdBy", "createdAt", "updatedAt"]
+# decisionId: the credit decision the case was opened for (decision V99.7.48), quoted verbatim (item 404).
+CAD_CASE_FIELDS = ["id", "status", "cpType", "checklistKey", "createdBy", "createdAt", "updatedAt", "decisionId"]
+CAD_LATEST_FIELDS = ["id", "status", "checklistKey", "createdBy", "createdAt", "updatedAt", "decisionId"]
 
 
 def cad_cases_of(ref):
@@ -370,7 +372,7 @@ def exp_cad(ref):
     if st != 200:
         return "NOT_STATED", None, "cad", []
     c = view["cadCase"]
-    l = pick(c, ["id", "status", "checklistKey", "createdBy", "createdAt", "updatedAt"], "latest.", notes)
+    l = pick(c, CAD_LATEST_FIELDS, "latest.", notes)
     status = c.get("status")
     l["completed"] = None if status is None else status in CAD_DONE
     l["limitReleased"] = None if status is None else status == "LIMIT_RELEASED"
@@ -1286,6 +1288,13 @@ def main():
           cadA.get("id") == case_id and cadA.get("status") == "COMPLETED" and cadA.get("completed") is True
           and cadA.get("limitReleased") is False and cadA.get("mandatoryResolved") == cadA.get("mandatoryTotal"),
           cadA)
+    casesA = ((cvA.get("cad") or {}).get("facts") or {}).get("cases") or []
+    check("#404 A/complete: cad.latest and cad.cases[] quote the case's decisionId verbatim — the APPROVE decision it "
+          "was opened for, equal to the CAD read's own (old code: not quoted)",
+          "decisionId" in cadA and cadA.get("decisionId") == decA.get("id")
+          == (comp.get("cadCase") or {}).get("decisionId")
+          and any(c.get("id") == case_id and c.get("decisionId") == decA.get("id") for c in casesA),
+          {"latest": cadA, "cases": casesA, "complete": (comp.get("cadCase") or {}).get("decisionId")})
     st, rel = call("POST", f"/decision/api/cad/cases/{case_id}/limit-release",
                    {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True,
                     "comment": "case view fixture"}, actor="cad.maker")

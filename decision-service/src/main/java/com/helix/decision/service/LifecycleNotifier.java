@@ -1,10 +1,8 @@
 package com.helix.decision.service;
 
 import com.helix.common.audit.AuditService;
-import com.helix.common.workflow.WorkflowClient;
 import com.helix.common.workflow.WorkflowClient.EvidenceOutcome;
 import com.helix.decision.client.ApplicationLifecycleClient;
-import com.helix.decision.client.ApplicationLifecycleClient.LifecycleOutcome;
 import com.helix.decision.entity.CreditDecision;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -13,7 +11,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,8 +44,15 @@ import java.util.Map;
  * (origination read 10 s, evidence read 20 s by default), where it used to wait for both in turn. The header
  * keeps its fixed order, {@code application=} then {@code workflow=}, and failures are stamped in that order.</p>
  *
+ * <p><b>Through a transactional OUTBOX</b> ({@link LifecycleOutbox}, LIFECYCLE-PLAN §12.2): the act writes one row
+ * per downstream post IN ITS OWN TRANSACTION, and this delivers them after the commit exactly as before (same bounded
+ * clients, concurrently, the same header tokens in the same order). What is not delivered stays in the outbox: the
+ * header then ends {@code ; outbox=<n> pending} and a scheduled sweep retries it (a 4xx is REFUSED for good; a 5xx /
+ * timeout is retried with backoff to a maximum, then FAILED). A crash between the commit and the post loses
+ * nothing.</p>
+ *
  * <p><b>Kill switch</b> {@code helix.decision.lifecycle-sync.enabled} (default true): false gives the
- * pre-round behaviour (no emission; and {@link DecisionService} drops its WITHDRAWN guard).</p>
+ * pre-round behaviour (no emission, no outbox row; and {@link DecisionService} drops its WITHDRAWN guard).</p>
  */
 @Component
 public class LifecycleNotifier {
@@ -56,10 +60,10 @@ public class LifecycleNotifier {
     private static final Logger log = LoggerFactory.getLogger(LifecycleNotifier.class);
 
     public static final String HEADER = "X-Helix-Lifecycle";
-    static final String SYNC_FAILED = "LIFECYCLE_SYNC_FAILED";
+    static final String SYNC_FAILED = LifecycleOutbox.SYNC_FAILED;
 
-    private final ApplicationLifecycleClient origination;
-    private final ObjectProvider<WorkflowClient> workflow;
+    /** The act's outbox rows, written in its transaction, delivered here after the commit. */
+    private final LifecycleOutbox outbox;
     private final AuditService audit;
     private final boolean enabled;
     private final com.helix.common.rbac.ActorDirectory roles;
@@ -75,7 +79,7 @@ public class LifecycleNotifier {
      */
     private final com.helix.common.workflow.TaskClient withdrawnTasks;
 
-    public LifecycleNotifier(ApplicationLifecycleClient origination, ObjectProvider<WorkflowClient> workflow,
+    public LifecycleNotifier(LifecycleOutbox outbox,
                              AuditService audit,
                              @Value("${helix.decision.lifecycle-sync.enabled:true}") boolean enabled,
                              com.helix.common.rbac.ActorDirectory roles,
@@ -89,8 +93,7 @@ public class LifecycleNotifier {
                              @Value("${helix.decision.lifecycle-sync.withdrawn-close-read-timeout-ms:3000}")
                              int closeReadMs,
                              ObjectProvider<AuditService> auditProvider) {
-        this.origination = origination;
-        this.workflow = workflow;
+        this.outbox = outbox;
         this.audit = audit;
         this.enabled = enabled;
         this.roles = roles;
@@ -133,87 +136,28 @@ public class LifecycleNotifier {
     }
 
     /**
-     * Post the act to both owners and return the {@code X-Helix-Lifecycle} value. {@code event} null means
-     * no origination post (the CAD acts).
+     * Deliver the act's outbox rows (written in the act's transaction) to both owners and return the
+     * {@code X-Helix-Lifecycle} value. {@code event} null means no origination post (the CAD acts). The two posts run
+     * CONCURRENTLY (review open item 305: with every upstream hung the wait is the larger of the two bounds, not their
+     * sum), are stated and stamped in a FIXED order, application= before workflow=, and a failure is stamped
+     * {@code LIFECYCLE_SYNC_FAILED}. Never inside a transaction; never throws.
      */
     private String emit(String ref, String event, Long decisionId, String act, String evidenceRef) {
         if (!enabled || ref == null || ref.isBlank()) return null;
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
-            log.warn("lifecycle sync for {} {} skipped: called inside a DB transaction (a wiring bug); both"
-                    + " reconciles heal it", ref, act);
+            log.warn("lifecycle sync for {} {} skipped: called inside a DB transaction (a wiring bug); the outbox"
+                    + " sweep delivers it", ref, act);
             return null;
         }
-        // The two owners are INDEPENDENT (origination re-reads the decision history; the engine re-fetches the
-        // act from this service) and each post is bounded and fail-loud, so they run CONCURRENTLY: with every
-        // upstream hung the wait is the larger of the two bounds, not their sum (review open item 305). The
-        // origination post runs on its own virtual thread, the evidence post on this thread; nothing here holds
-        // a DB connection (checked above). Both answers are awaited, then stated and stamped in a FIXED order,
-        // application= before workflow=, whichever answered first.
-        WorkflowClient wf = workflow.getIfAvailable();
-        java.util.concurrent.CompletableFuture<LifecycleOutcome> appPost = event == null ? null
-                : java.util.concurrent.CompletableFuture.supplyAsync(() -> postOrigination(ref, event, decisionId),
-                        ORIGINATION_POSTER);
-        EvidenceOutcome ev = wf == null ? null : postEvidence(wf, ref, act, evidenceRef);
-        LifecycleOutcome app = appPost == null ? null : awaitOrigination(appPost);
-
-        List<String> parts = new ArrayList<>();
-        if (app != null) {
-            parts.add("application=" + app.headerValue());
-            if (!app.delivered()) {
-                stampFailure(ref, "origination-service", act, decisionId, evidenceRef, app.httpStatus(),
-                        app.message());
-            }
-        }
-        if (wf == null) {
-            parts.add("workflow=NOT_CONFIGURED");
-        } else {
-            parts.add("workflow=" + workflowHeader(ev));
-            if (!ev.delivered()) {
-                stampFailure(ref, "workflow-service", act, decisionId, evidenceRef, ev.httpStatus(), ev.message());
-            }
-        }
-        return String.join("; ", parts);
-    }
-
-    /**
-     * Runs the origination lifecycle post off the request thread. A virtual thread per post: the post blocks on a
-     * bounded HTTP call and holds nothing else, so there is no pool to size or drain.
-     */
-    private static final java.util.concurrent.Executor ORIGINATION_POSTER =
-            task -> Thread.ofVirtual().name("lifecycle-sync-origination").start(task);
-
-    /** The origination post as an outcome, never a throw ({@link ApplicationLifecycleClient#post} never throws). */
-    private LifecycleOutcome postOrigination(String ref, String event, Long decisionId) {
         try {
-            return origination.post(ref, event, decisionId);
+            return outbox.deliverAct(ref, act, evidenceRef, event != null);
         } catch (RuntimeException e) {
-            return new LifecycleOutcome(false, 0, null, null, null, "origination-service " + e.getMessage());
-        }
-    }
-
-    /** The workflow evidence post as an outcome, never a throw. */
-    private static EvidenceOutcome postEvidence(WorkflowClient wf, String ref, String act, String evidenceRef) {
-        try {
-            return wf.evidence(ref, act, evidenceRef, ApplicationLifecycleClient.SERVICE_PRINCIPAL);
-        } catch (RuntimeException e) {
-            return new EvidenceOutcome(false, 0, null, null, "workflow-service " + e.getMessage(), Map.of());
-        }
-    }
-
-    /**
-     * The origination post's outcome. The post is bounded by its own client, so this wait is too; an interrupt or
-     * an unexpected failure of the task is a FAILED outcome naming origination-service, never a throw.
-     */
-    private static LifecycleOutcome awaitOrigination(java.util.concurrent.CompletableFuture<LifecycleOutcome> post) {
-        try {
-            return post.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return new LifecycleOutcome(false, 0, null, null, null,
-                    "origination-service post was interrupted before it answered");
-        } catch (java.util.concurrent.ExecutionException e) {
-            Throwable cause = e.getCause() == null ? e : e.getCause();
-            return new LifecycleOutcome(false, 0, null, null, null, "origination-service " + cause.getMessage());
+            // FAIL-SOFT: the act has committed; its rows are in the outbox for the sweep.
+            log.warn("lifecycle sync for {} {} {} (decision #{}) could not be delivered now ({}) - the outbox sweep"
+                    + " delivers it", ref, act, evidenceRef, decisionId, e.getMessage());
+            String why = "PENDING(" + LifecycleOutbox.clean(e.getMessage()) + ")";
+            return (event != null ? "application=" + why + "; " : "") + "workflow=" + why + "; outbox="
+                    + (event != null ? 2 : 1) + " pending";
         }
     }
 
@@ -346,26 +290,5 @@ public class LifecycleNotifier {
             log.warn("APPROVAL_MIRROR_WITHDRAW_REFUSED could not be stamped for {} ({})", ref, ex.getMessage());
         }
         return e;
-    }
-
-    private void stampFailure(String ref, String target, String act, Long decisionId, String evidenceRef,
-                              int httpStatus, String message) {
-        Map<String, Object> detail = new LinkedHashMap<>();
-        detail.put("target", target);
-        detail.put("act", act);
-        detail.put("decisionId", decisionId);
-        detail.put("evidenceRef", evidenceRef);
-        detail.put("httpStatus", httpStatus == 0 ? 502 : httpStatus);
-        detail.put("message", message);
-        log.warn("lifecycle sync to {} for {} {} {} failed ({}): {} — the act stands; reconcile heals it",
-                target, ref, act, evidenceRef, httpStatus, message);
-        try {
-            audit.engine(SYNC_FAILED, "Application", ref,
-                    "Lifecycle sync to %s failed for %s (%s): %s".formatted(target, act, evidenceRef,
-                            message == null ? "HTTP " + httpStatus : message),
-                    detail);
-        } catch (RuntimeException e) {
-            log.warn("{} could not be stamped for {} ({})", SYNC_FAILED, ref, e.getMessage());
-        }
     }
 }

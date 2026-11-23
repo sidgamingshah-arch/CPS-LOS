@@ -508,7 +508,11 @@ public class CaseViewService {
         return new CaseSection(OK, sources, null, facts, dedupe(notStated));
     }
 
-    /** GET /decision/api/cad/cases?applicationRef={ref} (+ /cases/{id} for the latest case's checklist). */
+    /**
+     * GET /decision/api/cad/cases?applicationRef={ref} (+ /cases/{id} for the latest case's checklist). Each case, and
+     * the latest, quotes its {@code decisionId} verbatim from that read — the credit decision the case was opened for
+     * (V99.7.48; null on a case tied to no decision, absent only when the read did not return it).
+     */
     private CaseSection cad(String ref, String r) {
         List<CadCase> cases = cad.inbox(null, ref);
         String listSrc = local("/api/cad/cases?applicationRef=" + qp(ref));
@@ -518,7 +522,7 @@ public class CaseViewService {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (CadCase c : cases) {
             rows.add(quote(json.valueToTree(c), notStated, "cases[].", "id", "status", "cpType", "checklistKey",
-                    "createdBy", "createdAt", "updatedAt"));
+                    "createdBy", "createdAt", "updatedAt", "decisionId"));
         }
         facts.put("cases", rows);
         if (cases.isEmpty()) {
@@ -530,7 +534,7 @@ public class CaseViewService {
         JsonNode view = json.valueToTree(cad.view(latest.getId()));
         JsonNode c = view.get("cadCase");
         Map<String, Object> l = quote(c, notStated, "latest.", "id", "status", "checklistKey", "createdBy",
-                "createdAt", "updatedAt");
+                "createdAt", "updatedAt", "decisionId");
         String status = c.path("status").isTextual() ? c.get("status").asText() : null;
         l.put("completed", status == null ? null : CAD_COMPLETED.contains(status));
         l.put("limitReleased", status == null ? null : "LIMIT_RELEASED".equals(status));

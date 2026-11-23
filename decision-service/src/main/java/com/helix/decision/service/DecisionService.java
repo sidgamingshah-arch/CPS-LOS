@@ -72,6 +72,14 @@ public class DecisionService {
     private boolean lifecycleSyncEnabled = true;
 
     /**
+     * The lifecycle OUTBOX (LIFECYCLE-PLAN §12.2): a route / decide writes its downstream posts' rows IN ITS OWN
+     * write transaction, so a crash between the commit and the post loses nothing ({@link LifecycleNotifier}
+     * delivers them after the commit; the sweep retries what is left).
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    private LifecycleOutbox lifecycleOutbox;
+
+    /**
      * 409 {@code APPLICATION_WITHDRAWN} when origination's status of record is WITHDRAWN; 502 (or origination's
      * 404) when it cannot be read. Called outside any transaction. A no-op with the lifecycle sync switched off.
      */
@@ -336,6 +344,8 @@ public class DecisionService {
                         routing.committee() ? " — COMMITTEE, quorum " + saved.getQuorumRequired()
                                 + (committeeClassEnforced ? " (committee-class authority)" : "") : ""),
                 routedDetail);
+        // In THIS transaction: the ROUTED event and its evidence commit with the decision, or not at all.
+        lifecycleOutbox.enqueueRouted(saved);
         return saved;
     }
 
@@ -779,6 +789,8 @@ public class DecisionService {
                 Map.of("outcome", outcome.name(), "authority", qualifyingRole,
                         "claimedRole", req.role() == null ? "" : req.role(),
                         "conditions", saved.getConditions(), "amount", decision.getAmount()));
+        // In THIS transaction: the DECIDED event and its evidence commit with the decision, or not at all.
+        lifecycleOutbox.enqueueDecided(saved);
         return saved;
     }
 
@@ -1318,6 +1330,8 @@ public class DecisionService {
                         decision.getRequiredAuthority(), members.size(), gate.quorum(),
                         String.join(", ", members.stream().map(m -> String.valueOf(m.get("approver"))).toList())),
                 recorded);
+        // In THIS transaction (the committee's finalisation): the DECIDED event and its evidence.
+        lifecycleOutbox.enqueueDecided(saved);
         return saved;
     }
 
