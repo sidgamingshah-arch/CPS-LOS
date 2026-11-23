@@ -16,11 +16,15 @@ application= then workflow=, though the evidence post (the shorter bound here) f
 #303: decision-service V99.7.48 adds a nullable cad_cases.decision_id. The suite boots the private jar TWICE
 over one data dir: first at spring.flyway.target=99.7.47 (the floor), then the committed fixture rows and a set
 of synthetic backfill cases are inserted, then at the head, so V99.7.48 applies over populated rows. It
-asserts the derived-only backfill per case (the newest DECIDED APPROVE / CONDITIONAL_APPROVE decision of the
-case's OWN application decided at or before the case's created time, else NULL), that no other column of any
-case moved, that a case opened now records the application's sanction of record (NULL with none), that the
-id never moves on a later write, and that `decisionId` is on EVERY CAD case JSON read and on the CAD_COMPLETED
-/ CAD_LIMIT_RELEASE (and CAD_INITIATED) audit detail as caseId + decisionId.
+asserts the derived-only backfill per case (the case's OWN application's newest decision created at or before
+the case binds it only if that decision was DECIDED APPROVE / CONDITIONAL_APPROVE by then, else NULL), that no
+other column of any case moved, that a case opened now records the application's LATEST decision when it is a
+sanction (NULL when that row is a pending re-route, a REFER / DECLINE, or absent), that the id never moves on a
+later write, and that `decisionId` is on EVERY CAD case JSON read and on the CAD_COMPLETED / CAD_LIMIT_RELEASE
+(and CAD_INITIATED) audit detail as caseId + decisionId. The CAD side and workflow's id rule agree on the
+cycle: a case opened DURING a re-route records NULL (workflow binds it by time) and its limits release under the
+new sanction; a case opened for a sanction a re-route then SUPERSEDED (workflow: STALE) cannot release limits
+(409 CAD_CASE_SUPERSEDED), and nothing is recorded.
 
 Boots a PRIVATE decision-service jar on an OS-assigned port (-Xmx384m, serial GC), with:
   * origination-service = a python stub whose GET /api/applications/{ref} either answers or hangs, whose
@@ -70,6 +74,10 @@ JVM = ["-Xmx384m", "-XX:+UseSerialGC"]
 DECIDE_REF = "HLX-2026-GYBC6W"
 ROUTE_REFS = ["HLX-2026-JBXU4Y", "HLX-2026-4JC3NG"]
 WITHDRAWN_REF = "HLX-2026-KZNL54"     # decision 14 DECIDED APPROVE, then 15 PENDING_APPROVAL (a re-route)
+REROUTE_DECISION = 15
+# Synthetic (inserted at the floor): case 910 opened for sanction 920; decision 921 is a later re-route, PENDING
+# until section 7 approves it, which supersedes the case's sanction.
+SUP_REF, SUP_CASE, SUP_OLD, SUP_NEW = "HLX-SUP-1", 910, 920, 921
 CAD_CASE = 4
 CAD_REF = "HLX-2026-KLDYFR"           # decision 10 DECIDED APPROVE, decided before case 4 was created
 CAD_REF_DECISION = 10
@@ -287,6 +295,7 @@ T0 = 1795403000000   # epoch ms, stored as integers exactly as the service store
 def backfill_rows(fixture):
     """Synthetic pre-V99.7.48 cases, each with the decision_id the derived-only backfill must give it."""
     proto = next(r for r in fixture["credit_decisions"] if r["id"] == CAD_REF_DECISION)
+    pending = next(r for r in fixture["credit_decisions"] if r["id"] == APPROVE_DECISION)   # decidable by rm.head
 
     def dec(i, ref, status, outcome, decided, created=None):
         r = dict(proto)
@@ -306,14 +315,20 @@ def backfill_rows(fixture):
         dec(903, "HLX-MIG-B", "DECIDED", "CONDITIONAL_APPROVE", T0 + 50),
         dec(904, "HLX-MIG-B", "DECIDED", "REFER", T0 + 60),
         dec(905, "HLX-MIG-B", "DECIDED", "APPROVE", T0 + 200),          # after the case: not its decision
-        dec(906, "HLX-MIG-B", "PENDING_APPROVAL", None, None, T0 + 70),  # a re-route does not lift the sanction
+        dec(906, "HLX-MIG-B", "PENDING_APPROVAL", None, None, T0 + 70),  # a re-route PENDING at open: NULL
         dec(907, "HLX-MIG-C", "DECIDED", "DECLINE", T0),
         dec(908, "HLX-MIG-D", "DECIDED", "APPROVE", T0 + 500),          # decided after the case was opened
         dec(909, "HLX-MIG-G", "DECIDED", "APPROVE", T0),
         dec(910, "HLX-MIG-G", "DECIDED", "APPROVE", T0),                # a tie on decided_at: the higher id
         dec(911, "HLX-MIG-H", "DECIDED", "APPROVE", T0),
         dec(912, "HLX-MIG-I", "DECIDED", "APPROVE", T0 + 100),          # decided AT the case's created time
+        dec(914, "HLX-MIG-K", "DECIDED", "APPROVE", T0),                # the older approval ...
+        dec(913, "HLX-MIG-K", "DECIDED", "APPROVE", T0 + 300, T0 + 50),  # ... re-routed: PENDING at open, decided after
+        dec(SUP_OLD, SUP_REF, "DECIDED", "APPROVE", T0),                 # case 910's sanction
     ]
+    sup_new = dict(pending)
+    sup_new.update(id=SUP_NEW, application_reference=SUP_REF, created_at=T0 + 200, counterparty_name="Migration " + SUP_REF)
+    decisions.append(sup_new)                                             # the re-route, PENDING until section 7
     cases = [
         case(901, "HLX-MIG-A", T0 + 100),
         case(902, "HLX-MIG-B", T0 + 100),
@@ -323,10 +338,18 @@ def backfill_rows(fixture):
         case(906, "HLX-MIG-G", T0 + 100),
         case(907, "HLX-MIG-H", None),        # no created time: nothing to bind by
         case(908, "HLX-MIG-I", T0 + 100),
+        case(909, "HLX-MIG-K", T0 + 100),
+        dict(case(SUP_CASE, SUP_REF, T0 + 100), checklist_key="TERM_LOAN:PROPERTY", status="COMPLETED"),
     ]
-    expected = {901: 901, 902: 903, 903: None, 904: None, 905: None, 906: 910, 907: None, 908: 912,
-                CAD_CASE: CAD_REF_DECISION}
-    return {"credit_decisions": decisions, "cad_cases": cases}, expected
+    # case 910 is COMPLETED: its checklist copies case 4's (every item COMPLIED by cad.officer, not the checker)
+    items = []
+    for k, it in enumerate(r for r in fixture["cad_checklist_items"] if r["cad_case_id"] == CAD_CASE):
+        items.append(dict(it, id=930 + k, cad_case_id=SUP_CASE))
+    # 902: the newest decision at open is the PENDING re-route 906 (the pre-fix rule borrowed 903); 909: likewise
+    # 913 was still pending (the pre-fix rule borrowed 914).
+    expected = {901: 901, 902: None, 903: None, 904: None, 905: None, 906: 910, 907: None, 908: 912, 909: None,
+                SUP_CASE: SUP_OLD, CAD_CASE: CAD_REF_DECISION}
+    return {"credit_decisions": decisions, "cad_cases": cases, "cad_checklist_items": items}, expected
 
 
 def cad_snapshot(db_path, cols=None):
@@ -468,9 +491,13 @@ def main():
             got = {i: (book or {}).get(i, {}).get("decisionId", "<absent>") for i in expected}
             check("every case read carries decisionId", book and all("decisionId" in c for c in book.values()),
                   [i for i, c in (book or {}).items() if "decisionId" not in c])
-            check("the backfill is the newest DECIDED APPROVE / CONDITIONAL_APPROVE of the case's own application"
-                  " decided at or before the case's created time, else null (never invented)",
+            check("the backfill is the case's own application's newest decision created at or before the case, when"
+                  " that decision was DECIDED APPROVE / CONDITIONAL_APPROVE by then; else null (never borrowed from"
+                  " an older approval a pending re-route superseded, never invented)",
                   got == expected, {"got": got, "expected": expected})
+            check("#303 the backfill gives a case opened while a re-route was PENDING null (cases 902, 909), not"
+                  " the older approval",
+                  got.get(902, "<absent>") is None and got.get(909, "<absent>") is None, got)
             for i, want in sorted(expected.items()):
                 ref = next(c["application_ref"] for c in (fixture["cad_cases"] + backfill_rows(fixture)[0]["cad_cases"])
                            if c["id"] == i)
@@ -670,10 +697,10 @@ def main():
             every_read(cid, DECIDE_REF, None, f"case #{cid} on {DECIDE_REF}")
 
         st, b, cc = open_case(WITHDRAWN_REF)   # 14 DECIDED APPROVE, then 15 PENDING (a re-route)
-        cid = (cc or {}).get("id") if isinstance(cc, dict) else None
-        check(f"#303 a case opened on {WITHDRAWN_REF} during a re-route records the sanction of record #14,"
-              " not the newest row #15",
-              st == 200 and isinstance(cc, dict) and cc.get("decisionId", "<absent>") == 14, (st, b))
+        kz_case = (cc or {}).get("id") if isinstance(cc, dict) else None
+        check(f"#303 a case opened on {WITHDRAWN_REF} during a re-route (#15 PENDING) records decisionId null,"
+              " stated — never the approval #14 the re-route is superseding",
+              st == 200 and isinstance(cc, dict) and "decisionId" in cc and cc["decisionId"] is None, (st, b))
 
         # complete the new KLDYFR case: its CAD_COMPLETED line names it and its decision
         if new_kl is not None:
@@ -713,6 +740,70 @@ def main():
               st == 200 and isinstance(cc, dict) and cc.get("decisionId", "<absent>") == APPROVE_DECISION, (st, b))
         if late is not None:
             every_read(late, APPROVE_REF, APPROVE_DECISION, f"case #{late}, opened after the approval")
+
+        # ---- 7. #303: decision-service and workflow's id rule agree on which cycle a case belongs to
+        def decide_approve(ref, want_id):
+            st, b, _, dt = call(base, "POST", f"/api/decisions/{ref}/decide",
+                                {"outcome": "APPROVE", "role": "RM_HEAD", "rationale": "emitter suite re-route"},
+                                "rm.head", timeout=ACT_TIMEOUT)
+            print(f"   decide APPROVE {ref} -> {st} in {dt:.1f}s")
+            check(f"{ref}: the re-route #{want_id} is approved (DECIDED APPROVE)",
+                  st == 200 and isinstance(b, dict) and b.get("status") == "DECIDED"
+                  and b.get("outcome") == "APPROVE" and b.get("id") == want_id, (st, b))
+
+        release_body = {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True,
+                        "comment": "emitter suite"}
+
+        # 7a. the case opened DURING the re-route (null) is bound by time: its limits release under #15
+        decide_approve(WITHDRAWN_REF, REROUTE_DECISION)
+        if kz_case is not None:
+            st, v, _, _ = call(base, "GET", f"/api/cad/cases/{kz_case}", timeout=60)
+            items = (v or {}).get("items") or [] if isinstance(v, dict) else []
+            okc = all(call(base, "POST", f"/api/cad/items/{i['id']}", {"status": "COMPLIED", "docRef": "DMS-EMIT"},
+                           "cad.officer", timeout=60)[0] == 200 for i in items)
+            check(f"case #{kz_case}: every checklist item complied by the maker", items and okc, items)
+            st, b, _, dt = call(base, "POST", f"/api/cad/cases/{kz_case}/complete", None, "cad.maker",
+                                timeout=ACT_TIMEOUT)
+            cc = (b or {}).get("cadCase") if isinstance(b, dict) else None
+            check(f"case #{kz_case} (opened during the re-route) COMPLETED with decisionId still null",
+                  st == 200 and isinstance(cc, dict) and cc.get("status") == "COMPLETED"
+                  and "decisionId" in cc and cc["decisionId"] is None, (st, b))
+            st, b, _, dt = call(base, "POST", f"/api/cad/cases/{kz_case}/limit-release", release_body, "cad.maker",
+                                timeout=ACT_TIMEOUT)
+            cc = (b or {}).get("cadCase") if isinstance(b, dict) else None
+            print(f"   CAD limit release #{kz_case} -> {st} in {dt:.1f}s")
+            check(f"#303 case #{kz_case} (null) releases its limits under the sanction of record #{REROUTE_DECISION}",
+                  st == 200 and isinstance(cc, dict) and cc.get("status") == "LIMIT_RELEASED", (st, b))
+            d = detail_of(audit(base, "CAD_LIMIT_RELEASE", WITHDRAWN_REF), kz_case)
+            check(f"#303 CAD_LIMIT_RELEASE of case #{kz_case} names no superseded decision (decisionId null, not #14)",
+                  isinstance(d, dict) and "decisionId" in d and d["decisionId"] is None, d)
+        st, b, cc = open_case(WITHDRAWN_REF)
+        check(f"#303 a case opened on {WITHDRAWN_REF} after #{REROUTE_DECISION} is approved records"
+              f" decisionId #{REROUTE_DECISION}",
+              st == 200 and isinstance(cc, dict) and cc.get("decisionId", "<absent>") == REROUTE_DECISION, (st, b))
+
+        # 7b. a case opened for a sanction a later re-route SUPERSEDED cannot release limits under the new one
+        if fixture is not None:
+            decide_approve(SUP_REF, SUP_NEW)
+            st, b, _, dt = call(base, "POST", f"/api/cad/cases/{SUP_CASE}/limit-release", release_body, "cad.maker",
+                                timeout=ACT_TIMEOUT)
+            msg = json.dumps(b)
+            print(f"   CAD limit release #{SUP_CASE} (opened for #{SUP_OLD}, sanction now #{SUP_NEW}) -> {st}")
+            check(f"#303 case #{SUP_CASE}, opened for #{SUP_OLD} and superseded by #{SUP_NEW}: limit release is a 409"
+                  " CAD_CASE_SUPERSEDED naming both decisions",
+                  st == 409 and "CAD_CASE_SUPERSEDED" in msg and f"#{SUP_OLD}" in msg and f"#{SUP_NEW}" in msg,
+                  (st, b))
+            st, v, _, _ = call(base, "GET", f"/api/cad/cases/{SUP_CASE}", timeout=60)
+            one = (v or {}).get("cadCase") if isinstance(v, dict) else None
+            check(f"#303 the refused release recorded nothing: case #{SUP_CASE} still COMPLETED, decisionId #{SUP_OLD}",
+                  st == 200 and isinstance(one, dict) and one.get("status") == "COMPLETED"
+                  and one.get("decisionId", "<absent>") == SUP_OLD, (st, v))
+            check(f"#303 no CAD_LIMIT_RELEASE line names case #{SUP_CASE}",
+                  detail_of(audit(base, "CAD_LIMIT_RELEASE", SUP_REF), SUP_CASE) is None,
+                  audit(base, "CAD_LIMIT_RELEASE", SUP_REF))
+            st, b, cc = open_case(SUP_REF)
+            check(f"#303 a fresh case on {SUP_REF} records the sanction of record #{SUP_NEW}",
+                  st == 200 and isinstance(cc, dict) and cc.get("decisionId", "<absent>") == SUP_NEW, (st, b))
     finally:
         if svc is not None:
             svc.stop()
