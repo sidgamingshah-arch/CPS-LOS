@@ -10,14 +10,14 @@ Proves the SpreadVersion timeline in origination-service:
     non-versioned deal is proven by the untouched main regression).
 
 And the FINANCIALS LOCK (REVIEW-ASSESSMENT 5.3.8), in both directions:
-  - STATUS: a deal PATCHed to PENDING_APPROVAL refuses POST /spread, POST /spread/from-extraction
-    and the cell override with 409 FINANCIALS_LOCKED; every cell, the ratios, the version timeline
+  - STATUS: a deal the REAL route moves to PENDING_APPROVAL (status DERIVED, basis LIFECYCLE — no
+    status PATCH, P0-2c) refuses POST /spread, POST /spread/from-extraction and the cell override
+    with 409 FINANCIALS_LOCKED naming the decision; every cell, the ratios, the version timeline
     and GET /risk/api/risk/{ref} (grade, PD, LGD, rate, RAROC) are byte-identical afterwards.
   - DECISION: a deal ROUTED for approval (credit decision PENDING_APPROVAL) refuses the same three
-    writes with 409 naming the decision, even though its status was never PATCHed — the status
-    alone is not moved past PRICING by anything in the product yet (P0-1a), so this is the half of
-    the lock that engages on a real routed deal. The editable direction is a FRESH deal at PRICING,
-    which spreads 200 (never "PATCH back to PRICING", which would certify the bypass).
+    writes with 409 naming the decision. The editable direction is a FRESH un-routed deal (INTAKE,
+    basis ORIGINATION), which spreads 200 (never "PATCH back to PRICING", which would certify the
+    bypass; no status is typed anywhere in this suite).
   - SIMULATED: confirmSpread on a spread holding a cell with sourceDocument SIMULATED is 409 ("Demo
     data cannot become a spread of record"); the non-simulated control confirms 200. §10b: the marker
     with a trailing U+00A0 / U+200B / U+202F, a leading U+FEFF or an interior U+200D is stored verbatim
@@ -335,7 +335,7 @@ def refuse_all(label, r, ext_id, expect_text):
 
 
 # ============================================================ 8. lock: STATUS direction
-print("== 8. Financials lock — a deal PATCHed to PENDING_APPROVAL refuses every financials write ==")
+print("== 8. Financials lock — a deal ROUTED to PENDING_APPROVAL (status derived) refuses every financials write ==")
 must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="cro"), "rating confirm")
 must(*call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops"), "capital")
 must(*call("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user"), "pricing")
@@ -344,22 +344,37 @@ before8 = snapshot(ref)
 non_vacuous("§8", before8)
 check("§8 precondition: the spread is CONFIRMED before the status moves", before8["spreadConfirmed"] is True,
       str(before8["spreadConfirmed"]))
-must(*call("PATCH", f"/origination/api/applications/{ref}/status", {"status": "PENDING_APPROVAL"},
-           actor="credit.ops"), "status PENDING_APPROVAL")
-before8 = snapshot(ref)      # re-read: the PATCH itself is the only change allowed to show
-check("§8: the deal now reads PENDING_APPROVAL", before8["appStatus"] == "PENDING_APPROVAL", before8["appStatus"])
-refuse_all("§8", ref, ext_locked["id"], "financials are locked past PRICING")
+# The status is DERIVED, never typed (P0-2c, LIFECYCLE-PLAN §7.3): the REAL route moves the deal to
+# PENDING_APPROVAL (basis LIFECYCLE, statusDecisionId = the routed decision) — no status PATCH.
+st, dec8 = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
+dec8 = must(st, dec8, "route the §8 deal")
+before8 = snapshot(ref)      # re-read: the route itself is the only change allowed to show
+st, app8 = call("GET", f"/origination/api/applications/{ref}")
+check("§8: the ROUTE moved the deal to PENDING_APPROVAL — DERIVED from the routed decision (basis LIFECYCLE, "
+      "statusDecisionId = the routed id), nobody typed it",
+      dec8.get("status") == "PENDING_APPROVAL" and before8["appStatus"] == "PENDING_APPROVAL"
+      and (app8 or {}).get("statusBasis") == "LIFECYCLE"
+      and (app8 or {}).get("statusDecisionId") == dec8.get("id"),
+      f"{dec8.get('status')} {before8['appStatus']} {(app8 or {}).get('statusBasis')} "
+      f"#{(app8 or {}).get('statusDecisionId')} vs #{dec8.get('id')}")
+refuse_all("§8", ref, ext_locked["id"], "financials are locked once a deal is routed for approval")
+refuse_all("§8 (names the decision)", ref, ext_locked["id"], "credit decision #%s" % dec8.get("id"))
 after8 = snapshot(ref)
 same("§8 INVARIANT after every refusal", before8, after8)
 
 
 # ============================================================ 9. lock: DECISION direction
-print("== 9. Financials lock — a ROUTED deal refuses every financials write; a fresh deal at PRICING spreads ==")
+print("== 9. Financials lock — a ROUTED deal refuses every financials write; a fresh un-routed deal spreads ==")
 refB = new_deal("B", 40_000_000)
-must(*call("PATCH", f"/origination/api/applications/{refB}/status", {"status": "PRICING"}, actor="credit.ops"),
-     "status PRICING")
+# No status PATCH (P0-2c): the fresh deal is at INTAKE as origination created it — the editable set's
+# floor — and nothing types it to PRICING (no real act does; only the retired ADMIN fixture could).
+st, appB = call("GET", f"/origination/api/applications/{refB}")
+check("§9 precondition: the FRESH deal is INTAKE, basis ORIGINATION (never PATCHed)",
+      st == 200 and (appB or {}).get("status") == "INTAKE" and (appB or {}).get("statusBasis") == "ORIGINATION",
+      f"{st} {(appB or {}).get('status')} {(appB or {}).get('statusBasis')}")
 st, spB = call("POST", f"/origination/api/applications/{refB}/spread", SPREAD_BODY, actor="analyst.one")
-check("§9: a FRESH deal at PRICING spreads 200 — PRICING is inside the editable set", st == 200, f"{st} {msg(spB)}")
+check("§9: a FRESH un-routed deal spreads 200 — its status is inside the editable set", st == 200,
+      f"{st} {msg(spB)}")
 must(*call("POST", f"/origination/api/applications/{refB}/spread/confirm", actor="credit.officer"), "confirm B")
 must(*call("POST", f"/risk/api/risk/{refB}/rate", actor="analyst.user"), "rate B")
 must(*call("POST", f"/risk/api/risk/{refB}/rating/confirm", actor="cro"), "rating confirm B")
@@ -369,7 +384,7 @@ before9 = snapshot(refB)
 non_vacuous("§9", before9)
 st, dec = call("POST", f"/decision/api/decisions/{refB}/route", actor="credit.ops")
 dec = must(st, dec, "route B")
-check("§9: the deal is ROUTED (decision PENDING_APPROVAL) while its status was never PATCHed past PRICING",
+check("§9: the deal is ROUTED (decision PENDING_APPROVAL); before the route its status was never PATCHed past PRICING",
       dec.get("status") == "PENDING_APPROVAL" and before9["appStatus"] in
       ("DRAFT", "INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING"), f"{dec.get('status')} {before9['appStatus']}")
 before9 = snapshot(refB)
@@ -624,5 +639,13 @@ check("§12: REVENUE is still 5e9 and the spread is still CONFIRMED (the approve
       after12["spreadConfirmed"] is True and abs((revenue_of(json.loads(after12["analysis"])) or 0) - 5e9) < 1,
       str((after12["spreadConfirmed"], revenue_of(json.loads(after12["analysis"])))))
 
+# P0-2c: this suite never TYPES the application status — every status it asserts came from a real act.
+import re as _re_p
+_src = Path(__file__).read_text(encoding="utf-8")
+_hits = _re_p.findall(r'"PATCH",\s*f"/origination/api/applications/\{[^}]+\}/status"', _src)
+check("P0-2c: the suite sends no application-status PATCH (the status is derived, never typed)",
+      not _hits, f"{len(_hits)} status PATCH call(s)")
+
 print(f"\nRESULT: {PASS} passed, {FAIL} failed")
+print(f"== e2e_spread_versions: {PASS} passed, {FAIL} failed ==")
 sys.exit(1 if FAIL else 0)

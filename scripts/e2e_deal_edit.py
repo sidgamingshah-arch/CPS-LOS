@@ -230,11 +230,87 @@ aud = must(st, aud, "sublimit audit")
 check("sublimit edit stamped a HUMAN SUBLIMIT_UPDATED audit event",
       any(e.get("eventType") == "SUBLIMIT_UPDATED" and e.get("actorType") == "HUMAN" for e in aud), str(aud[:1]))
 
+def period(label, rev, cogs, opex, dep, intexp, tax, ta, ca, cash, cl, std, ltd, cpltd, nw, cfo):
+    def line(v):
+        return {"value": v, "sourceDocument": "DealEdit_financials_FY24.pdf", "sourcePage": "P3",
+                "coordinates": "t1", "confidence": 0.95}
+    return {"label": label, "gaap": "IND_AS", "currency": "INR", "lines": {
+        "REVENUE": line(rev), "COGS": line(cogs), "OPERATING_EXPENSES": line(opex), "DEPRECIATION": line(dep),
+        "INTEREST_EXPENSE": line(intexp), "TAX": line(tax), "TOTAL_ASSETS": line(ta), "CURRENT_ASSETS": line(ca),
+        "CASH": line(cash), "CURRENT_LIABILITIES": line(cl), "SHORT_TERM_DEBT": line(std),
+        "LONG_TERM_DEBT": line(ltd), "CURRENT_PORTION_LTD": line(cpltd), "NET_WORTH": line(nw), "CFO": line(cfo)}}
+
+
+SPREAD = {"periods": [
+    period("FY2024", 5e9, 3.2e9, 0.9e9, 0.2e9, 0.15e9, 0.12e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 0.2e9, 2.8e9, 0.7e9),
+    period("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.18e9, 0.16e9, 0.10e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 0.2e9, 2.5e9, 0.6e9)]}
+
+
+# ---- real acts for the post-sanction fixture (P0-2c: no status is typed) ----------------------------
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+
+
+def committee_members(authority, router, quorum):
+    """`quorum` distinct seeded members holding `authority`'s rank (ACTOR_ROLE), never the router."""
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + \
+        ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+    out = []
+    for a in order:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def decide_routed(r, body, single_actor):
+    """Decide a routed deal the way its route requires: the route's own authority as the role; one named
+    decider on a single-signatory tier, else one vote from each of quorumRequired distinct members."""
+    st, d = call("GET", f"/decision/api/decisions/{r}")
+    body = dict(body)
+    if isinstance(d, dict) and d.get("requiredAuthority"):
+        body["role"] = d["requiredAuthority"]
+    if st != 200 or not isinstance(d, dict) or not d.get("committeeMode"):
+        return call("POST", f"/decision/api/decisions/{r}/decide", body, actor=single_actor)
+    out = d
+    for m in committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+        st, out = call("POST", f"/decision/api/decisions/{r}/decide", body, actor=m)
+        if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+            break
+    return st, out
+
+
 # ============================================================ 4. post-sanction freeze -> 409
 print("\n== 4. Post-sanction — structure frozen; edits/deletes rejected 409 (use amendment path) ==")
-st, moved = call("PATCH", f"/origination/api/applications/{ref}/status", {"status": "APPROVED"}, actor="system")
-moved = must(st, moved, "move to APPROVED")
-check("deal moved to a post-sanction status (APPROVED)", moved["status"] == "APPROVED", moved["status"])
+# The deal reaches APPROVED through the REAL acts (P0-2c, LIFECYCLE-PLAN §7.3): spread + confirm, rate +
+# confirm, route on its whole structure, decide APPROVE as the route's required authority. The status is
+# DERIVED from that decision of record — nothing types it.
+must(*call("POST", f"/origination/api/applications/{ref}/spread", SPREAD, actor="analyst.user"), "spread (§4)")
+must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer"), "confirm (§4)")
+must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), "rate (§4)")
+must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer"), "rating confirm (§4)")
+st, d4 = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
+d4 = must(st, d4, "route the §4 deal")
+st, a4 = decide_routed(ref, {"outcome": "APPROVE", "rationale": "Within delegation (deal-edit §4)."}, "credit.officer")
+a4 = must(st, a4, "decide APPROVE (§4)")
+check("§4 precondition: the route's decision is DECIDED APPROVE (decided as its required authority %s)"
+      % d4.get("requiredAuthority"),
+      a4.get("status") == "DECIDED" and a4.get("outcome") == "APPROVE" and a4.get("id") == d4.get("id"),
+      str({k: a4.get(k) for k in ("id", "status", "outcome", "decidedBy")}))
+st, moved = call("GET", f"/origination/api/applications/{ref}")
+moved = must(st, moved, "read the §4 deal")
+check("deal moved to a post-sanction status (APPROVED) — DERIVED from the decision of record (basis LIFECYCLE, "
+      "statusDecisionId = the decided id), never typed",
+      moved["status"] == "APPROVED" and moved.get("statusBasis") == "LIFECYCLE"
+      and moved.get("statusDecisionId") == a4.get("id"),
+      f"{moved['status']} {moved.get('statusBasis')} #{moved.get('statusDecisionId')} vs #{a4.get('id')}")
 
 st, r = call("PATCH", f"/origination/api/applications/facilities/{f1['id']}", {"amount": 130_000_000}, actor="rm.user")
 check("facility edit rejected post-sanction (409)", st == 409, f"{st} {r}")
@@ -280,22 +356,6 @@ print("\n== 5. Routed and decided deal — the CREDIT DECISION locks the structu
 # a real deal: one routed to a single signatory on 40M took a 900M facility while PENDING and 500M more
 # after the APPROVE, and the limit tree was built on 1.44bn against a routed exposure of 40M. The
 # structure is now locked on the same decision-service record the financials lock reads.
-
-
-def period(label, rev, cogs, opex, dep, intexp, tax, ta, ca, cash, cl, std, ltd, cpltd, nw, cfo):
-    def line(v):
-        return {"value": v, "sourceDocument": "DealEdit_financials_FY24.pdf", "sourcePage": "P3",
-                "coordinates": "t1", "confidence": 0.95}
-    return {"label": label, "gaap": "IND_AS", "currency": "INR", "lines": {
-        "REVENUE": line(rev), "COGS": line(cogs), "OPERATING_EXPENSES": line(opex), "DEPRECIATION": line(dep),
-        "INTEREST_EXPENSE": line(intexp), "TAX": line(tax), "TOTAL_ASSETS": line(ta), "CURRENT_ASSETS": line(ca),
-        "CASH": line(cash), "CURRENT_LIABILITIES": line(cl), "SHORT_TERM_DEBT": line(std),
-        "LONG_TERM_DEBT": line(ltd), "CURRENT_PORTION_LTD": line(cpltd), "NET_WORTH": line(nw), "CFO": line(cfo)}}
-
-
-SPREAD = {"periods": [
-    period("FY2024", 5e9, 3.2e9, 0.9e9, 0.2e9, 0.15e9, 0.12e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 0.2e9, 2.8e9, 0.7e9),
-    period("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.18e9, 0.16e9, 0.10e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 0.2e9, 2.5e9, 0.6e9)]}
 
 
 def structured_rated_deal(tag):
@@ -424,6 +484,15 @@ check("5c: after a REFER (send-back) with nothing binding beneath it, the struct
 st, rr = call("POST", f"/decision/api/decisions/{rref}/route", actor="credit.ops")
 check("5c: ...and the re-route is evaluated on the REWORKED structure (routed exposure 46M = 40M + 6M)",
       st == 200 and near((rr or {}).get("routedExposure"), 46_000_000), f"{st} {(rr or {}).get('routedExposure')}")
+
+# P0-2c: this suite never TYPES the application status — APPROVED (§4, §5) and PENDING_APPROVAL (§5) come from
+# the real route / decide, and are asserted DERIVED (basis LIFECYCLE) where they are used.
+import re as _re_p
+with open(__file__, encoding="utf-8") as _fh:
+    _src = _fh.read()
+_hits = _re_p.findall(r'"PATCH",\s*f"/origination/api/applications/\{[^}]+\}/status"', _src)
+check("P0-2c: the suite sends no application-status PATCH (the status is derived, never typed)",
+      not _hits, f"{len(_hits)} status PATCH call(s)")
 
 print(f"\n== Deal-CRUD edit e2e: {PASS} passed, {FAIL} failed ==")
 sys.exit(0 if FAIL == 0 else 1)
