@@ -460,8 +460,19 @@ st, dead_col = call("POST", f"/origination/api/applications/{dead_ref}/collatera
 dead_col = must(st, dead_col, "collateral on the doomed deal")
 must(*call("POST", f"/origination/api/collateral-intel/collaterals/{dead_col['id']}/instrument",
            {"instrumentRef": dead_instr, "quantity": 10_000}, actor="collateral.analyst"), "bind dead")
-must(*call("PATCH", f"/origination/api/applications/{dead_ref}/status", {"status": "WITHDRAWN"},
-           actor="credit.officer"), "withdraw deal")
+# The withdrawal is the one status a person may still type (P0-2c, WITHDRAW_ONLY — the shipped default,
+# on the test stack too): a HUMAN holding application-withdraw (RM / RM_HEAD / CREDIT_OPS) withdraws the
+# un-routed deal. credit.officer (CREDIT_OFFICER) does not hold it, so the fixture is the deal's own RM.
+st, wd = call("PATCH", f"/origination/api/applications/{dead_ref}/status", {"status": "WITHDRAWN"},
+              actor="rm.user")
+wd = must(st, wd, "withdraw deal (rm.user, application-withdraw)")
+st, wapp = call("GET", f"/origination/api/applications/{dead_ref}")
+check("8e precondition: the un-routed deal is WITHDRAWN by its RM (a person holding application-withdraw), "
+      "never on a decision basis",
+      st == 200 and (wapp or {}).get("status") == "WITHDRAWN"
+      and (wapp or {}).get("statusBasis") in ("ORIGINATION", "ADMIN_PATCH")
+      and (wapp or {}).get("statusAttributedTo") == "rm.user",
+      str({k: (wapp or {}).get(k) for k in ("status", "statusBasis", "statusAttributedTo")}))
 st, dres = push(envelope(dead_instr, f"MKT-{sfx}-DEAD", 500.0))
 dres = must(st, dres, "push against a withdrawn deal")
 check("the observation is accepted (recorded, not dropped)", dres.get("accepted") is True, str(dres))

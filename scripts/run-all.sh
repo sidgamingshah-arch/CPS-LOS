@@ -15,11 +15,13 @@ export HELIX_RBAC_SIMULATE_OUTAGE_ENABLED="${HELIX_RBAC_SIMULATE_OUTAGE_ENABLED:
 # Notify: enable the test-only enqueue-with-schedule hook in the local/e2e stack
 # (prod default is false; the endpoint does not exist unless this is true).
 export HELIX_NOTIFY_TEST_ENQUEUE_ENABLED="${HELIX_NOTIFY_TEST_ENQUEUE_ENABLED:-true}"
-# Lifecycle (LIFECYCLE-PLAN §7.2 / §9): the test-stack fixture for a typed status PATCH. The shipped
-# default is WITHDRAW_ONLY (the lifecycle owns every other status, derived from the decision of record);
-# ADMIN keeps the suites' no-decision fixtures working and is FENCED: origination refuses to start in
-# ADMIN unless HELIX_SECURITY_MODE=none. Never set this in compose or a real deployment.
-export HELIX_ORIGINATION_STATUS_PATCH_MODE="${HELIX_ORIGINATION_STATUS_PATCH_MODE:-ADMIN}"   # test-stack fixture: typed status PATCH (fenced unless HELIX_SECURITY_MODE=none)
+# Lifecycle (LIFECYCLE-PLAN §7.3, P0-2c): the test stack runs the SHIPPED status-PATCH mode, WITHDRAW_ONLY —
+# the lifecycle owns every status past PRICING (derived from the decision of record) and the PATCH accepts
+# only WITHDRAWN from a person holding application-withdraw. The suites' fixtures reach their statuses
+# through the real acts (route / decide / withdraw), so nothing here exports ADMIN any more. A PRIVATE boot
+# that needs a typed fixture status sets HELIX_ORIGINATION_STATUS_PATCH_MODE=ADMIN on its own JVM (it is
+# FENCED: origination refuses to start in ADMIN unless HELIX_SECURITY_MODE=none) — e.g. e2e_case_view L,
+# e2e_lifecycle_coherence M1. Never set ADMIN in compose or a real deployment.
 # Lifecycle (LIFECYCLE-PLAN §5.4 / §9, D-L2 OPEN owner call): on the test stack an unevidenced gated
 # stage behind a later re-fetched HUMAN act is retired SKIPPED/NOT_RECORDED (labelled "no completion
 # recorded"). The shipped default and compose are OFF (the cursor waits at the gap, GAP_BEHIND_ACT).
