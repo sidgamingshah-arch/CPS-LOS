@@ -909,7 +909,9 @@ const CASE_STATE = [/^\/decision\/api\/decisions\/\{ref\}$/, /^\/risk\/api\/risk
   /^\/decision\/api\/cad\/cases\/\{id\}$/, /^\/limits\/api\/limits\/by-application\/\{ref\}\/release-status$/, /^\/decision\/api\/disbursement\/\{ref\}$/,
   /^\/decision\/api\/perfection\/cases\?subjectRef$/, /^\/decision\/api\/cps\/gate\/\{ref\}\//, /^\/decision\/api\/decisions\/\{ref\}\/covenants$/,
   /^\/decision\/api\/covenants\/tracking\/\{ref\}$/, /^\/decision\/api\/mer\/\{ref\}$/, /^\/decision\/api\/collections\?reference$/, /^\/risk\/api\/rating-review\?reference$/,
-  /^\/decision\/api\/case\/\{ref\}$/];
+  /^\/decision\/api\/case\/\{ref\}$/,
+  // #301: origination's lifecycle verdict (the fallback reads it only for a sanctioned status over a non-sanction latest row)
+  /^\/origination\/api\/applications\/\{ref\}\/lifecycle$/];
 const isCaseState = (e) => CASE_STATE.some((re) => re.test(e));
 const tally = (log, from, to, ref) => {
   const m = {};

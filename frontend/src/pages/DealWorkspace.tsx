@@ -30,6 +30,7 @@ import {
   ownerNotTrackedText, stageSlaView, trackedOwner, trackerClosedStatus, trackerFollows, trackerFromWorkflowView, trackerStageLabels, type CaseTracker,
 } from "../case-view-facts";
 import { useCodes } from "../code-values";
+import { lifecycleNeeded } from "../case-rules";
 import CopilotPanel from "../CopilotPanel";
 import { CalibrationChip } from "./CalibrationPreview";
 import InboundMailCard from "./InboundMailCard";
@@ -434,6 +435,10 @@ function CaseHeaderCard({ reference, deal, refreshKey, wf }: {
           <CaseRow k="Approved at sanction" fig="sanction-grade">
             {h.decision.loading ? loading : !rating.sanctioned
               ? <span className="muted">{!dec ? "Not sanctioned (not routed yet)"
+                // #301: the stored status reads sanctioned over a latest row that is not a sanction — a later round on top of a
+                // sanction of record (origination's lifecycle verdict says which), or CR-01. This card reads only the latest
+                // row, so it does not claim "not sanctioned": the case navigator quotes the verdict.
+                : lifecycleNeeded(dec, deal.status) ? `Not stated here: the latest decision #${dec.id ?? "—"} is ${String(dec.status).toUpperCase() === "PENDING_APPROVAL" ? "pending approval" : `decided ${outcomeLabel(dec.outcome)}`} while the deal reads ${String(deal.status).toUpperCase()} — origination's lifecycle verdict states whether an earlier sanction of record stands`
                 : String(dec.status).toUpperCase() === "PENDING_APPROVAL" ? "Not sanctioned yet (the decision is pending approval)"
                 : `Not sanctioned (decided ${outcomeLabel(dec.outcome)})`}</span>
               : rating.sanctionGrade == null
