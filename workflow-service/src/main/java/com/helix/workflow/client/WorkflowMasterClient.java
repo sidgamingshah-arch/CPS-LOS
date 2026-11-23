@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
@@ -29,11 +30,14 @@ import java.util.function.Supplier;
  * pool as empty / nobody OOO), exactly like the sibling {@code ConfigMasterClient}
  * pattern — assignment must never hard-fail on a masters outage.
  *
- * <p><b>Never an HTTP call inside a write transaction.</b> Every read is bounded (connect / read timeouts),
- * and a caller that is about to open a short write transaction on the single-connection SQLite pool first
- * takes a {@link #snapshot} OUTSIDE it and runs the transaction {@link #pinned} to that snapshot: inside
- * the pinned scope every read is answered from the snapshot and no request leaves the process (a type the
- * snapshot does not hold reads as empty, the same conservative answer as an outage).</p>
+ * <p><b>Never an HTTP call inside a transaction.</b> Every read is bounded (connect / read timeouts),
+ * and a caller that is about to open a transaction on the single-connection SQLite pool first takes a
+ * {@link #snapshot} OUTSIDE it and runs the transaction {@link #pinned} to that snapshot ({@link #prefetched}
+ * does both): inside the pinned scope every read is answered from the snapshot and no request leaves the
+ * process (a type the snapshot does not hold reads as empty, the same conservative answer as an outage).
+ * It is ENFORCED here, not left to each caller: a read that is not pinned while a transaction is open on the
+ * thread (read-only ones included — they hold the one connection just the same) makes no request and reads
+ * as empty, loudly (WARN), so no path can hold the connection across a config-service call.</p>
  */
 @Component
 public class WorkflowMasterClient {
@@ -42,6 +46,10 @@ public class WorkflowMasterClient {
 
     /** The types the assignment path reads (pool + out-of-office), prefetched before a write transaction. */
     public static final List<String> ASSIGNMENT_TYPES = List.of("ASSIGNMENT_POOL", "OOO_CALENDAR");
+    /** The pool alone: membership / supervisor gates (claim, assign, complete, send-back, withdraw, queue). */
+    public static final List<String> POOL_TYPES = List.of("ASSIGNMENT_POOL");
+    /** The team inbox: the reporting line plus the pools a supervisor check reads. */
+    public static final List<String> TEAM_TYPES = List.of("ASSIGNMENT_POOL", "USER_HIERARCHY");
 
     private final RestClient config;
 
@@ -55,6 +63,19 @@ public class WorkflowMasterClient {
         factory.setConnectTimeout(Duration.ofMillis(connectMs));
         factory.setReadTimeout(Duration.ofMillis(readMs));
         this.config = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+    }
+
+    /**
+     * Run {@code work} pinned to {@code types}, read NOW — call it OUTSIDE any transaction, with {@code work}
+     * opening the transaction (a {@code @Transactional} proxy call or a {@code TransactionTemplate}). Inside an
+     * outer pinned scope the outer snapshot is kept and nothing is read; inside an already-open transaction
+     * nothing is read either (the reads in {@code work} then answer empty — see the class note).
+     */
+    public <T> T prefetched(List<String> types, Supplier<T> work) {
+        if (pinned.get() != null || TransactionSynchronizationManager.isActualTransactionActive()) {
+            return work.get();
+        }
+        return pinned(snapshot(types), work);
     }
 
     /** Read {@code types} now (outside any transaction) for a later {@link #pinned} scope. */
@@ -98,6 +119,11 @@ public class WorkflowMasterClient {
     }
 
     private List<MasterRecordDto> fetch(String type) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            log.warn("master {} was read inside an open transaction without a prefetched snapshot — no HTTP call"
+                    + " is made while the single SQLite connection is held; treating it as empty", type);
+            return List.of();
+        }
         try {
             MasterRecordDto[] arr = config.get().uri("/api/masters/{t}", type)
                     .retrieve().body(MasterRecordDto[].class);

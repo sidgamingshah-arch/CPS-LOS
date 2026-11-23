@@ -48,6 +48,12 @@ import java.util.concurrent.ThreadLocalRandom;
  * never approves anything and holds no credit figures. Assignment is driven by the
  * {@code ASSIGNMENT_POOL} master (round-robin / least-loaded / manual), skipping
  * members who are out-of-office per the {@code OOO_CALENDAR} master.
+ *
+ * <p><b>The masters are read BEFORE the transaction, never inside it.</b> Every {@code @Transactional} path
+ * here that reads them runs pinned to a snapshot its caller took outside the transaction — the task
+ * controller ({@code WorkflowMasterClient.prefetched}) or the engine's own write transaction — so no
+ * config-service call is made while the single SQLite connection is held; an unpinned read inside a
+ * transaction is refused by the master client (it reads as empty, loudly).</p>
  */
 @Service
 public class WorkItemService {

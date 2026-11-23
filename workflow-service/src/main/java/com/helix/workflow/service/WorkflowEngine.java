@@ -111,9 +111,12 @@ public class WorkflowEngine {
      * fail the domain transition (every call is wrapped in try/catch + log). Same
      * module / same DB / same transaction (mirrors how {@code AuditService} joins the
      * caller's transaction). Creating the row reads the ASSIGNMENT_POOL / OOO_CALENDAR
-     * masters from config-service: {@link #materialise} and the evidence path prefetch them
-     * BEFORE their write transaction and run it pinned to that snapshot (no HTTP inside it);
-     * the other paths read them with the master client's bounded timeouts.
+     * masters from config-service, and so does the routed-owner door: every engine write path that
+     * can reach either ({@link #materialise}, {@link #advance}, {@link #record}, {@link #openApprovalGate},
+     * {@link #recordApproval}, {@link #sendBack}, the auto-movement sweep, the evidence path) prefetches them
+     * BEFORE its one transaction and runs it pinned to that snapshot ({@link #writeTx}), so no HTTP call is
+     * made while the single SQLite connection is held. {@link #block}, {@link #unblock}, {@link #withdraw}
+     * and the SLA sweep read no master; the master client refuses an unpinned read inside a transaction anyway.
      */
     private final WorkItemService workItems;
 
@@ -205,6 +208,36 @@ public class WorkflowEngine {
     <T> T pinnedMasters(Map<String, List<WorkflowMasterClient.MasterRecordDto>> snap,
                         java.util.function.Supplier<T> work) {
         return masters == null ? work.get() : masters.pinned(snap, work);
+    }
+
+    /**
+     * A write path's ONE transaction, opened only AFTER the assignment masters were read (outside any
+     * transaction) when the deal's lifecycle routes a stage to a queue - entering such a stage mints its row
+     * through the pool and OOO masters, and the routed-owner door reads the pool - and run pinned to that
+     * snapshot: every master read inside the transaction is answered from it and none leaves the process. A
+     * slow or hung config-service therefore delays only this request (by the master client's bounded
+     * timeouts), never another deal's read waiting on the one connection. A lifecycle with no queue-keyed
+     * stage reads no master and takes no snapshot. Same propagation as the {@code @Transactional} it
+     * replaces (REQUIRED, rolled back on any runtime exception).
+     */
+    private <T> T writeTx(String applicationReference, java.util.function.Supplier<T> work) {
+        if (masters != null && routesToAQueue(applicationReference)) {
+            return masters.prefetched(WorkflowMasterClient.ASSIGNMENT_TYPES,
+                    () -> txTemplate.execute(status -> work.get()));
+        }
+        return txTemplate.execute(status -> work.get());
+    }
+
+    /** Read OUTSIDE the write transaction: whether this deal's lifecycle declares any queue-keyed stage. */
+    private boolean routesToAQueue(String applicationReference) {
+        if (applicationReference == null) return false;
+        return instances.findByApplicationReference(applicationReference)
+                .map(wf -> anyQueue(stages.findByInstanceIdOrderByOrdinalAsc(wf.getId())))
+                .orElse(false);
+    }
+
+    private static boolean anyQueue(List<WorkflowStageState> all) {
+        return all.stream().anyMatch(st -> st.getQueueKey() != null && !st.getQueueKey().isBlank());
     }
 
     /**
@@ -312,9 +345,13 @@ public class WorkflowEngine {
 
     // =============================================================== advance (the guarded path)
 
-    @Transactional
     public WorkflowInstance advance(String applicationReference, String targetStageKey,
                                      String note, String actor) {
+        return writeTx(applicationReference, () -> advanceInTx(applicationReference, targetStageKey, note, actor));
+    }
+
+    private WorkflowInstance advanceInTx(String applicationReference, String targetStageKey,
+                                         String note, String actor) {
         WorkflowInstance wf = require(applicationReference);
         if (!"ACTIVE".equals(wf.getStatus())) {
             throw ApiException.conflict("Workflow is " + wf.getStatus());
@@ -806,9 +843,13 @@ public class WorkflowEngine {
      * lifecycle on, a non-HUMAN may not retire a humanGate / autonomy=D parallel sibling through
      * the join ({@link #requireNonHumanMayClose}).
      */
-    @Transactional
     public WorkflowInstance record(String applicationReference, String stageKey,
                                     String note, String actor) {
+        return writeTx(applicationReference, () -> recordInTx(applicationReference, stageKey, note, actor));
+    }
+
+    private WorkflowInstance recordInTx(String applicationReference, String stageKey,
+                                        String note, String actor) {
         WorkflowInstance wf = require(applicationReference);
         WorkflowStageState stage = stages.findByInstanceIdAndStageKey(wf.getId(), stageKey)
                 .orElseThrow(() -> ApiException.badRequest("Stage '" + stageKey + "' not on this workflow"));
@@ -966,9 +1007,14 @@ public class WorkflowEngine {
      * reaching its approval tier is asserted by the domain service that routed it. It only ever moves
      * the cursor FORWARD onto the gate, never backwards over a lifecycle that has passed it.</p>
      */
-    @Transactional
     public GateView openApprovalGate(String applicationReference, String stageKey, int quorum,
                                      String excludedActor, String note, String actor) {
+        return writeTx(applicationReference,
+                () -> openApprovalGateInTx(applicationReference, stageKey, quorum, excludedActor, note, actor));
+    }
+
+    private GateView openApprovalGateInTx(String applicationReference, String stageKey, int quorum,
+                                          String excludedActor, String note, String actor) {
         if (quorum < 1) {
             throw ApiException.badRequest("An approval gate needs a quorum of at least 1 (got " + quorum + ")");
         }
@@ -1099,10 +1145,16 @@ public class WorkflowEngine {
      * On satisfaction the stage COMPLETES and the cursor advances through the same helper the human
      * {@link #advance} path uses.
      */
-    @Transactional
     public GateView recordApproval(String applicationReference, String stageKey, String outcome,
                                    String approverRole, String rationale, List<String> conditions,
                                    String note, String actor) {
+        return writeTx(applicationReference, () -> recordApprovalInTx(applicationReference, stageKey, outcome,
+                approverRole, rationale, conditions, note, actor));
+    }
+
+    private GateView recordApprovalInTx(String applicationReference, String stageKey, String outcome,
+                                        String approverRole, String rationale, List<String> conditions,
+                                        String note, String actor) {
         if (outcome == null || outcome.isBlank()) {
             throw ApiException.badRequest("An outcome is required to record an approval");
         }
@@ -1383,8 +1435,12 @@ public class WorkflowEngine {
      * contract — came back to life at the target stage, on the say-so of a principal the directory
      * would refuse an advance.</p>
      */
-    @Transactional
     public WorkflowInstance sendBack(String applicationReference, String toStageKey, String note, String actor) {
+        return writeTx(applicationReference, () -> sendBackInTx(applicationReference, toStageKey, note, actor));
+    }
+
+    private WorkflowInstance sendBackInTx(String applicationReference, String toStageKey, String note,
+                                          String actor) {
         if (toStageKey == null || toStageKey.isBlank()) {
             throw ApiException.badRequest("toStageKey is required to send a workflow back");
         }
@@ -1747,10 +1803,21 @@ public class WorkflowEngine {
 
         // 1. Stage-driven auto-advance / auto-lapse on ACTIVE instances (one move per instance
         //    per pass — repeated passes progress a lifecycle further, exactly like the SLA sweep).
+        //    An auto-advance can ENTER a queue-keyed stage (minting its row through the pool / OOO masters):
+        //    for such an instance the masters are read once per pass, OUTSIDE every per-instance transaction,
+        //    and that transaction runs pinned to them (no HTTP call while the one connection is held).
+        Map<String, List<WorkflowMasterClient.MasterRecordDto>> sweepMasters = null;
+        boolean sweepMastersRead = false;
         for (WorkflowInstance snap : instances.findByStatusOrderByIdDesc("ACTIVE")) {
             Long id = snap.getId();
             try {
-                Integer r = txTemplate.execute(status -> applyStageAutoMovement(id, now));
+                boolean mayEnter = masters != null && autoAdvanceMayEnterAQueue(id, now);
+                if (mayEnter && !sweepMastersRead) {
+                    sweepMasters = masterSnapshot(true);
+                    sweepMastersRead = true;
+                }
+                Integer r = pinnedMasters(mayEnter ? sweepMasters : null,
+                        () -> txTemplate.execute(status -> applyStageAutoMovement(id, now)));
                 if (r != null) moved += r;
             } catch (Exception e) {
                 log.warn("auto-movement sweep skipped instance id {} ({})", id, e.getMessage());
@@ -1769,6 +1836,18 @@ public class WorkflowEngine {
             }
         }
         return moved;
+    }
+
+    /**
+     * Read OUTSIDE the sweep's transaction: whether an auto-advance on this instance is due now and its
+     * lifecycle declares any queue-keyed stage (so the advance may enter one and read the masters).
+     */
+    private boolean autoAdvanceMayEnterAQueue(Long instanceId, Instant now) {
+        List<WorkflowStageState> all = stages.findByInstanceIdOrderByOrdinalAsc(instanceId);
+        if (!anyQueue(all)) return false;
+        return all.stream().anyMatch(s -> "IN_PROGRESS".equals(s.getStatus()) && s.getEnteredAt() != null
+                && s.getAutoAdvanceAfterHours() != null
+                && now.isAfter(s.getEnteredAt().plusSeconds(s.getAutoAdvanceAfterHours() * 3600L)));
     }
 
     /**
