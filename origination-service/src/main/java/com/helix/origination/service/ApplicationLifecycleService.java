@@ -606,26 +606,20 @@ public class ApplicationLifecycleService {
                     + "from %s. The status PATCH accepts only WITHDRAWN.").formatted(ref, target, producedBy(target)));
         }
         if (ApplicationStatus.WITHDRAWN.name().equals(app.getStatus())) {
-            throw ApiException.conflict(("APPLICATION_WITHDRAWN: deal %s is WITHDRAWN — a withdrawn application is "
-                    + "terminal, so even the ADMIN fixture cannot move it to %s").formatted(ref, target));
+            String m = ("APPLICATION_WITHDRAWN: deal %s is WITHDRAWN — a withdrawn application is terminal, so even "
+                    + "the ADMIN fixture cannot move it to %s").formatted(ref, target);
+            stampPatchRefused(app, target.name(), actor, "APPLICATION_WITHDRAWN", m);
+            throw ApiException.conflict(m);
         }
         if (OriginationService.BASIS_LIFECYCLE.equals(app.getStatusBasis())) {
             throw ApiException.conflict(("STATUS_IS_DERIVED: deal %s is %s, derived from credit decision #%s — even the "
                     + "ADMIN fixture may only re-send it or WITHDRAWN; %s comes from %s.").formatted(ref, app.getStatus(),
                     app.getStatusDecisionId(), target, producedBy(target)));
         }
+        // The ADMIN gate is basis-only by design (LIFECYCLE-PLAN §2.4 (2)): the fixture types a lifecycle-owned status
+        // even while decision-service is unreadable (§7.1(b)); the drift it can leave is loud (GET /lifecycle
+        // inSync=false) and the next event or reconcile overwrites it.
         PrincipalKind kind = adminKind(actor);
-        if (StatusOfRecord.LIFECYCLE_OWNED.contains(target.name())) {
-            // The ADMIN fixture types a lifecycle-owned status only where the lifecycle has nothing to say: an EMPTY
-            // history. Re-read it (502 when unreadable, outside any transaction); a recorded decision owns the status.
-            List<?> rows = history(ref);
-            if (!rows.isEmpty()) {
-                throw ApiException.conflict(("STATUS_IS_DERIVED: decision-service holds %d credit-decision row(s) for "
-                        + "deal %s, so its %s comes from %s, never from a PATCH — the ADMIN fixture types a "
-                        + "lifecycle-owned status only over an empty decision history").formatted(rows.size(), ref,
-                        target, producedBy(target)));
-            }
-        }
         String from = app.getStatus();
         LoanApplication saved = writeTyped(app, target.name(), actor, OriginationService.BASIS_ADMIN_PATCH, kind,
                 "ADMIN_STATUS_PATCH");
@@ -694,6 +688,29 @@ public class ApplicationLifecycleService {
                     + "never typed by an AI agent");
         }
         return kind;
+    }
+
+    /** Stamps APPLICATION_LIFECYCLE_REFUSED (SYSTEM, its own short transaction) for a refused status PATCH. */
+    private void stampPatchRefused(LoanApplication app, String requested, String actor, String refusal,
+                                   String message) {
+        String who = actor == null ? "" : actor.strip();
+        PrincipalKind kind = callerKind(who);
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("refusal", refusal);
+        d.put("path", patchMode.admin() ? "ADMIN_STATUS_PATCH" : "WITHDRAW");
+        d.put("caller", who);
+        d.put("callerKind", kind == null ? "UNRESOLVED" : kind.name());
+        d.put("from", app.getStatus());
+        d.put("requested", requested);
+        d.put("statusBasis", app.getStatusBasis());
+        d.put("message", message);
+        try {
+            tx.executeWithoutResult(s -> audit.engine("APPLICATION_LIFECYCLE_REFUSED", "Application",
+                    app.getReference(), "Status PATCH refused (" + refusal + ")", d));
+        } catch (RuntimeException ex) {
+            log.warn("APPLICATION_LIFECYCLE_REFUSED could not be stamped for {} ({})", app.getReference(),
+                    ex.getMessage());
+        }
     }
 
     /** One short transaction: re-read, 409 STATUS_MOVED if it moved, write, audit by the caller's REAL kind. */

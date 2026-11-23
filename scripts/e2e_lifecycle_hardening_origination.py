@@ -17,9 +17,9 @@ ports. Fixture statuses are set on the private COPY only.
   #1  WITHDRAW_ONLY withdraw uses StatusOfRecord.derive over the whole history: an unverifiable history is a
       502, an unrecognised row a 409, a binding row (after normalisation) 409 DECIDED_CANNOT_WITHDRAW; a
       WITHDRAWN deal over a binding derivation reads inSync=false and reconcile reports WITHDRAWN_OVER_BINDING.
-  #2  ADMIN: a lifecycle-owned target over a NON-empty history is 409 STATUS_IS_DERIVED (502 when unreadable);
-      an empty history still types it (the §7.1(b) fixtures); any move out of WITHDRAWN is 409
-      APPLICATION_WITHDRAWN.
+  #2  (partial, by scope) ADMIN: any move out of WITHDRAWN is 409 APPLICATION_WITHDRAWN, stamped
+      APPLICATION_LIFECYCLE_REFUSED. The basis-only ADMIN gate is otherwise kept on purpose (plan §2.4 (2)): a
+      lifecycle-owned status is still typed with decision-service unreadable (the §7.1(b) fixtures).
   #3  ADMIN: an unresolvable principal kind is never read as HUMAN (directory outage -> 403, nothing written).
   #4  Overlapping events: a DECIDED that loses the write race to a ROUTED is re-derived (bounded), not dropped.
   #5  The 'COMMITTEE' marker on a non-committee row is 409 DECIDER_NOT_HUMAN.
@@ -453,8 +453,8 @@ def section_wo(b, stub):
 
 def section_ad(b, stub):
     R = refs_of(b, 9)
-    A1, A2, A3, A4, A5, A6, A7, R1, H1 = R
-    for r in (A1, A2, A5, A7):
+    _, _, A3, A4, A5, A6, A7, R1, H1 = R
+    for r in (A5, A7):
         fixture(b, r, "SPREADING", None)
     fixture(b, A3, "WITHDRAWN", "ADMIN_PATCH")
     fixture(b, A4, "WITHDRAWN", None)
@@ -462,37 +462,7 @@ def section_ad(b, stub):
     fixture(b, R1, "SPREADING", "ORIGINATION")
     fixture(b, H1, "INTAKE", "ORIGINATION")
 
-    print("\n== #2  ADMIN never types a lifecycle-owned status over a recorded decision ==")
-    stub.history[A1] = [pending(401)]
-    st, body, _ = patch(b, A1, "APPROVED", "rm.user")
-    check("#2: APPROVED over a recorded PENDING_APPROVAL #401: 409 STATUS_IS_DERIVED, status unchanged",
-          st == 409 and "STATUS_IS_DERIVED" in msg(body) and app(b, A1).get("status") == "SPREADING",
-          f"{st} {msg(body)} {triple(app(b, A1))}")
-    stub.history[A2] = [decided(411, "DECLINE")]
-    st, body, _ = patch(b, A2, "APPROVED", "system")
-    check("#2: APPROVED as system over a person's DECIDED DECLINE #411: 409 STATUS_IS_DERIVED",
-          st == 409 and "STATUS_IS_DERIVED" in msg(body) and app(b, A2).get("status") == "SPREADING",
-          f"{st} {msg(body)} {triple(app(b, A2))}")
-    for target in ("RETURNED", "PENDING_APPROVAL", "DECLINED"):
-        st, body, _ = patch(b, A1, target, "system")
-        check(f"#2: {target} over the recorded history is 409 STATUS_IS_DERIVED", st == 409
-              and "STATUS_IS_DERIVED" in msg(body), f"{st} {msg(body)}")
-    stub.history[A5] = {"fail": 500}
-    st, body, _ = patch(b, A5, "PENDING_APPROVAL", "system")
-    check("#2: a lifecycle-owned target with the history unreadable is 502 (fail closed), status unchanged",
-          st == 502 and app(b, A5).get("status") == "SPREADING", f"{st} {msg(body)} {triple(app(b, A5))}")
-    # The status-lock fixture that needs no decision-service (e2e_case_view L): DISBURSED is not lifecycle-owned,
-    # so it is typed with the history unreadable, and the lock verdict stands on the STATUS alone.
-    st, body, _ = patch(b, A5, "DISBURSED", "system")
-    sl, lk, _ = call(b["base"], "GET", f"/api/applications/{urllib.parse.quote(A5)}/locks")
-    lk = lk if isinstance(lk, dict) else {}
-    reasons = [str(x) for x in lk.get("reasons") or []]
-    check("#2 guard: with the history unreadable a non-owned past-PRICING status (DISBURSED) is still typed, and "
-          "/locks answers 200 basis STATUS (both locked, decision record not read)",
-          st == 200 and sl == 200 and lk.get("basis") == "STATUS" and lk.get("structureLocked") is True
-          and lk.get("financialsLocked") is True and lk.get("decisionRecordRead") is False
-          and any(r.startswith("FINANCIALS_LOCKED") for r in reasons)
-          and any("structure is frozen" in r for r in reasons), f"{st} {msg(body)} / {sl} {lk}")
+    print("\n== #2  ADMIN: a WITHDRAWN deal is terminal (the basis-only gate is otherwise unchanged) ==")
     st, body, _ = patch(b, A3, "PRICING", "system")
     st2, body2, _ = patch(b, A3, "APPROVED", "system")
     st3, body3, _ = patch(b, A4, "APPROVED", "rm.user")
@@ -502,9 +472,34 @@ def section_ad(b, stub):
           and st3 == 409 and "APPLICATION_WITHDRAWN" in msg(body3)
           and app(b, A3).get("status") == "WITHDRAWN" and app(b, A4).get("status") == "WITHDRAWN",
           f"{st} {msg(body)} / {st2} {msg(body2)} / {st3} {msg(body3)}")
+    refl = events(audit(b, A3), "APPLICATION_LIFECYCLE_REFUSED") + events(audit(b, A4), "APPLICATION_LIFECYCLE_REFUSED")
+    det = [(e.get("detail") or {}) for e in refl]
+    check("#2: each refused move out of WITHDRAWN is stamped APPLICATION_LIFECYCLE_REFUSED (SYSTEM, refusal "
+          "APPLICATION_WITHDRAWN, the caller and its kind, the requested status), and no status change is audited",
+          len(refl) == 3 and all(e.get("actorType") == "SYSTEM" for e in refl)
+          and all(d.get("refusal") == "APPLICATION_WITHDRAWN" for d in det)
+          and sorted(d.get("requested") for d in det) == ["APPROVED", "APPROVED", "PRICING"]
+          and {(d.get("caller"), d.get("callerKind")) for d in det} == {("system", "SERVICE"), ("rm.user", "HUMAN")}
+          and not events(audit(b, A3), "APPLICATION_STATUS_CHANGED")
+          and not events(audit(b, A4), "APPLICATION_STATUS_CHANGED"), refl)
+    # The basis-only ADMIN gate is kept ON PURPOSE (LIFECYCLE-PLAN §2.4 (2), §7.1(b)): the fixture types a
+    # lifecycle-owned status even while decision-service is unreadable (e2e_case_view L), and never re-reads it.
+    stub.history[A5] = {"fail": 500}
+    calls0 = stub.calls.get(A5, 0)
+    st, body, _ = patch(b, A5, "PENDING_APPROVAL", "rm.user")
+    read_by_patch = stub.calls.get(A5, 0) - calls0   # taken before /locks, which reads the history itself
+    sl, lk, _ = call(b["base"], "GET", f"/api/applications/{urllib.parse.quote(A5)}/locks")
+    lk = lk if isinstance(lk, dict) else {}
+    reasons = [str(x) for x in lk.get("reasons") or []]
+    check("#2 guard: with decision-service unreadable the ADMIN fixture still types PENDING_APPROVAL (200, basis "
+          "ADMIN_PATCH, no history read), and /locks answers 200 basis STATUS (the e2e_case_view L shape)",
+          st == 200 and triple(app(b, A5))[:2] == ("PENDING_APPROVAL", "ADMIN_PATCH")
+          and read_by_patch == 0 and sl == 200 and lk.get("basis") == "STATUS"
+          and lk.get("structureLocked") is True and lk.get("financialsLocked") is True
+          and lk.get("decisionRecordRead") is False and len(reasons) == 2, f"{st} {msg(body)} / {sl} {lk}")
     stub.history[A6] = []
     st, body, _ = patch(b, A6, "APPROVED", "system")
-    check("#2 guard: an EMPTY history still takes the typed APPROVED (the §7.1(b) fixtures keep working), basis "
+    check("#2 guard: an empty history takes the typed APPROVED (the §7.1(b) fixtures keep working), basis "
           "ADMIN_PATCH", st == 200 and triple(app(b, A6))[:2] == ("APPROVED", "ADMIN_PATCH"),
           f"{st} {msg(body)} {triple(app(b, A6))}")
     stub.history[A7] = [pending(402)]
