@@ -191,7 +191,9 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `GET /origination/api/applications/{ref}/locks` (`structureLocked`, `financialsLocked`, `reasons`,
   `basis`), computed by the guards' own code — never re-derive the rule in another service or the UI.
 - **RBAC posture defaults to FAIL-CLOSED** (`helix.rbac.fail-closed-default:true` in helix-common
-  `ActorDirectory`): when the directory is unreachable, a protected action is refused. Suites that need the
+  `ActorDirectory`): when the directory is unreachable, a protected action is refused. The directory client is bounded (connect 2 s /
+  read 3 s); `helix.rbac.invalidate-keeps-stale` (default false) is the opt-in owner call that keeps the stale directory
+  serving known actors across an `invalidate()` during an outage. Suites that need the
   old posture must set it explicitly; the simulated-outage switch is test-only.
 - **"Is this a person?" is the principal KIND, not the name** (P0-3c). helix-common
   `ActorDirectory.principalKind` (config-service resolves the same rule in-process): the
@@ -236,7 +238,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   posted after commit by decision's `LifecycleNotifier`), which RE-READS decision's history and derives the target (basis
   `LIFECYCLE`; 409 `LIFECYCLE_EVENT_MISMATCH` / 502 when unreadable; every other body key is ignored). The PATCH
   `/status` is `WITHDRAW_ONLY` by default (a human holding `application-withdraw`); `ADMIN`
-  (`HELIX_ORIGINATION_STATUS_PATCH_MODE`, exported by `run-all.sh` only) is a test fixture that refuses to boot unless
+  (`HELIX_ORIGINATION_STATUS_PATCH_MODE`, set only by a suite's PRIVATE boot — `run-all.sh` runs the shipped `WITHDRAW_ONLY`
+  since P0-2c) is a test fixture that refuses to boot unless
   `helix.security.mode=none` (`STATUS_PATCH_FENCE`) and can never relabel a LIFECYCLE status — a private boot that PATCHes a
   fixture status must set it itself. Workflow evidence `POST /workflow/api/workflow/instances/{ref}/evidence {act,
   evidenceRef}` is likewise SERVICE-only and RE-FETCHED from the owner (attributedTo the human, completedBy the SYSTEM

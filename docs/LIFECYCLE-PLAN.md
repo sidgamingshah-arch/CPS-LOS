@@ -561,7 +561,7 @@ make the call.
 | Class | Sites | Effect |
 |---|---|---|
 | (a) PATCH APPROVED right after a real APPROVE | Suites: `e2e_smoke:495`, `e2e_ai_off:224`, `e2e_exports_extended:205`, `e2e_rating_reports:207`, `e2e_reporting:218`.<br>Drivers: `seed_demo_data:497`, `demo_one_obligor:275`, `docs/demo-case/run_case.py:317`, `frontend/e2e/contract_fixtures.mjs:107` | Same status, so a 200 no-op in **both** modes. `rating_reports` / `reporting` tolerate a failed decide and use `call` without `must`, so ADMIN types APPROVED there as today, or answers 409 over a CONDITIONAL, which is tolerated. **The four drivers are deleted** (they must not type a status; in the CONDITIONAL case the ADMIN rule would refuse them). The suite lines stay as no-ops, and their deletion is P0-1e. |
-| (b) fixtures with no decision | `e2e_deal_edit:233` (APPROVED as `system`)<br>`e2e_cp_lifecycle:203` (×3)<br>`e2e_spread_versions:347` (PENDING_APPROVAL), `:359` (PRICING)<br>`e2e_case_view:1524` (private origination, dead decision URL)<br>`e2e_collateral_marketdata:463` (WITHDRAWN on a rated, un-routed deal) | They work under `ADMIN`, which `run-all.sh` exports. None writes over a LIFECYCLE basis. The private boot in `e2e_case_view` gets the env var (one line), because a private boot does not inherit run-all's exports. |
+| (b) fixtures with no decision | `e2e_deal_edit:233` (APPROVED as `system`)<br>`e2e_cp_lifecycle:203` (×3)<br>`e2e_spread_versions:347` (PENDING_APPROVAL), `:359` (PRICING)<br>`e2e_case_view:1524` (private origination, dead decision URL)<br>`e2e_collateral_marketdata:463` (WITHDRAWN on a rated, un-routed deal) | **Retired (P0-2c):** each now reaches its status through the real acts (route / decide as the route's authority) or WITHDRAWN by a holder of `application-withdraw`, and `run-all.sh` no longer exports `ADMIN`. Only the `e2e_case_view` L private boot (and coherence's private M boots) set it themselves. |
 
 `frontend/src/api.ts:499-500` `origination.status` has no caller and is renamed `withdraw`.
 
@@ -590,7 +590,7 @@ make the call.
 - **No change expected** in `e2e_spread_versions`, `e2e_cp_lifecycle`, `e2e_collateral_marketdata` or `e2e_smoke`.
   This is verified against §3.5 and §7.1, and confirmed by the full regression.
 
-### 7.3 Retiring ADMIN later (P0-2c), sized
+### 7.3 Retiring ADMIN (P0-2c) — DONE (the shared test stack runs `WITHDRAW_ONLY`; the sizing below is kept for the record)
 
 | Change | Size |
 |---|---|

@@ -230,10 +230,16 @@ The round ships a safe default for each and records the question; none is decide
 * **Withdrawal authority — the RM-owner check (OPEN).** Shipped: any HUMAN holding `application-withdraw` (RM, RM_HEAD,
   CREDIT_OPS) may withdraw an application that has no binding decision. Correction #3 names an RM owner: should WITHDRAWN be
   limited to the deal's owning RM (counterparty-service RM ownership), with or without RM_HEAD / CREDIT_OPS?
+  **Built as an opt-in flag (default off = shipped):** `helix.origination.withdraw.owner-only` — when true a WITHDRAW_ONLY
+  withdrawal also needs the counterparty's owning RM (counterparty-service `rmId`, fail-closed 502 when unreadable) or
+  RM_HEAD / CREDIT_HEAD; anyone else is 403 naming the owner (`e2e_lifecycle_hardening_origination` #407).
 * **Reconcile role (OPEN; extends the existing reconcile-role owner call).** `POST /origination/api/applications/lifecycle/
   reconcile` and `POST /workflow/api/workflow/evidence/reconcile` accept no status and no evidence (400
   `RECONCILE_DERIVES_STATUS` / `RECONCILE_DERIVES_EVIDENCE`) and cannot be steered; shipped, any named X-Actor may call them.
   Should they be restricted to a SERVICE principal or a named ops role?
+  **Built as opt-in flags (default empty = any named X-Actor, shipped):** `helix.origination.lifecycle.reconcile-roles` and
+  `helix.workflow.evidence.reconcile-roles` — when set the caller must hold one of the roles (ActorDirectory, fail-closed),
+  else 403 (both hardening suites, #407).
 * **`helix.gateway.refuse-service-principals` (documented, not built; owner call at P0-2c).** Under
   `helix.security.mode=none` anyone can send `X-Actor: system.decision-service`; the re-read makes such a forgery a
   reconcile, never a typed status.
