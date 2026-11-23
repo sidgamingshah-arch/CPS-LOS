@@ -139,7 +139,7 @@ An illegal move is a 409 `ILLEGAL_TRANSITION`, and the status is unchanged.
 |---|---|---|
 | `POST /api/applications/{ref}/lifecycle` | `system.decision-service` only | The new `ProtectedAction.APPLICATION_LIFECYCLE` ("application-lifecycle") has an **empty role set**. Origination enforces it as `PrincipalKind == SERVICE` **and** actor ∈ `helix.origination.lifecycle.callers` (default `system.decision-service`). The key is never resolved through `ActorDirectory.require`, so no ACTION_ROLE record can widen it. A HUMAN or AI_AGENT gets 403 `forbiddenAutonomy` naming `application-lifecycle`. |
 | PATCH, mode `WITHDRAW_ONLY` (default) | a HUMAN holding the new `ProtectedAction.APPLICATION_WITHDRAW` ("application-withdraw": RM, RM_HEAD, CREDIT_OPS), checked through `ActorDirectory.require` (hard, fail-closed) | The target must be WITHDRAWN; a same-status PATCH is a 200 no-op; any other value is 409 `STATUS_IS_DERIVED`, naming the event that would produce it. The history is re-read first (502 when unreadable), and a binding decision gives 409 `DECIDED_CANNOT_WITHDRAW`. The RM-**owner** check is an open item; see the owner questions and ALIGNMENT-DECISIONS. |
-| PATCH, mode `ADMIN` (test launcher only) | anyone, as today, for statuses the lifecycle does **not** own | (1) It **refuses to start** unless `helix.security.mode` is `none` (fence, correction 5).<br>(2) Over a `LIFECYCLE` basis it may only re-send the same value (no-op) or WITHDRAWN (same rule as above). Any other value is 409 `STATUS_IS_DERIVED`, so even the test stack can never relabel a derived status.<br>(3) The audit is stamped with the caller's **real kind**: `system` gives `audit.engine` (SYSTEM), a human gives `audit.human`. This fixes the pre-existing forged HUMAN line now.<br>(4) `status_basis=ADMIN_PATCH`, plus detail `path=ADMIN_STATUS_PATCH, principalKind`. |
+| PATCH, mode `ADMIN` (test launcher only) | anyone, as today, over any status whose basis is **not** `LIFECYCLE` (the gate is basis-only on purpose: the §7.1(b) fixtures type a lifecycle-owned status while decision-service is unreadable, so a history re-read would either 502 them or fail open); never out of WITHDRAWN (409 `APPLICATION_WITHDRAWN`, review fix) | (1) It **refuses to start** unless `helix.security.mode` is `none` (fence, correction 5).<br>(2) Over a `LIFECYCLE` basis it may only re-send the same value (no-op) or WITHDRAWN (same rule as above). Any other value is 409 `STATUS_IS_DERIVED`, so even the test stack can never relabel a derived status.<br>(3) The audit is stamped with the caller's **real kind**: `system` gives `audit.engine` (SYSTEM), a human gives `audit.human`. This fixes the pre-existing forged HUMAN line now.<br>(4) `status_basis=ADMIN_PATCH`, plus detail `path=ADMIN_STATUS_PATCH, principalKind`. |
 
 **Under `security.mode=none`, stated plainly.** Anyone can send `X-Actor: system.decision-service`, and the kind
 gate only narrows the field. **The re-read is the load-bearing control**: a forger who passes the gate can
@@ -646,7 +646,7 @@ A fresh-stack regression cannot see this failure class.
 
 | Property (env placeholder) | Default | Test stack (`run-all.sh`) / compose | Other value means | Decided by |
 |---|---|---|---|---|
-| `helix.origination.status-patch.mode` (`HELIX_ORIGINATION_STATUS_PATCH_MODE`) | `WITHDRAW_ONLY` | run-all: `ADMIN`; compose: default | `ADMIN`: today's typed write for statuses the lifecycle does not own. It refuses to start unless `helix.security.mode=none`. | P0-1a "Narrow the PATCH to WITHDRAWN" (adopted). One-line reversal: default `ADMIN`. |
+| `helix.origination.status-patch.mode` (`HELIX_ORIGINATION_STATUS_PATCH_MODE`) | `WITHDRAW_ONLY` | run-all: `ADMIN`; compose: default | `ADMIN`: today's typed write over any non-`LIFECYCLE` basis (never out of WITHDRAWN). It refuses to start unless `helix.security.mode=none`. | P0-1a "Narrow the PATCH to WITHDRAWN" (adopted). One-line reversal: default `ADMIN`. |
 | `helix.origination.lifecycle.callers` | `system.decision-service` | — | who may post lifecycle events | code contract |
 | `helix.decision.lifecycle-sync.enabled` | `true` | `true` | `false`: today's never-moving status and engine, and no WITHDRAWN guard on route/decide | P0-1a (adopted) |
 | `helix.workflow.evidence.enabled` | `true` | `true` | `false`: 409 `EVIDENCE_DISABLED`, giving today's engine | P0-1b (adopted) |
@@ -777,7 +777,7 @@ its own service's unit. `run-all.sh`, `docker-compose.yml` and `run_regression.p
    engine row in its fold, and the owner verdict names the DEC row.
 9. **Re-routing a sanctioned deal** keeps the status APPROVED, while the engine re-enters APPROVAL. This is honest about the
    standing sanction, but it reads oddly until the amendment path owns post-sanction change.
-10. **ADMIN mode is still a typed-status door on the test stack**, for statuses the lifecycle does not own. It is fenced to
+10. **ADMIN mode is still a typed-status door on the test stack**, over any status not on a `LIFECYCLE` basis (a typed lifecycle-owned status reads `inSync=false` until the next event or reconcile derives it). It is fenced to
     `security.mode=none`, it can never relabel a derived status, and it is audited under the caller's real kind.
 
 ---

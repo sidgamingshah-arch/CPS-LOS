@@ -671,7 +671,7 @@ Still open from the minors list: **3** (owner call on which seeded identities to
   (run-all.sh only) retires them `SKIPPED/NOT_RECORDED`. See ALIGNMENT-DECISIONS.
 * **The RM-owner withdrawal check** and **the reconcile role** (owner calls; ALIGNMENT-DECISIONS).
 * **ADMIN mode retirement (P0-2c, ~70 lines in 5 suites, LIFECYCLE-PLAN §7.3)** — until then the test stack keeps a fenced
-  typed-status door for the statuses the lifecycle does not own; it can never relabel a derived status.
+  typed-status door over any status not on a `LIFECYCLE` basis (basis-only by design, plan §2.4 gate 2); it can never relabel a derived status, and never leaves WITHDRAWN.
 * **Two commits per act** (LIFECYCLE-PLAN §12.2): a crash between a decision and its sync leaves the status / engine
   lagging, loudly (header, `LIFECYCLE_SYNC_FAILED`, `inSync`, both reconciles), not transactionally.
 * **The suite-line PATCH no-ops** (class (a) of §7.1: `e2e_smoke`, `e2e_ai_off`, `e2e_exports_extended`,
