@@ -78,8 +78,24 @@ public class DecisionController {
 
     static void lifecycleHeader(HttpServletResponse response, String value) {
         if (response != null && value != null && !value.isBlank()) {
-            response.setHeader(LifecycleNotifier.HEADER, value);
+            response.setHeader(LifecycleNotifier.HEADER, headerSafe(value));
         }
+    }
+
+    /**
+     * An HTTP header value must be printable ASCII here: Tomcat DROPS a header holding a character outside
+     * ISO-8859-1 (an upstream's "—" in a refusal message), so the very failure the header exists to state would
+     * vanish. Dashes and quotes are mapped, anything else non-printable becomes '?'.
+     */
+    static String headerSafe(String v) {
+        String s = v.replace('—', '-').replace('–', '-').replace('‘', '\'').replace('’', '\'')
+                .replace('“', '"').replace('”', '"').replace("…", "...").replace(' ', ' ');
+        StringBuilder out = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            out.append(c >= 0x20 && c < 0x7F ? c : '?');
+        }
+        return out.toString();
     }
 
     /** Book-wide queue of decisions awaiting approval (literal path; matched ahead of /{reference}). */

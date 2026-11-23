@@ -52,9 +52,12 @@ public class ApplicationLifecycleClient {
             if (delivered) {
                 return (outcome == null ? "OK" : outcome) + (to == null ? "" : ":" + to);
             }
-            String m = message == null ? "" : " " + message.replaceAll("[\\r\\n;]+", " ").strip();
+            int code = httpStatus == 0 ? 502 : httpStatus;
+            String m = message == null ? "" : message.replaceAll("[\\r\\n;]+", " ").strip();
+            // UpstreamErrors.reason already leads with the status ("403 Forbidden — …"): do not say it twice.
+            if (m.startsWith(code + " ")) m = m.substring(String.valueOf(code).length()).strip();
             if (m.length() > 160) m = m.substring(0, 160) + "...";
-            return (refused() ? "REFUSED(" : "FAILED(") + (httpStatus == 0 ? 502 : httpStatus) + m + ")";
+            return (refused() ? "REFUSED(" : "FAILED(") + code + (m.isEmpty() ? "" : " " + m) + ")";
         }
     }
 
