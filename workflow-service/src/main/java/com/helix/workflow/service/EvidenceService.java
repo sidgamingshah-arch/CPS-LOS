@@ -62,8 +62,8 @@ import java.util.Set;
  * (helix-common {@code WorkflowClient}, 20 s), and the reads above are each bounded but sequential, so a slow
  * but answering owner could keep this request reading past the poster's bound: the poster would report the
  * sync FAILED (502) while the engine went on to apply the act. So the whole request has a wall-clock deadline,
- * {@code helix.workflow.evidence.deadline-ms} (default 15 000, below the poster's bound), checked after every
- * read and BEFORE the write transaction: past it the act is refused 502 {@code EVIDENCE_DEADLINE} with nothing
+ * {@code helix.workflow.evidence.deadline-ms} (default 15 000, below the poster's bound), checked once every
+ * read is done and BEFORE the write transaction: past it the act is refused 502 {@code EVIDENCE_DEADLINE} with nothing
  * written (no stage, no instance, no audit line). The write itself makes no HTTP call, so an act the engine
  * applies is answered well inside the poster's bound; one it does not is re-delivered or derived by the
  * reconcile (which has no deadline: nobody waits on it with a bound).</p>
