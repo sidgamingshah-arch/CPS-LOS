@@ -27,10 +27,10 @@
  */
 import type { CaseView, CaseViewSection, CaseViewSectionName } from "./api";
 import {
-  isPostSanction,
+  isPostSanction, lifecycleNeeded,
   type AnalysisFact, type CadFact, type CaseFacts, type CaseReadPath, type CollectionsFact, type CommentaryFact,
   type CounterpartyFact, type CountedSource, type CovenantsFact, type CpGatesFact, type DealFact, type DecisionFact,
-  type DocumentsFact, type DrawdownFact, type EnvelopeFact, type Fact, type LockFact, type MerFact, type PerfectionFact,
+  type DocumentsFact, type DrawdownFact, type EnvelopeFact, type Fact, type LifecycleFact, type LockFact, type MerFact, type PerfectionFact,
   type PricingExceptionFact, type ProposalsFact, type RatingFact, type RatingReviewFact, type ReleaseFact,
   type ReleasePostureFact, type RoundFact, type ScheduleFact, type ScoringApprovalFact, type StructureFact,
   type SummaryFact, type TallyFact, type TaskFact, type ValidityFact,
@@ -222,6 +222,11 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
   const post = decision.s === "ok" || decision.s === "none" ? isPostSanction(d, dealStatus) : false;
   const decRead = decision.s === "ok" || decision.s === "none";
   const needEnv = decRead && (!d?.hasRoutingBasis || post);
+  // ---- origination's lifecycle verdict (the `lifecycle` section, quoted): gated as the per-endpoint path gates its
+  // read — only where it can change the case (CR-01's question, lifecycleNeeded); NOT_CONTESTED otherwise.
+  const lifecycle: Fact<LifecycleFact> = !decRead || !lifecycleNeeded(d, dealStatus) ? { s: "skipped", why: "NOT_CONTESTED" }
+    : !carries(view, "lifecycle") ? { s: "failed", error: "the case view carries no lifecycle section (a decision-service that does not quote origination's lifecycle verdict)" }
+    : toFact(S("lifecycle"), (f) => narrowLifecycle(f));
 
   // ---- rating + pricing + capital (one risk summary read) → the summary fact. The capital section is the risk
   // summary's capital row: OK → { rwa, capitalRequired } as case-state.ts narrows it; NONE → null (not projected).
@@ -435,7 +440,7 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
     ref, deal, decision, summary, validity, tasks, envelope, structure, counterparty, documents, analysis, proposals,
     commentary, pricingExceptions, round, scoringApproval, cad, release, drawdowns, perfection, cpGates, covenants,
     schedules, mer, collections, ratingReviews,
-    structureLock: lock("structureLock"), financialsLock: lock("financialsLock"),
+    structureLock: lock("structureLock"), financialsLock: lock("financialsLock"), lifecycle,
     ...(Object.keys(counted).length ? { counted } : {}),
     via,
   };
@@ -466,6 +471,17 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
       tracker: trackerFromCaseView(view, ref),
     },
     source: { via: "CASE_VIEW", read: caseViewRead(ref), asOf, notStatedSections: nsSections, text },
+  };
+}
+
+/**
+ * Origination's lifecycle verdict (GET /origination/api/applications/{ref}/lifecycle, or the case view's quote of it)
+ * → the fact, field for field. The per-endpoint path (case-state.ts) narrows its read with this same function.
+ */
+export function narrowLifecycle(f: Record<string, any>): LifecycleFact {
+  return {
+    status: str(f.status), statusBasis: str(f.statusBasis), derivedStatus: str(f.derivedStatus), derivedBasisDecisionId: num(f.derivedBasisDecisionId),
+    derivation: str(f.derivation), derivationReason: str(f.derivationReason), inSync: bool(f.inSync),
   };
 }
 

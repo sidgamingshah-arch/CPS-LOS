@@ -129,7 +129,8 @@ const API = {
   disbursement: { history: () => get("drawdowns") },
   mer: { forApp: () => get("mer") },
   optimiser: { listExceptions: () => get("pricingExceptions") },
-  origination: { get: () => get("application"), docs: () => get("documents"), analysis: () => get("analysis"), envelope: () => get("envelope") },
+  origination: { get: () => get("application"), docs: () => get("documents"), analysis: () => get("analysis"), envelope: () => get("envelope"),
+    lifecycle: () => get("lifecycle") },
   perfection: { list: () => get("perfection") },
   ratingReview: { validity: () => get("validity"), list: () => get("ratingReviews") },
   risk: { summary: () => get("summary"), scoringApproval: () => get("scoringApproval") },
@@ -451,6 +452,15 @@ function caseViewOf(ref, r) {
   }
   { const ns = []; view.counterparty = sOK(src(`/counterparty/api/counterparties/by-reference/${app.counterpartyRef}`), quote(r.counterparty, ns, "", "reference", "legalName",
     "kycStatus", "cddTier", "customerRiskCategory", "groupId", "verifiedAt", "verifiedBy", "lifecycleStatus", "reKycDueDate"), ns); }
+  { // lifecycle (origination's own verdict, quoted; an unknown ref is origination's 404 → NOT_STATED, CaseViewService.lifecycle)
+    const s = src(`/origination/api/applications/${ref}/lifecycle`);
+    if (!r.lifecycle) view.lifecycle = sNS(s, "origination-service answered the lifecycle read with HTTP 404");
+    else {
+      const ns = [];
+      view.lifecycle = sOK(s, quote(r.lifecycle, ns, "", "status", "statusBasis", "statusDecisionId", "statusChangedAt", "statusAttributedTo",
+        "derivedStatus", "derivedBasisDecisionId", "expectedEvent", "derivation", "derivationReason", "inSync", "rule"), ns);
+    }
+  }
   view.notStatedSections = Object.entries(view).filter(([, s]) => isObj(s) && s.state === "NOT_STATED").map(([k]) => k);
   return view;
 }
@@ -485,7 +495,7 @@ function liveSource(ref) {
     perfection: () => `/decision/api/perfection/cases?subjectRef=${e(ref)}`, gate: (fr) => `/decision/api/cps/gate/${e(ref)}/${e(fr)}`,
     covenants: () => `/decision/api/decisions/${e(ref)}/covenants`, schedules: () => `/decision/api/covenants/tracking/${e(ref)}`,
     mer: () => `/decision/api/mer/${e(ref)}`, collections: () => `/decision/api/collections?reference=${e(ref)}`,
-    ratingReviews: () => `/risk/api/rating-review?reference=${e(ref)}`,
+    ratingReviews: () => `/risk/api/rating-review?reference=${e(ref)}`, lifecycle: () => `/origination/api/applications/${e(ref)}/lifecycle`,
   };
   return {
     async get(name, key) {
@@ -507,7 +517,7 @@ async function snapshotRows(ref) {
   const r = {};
   for (const name of ["application", "envelope", "documents", "analysis", "structure", "decision", "summary", "validity", "tasks", "proposalVersions",
     "commentary", "pricingExceptions", "scoringApproval", "cadInbox", "releaseStatus", "drawdowns", "perfection", "covenants", "schedules", "mer",
-    "collections", "ratingReviews"]) r[name] = await opt(name);
+    "collections", "ratingReviews", "lifecycle"]) r[name] = await opt(name);
   const more = async (p) => { const x = await getJson(p); return x.status === 200 ? x.body : undefined; };
   r.locks = await more(`/origination/api/applications/${e(ref)}/locks`);
   r.history = (await more(`/decision/api/decisions/${e(ref)}/history`)) ?? [];
@@ -582,13 +592,13 @@ const HUB_READS = {
 const holds = (row, p) => { let v = row; for (const k of p.split(".")) { if (!isObj(v) || !(k in v)) return false; v = v[k]; } return true; };
 const FACT_KEYS = ["deal", "decision", "summary", "validity", "tasks", "envelope", "structure", "counterparty", "documents", "analysis", "proposals",
   "commentary", "pricingExceptions", "round", "scoringApproval", "cad", "release", "drawdowns", "perfection", "cpGates", "covenants", "schedules",
-  "mer", "collections", "ratingReviews"];
+  "mer", "collections", "ratingReviews", "lifecycle"];
 
 /** Compares one deal read both ways; returns the two results for the deal's own non-vacuity checks. */
 function compareDeal(label, fan, cv) {
   const F = fan.facts, C = cv.facts;
   for (const k of FACT_KEYS) {
-    const a = F[k], b = C[k];
+    const a = F[k] ?? { s: "skipped", why: "absent" }, b = C[k] ?? { s: "skipped", why: "absent" };
     if (a.s === "skipped" || b.s === "skipped") {
       t(`${label}: ${k} — gated off on ${a.s === "skipped" ? "the fan-out" : "the case view"} (${(a.s === "skipped" ? a : b).why}), not compared`,
         a.s !== "skipped" || b.s !== "skipped" || a.why === b.why, `${a.why} vs ${b.why}`);
@@ -841,6 +851,20 @@ const AUTHD = {
   ],
 };
 
+/**
+ * #301 (CR-01 vs the decision of record): route → APPROVE (#7) → re-route → REFER (#9). The latest row is the REFER, the
+ * stored status APPROVED, and origination's lifecycle verdict states the APPROVE of record (DERIVED, inSync). Both paths
+ * read the verdict (gated on CR-01's question) and the rules quote the sanction of record. Covenants are left empty: the
+ * per-endpoint path compares "added after sanction" against the LATEST row only, which this check does not cover.
+ */
+const LIFE = (o = {}) => ({ applicationRef: S_REF, status: "APPROVED", statusBasis: "LIFECYCLE", statusDecisionId: 7, statusChangedAt: T_DEC,
+  statusAttributedTo: "credit.officer", derivedStatus: "APPROVED", derivedBasisDecisionId: 7, expectedEvent: "DECIDED", derivation: "DERIVED",
+  derivationReason: null, inSync: true, rule: "The application status of record is derived from decision-service's whole decision history", ...o });
+const REFER_ON_TOP = decisionRow(S_REF, { id: 9, outcome: "REFER", decidedAt: T_AFTER, createdAt: T_BEFORE, routingBasis: SANC.decision.routingBasis });
+const LATER = { ...SANC, decision: REFER_ON_TOP, history: [REFER_ON_TOP, SANC.decision], lifecycle: LIFE(), covenants: [] };
+/** The same history, but origination reads the stored status out of sync: CR-01 stays on both paths. */
+const LATER_DRIFT = { ...LATER, lifecycle: LIFE({ inSync: false }) };
+
 /* ================================================================== the run */
 
 const live = Math.max(process.argv.indexOf("--live"), process.argv.indexOf("--snapshot"));
@@ -874,12 +898,35 @@ if (snapshot) {
     ["AUTHD", S_REF, AUTHD, "the same deal, its latest drawdown authorised (a PF tranche)"],
     ["PEND", P_REF, PEND, "routed to a committee, pending (rating pending approval; no capital; syndicated)"],
     ["UNROUTED", U_REF, UNROUTED, "not routed (rating confirmed, capital projected, not priced)"],
+    ["LATER", S_REF, LATER, "#301: a REFER on top of the APPROVE of record (route → APPROVE → re-route → REFER); the lifecycle verdict states #7"],
+    ["LATER_DRIFT", S_REF, LATER_DRIFT, "#301: the same history, the lifecycle verdict inSync false (CR-01 stays)"],
     ["INTAKE", I_REF, INTAKE, "intake (a SIMULATED spread, unconfirmed; never rated)"]];
   const results = {};
   for (const [key, ref, rows, what] of deals) {
     console.log(`\n== ${key} ${ref}: ${what} ==`);
     const { fan, cv } = await both(ref, fixtureSource(rows), caseViewOf(ref, rows), rows.application, rows.counterparty);
-    results[key] = { ...compareDeal(key === "AUTHD" ? `${ref} (authorised)` : ref, fan, cv), fan, cv };
+    results[key] = { ...compareDeal(key === "AUTHD" ? `${ref} (authorised)` : key.startsWith("LATER") ? `${ref} (${key})` : ref, fan, cv), fan, cv };
+  }
+
+  console.log("\n== #301: the sanction of record from origination's lifecycle verdict, the same on both paths (non-vacuity) ==");
+  {
+    const L = results.LATER, D = results.LATER_DRIFT;
+    const sF = L.fan.state, sC = R.deriveCase(L.C);
+    t("#301 LATER: both paths READ the lifecycle verdict (ok, derivedBasisDecisionId 7, inSync true) — the fan-out's GET /lifecycle and the view's section",
+      L.F.lifecycle?.s === "ok" && L.C.lifecycle?.s === "ok" && L.F.lifecycle.v.derivedBasisDecisionId === 7 && L.C.lifecycle.v.inSync === true,
+      JSON.stringify({ fan: L.F.lifecycle, cv: L.C.lifecycle }));
+    t("#301 LATER: no CR-01 on either path; review DONE quoting decision #7 and the later round #9; pill REFERRED_BACK naming sanction #7",
+      !sF.contradiction && !sC.contradiction && sF.stages.find((x) => x.key === "review").status === "DONE"
+      && /credit decision #7/.test(sC.stages.find((x) => x.key === "review").detail) && /decision #9/.test(sF.stages.find((x) => x.key === "review").detail)
+      && sF.pill.label === sC.pill.label && /sanction #7 stands/.test(sC.pill.label),
+      JSON.stringify({ fan: [sF.contradiction, sF.pill], cv: [sC.contradiction, sC.pill] }));
+    const sDF = D.fan.state, sDC = R.deriveCase(D.C);
+    t("#301 LATER_DRIFT: inSync false → CR-01 on BOTH paths, review NOT_STATED, the same reason",
+      !!sDF.contradiction && sDF.contradiction === sDC.contradiction && /out of sync/.test(sDC.contradiction)
+      && sDF.stages.find((x) => x.key === "review").status === "NOT_STATED", JSON.stringify([sDF.contradiction, sDC.contradiction]));
+    t("#301 SANC (an APPROVE latest row): neither path reads the verdict — skipped NOT_CONTESTED on both",
+      results.SANC.F.lifecycle?.s === "skipped" && results.SANC.C.lifecycle?.s === "skipped" && results.SANC.C.lifecycle.why === "NOT_CONTESTED",
+      JSON.stringify({ fan: results.SANC.F.lifecycle, cv: results.SANC.C.lifecycle }));
   }
 
   console.log("\n== the facts the case view used to read NOT STATED: stated now, and equal on both paths (non-vacuity) ==");

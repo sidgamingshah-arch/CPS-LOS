@@ -21,7 +21,8 @@
  *    fact, named by the rules as NOT STATED — never inferred.
  *  - Gated: the post-sanction reads (CAD, release, drawdowns, perfection, CP gates, covenants, schedules,
  *    MER, collections, rating reviews) start only once the decision sanctions the deal or the stored deal
- *    status reads sanctioned (CR-01: still read and shown). The committee round is read only for a pending
+ *    status reads sanctioned (CR-01: still read and shown; origination's lifecycle verdict is read then too, when the latest
+ *    decision is not a sanction, so the rules can quote a sanction of record a later round did not lift). The committee round is read only for a pending
  *    committee decision; the scoring approval only for a rating pending approval whose queue item states
  *    no authority. Gating is on SANCTION, never on release, so monitoring items of a sanctioned but
  *    unreleased deal are never hidden.
@@ -38,13 +39,13 @@ import {
   ratingReview, risk, structure as structureApi, tasks as tasksApi, tracking, workflow, limits, type CaseView,
 } from "./api";
 import {
-  caseViewProblem, caseViewRead, factsFromCaseView, fanOutSource, loadingFacts, type CaseStateSource, type CaseTracker,
+  caseViewProblem, caseViewRead, factsFromCaseView, fanOutSource, loadingFacts, narrowLifecycle, type CaseStateSource, type CaseTracker,
 } from "./case-view-facts";
 import { caseKey, invalidateCaseHeader, maybe, shared, useBump, useInboxEpoch, useRead, type CaseRead } from "./case-header";
 import {
-  deriveCase, isPostSanction, isRouted, nextSteps,
+  deriveCase, isPostSanction, isRouted, lifecycleNeeded, nextSteps,
   type AnalysisFact, type CadFact, type CaseFacts, type CaseSource, type CaseState, type CommentaryFact, type CounterpartyFact,
-  type CovenantsFact, type CpGatesFact, type DealFact, type DecisionFact, type DrawdownFact, type EnvelopeFact, type Fact,
+  type CovenantsFact, type CpGatesFact, type DealFact, type DecisionFact, type DrawdownFact, type EnvelopeFact, type Fact, type LifecycleFact,
   type MerFact, type NbaStep, type PerfectionFact, type PricingExceptionFact, type ProposalsFact, type RatingReviewFact,
   type ReleaseFact, type RoundFact, type ScheduleFact, type ScoringApprovalFact, type StructureFact, type SummaryFact,
   type TaskFact, type ValidityFact, type CollectionsFact, type Viewer,
@@ -303,6 +304,10 @@ function useFanOut(ref: string | undefined, active: boolean, fallbackError: stri
   const decSettled = settled && !decR.loading;
   const decRow = decSettled && !decR.error ? decR.data : null;
   const post = decSettled && !decR.error && isPostSanction(decRow, version);
+  // ---- origination's lifecycle verdict: only where it can change the case — the stored status reads sanctioned while
+  // the latest decision is not a sanction (CR-01's question). A sanction of record it states is quoted by the rules.
+  const needLife = decSettled && !decR.error && lifecycleNeeded(decRow, version);
+  const lifeR = useRead<any>(needLife ? k("life") : null, needLife ? sub("life") : null, () => maybe(origination.lifecycle(ref!)));
   // ---- 6 envelope: unrouted / legacy (shared with the header's needEnv) and post-sanction (CP-gate facility refs)
   const needEnv = decSettled && !decR.error && (!decRow?.routingBasis || post);
   const envR = useRead<any>(needEnv ? k("env") : null, needEnv ? sub("env") : null, () => maybe(origination.envelope(ref!)));
@@ -417,6 +422,7 @@ function useFanOut(ref: string | undefined, active: boolean, fallbackError: stri
       mer: fact(merR, post, PRE, narrowMer),
       collections: fact(collR, post, PRE, narrowCollections),
       ratingReviews: fact(rrevR, post, PRE, narrowReviews),
+      lifecycle: fact<any, LifecycleFact>(lifeR, needLife, { s: "skipped", why: "NOT_CONTESTED" }, narrowLifecycle),
     };
     const source = fanOutSource(ref!, fallbackError ?? "read failed");
     facts.via = { kind: "FAN_OUT", text: source.text };
@@ -433,7 +439,7 @@ function useFanOut(ref: string | undefined, active: boolean, fallbackError: stri
     };
     // useRead returns a fresh wrapper each render; its data / error / loading are the stable parts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [on, ref, fallbackError, settled, post, needEnv, needRound, needScoring, dealFact.s, dealRow, single.error, cpRow, cpsLoading, cpsError, cadRow,
-      ...[decR, sumR, valR, tasksR, structR, docsR, anaR, propR, commR, pexR, envR, roundR, scoringR, inboxR, cadvR, relR, ddR, perfR, cpgR, covR, schedR, merR, collR, rrevR]
+  }, [on, ref, fallbackError, settled, post, needEnv, needRound, needScoring, needLife, dealFact.s, dealRow, single.error, cpRow, cpsLoading, cpsError, cadRow,
+      ...[decR, sumR, valR, tasksR, structR, docsR, anaR, propR, commR, pexR, envR, roundR, scoringR, inboxR, cadvR, relR, ddR, perfR, cpgR, covR, schedR, merR, collR, rrevR, lifeR]
         .flatMap((r) => [r.data, r.error, r.loading])]);
 }

@@ -7,6 +7,13 @@
  * fact quoted on the header, never the pill. Sanctioned, documentation complete, release recorded,
  * available to draw and drawn are five separate facts and are never merged (CR-01 / CR-05).
  *
+ * The decision of record (CR-01, LIFECYCLE-PLAN §2.2): a stored status that reads sanctioned over a latest decision row
+ * that is not a sanction is answered by origination's OWN lifecycle verdict, quoted (`standingSanction`), never
+ * re-derived here. When it states derivation DERIVED, inSync true and a sanctioned derivedStatus, the sanction of
+ * record is that verdict's derivedBasisDecisionId and the latest row reads as a later round (re-route pending, or
+ * referred back) on top of it; the next action stays the later round's, because limit release needs the LATEST
+ * decision approving (CadService.limitRelease). With no verdict, inSync false or no approving decision, CR-01 stays.
+ *
  * Honest states (§5.6): a 404 is "none yet"; any other failure is NOT STATED naming its source — a failed
  * decision read never reads as "not routed". Every BLOCKED quotes the server's own refusal code.
  *
@@ -35,13 +42,13 @@ export type Fact<T> =
   | { s: "none"; reason?: string }
   | { s: "failed"; error: string }
   | { s: "loading" }
-  | { s: "skipped"; why: "PRE_SANCTION" | "NOT_COMMITTEE" | "NOT_PENDING" };
+  | { s: "skipped"; why: "PRE_SANCTION" | "NOT_COMMITTEE" | "NOT_PENDING" | "NOT_CONTESTED" };
 
 export type CaseSource =
   | "deal" | "decision" | "summary" | "validity" | "tasks" | "envelope" | "structure" | "counterparty"
   | "documents" | "analysis" | "proposals" | "commentary" | "pricingExceptions" | "round" | "scoringApproval"
   | "cad" | "release" | "drawdowns" | "perfection" | "cpGates" | "covenants" | "schedules" | "mer"
-  | "collections" | "ratingReviews" | "structureLock" | "financialsLock";
+  | "collections" | "ratingReviews" | "structureLock" | "financialsLock" | "lifecycle";
 
 /** What each source is, as the frame's DegradedNotice and a NOT STATED detail name it. */
 export const SOURCE_LABEL: Record<CaseSource, string> = {
@@ -55,6 +62,7 @@ export const SOURCE_LABEL: Record<CaseSource, string> = {
   schedules: "the covenant test schedules", mer: "the MER items", collections: "the collections cases",
   ratingReviews: "the rating reviews",
   structureLock: "the structure lock verdict (origination)", financialsLock: "the financials lock verdict (origination)",
+  lifecycle: "the lifecycle verdict (origination)",
 };
 
 export type DealFact = { reference: string; status: string | null; counterpartyRef: string | null; counterpartyName: string | null };
@@ -177,6 +185,18 @@ export type LockFact = {
 };
 
 /**
+ * Origination's OWN lifecycle verdict (GET /origination/api/applications/{ref}/lifecycle, quoted verbatim by the case
+ * view's `lifecycle` section): the stored status beside the status the decision of record derives, by origination's
+ * `StatusOfRecord.derive` over the WHOLE decision history (a later re-route or REFER never lifts a binding decision).
+ * Quoted, never re-derived here: the rules only read whether it STATES a sanction of record (`standingSanction`).
+ */
+export type LifecycleFact = {
+  status: string | null; statusBasis: string | null; derivedStatus: string | null; derivedBasisDecisionId: number | null;
+  /** DERIVED · NO_DECISION · or the refusal code the history gave (UNRECOGNISED_DECISION / DECIDER_NOT_HUMAN). */
+  derivation: string | null; derivationReason: string | null; inSync: boolean | null;
+};
+
+/**
  * A list the source COUNTED by status but did not list row by row (the case view counts covenant schedules,
  * collections cases and rating reviews, and quotes only the latest drawdown). The rules count from it and
  * never invent a row; absent when the list fact holds every row (the per-endpoint reads).
@@ -223,6 +243,13 @@ export type CaseFacts = {
   structureLock?: Fact<LockFact>;
   /** Origination's financials lock verdict (the case view); absent on the per-endpoint path. */
   financialsLock?: Fact<LockFact>;
+  /**
+   * Origination's lifecycle verdict (the case view's `lifecycle` section; on the per-endpoint path GET
+   * /origination/api/applications/{ref}/lifecycle). Both paths read it only where it can change the case
+   * (`lifecycleNeeded`: the stored status reads sanctioned while the latest decision row is not a sanction), and
+   * state it skipped NOT_CONTESTED otherwise. Absent = not read (a sanctioned status then stays CR-01).
+   */
+  lifecycle?: Fact<LifecycleFact>;
   /** Per source: the counts the source stated where its list fact holds fewer rows (the case view). */
   counted?: Partial<Record<CountedSource, TallyFact>>;
   /** Which read path produced these facts (named on the hub's "Derived from" line). */
@@ -276,6 +303,50 @@ export const isSanctioned = (d: { status?: string | null; outcome?: string | nul
 export function isPostSanction(decision: { status?: string | null; outcome?: string | null } | null | undefined,
                                dealStatus: string | null | undefined): boolean {
   return isSanctioned(decision) || SANCTIONED_DEAL_STATUSES.has(up(dealStatus));
+}
+
+/**
+ * Whether the lifecycle verdict is needed — CR-01's question: the stored deal status reads sanctioned while the latest
+ * decision row is not a sanction. That is a contradiction, unless origination's lifecycle verdict states that the
+ * sanction of record is an EARLIER approving decision a later round did not lift. Both read paths gate the read on this.
+ */
+export function lifecycleNeeded(decision: { status?: string | null; outcome?: string | null } | null | undefined,
+                                dealStatus: string | null | undefined): boolean {
+  return SANCTIONED_DEAL_STATUSES.has(up(dealStatus)) && !isSanctioned(decision);
+}
+
+/** The statuses origination derives from an approving decision of record (StatusOfRecord: APPROVE / CONDITIONAL_APPROVE). */
+const SANCTION_STATUSES: ReadonlySet<string> = new Set(["APPROVED", "CONDITIONALLY_APPROVED"]);
+
+/** The sanction of record origination's lifecycle verdict STATES (its decision id and derived status). */
+export type StandingSanction = { decisionId: number; status: string };
+
+/**
+ * The sanction of record as origination's lifecycle verdict STATES it — derivation DERIVED, inSync true, a sanctioned
+ * derivedStatus and the decision it was derived from (derivedBasisDecisionId) — or null. Quoted, never re-derived:
+ * the verdict is the server's own rule over the whole decision history (LIFECYCLE-PLAN §2.2).
+ */
+export function standingSanction(f: Fact<LifecycleFact> | undefined): StandingSanction | null {
+  const v = ok(f);
+  if (!v || up(v.derivation) !== "DERIVED" || v.inSync !== true || !SANCTION_STATUSES.has(up(v.derivedStatus))) return null;
+  return v.derivedBasisDecisionId != null ? { decisionId: v.derivedBasisDecisionId, status: up(v.derivedStatus) } : null;
+}
+
+/** Why the lifecycle verdict states no sanction of record (CR-01's reason), in the verdict's own terms. */
+function noStandingReason(f: Fact<LifecycleFact> | undefined): string {
+  if (!f || f.s === "skipped") return "origination's lifecycle verdict was not read";
+  if (f.s === "failed") return `origination's lifecycle verdict could not be read (${f.error})`;
+  if (f.s === "none") return `origination states no lifecycle verdict${f.reason ? ` (${f.reason})` : ""}`;
+  if (f.s !== "ok") return "origination's lifecycle verdict is still being read";
+  const v = f.v;
+  if (up(v.derivation) !== "DERIVED") {
+    return `origination's lifecycle verdict derives no status from the decision history (${human(v.derivation) || "derivation not stated"}${v.derivationReason ? `: ${v.derivationReason}` : ""})`;
+  }
+  if (!SANCTION_STATUSES.has(up(v.derivedStatus))) {
+    return `origination's lifecycle verdict derives ${human(v.derivedStatus) || "no status"}${v.derivedBasisDecisionId != null ? ` from decision #${v.derivedBasisDecisionId}` : ""} — no approving decision of record`;
+  }
+  if (v.inSync !== true) return `origination's lifecycle verdict reads the stored status out of sync with the decision of record (inSync ${v.inSync === false ? "false" : "not stated"})`;
+  return "origination's lifecycle verdict names no decision of record";
 }
 
 /** Resolved checklist item states (ChecklistItem.java:39-42). */
@@ -401,8 +472,16 @@ export type CaseState = {
   derivedFrom: { stage: StageKey; text: string }[];
   /** Sources whose read failed (each named in the frame's DegradedNotice). */
   failed: { source: CaseSource; error: string }[];
-  /** CR-01: the stored deal status reads sanctioned but no approving decision of record exists. */
+  /**
+   * CR-01: the stored deal status reads sanctioned, the latest decision row is not a sanction, and origination's
+   * lifecycle verdict states no sanction of record (none read, inSync false, or no approving decision derived).
+   */
   contradiction: string | null;
+  /**
+   * The sanction of record origination's lifecycle verdict states, when the latest decision row is a LATER round on
+   * top of it (a re-route pending, or a REFER): the review is then sanctioned, quoting this decision id.
+   */
+  standing: StandingSanction | null;
 };
 
 const st = (key: StageKey, status: StageStatus, label: string, detail: string, sources: CaseSource[], extra: Partial<StageState> = {}): StageState =>
@@ -534,10 +613,27 @@ function stage2Work(f: CaseFacts): StageState {
     ["documents", "analysis", "summary"], waitingOn ? { waitingOn } : {});
 }
 
-function stage3(f: CaseFacts, d: DecisionFact | null, contradiction: string | null): StageState {
+/** A later round on top of the sanction of record (the latest decision row), in one clause. */
+function laterRoundText(d: DecisionFact | null): string {
+  if (!d || !isRouted(d)) return "the latest decision row is not stated";
+  if (up(d.status) === "PENDING_APPROVAL") return `a later round, decision #${d.id ?? "—"}, is pending approval at ${authorityText(d.requiredAuthority)}`;
+  if (up(d.status) === "DECIDED" && up(d.outcome) === "REFER") return `a later round, decision #${d.id ?? "—"}, was referred back on ${dateOf(d.decidedAt)}`;
+  return `the latest decision, #${d.id ?? "—"}, reads ${human(d.status)} ${human(d.outcome)}`.trim();
+}
+
+function stage3(f: CaseFacts, d: DecisionFact | null, contradiction: string | null, standing: StandingSanction | null = null): StageState {
   if (failed(f.decision)) return notStated("review", ["decision"], f);
   if (loading(f.decision)) return st("review", "LOADING", "READING", "Reading the case", ["decision"]);
-  if (contradiction) return st("review", "NOT_STATED", "NOT STATED", contradiction, ["deal", "decision"]);
+  if (contradiction) return st("review", "NOT_STATED", "NOT STATED", contradiction, ["deal", "decision", "lifecycle"]);
+  if (standing) {
+    // The sanction of record is the one origination's lifecycle verdict states (an earlier approving decision); the
+    // latest row is a later round on top of it, which does not lift it (StatusOfRecord.derive; the locks' own rule).
+    const later = !d || !isRouted(d) ? "" : up(d.status) === "PENDING_APPROVAL" ? " · LATER ROUND PENDING"
+      : up(d.outcome) === "REFER" ? " · LATER ROUND REFERRED BACK" : " · LATER ROUND";
+    return st("review", "DONE", `SANCTIONED${later}`,
+      `Sanction of record: credit decision #${standing.decisionId} (${human(standing.status)}, origination's lifecycle verdict — derived from the whole decision history, in sync); ${laterRoundText(d)} — it does not lift the sanction of record.`,
+      ["decision", "lifecycle"]);
+  }
   if (!d || !isRouted(d)) {
     const props = ok(f.proposals), comm = ok(f.commentary);
     const shown = (props?.count ?? 0) + (comm?.total ?? 0);
@@ -652,7 +748,8 @@ function stage5(f: CaseFacts, sanctioned: boolean, declined: boolean, released: 
 
 /* ================================================================== pill (§5.5) */
 
-function pillOf(f: CaseFacts, stages: StageState[], d: DecisionFact | null, contradiction: string | null, failedList: { source: CaseSource }[]): Pill {
+function pillOf(f: CaseFacts, stages: StageState[], d: DecisionFact | null, contradiction: string | null, failedList: { source: CaseSource }[],
+                standing: StandingSanction | null = null): Pill {
   const by = (k: StageKey) => stages.find((s) => s.key === k)!;
   const dealStatus = up(ok(f.deal)?.status);
   const pill = (state: PillState, label: string, tone: Tone, title = label): Pill => ({ state, label, tone, title });
@@ -663,8 +760,16 @@ function pillOf(f: CaseFacts, stages: StageState[], d: DecisionFact | null, cont
   if (loading(f.decision) || loading(f.deal)) return pill("LOADING", "Reading the case", "neutral");
   if (dealStatus === "WITHDRAWN") return pill("WITHDRAWN", "Withdrawn", "neutral");
   if (d && up(d.status) === "DECIDED" && up(d.outcome) === "DECLINE") return pill("DECLINED", "Declined", "bad");
-  if (d && up(d.status) === "DECIDED" && up(d.outcome) === "REFER") return pill("REFERRED_BACK", "Referred back · rework", "warn");
-  if (isSanctioned(d)) {
+  if (d && up(d.status) === "DECIDED" && up(d.outcome) === "REFER") {
+    return standing
+      ? pill("REFERRED_BACK", `Later round referred back · sanction #${standing.decisionId} stands`, "warn", `${laterRoundText(d)}; the sanction of record, decision #${standing.decisionId}, stands (origination's lifecycle verdict)`)
+      : pill("REFERRED_BACK", "Referred back · rework", "warn");
+  }
+  if (standing && d && up(d.status) === "PENDING_APPROVAL") {
+    return pill("AWAITING_DECISION", `Later round awaiting ${authorityText(d.requiredAuthority)} · sanction #${standing.decisionId} stands`, "warn",
+      `${laterRoundText(d)}; the sanction of record, decision #${standing.decisionId}, stands (origination's lifecycle verdict)`);
+  }
+  if (isSanctioned(d) || standing) {
     const post: CaseSource[] = ["cad", "release", "drawdowns"];
     const postFailed = post.filter((s) => failed(f[s] as Fact<unknown>));
     if (postFailed.length) return pill("NOT_STATED", "Case status not stated", "neutral", `Not stated: ${postFailed.map((s) => SOURCE_LABEL[s]).join("; ")} could not be read`);
@@ -687,7 +792,8 @@ function pillOf(f: CaseFacts, stages: StageState[], d: DecisionFact | null, cont
 
 /* ================================================================== readiness (§8) */
 
-function readinessRows(f: CaseFacts, stages: StageState[], d: DecisionFact | null, sanctioned: boolean, declined: boolean, contradiction: string | null): ReadinessRow[] {
+function readinessRows(f: CaseFacts, stages: StageState[], d: DecisionFact | null, sanctioned: boolean, declined: boolean, contradiction: string | null,
+                       standing: StandingSanction | null = null): ReadinessRow[] {
   const by = (k: StageKey) => stages.find((s) => s.key === k)!;
   const row = (key: ReadinessKey, state: ReadinessState, reason: string, facts: ReadinessFact[], code?: string): ReadinessRow =>
     ({ key, stage: READINESS_STAGE[key], label: READINESS_LABELS[key], state, reason, facts, code });
@@ -751,7 +857,8 @@ function readinessRows(f: CaseFacts, stages: StageState[], d: DecisionFact | nul
     { k: "Credit decision", v: d && routed ? `#${d.id ?? "—"} ${human(d.status)}${d.outcome ? ` · ${human(d.outcome)}` : ""}` : failed(f.decision) ? "NOT STATED" : "not routed", source: "decision" },
     { k: "Authority", v: d && routed ? `${authorityText(d.requiredAuthority)} · ${d.decisionMode ? human(d.decisionMode) : "LEGACY · SINGLE SIGNATORY"}${d.committeeMode ? ` · quorum ${d.quorumRequired ?? "not stated"}` : ""}` : "—", source: "decision" },
     { k: "Decided", v: d && up(d.status) === "DECIDED" ? `${d.decidedBy ?? "by —"} · ${dateOf(d.decidedAt)}` : "—", source: "decision" },
-    { k: "Grade at sanction", v: sanctioned ? (d?.finalGrade ?? "NOT STATED") : "—", source: "decision" },
+    { k: "Grade at sanction", v: sanctioned ? (standing ? "NOT STATED" : d?.finalGrade ?? "NOT STATED") : "—", source: standing ? "lifecycle" : "decision",
+      note: standing ? `the sanction of record is decision #${standing.decisionId}; the decision row here is a later round` : undefined },
     { k: "Conditions", v: d && routed ? (gapOf(f.decision, "conditions") ? "NOT STATED" : `${d.conditions ?? 0}`) : "—", source: "decision",
       note: (d && routed && gapOf(f.decision, "conditions")) || "free text — not structured conditions precedent" },
     { k: "Credit proposal", v: props ? (props.count ? `latest v${props.latestVersion ?? props.count}` : "none") : failed(f.proposals) ? "NOT STATED" : "—", source: "proposals", note: "the decision records no proposal version" },
@@ -771,7 +878,8 @@ function readinessRows(f: CaseFacts, stages: StageState[], d: DecisionFact | nul
   // ---- 4 Facility release — separate lines, never merged (CR-01 / CR-05)
   const cad = ok(f.cad), rel = ok(f.release), perf = ok(f.perfection), gates = ok(f.cpGates), dds = ok(f.drawdowns) ?? [];
   const relFacts: ReadinessFact[] = [
-    { k: "Sanctioned", v: sanctioned ? `decision #${d?.id ?? "—"} · ${dateOf(d?.decidedAt)}` : contradiction ? "NOT STATED" : "no", source: "decision" },
+    { k: "Sanctioned", v: standing ? `decision #${standing.decisionId} · the sanction of record (origination's lifecycle verdict)`
+      : sanctioned ? `decision #${d?.id ?? "—"} · ${dateOf(d?.decidedAt)}` : contradiction ? "NOT STATED" : "no", source: standing ? "lifecycle" : "decision" },
     { k: "Documentation complete", v: cad ? `CAD case #${cad.id} ${human(cad.status)}${cad.mandatoryTotal != null ? ` · ${cad.mandatoryResolved ?? 0} of ${cad.mandatoryTotal} mandatory resolved` : ""}${pendingDevCount(cad) ? ` · ${pendingDevCount(cad)} deviation(s) pending` : ""}` : failed(f.cad) ? "NOT STATED" : f.cad.s === "none" ? "no CAD case" : "—", source: "cad" },
     { k: "Security perfection", v: perf ? (perf.total ? Object.entries(perf.byStatus).map(([k, n]) => `${n} ${human(k)}`).join(" · ") : "no perfection case") : failed(f.perfection) ? "NOT STATED" : "—", source: "perfection", note: "the perfection gate is off unless the DOA_MATRIX pack sets perfectionRequired — no seeded pack does" },
     { k: "Release recorded", v: cad && up(cad.status) === "LIMIT_RELEASED" ? `yes${rel?.releasedBy.length ? ` · by ${rel.releasedBy.join(", ")}` : ""}` : cad ? "no" : "—", source: "cad" },
@@ -813,12 +921,19 @@ function readinessRows(f: CaseFacts, stages: StageState[], d: DecisionFact | nul
 export function deriveCase(f: CaseFacts): CaseState {
   const d = ok(f.decision);
   const dealStatus = up(ok(f.deal)?.status);
-  const sanctioned = isSanctioned(d);
+  // CR-01's question: a stored status that reads sanctioned while the latest decision row is not a sanction. It is
+  // answered by origination's lifecycle verdict, quoted: a sanction of record it STATES (an earlier approving decision
+  // a later re-route / REFER did not lift) stands; anything else stays the contradiction, naming the verdict's reason.
+  const contested = !failed(f.decision) && !loading(f.decision) && lifecycleNeeded(d, dealStatus);
+  const standing = contested ? standingSanction(f.lifecycle) : null;
+  // The verdict is still being read: the case reads "Reading the case", never a guessed contradiction.
+  if (contested && !standing && loading(f.lifecycle)) return deriveCase({ ...f, decision: { s: "loading" } });
+  const sanctioned = isSanctioned(d) || !!standing;
   const declined = !!d && up(d.status) === "DECIDED" && up(d.outcome) === "DECLINE";
-  const contradiction = !failed(f.decision) && !loading(f.decision) && SANCTIONED_DEAL_STATUSES.has(dealStatus) && !sanctioned
-    ? `The deal's recorded status reads ${dealStatus} but no approving credit decision of record exists (CR-01).`
+  const contradiction = contested && !standing
+    ? `The deal's recorded status reads ${dealStatus} but no approving credit decision of record exists (CR-01). The lifecycle verdict states no sanction of record: ${noStandingReason(f.lifecycle)}.`
     : null;
-  let stages: StageState[] = [stage1(f, d), stage2(f, d), stage3(f, d, contradiction)];
+  let stages: StageState[] = [stage1(f, d), stage2(f, d), stage3(f, d, contradiction, standing)];
   const s4 = stage4(f, d, sanctioned, declined, contradiction);
   stages.push(s4, stage5(f, sanctioned, declined, s4.status === "DONE", contradiction));
   const withdrawn = dealStatus === "WITHDRAWN";
@@ -837,7 +952,8 @@ export function deriveCase(f: CaseFacts): CaseState {
   }
   const derivedFrom: { stage: StageKey; text: string }[] = [];
   const from = (stage: StageKey, text: string) => derivedFrom.push({ stage, text });
-  if (d && isRouted(d)) from("review", `credit decision #${d.id ?? "—"} ${up(d.status)}${d.outcome ? ` ${up(d.outcome)}` : ""}`);
+  if (standing) from("review", `sanction of record: credit decision #${standing.decisionId} ${standing.status} (origination's lifecycle verdict: DERIVED, in sync)`);
+  if (d && isRouted(d)) from("review", `${standing ? "later round: " : ""}credit decision #${d.id ?? "—"} ${up(d.status)}${d.outcome ? ` ${up(d.outcome)}` : ""}`);
   else if (f.decision.s === "none") from("review", "no credit decision yet");
   const r = ok(f.summary)?.rating;
   if (r) from("evidence", `rating #${r.id ?? "—"} ${r.confirmed ? "CONFIRMED" : up(r.approvalStatus) || "UNCONFIRMED"}`);
@@ -854,9 +970,9 @@ export function deriveCase(f: CaseFacts): CaseState {
   // The read path (one case-view read, or the per-endpoint fallback and why), tagged with the active stage; it names no record.
   if (f.via) from(active, f.via.text);
   return {
-    stages, active, pill: pillOf(f, stages, d, contradiction, failedList),
-    readiness: readinessRows(f, stages, d, sanctioned, declined, contradiction),
-    derivedFrom, failed: failedList, contradiction,
+    stages, active, pill: pillOf(f, stages, d, contradiction, failedList, standing),
+    readiness: readinessRows(f, stages, d, sanctioned, declined, contradiction, standing),
+    derivedFrom, failed: failedList, contradiction, standing,
   };
 }
 
