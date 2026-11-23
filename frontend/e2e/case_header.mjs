@@ -23,9 +23,11 @@
  *   EXISTING  = routingBasis.obligorAggregate.otherLiveExposure in its currency, else NOT_STATED;
  *   GRADE     = the risk summary's grade of record; AT SANCTION present exactly when an approving decision's
  *               finalGrade differs from it; RATING validity = RatingValidity.dueDate;
- * with no horizontal overflow and a ≥ 40 px InfoDot at touch widths. On the Deal Workspace the owner card says
- * "tracked" exactly when an open, non-engine WorkItem whose act is not visibly done exists, else "Owner not
- * tracked yet". Finally a credit-consequential confirm (Confirm spread) states "This records … · Next: …".
+ * with no horizontal overflow and a ≥ 40 px InfoDot at touch widths. On the Deal Workspace the owner card is the
+ * workflow tracker's owner verdict while the tracker follows the deal's evidence (LIFECYCLE-PLAN §6.2: "tracked",
+ * or "none" for a CLOSED / NONE verdict); otherwise it says "tracked" exactly when an open, non-engine WorkItem
+ * whose act is not visibly done exists, else "Owner not tracked yet". Finally a credit-consequential confirm
+ * (Confirm spread) states "This records … · Next: …".
  *
  * At 56dbffd none of .case-facts, [data-case-header] or [data-consequence] exists, so every check fails there.
  * Exit 1 on any failure.
@@ -101,8 +103,14 @@ async function expected(x) {
     .filter((t) => up(t.subjectType) !== "WORKFLOWINSTANCE")
     .filter((t) => !(up(t.taskType) === "CREDIT_DECISION_APPROVAL" && up(d?.status) === "DECIDED"))
     .filter((t) => !(up(t.taskType) === "RATING_APPROVAL" && summary?.rating?.confirmed));
+  // LIFECYCLE-PLAN §6.2: while the workflow tracker follows the deal's evidence, its owner verdict (with its basis) is the
+  // owner; a CLOSED / NONE verdict states that nobody holds the deal. Otherwise the open queue items decide, as before.
+  const wfv = await get(`/workflow/api/workflow/instances/${encodeURIComponent(ref)}`);
+  const tr = wfv && typeof wfv === "object" ? wfv.tracking : null;
+  const verdict = tr && tr.followsEvidence === true && tr.owner && up(tr.owner.basis) && up(tr.owner.basis) !== "NOT_TRACKED" ? up(tr.owner.basis) : null;
+  const owner = verdict ? (["CLOSED", "NONE"].includes(verdict) ? "none" : "tracked") : owners.length ? "tracked" : "not-tracked";
   return { proposed, existing, grade, sanctionShown, sanctionGrade: d?.finalGrade || "NOT_STATED",
-    due: validity?.dueDate ?? "NONE", owner: owners.length ? "tracked" : "not-tracked" };
+    due: validity?.dueDate ?? "NONE", owner, ownerVerdict: verdict };
 }
 
 /* ---------------------------------------------------------------- the bar and the card, per shape × view × width */
@@ -175,9 +183,11 @@ for (const nav of NAVS) for (const w of WIDTHS) {
         await page.waitForFunction(() => { const el = document.querySelector('.case-facts [data-fact="owner"]'); return !!el && !!el.dataset.value; }, null, { timeout: 20000 }).catch(() => {});
         const o = (await readFacts(page, nav)).owner;
         const cardGone = await page.evaluate(() => !document.querySelector("[data-case-header]"));
-        const tracked = !!o?.value && !["ROLE", "NOT_TRACKED"].includes(o.value);
-        check(`${tag}: frame owner card ${e.owner}${e.owner === "not-tracked" ? " — no queue item names a person (a role from the next action, or 'Owner not tracked yet')" : ""}; no second case-header card`,
-          cardGone && (e.owner === "tracked" ? tracked : !tracked && (/no queue item names a person/.test(o?.text ?? "") || /Owner not tracked yet/.test(o?.text ?? ""))),
+        const tracked = !!o?.value && !["ROLE", "NOT_TRACKED", "CLOSED", "NONE"].includes(o.value);
+        check(`${tag}: frame owner card ${e.owner}${e.ownerVerdict ? ` (the tracker's verdict, basis ${e.ownerVerdict})` : ""}${e.owner === "not-tracked" ? " — no queue item names a person (a role from the next action, or 'Owner not tracked yet')" : ""}; no second case-header card`,
+          cardGone && (e.owner === "tracked" ? tracked
+            : e.owner === "none" ? ["CLOSED", "NONE"].includes(o?.value ?? "")
+            : !tracked && (/no queue item names a person/.test(o?.text ?? "") || /Owner not tracked yet/.test(o?.text ?? ""))),
           JSON.stringify({ o, cardGone }));
       } else if (v === "workspace") {
         await page.waitForSelector("[data-case-header] [data-owner]:not([data-owner=loading])", { timeout: 20000 }).catch(() => {});
@@ -185,8 +195,8 @@ for (const nav of NAVS) for (const w of WIDTHS) {
           const el = document.querySelector("[data-case-header] [data-owner]");
           return el ? { owner: el.getAttribute("data-owner"), text: el.textContent.trim() } : null;
         });
-        check(`${tag}: owner card ${e.owner}${e.owner === "not-tracked" ? " — 'Owner not tracked yet'" : ""}`,
-          o?.owner === e.owner && (e.owner === "tracked" || o.text.includes("Owner not tracked yet")), JSON.stringify(o));
+        check(`${tag}: owner card ${e.owner}${e.ownerVerdict ? ` (the tracker's verdict, basis ${e.ownerVerdict})` : ""}${e.owner === "not-tracked" ? " — 'Owner not tracked yet'" : ""}`,
+          o?.owner === e.owner && (e.owner !== "not-tracked" || o.text.includes("Owner not tracked yet")), JSON.stringify(o));
       }
     }
   }

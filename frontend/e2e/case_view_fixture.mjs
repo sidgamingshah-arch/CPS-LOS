@@ -51,6 +51,8 @@ export function readPaths(ref) {
     prop: `/decision/api/decisions/${r}/credit-proposal/versions`, comm: `/decision/api/commentary/applications/${r}`,
     sched: `/decision/api/covenants/tracking/${r}`, coll: `/decision/api/collections?reference=${r}`,
     perf: `/decision/api/perfection/cases?subjectRef=${r}`,
+    // LIFECYCLE-PLAN §6.1: origination's lifecycle verdict and the workflow tracker (appended last by CaseViewService)
+    life: `/origination/api/applications/${r}/lifecycle`, wfi: `/workflow/api/workflow/instances/${r}`,
   };
 }
 
@@ -372,8 +374,29 @@ export function caseViewFrom(R, ref) {
       })();
   }
 
+  // ---- lifecycle (origination's own verdict, quoted) and tracker (workflow's instance view: 404 → NONE)
+  const lifecycle = !R.life?.ok ? gap("origination-service", S(P.life), R.life ?? { status: 0, reason: "not read" }, "the lifecycle read") : (() => {
+    const ns = [];
+    return OK(quote(R.life.body, ns, "", "status", "statusBasis", "statusDecisionId", "statusChangedAt", "statusAttributedTo", "derivedStatus",
+      "derivedBasisDecisionId", "expectedEvent", "derivation", "derivationReason", "inSync", "rule"), [S(P.life)], ns);
+  })();
+  const tracker = R.wfi?.status === 404 ? NONE(`No workflow instance for ${ref}`, [S(P.wfi)])
+    : !R.wfi?.ok ? gap("workflow-service", S(P.wfi), R.wfi ?? { status: 0, reason: "not read" }, "the workflow instance read")
+    : (() => {
+      const ns = [];
+      const b = R.wfi.body ?? {};
+      const f = { instance: quote(b.instance ?? {}, ns, "instance.", "status", "currentStageKey", "definitionCode", "definitionVersion", "lastEvidenceAct", "lastEvidenceAt") };
+      if (b.tracking && typeof b.tracking === "object") {
+        f.tracking = quote(b.tracking, ns, "tracking.", "followsEvidence", "gapStageKey", "gapReason", "lastEvidenceAct", "lastEvidenceAt", "catchUpMode", "stageSla", "owner");
+      } else { f.tracking = null; ns.push("tracking: the instance read returned no tracking verdict"); }
+      f.stages = Array.isArray(b.stages) ? b.stages.map((st) => quote(st, ns, "stages[].", "stageKey", "lifecycleRole", "status", "completionBasis", "completedBy",
+        "completedByType", "attributedTo", "attributedToKind", "evidenceKind", "evidenceRef", "enteredAt", "slaDueAt", "slaBreached", "slaBasis")) : null;
+      return OK(f, [S(P.wfi)], [...new Set(ns)]);
+    })();
+
   const sections = { deal, proposal, spread, rating, pricing, decision, cad, limits, disbursement, covenants, mer, workItems, documents, analysis, proposals,
-    commentary, pricingExceptions, schedules, collections, ratingReviews, structure, validity, scoringApproval, perfection, cpGates, round, counterparty };
+    commentary, pricingExceptions, schedules, collections, ratingReviews, structure, validity, scoringApproval, perfection, cpGates, round, counterparty,
+    lifecycle, tracker };
   return {
     applicationRef: ref, asOf: new Date().toISOString(), readOnly: true,
     basis: "FIXTURE built from the live stack's existing reads (GETs only), shaped as decision CaseViewService answers GET /api/case/{ref}",
