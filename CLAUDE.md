@@ -235,7 +235,9 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `e2e_case_view` re-reads every source and compares.
 - **The application status is DERIVED, never typed** (P0-1a/P0-1b, `docs/LIFECYCLE-PLAN.md`). Past PRICING it moves only
   through origination's SERVICE-only `POST /api/applications/{ref}/lifecycle {event, decisionId}` (`system.decision-service`,
-  posted after commit by decision's `LifecycleNotifier`), which RE-READS decision's history and derives the target (basis
+  written to decision's transactional lifecycle OUTBOX in the act's own transaction and delivered after commit by
+  `LifecycleNotifier`, a sweep retrying what is left — `GET /decision/api/decisions/lifecycle/outbox`; origination's
+  WITHDRAWN emitters use the same outbox), which RE-READS decision's history and derives the target (basis
   `LIFECYCLE`; 409 `LIFECYCLE_EVENT_MISMATCH` / 502 when unreadable; every other body key is ignored). The PATCH
   `/status` is `WITHDRAW_ONLY` by default (a human holding `application-withdraw`); `ADMIN`
   (`HELIX_ORIGINATION_STATUS_PATCH_MODE`, set only by a suite's PRIVATE boot — `run-all.sh` runs the shipped `WITHDRAW_ONLY`

@@ -755,7 +755,7 @@ its own service's unit. `run-all.sh`, `docker-compose.yml` and `run_regression.p
 1. **Latent behaviour goes live once statuses move.** Counterparty `SEGMENT_RECLASS_POLICY` now *blocks*
    reclassification for a routed deal, because PENDING_APPROVAL is in `blockingApplicationStatuses`. Decided deals raise REVIEW
    flags. RETURNED is in no policy list, which the policy treats as a conservative RE_RATE. This was intended by P0-1a, and only the full regression shows it.
-2. **There are two commits per act.** A crash or outage between the decision and the sync leaves the status or engine lagging.
+2. **There are two commits per act.** A crash or outage between the decision and the sync leaves the status or engine lagging. **Resolved (item 401/402):** both emitters write a transactional OUTBOX row in the act's own transaction; delivery after commit is retried by a sweep until delivered, refused (4xx) or failed past max attempts — a crash no longer loses the sync (`e2e_lifecycle_outbox`).
    It is made loud through the header, `LIFECYCLE_SYNC_FAILED`, origination's `inSync` and both reconciles, but it is not transactional, and cannot be
    without dropping the Correction's re-read.
 3. **The callback loops** (decision → origination → decision `/history`; decision → workflow → decision, origination,
