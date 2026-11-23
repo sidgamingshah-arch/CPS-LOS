@@ -76,6 +76,10 @@ helix:
     lifecycle:
       # Who may post lifecycle events (a SERVICE principal on this list; comma-separated).
       callers: ${HELIX_ORIGINATION_LIFECYCLE_CALLERS:system.decision-service}
+      # The read timeout (seconds) of the post-commit WITHDRAWN callback to decision-service
+      # (POST /api/decisions/{ref}/lifecycle/withdrawn). It must outlast that handler's own bounded worst case,
+      # or a call that succeeds is recorded here as LIFECYCLE_SYNC_FAILED and the two trails disagree.
+      withdrawn-read-timeout-seconds: ${HELIX_ORIGINATION_LIFECYCLE_WITHDRAWN_READ_TIMEOUT_SECONDS:15}
 
 management:
   endpoints:
