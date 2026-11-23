@@ -140,7 +140,9 @@ export function fromView(v) {
     ana: st("analysis") === "NOT_STATED" ? FAILED : st("analysis") === "OK" ? { periods: F("analysis").periodCount ?? 0, sim: F("analysis").simulatedLineCount ?? 0, conf: F("analysis").spreadConfirmed === true } : null,
     summary: ratingS.state === "NOT_STATED" || pricingS.state === "NOT_STATED" ? FAILED : {
       rating: ratingS.state === "OK" ? { confirmed: ratingS.facts.confirmed === true, approvalStatus: up(ratingS.facts.approvalStatus) } : null,
-      capital: null, // the case view carries no capital section: NOT STATED, never "not projected"
+      // the case view's capital section (decision CaseViewService): OK = projected, NONE = not projected, NOT_STATED or a
+      // view from an older decision-service with no section = null (NOT STATED, never "not projected").
+      capital: st("capital") === "OK" ? true : st("capital") === "NONE" ? false : null,
       pricing: pricingS.state === "OK",
     },
     proposals: st("proposals") === "NOT_STATED" ? FAILED : F("proposals").versionCount ?? 0,

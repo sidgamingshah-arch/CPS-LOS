@@ -796,8 +796,14 @@ def shape_ok(cv):
     return problems
 
 
+# Sections whose endpoint answers 404 to mean "none yet" (the view reads them NONE): a standard deal has no
+# structure, an unrated deal no scoring approval, a never-routed deal no latest decision.
+NONE_BY_404 = {"structure", "scoringApproval", "decision"}
+
+
 def sources_readable(cv):
-    """Every source of every OK / NONE section is a real GET that answers 200 now."""
+    """Every source of every OK / NONE section is a real GET that answers now: 200, or — for a NONE section whose
+    endpoint uses 404 for 'none yet' — exactly that 404."""
     bad = []
     for name in SECTIONS:
         s = cv.get(name) or {}
@@ -805,7 +811,7 @@ def sources_readable(cv):
             continue
         for src in s.get("sources") or []:
             st, _ = call("GET", src[len("GET "):])
-            if st != 200:
+            if st != 200 and not (st == 404 and s.get("state") == "NONE" and name in NONE_BY_404):
                 bad.append(f"{name}: {src} -> {st}")
     return bad
 
@@ -1150,10 +1156,15 @@ def main():
     print("\n== 3b. Deal C (a SIMULATED spread, unconfirmed): the analysis section states the demo lines ==")
     cvC = compare_all(refC, "C") or {}
     anaC = (cvC.get("analysis") or {}).get("facts") or {}
-    check("C: analysis counts every line as SIMULATED (2 periods; simulatedLineCount = lineCount > 0) and quotes "
-          "spreadConfirmed false",
-          anaC.get("periodCount") == 2 and (anaC.get("lineCount") or 0) > 0
-          and anaC.get("simulatedLineCount") == anaC.get("lineCount") and anaC.get("spreadConfirmed") is False, anaC)
+    # Every EXTRACTED line of C is SIMULATED; derived lines (computed from them) carry no source document, so the
+    # count equals the analysis read's own extracted lines marked SIMULATED — re-read here, never assumed.
+    _st, _anaRead = call("GET", f"/origination/api/applications/{q(refC)}/analysis")
+    _simRead = sum(1 for p in ((_anaRead or {}).get("periods") or []) for ln in ((p.get("lines") or {}).values() if isinstance(p.get("lines"), dict) else (p.get("lines") or []))
+                   if isinstance(ln, dict) and str(ln.get("sourceDocument") or "").strip().upper() == "SIMULATED")
+    check("C: analysis counts the SIMULATED lines (2 periods; simulatedLineCount = the analysis read's SIMULATED "
+          "lines > 0, every extracted line) and quotes spreadConfirmed false",
+          anaC.get("periodCount") == 2 and (anaC.get("lineCount") or 0) > 0 and _simRead > 0
+          and anaC.get("simulatedLineCount") == _simRead and anaC.get("spreadConfirmed") is False, (anaC, _simRead))
     sprC = (cvC.get("spread") or {}).get("facts") or {}
     check("C: the latest spread version reads unconfirmed (confirmed false, confirmedBy null)",
           sprC.get("confirmed") is False and sprC.get("confirmedBy") is None, sprC)
@@ -1227,6 +1238,11 @@ def main():
     check("A/released: every source of every section is a real, readable GET", not sources_readable(cvA),
           sources_readable(cvA))
     dec = (cvA.get("decision") or {}).get("facts") or {}
+    # Compare with a fresh read of the decision of record (the decide response states decidedAt at a finer precision
+    # than the stored value the view quotes).
+    _st, _decRead = call("GET", f"/decision/api/decisions/{q(refA)}")
+    if _st == 200 and isinstance(_decRead, dict) and _decRead.get("id") == decA.get("id"):
+        decA = _decRead
     check("A/released: decision.latest and approvingOfRecord are the APPROVE decision (decidedBy, decidedAt, "
           "finalGrade quoted from it)",
           (dec.get("latest") or {}).get("id") == decA["id"] and (dec.get("approvingOfRecord") or {}).get("id")
