@@ -1,0 +1,73 @@
+== Migration over POPULATED rows: origination-service V106.6 ==
+  NOTE  started 2026-11-23T11:14:59Z; tree 00433c1; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/minors-u/mig-base-r21
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  origination-service.jar carries V106.6__lifecycle_outbox.sql byte-identical to the source tree
+  PASS  origination-service.jar carries exactly the source tree's 10 migration(s)
+  NOTE  V106.6 = V106.6__lifecycle_outbox.sql; predecessor V106.5; head V106.6; sha256 1bab8c04516c1f11; jar built 2026-11-23T11:03:43Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base origination.db: Flyway head V106.5, 9 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V106.6 touches: added={} updated={} created=['lifecycle_outbox'] indexes=['idx_lifecycle_outbox_ref', 'idx_lifecycle_outbox_due']
+  NOTE  scratch /tmp/helix-mig-origination-service-106.6-0_d4blwc; private port 35151; every upstream (CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, DECISION_SERVICE_URL, FINEXTRACT_SERVICE_URL, LIMIT_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:44853 (dead)
+  NOTE  rows in the touched table(s) at the base: {}
+  NOTE  V106.6 is CREATE-only (['lifecycle_outbox']): 34 pre-existing table(s) hold 39969 row(s) at the base
+  PASS  CREATE-only: the migration alters / updates NO existing table (nothing to be POPULATED), the database it lands on is populated, and none of its new table(s) exists at the base
+
+== V2. Phase 1 — the floor: spring.flyway.target=106.5, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V106.5
+  PASS  nothing above V106.5 is applied (V106.6 has NOT run)
+  PASS  the new table lifecycle_outbox does not exist yet at the floor V106.5
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=106.6: exactly V106.6 applies over the rows ==
+  PASS  the service STARTS with V106.6 applied over live rows
+  PASS  exactly V106.6 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 40 table(s) before, 41 after; 39969 row(s) before, 39969 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  PASS  the new table lifecycle_outbox exists
+  EVIDENCE  new table lifecycle_outbox: columns ['id', 'application_ref', 'target', 'act', 'evidence_ref', 'status', 'attempts', 'next_attempt_at', 'last_attempt_at', 'last_http_status', 'last_error', 'outcome', 'created_at', 'delivered_at']; rows 0
+  PASS  the new table lifecycle_outbox is EMPTY after the migration (nothing invented over the live rows)
+  PASS  the new index idx_lifecycle_outbox_ref exists
+  EVIDENCE  new index idx_lifecycle_outbox_ref on lifecycle_outbox
+  PASS  the new index idx_lifecycle_outbox_due exists
+  EVIDENCE  new index idx_lifecycle_outbox_due on lifecycle_outbox
+  EVIDENCE  CREATE-only identity: 39 pre-existing table(s), 39969 row(s), 80 index(es) compared by digest / shape / SQL
+  PASS  CREATE-only: EVERY pre-existing table is byte-identical across the migration (columns, shape, every row by rowid with its storage type)
+  PASS  CREATE-only: every pre-existing table's indexes are identical (same names, same SQL); the new index(es) sit on the new table(s) only
+
+== V5. Phase 3 — the FULL jar (head V106.6) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V106.6 applied)
+  PASS  the history reaches V106.6 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 39/39 entities
+  NOTE  no API profile for origination-service V106.6; the schema self-check is the entity-level read
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/minors-u/mig-base-r21
+
+== Migration over populated rows — origination-service V106.6: 25 passed, 0 failed ==
+
+======================================================================================================
+ADDENDUM - what this run proves and how the base was made.
+Base: a COPY of the shared stack's data dir scratchpad/data-r21 (origination.db copied with the sqlite3
+backup API, plus its documents/ dir; the source was opened read-only and never written). That copy sits at
+Flyway head V106.5 (9 applied, 0 failed; 787 applications, 39969 rows in 34 populated tables), so V106.6 is
+genuinely unapplied on it - nothing was rewound or edited.
+V106.6 is CREATE-only (a NEW table lifecycle_outbox + 2 indexes). The harness now proves that shape honestly
+instead of failing the ALTER / UPDATE "touched table is POPULATED" check: the database it lands on is
+populated, the new table is absent at the floor V106.5 and EMPTY after with both indexes on it, and EVERY
+pre-existing table (39 tables, 39969 rows, 80 indexes: columns, shape, every row by rowid with its storage
+type, index SQL) is byte-identical across the migration; the full jar then boots and the schema self-check
+reads 39/39 entities.
+Control: the pre-fix harness (scripts/e2e_flyway_migration.py at 7412c74) over the SAME copy gives
+"20 passed, 1 failed" - its one FAIL is "every table the migration touches is POPULATED in the copy {}",
+the harness limitation this change removes (KNOWN-DEFECTS minors round, item 509).
+======================================================================================================
