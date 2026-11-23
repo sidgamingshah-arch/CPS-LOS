@@ -41,6 +41,12 @@ import java.util.Map;
  * {@code /history}; holding the single SQLite connection across it would deadlock. A caller inside a
  * transaction is a wiring bug: WARN and skip.</p>
  *
+ * <p><b>Concurrent, so the wait is the max, not the sum.</b> The two posts do not depend on each other, so they
+ * run at the same time (the origination post on a virtual thread, the evidence post on the request thread). With
+ * every upstream hung a decide waits for its mirror close and then for the LARGER of the two emitter bounds
+ * (origination read 10 s, evidence read 20 s by default), where it used to wait for both in turn. The header
+ * keeps its fixed order, {@code application=} then {@code workflow=}, and failures are stamped in that order.</p>
+ *
  * <p><b>Kill switch</b> {@code helix.decision.lifecycle-sync.enabled} (default true): false gives the
  * pre-round behaviour (no emission; and {@link DecisionService} drops its WITHDRAWN guard).</p>
  */
@@ -137,36 +143,78 @@ public class LifecycleNotifier {
                     + " reconciles heal it", ref, act);
             return null;
         }
+        // The two owners are INDEPENDENT (origination re-reads the decision history; the engine re-fetches the
+        // act from this service) and each post is bounded and fail-loud, so they run CONCURRENTLY: with every
+        // upstream hung the wait is the larger of the two bounds, not their sum (review open item 305). The
+        // origination post runs on its own virtual thread, the evidence post on this thread; nothing here holds
+        // a DB connection (checked above). Both answers are awaited, then stated and stamped in a FIXED order,
+        // application= before workflow=, whichever answered first.
+        WorkflowClient wf = workflow.getIfAvailable();
+        java.util.concurrent.CompletableFuture<LifecycleOutcome> appPost = event == null ? null
+                : java.util.concurrent.CompletableFuture.supplyAsync(() -> postOrigination(ref, event, decisionId),
+                        ORIGINATION_POSTER);
+        EvidenceOutcome ev = wf == null ? null : postEvidence(wf, ref, act, evidenceRef);
+        LifecycleOutcome app = appPost == null ? null : awaitOrigination(appPost);
+
         List<String> parts = new ArrayList<>();
-        if (event != null) {
-            LifecycleOutcome app;
-            try {
-                app = origination.post(ref, event, decisionId);
-            } catch (RuntimeException e) {
-                app = new LifecycleOutcome(false, 0, null, null, null, "origination-service " + e.getMessage());
-            }
+        if (app != null) {
             parts.add("application=" + app.headerValue());
             if (!app.delivered()) {
                 stampFailure(ref, "origination-service", act, decisionId, evidenceRef, app.httpStatus(),
                         app.message());
             }
         }
-        WorkflowClient wf = workflow.getIfAvailable();
         if (wf == null) {
             parts.add("workflow=NOT_CONFIGURED");
         } else {
-            EvidenceOutcome ev;
-            try {
-                ev = wf.evidence(ref, act, evidenceRef, ApplicationLifecycleClient.SERVICE_PRINCIPAL);
-            } catch (RuntimeException e) {
-                ev = new EvidenceOutcome(false, 0, null, null, "workflow-service " + e.getMessage(), Map.of());
-            }
             parts.add("workflow=" + workflowHeader(ev));
             if (!ev.delivered()) {
                 stampFailure(ref, "workflow-service", act, decisionId, evidenceRef, ev.httpStatus(), ev.message());
             }
         }
         return String.join("; ", parts);
+    }
+
+    /**
+     * Runs the origination lifecycle post off the request thread. A virtual thread per post: the post blocks on a
+     * bounded HTTP call and holds nothing else, so there is no pool to size or drain.
+     */
+    private static final java.util.concurrent.Executor ORIGINATION_POSTER =
+            task -> Thread.ofVirtual().name("lifecycle-sync-origination").start(task);
+
+    /** The origination post as an outcome, never a throw ({@link ApplicationLifecycleClient#post} never throws). */
+    private LifecycleOutcome postOrigination(String ref, String event, Long decisionId) {
+        try {
+            return origination.post(ref, event, decisionId);
+        } catch (RuntimeException e) {
+            return new LifecycleOutcome(false, 0, null, null, null, "origination-service " + e.getMessage());
+        }
+    }
+
+    /** The workflow evidence post as an outcome, never a throw. */
+    private static EvidenceOutcome postEvidence(WorkflowClient wf, String ref, String act, String evidenceRef) {
+        try {
+            return wf.evidence(ref, act, evidenceRef, ApplicationLifecycleClient.SERVICE_PRINCIPAL);
+        } catch (RuntimeException e) {
+            return new EvidenceOutcome(false, 0, null, null, "workflow-service " + e.getMessage(), Map.of());
+        }
+    }
+
+    /**
+     * The origination post's outcome. The post is bounded by its own client, so this wait is too; an interrupt or
+     * an unexpected failure of the task is a FAILED outcome naming origination-service, never a throw.
+     */
+    private static LifecycleOutcome awaitOrigination(java.util.concurrent.CompletableFuture<LifecycleOutcome> post) {
+        try {
+            return post.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new LifecycleOutcome(false, 0, null, null, null,
+                    "origination-service post was interrupted before it answered");
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            return new LifecycleOutcome(false, 0, null, null, null, "origination-service " + cause.getMessage());
+        }
     }
 
     /**

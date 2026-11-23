@@ -1,25 +1,44 @@
 #!/usr/bin/env python3
-"""Lifecycle emitters are BOUNDED (review finding 25).
+"""Lifecycle emitters are BOUNDED (review finding 25) and CONCURRENT (open item 305); a CAD case records the
+credit decision it was opened for (open item 303, the decision half).
 
 A hung origination-service or workflow-service must never leave a committed decide / route guard / CAD
-completion / withdrawn callback without an answer. Each emitter client now has a connect and a read bound;
-a timeout is an ordinary failure: FAILED(502 ...) in X-Helix-Lifecycle plus LIFECYCLE_SYNC_FAILED on the
-trail, and the committed act stands.
+completion / withdrawn callback without an answer. Each emitter client has a connect and a read bound; a
+timeout is an ordinary failure: FAILED(502 ...) in X-Helix-Lifecycle plus LIFECYCLE_SYNC_FAILED on the trail,
+and the committed act stands.
 
-Boots a PRIVATE decision-service jar on an OS-assigned port, over a COPY (sqlite backup) of a seeded
-decision.db, with:
-  * origination-service = a python stub whose GET /api/applications/{ref} either answers or hangs, and whose
-    POST /api/applications/{ref}/lifecycle always hangs (accepts, never answers);
-  * workflow-service    = a socket that accepts and never answers (mirror close, evidence);
-  * config-service      = the shared stack's config-service (GET only: the ACTOR_ROLE directory);
-  * counterparty / risk / limit = a closed port (nothing here may need them).
+#305: after a decide commits, the origination lifecycle post and the workflow evidence post run CONCURRENTLY,
+so with every upstream hung the decide waits for the LARGER of the two emitter bounds, not their sum. Proven
+structurally (the two posts reach their stubs at the same moment, where the sequential code could not start
+the evidence post until the origination post had timed out) and on the wall clock. The header order stays
+application= then workflow=, though the evidence post (the shorter bound here) fails first.
 
-The emitter read bounds are tuned DOWN for speed (origination post 2 s, workflow evidence 3 s, route guard
+#303: decision-service V99.7.48 adds a nullable cad_cases.decision_id. The suite boots the private jar TWICE
+over one data dir: first at spring.flyway.target=99.7.47 (the floor), then the committed fixture rows and a set
+of synthetic backfill cases are inserted, then at the head, so V99.7.48 applies over populated rows. It
+asserts the derived-only backfill per case (the newest DECIDED APPROVE / CONDITIONAL_APPROVE decision of the
+case's OWN application decided at or before the case's created time, else NULL), that no other column of any
+case moved, that a case opened now records the application's sanction of record (NULL with none), that the
+id never moves on a later write, and that `decisionId` is on EVERY CAD case JSON read and on the CAD_COMPLETED
+/ CAD_LIMIT_RELEASE (and CAD_INITIATED) audit detail as caseId + decisionId.
+
+Boots a PRIVATE decision-service jar on an OS-assigned port (-Xmx384m, serial GC), with:
+  * origination-service = a python stub whose GET /api/applications/{ref} either answers or hangs, whose
+    GET /api/applications/{ref}/envelope always answers (one TERM_LOAN, no collateral), and whose
+    POST /api/applications/{ref}/lifecycle always hangs (accepts, never answers); arrivals are timed;
+  * workflow-service    = a python stub that accepts every request and never answers (mirror create / close,
+    evidence); arrivals are timed;
+  * config-service      = the shared stack's config-service (GET only: the ACTOR_ROLE directory and the
+    CHECKLIST_MASTER);
+  * counterparty / risk / limit = a closed port (a CAD limit release then records LIMIT_RELEASE_SKIPPED).
+
+The emitter read bounds are tuned DOWN for speed (origination post 6 s, workflow evidence 5 s, route guard
 2 s); the withdrawn callback runs on its DEFAULT bounds and must answer inside 8 s. The shared TaskClient
 bean keeps its default 10 s read, so a decide's mirror close costs ~10 s before the emitters run.
 
-Env: HELIX_EMIT_SEED_DATA (optional dir holding a seeded decision.db; default: scripts/fixtures/lifecycle_emitters_seed.json inserted after Flyway), HELIX_DECISION_JAR,
-HELIX_EMIT_CONFIG_URL (default http://localhost:8081).
+Env: HELIX_EMIT_SEED_DATA (optional dir holding a seeded decision.db, used as is: no floor boot, no backfill
+section; default: the committed fixture scripts/fixtures/lifecycle_emitters_seed.json inserted at the floor),
+HELIX_DECISION_JAR, HELIX_EMIT_CONFIG_URL (default http://localhost:8081).
 """
 import json
 import os
@@ -38,26 +57,37 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JAR = os.environ.get("HELIX_DECISION_JAR", os.path.join(ROOT, "decision-service", "target", "decision-service.jar"))
 # Optional: a data dir holding a seeded decision.db (copied with sqlite backup, never written). By default the
-# committed fixture rows are inserted into the private service's own freshly migrated decision.db instead.
+# committed fixture rows are inserted into the private service's own decision.db at the V99.7.47 floor instead.
 SEED = os.environ.get("HELIX_EMIT_SEED_DATA")
 FIXTURE = os.path.join(ROOT, "scripts", "fixtures", "lifecycle_emitters_seed.json")
 FIXTURE_TABLES = ["credit_decisions", "cad_cases", "cad_checklist_items", "cad_deviations", "cad_doc_verifications"]
 CONFIG_URL = os.environ.get("HELIX_EMIT_CONFIG_URL", "http://localhost:8081")
+FLOOR = "99.7.47"          # decision-service's migration floor before V99.7.48
+JVM = ["-Xmx384m", "-XX:+UseSerialGC"]
 
 # Seeded rows (decision.db of the seed): single-signatory RM_HEAD PENDING_APPROVAL decisions and a COMPLETED
 # CAD case whose checker is cad.maker.
 DECIDE_REF = "HLX-2026-GYBC6W"
 ROUTE_REFS = ["HLX-2026-JBXU4Y", "HLX-2026-4JC3NG"]
-WITHDRAWN_REF = "HLX-2026-KZNL54"
+WITHDRAWN_REF = "HLX-2026-KZNL54"     # decision 14 DECIDED APPROVE, then 15 PENDING_APPROVAL (a re-route)
 CAD_CASE = 4
-CAD_REF = "HLX-2026-KLDYFR"
+CAD_REF = "HLX-2026-KLDYFR"           # decision 10 DECIDED APPROVE, decided before case 4 was created
+CAD_REF_DECISION = 10
+APPROVE_REF, APPROVE_DECISION = "HLX-2026-JBXU4Y", 20   # PENDING until §7 approves it
+
+# Emitter bounds (tuned down): the origination post's is the LONGER, so a sequential emitter would make the
+# evidence post wait the whole of it.
+ORIG_READ_MS = 6000
+EVIDENCE_READ_MS = 5000
+MIRROR_READ_S = 10.0       # the shared TaskClient bean's default read bound (not tuned)
 
 OK = 0
 BAD = 0
 
+
 # Wall-clock bounds are the contract, but a heavily overloaded host (load > 2 x cpus) can stall a JVM for many
 # seconds on its own. Then the bounds are widened, LOUDLY; the status / header / trail checks are never widened,
-# and the pre-fix code still fails them (it never answers at all).
+# and the pre-fix code still fails them.
 def _load():
     try:
         return os.getloadavg()[0]
@@ -65,7 +95,6 @@ def _load():
         return 0.0
 
 
-_LOAD = _load()
 _FIXED_SLACK = os.environ.get("HELIX_EMIT_SLACK_S")
 
 
@@ -103,38 +132,27 @@ def free_port():
 
 
 # ------------------------------------------------------------------ stubs
-class Hole:
-    """Accepts every connection and never answers."""
-
-    def __init__(self):
-        self.sock = socket.socket()
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("127.0.0.1", 0))
-        self.sock.listen(128)
-        self.port = self.sock.getsockname()[1]
-        self.conns = []
-        self.hits = 0
-        threading.Thread(target=self._loop, daemon=True).start()
-
-    def _loop(self):
-        while True:
-            try:
-                c, _ = self.sock.accept()
-            except OSError:
-                return
-            self.hits += 1
-            self.conns.append(c)
-
-    def close(self):
-        for c in self.conns:
-            try:
-                c.close()
-            except OSError:
-                pass
-        self.sock.close()
-
-
 ORIG = {"get": "answer", "status": "PENDING_APPROVAL", "log": []}
+WF = {"log": []}
+
+
+def _json(handler, code, obj):
+    body = json.dumps(obj).encode()
+    handler.send_response(code)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def envelope(ref):
+    """One TERM_LOAN, no collateral: the CAD checklist resolves from CAD_BASE (+ the *:NONE record)."""
+    return {"reference": ref, "applicationReference": ref, "counterpartyRef": "CP-STUB",
+            "counterpartyName": "Stub", "jurisdiction": "IN-RBI", "segment": "SME", "currency": "INR",
+            "requestedAmount": 1000000, "status": ORIG["status"],
+            "facilities": [{"id": 1, "reference": "FAC-STUB", "ordinal": 0, "primary": True,
+                            "facilityType": "TERM_LOAN", "amount": 1000000, "currency": "INR"}],
+            "collaterals": []}
 
 
 class OrigHandler(BaseHTTPRequestHandler):
@@ -145,30 +163,57 @@ class OrigHandler(BaseHTTPRequestHandler):
         time.sleep(120)
 
     def do_GET(self):
-        ORIG["log"].append(("GET", self.path))
+        ORIG["log"].append(("GET", self.path, time.time()))
         parts = self.path.split("?")[0].strip("/").split("/")
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "applications" and parts[3] == "envelope":
+            return _json(self, 200, envelope(parts[2]))
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "applications":
             if ORIG["get"] == "hang":
                 return self._hang()
-            body = json.dumps({"reference": parts[2], "counterpartyRef": "CP-STUB", "counterpartyName": "Stub",
-                               "status": ORIG["status"], "statusBasis": "ADMIN_PATCH",
-                               "statusAttributedTo": "rm.alice"}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
+            return _json(self, 200, {"reference": parts[2], "counterpartyRef": "CP-STUB",
+                                     "counterpartyName": "Stub", "status": ORIG["status"],
+                                     "statusBasis": "ADMIN_PATCH", "statusAttributedTo": "rm.alice"})
         self.send_response(404)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_POST(self):
-        ORIG["log"].append(("POST", self.path))
+        ORIG["log"].append(("POST", self.path, time.time()))
         n = int(self.headers.get("Content-Length") or 0)
         if n:
             self.rfile.read(n)
         return self._hang()   # the lifecycle post: accepted, never answered
+
+
+class WfHandler(BaseHTTPRequestHandler):
+    """workflow-service that accepts every request and never answers; each arrival is timed."""
+
+    def log_message(self, *a):
+        pass
+
+    def _hang(self):
+        WF["log"].append((self.command, self.path, time.time()))
+        time.sleep(120)
+
+    do_GET = _hang
+    do_POST = _hang
+    do_PUT = _hang
+    do_PATCH = _hang
+
+
+def serve(handler):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def arrival(log, method, path_part, after):
+    """The first arrival of `method` on a path containing `path_part` at or after `after` (epoch s), or None."""
+    for m, p, t in list(log):
+        if m == method and path_part in p and t >= after:
+            return t
+    return None
 
 
 # ------------------------------------------------------------------ http
@@ -202,11 +247,24 @@ def audit(base, event, subject_id):
     return []
 
 
-def insert_fixture(db_path):
-    """Insert the committed fixture rows (the single-signatory RM_HEAD PENDING decisions, the decided rows beneath
-    them and CAD case 4 with its checklist) into the private service's migrated decision.db, naming each column
-    explicitly and only the columns the live schema has. Any conflict raises: the fixture never silently merges."""
-    rows = json.load(open(FIXTURE))
+def detail_of(ev, case_id):
+    """The audit detail of the line about CAD case `case_id` (detail.caseId), or None."""
+    for e in ev:
+        d = e.get("detail") or {}
+        if d.get("caseId") == case_id:
+            return d
+    return None
+
+
+def cad_rows(base, query=""):
+    st, b, _, _ = call(base, "GET", "/api/cad/cases" + query, timeout=60)
+    return {c.get("id"): c for c in b} if st == 200 and isinstance(b, list) else None
+
+
+# ------------------------------------------------------------------ rows
+def insert_rows(db_path, rows):
+    """Insert rows {table: [row]} naming each column explicitly and only the columns the live schema has. Any
+    conflict raises: the fixture never silently merges."""
     con = sqlite3.connect(db_path, timeout=30)
     n = 0
     try:
@@ -223,12 +281,111 @@ def insert_fixture(db_path):
     return n
 
 
+T0 = 1795403000000   # epoch ms, stored as integers exactly as the service stores Instants
+
+
+def backfill_rows(fixture):
+    """Synthetic pre-V99.7.48 cases, each with the decision_id the derived-only backfill must give it."""
+    proto = next(r for r in fixture["credit_decisions"] if r["id"] == CAD_REF_DECISION)
+
+    def dec(i, ref, status, outcome, decided, created=None):
+        r = dict(proto)
+        r.update(id=i, application_reference=ref, status=status, outcome=outcome, decided_at=decided,
+                 created_at=created if created is not None else (decided if decided is not None else T0) - 50,
+                 decided_by=None if decided is None else "rm.head", counterparty_name="Migration " + ref)
+        return r
+
+    def case(i, ref, created):
+        return {"id": i, "application_ref": ref, "checklist_key": "CAD_BASE", "counterparty_name": "Migration " + ref,
+                "cp_type": "NEW", "created_at": created, "created_by": "cad.officer", "status": "CHECKLIST",
+                "updated_at": created}
+
+    decisions = [
+        dec(901, "HLX-MIG-A", "DECIDED", "APPROVE", T0),
+        dec(902, "HLX-MIG-B", "DECIDED", "APPROVE", T0),
+        dec(903, "HLX-MIG-B", "DECIDED", "CONDITIONAL_APPROVE", T0 + 50),
+        dec(904, "HLX-MIG-B", "DECIDED", "REFER", T0 + 60),
+        dec(905, "HLX-MIG-B", "DECIDED", "APPROVE", T0 + 200),          # after the case: not its decision
+        dec(906, "HLX-MIG-B", "PENDING_APPROVAL", None, None, T0 + 70),  # a re-route does not lift the sanction
+        dec(907, "HLX-MIG-C", "DECIDED", "DECLINE", T0),
+        dec(908, "HLX-MIG-D", "DECIDED", "APPROVE", T0 + 500),          # decided after the case was opened
+        dec(909, "HLX-MIG-G", "DECIDED", "APPROVE", T0),
+        dec(910, "HLX-MIG-G", "DECIDED", "APPROVE", T0),                # a tie on decided_at: the higher id
+        dec(911, "HLX-MIG-H", "DECIDED", "APPROVE", T0),
+        dec(912, "HLX-MIG-I", "DECIDED", "APPROVE", T0 + 100),          # decided AT the case's created time
+    ]
+    cases = [
+        case(901, "HLX-MIG-A", T0 + 100),
+        case(902, "HLX-MIG-B", T0 + 100),
+        case(903, "HLX-MIG-C", T0 + 100),
+        case(904, "HLX-MIG-D", T0 + 100),
+        case(905, "HLX-MIG-E", T0 + 100),    # no decision of its own (HLX-MIG-A's is never borrowed)
+        case(906, "HLX-MIG-G", T0 + 100),
+        case(907, "HLX-MIG-H", None),        # no created time: nothing to bind by
+        case(908, "HLX-MIG-I", T0 + 100),
+    ]
+    expected = {901: 901, 902: 903, 903: None, 904: None, 905: None, 906: 910, 907: None, 908: 912,
+                CAD_CASE: CAD_REF_DECISION}
+    return {"credit_decisions": decisions, "cad_cases": cases}, expected
+
+
+def cad_snapshot(db_path, cols=None):
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
+    try:
+        if cols is None:
+            cols = [c[1] for c in con.execute('pragma table_info("cad_cases")')]
+        rows = con.execute(f'select {", ".join(chr(34) + c + chr(34) for c in cols)} from cad_cases order by id')
+        return cols, {r[0]: tuple((type(v).__name__, v) for v in r) for r in rows}
+    finally:
+        con.close()
+
+
+# ------------------------------------------------------------------ boot
+class Service:
+    def __init__(self, env, data, label, extra):
+        self.base = f"http://127.0.0.1:{env['SERVER_PORT']}"
+        self.logpath = os.path.join(data, f"decision-{label}.log")
+        self.logf = open(self.logpath, "w")
+        cmd = ["java"] + JVM + extra + ["-jar", JAR]
+        self.proc = subprocess.Popen(cmd, env=env, stdout=self.logf, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+
+    def wait_up(self):
+        for _ in range(300):
+            if self.proc.poll() is not None:
+                return False
+            st, _, _, _ = call(self.base, "GET", "/api/audit?limit=1", timeout=3)
+            if st == 200:
+                return True
+            time.sleep(1)
+        return False
+
+    def log_tail(self):
+        try:
+            return open(self.logpath).read()[-1500:]
+        except OSError:
+            return ""
+
+    def stop(self):
+        try:
+            os.killpg(self.proc.pid, 9)
+        except Exception:
+            pass
+        try:
+            self.proc.wait(20)
+        except Exception:
+            pass
+        self.logf.close()
+
+
 def main():
     if not os.path.isfile(JAR):
         print("decision-service jar not found:", JAR)
         print("== e2e_lifecycle_hardening_emitters: 0 passed, 1 failed ==")
         sys.exit(1)
     data = tempfile.mkdtemp(prefix="emit-bounds-")
+    db = os.path.join(data, "decision.db")
+    fixture = None
     if SEED:
         src_db = os.path.join(SEED, "decision.db")
         if not os.path.isfile(src_db):
@@ -236,7 +393,7 @@ def main():
             print("== e2e_lifecycle_hardening_emitters: 0 passed, 1 failed ==")
             sys.exit(1)
         src = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)
-        dst = sqlite3.connect(os.path.join(data, "decision.db"))
+        dst = sqlite3.connect(db)
         src.backup(dst)
         dst.close()
         src.close()
@@ -244,64 +401,120 @@ def main():
         print("fixture not found:", FIXTURE)
         print("== e2e_lifecycle_hardening_emitters: 0 passed, 1 failed ==")
         sys.exit(1)
+    else:
+        fixture = json.load(open(FIXTURE))
 
-    hole = Hole()
-    orig = ThreadingHTTPServer(("127.0.0.1", 0), OrigHandler)
-    orig.daemon_threads = True
-    threading.Thread(target=orig.serve_forever, daemon=True).start()
+    wf = serve(WfHandler)
+    orig = serve(OrigHandler)
     dead = free_port()   # nothing listens: a refused connection
     port = free_port()
-    base = f"http://127.0.0.1:{port}"
     env = dict(os.environ)
     env.update({
         "SERVER_PORT": str(port),
         "HELIX_DATA_DIR": data,
         "CONFIG_SERVICE_URL": CONFIG_URL,
         "ORIGINATION_SERVICE_URL": f"http://127.0.0.1:{orig.server_address[1]}",
-        "WORKFLOW_SERVICE_URL": f"http://127.0.0.1:{hole.port}",
+        "WORKFLOW_SERVICE_URL": f"http://127.0.0.1:{wf.server_address[1]}",
         "COUNTERPARTY_SERVICE_URL": f"http://127.0.0.1:{dead}",
         "RISK_SERVICE_URL": f"http://127.0.0.1:{dead}",
         "LIMIT_SERVICE_URL": f"http://127.0.0.1:{dead}",
     })
-    cmd = ["java",
-           "-Dhelix.decision.lifecycle-sync.origination-read-timeout-ms=2000",
-           "-Dhelix.workflow-service.evidence-read-timeout-ms=3000",
-           "-Dhelix.decision.lifecycle-sync.guard-read-timeout-ms=2000",
-           "-jar", JAR]
-    logf = open(os.path.join(data, "decision.log"), "w")
-    proc = subprocess.Popen(cmd, env=env, stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
+    tuned = [f"-Dhelix.decision.lifecycle-sync.origination-read-timeout-ms={ORIG_READ_MS}",
+             f"-Dhelix.workflow-service.evidence-read-timeout-ms={EVIDENCE_READ_MS}",
+             "-Dhelix.decision.lifecycle-sync.guard-read-timeout-ms=2000"]
+    svc = None
+    expected = {}
     try:
-        up = False
-        for _ in range(300):
-            if proc.poll() is not None:
-                break
-            st, _, _, _ = call(base, "GET", "/api/audit?limit=1", timeout=3)
-            if st == 200:
-                up = True
-                break
-            time.sleep(1)
-        check("private decision-service boots", up, open(os.path.join(data, "decision.log")).read()[-1500:])
+        # ---- 0. the floor, then the rows, then the head (V99.7.48 applies over POPULATED rows)
+        if fixture is not None:
+            floor = Service(env, data, "floor", tuned + [f"-Dspring.flyway.target={FLOOR}"])
+            up = floor.wait_up()
+            tail = floor.log_tail()
+            floor.stop()
+            check(f"private decision-service boots at the V{FLOOR} floor", up, tail)
+            if not up:
+                return
+            synth, expected = backfill_rows(fixture)
+            n = insert_rows(db, fixture) + insert_rows(db, synth)
+            check(f"fixture + synthetic backfill rows inserted at the floor ({n} rows)", n > 0, n)
+            cols_before, cad_before = cad_snapshot(db)
+            check("at the floor cad_cases has no decision_id column yet", "decision_id" not in cols_before,
+                  cols_before)
+        svc = Service(env, data, "head", tuned)
+        up = svc.wait_up()
+        check("private decision-service boots at its head", up, svc.log_tail())
         if not up:
             return
-        if not SEED:
-            n = insert_fixture(os.path.join(data, "decision.db"))
-            check(f"fixture rows inserted into the private decision.db after Flyway ({n} rows)", n > 0, n)
+        base = svc.base
 
-        # ---- 1. decide: origination's lifecycle post and workflow's evidence both hang
+        # ---- M. #303: the derived-only backfill
+        if fixture is None:
+            print("   NOTE: HELIX_EMIT_SEED_DATA given: the backfill section is skipped (the seed is used as is)")
+        else:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
+            hist = con.execute("select version, success from flyway_schema_history where version = '99.7.48'"
+                               ).fetchall()
+            con.close()
+            check("V99.7.48 applied over the populated rows (flyway history success)", hist == [("99.7.48", 1)],
+                  hist)
+            cols_after, cad_after = cad_snapshot(db)
+            check("cad_cases gained a nullable decision_id", "decision_id" in cols_after, cols_after)
+            _, cad_projected = cad_snapshot(db, cols_before)
+            check("every other column of every pre-existing case is byte-identical (value and storage type)",
+                  cad_projected == cad_before,
+                  [i for i in cad_before if cad_before.get(i) != cad_projected.get(i)])
+            book = cad_rows(base)
+            check("GET /api/cad/cases (book-wide) answers", book is not None, book)
+            got = {i: (book or {}).get(i, {}).get("decisionId", "<absent>") for i in expected}
+            check("every case read carries decisionId", book and all("decisionId" in c for c in book.values()),
+                  [i for i, c in (book or {}).items() if "decisionId" not in c])
+            check("the backfill is the newest DECIDED APPROVE / CONDITIONAL_APPROVE of the case's own application"
+                  " decided at or before the case's created time, else null (never invented)",
+                  got == expected, {"got": got, "expected": expected})
+            for i, want in sorted(expected.items()):
+                ref = next(c["application_ref"] for c in (fixture["cad_cases"] + backfill_rows(fixture)[0]["cad_cases"])
+                           if c["id"] == i)
+                one = cad_rows(base, f"?applicationRef={ref}") or {}
+                check(f"GET /api/cad/cases?applicationRef={ref}: case #{i} decisionId = {want}",
+                      one.get(i, {}).get("decisionId", "<absent>") == want, one.get(i))
+
+        # ---- 1. decide: origination's lifecycle post and workflow's evidence both hang (#305: concurrently)
         ORIG.update(get="answer", status="PENDING_APPROVAL")
+        t_start = time.time()
         st, b, h, dt = call(base, "POST", f"/api/decisions/{DECIDE_REF}/decide",
                             {"outcome": "DECLINE", "role": "RM_HEAD", "rationale": "bounded-emitter probe"},
                             "rm.head", timeout=ACT_TIMEOUT)
+        t_end = t_start + dt
         hdr = h.get("X-Helix-Lifecycle", "")
         print(f"   decide -> {st} in {dt:.1f}s; X-Helix-Lifecycle: {hdr}")
         check("decide answers (not a hang) though origination and workflow never answer", st == 200, (st, b))
-        check("decide answers inside its bound (mirror 10s + origination 2s + evidence 3s + slack < 25s)",
-              st != 0 and dt < 25 + slack(), f"{dt:.1f}s")
         check("decide header states application=FAILED(502 ...)", "application=FAILED(502" in hdr, hdr)
         check("decide header states workflow=FAILED(502 ...)", "workflow=FAILED(502" in hdr, hdr)
         check("the header says the upstreams did not answer in time (not 'not reachable')",
-              "application=FAILED(502 origination-service did not answer within 2000 ms)" in hdr
-              and "workflow=FAILED(502 workflow-service did not answer within 3000 ms)" in hdr, hdr)
+              f"application=FAILED(502 origination-service did not answer within {ORIG_READ_MS} ms)" in hdr
+              and f"workflow=FAILED(502 workflow-service did not answer within {EVIDENCE_READ_MS} ms)" in hdr, hdr)
+        check("#305 the header keeps its order: application= then workflow= (though workflow failed first)",
+              hdr.count("application=") == 1 and hdr.count("workflow=") == 1
+              and hdr.index("application=") < hdr.index("workflow="), hdr)
+        t_orig = arrival(ORIG["log"], "POST", f"/api/applications/{DECIDE_REF}/lifecycle", t_start)
+        t_ev = arrival(WF["log"], "POST", f"/api/workflow/instances/{DECIDE_REF}/evidence", t_start)
+        gap = None if t_orig is None or t_ev is None else abs(t_ev - t_orig)
+        print(f"   origination post at +{(t_orig or 0) - t_start:.1f}s, evidence post at +{(t_ev or 0) - t_start:.1f}s"
+              f" (gap {gap if gap is None else round(gap, 2)}s); answered at +{dt:.1f}s")
+        check("both emitter posts reached their owners", t_orig is not None and t_ev is not None, (t_orig, t_ev))
+        # Sequential code cannot start the evidence post before the origination post has timed out (>= 6 s).
+        check(f"#305 the two posts run CONCURRENTLY: they arrive together (gap < 2.5s; sequential >= "
+              f"{ORIG_READ_MS / 1000:.0f}s)",
+              gap is not None and gap < 2.5 + min(slack(), 2.0), gap)
+        first = None if t_orig is None or t_ev is None else min(t_orig, t_ev)
+        window = None if first is None else t_end - first
+        bound = max(ORIG_READ_MS, EVIDENCE_READ_MS) / 1000 + 2.5
+        check(f"#305 the emitter wait is the MAX of the two bounds, not the sum (< {bound:.1f}s;"
+              f" sequential >= {(ORIG_READ_MS + EVIDENCE_READ_MS) / 1000:.0f}s)",
+              window is not None and window < bound + slack(), window)
+        total = MIRROR_READ_S + max(ORIG_READ_MS, EVIDENCE_READ_MS) / 1000 + 2.5
+        check(f"#305 decide answers inside mirror 10s + max(6s, 5s) + 2.5s = {total:.1f}s (sequential >= 21s)",
+              st != 0 and dt < total + slack(), f"{dt:.1f}s")
         check("decide body is the committed DECIDED decision",
               isinstance(b, dict) and b.get("status") == "DECIDED" and b.get("outcome") == "DECLINE", b)
         st2, cur, _, _ = call(base, "GET", f"/api/decisions/{DECIDE_REF}", timeout=60)
@@ -309,30 +522,57 @@ def main():
               st2 == 200 and isinstance(cur, dict) and cur.get("status") == "DECIDED"
               and cur.get("outcome") == "DECLINE", (st2, cur))
         ev = audit(base, "LIFECYCLE_SYNC_FAILED", DECIDE_REF)
-        targets = sorted({(e.get("detail") or {}).get("target") for e in ev
-                          if (e.get("detail") or {}).get("act") == "CREDIT_DECISION_DECIDED"})
+        mine = [e for e in ev if (e.get("detail") or {}).get("act") == "CREDIT_DECISION_DECIDED"]
+        targets = sorted({(e.get("detail") or {}).get("target") for e in mine})
         check("LIFECYCLE_SYNC_FAILED stamped for origination-service AND workflow-service on decide",
               targets == ["origination-service", "workflow-service"], ev)
+        by_id = sorted(mine, key=lambda e: e.get("id") or 0)
+        check("the failures are stamped in the header's order (origination-service first)",
+              [(e.get("detail") or {}).get("target") for e in by_id][:2] == ["origination-service",
+                                                                             "workflow-service"], by_id)
         check("every LIFECYCLE_SYNC_FAILED is SYSTEM (never HUMAN) and says 502",
               ev and all(e.get("actorType") != "HUMAN" and (e.get("detail") or {}).get("httpStatus") == 502
                          for e in ev), ev)
 
-        # ---- 2. CAD complete: workflow's evidence hangs
+        # ---- 2. CAD complete: workflow's evidence hangs; the audit line names the case and its decision
         st, b, h, dt = call(base, "POST", f"/api/cad/cases/{CAD_CASE}/complete", None, "cad.maker",
                             timeout=ACT_TIMEOUT)
         hdr = h.get("X-Helix-Lifecycle", "")
         print(f"   CAD complete -> {st} in {dt:.1f}s; X-Helix-Lifecycle: {hdr}")
         check("CAD complete answers (not a hang) though workflow never answers", st == 200, (st, b))
-        check("CAD complete answers inside its bound (mirror 10s + evidence 3s + slack < 22s)",
+        check("CAD complete answers inside its bound (mirror 10s + evidence 5s + slack < 22s)",
               st != 0 and dt < 22 + slack(), f"{dt:.1f}s")
-        check("CAD complete header states workflow=FAILED(502 ...)", "workflow=FAILED(502" in hdr, hdr)
-        check("CAD case is COMPLETED", isinstance(b, dict) and (b.get("status") == "COMPLETED"
-                                                                or (b.get("cadCase") or {}).get("status")
-                                                                == "COMPLETED"), b)
+        check("CAD complete header states workflow=FAILED(502 ...) and no application= part",
+              "workflow=FAILED(502" in hdr and "application=" not in hdr, hdr)
+        cc = (b or {}).get("cadCase") if isinstance(b, dict) else None
+        check("CAD case is COMPLETED", isinstance(cc, dict) and cc.get("status") == "COMPLETED", b)
+        want4 = CAD_REF_DECISION if fixture is not None else (cc or {}).get("decisionId")
+        check(f"#303 the complete response's cadCase carries decisionId = {want4}",
+              isinstance(cc, dict) and "decisionId" in cc and cc.get("decisionId") == want4, cc)
         ev = audit(base, "LIFECYCLE_SYNC_FAILED", CAD_REF)
         check("LIFECYCLE_SYNC_FAILED stamped for the CAD_COMPLETED evidence",
               any((e.get("detail") or {}).get("act") == "CAD_COMPLETED"
                   and (e.get("detail") or {}).get("target") == "workflow-service" for e in ev), ev)
+        d = detail_of(audit(base, "CAD_COMPLETED", CAD_REF), CAD_CASE)
+        check(f"#303 CAD_COMPLETED detail states caseId {CAD_CASE} and decisionId {want4}",
+              isinstance(d, dict) and "decisionId" in d and d.get("decisionId") == want4, d)
+
+        # ---- 2b. CAD limit release (limit-service down: LIMIT_RELEASE_SKIPPED, the release stands)
+        st, b, h, dt = call(base, "POST", f"/api/cad/cases/{CAD_CASE}/limit-release",
+                            {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True,
+                             "comment": "emitter suite"}, "cad.maker", timeout=ACT_TIMEOUT)
+        hdr = h.get("X-Helix-Lifecycle", "")
+        cc = (b or {}).get("cadCase") if isinstance(b, dict) else None
+        print(f"   CAD limit release -> {st} in {dt:.1f}s; X-Helix-Lifecycle: {hdr}")
+        check("CAD limit release answers LIMIT_RELEASED though workflow never answers",
+              st == 200 and isinstance(cc, dict) and cc.get("status") == "LIMIT_RELEASED", (st, b))
+        check("CAD limit release answers inside its bound (mirror 10s + evidence 5s + slack < 22s)",
+              st != 0 and dt < 22 + slack(), f"{dt:.1f}s")
+        check(f"#303 the limit-release response's cadCase carries decisionId = {want4}",
+              isinstance(cc, dict) and "decisionId" in cc and cc.get("decisionId") == want4, cc)
+        d = detail_of(audit(base, "CAD_LIMIT_RELEASE", CAD_REF), CAD_CASE)
+        check(f"#303 CAD_LIMIT_RELEASE detail states caseId {CAD_CASE} and decisionId {want4}",
+              isinstance(d, dict) and "decisionId" in d and d.get("decisionId") == want4, d)
 
         # ---- 3. route guard: origination's application read hangs (and the route lock must not stall)
         ORIG.update(get="hang")
@@ -340,7 +580,7 @@ def main():
 
         def route(ref):
             results[ref] = call(base, "POST", f"/api/decisions/{ref}/route", None, "credit.ops",
-                               timeout=ACT_TIMEOUT)
+                                timeout=ACT_TIMEOUT)
 
         before = {r: call(base, "GET", f"/api/decisions/{r}/history", timeout=60)[1] for r in ROUTE_REFS}
         threads = [threading.Thread(target=route, args=(r,)) for r in ROUTE_REFS]
@@ -383,16 +623,103 @@ def main():
         st3, cur, _, _ = call(base, "GET", f"/api/decisions/{WITHDRAWN_REF}", timeout=60)
         check("the withdrawn callback leaves the decision row untouched (PENDING_APPROVAL)",
               st3 == 200 and isinstance(cur, dict) and cur.get("status") == "PENDING_APPROVAL", (st3, cur))
+
+        # ---- 5. #303: a case opened NOW records the application's sanction of record, on every CAD read
+        ORIG.update(get="answer", status="PENDING_APPROVAL")
+
+        def open_case(ref):
+            st, b, _, dt = call(base, "POST", "/api/cad/cases",
+                                {"applicationRef": ref, "counterpartyName": "Stub", "cpType": "NEW"},
+                                "cad.officer", timeout=ACT_TIMEOUT)
+            cc = (b or {}).get("cadCase") if isinstance(b, dict) else None
+            print(f"   CAD open {ref} -> {st} in {dt:.1f}s; cadCase.decisionId = "
+                  f"{(cc or {}).get('decisionId', '<absent>') if isinstance(cc, dict) else '-'}")
+            return st, b, cc
+
+        def every_read(cid, ref, want, label):
+            """decisionId on every CAD case JSON read: by application, book-wide, by status, by id."""
+            by_app = (cad_rows(base, f"?applicationRef={ref}") or {}).get(cid, {})
+            book = (cad_rows(base) or {}).get(cid, {})
+            st_, v, _, _ = call(base, "GET", f"/api/cad/cases/{cid}", timeout=60)
+            one = (v or {}).get("cadCase") if isinstance(v, dict) else {}
+            status = (one or {}).get("status") or "CHECKLIST"
+            by_status = (cad_rows(base, f"?status={status}") or {}).get(cid, {})
+            got = {"applicationRef": by_app.get("decisionId", "<absent>"),
+                   "book": book.get("decisionId", "<absent>"),
+                   "status": by_status.get("decisionId", "<absent>"),
+                   "byId": (one or {}).get("decisionId", "<absent>") if isinstance(one, dict) else "<absent>"}
+            check(f"#303 {label}: decisionId = {want} on GET /api/cad/cases?applicationRef=, /api/cad/cases,"
+                  f" ?status= and /api/cad/cases/{{id}}", all(g == want for g in got.values()), got)
+
+        st, b, cc = open_case(CAD_REF)
+        new_kl = (cc or {}).get("id") if isinstance(cc, dict) else None
+        check(f"CAD open on {CAD_REF} answers 200", st == 200 and new_kl is not None, (st, b))
+        check(f"#303 the open response's cadCase carries decisionId = its sanction #{CAD_REF_DECISION}",
+              isinstance(cc, dict) and cc.get("decisionId", "<absent>") == CAD_REF_DECISION, cc)
+        if new_kl is not None:
+            every_read(new_kl, CAD_REF, CAD_REF_DECISION, f"case #{new_kl} on {CAD_REF}")
+            d = detail_of(audit(base, "CAD_INITIATED", CAD_REF), new_kl)
+            check("#303 CAD_INITIATED detail states caseId and decisionId",
+                  isinstance(d, dict) and d.get("decisionId", "<absent>") == CAD_REF_DECISION, d)
+
+        st, b, cc = open_case(DECIDE_REF)   # its only decision is DECIDED / DECLINE (section 1): no sanction
+        cid = (cc or {}).get("id") if isinstance(cc, dict) else None
+        check(f"#303 a case opened on {DECIDE_REF} (only a DECLINE) records decisionId null, stated (not absent)",
+              st == 200 and isinstance(cc, dict) and "decisionId" in cc and cc["decisionId"] is None, (st, b))
+        if cid is not None:
+            every_read(cid, DECIDE_REF, None, f"case #{cid} on {DECIDE_REF}")
+
+        st, b, cc = open_case(WITHDRAWN_REF)   # 14 DECIDED APPROVE, then 15 PENDING (a re-route)
+        cid = (cc or {}).get("id") if isinstance(cc, dict) else None
+        check(f"#303 a case opened on {WITHDRAWN_REF} during a re-route records the sanction of record #14,"
+              " not the newest row #15",
+              st == 200 and isinstance(cc, dict) and cc.get("decisionId", "<absent>") == 14, (st, b))
+
+        # complete the new KLDYFR case: its CAD_COMPLETED line names it and its decision
+        if new_kl is not None:
+            st, v, _, _ = call(base, "GET", f"/api/cad/cases/{new_kl}", timeout=60)
+            items = (v or {}).get("items") or [] if isinstance(v, dict) else []
+            okc = all(call(base, "POST", f"/api/cad/items/{i['id']}", {"status": "COMPLIED", "docRef": "DMS-EMIT"},
+                           "cad.officer", timeout=60)[0] == 200 for i in items)
+            check(f"case #{new_kl}: every checklist item complied by the maker", items and okc, items)
+            st, b, h, dt = call(base, "POST", f"/api/cad/cases/{new_kl}/complete", None, "cad.maker",
+                                timeout=ACT_TIMEOUT)
+            cc = (b or {}).get("cadCase") if isinstance(b, dict) else None
+            print(f"   CAD complete #{new_kl} -> {st} in {dt:.1f}s")
+            check(f"case #{new_kl} COMPLETED and still decisionId {CAD_REF_DECISION} (a later write never moves it)",
+                  st == 200 and isinstance(cc, dict) and cc.get("status") == "COMPLETED"
+                  and cc.get("decisionId", "<absent>") == CAD_REF_DECISION, (st, b))
+            d = detail_of(audit(base, "CAD_COMPLETED", CAD_REF), new_kl)
+            check(f"#303 CAD_COMPLETED detail of case #{new_kl}: caseId {new_kl}, decisionId {CAD_REF_DECISION}",
+                  isinstance(d, dict) and d.get("decisionId", "<absent>") == CAD_REF_DECISION, d)
+
+        # ---- 6. #303: set at open, never moved — a case opened BEFORE an approval stays null after it
+        st, b, cc = open_case(APPROVE_REF)
+        early = (cc or {}).get("id") if isinstance(cc, dict) else None
+        check(f"#303 a case opened on {APPROVE_REF} while its decision is PENDING records decisionId null",
+              st == 200 and isinstance(cc, dict) and "decisionId" in cc and cc["decisionId"] is None, (st, b))
+        st, b, h, dt = call(base, "POST", f"/api/decisions/{APPROVE_REF}/decide",
+                            {"outcome": "APPROVE", "role": "RM_HEAD", "rationale": "emitter suite approval"},
+                            "rm.head", timeout=ACT_TIMEOUT)
+        print(f"   decide APPROVE {APPROVE_REF} -> {st} in {dt:.1f}s")
+        check(f"{APPROVE_REF} is approved (decision #{APPROVE_DECISION} DECIDED APPROVE)",
+              st == 200 and isinstance(b, dict) and b.get("status") == "DECIDED" and b.get("outcome") == "APPROVE"
+              and b.get("id") == APPROVE_DECISION, (st, b))
+        if early is not None:
+            every_read(early, APPROVE_REF, None, f"case #{early}, opened before the approval")
+        st, b, cc = open_case(APPROVE_REF)
+        late = (cc or {}).get("id") if isinstance(cc, dict) else None
+        check(f"#303 a case opened on {APPROVE_REF} after the approval records decisionId #{APPROVE_DECISION}",
+              st == 200 and isinstance(cc, dict) and cc.get("decisionId", "<absent>") == APPROVE_DECISION, (st, b))
+        if late is not None:
+            every_read(late, APPROVE_REF, APPROVE_DECISION, f"case #{late}, opened after the approval")
     finally:
-        try:
-            os.killpg(proc.pid, 9)
-        except Exception:
-            pass
-        proc.wait(10)
-        logf.close()
+        if svc is not None:
+            svc.stop()
         orig.shutdown()
         orig.server_close()
-        hole.close()
+        wf.shutdown()
+        wf.server_close()
         if BAD:
             print("   private data dir kept for inspection:", data)
         else:
