@@ -37,7 +37,13 @@ committed fixture scripts/fixtures/lifecycle_emitters_seed.json plus synthetic P
   * config-service      = the shared stack's (GET only: ACTOR_ROLE, CHECKLIST_MASTER);
   * counterparty / risk / limit = a closed port.
 
-Env: HELIX_DECISION_JAR, HELIX_OUTBOX_CONFIG_URL (default http://localhost:8081).
+Optional (d-real), opt-in with HELIX_OUTBOX_REAL_DATA=<a populated data dir> (decision.db + origination.db are COPIED
+with sqlite backup, the source never written): a REAL private origination-service (HELIX_ORIGINATION_JAR, default the
+repo's jar) receives the re-delivery of a DECIDED event whose status it already derived, answers NO_CHANGE, and the
+status of record is byte-identical.
+
+Env: HELIX_DECISION_JAR, HELIX_OUTBOX_CONFIG_URL (default http://localhost:8081), HELIX_OUTBOX_REAL_DATA,
+HELIX_ORIGINATION_JAR.
 """
 import json
 import os
@@ -78,12 +84,19 @@ def check(name, cond, detail=""):
         print("FAIL", name, "::", str(detail)[:900])
 
 
+_HANDED = set()
+
+
 def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+    """An OS-assigned free port, never one this run already handed out (the OS may return a just-closed port)."""
+    while True:
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        p = s.getsockname()[1]
+        s.close()
+        if p not in _HANDED:
+            _HANDED.add(p)
+            return p
 
 
 def call(base, method, path, body=None, actor=None, timeout=60):
@@ -286,11 +299,11 @@ class Stub:
 
 # ------------------------------------------------------------------ service
 class Service:
-    def __init__(self, env, data, label, extra):
+    def __init__(self, env, data, label, extra, jar=None):
         self.base = f"http://127.0.0.1:{env['SERVER_PORT']}"
-        self.logpath = os.path.join(data, f"decision-{label}.log")
+        self.logpath = os.path.join(data, f"service-{label}.log")
         self.logf = open(self.logpath, "w")
-        self.proc = subprocess.Popen(["java"] + JVM + extra + ["-jar", JAR], env=env, stdout=self.logf,
+        self.proc = subprocess.Popen(["java"] + JVM + extra + ["-jar", jar or JAR], env=env, stdout=self.logf,
                                      stderr=subprocess.STDOUT, start_new_session=True)
 
     def wait_up(self):
@@ -813,9 +826,113 @@ def main():
             shutil.rmtree(data, ignore_errors=True)
 
 
+def real_receiver():
+    """(d) against a REAL origination-service (opt-in: HELIX_OUTBOX_REAL_DATA = a populated data dir to COPY from,
+    HELIX_ORIGINATION_JAR = the origination jar, default the repo's). Both decision.db and origination.db are copied
+    with sqlite backup (the source is never written). A deal whose status is already derived from its DECIDED
+    decision gets a PENDING outbox row for that very DECIDED event — a delivery whose mark a crash lost — and the
+    sweep re-delivers it: the real receiver re-reads the private decision-service's history and answers NO_CHANGE,
+    and the status of record (status, basis, decision id, changed-at, attributed-to) is byte-identical."""
+    src = os.environ.get("HELIX_OUTBOX_REAL_DATA")
+    if not src:
+        print("   NOTE: HELIX_OUTBOX_REAL_DATA not set: the real-origination re-delivery section is skipped")
+        return
+    ojar = os.environ.get("HELIX_ORIGINATION_JAR",
+                          os.path.join(ROOT, "origination-service", "target", "origination-service.jar"))
+    if not os.path.isfile(ojar):
+        check("(d-real) the origination jar exists", False, ojar)
+        return
+    data = tempfile.mkdtemp(prefix="outbox-real-")
+    try:
+        for name in ("decision.db", "origination.db"):
+            s_ = sqlite3.connect(f"file:{os.path.join(src, name)}?mode=ro", uri=True)
+            d_ = sqlite3.connect(os.path.join(data, name))
+            try:
+                s_.backup(d_)
+            finally:
+                d_.close()
+                s_.close()
+    except sqlite3.Error as e:
+        check("(d-real) decision.db and origination.db are copied from HELIX_OUTBOX_REAL_DATA", False, str(e))
+        shutil.rmtree(data, ignore_errors=True)
+        return
+    o = sqlite3.connect(os.path.join(data, "origination.db"))
+    d = sqlite3.connect(os.path.join(data, "decision.db"))
+    pick = None
+    for ref, status, basis, sdid in o.execute(
+            "select reference, status, status_basis, status_decision_id from loan_applications where status_basis ="
+            " 'LIFECYCLE' and status in ('APPROVED', 'DECLINED', 'CONDITIONALLY_APPROVED') order by id desc"):
+        lat = d.execute("select id, status from credit_decisions where application_reference = ? order by"
+                        " created_at desc, id desc limit 1", (ref,)).fetchone()
+        if lat and lat[0] == sdid and lat[1] == "DECIDED":
+            pick = (ref, sdid)
+            break
+    o.close()
+    d.close()
+    check("(d-real) the copy holds a deal whose status is derived from its latest, DECIDED decision", pick, pick)
+    if not pick:
+        return
+    ref, did = pick
+    wf = Stub(WfHandler)
+    dead = free_port()
+    dport, oport = free_port(), free_port()
+    DEC["base"] = f"http://127.0.0.1:{dport}"
+    common = {"HELIX_DATA_DIR": data, "CONFIG_SERVICE_URL": CONFIG_URL,
+              "WORKFLOW_SERVICE_URL": f"http://127.0.0.1:{wf.port}",
+              "COUNTERPARTY_SERVICE_URL": f"http://127.0.0.1:{dead}", "RISK_SERVICE_URL": f"http://127.0.0.1:{dead}",
+              "LIMIT_SERVICE_URL": f"http://127.0.0.1:{dead}", "FINEXTRACT_SERVICE_URL": f"http://127.0.0.1:{dead}"}
+    denv = dict(os.environ, SERVER_PORT=str(dport), ORIGINATION_SERVICE_URL=f"http://127.0.0.1:{oport}", **common)
+    oenv = dict(os.environ, SERVER_PORT=str(oport), DECISION_SERVICE_URL=f"http://127.0.0.1:{dport}", **common)
+    quiet = ["-Dhelix.decision.lifecycle-outbox.sweep-interval-ms=3600000"]
+    dsvc = osvc = None
+    try:
+        dsvc = Service(denv, data, "real-schema", quiet)
+        up = dsvc.wait_up()
+        dsvc.kill()
+        check("(d-real) decision-service applies V99.7.49 over the copied, populated decision.db", up, dsvc.tail())
+        if not up:
+            return
+        con = sqlite3.connect(os.path.join(data, "decision.db"), timeout=30)
+        now = int(time.time() * 1000)
+        cur = con.execute("insert into lifecycle_outbox (application_ref, target, act, event, decision_id, evidence_ref,"
+                          " status, attempts, next_attempt_at, last_attempt_at, created_at) values (?, ?, ?, ?, ?, ?,"
+                          " 'PENDING', 1, 0, ?, ?)", (ref, "ORIGINATION_LIFECYCLE", "CREDIT_DECISION_DECIDED",
+                                                      "DECIDED", did, f"decision:{did}", now - 60000, now - 60000))
+        row_id = cur.lastrowid
+        con.commit()
+        con.close()
+        osvc = Service(oenv, data, "real-origination", [], jar=ojar)
+        dsvc = Service(denv, data, "real", quiet)
+        up_o, up_d = osvc.wait_up(), dsvc.wait_up()
+        check("(d-real) a private origination-service and decision-service boot over the copy", up_o and up_d,
+              (osvc.tail() if not up_o else "") + (dsvc.tail() if not up_d else ""))
+        if not (up_o and up_d):
+            return
+        keys = ["status", "statusBasis", "statusDecisionId", "statusChangedAt", "statusAttributedTo"]
+        st0, a0, _, _ = call(osvc.base, "GET", f"/api/applications/{ref}")
+        st, sw, _, _ = sweep(dsvc.base)
+        st1, a1, _, _ = call(osvc.base, "GET", f"/api/applications/{ref}")
+        row = next((r for r in (outbox(dsvc.base, ref) or []) if r.get("id") == row_id), {})
+        print(f"   real origination re-delivery {ref} #{did}: sweep {st} {sw}; row {row.get('status')} {row.get('outcome')}")
+        check("(d-real) the sweep re-delivers the row to the REAL origination-service: DELIVERED, outcome NO_CHANGE",
+              st == 200 and row.get("status") == "DELIVERED" and str(row.get("outcome")).startswith("NO_CHANGE"),
+              (sw, row))
+        check("(d-real) the status of record is byte-identical before and after the re-delivery",
+              st0 == st1 == 200 and {k: (a0 or {}).get(k) for k in keys} == {k: (a1 or {}).get(k) for k in keys},
+              ({k: (a0 or {}).get(k) for k in keys}, {k: (a1 or {}).get(k) for k in keys}))
+    finally:
+        for s_ in (dsvc, osvc):
+            if s_ is not None:
+                s_.kill()
+        wf.down()
+        if not BAD:
+            shutil.rmtree(data, ignore_errors=True)
+
+
 if __name__ == "__main__":
     try:
         main()
+        real_receiver()
     finally:
         print(f"== {SUITE}: {OK} passed, {BAD} failed ==")
     sys.exit(1 if BAD or OK == 0 else 0)
