@@ -101,3 +101,11 @@ helix:
     # false = the pre-round behaviour: no emission, and no WITHDRAWN guard on route / decide.
     lifecycle-sync:
       enabled: ${HELIX_DECISION_LIFECYCLE_SYNC_ENABLED:true}
+      # Every emitter / guard client is BOUNDED; a timeout is FAILED(502 ...) in X-Helix-Lifecycle plus
+      # LIFECYCLE_SYNC_FAILED, never a hang and never a rollback. Defaults (ms) are in code:
+      #   origination-connect-timeout-ms 3000 / origination-read-timeout-ms 10000   (lifecycle post)
+      #   guard-connect-timeout-ms 3000 / guard-read-timeout-ms 5000                 (route / decide WITHDRAWN guard)
+      #   withdrawn-reread-connect-timeout-ms 1000 / withdrawn-reread-read-timeout-ms 3000
+      #   withdrawn-close-connect-timeout-ms 1000 / withdrawn-close-read-timeout-ms 3000
+      #     (the withdrawn callback: re-read + approval-row close answer within 8 s, inside origination's wait)
+      # Workflow evidence: helix.workflow-service.evidence-read-timeout-ms 20000 (connect-timeout-ms 3000).
