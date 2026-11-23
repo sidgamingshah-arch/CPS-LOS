@@ -676,3 +676,33 @@ Still open from the minors list: **3** (owner call on which seeded identities to
   lagging, loudly (header, `LIFECYCLE_SYNC_FAILED`, `inSync`, both reconciles), not transactionally.
 * **The suite-line PATCH no-ops** (class (a) of §7.1: `e2e_smoke`, `e2e_ai_off`, `e2e_exports_extended`,
   `e2e_rating_reports`, `e2e_reporting`) stay until P0-1e.
+
+### Lifecycle round — adversarial review and fixes (after `4c3b7d7`)
+
+A five-lens adversarial review (status forgery, engine forgery, transactions / migrations, case view + UI truth, suite
+adequacy) of the integrated round raised 35 findings; a skeptic per blocker / major reproduced each before it was
+accepted (17 of 18 survived; the one refuted — "ADMIN may type a lifecycle-owned status over a recorded decision" — is
+what plan §2.4 gate (2) specifies, and the e2e_case_view L fixture needs it while decision-service is unreadable, so only
+"ADMIN never leaves WITHDRAWN" was taken from it). Each fixing unit re-reproduced its findings first, then an independent
+verifier tried to break the fix.
+
+| Area | Closed | Suite (fails on the pre-fix jar) |
+|---|---|---|
+| Origination | A withdrawal runs the status-of-record derivation itself (an unverifiable history is 502, an unrecognised decision 409, a binding one 409 `DECIDED_CANNOT_WITHDRAW`) — it used to fail open on histories the derivation rejects. WITHDRAWN over a binding row reads `inSync=false` and reconciles as drift `WITHDRAWN_OVER_BINDING`. ADMIN never leaves WITHDRAWN and never reads an unresolvable kind as HUMAN. A lost `STATUS_MOVED` race re-derives. `COMMITTEE` counts only on a committee row. Refusals record the caller's resolved kind. | `e2e_lifecycle_hardening_origination` (36/0; 19 fail pre-fix) |
+| Workflow engine | A superseded cycle's CAD act is stale and closes nothing, and an APPROVAL-role stage is never retired NOT_RECORDED (blocker). A human hold refuses the act 409 `STAGE_BLOCKED` and a re-arm never clears it. NOT_RECORDED retires only gaps with no recorded act. A non-attributable act is `EVIDENCE_NOT_ATTRIBUTABLE` with an engine audit line, not a silent `ALREADY_EVIDENCED`. No HTTP call while the evidence transaction is open, and the master client is bounded. A 502 writes nothing. Catch-up rows close on behalf of the stage's attributed human. The owner gate runs first; an unreadable body is 400. A send-back withdraws the departed stage's row. `LIVE_GATE` without a DEC: row. A closed lifecycle's stage SLA is `CLOSED` and the sweep skips it; the gate states approvals and dissents. | `e2e_lifecycle_hardening_workflow` (50/0; 38 fail pre-fix) |
+| Emitters | Every new emitter client is bounded (LIFECYCLE-PLAN risk 5 states the bounds): a hung origination / workflow is `FAILED(502 ...)` + `LIFECYCLE_SYNC_FAILED`, never a hang, and the act stays committed. | `e2e_lifecycle_hardening_emitters` (28/0 on committed fixture rows; 23 fail pre-fix) |
+| UI | A declined / withdrawn lifecycle reads closed (no green EVIDENCED tick, no live SLA, no CURRENT stage); NOT_RECORDED stages read NOT RECORDED (warn); the gate text states approvals and dissents; the owner card and stage SLA stay loading until their read answers; the SLA due shows the time. | `case:selftest` (223/0) |
+| Suites | The decision-half write guard has its own fixture again (only the decision read can refuse); engine-side forgeries of the consequential acts are posted with exact codes and byte-identical stage rows; engine audit kinds asserted; reconcile reports' failures asserted; the migration fixture is clock-independent. | `e2e_lifecycle_coherence` (150), `e2e_deal_edit`, `e2e_lifecycle_migration` |
+
+**Still open after the review (named):**
+* **Case rules vs the decision of record (CR-01).** On a route → APPROVE → re-route → REFER history (`e2e_spread_versions`
+  §12) both server rules keep the approval of record (`/locks`, `/lifecycle`), but the UI's case rules key on the LATEST
+  decision row and show the sanction stage NOT STATED ("contradiction"). Conservative, not false; aligning the case rules
+  to quote the lifecycle verdict is the next UI unit.
+* **Engine write paths other than evidence / materialise** (advance, record, send-back, gate votes, the auto-movement sweep)
+  still read ASSIGNMENT_POOL / OOO inside their transactions; the master client is now bounded (2 s / 3 s), so the hold is
+  bounded, not removed.
+* **CAD acts bind to their cycle by time** (the case's createdAt against the stages' rearm) because a CAD case records no
+  decision id.
+* **No live positive `stagesThrough` mirror sweep** assertion (review minor 208): no fixture leaves an engine-minted stage
+  row open for the mirror to sweep.
