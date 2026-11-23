@@ -216,3 +216,24 @@ How "answers only" and "built-ins → offline fallback" are carried out (risk `A
 - **Deviation, recorded for the owner (not silent).** The legacy `POST /api/commentary/applications/{ref}/draft` stays live (e2e_smoke §39 uses it, and modules run during the regression). Its rows are woven as before, but whenever an AI CAM memo exists for the deal the proposal labels them "built-in drafter, not AI CAM", and a fresh approved AI CAM narrative supersedes them for its slot.
 - **5.8-c, single-deal proposals: closed.** `CreditProposalService`'s inline `llmNarrative` / `advisoryNarrative` no longer call a model (they return unusable, so provider-none output is byte-identical); `e2e_llm` now asserts NO model call during proposal generation in both profiles. The dead prompt code is still in the file (guarded by `INLINE_MODEL_PROSE = false`) and should be deleted with the `LlmClient` injection in a cleanup.
 - **Not done in this step (open).** The **5.8-c residual for groups**: `generateForGroup` still embeds GroupInsights' possibly model-drafted narrative into a persisted combined proposal with no confirm step. The module-side memo is a working copy: an analyst could still finalise/download it inside AI CAM; CPS imports once at READY and ignores later module edits. Section treatment lives in CPS's code default plus the optional `AICAM_SECTION_MAP` master (D-A3-style drift until it moves into AI CAM's template master). The OFFLINE branch of `scripts/e2e_aicam_memo.py` runs only when the integration gate runs it with AI CAM down.
+
+## Lifecycle round (P0-1a / P0-1b) — named open items (docs/LIFECYCLE-PLAN.md §13)
+
+The round ships a safe default for each and records the question; none is decided here.
+
+* **D-L2 — unevidenced stages behind a later human act (OPEN).** PRICING never has a recorded human act; CREDIT_PROPOSAL
+  usually does not; KYC_CDD does not when the counterparty is unverified. Options: (a) retire them `SKIPPED/NOT_RECORDED`,
+  a labelled SYSTEM retirement behind a re-fetched human act (what `run-all.sh` runs,
+  `HELIX_WORKFLOW_EVIDENCE_CATCH_UP=NOT_RECORDED`); (b) move the cursor and leave them open as listed gaps; (c) keep `OFF`,
+  the shipped default (compose): the cursor waits at the first gap with `slaBasis GAP_BEHIND_ACT` and no deal shows an
+  owner or stage SLA; (d) add an explicit human "pricing accepted" act (new scope).
+* **Withdrawal authority — the RM-owner check (OPEN).** Shipped: any HUMAN holding `application-withdraw` (RM, RM_HEAD,
+  CREDIT_OPS) may withdraw an application that has no binding decision. Correction #3 names an RM owner: should WITHDRAWN be
+  limited to the deal's owning RM (counterparty-service RM ownership), with or without RM_HEAD / CREDIT_OPS?
+* **Reconcile role (OPEN; extends the existing reconcile-role owner call).** `POST /origination/api/applications/lifecycle/
+  reconcile` and `POST /workflow/api/workflow/evidence/reconcile` accept no status and no evidence (400
+  `RECONCILE_DERIVES_STATUS` / `RECONCILE_DERIVES_EVIDENCE`) and cannot be steered; shipped, any named X-Actor may call them.
+  Should they be restricted to a SERVICE principal or a named ops role?
+* **`helix.gateway.refuse-service-principals` (documented, not built; owner call at P0-2c).** Under
+  `helix.security.mode=none` anyone can send `X-Actor: system.decision-service`; the re-read makes such a forgery a
+  reconcile, never a typed status.
