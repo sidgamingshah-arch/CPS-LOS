@@ -28,6 +28,20 @@ What it pins (each assertion fails on the pre-fix engine):
   #21  an ended lifecycle's stage SLA is CLOSED (no due date, never breached) and the SLA sweep skips it;
   #22  tracking.owner.gate carries approvals and dissents beside votesCast.
 
+Open items 302-305 (unit WF):
+  #302 no HTTP call inside ANY engine / task transaction: with ASSIGNMENT_POOL hanging, every write path that
+       reads the masters (advance, record, send-back, gate open, gate vote, the auto-movement sweep, task create /
+       fan-out / claim / assign / complete / send-back / withdraw, queue and another's inbox) answers within the
+       master client's bound while ANOTHER deal's read is served sub-second; unblock and the SLA sweep read no
+       master at all; with a healthy config the pinned snapshot is what assigns (the rows are routed, not empty);
+  #303 a CAD act binds to its case's decisionId: a case opened (late) for a superseded decision is STALE however
+       its createdAt falls, a case for the decision of record is current (also when this very act's catch-up closes
+       APPROVAL, and when the committee gate closed APPROVAL), and a case's act reads its OWN audit line;
+  #304 the system-mirror close with stagesThrough closes an engine-minted STAGE row (evidence switched off, so
+       nothing else can), on behalf of the named human, leaving the stage itself untouched; a person is 403;
+  #305 the evidence request has a total deadline (helix.workflow.evidence.deadline-ms): a slow-but-answering owner
+       that pushes it past the deadline is 502 EVIDENCE_DEADLINE with NOTHING written; under it the act applies.
+
 Jars: WF_JAR (default <repo>/workflow-service/target/workflow-service.jar) and CONFIG_JAR (default
 <repo>/config-service/target/config-service.jar).
 """
@@ -76,7 +90,7 @@ def free_port():
 
 # ------------------------------------------------------------------ the owners' stub (in-process)
 STATE = {"apps": {}, "versions": {}, "history": {}, "cad": {}, "audit": {}, "risk": {}, "cp": {},
-         "fail": [], "slowPool": 0}
+         "fail": [], "slowPool": 0, "delay": [], "packs": {}}
 LOCK = threading.Lock()
 CONFIG_BASE = None
 
@@ -100,9 +114,19 @@ class Stub(BaseHTTPRequestHandler):
         with LOCK:
             fails = list(STATE["fail"])
             slow = STATE["slowPool"]
+            delays = list(STATE["delay"])
+            packs = dict(STATE["packs"])
         for f in fails:
             if re.search(f, p):
                 return self.send(500, {"message": "stub outage on " + p})
+        for rx, secs in delays:          # a slow but ANSWERING owner (#305)
+            if re.search(rx, p):
+                time.sleep(secs)
+        jur = q.get("jurisdiction", [""])[0]
+        if p == "/api/rulepacks" and jur in packs:          # a probe lifecycle (#302 / #304)
+            return self.send(200, packs[jur])
+        if p == "/api/rulepacks/history" and jur in packs:
+            return self.send(200, [])
         if p.startswith("/api/masters/") or p.startswith("/api/rulepacks") or p.startswith("/api/governance") \
                 or p.startswith("/api/users") or p.startswith("/api/jurisdictions"):
             if "ASSIGNMENT_POOL" in p and slow:
@@ -148,7 +172,7 @@ class Stub(BaseHTTPRequestHandler):
 def stub(**kw):
     with LOCK:
         for k, v in kw.items():
-            if k in ("fail", "slowPool"):
+            if k in ("fail", "slowPool", "delay"):
                 STATE[k] = v
             else:
                 STATE[k].update(v)
@@ -248,7 +272,8 @@ def boot(name, jar, port, data, env_extra, args=()):
     env.update({"SERVER_PORT": str(port), "HELIX_DATA_DIR": data})
     env.update(env_extra)
     log = open(os.path.join(data, name + ".log"), "w")
-    p = subprocess.Popen(["java", "-jar", jar, *args], env=env, stdout=log, stderr=subprocess.STDOUT)
+    p = subprocess.Popen(["java", "-Xmx384m", "-XX:+UseSerialGC", "-jar", jar, *args], env=env, stdout=log,
+                         stderr=subprocess.STDOUT)
     PROCS.append(p)
     return p
 
@@ -273,8 +298,8 @@ def main():
             print(f"== {SUITE}: missing jar {j} ==")
             sys.exit(1)
     work = tempfile.mkdtemp(prefix="lc-hardening-wf-")
-    cp, sp, wn, wo = free_port(), free_port(), free_port(), free_port()
-    for d in ("config", "wf-nr", "wf-off"):
+    cp, sp, wn, wo, wd = free_port(), free_port(), free_port(), free_port(), free_port()
+    for d in ("config", "wf-nr", "wf-off", "wf-dis"):
         os.makedirs(os.path.join(work, d))
     CONFIG_BASE = f"http://127.0.0.1:{cp}"
     srv = ThreadingHTTPServer(("127.0.0.1", sp), Stub)
@@ -291,12 +316,32 @@ def main():
                  "--helix.workflow.auto-movement.sweep-cron=0 0 0 1 1 *"]
         boot("wf-nr", WF_JAR, wn, os.path.join(work, "wf-nr"),
              dict(up, HELIX_WORKFLOW_EVIDENCE_CATCH_UP="NOT_RECORDED"), quiet)
-        boot("wf-off", WF_JAR, wo, os.path.join(work, "wf-off"),
-             dict(up, HELIX_WORKFLOW_EVIDENCE_CATCH_UP="OFF"), quiet)
+        # The OFF engine carries a short evidence deadline (#305); its other acts answer well inside it.
+        off = boot("wf-off", WF_JAR, wo, os.path.join(work, "wf-off"),
+                   dict(up, HELIX_WORKFLOW_EVIDENCE_CATCH_UP="OFF"),
+                   quiet + [f"--helix.workflow.evidence.deadline-ms={DEADLINE_MS}"])
         if not (wait_health(wn) and wait_health(wo)):
             print(f"== {SUITE}: a private workflow-service did not start (logs under {work}) ==")
             sys.exit(1)
-        run(f"http://127.0.0.1:{wn}", f"http://127.0.0.1:{wo}")
+        stub(packs={PROBE_JUR: probe_pack(PROBE_JUR), AUTO_JUR: probe_pack(AUTO_JUR, auto=True)})
+        NRB, OFFB = f"http://127.0.0.1:{wn}", f"http://127.0.0.1:{wo}"
+        run(NRB, OFFB)
+        run302(NRB)
+        run303(NRB, OFFB)
+        run305(OFFB)
+        # #304 needs an engine whose evidence path is switched OFF: the OFF engine is retired first (at most
+        # three private JVMs at once).
+        off.terminate()
+        try:
+            off.wait(timeout=30)
+        except Exception:
+            off.kill()
+        boot("wf-dis", WF_JAR, wd, os.path.join(work, "wf-dis"),
+             dict(up, HELIX_WORKFLOW_EVIDENCE_ENABLED="false"), quiet)
+        if not wait_health(wd):
+            print(f"== {SUITE}: the evidence-disabled workflow-service did not start (logs under {work}) ==")
+            sys.exit(1)
+        run304(f"http://127.0.0.1:{wd}")
     finally:
         for p in PROCS:
             p.terminate()
@@ -648,6 +693,365 @@ def run(NR, OFF):
     check("#21 the SLA sweep skips a withdrawn lifecycle's overdue stage",
           appr.get("slaBreached") is False and v["instance"].get("slaBreached") is not True,
           f"{appr.get('slaDueAt')} {appr.get('slaBreached')} {v['instance'].get('slaBreached')}")
+
+
+# ------------------------------------------------------------------ open items 302-305 (unit WF)
+DEADLINE_MS = 4000          # the OFF engine's evidence deadline (#305); the shipped default is 15 000
+PROBE_JUR = "ZZ-WF302"      # a probe lifecycle: six ordinary stages, every one routed to analyst.queue
+AUTO_JUR = "ZZ-AUTO302"     # the same, with S0 auto-advancing at once (the auto-movement sweep)
+PROBE_SEG = "PROBE"
+SLOW = 8                    # seconds the stub holds an ASSIGNMENT_POOL read (the master client gives up at 3 s)
+WRITE_BOUND = 6.0           # a path waiting on one bounded master read answers well inside this
+READ_BOUND = 1.0            # another deal's read is never queued behind the one connection
+
+
+def probe_pack(jur, auto=False):
+    stages = []
+    for i in range(6):
+        st = {"key": f"S{i}", "label": f"Probe stage {i}", "autonomy": "C", "ai": False, "humanGate": False,
+              "slaHours": 8, "queueKey": "analyst.queue"}
+        if auto and i == 0:
+            st["autoAdvanceAfterHours"] = 0
+        stages.append(st)
+    return {"id": 9300 + len(jur), "code": "wf302_probe_" + jur.lower().replace("-", "_"), "version": 1,
+            "type": "WORKFLOW_DEFINITION", "jurisdiction": jur, "payload": {"segment": PROBE_SEG, "stages": stages}}
+
+
+def materialise(base, ref, jur=PROBE_JUR):
+    return call(base, "POST", "/api/workflow/instances",
+                {"applicationReference": ref, "jurisdiction": jur, "segment": PROBE_SEG}, actor="credit.officer")
+
+
+def stage_of(v, key):
+    for s in (v or {}).get("stages") or []:
+        if s["stageKey"] == key:
+            return s
+    return {}
+
+
+def stage_rows(base, ref, key):
+    return [t for t in tasks_of(base, ref) if t.get("taskType") == "STAGE_" + key]
+
+
+def open_rows(base, ref, key):
+    return [t for t in stage_rows(base, ref, key) if t.get("status") in ("OPEN", "ASSIGNED")]
+
+
+def under_slow_pool(base, label, fn, other_ref, expect=None):
+    """Run fn() while ASSIGNMENT_POOL hangs, and meanwhile read ANOTHER deal. Returns fn's (status, body)."""
+    res = {}
+
+    def work():
+        t0 = time.time()
+        try:
+            res["r"] = fn()
+        except Exception as e:  # a client-side timeout: the bound was not kept
+            res["r"] = ("EXC", str(e))
+        res["secs"] = time.time() - t0
+
+    stub(slowPool=SLOW)
+    try:
+        th = threading.Thread(target=work)
+        th.start()
+        time.sleep(0.5)
+        t0 = time.time()
+        st_g, _ = call(base, "GET", f"/api/workflow/instances/{other_ref}", timeout=30)
+        g = time.time() - t0
+        th.join(60)
+    finally:
+        stub(slowPool=0)
+    st_w, body = res.get("r", ("?", None))
+    secs = res.get("secs", 99.0)
+    check(f"#302 {label}: another deal's read is served while it runs (sub-second)",
+          st_g == 200 and g < READ_BOUND, f"read {st_g} {g:.2f}s; the path {st_w} {secs:.2f}s")
+    ok = isinstance(st_w, int) and st_w < 500 and (expect is None or st_w == expect)
+    check(f"#302 {label}: it answers within the master client's bound", ok and secs < WRITE_BOUND,
+          f"{st_w} {secs:.2f}s {str(body)[:300]}")
+    return st_w, body
+
+
+def run302(NR):
+    print("== #302 no HTTP call inside any engine or task transaction (ASSIGNMENT_POOL hangs) ==")
+    other = f"HX302O-{SUF}"
+    st, b = materialise(NR, other)
+    check("#302 setup: a probe lifecycle (every stage routed to a queue) materialises", st == 200, f"{st} {b}")
+    a = f"HX302A-{SUF}"
+    materialise(NR, a)
+    under_slow_pool(NR, "advance", lambda: call(NR, "POST", f"/api/workflow/instances/{a}/advance",
+                                               {"stageKey": "S0", "note": "probe"}, actor="credit.officer"),
+                    other, expect=200)
+    under_slow_pool(NR, "record", lambda: call(NR, "POST", f"/api/workflow/instances/{a}/stages/S1/record",
+                                              {"note": "probe"}, actor="credit.officer"), other, expect=200)
+    under_slow_pool(NR, "send-back", lambda: call(NR, "POST", f"/api/workflow/instances/{a}/send-back",
+                                                 {"toStageKey": "S0", "note": "probe rework"}, actor="credit.officer"),
+                    other, expect=200)
+    g = f"HX302G-{SUF}"
+    materialise(NR, g)
+    under_slow_pool(NR, "approval gate open", lambda: call(
+        NR, "POST", f"/api/workflow/instances/{g}/approval-gates",
+        {"stageKey": "S2", "quorum": 1, "excludedActor": "credit.ops", "note": "probe"}, actor="credit.officer"),
+        other, expect=200)
+    under_slow_pool(NR, "approval vote meeting the quorum", lambda: call(
+        NR, "POST", f"/api/workflow/instances/{g}/approval-gates/S2/record",
+        {"outcome": "APPROVE", "rationale": "probe"}, actor="cro"), other, expect=200)
+    c = f"HX302C-{SUF}"
+    materialise(NR, c)
+    st, b = call(NR, "POST", f"/api/workflow/instances/{c}/stages/S0/block", {"reason": "probe hold"},
+                 actor="credit.officer")
+    check("#302 setup: S0 is BLOCKED by a human", st == 200 and isinstance(b, dict) and b.get("status") == "BLOCKED",
+          f"{st} {b}")
+    under_slow_pool(NR, "unblock (reads no master)", lambda: call(
+        NR, "POST", f"/api/workflow/instances/{c}/stages/S0/unblock", None, actor="credit.officer"), other, expect=200)
+    under_slow_pool(NR, "SLA sweep (reads no master)", lambda: call(
+        NR, "POST", "/api/workflow/sla-sweep", None, actor="engine.workflow"), other, expect=200)
+    d = f"HX302D-{SUF}"
+    st, b = materialise(NR, d, AUTO_JUR)
+    check("#302 setup: an auto-advancing probe lifecycle materialises", st == 200, f"{st} {b}")
+    time.sleep(0.05)
+    under_slow_pool(NR, "auto-movement sweep", lambda: call(
+        NR, "POST", "/api/workflow/auto-movement/sweep", None, actor="engine.workflow"), other, expect=200)
+    v = view(NR, d)
+    check("#302 the sweep auto-advanced S0 and entered S1",
+          stage_of(v, "S0").get("status") == "COMPLETE" and stage_of(v, "S1").get("status") == "IN_PROGRESS",
+          [(s["stageKey"], s["status"]) for s in (v or {}).get("stages", [])][:3])
+
+    tk = f"P302-{SUF}"
+
+    def mk(dedupe, queue="probe.queue", assignee=None, task_type="PROBE"):
+        return call(NR, "POST", "/api/tasks", {"subjectType": "Probe302", "subjectRef": tk, "taskType": task_type,
+                                               "queueKey": queue, "assignee": assignee, "dedupeKey": dedupe},
+                    actor="credit.ops")
+
+    under_slow_pool(NR, "task create", lambda: mk("c1", queue="analyst.queue"), other, expect=200)
+    under_slow_pool(NR, "task fan-out", lambda: call(
+        NR, "POST", "/api/tasks/fanout",
+        {"subjectType": "Probe302", "subjectRef": tk, "taskType": "PROBE_FAN", "joinPolicy": "ALL",
+         "members": [{"queueKey": "analyst.queue"}, {"queueKey": "cad.queue"}]}, actor="credit.ops"),
+        other, expect=200)
+    st, t1 = mk("open1")   # probe.queue has no pool: the task sits OPEN, unassigned
+    ref1 = t1.get("taskRef") if isinstance(t1, dict) else None
+    check("#302 setup: an OPEN task on a pool-less queue", st == 200 and t1.get("status") == "OPEN", f"{st} {t1}")
+    under_slow_pool(NR, "task claim", lambda: call(NR, "POST", f"/api/tasks/{ref1}/claim", None,
+                                                  actor="analyst.user"), other)
+    under_slow_pool(NR, "task assign", lambda: call(NR, "POST", f"/api/tasks/{ref1}/assign",
+                                                   {"assignee": "analyst.user", "reason": "probe"},
+                                                   actor="credit.ops"), other)
+    under_slow_pool(NR, "task complete", lambda: call(NR, "POST", f"/api/tasks/{ref1}/complete", {"note": "probe"},
+                                                     actor="analyst.user"), other)
+    under_slow_pool(NR, "task send-back", lambda: call(NR, "POST", f"/api/tasks/{ref1}/send-back",
+                                                      {"note": "probe"}, actor="analyst.user"), other)
+    st, t2 = mk("w1", assignee="probe.assignee")
+    ref2 = t2.get("taskRef") if isinstance(t2, dict) else None
+    under_slow_pool(NR, "another's inbox", lambda: call(NR, "GET", "/api/tasks/inbox?assignee=probe.assignee",
+                                                       actor="credit.ops"), other)
+    under_slow_pool(NR, "queue read", lambda: call(NR, "GET", "/api/tasks/queue/probe.queue", actor="credit.ops"),
+                    other)
+    under_slow_pool(NR, "task withdraw", lambda: call(NR, "POST", f"/api/tasks/{ref2}/withdraw", {"note": "probe"},
+                                                     actor="credit.ops"), other, expect=200)
+
+    print("== #302 with a healthy config the pinned snapshot is what routes (never an empty read) ==")
+    h = f"HX302H-{SUF}"
+    materialise(NR, h)
+    st, b = call(NR, "POST", f"/api/workflow/instances/{h}/advance", {"stageKey": "S0"}, actor="credit.officer")
+    rows = open_rows(NR, h, "S1")
+    check("#302 advance: the entered stage's row is assigned from its pool (analyst.queue -> analyst.user)",
+          st == 200 and len(rows) == 1 and rows[0].get("assignee") == "analyst.user",
+          f"{st} {[(t.get('status'), t.get('assignee')) for t in rows]}")
+    st, b = call(NR, "POST", f"/api/workflow/instances/{h}/stages/S1/record", {}, actor="credit.officer")
+    rows = open_rows(NR, h, "S2")
+    check("#302 record: the next stage's row is assigned from its pool",
+          st == 200 and len(rows) == 1 and rows[0].get("assignee") == "analyst.user",
+          f"{st} {[(t.get('status'), t.get('assignee')) for t in rows]}")
+    st, b = call(NR, "POST", f"/api/workflow/instances/{h}/send-back", {"toStageKey": "S1", "note": "rework"},
+                 actor="credit.officer")
+    rows = open_rows(NR, h, "S1")
+    check("#302 send-back: the re-entered stage's fresh row is assigned from its pool",
+          st == 200 and len(rows) == 1 and rows[0].get("assignee") == "analyst.user",
+          f"{st} {[(t.get('status'), t.get('assignee')) for t in rows]}")
+    st, tA = mk("h1", queue="analyst.queue", task_type="PROBE_H")
+    check("#302 task create: auto-assigned from the pool", st == 200 and tA.get("assignee") == "analyst.user", tA)
+    refA = tA.get("taskRef") if isinstance(tA, dict) else None
+    st, b = call(NR, "POST", f"/api/tasks/{refA}/assign", {"assignee": "", "reason": "back to the queue"},
+                 actor="credit.ops")
+    check("#302 task assign: the pool's supervisor may release it", st == 200 and b.get("status") == "OPEN",
+          f"{st} {b}")
+    st, b = call(NR, "POST", f"/api/tasks/{refA}/claim", None, actor="analyst.user")
+    check("#302 task claim: the pool's member may claim it",
+          st == 200 and b.get("status") == "ASSIGNED" and b.get("assignee") == "analyst.user", f"{st} {b}")
+    st, b = call(NR, "GET", "/api/tasks/inbox?assignee=analyst.user", actor="credit.ops")
+    check("#302 inbox: the pool's supervisor may read its member's inbox",
+          st == 200 and any(t.get("taskRef") == refA for t in b), f"{st} {str(b)[:200]}")
+    st, b = call(NR, "GET", "/api/tasks/queue/analyst.queue", actor="credit.ops")
+    check("#302 queue: the pool's supervisor may read the queue", st == 200 and isinstance(b, list), f"{st} {b}")
+    st, b = call(NR, "POST", f"/api/tasks/{refA}/complete", {"note": "done"}, actor="analyst.user")
+    st_t, t = call(NR, "GET", f"/api/tasks/{refA}")
+    check("#302 complete: the assignee completes it", st == 200 and t.get("status") == "COMPLETED", f"{st} {b} {t}")
+
+
+def cad_case(i, status, created, decision_id=None):
+    c = {"id": i, "status": status, "createdAt": created}
+    if decision_id is not None:
+        c["decisionId"] = decision_id
+    return c
+
+
+def cad_line(et, at, case_id=None, decision_id=None, actor="cad.checker"):
+    e = {"eventType": et, "occurredAt": at, "actor": actor}
+    if case_id is not None:
+        e["detail"] = {"caseId": case_id, "decisionId": decision_id}
+    return e
+
+
+def run303(NR, OFF):
+    print("== #303 a CAD act binds to its case's decisionId ==")
+    for base, tag in ((NR, "NR"), (OFF, "OFF")):
+        r = f"HX303A{tag[0]}-{SUF}"
+        good(r)
+        ev(base, r, "CREDIT_DECISION_ROUTED", "decision:1")
+        stub(history={r: [APPROVED_1]})
+        ev(base, r, "CREDIT_DECISION_DECIDED", "decision:1")
+        stub(history={r: [APPROVED_1, dec(2, "PENDING_APPROVAL", created="2026-11-08T09:00:00Z")]})
+        st_r, b_r = ev(base, r, "CREDIT_DECISION_ROUTED", "decision:2")
+        # The case for decision #1 was opened LATE — after the re-route — so its createdAt does not predate the
+        # re-arm: the time rule cannot see that it belongs to the superseded decision.
+        stub(cad={r: [cad_case(61, "COMPLETED", "2026-11-09T10:00:00Z", 1)]},
+             audit={r: [cad_line("CAD_COMPLETED", "2026-11-10T09:00:00Z", 61, 1)]})
+        st, b = ev(base, r, "CAD_COMPLETED", "cad:61")
+        docs = by_role(view(base, r), "DOCUMENTATION")
+        check(f"#303 {tag} setup: the re-route to decision #2 is recorded", st_r == 200, f"{st_r} {b_r}")
+        check(f"#303 {tag}: a case opened after the re-route FOR superseded decision #1 is STALE_EVIDENCE",
+              st == 200 and b.get("outcome") == "STALE_EVIDENCE", f"{st} {b}")
+        check(f"#303 {tag}: DOCUMENTATION is not closed by it", docs["status"] != "COMPLETE",
+              f"{docs['status']} {docs.get('evidenceRef')}")
+        lines = [e for e in audit_of(base, r) if e.get("eventType") == "WORKFLOW_EVIDENCE_STALE"
+                 and (e.get("detail") or {}).get("evidenceRef") == "cad:61"]
+        check(f"#303 {tag}: the stale line records the case's decision binding",
+              lines and lines[-1]["detail"].get("cycleDecisionId") == "1", [e.get("detail") for e in lines])
+
+    r = f"HX303AN-{SUF}"
+    d2 = dec(2, "DECIDED", "APPROVE", decided_by="credit.officer", created="2026-11-08T09:00:00Z",
+             decided="2026-11-09T08:00:00Z")
+    stub(history={r: [APPROVED_1, d2]})
+    st, b = ev(NR, r, "CREDIT_DECISION_DECIDED", "decision:2")
+    appr = by_role(view(NR, r), "APPROVAL")
+    check("#303 setup: decision #2 closes APPROVAL (its decision of record is decision:2)",
+          st == 200 and appr["status"] == "COMPLETE" and appr.get("evidenceRef") == "decision:2",
+          f"{st} {b} {appr['status']} {appr.get('evidenceRef')}")
+    stub(cad={r: [cad_case(61, "COMPLETED", "2026-11-09T10:00:00Z", 1),
+                  cad_case(63, "COMPLETED", "2026-11-09T12:00:00Z", 2)]},
+         audit={r: [cad_line("CAD_COMPLETED", "2026-11-10T09:00:00Z", 61, 1),
+                    cad_line("CAD_COMPLETED", "2026-11-11T09:00:00Z", 63, 2),
+                    cad_line("CAD_COMPLETED", "2026-11-12T09:00:00Z", 66, 2)]})
+    st, b = ev(NR, r, "CAD_COMPLETED", "cad:61")
+    docs = by_role(view(NR, r), "DOCUMENTATION")
+    check("#303: the superseded decision's case stays STALE once decision #2 is of record",
+          st == 200 and b.get("outcome") == "STALE_EVIDENCE" and docs["status"] != "COMPLETE",
+          f"{st} {b} {docs['status']}")
+    st, b = ev(NR, r, "CAD_COMPLETED", "cad:63")
+    docs = by_role(view(NR, r), "DOCUMENTATION")
+    check("#303: the case of the decision of record (#2) is EVIDENCED and closes DOCUMENTATION",
+          st == 200 and b.get("outcome") == "EVIDENCED" and docs["status"] == "COMPLETE"
+          and docs.get("evidenceRef") == "cad:63", f"{st} {b} {docs['status']} {docs.get('evidenceRef')}")
+    check("#303: the case's act reads its OWN audit line (case 63's, not a later line of case 66)",
+          isinstance(b, dict) and str(b.get("occurredAt", "")).startswith("2026-11-11"), b.get("occurredAt")
+          if isinstance(b, dict) else b)
+
+    r = f"HX303D-{SUF}"
+    good(r)
+    stub(history={r: [APPROVED_1]}, cad={r: [cad_case(64, "COMPLETED", "2026-11-07T10:00:00Z", 1)]},
+         audit={r: [cad_line("CAD_COMPLETED", "2026-11-08T09:00:00Z", 64, 1)]})
+    st, b = ev(NR, r, "CAD_COMPLETED", "cad:64")
+    v = view(NR, r) if st == 200 else None
+    appr, docs = (by_role(v, "APPROVAL"), by_role(v, "DOCUMENTATION")) if v else ({}, {})
+    check("#303: as the FIRST act, its own catch-up closes APPROVAL with decision #1, so the case bound to #1 is"
+          " current", st == 200 and b.get("outcome") == "EVIDENCED" and appr.get("evidenceRef") == "decision:1"
+          and docs.get("status") == "COMPLETE", f"{st} {b} {appr.get('evidenceRef')} {docs.get('status')}")
+
+    r = f"HX303E-{SUF}"
+    good(r)
+    ev(NR, r, "CREDIT_DECISION_ROUTED", "decision:1")
+    ak = by_role(view(NR, r), "APPROVAL")["stageKey"]
+    st1, _ = call(NR, "POST", f"/api/workflow/instances/{r}/approval-gates",
+                  {"stageKey": ak, "quorum": 1, "excludedActor": "credit.ops", "note": "convened"},
+                  actor="credit.officer")
+    st2, _ = call(NR, "POST", f"/api/workflow/instances/{r}/approval-gates/{ak}/record",
+                  {"outcome": "APPROVE", "rationale": "sanctioned"}, actor="cro")
+    appr = by_role(view(NR, r), "APPROVAL")
+    check("#303 setup: the committee gate's vote closes APPROVAL (basis GATE, no decision reference)",
+          st1 == 200 and st2 == 200 and appr["status"] == "COMPLETE" and appr.get("completionBasis") == "GATE",
+          f"{st1} {st2} {appr['status']} {appr.get('completionBasis')}")
+    stub(history={r: [APPROVED_1]})
+    ev(NR, r, "CREDIT_DECISION_DECIDED", "decision:1")
+    stub(cad={r: [cad_case(65, "COMPLETED", "2026-11-07T10:00:00Z", 1)]},
+         audit={r: [cad_line("CAD_COMPLETED", "2026-11-08T09:00:00Z", 65, 1)]})
+    st, b = ev(NR, r, "CAD_COMPLETED", "cad:65")
+    docs = by_role(view(NR, r), "DOCUMENTATION")
+    check("#303: APPROVAL closed by the gate (no decision ref) keeps the time rule: the case is current",
+          st == 200 and b.get("outcome") == "EVIDENCED" and docs["status"] == "COMPLETE", f"{st} {b} {docs['status']}")
+
+
+def run305(OFF):
+    print("== #305 the evidence request's total deadline: past it, 502 with nothing written ==")
+    r = f"HX305-{SUF}"
+    good(r)
+    stub(delay=[(r"^/api/risk/", 2.6), (r"^/api/counterparties/", 2.6)])
+    t0 = time.time()
+    st, b = ev(OFF, r, "CREDIT_DECISION_ROUTED", "decision:1")
+    secs = time.time() - t0
+    stub(delay=[])
+    check(f"#305 a slow-but-answering owner past the {DEADLINE_MS} ms deadline is 502 EVIDENCE_DEADLINE",
+          st == 502 and "EVIDENCE_DEADLINE" in msg(b), f"{st} {b} {secs:.1f}s")
+    st_v, _ = call(OFF, "GET", f"/api/workflow/instances/{r}")
+    check("#305 nothing was written: no instance", st_v == 404, st_v)
+    check("#305 nothing was written: no stage row", tasks_of(OFF, r) == [], tasks_of(OFF, r))
+    check("#305 nothing was written: no audit line for the deal", audit_of(OFF, r) == [],
+          [e.get("eventType") for e in audit_of(OFF, r)])
+    stub(delay=[(r"^/api/risk/", 1.0)])
+    st, b = ev(OFF, r, "CREDIT_DECISION_ROUTED", "decision:1")
+    stub(delay=[])
+    check("#305 a slow owner inside the deadline still has the act applied",
+          st == 200 and b.get("outcome") == "EVIDENCED", f"{st} {b}")
+
+
+def run304(DIS):
+    print("== #304 the system-mirror close with stagesThrough closes an engine-minted STAGE row ==")
+    r = f"HX304-{SUF}"
+    st, b = materialise(DIS, r)
+    rows = open_rows(DIS, r, "S0")
+    check("#304 setup: materialising mints one open engine STAGE_S0 row",
+          st == 200 and len(rows) == 1 and (rows[0].get("payload") or {}).get("source") == "WORKFLOW_STAGE_ENTRY",
+          f"{st} {[(t.get('status'), (t.get('payload') or {}).get('source')) for t in rows]}")
+    row = rows[0]["taskRef"] if rows else None
+    st, b = ev(DIS, r, "CREDIT_DECISION_ROUTED", "decision:1")
+    check("#304 setup: the evidence path is switched off here, so nothing else can close the row",
+          st == 409 and "EVIDENCE_DISABLED" in msg(b), f"{st} {b}")
+    st, m = call(DIS, "POST", "/api/tasks",
+                 {"subjectType": "CreditDecision", "subjectRef": r, "taskType": "CREDIT_DECISION_APPROVAL",
+                  "queueKey": "approval.queue", "dedupeKey": "DEC:1",
+                  "payload": {"decisionId": 1, "mirroredBy": DEC}}, actor=DEC)
+    check("#304 setup: decision-service's own approval mirror exists (as TaskClient opens it)",
+          st == 200 and isinstance(m, dict) and m.get("taskRef"), f"{st} {m}")
+    close = {"subjectType": "CreditDecision", "subjectRef": r, "taskType": "CREDIT_DECISION_APPROVAL",
+             "dedupeKey": "DEC:1", "onBehalfOf": "credit.officer", "domainAct": "CREDIT_DECISION_DECIDED",
+             "note": "decision #1 APPROVE", "stagesThrough": "S0"}
+    st, b = call(DIS, "POST", "/api/tasks/mirror/close", close, actor="credit.officer")
+    still = [t for t in stage_rows(DIS, r, "S0") if t.get("taskRef") == row]
+    check("#304 a person posting the system-mirror close is 403 and the row stays open",
+          st == 403 and still and still[0].get("status") in ("OPEN", "ASSIGNED"),
+          f"{st} {[t.get('status') for t in still]}")
+    st, b = call(DIS, "POST", "/api/tasks/mirror/close", close, actor=DEC)
+    swept = [t.get("taskRef") for t in (b.get("stageRowsClosed") or [])] if isinstance(b, dict) else []
+    check("#304 the SERVICE close with stagesThrough names the engine row in stageRowsClosed",
+          st == 200 and row is not None and row in swept, f"{st} {str(b)[:400]}")
+    check("#304 the decision's own mirror closed with it", isinstance(b, dict) and b.get("outcome") == "COMPLETED",
+          b.get("outcome") if isinstance(b, dict) else b)
+    t = next((x for x in stage_rows(DIS, r, "S0") if x.get("taskRef") == row), {})
+    p = t.get("payload") or {}
+    check("#304 the row reads COMPLETED on behalf of the named human, closed by the service on the mirror path",
+          t.get("status") == "COMPLETED" and p.get("onBehalfOf") == "credit.officer" and p.get("completedBy") == DEC
+          and p.get("completionPath") == "SYSTEM_MIRROR", f"{t.get('status')} {p}")
+    check("#304 the engine's stage itself is untouched (the row is the queue's view of it)",
+          stage_of(view(DIS, r), "S0").get("status") == "IN_PROGRESS", stage_of(view(DIS, r), "S0").get("status"))
 
 
 if __name__ == "__main__":
