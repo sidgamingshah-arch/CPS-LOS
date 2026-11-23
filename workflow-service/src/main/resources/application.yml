@@ -89,6 +89,9 @@ helix:
       # 502 EVIDENCE_DEADLINE with nothing written, so a poster whose own read bound is above it (helix-common
       # WorkflowClient: 20 s) never reports FAILED an act the engine then applies. Keep it below that bound.
       deadline-ms: ${HELIX_WORKFLOW_EVIDENCE_DEADLINE_MS:15000}
+      # OWNER CALL (opt-in). Comma-separated roles one of which the caller of POST /evidence/reconcile must hold
+      # (ACTOR_ROLE directory, fail-closed: an outage refuses). Empty (default) = any named X-Actor, as before.
+      reconcile-roles: ${HELIX_WORKFLOW_EVIDENCE_RECONCILE_ROLES:}
     sla-sweep-cron: "0 */5 * * * *"   # every 5 minutes
     auto-movement:
       # Generalized config-driven case movement (auto-advance / auto-lapse). Safe to leave ON:

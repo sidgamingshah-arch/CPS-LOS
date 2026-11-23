@@ -42,6 +42,19 @@ Open items 302-305 (unit WF):
   #305 the evidence request has a total deadline (helix.workflow.evidence.deadline-ms): a slow-but-answering owner
        that pushes it past the deadline is 502 EVIDENCE_DEADLINE with NOTHING written; under it the act applies.
 
+Open items 406-407 (unit COMMON), on two more private engines with a long directory TTL (600 s) so that only an
+invalidate can make the directory re-read; the stub can take config-service's RBAC reads (ACTOR_ROLE, ACTION_ROLE,
+GOVERNANCE_POSTURE) DOWN after they were read once:
+  #406 helix.rbac.invalidate-keeps-stale (opt-in, default false). An unknown actor on the requireRole path makes the
+       engine invalidate and re-read; during the outage: at the DEFAULT the directory is dropped, so a later KNOWN
+       actor is denied by the fail-closed posture (403 FAIL-CLOSED, as today); with the flag ON the snapshot is only
+       expired, the failed refresh serves the stale copy, the known actor is still served (200) and the unknown
+       actor is refused by its missing role (not by the posture). The posture view reports the setting, and with
+       config-service back an invalidate still forces the refresh (a revoked role is refused at once);
+  #407 helix.workflow.evidence.reconcile-roles (opt-in, default empty = any named X-Actor). Unset: an actor with no
+       role reconciles (200). Set: a caller without one of the roles is 403 RECONCILE_ROLE_REQUIRED naming them, a
+       holder reconciles (200), and a directory outage fails CLOSED (403) for the holder too.
+
 Jars: WF_JAR (default <repo>/workflow-service/target/workflow-service.jar) and CONFIG_JAR (default
 <repo>/config-service/target/config-service.jar).
 """
@@ -91,7 +104,11 @@ def free_port():
 
 # ------------------------------------------------------------------ the owners' stub (in-process)
 STATE = {"apps": {}, "versions": {}, "history": {}, "cad": {}, "audit": {}, "risk": {}, "cp": {},
-         "fail": [], "slowPool": 0, "slowRole": 0, "delay": [], "packs": {}}
+         "fail": [], "slowPool": 0, "slowRole": 0, "delay": [], "packs": {},
+         "rbacDown": False, "actorRoles": {}, "rbacHits": 0}
+# #406 / #407: config-service's RBAC reads the stub can take DOWN (503), and an ACTOR_ROLE overlay it serves on top of
+# the private config-service's seeded directory (recordKey -> roles).
+RBAC_READS = ("/api/masters/ACTOR_ROLE", "/api/masters/ACTION_ROLE", "/api/masters/GOVERNANCE_POSTURE")
 LOCK = threading.Lock()
 CONFIG_BASE = None
 
@@ -118,6 +135,12 @@ class Stub(BaseHTTPRequestHandler):
             slow_role = STATE["slowRole"]
             delays = list(STATE["delay"])
             packs = dict(STATE["packs"])
+            rbac_down = STATE["rbacDown"]
+            overlay = dict(STATE["actorRoles"])
+            if p in RBAC_READS:
+                STATE["rbacHits"] += 1
+        if p in RBAC_READS and rbac_down:                  # config-service down for the directory (#406 / #407)
+            return self.send(503, {"message": "stub: config-service unreachable for " + p})
         for f in fails:
             if re.search(f, p):
                 return self.send(500, {"message": "stub outage on " + p})
@@ -137,7 +160,13 @@ class Stub(BaseHTTPRequestHandler):
                 time.sleep(slow_role)
             try:
                 with urllib.request.urlopen(CONFIG_BASE + self.path, timeout=30) as r:
-                    return self.send(r.status, raw=r.read())
+                    body = r.read()
+                    if p == "/api/masters/ACTOR_ROLE" and overlay and r.status == 200:
+                        recs = [x for x in json.loads(body) if x.get("recordKey") not in overlay]
+                        recs += [{"recordKey": k, "payload": {"roles": v}, "status": "ACTIVE"}
+                                 for k, v in overlay.items()]
+                        body = json.dumps(recs).encode()
+                    return self.send(r.status, raw=body)
             except urllib.error.HTTPError as e:
                 return self.send(e.code, raw=e.read())
             except Exception as e:  # broken pipe after a client timeout, etc.
@@ -180,7 +209,7 @@ class Stub(BaseHTTPRequestHandler):
 def stub(**kw):
     with LOCK:
         for k, v in kw.items():
-            if k in ("fail", "slowPool", "slowRole", "delay"):
+            if k in ("fail", "slowPool", "slowRole", "delay", "rbacDown"):
                 STATE[k] = v
             else:
                 STATE[k].update(v)
@@ -286,6 +315,15 @@ def boot(name, jar, port, data, env_extra, args=()):
     return p
 
 
+def retire(p):
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(timeout=30)
+        except Exception:
+            p.kill()
+
+
 def wait_health(port, secs=180):
     t0 = time.time()
     while time.time() - t0 < secs:
@@ -297,6 +335,185 @@ def wait_health(port, secs=180):
             pass
         time.sleep(1)
     return False
+
+
+# ------------------------------------------------------------------ open items 406-407 (unit COMMON)
+K406 = f"wf406.known.{SUF}"      # holds CREDIT_OFFICER (a WORKFLOW_ADVANCE role) through the stub's overlay
+G406 = f"wf406.ghost.{SUF}"      # the directory holds no record for it: requireRole invalidates and re-reads
+H407 = f"wf407.head.{SUF}"       # holds CREDIT_HEAD: the reconcile role the gated engine is configured with
+O407 = f"wf407.officer.{SUF}"    # a named actor holding CREDIT_OFFICER only
+RECONCILE_ROLE = "CREDIT_HEAD"
+LONG_TTL = ["--helix.rbac.cache-ttl-seconds=600"]   # only an invalidate makes the directory re-read
+
+
+def blk(base, ref, actor, stage="S5"):
+    return call(base, "POST", f"/api/workflow/instances/{ref}/stages/{stage}/block",
+                {"reason": "#406 directory probe"}, actor)
+
+
+def unblk(base, ref, actor, stage="S5"):
+    return call(base, "POST", f"/api/workflow/instances/{ref}/stages/{stage}/unblock", None, actor)
+
+
+def posture(base):
+    st, p = call(base, "GET", "/api/governance/rbac/posture")
+    return p if st == 200 and isinstance(p, dict) else {}
+
+
+def reconcile(base, ref, actor):
+    return call(base, "POST", f"/api/workflow/evidence/reconcile?ref={ref}", {}, actor)
+
+
+def fail_closed_posture(st, b):
+    return st == 403 and "FAIL-CLOSED" in msg(b).upper()
+
+
+def role_refusal(st, b):
+    return st == 403 and "does not hold a role" in msg(b) and "FAIL-CLOSED" not in msg(b).upper()
+
+
+def must_invalidate(base):
+    st, b = call(base, "POST", "/api/governance/rbac/cache/invalidate", None, "config.admin")
+    check(f"cache invalidate on {base}", st == 200 and (b or {}).get("invalidated") is True, f"{st} {b}")
+
+
+def run406(DEF, KS):
+    """DEF: shipped defaults (+ reconcile-roles set, #407); KS: helix.rbac.invalidate-keeps-stale=true."""
+    print("== #406 an unknown actor's re-read during a config outage: the directory across the invalidate ==")
+    stub(actorRoles={K406: ["CREDIT_OFFICER"], H407: [RECONCILE_ROLE], O407: ["CREDIT_OFFICER"]}, rbacDown=False)
+    refs = {}
+    for name, base in (("default", DEF), ("keeps-stale", KS)):
+        r = f"HX406{name[0].upper()}-{SUF}"
+        refs[name] = r
+        st, b = materialise(base, r)
+        check(f"#406 setup ({name}): the probe deal's lifecycle materialises", st == 200, f"{st} {b}")
+        st, b = blk(base, r, K406)
+        check(f"#406 setup ({name}): {K406} blocks S5 with config-service healthy (the directory's one read)",
+              st == 200 and (b or {}).get("status") == "BLOCKED", f"{st} {str(b)[:300]}")
+    pd, pk = posture(DEF), posture(KS)
+    check("#406 the posture view reports the owner's setting: invalidateKeepsStale false at the default",
+          pd.get("invalidateKeepsStale") is False, str(pd))
+    check("#406 ...and true where helix.rbac.invalidate-keeps-stale=true", pk.get("invalidateKeepsStale") is True,
+          str(pk))
+    check("#406 both engines read the governed FAIL-CLOSED posture with the directory (source MASTER)",
+          pd.get("failClosed") is True and pk.get("failClosed") is True and pd.get("source") == "MASTER"
+          and pk.get("source") == "MASTER", f"{pd} {pk}")
+
+    stub(rbacDown=True)               # config-service goes DOWN for the directory after that first read
+    for name, base in (("default", DEF), ("keeps-stale", KS)):
+        st, b = unblk(base, refs[name], K406)
+        check(f"#406 control ({name}): during the outage, before any invalidate, {K406} is served from the cached"
+              " snapshot (the TTL is long) -> unblock 200", st == 200 and (b or {}).get("status") != "BLOCKED",
+              f"{st} {str(b)[:300]}")
+
+    with LOCK:
+        h0 = STATE["rbacHits"]
+    st, b = blk(DEF, refs["default"], G406)
+    with LOCK:
+        h1 = STATE["rbacHits"]
+    check("#406 default: the unknown actor's invalidate + re-read finds config-service down -> 403 by the"
+          " FAIL-CLOSED posture", fail_closed_posture(st, b), f"{st} {str(b)[:300]}")
+    check("#406 default: ...the invalidate made the directory re-read (the stub saw the attempt)", h1 > h0,
+          f"{h0} -> {h1}")
+    st, b = blk(DEF, refs["default"], K406)
+    check("#406 default (today's behaviour, unchanged): the dropped snapshot leaves a LATER known actor to the"
+          " posture alone -> 403 FAIL-CLOSED", fail_closed_posture(st, b), f"{st} {str(b)[:300]}")
+
+    with LOCK:
+        h0 = STATE["rbacHits"]
+    st, b = blk(KS, refs["keeps-stale"], G406)
+    with LOCK:
+        h1 = STATE["rbacHits"]
+    check("#406 keeps-stale: the unknown actor is STILL refused, by its missing role in the stale directory"
+          " (403 'does not hold a role'), not waved through", role_refusal(st, b), f"{st} {str(b)[:300]}")
+    check("#406 keeps-stale: ...the invalidate EXPIRED the snapshot, so it still forced a refresh (the stub saw"
+          " the attempt)", h1 > h0, f"{h0} -> {h1}")
+    st, b = blk(KS, refs["keeps-stale"], K406)
+    check("#406 keeps-stale: the failed refresh keeps serving the stale snapshot, so the LATER known actor is"
+          " still served -> block 200", st == 200 and (b or {}).get("status") == "BLOCKED", f"{st} {str(b)[:300]}")
+    pk = posture(KS)
+    check("#406 keeps-stale: the posture view shows the directory is being served STALE (refresh failed)",
+          pk.get("directoryServedStale") is True and pk.get("invalidateKeepsStale") is True, str(pk))
+    st, b = blk(KS, refs["keeps-stale"], G406, stage="S4")
+    check("#406 keeps-stale: the unknown actor stays refused on a second try (403 by role)", role_refusal(st, b),
+          f"{st} {str(b)[:300]}")
+    return refs
+
+
+def run407(DEF, KS, refs):
+    """DEF carries helix.workflow.evidence.reconcile-roles=CREDIT_HEAD; KS leaves it unset (the default)."""
+    print("== #407 helix.workflow.evidence.reconcile-roles: the reconcile caller's role (opt-in) ==")
+    stub(rbacDown=False)
+    st, b = reconcile(KS, refs["keeps-stale"], G406)
+    check("#407 OFF (default): an actor the directory holds no record for runs the reconcile (200), as today",
+          st == 200 and (b or {}).get("requestedBy") == G406, f"{st} {str(b)[:300]}")
+    st, b = reconcile(KS, refs["keeps-stale"], O407)
+    check("#407 OFF: ...and so does a named officer (200)", st == 200, f"{st} {str(b)[:300]}")
+    st, b = reconcile(KS, refs["keeps-stale"], None)
+    check("#407 OFF: an unnamed caller is still 400", st == 400, f"{st} {str(b)[:300]}")
+
+    must_invalidate(DEF)
+    st, b = reconcile(DEF, refs["default"], O407)
+    check(f"#407 ON: a named actor without {RECONCILE_ROLE} is 403 RECONCILE_ROLE_REQUIRED naming the role",
+          st == 403 and "RECONCILE_ROLE_REQUIRED" in msg(b) and RECONCILE_ROLE in msg(b), f"{st} {str(b)[:300]}")
+    st, b = reconcile(DEF, refs["default"], G406)
+    check("#407 ON: an actor the directory holds no record for is 403 too", st == 403
+          and "RECONCILE_ROLE_REQUIRED" in msg(b), f"{st} {str(b)[:300]}")
+    st, b = reconcile(DEF, refs["default"], H407)
+    check(f"#407 ON: a {RECONCILE_ROLE} holder runs the reconcile (200)",
+          st == 200 and (b or {}).get("requestedBy") == H407, f"{st} {str(b)[:300]}")
+    st, b = reconcile(DEF, refs["default"], None)
+    check("#407 ON: an unnamed caller is 400 (named X-Actor first)", st == 400, f"{st} {str(b)[:300]}")
+
+    stub(rbacDown=True)
+    must_invalidate(DEF)
+    st, b = reconcile(DEF, refs["default"], H407)
+    check(f"#407 ON + directory outage: the gate fails CLOSED even for the {RECONCILE_ROLE} holder (403 by the"
+          " FAIL-CLOSED posture)", fail_closed_posture(st, b), f"{st} {str(b)[:300]}")
+    stub(rbacDown=False)
+    st, b = reconcile(DEF, refs["default"], H407)
+    check("#407 ON: config-service back -> the holder reconciles again (200)", st == 200, f"{st} {str(b)[:300]}")
+
+
+def run406_recovery(DEF, KS, refs):
+    print("== #406 config-service back: an invalidate still forces the refresh under keeps-stale ==")
+    stub(rbacDown=False, actorRoles={K406: []})        # K406's role REVOKED in the directory
+    must_invalidate(KS)
+    st, b = unblk(KS, refs["keeps-stale"], K406)
+    check("#406 keeps-stale: with config-service reachable an invalidate re-reads at once, so the REVOKED role is"
+          " refused despite the 600 s TTL (403 by role)", role_refusal(st, b), f"{st} {str(b)[:300]}")
+    pk = posture(KS)
+    check("#406 keeps-stale: ...and the directory is no longer served stale", pk.get("directoryServedStale") is False,
+          str(pk))
+    stub(actorRoles={K406: ["CREDIT_OFFICER"]})
+    must_invalidate(KS)
+    st, b = unblk(KS, refs["keeps-stale"], K406)
+    check("#406 keeps-stale: role restored + invalidate -> the known actor unblocks (200)", st == 200,
+          f"{st} {str(b)[:300]}")
+    st, b = blk(DEF, refs["default"], K406)
+    check("#406 default: config-service back -> the known actor is served again (200)",
+          st == 200 and (b or {}).get("status") == "BLOCKED", f"{st} {str(b)[:300]}")
+
+
+def boot406(work, up, quiet):
+    """Boot the #406 / #407 pair. Returns (DEF, KS) bases."""
+    d, k = free_port(), free_port()
+    for n in ("wf-def406", "wf-ks406"):
+        os.makedirs(os.path.join(work, n), exist_ok=True)
+    boot("wf-def406", WF_JAR, d, os.path.join(work, "wf-def406"), dict(up),
+         quiet + LONG_TTL + [f"--helix.workflow.evidence.reconcile-roles={RECONCILE_ROLE}"])
+    boot("wf-ks406", WF_JAR, k, os.path.join(work, "wf-ks406"), dict(up),
+         quiet + LONG_TTL + ["--helix.rbac.invalidate-keeps-stale=true"])
+    if not (wait_health(d) and wait_health(k)):
+        print(f"== {SUITE}: a #406 workflow-service did not start (logs under {work}) ==")
+        sys.exit(1)
+    return f"http://127.0.0.1:{d}", f"http://127.0.0.1:{k}"
+
+
+def run406_all(DEF, KS):
+    refs = run406(DEF, KS)
+    run407(DEF, KS, refs)
+    run406_recovery(DEF, KS, refs)
 
 
 class SectionDone(Exception):
@@ -326,6 +543,10 @@ def main():
               "RISK_SERVICE_URL": S, "COUNTERPARTY_SERVICE_URL": S}
         quiet = ["--helix.workflow.sla-sweep-cron=0 0 0 1 1 *",
                  "--helix.workflow.auto-movement.sweep-cron=0 0 0 1 1 *"]
+        if ONLY == "406":             # the #406 / #407 sections alone (pre-fix comparison)
+            stub(packs={PROBE_JUR: probe_pack(PROBE_JUR)})
+            run406_all(*boot406(work, up, quiet))
+            raise SectionDone()
         boot("wf-nr", WF_JAR, wn, os.path.join(work, "wf-nr"),
              dict(up, HELIX_WORKFLOW_EVIDENCE_CATCH_UP="NOT_RECORDED"), quiet)
         # The OFF engine carries a short evidence deadline (#305); its other acts answer well inside it.
@@ -359,6 +580,11 @@ def main():
             print(f"== {SUITE}: the evidence-disabled workflow-service did not start (logs under {work}) ==")
             sys.exit(1)
         run304(f"http://127.0.0.1:{wd}")
+        # #406 / #407 need two more engines: the NOT_RECORDED and evidence-disabled engines are retired first (at
+        # most three private JVMs at once: config-service and the pair).
+        for p in PROCS[1:]:
+            retire(p)
+        run406_all(*boot406(work, up, quiet))
     except SectionDone:
         pass
     finally:

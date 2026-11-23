@@ -170,6 +170,11 @@ public class EvidenceService {
     private final CatchUpMode mode;
     /** {@code helix.workflow.evidence.deadline-ms}: the evidence request's total wall-clock budget before its write. */
     private final long deadlineMs;
+    /**
+     * {@code helix.workflow.evidence.reconcile-roles} (an owner call, opt-in): the roles one of which the caller of
+     * {@code POST /evidence/reconcile} must hold. Empty (the default) = any named X-Actor, as before.
+     */
+    private final Set<String> reconcileRoles;
 
     public EvidenceService(WorkflowEngine engine, WorkflowInstanceRepository instances,
                            WorkflowStageStateRepository stages, WorkflowTransitionRepository transitions,
@@ -181,7 +186,8 @@ public class EvidenceService {
                            PlatformTransactionManager txManager,
                            @Value("${helix.workflow.evidence.enabled:true}") boolean enabled,
                            @Value("${helix.workflow.evidence.catch-up:OFF}") String catchUp,
-                           @Value("${helix.workflow.evidence.deadline-ms:15000}") long deadlineMs) {
+                           @Value("${helix.workflow.evidence.deadline-ms:15000}") long deadlineMs,
+                           @Value("${helix.workflow.evidence.reconcile-roles:}") String reconcileRoles) {
         this.engine = engine;
         this.instances = instances;
         this.stages = stages;
@@ -206,6 +212,13 @@ public class EvidenceService {
         }
         this.mode = m;
         this.deadlineMs = deadlineMs;
+        Set<String> roles = new java.util.TreeSet<>();
+        if (reconcileRoles != null) {
+            for (String r : reconcileRoles.split(",")) {
+                if (!r.isBlank()) roles.add(r.trim().toUpperCase(Locale.ROOT));
+            }
+        }
+        this.reconcileRoles = Set.copyOf(roles);
     }
 
     public CatchUpMode mode() {
@@ -341,6 +354,7 @@ public class EvidenceService {
         if (requestedBy == null || requestedBy.isBlank()) {
             throw ApiException.badRequest("A named X-Actor is required to run the evidence reconcile");
         }
+        requireReconcileRole(requestedBy);
         if (!enabled) {
             throw ApiException.conflict("EVIDENCE_DISABLED: the evidence path is switched off"
                     + " (helix.workflow.evidence.enabled=false), so reconcile derives nothing");
@@ -408,6 +422,38 @@ public class EvidenceService {
         tx.executeWithoutResult(s -> audit.engine("WORKFLOW_EVIDENCE_RECONCILED", "WorkflowInstance",
                 ref == null || ref.isBlank() ? "*" : ref, summary, detail));
         return report;
+    }
+
+    /**
+     * The opt-in reconcile role gate ({@code helix.workflow.evidence.reconcile-roles}). Unset: any named X-Actor
+     * may run the reconcile (it derives every act from the owners and accepts no evidence, so the caller steers
+     * nothing). Set: the caller must hold one of the roles per the ACTOR_ROLE directory, and the gate is
+     * FAIL-CLOSED — a directory outage under the fail-closed posture is the posture's 403, and an outage under a
+     * governed fail-open posture (no answer at all) is refused too, since nothing then shows the caller holds the
+     * role. Runs before anything is read or written, outside any transaction (the directory is an HTTP read).
+     */
+    private void requireReconcileRole(String requestedBy) {
+        if (reconcileRoles.isEmpty()) {
+            return;
+        }
+        if (directory == null) {
+            throw ApiException.forbiddenAutonomy("RECONCILE_ROLE_REQUIRED: the evidence reconcile is limited to "
+                    + HumanText.sorted(reconcileRoles) + " (helix.workflow.evidence.reconcile-roles), and no ACTOR_ROLE"
+                    + " directory is wired on this service to show that '" + requestedBy + "' holds one; refused."
+                    + " Nothing was read or written");
+        }
+        Set<String> held = directory.rolesFor(requestedBy);   // a fail-closed outage throws the posture's 403 here
+        if (held == null) {
+            throw ApiException.forbiddenAutonomy("RECONCILE_ROLE_REQUIRED: the ACTOR_ROLE directory cannot be read, so"
+                    + " '" + requestedBy + "' cannot be shown to hold one of " + HumanText.sorted(reconcileRoles)
+                    + " (helix.workflow.evidence.reconcile-roles); this gate fails closed. Nothing was read or written");
+        }
+        if (held.stream().noneMatch(reconcileRoles::contains)) {
+            throw ApiException.forbiddenAutonomy("RECONCILE_ROLE_REQUIRED: '" + requestedBy + "' does not hold a role"
+                    + " permitted to run the evidence reconcile (needs one of " + HumanText.sorted(reconcileRoles)
+                    + "; has " + HumanText.sorted(held) + ") — helix.workflow.evidence.reconcile-roles."
+                    + " Nothing was read or written");
+        }
     }
 
     private List<Applied> reconcileActs(String ref) {
