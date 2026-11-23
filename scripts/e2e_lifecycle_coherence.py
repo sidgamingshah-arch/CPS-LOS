@@ -444,6 +444,9 @@ class Stub:
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(b)))
+                # The stub closes every connection (HTTP/1.0 handler); say so, or the service's client pools the
+                # socket and its next call (the post-commit …/lifecycle/withdrawn) dies on a "Broken pipe".
+                self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(b)
 
