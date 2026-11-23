@@ -274,7 +274,8 @@ SPREAD = {"periods": [
     period("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.18e9, 0.16e9, 0.10e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9,
            0.2e9, 2.5e9, 0.6e9)]}
 
-CONFIRMER = {"CREDIT_OFFICER": "credit.officer", "CREDIT_COMMITTEE": "credit.committee", "CRO": "cro"}
+CONFIRMER = {"RM_HEAD": "rm.head", "CREDIT_OFFICER": "credit.officer", "CREDIT_COMMITTEE": "credit.committee",
+             "CRO": "cro"}
 _AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
 _SEEDED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
 TOUCHED = []          # every deal this suite built (section O)
@@ -534,7 +535,8 @@ def main():
         st, vers = call("GET", f"/origination/api/applications/{q(refA)}/spread/versions")
         vers = sorted(vers if st == 200 and isinstance(vers, list) else [], key=lambda x: x.get("versionNo") or 0)
         st, cpnow = call("GET", f"/counterparty/api/counterparties/{cpA['id']}")
-        st, rat = call("GET", f"/risk/api/risk/{q(refA)}/rating")
+        st, rsum = call("GET", f"/risk/api/risk/{q(refA)}")   # the read the engine's RATING fetcher makes
+        rat = (rsum or {}).get("rating") if st == 200 and isinstance(rsum, dict) else {}
         expect = {"INTAKE": (vers[0].get("createdBy") if vers else None, "HUMAN"),
                   "KYC_CDD": ((cpnow or {}).get("verifiedBy"), "HUMAN"),
                   "SPREADING": (vers[-1].get("createdBy") if vers else None, "HUMAN"),
