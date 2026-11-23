@@ -59,6 +59,16 @@ import java.util.Optional;
  *       {@link #requireNonHumanMayClose}.</li>
  *   <li>Authoritative-figure invariant — the engine stores stage status only,
  *       never credit figures. (Verified by e2e.)</li>
+ *   <li>Evidence closure (LIFECYCLE-PLAN §5.8) — an evidence closure ({@link EvidenceService}) is the ONLY
+ *       way a non-HUMAN principal completes a {@code humanGate} or {@code autonomy=D} stage, and it is admitted
+ *       only when ALL of these hold: the engine itself re-fetched the act from its owner (the caller supplies
+ *       an act name and a reference, never an attribution, an outcome or a time); the engine-resolved
+ *       {@code attributedToKind} is HUMAN; for SPREAD_CONFIRM the confirmer is not the maker; and no open
+ *       approval gate sits on the stage (a gate is closed by its votes, never by evidence). Otherwise the
+ *       stage is left open ({@code EVIDENCE_NOT_ATTRIBUTABLE}) and the catch-up mode decides it. The recorder
+ *       is {@code completedBy} (SYSTEM); the domain human is {@code attributedTo}, never copied into
+ *       completedBy. {@link #advance} and {@link #record} keep the WORKFLOW_ADVANCE gate and the routed-owner
+ *       door unchanged.</li>
  * </ol>
  *
  * <p>{@link #record(String, String, String, String)} is the lower-bar
@@ -135,7 +145,8 @@ public class WorkflowEngine {
                           @Autowired(required = false) WorkItemService workItems,
                           SpreadMakerClient spreadMakers,
                           PlatformTransactionManager txManager,
-                          @Value("${helix.workflow.auto-movement.enabled:true}") boolean autoMovementEnabled) {
+                          @Value("${helix.workflow.auto-movement.enabled:true}") boolean autoMovementEnabled,
+                          @Value("${helix.workflow.evidence.catch-up:OFF}") String evidenceCatchUpMode) {
         this.instances = instances;
         this.stages = stages;
         this.transitions = transitions;
@@ -148,7 +159,11 @@ public class WorkflowEngine {
         this.spreadMakers = spreadMakers;
         this.txTemplate = new TransactionTemplate(txManager);
         this.autoMovementEnabled = autoMovementEnabled;
+        this.evidenceCatchUpMode = evidenceCatchUpMode == null ? "OFF" : evidenceCatchUpMode.trim().toUpperCase(Locale.ROOT);
     }
+
+    /** {@code helix.workflow.evidence.catch-up}, quoted on {@code view().tracking} (EvidenceService applies it). */
+    private final String evidenceCatchUpMode;
 
     // =============================================================== materialise
 
@@ -180,6 +195,10 @@ public class WorkflowEngine {
                 state.setOrdinal(ordinal);
                 String key = String.valueOf(s.get("key"));
                 state.setStageKey(key);
+                // The stage's lifecycle ROLE (LIFECYCLE-PLAN §5.1): the declared lifecycleRole when it is in
+                // the vocabulary, else the key when it is, else none (not evidence-driven).
+                LifecycleRole role = LifecycleRole.resolve(s.get("lifecycleRole"), key);
+                state.setLifecycleRole(role == null ? null : role.name());
                 state.setLabel(String.valueOf(s.getOrDefault("label", key)));
                 state.setAutonomy(String.valueOf(s.getOrDefault("autonomy", "—")));
                 state.setAiAllowed(Boolean.TRUE.equals(s.get("ai")));
@@ -207,7 +226,7 @@ public class WorkflowEngine {
                     // Auto-enter the first stage so the lifecycle has a current position immediately.
                     state.setStatus("IN_PROGRESS");
                     state.setEnteredAt(Instant.now());
-                    state.setSlaDueAt(Instant.now().plusSeconds(state.getSlaHours() * 3600L));
+                    armSla(state, state.getEnteredAt());
                 }
                 ordinal++;
             }
@@ -366,7 +385,10 @@ public class WorkflowEngine {
             if (!"COMPLETE".equals(s.getStatus()) && !"SKIPPED".equals(s.getStatus())) {
                 s.setStatus("SKIPPED");
                 s.setCompletedAt(now);
+                s.setCompletionBasis(BASIS_CARRIED);
                 stages.save(s);
+                closeStageRows(applicationReference, s.getStageKey(), "WITHDRAWN", actor,
+                        "WORKFLOW_STAGE_CARRIED", BASIS_CARRIED);
             }
         }
 
@@ -375,11 +397,14 @@ public class WorkflowEngine {
         target.setCompletedAt(now);
         target.setCompletedBy(actor);
         target.setCompletedByType(actorType);
+        target.setCompletionBasis(BASIS_MANUAL);
         target.setNote(note);
         if (target.getSlaDueAt() != null && now.isAfter(target.getSlaDueAt())) {
             target.setSlaBreached(true);
         }
         stages.save(target);
+        closeStageRows(applicationReference, targetStageKey, "COMPLETED", actor,
+                "WORKFLOW_STAGE_ADVANCED", BASIS_MANUAL);
 
         // Enter next stage — parallel-group aware. For a linear pack (no parallelGroup)
         // this reduces byte-for-byte to the original "first PENDING after target" logic.
@@ -815,9 +840,10 @@ public class WorkflowEngine {
         Instant now = Instant.now();
         if (stage.getEnteredAt() == null) {
             stage.setEnteredAt(now);
-            stage.setSlaDueAt(now.plusSeconds(stage.getSlaHours() * 3600L));
+            armSla(stage, now);
         }
         stage.setStatus("COMPLETE");
+        stage.setCompletionBasis(BASIS_MANUAL);
         stage.setCompletedAt(now);
         stage.setCompletedBy(actor);
         stage.setCompletedByType(actorType);
@@ -826,6 +852,7 @@ public class WorkflowEngine {
             stage.setSlaBreached(true);
         }
         stages.save(stage);
+        closeStageRows(applicationReference, stageKey, "COMPLETED", actor, "WORKFLOW_STAGE_RECORDED", BASIS_MANUAL);
 
         // If recording the currentStage, advance the cursor through the SAME parallel-aware
         // helper advance() uses, so a join policy is honoured rather than the old single-stage
@@ -985,7 +1012,7 @@ public class WorkflowEngine {
         if (stage.getEnteredAt() == null) {
             // The entry stamp is what scopes the round; the gate's SLA clock starts with it.
             stage.setEnteredAt(now);
-            stage.setSlaDueAt(now.plusSeconds(stage.getSlaHours() * 3600L));
+            armSla(stage, now);
         }
         stages.save(stage);
 
@@ -1159,10 +1186,13 @@ public class WorkflowEngine {
             stage.setCompletedBy(actor);
             stage.setCompletedByType(actorType);
             stage.setNote("Approval gate satisfied — " + approvalCount + " of " + needed + " approval(s)");
+            stage.setCompletionBasis(BASIS_GATE);
             if (stage.getSlaDueAt() != null && now.isAfter(stage.getSlaDueAt())) {
                 stage.setSlaBreached(true);
             }
             stages.save(stage);
+            closeStageRows(applicationReference, stageKey, "COMPLETED", actor,
+                    "WORKFLOW_APPROVAL_QUORUM_MET", BASIS_GATE);
 
             WorkflowStageState next = null;
             boolean instanceCompleted = false;
@@ -1362,12 +1392,13 @@ public class WorkflowEngine {
             if (s.getOrdinal() == target.getOrdinal()) {
                 s.setStatus("IN_PROGRESS");
                 s.setEnteredAt(now);
-                s.setSlaDueAt(now.plusSeconds(s.getSlaHours() * 3600L));
+                armSla(s, now);
                 s.setCompletedAt(null);
                 s.setCompletedBy(null);
                 s.setCompletedByType(null);
                 s.setBlockedReason(null);
                 s.setSlaBreached(false);
+                clearEvidence(s, now);
                 stages.save(s);
             } else if (s.getOrdinal() > target.getOrdinal()
                     && ("COMPLETE".equals(s.getStatus()) || "SKIPPED".equals(s.getStatus())
@@ -1379,8 +1410,10 @@ public class WorkflowEngine {
                 s.setCompletedBy(null);
                 s.setCompletedByType(null);
                 s.setSlaDueAt(null);
+                s.setSlaBasis(null);
                 s.setSlaBreached(false);
                 s.setBlockedReason(null);
+                clearEvidence(s, now);
                 stages.save(s);
             }
         }
@@ -1434,6 +1467,7 @@ public class WorkflowEngine {
         wf.setStatus("WITHDRAWN");
         wf.setCompletedAt(now);
         instances.save(wf);
+        closeStageRows(applicationReference, null, "WITHDRAWN", actor, "WORKFLOW_WITHDRAWN", null);
         WorkflowTransition tx = new WorkflowTransition();
         tx.setInstanceId(wf.getId());
         tx.setFromStageKey(wf.getCurrentStageKey());
@@ -1462,9 +1496,80 @@ public class WorkflowEngine {
         WorkflowInstance wf = require(applicationReference);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("instance", wf);
-        out.put("stages", stages.findByInstanceIdOrderByOrdinalAsc(wf.getId()));
+        List<WorkflowStageState> all = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
+        out.put("stages", all);
         out.put("transitions", transitions.findByInstanceIdOrderByIdAsc(wf.getId()));
+        out.put("tracking", tracking(wf, all));
         return out;
+    }
+
+    /**
+     * Whether the tracker FOLLOWS the deal's domain evidence, its stage SLA and its owner verdict
+     * (LIFECYCLE-PLAN §5.11), computed here, once; readers (the case view, the case header) only quote it.
+     * {@code followsEvidence} needs at least one recorded act AND no stage before the cursor still open.
+     */
+    Map<String, Object> tracking(WorkflowInstance wf, List<WorkflowStageState> all) {
+        WorkflowStageState cursor = null;
+        for (WorkflowStageState s : all) {
+            if (s.getStageKey().equals(wf.getCurrentStageKey())) cursor = s;
+        }
+        WorkflowStageState gap = null;
+        if (cursor != null) {
+            for (WorkflowStageState s : all) {
+                if (s.getOrdinal() >= cursor.getOrdinal()) break;
+                if ("PENDING".equals(s.getStatus()) || "IN_PROGRESS".equals(s.getStatus())
+                        || "BLOCKED".equals(s.getStatus())) { gap = s; break; }
+            }
+        }
+        boolean anyAct = wf.getLastEvidenceAct() != null;
+        boolean follows = anyAct && gap == null;
+        String gapStageKey = null;
+        String gapReason = null;
+        if (!follows) {
+            if (!anyAct) {
+                gapStageKey = cursor == null ? null : cursor.getStageKey();
+                gapReason = "no domain act has been recorded for this deal yet, so the tracker does not follow it";
+            } else {
+                gapStageKey = gap.getStageKey();
+                gapReason = "the tracker waits at " + gap.getStageKey() + ": no completion is recorded for it, while"
+                        + " the deal's latest act is " + wf.getLastEvidenceAct();
+            }
+        } else if (cursor != null && SLA_GAP.equals(cursor.getSlaBasis())) {
+            gapStageKey = cursor.getStageKey();
+            gapReason = "the tracker waits at " + cursor.getStageKey() + ": no completion is recorded for it, while"
+                    + " the deal's latest act is " + wf.getLastEvidenceAct();
+            follows = false;
+        }
+        Map<String, Object> t = new LinkedHashMap<>();
+        t.put("followsEvidence", follows);
+        t.put("gapStageKey", gapStageKey);
+        t.put("gapReason", gapReason);
+        t.put("lastEvidenceAct", wf.getLastEvidenceAct());
+        t.put("lastEvidenceAt", wf.getLastEvidenceAt());
+        t.put("catchUpMode", evidenceCatchUpMode);
+        Map<String, Object> sla = new LinkedHashMap<>();
+        if (cursor != null) {
+            sla.put("stageKey", cursor.getStageKey());
+            sla.put("lifecycleRole", cursor.getLifecycleRole());
+            sla.put("enteredAt", cursor.getEnteredAt());
+            sla.put("slaHours", cursor.getSlaHours());
+            sla.put("slaDueAt", cursor.getSlaDueAt());
+            sla.put("slaBreached", cursor.isSlaBreached());
+            sla.put("slaBasis", cursor.getSlaBasis() != null ? cursor.getSlaBasis()
+                    : cursor.getSlaHours() <= 0 ? SLA_NONE : SLA_DECLARED);
+        }
+        t.put("stageSla", sla);
+        Map<String, Object> gate = null;
+        if (cursor != null && cursor.getApprovalQuorum() != null) {
+            List<WorkflowApproval> round = gateApprovals(cursor);
+            gate = new LinkedHashMap<>();
+            gate.put("mode", "COMMITTEE");
+            gate.put("quorum", Math.max(1, cursor.getApprovalQuorum()));
+            gate.put("votesCast", round.size());
+        }
+        List<WorkItem> items = workItems == null ? List.of() : workItems.forDeal(wf.getApplicationReference());
+        t.put("owner", OwnerVerdict.compute(wf, cursor, items, follows, gapReason, gate));
+        return t;
     }
 
     @Transactional(readOnly = true)
@@ -1662,6 +1767,8 @@ public class WorkflowEngine {
         wf.setStatus(toStatus);
         wf.setCompletedAt(now);
         instances.save(wf);
+        closeStageRows(wf.getApplicationReference(), null, "WITHDRAWN", "system.auto-movement",
+                "WORKFLOW_AUTO_LAPSED", BASIS_SWEEP);
         WorkflowTransition tx = new WorkflowTransition();
         tx.setInstanceId(wf.getId());
         tx.setFromStageKey(stage.getStageKey());
@@ -1690,10 +1797,13 @@ public class WorkflowEngine {
         target.setCompletedBy("system.auto-movement");
         target.setCompletedByType("SYSTEM");
         target.setNote("Auto-advanced after " + target.getAutoAdvanceAfterHours() + "h dwell");
+        target.setCompletionBasis(BASIS_SWEEP);
         if (target.getSlaDueAt() != null && now.isAfter(target.getSlaDueAt())) {
             target.setSlaBreached(true);
         }
         stages.save(target);
+        closeStageRows(wf.getApplicationReference(), target.getStageKey(), "COMPLETED", "system.auto-movement",
+                "WORKFLOW_AUTO_ADVANCED", BASIS_SWEEP);
 
         EnterResult entered = advanceCursorAfterComplete(all, target, wf, now,
                 wf.getApplicationReference(), "system.auto-movement", "SYSTEM");
@@ -1777,8 +1887,11 @@ public class WorkflowEngine {
                 if (!"COMPLETE".equals(s.getStatus()) && !"SKIPPED".equals(s.getStatus())) {
                     s.setStatus("SKIPPED");
                     s.setCompletedAt(now);
+                    s.setCompletionBasis(BASIS_JOIN);
                     s.setNote("Join " + policy + " satisfied by sibling(s) — stage skipped");
                     stages.save(s);
+                    closeStageRows(applicationReference, s.getStageKey(), "WITHDRAWN", actor,
+                            "WORKFLOW_JOIN_RETIRED", BASIS_JOIN);
                 }
             }
             fromOrdinal = maxOrdinal;
@@ -1800,7 +1913,7 @@ public class WorkflowEngine {
         if (next != null) {
             next.setStatus("IN_PROGRESS");
             next.setEnteredAt(now);
-            next.setSlaDueAt(now.plusSeconds(next.getSlaHours() * 3600L));
+            armSla(next, now);
             stages.save(next);
             wf.setCurrentStageKey(next.getStageKey());
             coEnterParallelSiblings(all, next, now);
@@ -1962,14 +2075,14 @@ public class WorkflowEngine {
     }
 
     /** Co-enter the PENDING siblings of a stage that belongs to a parallel group (no-op otherwise). */
-    private void coEnterParallelSiblings(List<WorkflowStageState> all, WorkflowStageState entered, Instant now) {
+    void coEnterParallelSiblings(List<WorkflowStageState> all, WorkflowStageState entered, Instant now) {
         if (entered.getParallelGroup() == null) return;
         for (WorkflowStageState s : all) {
             if (s.getId() != null && s.getId().equals(entered.getId())) continue;
             if (entered.getParallelGroup().equals(s.getParallelGroup()) && "PENDING".equals(s.getStatus())) {
                 s.setStatus("IN_PROGRESS");
                 s.setEnteredAt(now);
-                s.setSlaDueAt(now.plusSeconds(s.getSlaHours() * 3600L));
+                armSla(s, now);
                 stages.save(s);
             }
         }
@@ -1983,7 +2096,7 @@ public class WorkflowEngine {
      * idempotent but a send-back RE-entry reopens a fresh task (rework) rather than
      * silently returning the stale COMPLETED mirror.
      */
-    private void fireStageEntryHook(String applicationReference, WorkflowStageState stage, String actor) {
+    void fireStageEntryHook(String applicationReference, WorkflowStageState stage, String actor) {
         if (workItems == null || stage == null || stage.getQueueKey() == null || stage.getQueueKey().isBlank()) {
             return;
         }
@@ -2004,6 +2117,61 @@ public class WorkflowEngine {
             log.warn("stage-entry task mirror skipped for {}/{} ({})",
                     applicationReference, stage.getStageKey(), e.getMessage());
         }
+    }
+
+    // ---- lifecycle evidence helpers (LIFECYCLE-PLAN §5.5-§5.7) ----
+
+    /** {@code completion_basis} values, one per close path (§5.6). Legacy rows stay NULL (unknown). */
+    static final String BASIS_MANUAL = "MANUAL";
+    static final String BASIS_GATE = "GATE";
+    static final String BASIS_CARRIED = "CARRIED";
+    static final String BASIS_JOIN = "JOIN";
+    static final String BASIS_SWEEP = "SWEEP";
+    static final String BASIS_EVIDENCED = "EVIDENCED";
+    static final String BASIS_NOT_RECORDED = "NOT_RECORDED";
+
+    /** {@code sla_basis} values (§5.7). */
+    static final String SLA_DECLARED = "DECLARED";
+    static final String SLA_NONE = "NO_SLA";
+    static final String SLA_GAP = "GAP_BEHIND_ACT";
+
+    /**
+     * Arm a stage's SLA from {@code enteredAt}. {@code slaHours <= 0} means NO SLA: {@code slaDueAt} stays
+     * null and the basis is NO_SLA, never "due now" (seeded MONITORING / ECL_PROVISIONING / RAROC_TRACKING
+     * are 0, so the first MONITORING entry used to breach on arrival). The SLA sweep cannot match a null
+     * due date, so a NO_SLA stage never breaches.
+     */
+    static void armSla(WorkflowStageState s, Instant enteredAt) {
+        if (s.getSlaHours() <= 0 || enteredAt == null) {
+            s.setSlaDueAt(null);
+            s.setSlaBasis(SLA_NONE);
+        } else {
+            s.setSlaDueAt(enteredAt.plusSeconds(s.getSlaHours() * 3600L));
+            s.setSlaBasis(SLA_DECLARED);
+        }
+    }
+
+    /** A re-armed stage forgets the evidence that closed it, and remembers WHEN it was re-armed (staleness). */
+    static void clearEvidence(WorkflowStageState s, Instant rearmedAt) {
+        s.setCompletionBasis(null);
+        s.setAttributedTo(null);
+        s.setAttributedToKind(null);
+        s.setEvidenceKind(null);
+        s.setEvidenceRef(null);
+        s.setEvidencedAt(null);
+        s.setRearmedAt(rearmedAt);
+    }
+
+    /**
+     * Close the stage's own engine-minted {@code STAGE_<key>} rows in the CALLER's transaction (graft 4);
+     * {@code stageKey == null} closes every open stage row of the deal (an instance that ended). A failure
+     * here rolls the caller back rather than leaving a row open beside a closed stage: it is the same DB
+     * and the same transaction, so there is no partial outcome to report.
+     */
+    void closeStageRows(String applicationReference, String stageKey, String closeAs, String onBehalfOf,
+                        String domainAct, String basis) {
+        if (workItems == null) return;
+        workItems.closeEngineStageRows(applicationReference, stageKey, closeAs, onBehalfOf, domainAct, basis);
     }
 
     // ---- approval-gate helpers (the committee's arithmetic, in ONE place) ----
@@ -2084,7 +2252,7 @@ public class WorkflowEngine {
      * {@link #applyStageAutoMovement}. A gate that HAS reached quorum is already COMPLETE, so this
      * never blocks a legitimate transition.
      */
-    private boolean approvalGateOpen(WorkflowStageState stage) {
+    boolean approvalGateOpen(WorkflowStageState stage) {
         if (stage.getApprovalQuorum() == null) return false;
         if ("COMPLETE".equals(stage.getStatus()) || "SKIPPED".equals(stage.getStatus())) return false;
         return !gateSatisfied(stage);
@@ -2111,7 +2279,7 @@ public class WorkflowEngine {
                 stage.getSlaDueAt(), stage.isSlaBreached(), stage.getBlockedReason(), round);
     }
 
-    private void rollupSlaBreach(WorkflowInstance wf) {
+    void rollupSlaBreach(WorkflowInstance wf) {
         for (WorkflowStageState s : stages.findByInstanceIdOrderByOrdinalAsc(wf.getId())) {
             if (s.isSlaBreached()) { wf.setSlaBreached(true); return; }
         }
