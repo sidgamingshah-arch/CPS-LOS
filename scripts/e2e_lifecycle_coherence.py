@@ -833,7 +833,7 @@ def main():
         hdr = lifecycle_header()
         check("I: rm.user PATCHes WITHDRAWN on the PENDING deal: 200, and X-Helix-Lifecycle reports both syncs",
               st == 200 and (w or {}).get("status") == "WITHDRAWN" and "workflow=" in hdr and "decision=" in hdr,
-              f"{st} {msg(w)} {hdr}")
+              f"{st} header={hdr!r} status={(w or {}).get('status') if isinstance(w, dict) else msg(w)}")
         rows = [t for t in tasks_for("CreditDecision", refI) if t.get("dedupeKey") == f"DEC:{decI['id']}"]
         r0 = rows[0] if rows else {}
         check("I: the DEC: row is WITHDRAWN by system.decision-service on behalf of rm.user (APPLICATION_WITHDRAWN)",
