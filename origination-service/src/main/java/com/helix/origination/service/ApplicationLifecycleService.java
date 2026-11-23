@@ -668,7 +668,7 @@ public class ApplicationLifecycleService {
     }
 
     private static String clean(String s) {
-        String m = s == null ? "" : s.replaceAll("[\\r\\n;]+", " ").strip();
+        String m = s == null ? "" : WorkflowClient.printableAscii(s.replaceAll("[\\r\\n;]+", " ").strip());
         return m.length() > 160 ? m.substring(0, 160) + "..." : m;
     }
 

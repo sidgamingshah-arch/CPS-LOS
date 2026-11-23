@@ -690,10 +690,20 @@ def exp_lifecycle(ref):
         return gap_from(st, v, "origination-service")
     if not isinstance(v, dict):
         return "NOT_STATED", None, "origination-service", []
-    return "OK", v, None, []
+    notes = []
+    return "OK", pick(v, LIFECYCLE_FIELDS, "", notes), None, notes
 
 
-TRACKER_INSTANCE_FIELDS = ["status", "currentStageKey", "definitionCode", "definitionVersion"]
+# The verdict fields the lifecycle section quotes, each verbatim (applicationRef is the section's own key).
+LIFECYCLE_FIELDS = ["status", "statusBasis", "statusDecisionId", "statusChangedAt", "statusAttributedTo",
+                    "derivedStatus", "derivedBasisDecisionId", "expectedEvent", "derivation", "derivationReason",
+                    "inSync", "rule"]
+
+
+TRACKER_INSTANCE_FIELDS = ["status", "currentStageKey", "definitionCode", "definitionVersion", "lastEvidenceAct",
+                           "lastEvidenceAt"]
+TRACKER_TRACKING_FIELDS = ["followsEvidence", "gapStageKey", "gapReason", "lastEvidenceAct", "lastEvidenceAt",
+                           "catchUpMode", "stageSla", "owner"]
 TRACKER_STAGE_FIELDS = ["stageKey", "lifecycleRole", "status", "completionBasis", "completedBy", "completedByType",
                         "attributedTo", "attributedToKind", "evidenceKind", "evidenceRef", "enteredAt", "slaDueAt",
                         "slaBreached", "slaBasis"]
@@ -710,15 +720,18 @@ def exp_tracker(ref):
         return gap_from(st, v, "workflow-service")
     notes = []
     inst = v.get("instance") if isinstance(v, dict) else None
-    facts = pick(inst, TRACKER_INSTANCE_FIELDS, "instance.", notes)
+    facts = {"instance": pick(inst, TRACKER_INSTANCE_FIELDS, "instance.", notes)}
     tracking = v.get("tracking") if isinstance(v, dict) else None
     if not isinstance(tracking, dict):
-        notes.append("tracking: not returned by the source read")
-    facts["tracking"] = tracking if isinstance(tracking, dict) else None
+        notes.append("tracking: the instance read returned no tracking verdict")
+    facts["tracking"] = pick(tracking, TRACKER_TRACKING_FIELDS, "tracking.", notes) \
+        if isinstance(tracking, dict) else None
     stages = v.get("stages") if isinstance(v, dict) else None
+    if not isinstance(stages, list):
+        notes.append("stages: the instance read returned no stages list")
     facts["stages"] = [pick(x, TRACKER_STAGE_FIELDS, "stages[].", notes) for x in stages] \
         if isinstance(stages, list) else None
-    return "OK", facts, None, notes
+    return "OK", facts, None, list(dict.fromkeys(notes))
 
 
 ORACLE = {"deal": exp_deal, "proposal": exp_proposal, "spread": exp_spread, "rating": exp_rating,

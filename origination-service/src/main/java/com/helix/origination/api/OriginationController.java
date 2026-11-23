@@ -133,7 +133,7 @@ public class OriginationController {
                 lifecycle.patchStatus(reference, req.status(), actor);
         org.springframework.http.ResponseEntity.BodyBuilder ok = org.springframework.http.ResponseEntity.ok();
         if (r.lifecycleHeader() != null) {
-            ok.header(com.helix.origination.service.ApplicationLifecycleService.HEADER, r.lifecycleHeader());
+            ok.header(com.helix.origination.service.ApplicationLifecycleService.HEADER, com.helix.common.workflow.WorkflowClient.printableAscii(r.lifecycleHeader()));
         }
         return ok.body(r.application());
     }

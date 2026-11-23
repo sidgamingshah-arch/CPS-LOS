@@ -92,8 +92,8 @@ t("ENGINE_STAGE_TO_CASE maps INTAKE → request, CAPITAL_PROJECTION → evidence
   W.ENGINE_STAGE_TO_CASE.INTAKE === "request" && W.ENGINE_STAGE_TO_CASE.CAPITAL_PROJECTION === "evidence" && W.ENGINE_STAGE_TO_CASE.APPROVAL === "review"
   && W.ENGINE_STAGE_TO_CASE.DOCUMENTATION === "release" && W.ENGINE_STAGE_TO_CASE.RAROC_TRACKING === "monitoring");
 const enums = java("helix-common/src/main/java/com/helix/common/model/Enums.java");
-const appStatuses = enums ? (enums.match(/enum ApplicationStatus\s*\{([^}]*)\}/)?.[1] ?? "").split(/[\s,]+/).filter((x) => /^[A-Z_]+$/.test(x)) : [];
-t("ApplicationStatus was read (12 values, no CANCELLED)", appStatuses.length === 12 && !appStatuses.includes("CANCELLED"), appStatuses.join(","));
+const appStatuses = enums ? (enums.match(/enum ApplicationStatus\s*\{([^}]*)\}/)?.[1] ?? "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "").split(/[\s,]+/).filter((x) => /^[A-Z_]+$/.test(x)) : [];
+t("ApplicationStatus was read (13 values, no CANCELLED)", appStatuses.length === 13 && !appStatuses.includes("CANCELLED"), appStatuses.join(","));
 t("DEAL_STATUS_TO_CASE names only real ApplicationStatus values", Object.keys(W.DEAL_STATUS_TO_CASE).every((k) => appStatuses.includes(k)));
 t("DEAL_STATUS_TO_CASE maps every status but WITHDRAWN", appStatuses.filter((s) => s !== "WITHDRAWN").every((s) => s in W.DEAL_STATUS_TO_CASE) && !("WITHDRAWN" in W.DEAL_STATUS_TO_CASE));
 const pex = java("risk-service/src/main/java/com/helix/risk/service/PricingExceptionService.java") ?? "";

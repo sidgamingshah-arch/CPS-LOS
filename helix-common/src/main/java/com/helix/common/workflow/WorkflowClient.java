@@ -98,10 +98,28 @@ public class WorkflowClient {
             if (delivered) {
                 return (outcome == null ? "OK" : outcome) + (stageKey == null ? "" : ":" + stageKey);
             }
-            String m = message == null ? "" : " " + message.replaceAll("[\\r\\n;]+", " ").strip();
+            String m = message == null ? "" : " " + printableAscii(message.replaceAll("[\\r\\n;]+", " ").strip());
             if (m.length() > 160) m = m.substring(0, 160) + "...";
             return (refused() ? "REFUSED(" : "FAILED(") + (httpStatus == 0 ? 502 : httpStatus) + m + ")";
         }
+    }
+
+    /**
+     * An HTTP header value must be printable ASCII: Tomcat DROPS a whole header holding a character outside
+     * ISO-8859-1 (an upstream's "\u2014" in a refusal message), so the very failure an
+     * {@code X-Helix-Lifecycle} header exists to state would vanish. Dashes and quotes are mapped, anything
+     * else outside 0x20-0x7E becomes '?'.
+     */
+    public static String printableAscii(String v) {
+        if (v == null) return "";
+        String s = v.replace('\u2014', '-').replace('\u2013', '-').replace('\u2018', '\'').replace('\u2019', '\'')
+                .replace('\u201C', '"').replace('\u201D', '"').replace("\u2026", "...").replace('\u00A0', ' ');
+        StringBuilder out = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            out.append(c >= 0x20 && c < 0x7F ? c : '?');
+        }
+        return out.toString();
     }
 
     /**
