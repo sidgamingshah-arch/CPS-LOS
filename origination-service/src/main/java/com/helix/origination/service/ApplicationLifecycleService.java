@@ -683,7 +683,7 @@ public class ApplicationLifecycleService {
         String basis = patchMode.admin() ? OriginationService.BASIS_ADMIN_PATCH : OriginationService.BASIS_ORIGINATION;
         // The downstream posts are written to the outbox IN the withdrawal's transaction (they commit with the
         // status or not at all), then delivered after the commit; what is left is retried by the sweep.
-        List<Long> outboxIds = new ArrayList<>();
+        List<LifecycleOutbox.Queued> outboxIds = new ArrayList<>();
         LoanApplication saved = writeTyped(app, ApplicationStatus.WITHDRAWN.name(), actor, basis, kind,
                 patchMode.admin() ? "ADMIN_STATUS_PATCH" : "WITHDRAW", outboxIds);
         return new PatchResult(saved, syncWithdrawn(ref, outboxIds));
@@ -751,7 +751,10 @@ public class ApplicationLifecycleService {
 
     /**
      * Sweep-now ({@code POST /api/applications/lifecycle/outbox/sweep}): a SERVICE principal, or an operator holding
-     * one of {@code helix.origination.lifecycle-outbox.sweep-roles} (default CREDIT_OPS). Fail CLOSED.
+     * one of {@code helix.origination.lifecycle-outbox.sweep-roles} (default CREDIT_OPS). Fail CLOSED. The sweep is
+     * recorded under the name that asked for it: one {@code LIFECYCLE_OUTBOX_SWEPT} line (subject LifecycleOutbox /
+     * sweep) — {@code audit.human} for an operator, {@code audit.engine} with {@code requestedBy} for a SERVICE
+     * caller (a SYSTEM act is never stamped HUMAN) — after the sweep, in its own short transaction.
      */
     public Map<String, Object> sweepOutbox(String rawActor, Set<String> sweepRoles) {
         String actor = rawActor == null ? "" : rawActor.strip();
@@ -772,6 +775,24 @@ public class ApplicationLifecycleService {
         }
         Map<String, Object> out = outbox.sweep();
         log.info("lifecycle outbox sweep-now by {} ({}): {}", actor, kind, out);
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("requestedBy", actor);
+        d.put("requestedByKind", kind.name());
+        d.putAll(out);
+        String summary = "Lifecycle outbox sweep-now: %s attempted (%s delivered, %s refused, %s failed, %s pending)"
+                .formatted(out.get("attempted"), out.get("DELIVERED"), out.get("REFUSED"), out.get("FAILED"),
+                        out.get("PENDING"));
+        try {
+            tx.executeWithoutResult(s -> {
+                if (kind == PrincipalKind.SERVICE) {
+                    audit.engine("LIFECYCLE_OUTBOX_SWEPT", "LifecycleOutbox", "sweep", summary, d);
+                } else {
+                    audit.human(actor, "LIFECYCLE_OUTBOX_SWEPT", "LifecycleOutbox", "sweep", summary, d);
+                }
+            });
+        } catch (RuntimeException e) {
+            log.warn("LIFECYCLE_OUTBOX_SWEPT could not be stamped for {} ({})", actor, e.getMessage());
+        }
         return out;
     }
 
@@ -823,7 +844,7 @@ public class ApplicationLifecycleService {
 
     /** One short transaction: re-read, 409 STATUS_MOVED if it moved, write, audit by the caller's REAL kind. */
     private LoanApplication writeTyped(LoanApplication before, String target, String actor, String basis,
-                                       PrincipalKind kind, String path, List<Long> outboxIds) {
+                                       PrincipalKind kind, String path, List<LifecycleOutbox.Queued> outboxIds) {
         LoanApplication saved = tx.execute(s -> {
             LoanApplication app = applications.findById(before.getId()).orElseThrow(
                     () -> ApiException.notFound("No application: " + before.getReference()));
@@ -868,7 +889,7 @@ public class ApplicationLifecycleService {
      * fail-soft but never silent (WARN, LIFECYCLE_SYNC_FAILED on this trail, the returned X-Helix-Lifecycle value);
      * what is not delivered stays in the outbox for the sweep ({@link LifecycleOutbox}).
      */
-    String syncWithdrawn(String ref, List<Long> outboxIds) {
+    String syncWithdrawn(String ref, List<LifecycleOutbox.Queued> outboxIds) {
         if (!outbox.workflowConfigured()) {
             syncFailed(ref, "workflow-service", 0, "the workflow client is not configured");
         }

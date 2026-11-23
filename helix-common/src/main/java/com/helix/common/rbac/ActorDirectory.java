@@ -83,7 +83,8 @@ public class ActorDirectory {
                                                 // invalidate() EXPIRES it (last-known kept), never drops it
     private volatile boolean postureServedStale; // the last posture read served the last-known record (re-read failed)
     private volatile Instant postureReadAt;     // when the governed posture record was last read successfully
-    private volatile boolean directoryServedStale; // the last ACTOR_ROLE read served the stale snapshot (refresh failed)
+    private volatile boolean directoryServedStale; // the last ACTOR_ROLE read served the stale snapshot (refresh failed);
+                                                // false after a fresh read, and when no snapshot was left to serve
     private volatile boolean simulateOutage;    // test-only: forces the real cold-start (records==null) branch
     private volatile boolean simulateConfigUnreachable; // test-only: every config read FAILS inside its try,
                                                         // so the genuine stale-serving branches run
@@ -522,6 +523,7 @@ public class ActorDirectory {
                     return s.records;
                 }
                 log.warn("ACTOR_ROLE fetch failed and no snapshot cached ({})", e.getMessage());
+                directoryServedStale = false;   // nothing is served: the posture alone decides
                 return null;
             }
         }
