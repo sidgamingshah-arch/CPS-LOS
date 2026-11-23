@@ -148,4 +148,55 @@ public class WorkflowStageState {
      */
     @Column(name = "approval_excluded_actor", length = 80)
     private String approvalExcludedActor;
+
+    // ------------------------------------------------------------------ lifecycle evidence (V1.20)
+
+    /**
+     * The stage's {@link com.helix.workflow.service.LifecycleRole} name, set at materialise from the pack
+     * stage's declared {@code lifecycleRole} (else the stage key, when it is in the vocabulary). NULL means
+     * the stage is not evidence-driven: it is human-advanced exactly as before.
+     */
+    @Column(name = "lifecycle_role", length = 40)
+    private String lifecycleRole;
+
+    /**
+     * HOW the stage was closed: MANUAL | GATE | CARRIED | JOIN | SWEEP | EVIDENCED | NOT_RECORDED.
+     * NULL on a legacy row (unknown) and on an open stage.
+     */
+    @Column(name = "completion_basis", length = 20)
+    private String completionBasis;
+
+    /**
+     * The domain principal the OWNER's record names for the act (spread maker, KYC verifier, rating
+     * confirmer, decider, CAD checker). Never copied into {@link #completedBy}, which is the recorder.
+     */
+    @Column(name = "attributed_to", length = 80)
+    private String attributedTo;
+
+    /** HUMAN | AI | SYSTEM, resolved by the engine from {@link #attributedTo}, never by the caller. */
+    @Column(name = "attributed_to_kind", length = 10)
+    private String attributedToKind;
+
+    /** Which domain act closed it (e.g. CREDIT_DECISION_DECIDED, SPREAD_CONFIRMED). */
+    @Column(name = "evidence_kind", length = 40)
+    private String evidenceKind;
+
+    /** The owner's record the engine re-fetched (e.g. decision:41, cad:7, counterparty:3). */
+    @Column(name = "evidence_ref", length = 120)
+    private String evidenceRef;
+
+    /** When the evidence was RECORDED here ({@link #completedAt} is when the act happened). */
+    @Column(name = "evidenced_at")
+    private Instant evidencedAt;
+
+    /**
+     * When a send-back last RE-ARMED this stage. Evidence whose act predates it is STALE_EVIDENCE and cannot
+     * close the stage; a stage that was never re-armed has no staleness bound.
+     */
+    @Column(name = "rearmed_at")
+    private Instant rearmedAt;
+
+    /** DECLARED | NO_SLA | GAP_BEHIND_ACT, the basis of {@link #slaDueAt}; NULL on a legacy row. */
+    @Column(name = "sla_basis", length = 20)
+    private String slaBasis;
 }
