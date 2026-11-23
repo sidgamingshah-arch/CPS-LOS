@@ -66,7 +66,25 @@ helix:
   # "a second human" (WorkflowEngine.requireRoutedOwnerIsNotMaker). Unreachable -> that door is a 502.
   origination-service:
     base-url: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
+  # Read-only OWNERS of the lifecycle acts (LIFECYCLE-PLAN §5.2-§5.4). The evidence path re-fetches every
+  # act and every catch-up fact from these, outside any transaction; an unreachable owner is a 502 and
+  # nothing changes. Explicit env placeholders, so the compose / run-all env names bind to these keys.
+  decision-service:
+    base-url: ${DECISION_SERVICE_URL:http://localhost:8085}
+  risk-service:
+    base-url: ${RISK_SERVICE_URL:http://localhost:8084}
+  counterparty-service:
+    base-url: ${COUNTERPARTY_SERVICE_URL:http://localhost:8082}
   workflow:
+    evidence:
+      # P0-1b (adopted). false: POST /instances/{ref}/evidence is 409 EVIDENCE_DISABLED (today's engine).
+      enabled: ${HELIX_WORKFLOW_EVIDENCE_ENABLED:true}
+      # D-L2 (OPEN owner call). OFF: an unevidenced stage behind a later act stays open, the cursor waits
+      # at the first gap with no SLA clock (GAP_BEHIND_ACT). NOT_RECORDED (run-all.sh only): the gap is
+      # retired SKIPPED/NOT_RECORDED behind a re-fetched HUMAN act, labelled as "no completion recorded".
+      catch-up: ${HELIX_WORKFLOW_EVIDENCE_CATCH_UP:OFF}
+      connect-timeout-ms: 3000
+      read-timeout-ms: 5000
     sla-sweep-cron: "0 */5 * * * *"   # every 5 minutes
     auto-movement:
       # Generalized config-driven case movement (auto-advance / auto-lapse). Safe to leave ON:

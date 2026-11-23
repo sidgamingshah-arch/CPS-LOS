@@ -59,6 +59,16 @@ import java.util.Optional;
  *       {@link #requireNonHumanMayClose}.</li>
  *   <li>Authoritative-figure invariant — the engine stores stage status only,
  *       never credit figures. (Verified by e2e.)</li>
+ *   <li>Evidence closure (LIFECYCLE-PLAN §5.8) — an evidence closure ({@link EvidenceService}) is the ONLY
+ *       way a non-HUMAN principal completes a {@code humanGate} or {@code autonomy=D} stage, and it is admitted
+ *       only when ALL of these hold: the engine itself re-fetched the act from its owner (the caller supplies
+ *       an act name and a reference, never an attribution, an outcome or a time); the engine-resolved
+ *       {@code attributedToKind} is HUMAN; for SPREAD_CONFIRM the confirmer is not the maker; and no open
+ *       approval gate sits on the stage (a gate is closed by its votes, never by evidence). Otherwise the
+ *       stage is left open ({@code EVIDENCE_NOT_ATTRIBUTABLE}) and the catch-up mode decides it. The recorder
+ *       is {@code completedBy} (SYSTEM); the domain human is {@code attributedTo}, never copied into
+ *       completedBy. {@link #advance} and {@link #record} keep the WORKFLOW_ADVANCE gate and the routed-owner
+ *       door unchanged.</li>
  * </ol>
  *
  * <p>{@link #record(String, String, String, String)} is the lower-bar
@@ -135,7 +145,8 @@ public class WorkflowEngine {
                           @Autowired(required = false) WorkItemService workItems,
                           SpreadMakerClient spreadMakers,
                           PlatformTransactionManager txManager,
-                          @Value("${helix.workflow.auto-movement.enabled:true}") boolean autoMovementEnabled) {
+                          @Value("${helix.workflow.auto-movement.enabled:true}") boolean autoMovementEnabled,
+                          @Value("${helix.workflow.evidence.catch-up:OFF}") String evidenceCatchUpMode) {
         this.instances = instances;
         this.stages = stages;
         this.transitions = transitions;
@@ -148,7 +159,11 @@ public class WorkflowEngine {
         this.spreadMakers = spreadMakers;
         this.txTemplate = new TransactionTemplate(txManager);
         this.autoMovementEnabled = autoMovementEnabled;
+        this.evidenceCatchUpMode = evidenceCatchUpMode == null ? "OFF" : evidenceCatchUpMode.trim().toUpperCase(Locale.ROOT);
     }
+
+    /** {@code helix.workflow.evidence.catch-up}, quoted on {@code view().tracking} (EvidenceService applies it). */
+    private final String evidenceCatchUpMode;
 
     // =============================================================== materialise
 
@@ -1481,9 +1496,80 @@ public class WorkflowEngine {
         WorkflowInstance wf = require(applicationReference);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("instance", wf);
-        out.put("stages", stages.findByInstanceIdOrderByOrdinalAsc(wf.getId()));
+        List<WorkflowStageState> all = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
+        out.put("stages", all);
         out.put("transitions", transitions.findByInstanceIdOrderByIdAsc(wf.getId()));
+        out.put("tracking", tracking(wf, all));
         return out;
+    }
+
+    /**
+     * Whether the tracker FOLLOWS the deal's domain evidence, its stage SLA and its owner verdict
+     * (LIFECYCLE-PLAN §5.11), computed here, once; readers (the case view, the case header) only quote it.
+     * {@code followsEvidence} needs at least one recorded act AND no stage before the cursor still open.
+     */
+    Map<String, Object> tracking(WorkflowInstance wf, List<WorkflowStageState> all) {
+        WorkflowStageState cursor = null;
+        for (WorkflowStageState s : all) {
+            if (s.getStageKey().equals(wf.getCurrentStageKey())) cursor = s;
+        }
+        WorkflowStageState gap = null;
+        if (cursor != null) {
+            for (WorkflowStageState s : all) {
+                if (s.getOrdinal() >= cursor.getOrdinal()) break;
+                if ("PENDING".equals(s.getStatus()) || "IN_PROGRESS".equals(s.getStatus())
+                        || "BLOCKED".equals(s.getStatus())) { gap = s; break; }
+            }
+        }
+        boolean anyAct = wf.getLastEvidenceAct() != null;
+        boolean follows = anyAct && gap == null;
+        String gapStageKey = null;
+        String gapReason = null;
+        if (!follows) {
+            if (!anyAct) {
+                gapStageKey = cursor == null ? null : cursor.getStageKey();
+                gapReason = "no domain act has been recorded for this deal yet, so the tracker does not follow it";
+            } else {
+                gapStageKey = gap.getStageKey();
+                gapReason = "the tracker waits at " + gap.getStageKey() + ": no completion is recorded for it, while"
+                        + " the deal's latest act is " + wf.getLastEvidenceAct();
+            }
+        } else if (cursor != null && SLA_GAP.equals(cursor.getSlaBasis())) {
+            gapStageKey = cursor.getStageKey();
+            gapReason = "the tracker waits at " + cursor.getStageKey() + ": no completion is recorded for it, while"
+                    + " the deal's latest act is " + wf.getLastEvidenceAct();
+            follows = false;
+        }
+        Map<String, Object> t = new LinkedHashMap<>();
+        t.put("followsEvidence", follows);
+        t.put("gapStageKey", gapStageKey);
+        t.put("gapReason", gapReason);
+        t.put("lastEvidenceAct", wf.getLastEvidenceAct());
+        t.put("lastEvidenceAt", wf.getLastEvidenceAt());
+        t.put("catchUpMode", evidenceCatchUpMode);
+        Map<String, Object> sla = new LinkedHashMap<>();
+        if (cursor != null) {
+            sla.put("stageKey", cursor.getStageKey());
+            sla.put("lifecycleRole", cursor.getLifecycleRole());
+            sla.put("enteredAt", cursor.getEnteredAt());
+            sla.put("slaHours", cursor.getSlaHours());
+            sla.put("slaDueAt", cursor.getSlaDueAt());
+            sla.put("slaBreached", cursor.isSlaBreached());
+            sla.put("slaBasis", cursor.getSlaBasis() != null ? cursor.getSlaBasis()
+                    : cursor.getSlaHours() <= 0 ? SLA_NONE : SLA_DECLARED);
+        }
+        t.put("stageSla", sla);
+        Map<String, Object> gate = null;
+        if (cursor != null && cursor.getApprovalQuorum() != null) {
+            List<WorkflowApproval> round = gateApprovals(cursor);
+            gate = new LinkedHashMap<>();
+            gate.put("mode", "COMMITTEE");
+            gate.put("quorum", Math.max(1, cursor.getApprovalQuorum()));
+            gate.put("votesCast", round.size());
+        }
+        List<WorkItem> items = workItems == null ? List.of() : workItems.forDeal(wf.getApplicationReference());
+        t.put("owner", OwnerVerdict.compute(wf, cursor, items, follows, gapReason, gate));
+        return t;
     }
 
     @Transactional(readOnly = true)
