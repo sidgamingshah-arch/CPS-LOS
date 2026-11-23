@@ -10,6 +10,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * The governed DMS lane. {@link #store} computes the content SHA-256, hands the bytes to the
  * active {@link DocumentStore} backend under a fresh opaque key, persists the searchable
@@ -23,6 +26,8 @@ import java.util.UUID;
  */
 @Service
 public class DocumentStoreService {
+
+    private static final Logger log = LoggerFactory.getLogger(DocumentStoreService.class);
 
     private final StoredDocumentRepository repo;
     private final DocumentStore store;
@@ -110,12 +115,24 @@ public class DocumentStoreService {
      * captured at store time. This is what makes an append-only artifact chain provable — an
      * immutable version can be shown to still hold exactly the bytes that were written. Read-only
      * and audit-free (a verification is an observation, not a retrieval).
+     *
+     * <p>Bytes that cannot be read back (deleted, never restored, backend unreachable) are an
+     * OBSERVATION too: {@code intact=false}, {@code sha256Actual=null}, size 0 — never an exception.
+     * A throw here used to reach a caller inside its own read-only transaction (document version
+     * reads) and mark it rollback-only, turning "these bytes are gone" into a 500. Nothing is
+     * written, so no exception from here needs to roll anything back ({@code noRollbackFor}).</p>
      */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = RuntimeException.class)
     public Verification verify(Long id) {
         StoredDocument doc = repo.findById(id)
                 .orElseThrow(() -> ApiException.notFound("No document: " + id));
-        byte[] content = store.get(doc.getStorageKey());
+        byte[] content;
+        try {
+            content = store.get(doc.getStorageKey());
+        } catch (RuntimeException e) {
+            log.warn("verify: stored bytes for document {} are unreadable ({})", id, e.getMessage());
+            content = null;
+        }
         String actual = content == null ? null : sha256Hex(content);
         long size = content == null ? 0L : content.length;
         boolean intact = doc.getSha256() != null && doc.getSha256().equals(actual) && size == doc.getSizeBytes();

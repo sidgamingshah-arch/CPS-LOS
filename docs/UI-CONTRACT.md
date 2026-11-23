@@ -133,6 +133,7 @@ Evidence references are `File.tsx:line` from the four page audits, the backend-s
 | UBO resolution | no response flag → NOT STATED (backend follow-up: expose UboService's llmDrafted) (critic 23) |
 | RAG / macro narrative | `llmDrafted` (band, score and PD deltas are deterministic) |
 | Pricing optimiser | narrative `llmDrafted` (scenario choice is deterministic goal-seek) |
+| Document version (Doc Versions) | `modelDrafted` on the version itself, persisted at commit from the producing GeneratedDocument (decision V99.7.47); NULL on versions committed before it → NOT STATED, never coerced to false |
 | Rating explanation | `aiDrafted` (factors and counterfactuals are deterministic) |
 | Capital explanation | deterministic template (RiskService.java:1033) |
 | Document classification | deterministic keyword matcher + SimChip (DocumentClassifier.java) |

@@ -8,7 +8,8 @@ full price — this repository has already paid that twice.
 Ordered by consequence, not by effort.
 
 > **Status at `991f959` + the principal-locks unit (2026-11-22).** D1, D2, D4, D6, D7, D8 and D9 are
-> closed. D3 is closed in part. **D5 is open**, and so are the D7 and D3 residues. Since `4b66b6a`
+> closed. D3 is closed in part. **D5 is open**, and so is the D3 residue (the D7 residue closed after
+> `1c51135`, see the last section). Since `4b66b6a`
 > seven more rounds landed — open items, no raw JSON (§8A), figure units, book currency, the
 > audit-defects round (queue truth, case header, gate consequence, release-and-record, UI truth), the
 > case view read, and the principal-locks unit. What they closed and what is still open is in
@@ -619,3 +620,35 @@ Still open from the minors list: **3** (seeded quorum fillers typed HUMAN — ow
 SERVICE), **5** (cold-start posture), **9** (CREDIT_HEAD lane), **12** (DEMO banner on an oidc / ldap property). New owner
 calls recorded by these units: whether Java services should stop publishing host ports under compose, FinExtract
 `demo_mode` in the CPS copy, the reconcile endpoints' role, and whether a CAD release should lift a covenant freeze.
+
+### Closed after `1c51135` (open-items lane: posture / lanes / banner, D7 residue, migration proofs)
+
+* **Refute minor 5** (cold-start posture). Every successful ACTOR_ROLE read also reads GOVERNANCE_POSTURE;
+  `invalidate()` expires the posture snapshot instead of dropping it, so in a real outage the last-known GOVERNED posture
+  decides (source `MASTER_LAST_KNOWN`). The deployment property decides only when no posture was ever read
+  (`PROPERTY_FALLBACK`). e2e_governance_posture §5 (decision- and workflow-service, both outcomes observable).
+  **Residue:** during an outage an empty-role actor on workflow-service still makes `WorkflowEngine.requireRole`
+  invalidate the ACTOR_ROLE snapshot, so until config returns every later actor there is decided by the (governed)
+  posture alone. Keeping the stale directory across that invalidate would serve a just-revoked role during an outage —
+  an owner call, not taken.
+* **Refute minor 9** (CREDIT_HEAD lane). `ROLE_LANES` maps CREDIT_HEAD → CREDIT, so credit.head gets the notings /
+  concessions / re-rate lane and defaults to case navigation (selftest + posture needles).
+* **Refute minor 12** (DEMO banner on a property). `/auth/mode` adds `identityProvider {configured, kind, enforced, probe,
+  reason}`: configured only when the gateway names an issuer / JWKS / LDAP url (a self-minted jwt-secret does not count),
+  enforced only when an unauthenticated config-service whoami is actually refused (401 / 403; cached 30 s). The banner hides
+  only on oidc / ldap AND configured AND enforced (e2e_governance_posture §8, two private gateways). Not covered: an ldap
+  private-gateway run; the probe covers config-service only (its reason says so).
+* **D7 residue.** `DocumentVersion` carries `modelDrafted` / `draftedByCapability`, written once at commit from the
+  producing `GeneratedDocument.isModelAuthored()` (decision `V99.7.47`, nullable, no backfill: earlier versions read
+  PROVENANCE NOT STATED). Doc Versions shows it per version (e2e_docgen_versioning §2 / §3 / §5; needles d7.json).
+* **Doc-version read 500 over missing bytes** (found by the migration harness): `DocumentStoreService.verify` treats
+  unreadable bytes as an observation (`intact=false`, no digest) and no longer marks the caller's read-only transaction
+  rollback-only (e2e_dms_crm §12).
+* **Migrations over populated rows — now committed.** `e2e_flyway_migration.py --service <svc> --version <v> --base <dir>`
+  boots a private jar on an OS-assigned port over a COPY of a populated data dir and proves rows / columns / API read-back:
+  `regression-reports/migration-decision-service-V99.1-*`, `-V99.5-*` (+ the CPT backfill fixture run), `-V99.6.7-*`,
+  `-V99.7.40-*`, `-V99.7.47-*` and `migration-risk-service-V109.16-*`, all 0 failed. No scanned data dir holds a legacy
+  `ai:cpt-generator` CPT row, so V99.5's backfill branches are proved by the fixture harness only.
+
+Still open from the minors list: **3** (owner call on which seeded identities to declare SERVICE) and the minor-5 residue above.
+
