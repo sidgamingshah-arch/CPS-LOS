@@ -621,6 +621,26 @@ function laterRoundText(d: DecisionFact | null): string {
   return `the latest decision, #${d.id ?? "—"}, reads ${human(d.status)} ${human(d.outcome)}`.trim();
 }
 
+/** The release hub's "Sanctioned" line when a sanction of record stands under a later round (#301). */
+export type StandingSanctionLine = { state: "MET"; chipLabel: string; text: string; note: string };
+
+/**
+ * The Sanction-to-draw "Sanctioned" line over a standing sanction (#301): origination's lifecycle verdict states the
+ * sanction of record (an earlier approving decision) and the latest decision row is a later round on top of it. The
+ * condition is MET — the same verdict the review stage reads DONE on — quoting the sanction of record, naming the later
+ * round, and stating that limit release still waits for the LATEST decision approving (CadService.limitRelease keys on
+ * the latest row: NO_APPROVED_DECISION). Null when no sanction of record stands (the latest row's own line applies).
+ */
+export function standingSanctionLine(standing: StandingSanction | null | undefined, d: DecisionFact | null): StandingSanctionLine | null {
+  if (!standing) return null;
+  return {
+    state: "MET",
+    chipLabel: `SANCTIONED · ${human(standing.status)} · #${standing.decisionId}`,
+    text: `Sanction of record: credit decision #${standing.decisionId} · ${human(standing.status)} (origination's lifecycle verdict — derived from the whole decision history, in sync); ${laterRoundText(d)} — it does not lift the sanction of record. Limit release waits for the latest decision approving: CAD limit release refuses NO_APPROVED_DECISION while the latest decision row is not DECIDED APPROVE / CONDITIONAL_APPROVE.`,
+    note: "the sanction of record is origination's lifecycle verdict, quoted; the latest decision row is a later round",
+  };
+}
+
 function stage3(f: CaseFacts, d: DecisionFact | null, contradiction: string | null, standing: StandingSanction | null = null): StageState {
   if (failed(f.decision)) return notStated("review", ["decision"], f);
   if (loading(f.decision)) return st("review", "LOADING", "READING", "Reading the case", ["decision"]);

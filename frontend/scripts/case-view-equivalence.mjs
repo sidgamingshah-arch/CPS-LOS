@@ -920,6 +920,14 @@ if (snapshot) {
       && /credit decision #7/.test(sC.stages.find((x) => x.key === "review").detail) && /decision #9/.test(sF.stages.find((x) => x.key === "review").detail)
       && sF.pill.label === sC.pill.label && /sanction #7 stands/.test(sC.pill.label),
       JSON.stringify({ fan: [sF.contradiction, sF.pill], cv: [sC.contradiction, sC.pill] }));
+    // #101 (verifier): the release hub's "Sanctioned" line reads the standing sanction on both paths — MET quoting #7 and
+    // the later round #9 — never the later round's REFER as BLOCKED under a frame that says the sanction stands.
+    const ssl = typeof R.standingSanctionLine === "function" ? R.standingSanctionLine : () => null;
+    const lF = ssl(sF.standing, L.F.decision?.s === "ok" ? L.F.decision.v : null), lC = ssl(sC.standing, L.C.decision?.s === "ok" ? L.C.decision.v : null);
+    t("#101 LATER: the Sanctioned line is MET on BOTH paths, the same text, quoting sanction #7, the later round #9 and NO_APPROVED_DECISION",
+      lF?.state === "MET" && lC?.state === "MET" && lF.text === lC.text && lF.chipLabel === lC.chipLabel && /#7/.test(lC.chipLabel)
+      && /credit decision #7/.test(lC.text) && /decision #9/.test(lC.text) && /NO_APPROVED_DECISION/.test(lC.text),
+      JSON.stringify({ fan: lF, cv: lC }));
     const sDF = D.fan.state, sDC = R.deriveCase(D.C);
     t("#301 LATER_DRIFT: inSync false → CR-01 on BOTH paths, review NOT_STATED, the same reason",
       !!sDF.contradiction && sDF.contradiction === sDC.contradiction && /out of sync/.test(sDC.contradiction)

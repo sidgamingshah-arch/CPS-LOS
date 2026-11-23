@@ -21,7 +21,7 @@ import type { ReactNode } from "react";
 import { fmt, type LimitReleaseStatus } from "../api";
 import { StageSummaryPlaceholder } from "../case-frame";
 import {
-  CAD_OPEN, codeLead, isSanctioned, SOURCE_LABEL, STAGE_TONE,
+  CAD_OPEN, codeLead, isSanctioned, SOURCE_LABEL, STAGE_TONE, standingSanctionLine,
   type CaseSource, type DrawdownFact, type Fact, type ReleaseFact,
 } from "../case-rules";
 import type { CaseStateResult, StageSummaryProps } from "../case-state";
@@ -72,6 +72,17 @@ function sanctionedLine(cs: CaseStateResult): Line {
   if (f.s === "loading") return { state: "LOADING", text: "Reading the credit decision…" };
   if (f.s === "failed") return { state: "NOT_STATED", text: `Not stated: the credit decision could not be read (${f.error}).`, link };
   if (cs.state.contradiction) return { state: "NOT_STATED", text: cs.state.contradiction, link };
+  // #301: a sanction of record stands under a later round (origination's lifecycle verdict, quoted by the case rules —
+  // the same verdict the review stage reads DONE on); the latest row's own state is the later round, named in the text.
+  const standing = standingSanctionLine(cs.state.standing, f.s === "ok" ? f.v : null);
+  if (standing) {
+    return {
+      state: standing.state,
+      // tone override: a sanction of record is an approving outcome of record (SANCTIONED is ok)
+      chip: <StatusChip status="SANCTIONED" tone="ok" label={standing.chipLabel} />,
+      text: standing.text, note: standing.note, link,
+    };
+  }
   if (f.s !== "ok") return { state: "NOT_MET", text: "No credit decision is routed yet.", link };
   const d = f.v;
   const status = up(d.status), outcome = up(d.outcome);

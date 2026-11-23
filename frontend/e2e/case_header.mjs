@@ -35,7 +35,7 @@
  * At 56dbffd none of .case-facts, [data-case-header] or [data-consequence] exists, so every check fails there.
  * Exit 1 on any failure.
  */
-import { gotoView, gw, launch, login, registry } from "./e2e_common.mjs";
+import { BASE, gotoView, gw, launch, login, registry } from "./e2e_common.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (n) => { const a = argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : undefined; };
@@ -317,6 +317,26 @@ else if (NAVS.includes("modules")) {
   const txt = await page.evaluate(() => document.querySelector('[data-case-header] [data-case-fig="sanction-grade"]')?.textContent?.trim() ?? null);
   check(`[modules] 1460px workspace ${laterRef.ref} (sanction of record #${laterRef.sanction}, later round #${laterRef.latest}): 'Approved at sanction' does not claim 'Not sanctioned' — it names the later round`,
     !!txt && !/Not sanctioned/.test(txt) && txt.includes(`#${laterRef.latest}`) && /later round|lifecycle verdict/.test(txt), String(txt));
+  await browser.close();
+}
+// #101 (verifier): the release hub's Sanction-to-draw "Sanctioned" line reads the standing sanction — MET quoting the
+// sanction of record — never the later round's REFER (BLOCKED) / pending row (NOT_MET) under a frame that says it stands.
+if (laterRef) for (const nav of NAVS) {
+  const { browser, page } = await launch({ width: 1460, height: 900 });
+  await login(page, undefined, { nav });
+  await page.goto(`${BASE}/#/stage-release/${laterRef.ref}`, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-s2d="sanctioned"]');
+    return !!el && el.getAttribute("data-state") !== "LOADING";
+  }, null, { timeout: 25000 }).catch(() => {});
+  await page.waitForTimeout(1500); // the case state settles (the lifecycle verdict is read after the decision)
+  const s2d = await page.evaluate(() => {
+    const el = document.querySelector('[data-s2d="sanctioned"]');
+    return el ? { state: el.getAttribute("data-state"), text: el.querySelector(".s2d-text")?.textContent?.trim() ?? "" } : null;
+  });
+  check(`[${nav}] 1460px #/stage-release/${laterRef.ref}: the Sanctioned line reads MET quoting the sanction of record #${laterRef.sanction} and the later round #${laterRef.latest} (#101)`,
+    !!s2d && s2d.state === "MET" && s2d.text.includes(`#${laterRef.sanction}`) && s2d.text.includes(`#${laterRef.latest}`) && /NO_APPROVED_DECISION/.test(s2d.text),
+    JSON.stringify(s2d));
   await browser.close();
 }
 
