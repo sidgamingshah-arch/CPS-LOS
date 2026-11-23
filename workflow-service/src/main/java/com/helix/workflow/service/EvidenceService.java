@@ -266,6 +266,10 @@ public class EvidenceService {
         if (requestedBy == null || requestedBy.isBlank()) {
             throw ApiException.badRequest("A named X-Actor is required to run the evidence reconcile");
         }
+        if (!enabled) {
+            throw ApiException.conflict("EVIDENCE_DISABLED: the evidence path is switched off"
+                    + " (helix.workflow.evidence.enabled=false), so reconcile derives nothing");
+        }
         List<WorkflowInstance> targets;
         if (ref != null && !ref.isBlank()) {
             targets = instances.findByApplicationReference(ref.trim()).map(List::of).orElse(List.of());
