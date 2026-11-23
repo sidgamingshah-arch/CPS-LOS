@@ -1,0 +1,68 @@
+== Migration over POPULATED rows: decision-service V99.6.7 ==
+  NOTE  started 2026-11-23T01:03:56Z; tree 7c8a8ff; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-reg14
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  decision-service.jar carries V99.6.7__covenant_updated_stamp.sql byte-identical to the source tree
+  PASS  decision-service.jar carries exactly the source tree's 17 migration(s)
+  NOTE  V99.6.7 = V99.6.7__covenant_updated_stamp.sql; predecessor V99.5; head V99.7.47; sha256 f3d8a3aa4427f0eb; jar built 2026-11-23T00:55:13Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base decision.db: Flyway head V99.5, 14 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V99.6.7 touches: added={'covenants': ['updated_at', 'updated_by']} updated={} created=[] indexes=[]
+  NOTE  scratch /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/d7/tmp/helix-mig-decision-service-99.6.7-dfze922b; private port 58579; every upstream (AICAM_SERVICE_URL, CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, LIMIT_SERVICE_URL, ORIGINATION_SERVICE_URL, RISK_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:54387 (dead)
+  NOTE  rows in the touched table(s) at the base: {'covenants': 280}
+  PASS  every table the migration touches is POPULATED in the copy
+
+== V2. Phase 1 — the floor: spring.flyway.target=99.5, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V99.5
+  PASS  nothing above V99.5 is applied (V99.6.7 has NOT run)
+  PASS  covenants does not yet carry the column(s) V99.6.7 adds
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=99.6.7: exactly V99.6.7 applies over the rows ==
+  PASS  the service STARTS with V99.6.7 applied over live rows
+  PASS  exactly V99.6.7 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  NOTE  schema self-check at V99.6.7 (below head V99.7.47): SCHEMA_DRIFT — 2 probe(s) miss a column a LATER migration adds: ['document_versions.drafted_by_capability', 'facility_amendments.fx_snapshot']
+  PASS  no entity probe misses a column V99.6.7 itself adds
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  EVIDENCE  covenants: rows_before=280 rows_after=280
+  EVIDENCE  covenants: ids_before=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (280 ids)
+  EVIDENCE  covenants: ids_after =[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (280 ids)
+  PASS  covenants: same row count and the SAME ids (nothing lost, nothing added by the migration)
+  EVIDENCE  covenants: 14 pre-existing column(s) compared over 280 row(s); digest before=9b4d444ce989bbab3d4af497 after=9b4d444ce989bbab3d4af497
+  PASS  covenants: every pre-existing column of every row is byte-identical (value and storage type), ids included
+  PASS  covenants: the column ORDER of the pre-existing columns is unchanged (an ADD COLUMN appends)
+  PASS  covenants.updated_at exists after the migration
+  EVIDENCE  covenants.updated_at: declared `timestamp` -> type=timestamp notnull=0 default=None; on the 280 legacy row(s): NULL=280 non-NULL=0
+  PASS  covenants.updated_at: NULL on every legacy row — not recorded then, so not invented now
+  PASS  covenants.updated_by exists after the migration
+  EVIDENCE  covenants.updated_by: declared `varchar(255)` -> type=varchar(255) notnull=0 default=None; on the 280 legacy row(s): NULL=280 non-NULL=0
+  PASS  covenants.updated_by: NULL on every legacy row — not recorded then, so not invented now
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 50 table(s) before, 50 after; 3653 row(s) before, 3653 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  EVIDENCE  indexes on covenants: ['idx_covenant_app']
+
+== V5. Phase 3 — the FULL jar (head V99.7.47) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V99.7.47 applied)
+  PASS  the history reaches V99.7.47 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 48/48 entities
+  PASS  [profile] GET /api/decisions/HLX-2026-2BHZHU/covenants reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-2K3GN4/covenants reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-35GJ5T/covenants reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-36598P/covenants reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-3HM7EM/covenants reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-3HZPXJ/covenants reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-3Q95HG/covenants reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-3ZTUVH/covenants reads 200
+  PASS  [profile] the legacy covenants of 8 deal(s) read updatedAt / updatedBy = null
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-reg14
+
+== Migration over populated rows — decision-service V99.6.7: 35 passed, 0 failed ==

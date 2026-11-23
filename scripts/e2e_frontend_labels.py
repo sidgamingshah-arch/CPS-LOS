@@ -387,10 +387,12 @@ REQUIRED = [
      "CPT generate flow lane follows the template's persisted generatedBy"),
     ("pages/Cpt.tsx", "modelDrafted={cptDrafted(t.generatedBy)}",
      "the Full-CPT card chip follows the same persisted column it renders"),
-    # DocVersions: the honest third state, because a committed snapshot does not carry the clause
-    # bodies and must not infer provenance from a source document that has moved on.
-    ("pages/DocVersions.tsx", "right={<ProvenanceBadge />}",
-     "the version snapshot states that provenance is NOT stated rather than asserting a lane"),
+    # DocVersions: the version now records its OWN authorship at commit (D7 residue, decision
+    # V99.7.47), and the chip follows that persisted flag — never the source document, which may
+    # have moved on since. A legacy version carries null and ProvenanceBadge says NOT STATED
+    # (needles: scripts/case_nav_needles/d7.json, which also bans the bare third-state badge).
+    ("pages/DocVersions.tsx", "<ProvenanceBadge modelDrafted={versionDrafted(d.version)}",
+     "the version snapshot chip follows the version's own recorded authorship (NOT STATED when absent)"),
     ("pages/Annexures.tsx", "newly > 0",
      "the annexure toast reports what was actually drafted"),
     # module step 3a: the card and each row follow the API's own flags.
@@ -1777,8 +1779,9 @@ check("the per-object provenance chip is actually rendered by the corrected scre
       len(prov_users) >= 6, f"only {len(prov_users)} page(s) use it: {sorted(prov_users)}")
 # And it must be driven by a FIELD, not by a literal: `modelDrafted={false}` would render the
 # deterministic lane on every configured deployment and pass every needle above that named only
-# the component. (The bare `<ProvenanceBadge />` on DocVersions is the deliberate exception — the
-# version endpoint genuinely cannot observe it — and is pinned by name in section 2.)
+# the component. (DocVersions' snapshot chip used to be a bare `<ProvenanceBadge />` because the
+# version recorded no authorship; since decision V99.7.47 it is field-driven too, pinned in section 2
+# and by scripts/case_nav_needles/d7.json.)
 # UI contract critic correction 21: an ExplainCard over a DETERMINISTIC factor table (no model in
 # that path, ever) must pass modelDrafted={false}, or the foundation renders PROVENANCE NOT STATED
 # over it. That is the one place a literal is the truth, so it is exempt; any other component with

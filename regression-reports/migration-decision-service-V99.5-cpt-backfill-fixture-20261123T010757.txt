@@ -1,0 +1,46 @@
+== 1. Phase 1 — migrate a scratch DB to EXACTLY V99 (spring.flyway.target=99) ==
+  PASS  the private service boots with the schema held at V99
+  PASS  Flyway applied nothing above 99 (V99.5 has NOT run)
+  PASS  annexures has no section_provenance column yet — the shape V99.5 starts from
+  NOTE  Hibernate's timestamp encoding here is int (1795396090082) — the legacy rows reuse it
+
+== 2. Fill it with rows BEFORE V99.5 ever runs — every backfill branch, plus noise ==
+  PASS  the tables V99.5 touches are POPULATED (an empty migration proves nothing)
+  PASS  fixture: every CPT row the backfill may rewrite reads 'ai:cpt-generator' before it runs
+
+== 3. Phase 2 — boot the FULL jar over it; Flyway applies V99.5 ==
+  PASS  the service STARTS with V99.5 applied over live rows — malformed, empty and NULL audit details included (an unguarded json_extract would have aborted startup)
+  PASS  V99.5 applied and succeeded
+  PASS  no migration failed
+
+== 4. generated_by is DERIVED from each row's own CPT_GENERATED event ==
+  PASS  ai + llmDrafted event -> 'ai:cpt-generator' (kept)
+  PASS  ai + an event without llmDrafted -> 'engine:cpt-generator'
+  PASS  ai + no event at all -> 'unstated:cpt-generator' (never guessed)
+  PASS  ai + only malformed / empty / NULL details -> 'unstated:cpt-generator' (an unreadable event cannot prove a version match)
+  PASS  the version is part of the join: v2 of a counterparty whose only event is v1's -> unstated
+  PASS  a row already 'engine:' is untouched even beside a contradicting llmDrafted event
+  PASS  the event and subject types are part of the join: an llmDrafted claim filed under subject 'Application' does not make a row AI
+  PASS  ...all seven exactly as derived
+
+== 5. Every OTHER column is byte-identical; the trail is untouched ==
+  PASS  client_planning_templates: same ids, same row count
+  PASS  client_planning_templates: every column except generated_by is byte-identical, ids included
+  PASS  audit_events: every pre-existing row is byte-identical (the backfill only READS it)
+
+== 6. annexures: sections intact, section_provenance added NULL, nothing rebuilt ==
+  PASS  annexures.section_provenance exists and is NULLABLE with no default
+  PASS  annexures: every V99 column of every row is byte-identical, ids and sections included
+  PASS  annexures: section_provenance is NULL on every legacy row — not recorded, not invented
+  PASS  no index was lost (an ADD COLUMN and an UPDATE rebuild nothing)
+  PASS  idx_cpt_cp and the annexure indexes are present
+
+== 7. Through the live API ==
+  PASS  the latest CPT of the engine counterparty reads generatedBy 'engine:cpt-generator'
+  PASS  the AI counterparty's history reads v2 unstated and v1 ai, as derived
+  PASS  a legacy annexure reads with its sections intact and NO provenance entry
+  PASS  an author edit on the legacy annexure now persists an AUTHOR entry for the changed section only (the re-posted unchanged one stays NOT STATED)
+  PASS  ...and it is in the column, as JSON
+  PASS  the other legacy annexure is still NULL
+
+== CPT backfill / annexure provenance migration: 30 passed, 0 failed ==
