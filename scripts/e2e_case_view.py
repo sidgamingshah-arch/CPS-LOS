@@ -80,9 +80,12 @@ PASS, FAIL = 0, 0
 SECTIONS = ["deal", "proposal", "spread", "rating", "pricing", "decision", "cad", "limits", "disbursement",
             "covenants", "mer", "workItems", "documents", "analysis", "proposals", "commentary",
             "pricingExceptions", "schedules", "collections", "ratingReviews", "structure", "validity",
-            "scoringApproval", "perfection", "cpGates", "round", "counterparty", "capital"]
+            "scoringApproval", "perfection", "cpGates", "round", "counterparty", "capital",
+            # LIFECYCLE-PLAN §6.1: appended at the end of the view's `all` map, so the order is stable.
+            "lifecycle", "tracker"]
 # The sections origination answers: an unknown ref is origination's own 404 in each of them.
-ORIGINATION_SECTIONS = ["deal", "proposal", "spread", "documents", "analysis", "cpGates", "counterparty"]
+ORIGINATION_SECTIONS = ["deal", "proposal", "spread", "documents", "analysis", "cpGates", "counterparty",
+                        "lifecycle"]
 CONCESSION_PENDING = {"PENDING_L1", "PENDING_L2"}
 COLLECTIONS_OPEN = {"OPEN", "RESTRUCTURED", "LEGAL"}
 STATES = {"OK", "NONE", "NOT_STATED"}
@@ -679,6 +682,45 @@ def exp_counterparty(ref):
     return "OK", pick(cp, CP_FIELDS, "", notes), None, notes
 
 
+def exp_lifecycle(ref):
+    """LIFECYCLE-PLAN §6.1: origination's own lifecycle verdict (GET /lifecycle, the twin of /locks), quoted
+    verbatim. An unknown ref is origination's 404, so the section is NOT_STATED like every origination one."""
+    st, v = call("GET", f"/origination/api/applications/{q(ref)}/lifecycle")
+    if st != 200:
+        return gap_from(st, v, "origination-service")
+    if not isinstance(v, dict):
+        return "NOT_STATED", None, "origination-service", []
+    return "OK", v, None, []
+
+
+TRACKER_INSTANCE_FIELDS = ["status", "currentStageKey", "definitionCode", "definitionVersion"]
+TRACKER_STAGE_FIELDS = ["stageKey", "lifecycleRole", "status", "completionBasis", "completedBy", "completedByType",
+                        "attributedTo", "attributedToKind", "evidenceKind", "evidenceRef", "enteredAt", "slaDueAt",
+                        "slaBreached", "slaBasis"]
+
+
+def exp_tracker(ref):
+    """LIFECYCLE-PLAN §6.1: the workflow instance, quoted — instance.{status, currentStageKey, definitionCode,
+    definitionVersion}, tracking.* (followsEvidence, the stage SLA and the owner verdict, workflow-service's
+    one rule) and stages[] with the evidence fields. A workflow 404 is NONE; any other failure NOT_STATED."""
+    st, v = call("GET", f"/workflow/api/workflow/instances/{q(ref)}")
+    if st == 404:
+        return "NONE", None, f"No workflow instance for {ref}", []
+    if st != 200:
+        return gap_from(st, v, "workflow-service")
+    notes = []
+    inst = v.get("instance") if isinstance(v, dict) else None
+    facts = pick(inst, TRACKER_INSTANCE_FIELDS, "instance.", notes)
+    tracking = v.get("tracking") if isinstance(v, dict) else None
+    if not isinstance(tracking, dict):
+        notes.append("tracking: not returned by the source read")
+    facts["tracking"] = tracking if isinstance(tracking, dict) else None
+    stages = v.get("stages") if isinstance(v, dict) else None
+    facts["stages"] = [pick(x, TRACKER_STAGE_FIELDS, "stages[].", notes) for x in stages] \
+        if isinstance(stages, list) else None
+    return "OK", facts, None, notes
+
+
 ORACLE = {"deal": exp_deal, "proposal": exp_proposal, "spread": exp_spread, "rating": exp_rating,
           "pricing": exp_pricing, "decision": exp_decision, "cad": exp_cad, "limits": exp_limits,
           "disbursement": exp_disbursement, "covenants": exp_covenants, "mer": exp_mer,
@@ -687,7 +729,8 @@ ORACLE = {"deal": exp_deal, "proposal": exp_proposal, "spread": exp_spread, "rat
           "schedules": exp_schedules, "collections": exp_collections, "ratingReviews": exp_rating_reviews,
           "structure": exp_structure, "validity": exp_validity, "scoringApproval": exp_scoring_approval,
           "perfection": exp_perfection, "cpGates": exp_cp_gates, "round": exp_round,
-          "counterparty": exp_counterparty, "capital": exp_capital}
+          "counterparty": exp_counterparty, "capital": exp_capital,
+          "lifecycle": exp_lifecycle, "tracker": exp_tracker}
 
 
 def comparable(name, facts):
@@ -797,8 +840,9 @@ def shape_ok(cv):
 
 
 # Sections whose endpoint answers 404 to mean "none yet" (the view reads them NONE): a standard deal has no
-# structure, an unrated deal no scoring approval, a never-routed deal no latest decision.
-NONE_BY_404 = {"structure", "scoringApproval", "decision"}
+# structure, an unrated deal no scoring approval, a never-routed deal no latest decision, a deal with no workflow
+# instance no tracker (LIFECYCLE-PLAN §6.1).
+NONE_BY_404 = {"structure", "scoringApproval", "decision", "tracker"}
 
 
 def sources_readable(cv):
@@ -967,8 +1011,13 @@ def main():
         s = probe.get(name) or {}
         check(f"U: {name} is NONE (the read answered, nothing recorded) with facts null — never a 0 / false",
               s.get("state") == "NONE" and s.get("facts") is None and needle in (s.get("reason") or ""), s)
+    s = probe.get("tracker") or {}
+    check("U: tracker is NONE (workflow-service's own 404: no instance for the ref) with facts null",
+          s.get("state") == "NONE" and s.get("facts") is None
+          and f"No workflow instance for {uref}" in (s.get("reason") or ""), s)
     check("U: notStatedSections names exactly the origination sections (deal, proposal, spread, documents, "
-          "analysis, cpGates, counterparty) — every other read answered for the unknown ref",
+          "analysis, cpGates, counterparty, lifecycle) — every other read answered for the unknown ref (the "
+          "tracker's workflow 404 is NONE, not a gap)",
           probe.get("notStatedSections") == [n for n in SECTIONS if n in ORIGINATION_SECTIONS],
           probe.get("notStatedSections"))
     for name in ("pricingExceptions", "ratingReviews", "proposals", "commentary", "schedules", "collections",
@@ -1446,15 +1495,18 @@ def main():
                 check("E: the view is still 200 — one missing upstream is never a 5xx", st == 200, f"{st} {cvE}")
                 cvE = cvE if isinstance(cvE, dict) else {}
                 check("E: shape", not shape_ok(cvE), shape_ok(cvE))
-                check("E: exactly limits and workItems are NOT_STATED",
-                      cvE.get("notStatedSections") == ["limits", "workItems"], cvE.get("notStatedSections"))
-                for name, svc in (("limits", "limit-service"), ("workItems", "workflow-service")):
+                check("E: exactly limits, workItems and tracker are NOT_STATED (workflow-service is dead, so "
+                      "the tracker is a gap, never NONE)",
+                      cvE.get("notStatedSections") == ["limits", "workItems", "tracker"],
+                      cvE.get("notStatedSections"))
+                for name, svc in (("limits", "limit-service"), ("workItems", "workflow-service"),
+                                  ("tracker", "workflow-service")):
                     s = cvE.get(name) or {}
                     check(f"E: {name} is NOT_STATED with facts null and a reason naming {svc} as not reachable "
                           f"(never 0 nodes / 0 items)",
                           s.get("state") == "NOT_STATED" and s.get("facts") is None
                           and svc in (s.get("reason") or "") and "not reachable" in (s.get("reason") or ""), s)
-                for name in ("deal", "proposal", "spread", "rating", "pricing", "capital"):
+                for name in ("deal", "proposal", "spread", "rating", "pricing", "capital", "lifecycle"):
                     ok, detail = section_matches(name, cvE.get(name) or {}, refA)
                     check(f"E: {name} still reads and equals the live endpoint's answer", ok, detail)
                 d = cvE.get("decision") or {}
@@ -1484,8 +1536,12 @@ def main():
             o_dead = free_port()
         o_dir = tempfile.mkdtemp(prefix="case-view-locks-iso-")
         dead = f"http://127.0.0.1:{o_dead}"
+        # HELIX_ORIGINATION_STATUS_PATCH_MODE=ADMIN: the PATCH PENDING_APPROVAL below is a no-decision fixture
+        # (decision-service is gone, so there is no real flow); a private boot does not inherit run-all.sh's
+        # exports, and the ADMIN fence permits it here because HELIX_SECURITY_MODE is none (LIFECYCLE-PLAN §7.3).
         env = dict(os.environ, SERVER_PORT=str(o_port), HELIX_DATA_DIR=o_dir, DECISION_SERVICE_URL=dead,
-                   WORKFLOW_SERVICE_URL=dead, LIMIT_SERVICE_URL=dead, FINEXTRACT_SERVICE_URL=dead)
+                   WORKFLOW_SERVICE_URL=dead, LIMIT_SERVICE_URL=dead, FINEXTRACT_SERVICE_URL=dead,
+                   HELIX_ORIGINATION_STATUS_PATCH_MODE="ADMIN")
         proc = subprocess.Popen(["java", "-jar", jar_o], env=env, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
         try:

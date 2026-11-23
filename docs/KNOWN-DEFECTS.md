@@ -388,7 +388,7 @@ What the redesign changed that a reader of the older docs would trip over:
 | Unit | Closed | Commits | Migration |
 |---|---|---|---|
 | U1 DoA / committee | DoA on the deal total. Committee-class authority is a committee with quorum ≥ 2 and the router excluded. Routing evidence is recorded. | `da23b8a`, `3352114`, `6835a5c`, `ccab24d`, `ec781d9`, `5083ecb`, `fc4ebb8`, `743ddae` | decision `V99.1` (six nullable columns) |
-| U2 posture / CAD / workflow | Fail-closed RBAC by default. The CAD checklist resolves by product × security. No non-HUMAN principal closes a gated or autonomy=D stage by any path. The routed-owner door was added. | `dc8a14f`, `f86d1b4`, `073f007`, `18fa1c6`, `233092e` | none (touches helix-common) |
+| U2 posture / CAD / workflow | Fail-closed RBAC by default. The CAD checklist resolves by product × security. No non-HUMAN principal closes a gated or autonomy=D stage on its own authority; the only SYSTEM closures are EVIDENCED (an act the engine re-fetched from its owner, attributedTo a HUMAN) and, under catch-up `NOT_RECORDED` (run-all.sh only, D-L2 open), the labelled `SKIPPED/NOT_RECORDED` retirement behind such an act (lifecycle round, LIFECYCLE-PLAN §5.8). The routed-owner door was added. | `dc8a14f`, `f86d1b4`, `073f007`, `18fa1c6`, `233092e` | none (touches helix-common) |
 | U3 origination truth | Financials locked past PRICING or on a routed / decided decision. A SIMULATED spread is refused at confirm. A document with no text gets a synthetic `NO_SOURCE_TEXT` extraction. Citations carry `sourceLine`. | `0a5481b`, `9f28df2`, `7ca5f66`, `d7d0c39`, `00f7f3a`, `d7a8538`, `dd55d7a`, `0203208`, `e05698f`, `2daa82a` | none |
 | U4 decision provenance | CPT wallet currency. `generated_by` backfilled from the trail. Annexure per-section provenance. A CP_MASTER outage is a 502, never "no template". | `bb5381c`, `df23cb3`, `f86e203`, `c484b2e` | decision `V99.5` (nullable column + derived UPDATE) |
 | U5 risk / UBO / gateway / compose | The model view publishes `disposedBy`. Projection consolidation sums by the declared money seed. The UBO threshold comes from CDD_TIERS. The customer portal is exempt from the token-less-write rule. The three modules ship in compose. | `40ded79`, `08ba1f0`, `467a6e7`, `eaf50bc`, `5802bbc`, `48bab83`, `b33aaf6`, `415c15f` | none |
@@ -464,7 +464,9 @@ out-of-band FX rate. It also does not pin the FX snapshot (version / refreshedAt
 what the pin needs.
 
 **Known gaps the demo-truth units recorded, still true at `4b66b6a`:**
-* `PATCH /applications/{ref}/status` is still an unguarded administrative write (P0-1a).
+* ~~`PATCH /applications/{ref}/status` is still an unguarded administrative write (P0-1a).~~ **Closed by the
+  lifecycle round** (see *Lifecycle round (P0-1a / P0-1b)* below): the status is derived, the PATCH is WITHDRAWN-only
+  by default and its fenced ADMIN mode is a test-stack fixture.
 * A DECIDED REFER does not lock the financials. This is by design, pending the rework path.
 * `DecisionService.initiate` holds the SQLite connection across its HTTP reads.
 * `hurdle_grade` is claimed in RulePackSeeder's comment, but `DoaRouter` never reads it.
@@ -541,14 +543,15 @@ report's commit message).
   quorum filler is declared. Which identities to declare SERVICE is an owner call
   (ALIGNMENT-DECISIONS, Step 3b *Still open*).
 * **Known gaps** from the demo-truth units — unchanged except for the two closed above: the
-  unguarded status PATCH (P0-1a), REFER not locking, `initiate` holding the connection, `hurdle_grade`
+  unguarded status PATCH (P0-1a; closed by the lifecycle round, below), REFER not locking, `initiate` holding the connection, `hurdle_grade`
   unread, and P0-3b not built.
 * **ROUND-5-VERIFICATION majors** — unchanged (the three R3 majors, `prev_` money lines).
 * **FX writes still use the name rule and the AI_AGENT role only.** limit-service's
   `FxRefreshAuthority` does not read the declared kind. Whether a declared-SERVICE market-data feed may
   write a governed rate is an owner call, so it was not changed with the limit release.
 * **Case header residue.** INCREMENTAL exposure is never computed, because there is no request type or
-  parent yet. Engine stage items are counted, not used as the owner (P0-1b).
+  parent yet. Engine stage items are counted, not used as the owner (P0-1b; the owner verdict now lives in
+  workflow-service's `tracking.owner` and the case view quotes it — lifecycle round, below).
 * **Not yet gated.** The case view (`ebc07ac`…`991f959`) and this unit have no regression report. The
   last gate (`374ef8e`) predates them.
 * **Migrations over populated rows.** decision `V99.6.7` was applied over 280 live covenant rows at the
@@ -652,3 +655,24 @@ calls recorded by these units: whether Java services should stop publishing host
 
 Still open from the minors list: **3** (owner call on which seeded identities to declare SERVICE) and the minor-5 residue above.
 
+
+### Lifecycle round (P0-1a / P0-1b) — the lifecycle derived from domain evidence (`docs/LIFECYCLE-PLAN.md`)
+
+| Unit | Closed | Migration |
+|---|---|---|
+| U1 helix-common + origination | **The unguarded status PATCH (P0-1a) is closed.** The status past PRICING is DERIVED: decision-service posts only *that* a route / decide happened (`POST /api/applications/{ref}/lifecycle {event, decisionId}`, SERVICE-only, `system.decision-service`), origination RE-READS the decision history and derives PENDING_APPROVAL / APPROVED / CONDITIONALLY_APPROVED / DECLINED / RETURNED (basis `LIFECYCLE`). A mismatched event is 409 `LIFECYCLE_EVENT_MISMATCH`, an unreadable history 502. The PATCH is `WITHDRAW_ONLY` by default (a human holding `application-withdraw`); `ADMIN` is a test-stack fixture that refuses to boot unless `helix.security.mode=none` (`STATUS_PATCH_FENCE`) and is audited under the caller's real kind. `GET /lifecycle` (the twin of `/locks`) and a non-steerable `POST /lifecycle/reconcile`. | origination `V106.5` (four nullable columns, no backfill) |
+| U2 workflow evidence | **P0-1b.** `POST /api/workflow/instances/{ref}/evidence {act, evidenceRef}` (SERVICE-only, the act's owner): the engine RE-FETCHES the act and every earlier stage's evidence from its owner and closes stages COMPLETE/EVIDENCED (`attributedTo` the domain human, `completedBy` the SYSTEM recorder). Engine-owned `STAGE_<key>` rows close on every engine close path (`ENGINE_STAGE_CLOSED`). `tracking` (followsEvidence, the stage SLA with its basis, the owner verdict) on the instance view. A non-steerable evidence reconcile. | workflow `V1.20` (nullable columns + derived `lifecycle_role` backfill) |
+| U3 decision emitter / case view / UI | `LifecycleNotifier` after commit (fail-loud `X-Helix-Lifecycle` + `LIFECYCLE_SYNC_FAILED`, never a rollback); route / decide refuse a WITHDRAWN application (409 `APPLICATION_WITHDRAWN`); `POST /api/decisions/{ref}/lifecycle/withdrawn` re-reads origination; the case view's `lifecycle` and `tracker` sections. | none |
+| U4 suites / launchers / docs | `e2e_lifecycle_coherence` (§A-P; registered before `e2e_lifecycle_rekyc`), `e2e_lifecycle_migration` (both migrations over populated rows, synthetic and a copied data dir), rebased `e2e_deal_edit` §5a / `e2e_queue_truth` §3-§4 / `e2e_case_view`; `run-all.sh` exports `ADMIN` + `NOT_RECORDED`, compose takes the defaults; the four drivers no longer type a status. | none |
+
+**Still open after this round (named, not hidden):**
+* **D-L2** (owner call): unevidenced gated stages behind a later human act — `OFF` (shipped default, compose) leaves the
+  cursor at the first gap with no clock (`GAP_BEHIND_ACT`), so no compose deal shows an owner or stage SLA; `NOT_RECORDED`
+  (run-all.sh only) retires them `SKIPPED/NOT_RECORDED`. See ALIGNMENT-DECISIONS.
+* **The RM-owner withdrawal check** and **the reconcile role** (owner calls; ALIGNMENT-DECISIONS).
+* **ADMIN mode retirement (P0-2c, ~70 lines in 5 suites, LIFECYCLE-PLAN §7.3)** — until then the test stack keeps a fenced
+  typed-status door for the statuses the lifecycle does not own; it can never relabel a derived status.
+* **Two commits per act** (LIFECYCLE-PLAN §12.2): a crash between a decision and its sync leaves the status / engine
+  lagging, loudly (header, `LIFECYCLE_SYNC_FAILED`, `inSync`, both reconciles), not transactionally.
+* **The suite-line PATCH no-ops** (class (a) of §7.1: `e2e_smoke`, `e2e_ai_off`, `e2e_exports_extended`,
+  `e2e_rating_reports`, `e2e_reporting`) stay until P0-1e.

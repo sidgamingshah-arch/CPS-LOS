@@ -76,6 +76,9 @@ services:
     environment:
       DECISION_SERVICE_URL: http://decision-service:8085
       SERVER_PORT: "8083"
+      # HELIX_ORIGINATION_STATUS_PATCH_MODE is deliberately NOT set: compose takes the shipped default
+      # WITHDRAW_ONLY (the status is derived from the decision of record). ADMIN is a fenced test-stack
+      # fixture (run-all.sh only) and origination refuses to start in it unless HELIX_SECURITY_MODE=none.
       # Every upstream this service's application.yml declares. Without them the container resolved
       # each one to localhost inside its OWN network namespace — unreachable — so the governed packs
       # and masters silently degraded to built-in fallbacks and the lifecycle was never materialised
@@ -185,6 +188,16 @@ services:
       ORIGINATION_SERVICE_URL: http://origination-service:8083
       SERVER_PORT: "8089"
       CONFIG_SERVICE_URL: http://config-service:8081
+      # The read-only OWNERS of the lifecycle acts (LIFECYCLE-PLAN §5.2-§5.4): the evidence endpoint
+      # re-fetches every act and every catch-up fact from them. Left unset, the container resolves
+      # localhost in its own namespace and every evidence post is a 502 (nothing moves, loudly). No
+      # `depends_on`: decision-service already depends on THIS service (a cycle), and an unreachable
+      # owner is a fail-closed 502, never a silent fallback.
+      # HELIX_WORKFLOW_EVIDENCE_CATCH_UP is deliberately NOT set: compose takes the shipped default
+      # OFF until the owner decides D-L2 (run-all.sh's NOT_RECORDED is test-stack only).
+      DECISION_SERVICE_URL: http://decision-service:8085
+      RISK_SERVICE_URL: http://risk-service:8084
+      COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
     ports: ["8089:8089"]
     volumes: ["workflow-data:/data"]
     depends_on: [config-service]

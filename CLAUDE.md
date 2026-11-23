@@ -231,6 +231,18 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `NOT_STATED` with the upstream's reason — never a 5xx, never a 0 / false. It derives nothing, writes
   nothing, and is not `@Transactional`. A new case fact needs an owning service's read first;
   `e2e_case_view` re-reads every source and compares.
+- **The application status is DERIVED, never typed** (P0-1a/P0-1b, `docs/LIFECYCLE-PLAN.md`). Past PRICING it moves only
+  through origination's SERVICE-only `POST /api/applications/{ref}/lifecycle {event, decisionId}` (`system.decision-service`,
+  posted after commit by decision's `LifecycleNotifier`), which RE-READS decision's history and derives the target (basis
+  `LIFECYCLE`; 409 `LIFECYCLE_EVENT_MISMATCH` / 502 when unreadable; every other body key is ignored). The PATCH
+  `/status` is `WITHDRAW_ONLY` by default (a human holding `application-withdraw`); `ADMIN`
+  (`HELIX_ORIGINATION_STATUS_PATCH_MODE`, exported by `run-all.sh` only) is a test fixture that refuses to boot unless
+  `helix.security.mode=none` (`STATUS_PATCH_FENCE`) and can never relabel a LIFECYCLE status — a private boot that PATCHes a
+  fixture status must set it itself. Workflow evidence `POST /workflow/api/workflow/instances/{ref}/evidence {act,
+  evidenceRef}` is likewise SERVICE-only and RE-FETCHED from the owner (attributedTo the human, completedBy the SYSTEM
+  recorder); the engine closes its own `STAGE_<key>` rows whenever it closes a stage (`ENGINE_STAGE_CLOSED`, beside
+  the domain mirror's `SYSTEM_MIRROR`), so assert "closed on behalf of X" by either path. Catch-up is `OFF` by default
+  (`GAP_BEHIND_ACT`), `NOT_RECORDED` on run-all.sh only (D-L2 open). Neither reconcile accepts a status or evidence.
 - **SQL reserved words bite**: column names matching SQLite keywords (`primary`, `limit`)
   fail at DDL time. Use `@Column(name = "is_primary")` / `dept_limit` — the codebase already
   has both fixes; copy the pattern when adding new columns.

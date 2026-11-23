@@ -272,7 +272,10 @@ else:
 
 # ------------------------------------------------------------------ 8. BOOK + ECL
 step(8, "Book exposure · ECL / IRAC  (deterministic)")
-call("PATCH", f"/origination/api/applications/{ref}/status", {"status": "APPROVED"}, actor="credit.ops")
+# The application status is derived from the decision of record (LIFECYCLE-PLAN §2); nobody types it.
+st, lc = call("GET", f"/origination/api/applications/{ref}/lifecycle")
+print(f"  engine ->  application     : {(lc or {}).get('status')} (basis {(lc or {}).get('statusBasis')}, "
+      f"decision #{(lc or {}).get('statusDecisionId')}, in sync {(lc or {}).get('inSync')})")
 st, exp = call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops")
 exp = ok(st, exp, "book")
 print(f"  engine ->  exposure booked : EAD {inr(exp.get('ead'))} · grade {exp.get('finalGrade')} · status {exp.get('status')}")
