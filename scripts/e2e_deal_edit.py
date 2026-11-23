@@ -485,5 +485,14 @@ st, rr = call("POST", f"/decision/api/decisions/{rref}/route", actor="credit.ops
 check("5c: ...and the re-route is evaluated on the REWORKED structure (routed exposure 46M = 40M + 6M)",
       st == 200 and near((rr or {}).get("routedExposure"), 46_000_000), f"{st} {(rr or {}).get('routedExposure')}")
 
+# P0-2c: this suite never TYPES the application status — APPROVED (§4, §5) and PENDING_APPROVAL (§5) come from
+# the real route / decide, and are asserted DERIVED (basis LIFECYCLE) where they are used.
+import re as _re_p
+with open(__file__, encoding="utf-8") as _fh:
+    _src = _fh.read()
+_hits = _re_p.findall(r'"PATCH",\s*f"/origination/api/applications/\{[^}]+\}/status"', _src)
+check("P0-2c: the suite sends no application-status PATCH (the status is derived, never typed)",
+      not _hits, f"{len(_hits)} status PATCH call(s)")
+
 print(f"\n== Deal-CRUD edit e2e: {PASS} passed, {FAIL} failed ==")
 sys.exit(0 if FAIL == 0 else 1)

@@ -17,8 +17,12 @@ Sections (plan §10.1): A route · B lock texts · C forged lifecycle (literal) 
 fabricated evidence · F CAD -> limits, SME · G REFER rework · H DECLINE · I WITHDRAWN while pending · J fail-loud ·
 K committee · L reconcile and staleness · M private boots · N ADMIN audit kind · O queue truth · P safety contract.
 
-Runs on the run-all.sh stack (HELIX_ORIGINATION_STATUS_PATCH_MODE=ADMIN, HELIX_WORKFLOW_EVIDENCE_CATCH_UP=
-NOT_RECORDED). `--only M` runs just the private boots (origination / workflow jars on OS-assigned ports; the
+Runs on the run-all.sh stack (the SHIPPED status-PATCH mode WITHDRAW_ONLY since P0-2c — run-all.sh no longer
+exports ADMIN; HELIX_WORKFLOW_EVIDENCE_CATCH_UP=NOT_RECORDED). On the shared stack a typed non-WITHDRAWN status
+PATCH is asserted 409 STATUS_IS_DERIVED (J, L, N); the ADMIN fixture rules (audited under the caller's real kind,
+basis ADMIN_PATCH, the fence) are asserted on M1's PRIVATE ADMIN boot. `--shared-patch-mode ADMIN` (or the env
+HELIX_ORIGINATION_STATUS_PATCH_MODE=ADMIN) declares a legacy ADMIN shared stack and runs the old typed-fixture
+legs (J's refused sync, L's DRIFT_NO_DECISION, N's audit kind) instead. `--only M` runs just the private boots (origination / workflow jars on OS-assigned ports; the
 stack's config / counterparty / risk / decision / origination are read-only upstreams). Registered in
 run_regression.py just before e2e_lifecycle_rekyc (which must stay last).
 """
@@ -60,7 +64,12 @@ NOT_RECORDED_GAPS = ["PRICING", "CREDIT_PROPOSAL"]
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--only", default="ABCDEFGHIJKLMNOP", help="section letters to run (default: all)")
+ap.add_argument("--shared-patch-mode", default=os.environ.get("HELIX_ORIGINATION_STATUS_PATCH_MODE") or "WITHDRAW_ONLY",
+                choices=["WITHDRAW_ONLY", "ADMIN"],
+                help="the status-PATCH mode the SHARED stack is declared to run (default: the shipped WITHDRAW_ONLY, "
+                     "what run-all.sh starts since P0-2c)")
 ARGS = ap.parse_args()
+SHARED_ADMIN = ARGS.shared_patch_mode == "ADMIN"
 ONLY = set(ARGS.only.upper())
 LAST_HEADERS = {}
 
@@ -281,6 +290,21 @@ def patch_status(ref, status, actor, base=None):
     path = f"/api/applications/{q(ref)}/status"
     return call("PATCH", ("/origination" + path) if base is None else path, {"status": status}, actor=actor,
                 base=base)
+
+
+def typed_patch_refused(label, ref, status, actor):
+    """WITHDRAW_ONLY on the shared stack (P0-2c): a typed non-WITHDRAWN status PATCH is 409 STATUS_IS_DERIVED, the
+    status / basis / decision id are unchanged and no APPLICATION_STATUS_CHANGED line is written."""
+    before = status_triple(app(ref))
+    n0 = len(events(orig_audit(ref), "APPLICATION_STATUS_CHANGED"))
+    st, b = patch_status(ref, status, actor)
+    after = status_triple(app(ref))
+    n1 = len(events(orig_audit(ref), "APPLICATION_STATUS_CHANGED"))
+    check(f"{label}: a typed {status} PATCH as {actor} on the shared stack is 409 STATUS_IS_DERIVED (WITHDRAW_ONLY), "
+          f"the status unchanged {before[:2]} and nothing audited as a status change",
+          st == 409 and "STATUS_IS_DERIVED" in msg(b) and after == before and n1 == n0,
+          f"{st} {msg(b)} {before} -> {after} changes {n0} -> {n1}")
+    return st, b
 
 
 # ------------------------------------------------------------------------------------------ fixtures
@@ -1012,19 +1036,37 @@ def main():
     J = {}
     if section("J", "Fail-loud: a refused sync is reported, never rolled back") and stack:
         _, refJ, _ = new_deal("J")
-        st, b = patch_status(refJ, "DISBURSED", "system")
-        check("J: fixture — ADMIN-PATCH the fresh deal to DISBURSED", st == 200, f"{st} {msg(b)}")
-        st, decJ = route(refJ)
-        hdr = lifecycle_header()
-        check("J: the route itself succeeds (the decision is the authority)", st == 200 and (decJ or {}).get("id"),
-              f"{st} {msg(decJ)}")
-        check("J: X-Helix-Lifecycle reads application=REFUSED(409 ILLEGAL_TRANSITION …)",
-              "application=REFUSED(409" in hdr and "ILLEGAL_TRANSITION" in hdr, hdr)
-        sync = [e for e in decision_audit(refJ) if e.get("eventType") == "LIFECYCLE_SYNC_FAILED"]
-        check("J: decision-service stamps LIFECYCLE_SYNC_FAILED on its own trail",
-              len(sync) >= 1 and (sync[-1].get("detail") or {}).get("httpStatus") == 409, sync)
-        check("J: the status is still DISBURSED", app(refJ).get("status") == "DISBURSED", status_triple(app(refJ)))
-        J["ref"] = refJ
+        if not SHARED_ADMIN:
+            # WITHDRAW_ONLY (the shipped mode, P0-2c): DISBURSED cannot be typed, so the refused-sync fixture cannot
+            # be staged on the shared stack. Assert the refusal, then that the real route derives in sync and
+            # stamps NO LIFECYCLE_SYNC_FAILED (the fail-loud leg needs a typed DISBURSED: --shared-patch-mode ADMIN).
+            typed_patch_refused("J", refJ, "DISBURSED", "system")
+            st, decJ = route(refJ)
+            hdr = lifecycle_header()
+            check("J: the real route derives PENDING_APPROVAL in sync (basis LIFECYCLE, the routed id) and stamps no "
+                  "LIFECYCLE_SYNC_FAILED — X-Helix-Lifecycle reads no REFUSED",
+                  st == 200 and status_triple(app(refJ)) == ("PENDING_APPROVAL", "LIFECYCLE", (decJ or {}).get("id"))
+                  and "REFUSED" not in hdr
+                  and not [e for e in decision_audit(refJ) if e.get("eventType") == "LIFECYCLE_SYNC_FAILED"],
+                  f"{st} {status_triple(app(refJ))} {hdr}")
+            print("  NOTE  J: the 409-refused-sync leg (a typed DISBURSED, then a route origination refuses with "
+                  "ILLEGAL_TRANSITION) needs an ADMIN origination behind the shared decision-service — run with "
+                  "--shared-patch-mode ADMIN against such a stack; it is not exercised on the shipped WITHDRAW_ONLY")
+            patch_status(refJ, "WITHDRAWN", "rm.user")   # hygiene: no PENDING fixture outlives the suite
+        if SHARED_ADMIN:
+          st, b = patch_status(refJ, "DISBURSED", "system")
+          check("J: fixture — ADMIN-PATCH the fresh deal to DISBURSED", st == 200, f"{st} {msg(b)}")
+          st, decJ = route(refJ)
+          hdr = lifecycle_header()
+          check("J: the route itself succeeds (the decision is the authority)", st == 200 and (decJ or {}).get("id"),
+                f"{st} {msg(decJ)}")
+          check("J: X-Helix-Lifecycle reads application=REFUSED(409 ILLEGAL_TRANSITION …)",
+                "application=REFUSED(409" in hdr and "ILLEGAL_TRANSITION" in hdr, hdr)
+          sync = [e for e in decision_audit(refJ) if e.get("eventType") == "LIFECYCLE_SYNC_FAILED"]
+          check("J: decision-service stamps LIFECYCLE_SYNC_FAILED on its own trail",
+                len(sync) >= 1 and (sync[-1].get("detail") or {}).get("httpStatus") == 409, sync)
+          check("J: the status is still DISBURSED", app(refJ).get("status") == "DISBURSED", status_triple(app(refJ)))
+          J["ref"] = refJ
 
     # ---------------------------------------------------------------- K. committee
     if section("K", "Committee: the gate's HUMAN votes close APPROVAL; the DECIDED evidence is ALREADY") and stack:
@@ -1074,12 +1116,25 @@ def main():
                   st == 200 and drift and drift[0].get("code") == "ILLEGAL_TRANSITION"
                   and not (rep or {}).get("moved") and app(refJ).get("status") == "DISBURSED", f"{st} {rep}")
         _, refN0, _ = new_deal("N0", rate=False, price=False)
-        must(*patch_status(refN0, "APPROVED", "system"), "ADMIN PATCH APPROVED with no decision (fixture)")
-        st, rep = call("POST", f"/origination/api/applications/lifecycle/reconcile?ref={q(refN0)}", actor="credit.ops")
-        drift = [d for d in (rep or {}).get("drift") or [] if d.get("applicationRef") == refN0]
-        check("L: a PATCHed APPROVED with no decision is DRIFT_NO_DECISION, unchanged",
-              st == 200 and drift and drift[0].get("code") == "DRIFT_NO_DECISION"
-              and app(refN0).get("status") == "APPROVED", f"{st} {rep}")
+        if SHARED_ADMIN:
+            must(*patch_status(refN0, "APPROVED", "system"), "ADMIN PATCH APPROVED with no decision (fixture)")
+            st, rep = call("POST", f"/origination/api/applications/lifecycle/reconcile?ref={q(refN0)}",
+                           actor="credit.ops")
+            drift = [d for d in (rep or {}).get("drift") or [] if d.get("applicationRef") == refN0]
+            check("L: a PATCHed APPROVED with no decision is DRIFT_NO_DECISION, unchanged",
+                  st == 200 and drift and drift[0].get("code") == "DRIFT_NO_DECISION"
+                  and app(refN0).get("status") == "APPROVED", f"{st} {rep}")
+        else:
+            # WITHDRAW_ONLY: no decision-less APPROVED can be typed, so there is no drift to report; the
+            # DRIFT_NO_DECISION report itself is asserted on a private ADMIN boot (e2e_lifecycle_hardening_origination #6).
+            typed_patch_refused("L", refN0, "APPROVED", "system")
+            st, rep = call("POST", f"/origination/api/applications/lifecycle/reconcile?ref={q(refN0)}",
+                           actor="credit.ops")
+            drift = [d for d in (rep or {}).get("drift") or [] if d.get("applicationRef") == refN0]
+            check("L: with the typed APPROVED refused, reconcile reports no drift for the decision-less deal and moves "
+                  "nothing (it stays at its origination status)",
+                  st == 200 and not drift and not (rep or {}).get("moved")
+                  and status_triple(app(refN0))[1] == "ORIGINATION", f"{st} {rep} {status_triple(app(refN0))}")
         st, rep2 = call("POST", f"/origination/api/applications/lifecycle/reconcile?ref={q(refN0)}", actor="credit.ops")
         check("L: a second origination reconcile moves 0", st == 200 and not (rep2 or {}).get("moved"), f"{st} {rep2}")
         if A.get("fin"):
@@ -1114,21 +1169,28 @@ def main():
         private_boots()
 
     # ---------------------------------------------------------------- N. ADMIN rules
-    if section("N", "ADMIN rules (correction 5): audited under the caller's real kind; a LIFECYCLE status cannot be "
-                    "relabelled") and stack:
+    if section("N", "Typed status PATCH on the shared stack: WITHDRAW_ONLY refuses it (the ADMIN audit-kind rules are "
+                    "M1's private boot); a LIFECYCLE status cannot be relabelled") and stack:
         _, refN, _ = new_deal("N", rate=False, price=False)
-        st, _ = patch_status(refN, "RATING", "system")
-        st2, _ = patch_status(refN, "CAPITAL", "rm.user")
-        chg = events(orig_audit(refN), "APPLICATION_STATUS_CHANGED")
-        sysl = [e for e in chg if (e.get("detail") or {}).get("to") == "RATING"]
-        huml = [e for e in chg if (e.get("detail") or {}).get("to") == "CAPITAL"]
-        check("N: an ADMIN PATCH as `system` is audited actorType SYSTEM; as rm.user it is HUMAN (path ADMIN_STATUS_PATCH)",
-              st == 200 and st2 == 200 and sysl and sysl[-1].get("actorType") == "SYSTEM"
-              and huml and huml[-1].get("actorType") == "HUMAN"
-              and (huml[-1].get("detail") or {}).get("path") == "ADMIN_STATUS_PATCH", chg)
+        if SHARED_ADMIN:
+            st, _ = patch_status(refN, "RATING", "system")
+            st2, _ = patch_status(refN, "CAPITAL", "rm.user")
+            chg = events(orig_audit(refN), "APPLICATION_STATUS_CHANGED")
+            sysl = [e for e in chg if (e.get("detail") or {}).get("to") == "RATING"]
+            huml = [e for e in chg if (e.get("detail") or {}).get("to") == "CAPITAL"]
+            check("N: an ADMIN PATCH as `system` is audited actorType SYSTEM; as rm.user it is HUMAN "
+                  "(path ADMIN_STATUS_PATCH)",
+                  st == 200 and st2 == 200 and sysl and sysl[-1].get("actorType") == "SYSTEM"
+                  and huml and huml[-1].get("actorType") == "HUMAN"
+                  and (huml[-1].get("detail") or {}).get("path") == "ADMIN_STATUS_PATCH", chg)
+        else:
+            # P0-2c: the shared stack runs the shipped WITHDRAW_ONLY. The ADMIN audit-kind proof (system -> SYSTEM,
+            # rm.user -> HUMAN, path ADMIN_STATUS_PATCH, basis ADMIN_PATCH) is M1/N on the PRIVATE ADMIN boot.
+            typed_patch_refused("N", refN, "RATING", "system")
+            typed_patch_refused("N", refN, "CAPITAL", "rm.user")
         if A.get("fin"):
             st, b = patch_status(A["ref"], "DECLINED", "system")
-            check("N: an ADMIN PATCH of a different value over a LIFECYCLE status is 409 STATUS_IS_DERIVED",
+            check("N: a typed PATCH of a different value over a LIFECYCLE status is 409 STATUS_IS_DERIVED (both modes)",
                   st == 409 and "STATUS_IS_DERIVED" in msg(b), f"{st} {msg(b)}")
 
     # ---------------------------------------------------------------- O. queue truth
