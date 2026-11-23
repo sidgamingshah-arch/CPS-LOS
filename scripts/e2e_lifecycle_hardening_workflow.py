@@ -921,7 +921,9 @@ def run302(NR):
 
 
 SPREAD_JUR = "ZZ-SPR302"    # a probe lifecycle opening on a human-gated SPREAD_CONFIRM routed to analyst.queue
-SLOW_ROLE = 4               # seconds the stub holds an ACTOR_ROLE read (the directory client sets no timeout)
+SLOW_ROLE = 2               # seconds the stub holds an ACTOR_ROLE read: UNDER the directory client's 3 s read bound
+                            # (helix.rbac.read-timeout-ms), so the write waits it out and succeeds
+HUNG_ROLE = 8               # a hang PAST that bound: the read gives up, and the fail-closed posture decides
 SLOW_SPREAD = 3             # seconds origination's spread-version read takes (the reader gives up at 5 s)
 DIR_TTL = 5                 # helix.rbac.cache-ttl-seconds (default): past it the next lookup re-reads ACTOR_ROLE
 
@@ -995,6 +997,15 @@ def run302dir(NR):
                                 403, slow_role=SLOW_ROLE, lapse=False)
     check("#302r the unknown name is refused naming workflow-advance (the re-read answer, not a posture deny)",
           st == 403 and "workflow-advance" in msg(b), f"{st} {msg(b)[:200]}")
+    # A hang PAST the directory client's read bound: the re-read gives up (bounded), the fail-closed posture refuses
+    # the unknown name, and no other deal's read waits on it — the connection is never held by a hung directory.
+    t0 = time.time()
+    st, b = under_slow_upstream(NR, "an unknown name's re-read while ACTOR_ROLE hangs PAST the client bound", unk, other,
+                                403, slow_role=HUNG_ROLE, lapse=False)
+    secs = time.time() - t0
+    check("#302r a directory hang past the bound is a BOUNDED refusal (fail-closed), never an indefinite wait",
+          st == 403 and secs < HUNG_ROLE and ("unavailable" in msg(b) or "workflow-advance" in msg(b)),
+          f"{st} {secs:.2f}s {msg(b)[:200]}")
     wd = lambda: call(NR, "POST", f"/api/workflow/instances/{a}/withdraw", {"note": "probe"}, actor="credit.officer")
     under_slow_upstream(NR, "withdraw (ACTOR_ROLE hangs)", wd, other, 200, slow_role=SLOW_ROLE)
     v = view(NR, a)
