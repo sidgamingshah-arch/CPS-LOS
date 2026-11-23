@@ -133,9 +133,11 @@ public class OriginationService {
      * during the pre-sanction structuring phase. Once the proposal is submitted for approval or
      * sanctioned, the structure of record is frozen and any change must go through the governed
      * post-sanction amendment path ({@link #applyAmendment}) — so edits are rejected past these
-     * statuses with a 409. (PENDING_APPROVAL and everything after is out of bounds.) This is only the
-     * STATUS half: nothing in the product moves a deal's status past PRICING, so the half that engages
-     * on a real routed / decided deal is the decision read in {@link #assertStructureLockOpen}.
+     * statuses with a 409. (PENDING_APPROVAL and everything after is out of bounds; RETURNED, a send-back,
+     * is back in.) This is only the STATUS half. Since the lifecycle round a routed / decided deal's status
+     * is DERIVED from the decision of record (basis LIFECYCLE, {@code ApplicationLifecycleService}); for
+     * that basis the decision read in {@link #assertStructureLockOpen} runs FIRST and this half is the
+     * in-transaction race guard behind it, worded from the decision (LIFECYCLE-PLAN §3.5).
      */
     private static final Set<String> STRUCTURE_EDITABLE_STATUSES = Set.of(
             ApplicationStatus.DRAFT.name(), ApplicationStatus.INTAKE.name(),
