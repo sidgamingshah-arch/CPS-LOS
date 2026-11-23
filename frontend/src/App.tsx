@@ -204,25 +204,37 @@ const PALETTE_SCREENS = SCREENS.filter((s) => s.nav).map((s) => ({ section: s.gr
  */
 const PortalScreen = Portal as unknown as React.ComponentType<{ external?: boolean; token?: string }>;
 
+/** The gateway's statement about SSO on GET /auth/mode (GatewayAuthController `identityProvider`). */
+type GatewayIdentityProvider = { configured?: boolean; enforced?: boolean; kind?: string | null; reason?: string };
+
 /**
  * DEMO ENVIRONMENT banner (REVIEW-ASSESSMENT P0-2a/b/g, demo slice). Non-dismissable, role=status.
- * Hidden ONLY when the gateway reports a real identity provider (securityMode oidc / ldap): under
- * those the gateway runs its resource-server branch and ignores helix.auth.mode, so `enforced` is
- * not the signal (it reads false on a genuine SSO deployment). Shown while the read is in flight and
- * when it fails — the banner never disappears on an error. The gateway mode is quoted as reported.
+ * Hidden ONLY when the gateway STATES a real identity provider is configured AND enforced: securityMode
+ * oidc / ldap with `identityProvider.configured` (the gateway's config names a JWKS / issuer / LDAP
+ * directory) and `identityProvider.enforced` (it observed config-service refuse a token-less read).
+ * securityMode alone is the gateway's own property and needs no IdP at all (KNOWN-DEFECTS refute minor
+ * 12), and `enforced` (helix.auth.mode) is ignored under oidc / ldap — neither is the signal. Shown while
+ * the read is in flight, when it fails, and when the gateway says nothing about an IdP — the banner never
+ * disappears on an error or a silence. The gateway's own reason is quoted as reported.
  */
 function DemoBanner() {
   const q = useAsync(() => auth.mode(), []);
   const sec = String(q.data?.securityMode ?? "").toLowerCase();
-  if (sec === "oidc" || sec === "ldap") return null;
+  const idp = (q.data as { identityProvider?: GatewayIdentityProvider } | null | undefined)?.identityProvider;
+  const idpEnforced = (sec === "oidc" || sec === "ldap") && idp?.configured === true && idp?.enforced === true;
+  if (idpEnforced) return null;
   const mode = q.data?.mode ? String(q.data.mode).toUpperCase() : null;
   const modeText = q.error
     ? "Gateway auth mode could not be read"
     : !q.data ? "Gateway auth mode: reading…"
-      : mode === "PERMISSIVE" ? "Gateway auth mode PERMISSIVE: requests without a token are accepted"
-        : mode ? `Gateway auth mode ${mode}${q.data.enforced ? ": every request needs a token" : ""}` : "Gateway auth mode not stated";
+      : (sec === "oidc" || sec === "ldap")
+        ? `Security mode ${sec.toUpperCase()} is set, but the gateway does not confirm an enforced identity provider${idp?.reason ? ` (${idp.reason})` : ""}`
+        : mode === "PERMISSIVE" ? "Gateway auth mode PERMISSIVE: requests without a token are accepted"
+          : mode ? `Gateway auth mode ${mode}${q.data.enforced ? ": every request needs a token" : ""}` : "Gateway auth mode not stated";
+  const idpState = !idp ? "not-stated" : idp.configured !== true ? "not-configured" : idp.enforced === true ? "enforced" : "not-enforced";
   return (
     <div className="demo-banner" role="status" aria-live="polite" data-gateway-mode={mode ?? (q.error ? "unreadable" : "unknown")}
+      data-identity-provider={idpState}
       title={`DEMO ENVIRONMENT — security mode: ${sec || "not stated"}. This deployment is not a production environment.`}>
       <b className="demo-banner-tag">DEMO<span className="demo-banner-tag-tail"> ENVIRONMENT</span></b>
       <span className="demo-banner-text">

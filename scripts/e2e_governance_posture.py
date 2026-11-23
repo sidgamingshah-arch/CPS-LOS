@@ -43,6 +43,14 @@ Order (the default is asserted FIRST, on a fresh stack, before this suite touche
       workflow-service, a known actor refused too).
   §7  restore the fail-closed baseline (outage cleared, posture FAIL-CLOSED, source MASTER), back
       on the healthy-directory ACTOR_ROLE refusal.
+  §8  the DEPLOYMENT posture behind the DEMO ENVIRONMENT banner (KNOWN-DEFECTS refute minor 12):
+      the banner used to hide whenever the gateway reported securityMode oidc / ldap — the gateway's
+      own property, which needs no identity provider. GET /auth/mode now reports identityProvider
+      {configured, enforced, probe, reason}; the banner hides only when both hold. Two PRIVATE
+      gateways on OS-assigned ports (every route dead, config-service a local stub): (a) oidc with no
+      jwk-set-uri / issuer-uri -> configured false, no probe run, banner kept; (b) oidc naming a JWKS
+      -> configured, and enforced ONLY while config-service refuses a token-less read (stub 401);
+      a stub answering 200, or none at all, keeps the banner.
   INVARIANT — the posture decides WHO may act, never a figure: a rated deal's rating and pricing
   of record (GET /risk/api/risk/{ref}: finalGrade, pd, lgd, recommendedRate, raroc) are
   byte-identical across every flip.
@@ -50,13 +58,20 @@ Order (the default is asserted FIRST, on a fresh stack, before this suite touche
 §1 needs a stack seeded by a build that ships the fail-closed default. The seeder is absent-only,
 so a deployment that already held the old {failClosed:false} record keeps it — flipping a live
 install is an operator maker-checker act — and §1 then FAILS, naming that as the cause.
+§8 needs gateway-service/target/gateway-service.jar from the same build; it never binds a fixed port.
 """
 import atexit
+import http.server
 import json
+import os
+import socket
+import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 GW = "http://localhost:8080"
 PASS, FAIL = 0, 0
@@ -716,6 +731,150 @@ st, body = drawdown_request(GHOST)
 check("healthy directory denies the unknown actor for the ordinary ACTOR_ROLE reason (403)",
       st == 403 and "ACTOR_ROLE" in str(body), f"{st} {str(body)[:160]}")
 assert_invariant("§7 restored")
+
+
+print("\n== 8. DEMO ENVIRONMENT banner: hidden only when the gateway names an identity provider AND it is enforced ==")
+ROOT = Path(__file__).resolve().parents[1]
+GW_JAR = ROOT / "gateway-service" / "target" / "gateway-service.jar"
+DEAD = "http://127.0.0.1:1"
+ROUTE_ENVS = ("CONFIG_SERVICE_URL", "COUNTERPARTY_SERVICE_URL", "ORIGINATION_SERVICE_URL", "RISK_SERVICE_URL",
+              "DECISION_SERVICE_URL", "PORTFOLIO_SERVICE_URL", "COPILOT_SERVICE_URL", "LIMIT_SERVICE_URL",
+              "WORKFLOW_SERVICE_URL", "FINEXTRACT_SERVICE_URL", "AICAM_SERVICE_URL", "AUTOSCORING_SERVICE_URL")
+
+
+def _free_port():
+    """An OS-assigned free port (8080-8093 / 8101-8110 / 5173 belong to the stack and its modules)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class _Stub(http.server.BaseHTTPRequestHandler):
+    """config-service as the enforcement probe sees it: GET /api/security/whoami answers STATUS."""
+    STATUS = 200
+    HITS = []
+
+    def do_GET(self):   # noqa: N802 (http.server naming)
+        _Stub.HITS.append((self.path, self.headers.get("Authorization")))
+        body = json.dumps({"authenticated": False, "actor": "", "roles": []}).encode()
+        self.send_response(_Stub.STATUS)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):   # quiet
+        pass
+
+
+def banner_hidden(m):
+    """The App.tsx DemoBanner rule, mirrored: hidden ONLY under oidc / ldap with an identity provider
+    the gateway names AND observes enforced. Anything else — including an unreadable answer — shows it."""
+    idp = (m or {}).get("identityProvider") or {}
+    return (str((m or {}).get("securityMode", "")).lower() in ("oidc", "ldap")
+            and idp.get("configured") is True and idp.get("enforced") is True)
+
+
+def boot_gateway(props, config_url):
+    port = _free_port()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HELIX_SECURITY_", "HELIX_AUTH_"))}
+    env.update({k: DEAD for k in ROUTE_ENVS})
+    env.update(SERVER_PORT=str(port), CONFIG_SERVICE_URL=config_url)
+    proc = subprocess.Popen(["java", *[f"-D{k}={v}" for k, v in props.items()], "-jar", str(GW_JAR)], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(90):
+        if proc.poll() is not None:
+            break
+        try:
+            with urllib.request.urlopen(f"{base}/actuator/health", timeout=2) as r:
+                if r.status == 200:
+                    return proc, base
+        except Exception:
+            time.sleep(1)
+    return proc, None
+
+
+def auth_mode(base):
+    try:
+        with urllib.request.urlopen(f"{base}/auth/mode", timeout=10) as r:
+            return r.status, json.loads(r.read().decode() or "null")
+    except urllib.error.HTTPError as e:
+        return e.code, None
+    except Exception as e:
+        return None, str(e)
+
+
+check("the gateway-service jar is built (the private gateways need it)", GW_JAR.exists(), str(GW_JAR))
+stub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Stub)
+threading.Thread(target=stub.serve_forever, daemon=True).start()
+STUB = f"http://127.0.0.1:{stub.server_address[1]}"
+procs = []
+try:
+    if GW_JAR.exists():
+        # (a) the property alone: securityMode oidc, no jwk-set-uri / issuer-uri.
+        pa_, base_a = boot_gateway({"helix.security.mode": "oidc"}, STUB)
+        procs.append(pa_)
+        check("(a) a private gateway with helix.security.mode=oidc and no identity provider came up", base_a is not None)
+        if base_a:
+            _Stub.HITS.clear()
+            st, m = auth_mode(base_a)
+            idp = (m or {}).get("identityProvider") or {}
+            check("(a) /auth/mode still quotes the property (securityMode oidc)",
+                  st == 200 and (m or {}).get("securityMode") == "oidc", f"{st} {m}")
+            check("(a) ...and states NO identity provider is configured (configured false, kind null), with the reason",
+                  idp.get("configured") is False and idp.get("kind") is None
+                  and "no identity provider" in str(idp.get("reason")), str(idp))
+            check("(a) ...so it is not enforced, and no enforcement probe was even run (probe NOT_RUN, stub untouched)",
+                  idp.get("enforced") is False and (idp.get("probe") or {}).get("outcome") == "NOT_RUN"
+                  and _Stub.HITS == [], f"{idp.get('probe')} hits={_Stub.HITS}")
+            check("(a) the DEMO ENVIRONMENT banner rule keeps the banner (the old rule hid it on securityMode oidc)",
+                  banner_hidden(m) is False, str(m))
+        # (b) an identity provider named (a JWKS the resource servers would fetch keys from), probe uncached.
+        pb_, base_b = boot_gateway({"helix.security.mode": "oidc",
+                                    "helix.security.jwk-set-uri": "http://127.0.0.1:1/jwks",
+                                    "helix.auth.idp-probe-ttl-seconds": "0"}, STUB)
+        procs.append(pb_)
+        check("(b) a private gateway naming an OIDC JWKS came up", base_b is not None)
+        if base_b:
+            _Stub.STATUS, _Stub.HITS[:] = 200, []
+            st, m = auth_mode(base_b)
+            idp = (m or {}).get("identityProvider") or {}
+            check("(b) configured (kind OIDC_JWKS), but config-service ANSWERED a token-less read -> not enforced",
+                  idp.get("configured") is True and idp.get("kind") == "OIDC_JWKS" and idp.get("enforced") is False
+                  and (idp.get("probe") or {}).get("outcome") == "ACCEPTED_TOKENLESS"
+                  and (idp.get("probe") or {}).get("status") == 200, str(idp))
+            check("(b) ...the probe was a token-less GET of /api/security/whoami",
+                  ("/api/security/whoami", None) in _Stub.HITS, str(_Stub.HITS))
+            check("(b) ...and the banner stays (configured is not enforced)", banner_hidden(m) is False, str(m))
+            _Stub.STATUS = 401
+            st, m = auth_mode(base_b)
+            idp = (m or {}).get("identityProvider") or {}
+            check("(b) config-service REFUSES the token-less read (401) -> configured AND enforced",
+                  idp.get("configured") is True and idp.get("enforced") is True
+                  and (idp.get("probe") or {}).get("outcome") == "REFUSED_TOKENLESS", str(idp))
+            check("(b) ...the only case the banner rule hides the banner", banner_hidden(m) is True, str(m))
+            stub.shutdown()
+            stub.server_close()
+            st, m = auth_mode(base_b)
+            idp = (m or {}).get("identityProvider") or {}
+            check("(b) config-service unreachable -> enforcement cannot be observed (UNREACHABLE), the banner is back",
+                  idp.get("enforced") is False and (idp.get("probe") or {}).get("outcome") == "UNREACHABLE"
+                  and banner_hidden(m) is False, str(idp))
+finally:
+    for pr in procs:
+        try:
+            pr.terminate()
+            pr.wait(timeout=20)
+        except Exception:
+            try:
+                pr.kill()
+            except Exception:
+                pass
+    try:
+        stub.shutdown()
+    except Exception:
+        pass
 
 
 print(f"\n== governance posture (G7) e2e: {PASS} passed, {FAIL} failed ==")
