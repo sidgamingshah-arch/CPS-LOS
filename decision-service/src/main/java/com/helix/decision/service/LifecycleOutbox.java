@@ -504,19 +504,31 @@ public class LifecycleOutbox {
         }
     }
 
-    /** Retries every DUE PENDING row once. One sweep at a time; never inside a transaction. */
+    /**
+     * Retries every DUE PENDING row once. One sweep at a time; never inside a transaction. A target that did not
+     * answer at all (a timeout or a refused connection) is not posted to again in the same sweep: its remaining rows
+     * stay due for the next one, so a hung receiver costs a sweep one bounded post, not one per row (the scheduler
+     * thread is shared).
+     */
     public Map<String, Object> sweep() {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("the lifecycle outbox sweep posts outside any transaction");
         }
         synchronized (sweepLock) {
             Instant now = Instant.now();
-            List<Long> due = tx.execute(s -> rows.findByStatusAndNextAttemptAtLessThanEqualOrderByIdAsc("PENDING", now)
-                    .stream().map(LifecycleOutboxRow::getId).toList());
+            List<long[]> due = tx.execute(s -> rows.findByStatusAndNextAttemptAtLessThanEqualOrderByIdAsc("PENDING", now)
+                    .stream().map(r -> new long[]{r.getId(), ORIGINATION.equals(r.getTarget()) ? 0 : 1}).toList());
             Map<String, Integer> by = new LinkedHashMap<>();
             for (String k : List.of("DELIVERED", "REFUSED", "FAILED", "PENDING")) by.put(k, 0);
             List<Long> attempted = new ArrayList<>();
-            for (Long id : due == null ? List.<Long>of() : due) {
+            List<Long> deferred = new ArrayList<>();
+            boolean[] unanswered = new boolean[2];
+            for (long[] d : due == null ? List.<long[]>of() : due) {
+                Long id = d[0];
+                if (unanswered[(int) d[1]]) {
+                    deferred.add(id);   // its receiver did not answer this sweep: left due for the next
+                    continue;
+                }
                 LifecycleOutboxRow claimed;
                 try {
                     Instant at = Instant.now();
@@ -538,11 +550,13 @@ public class LifecycleOutbox {
                 Mark m = mark(claimed, p, true);
                 attempted.add(id);
                 by.merge(m.status(), 1, Integer::sum);
+                if (!p.delivered() && p.httpStatus() == 0) unanswered[(int) d[1]] = true;
             }
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("attempted", attempted.size());
             out.put("ids", attempted);
             out.putAll(by);
+            out.put("deferred", deferred.size());
             out.put("sweptAt", now.toString());
             return out;
         }
