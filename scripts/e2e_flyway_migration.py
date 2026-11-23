@@ -141,7 +141,11 @@ def cols(db_path, table):
 #   1. the base copy is POPULATED and PRE-migration: its head sorts below the version, and every
 #      version it has applied exists in the source tree; the migration is parsed into the tables and
 #      columns it touches (ALTER TABLE .. ADD COLUMN, UPDATE .. SET, CREATE TABLE / INDEX — anything
-#      else, a rebuild included, is refused and pointed at scripts/e2e_rebuild_migration.py)
+#      else, a rebuild included, is refused and pointed at scripts/e2e_rebuild_migration.py). The
+#      "touched table is POPULATED" check is for the ALTER / UPDATE targets; a CREATE-only migration
+#      touches no existing table, so it instead proves the database it lands on is populated, its new
+#      table(s) do not exist yet at the floor, they come back EMPTY with their indexes, and EVERY
+#      pre-existing table (columns, shape, every row, its indexes) is byte-identical across it
 #   2. phase 1 boots the jar with spring.flyway.target = the version's PREDECESSOR (so the schema sits
 #      exactly on the floor the migration starts from); a CONTROL boot at the same target follows, so
 #      whatever a plain restart writes is measured rather than blamed on the migration
@@ -576,7 +580,8 @@ def version_mode(svc, version, base_dir, keep=False):
         env = dict(os.environ)
         env.update({"SERVER_PORT": str(port), "HELIX_DATA_DIR": datadir, "HELIX_LLM_PROVIDER": "none",
                     **{k: f"http://127.0.0.1:{dead}" for k in ups}})
-        args = ["java", "-jar", jar] + ([f"--spring.flyway.target={target}"] if target else [])
+        args = ["java", "-Xmx384m", "-XX:+UseSerialGC", "-jar", jar] + (
+            [f"--spring.flyway.target={target}"] if target else [])
         logp = f"{scratch}/{label}.log"
         lf = open(logp, "w")
         p = subprocess.Popen(args, stdout=lf, stderr=subprocess.STDOUT, cwd=scratch, env=env)
@@ -609,11 +614,25 @@ def version_mode(svc, version, base_dir, keep=False):
             if t not in before_base["tables"]:
                 fatal(f"V{version} touches {t}, which the base does not have")
         populated = {t: len(before_base["tables"][t]["rows"]) for t in touched}
+        create_only = not touched and bool(plan["created"])
         note(f"rows in the touched table(s) at the base: {populated}")
         if touched and not all(populated.values()):
             fatal(f"a touched table is EMPTY in the base copy — the failure class needs live rows: {populated}")
-        check("every table the migration touches is POPULATED in the copy", bool(touched) and all(populated.values()),
-              str(populated))
+        if create_only:
+            # A CREATE-only migration alters / updates no existing table, so there is no touched table to be
+            # populated. What it must prove over live rows instead: the database it lands on IS populated, the
+            # new table(s) do not exist yet, and (V4) every pre-existing table is byte-identical across it.
+            live = {t: len(v["rows"]) for t, v in before_base["tables"].items()
+                    if t != "flyway_schema_history" and v["rows"]}
+            pre_existing = sorted(t for t in plan["created"] if t in before_base["tables"])
+            note(f"V{version} is CREATE-only ({plan['created']}): {len(live)} pre-existing table(s) hold "
+                 f"{sum(live.values())} row(s) at the base")
+            check("CREATE-only: the migration alters / updates NO existing table (nothing to be POPULATED), the "
+                  "database it lands on is populated, and none of its new table(s) exists at the base",
+                  bool(live) and not pre_existing, f"populated tables {len(live)}; already present {pre_existing}")
+        else:
+            check("every table the migration touches (ALTER / UPDATE) is POPULATED in the copy",
+                  bool(touched) and all(populated.values()), str(populated))
 
         print(f"\n== V2. Phase 1 — the floor: spring.flyway.target={pred}, then a CONTROL restart ==")
         p, lf, l1, up = boot("phase1-floor", pred)
@@ -630,6 +649,8 @@ def version_mode(svc, version, base_dir, keep=False):
         for t in touched:
             missing = [c for c, _ in plan["added"].get(t, []) if c in s1["tables"][t]["cols"]]
             check(f"{t} does not yet carry the column(s) V{version} adds", not missing, str(missing))
+        for t in plan["created"]:
+            check(f"the new table {t} does not exist yet at the floor V{pred}", t not in s1["tables"], "")
         p, lf, lc, up = boot("phase1-control", pred)
         try:
             check("the control restart (same target, no migration) boots", up, f"see {lc}")
@@ -754,8 +775,48 @@ def version_mode(svc, version, base_dir, keep=False):
             print(f"  EVIDENCE  indexes on {t}: {idx}")
         for t in plan["created"]:
             check(f"the new table {t} exists", t in s2["tables"], "")
+            if t in s2["tables"]:
+                n_rows = len(s2["tables"][t]["rows"])
+                print(f"  EVIDENCE  new table {t}: columns {s2['tables'][t]['cols']}; rows {n_rows}")
+                check(f"the new table {t} is EMPTY after the migration (nothing invented over the live rows)",
+                      n_rows == 0, f"{n_rows} row(s)")
         for n in plan["indexes"]:
             check(f"the new index {n} exists", n in s2["indexes"], "")
+            if n in s2["indexes"]:
+                print(f"  EVIDENCE  new index {n} on {s2['indexes'][n][0]}")
+        if create_only:
+            # Strict: every pre-existing table is byte-identical across phase 2 — the same columns in the same
+            # order with the same declared shape, the same rows (every value and storage type, keyed by rowid)
+            # and the same indexes (by name and SQL). Only the Flyway history moves; a table the plain control
+            # restart itself wrote would be excluded and named (none was, or this says so).
+            pre = sorted(t for t in s1c["tables"] if t != "flyway_schema_history")
+            excluded = sorted(t for t in pre if t in noise)
+            for t in excluded:
+                note(f"CREATE-only identity: {t} excluded — the control restart alone wrote it")
+            changed = []
+            for t in pre:
+                if t in excluded:
+                    continue
+                a, b = s1c["tables"][t], s2["tables"].get(t)
+                if b is None:
+                    changed.append(f"{t}: dropped")
+                elif a["cols"] != b["cols"] or a["shape"] != b["shape"]:
+                    changed.append(f"{t}: columns / shape")
+                elif a["digest"] != b["digest"] or len(a["rows"]) != len(b["rows"]):
+                    changed.append(f"{t}: rows")
+            idx_before = {n: v for n, v in s1c["indexes"].items() if v[0] in pre}
+            idx_after = {n: v for n, v in s2["indexes"].items() if v[0] in pre}
+            n_rows = sum(len(s1c["tables"][t]["rows"]) for t in pre)
+            print(f"  EVIDENCE  CREATE-only identity: {len(pre) - len(excluded)} pre-existing table(s), {n_rows} "
+                  f"row(s), {len(idx_before)} index(es) compared by digest / shape / SQL")
+            check("CREATE-only: EVERY pre-existing table is byte-identical across the migration (columns, shape, every "
+                  "row by rowid with its storage type)", not changed, str(changed[:10]))
+            check("CREATE-only: every pre-existing table's indexes are identical (same names, same SQL); the new "
+                  "index(es) sit on the new table(s) only",
+                  idx_before == idx_after
+                  and all(s2["indexes"].get(n, ("?",))[0] in plan["created"] for n in plan["indexes"]),
+                  f"before-only={sorted(set(idx_before) - set(idx_after))} "
+                  f"after-only={sorted(set(idx_after) - set(idx_before))}")
 
         print(f"\n== V5. Phase 3 — the FULL jar (head V{head}) over the same rows; the live API reads them ==")
         p, lf, l3, up = boot("phase3-head", None)

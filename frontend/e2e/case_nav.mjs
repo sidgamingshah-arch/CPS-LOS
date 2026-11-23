@@ -79,6 +79,8 @@ const results = [];
 let section = "setup";
 /** Run state finish() reports (declared up-front: finish() may run before discovery completes). */
 const FOUND = {};
+/** Run-level disclosures the summary carries (a coverage gap that is not a FAIL, said out loud). */
+const NOTES = [];
 let corePresent = 0;
 let USE_LIVE_VIEW = false;
 function check(name, ok, detail = "") {
@@ -368,7 +370,19 @@ for (let i = 0; i < sanctionedRefs.length && postShapes.some((s) => !FOUND[s.id]
 }
 corePresent = SHAPES.filter((s) => s.core && FOUND[s.id]).length;
 for (const s of SHAPES) console.log(`  ${s.core ? "core " : "extra"} ${s.id.padEnd(20)} ${FOUND[s.id] ?? "— not in this book"}`);
-check(`the book holds at least 8 of the 14 core deal shapes (${corePresent} present)`, corePresent >= 8,
+// The CR-01 'contradiction' shape (a sanctioned stored status with no sanctioning decision of record) has NO producer
+// under the derived lifecycle: the shipped WITHDRAW_ONLY status PATCH types nothing but WITHDRAWN, and a derived status
+// always has its decision. Only legacy ADMIN_PATCH rows (the retired typed fixtures) still hold it. When it is missing,
+// say so — the floor below must not absorb it silently. The pure rule stays covered by `npm run case:selftest` (CR-01).
+if (!FOUND.contradiction) {
+  const n = "core shape 'contradiction' (CR-01 NOT STATED) is not in this book and has no producer on a WITHDRAW_ONLY stack "
+    + "(no fixture can type a sanctioned status without a sanctioning decision of record; only legacy ADMIN_PATCH rows did): "
+    + "the live-browser rendering of CR-01's contradiction is NOT exercised on this run; the pure rule is covered by "
+    + "`npm run case:selftest` (CR-01)";
+  NOTES.push(n);
+  console.log(`NOTE  [shapes] ${n}`);
+}
+check(`the book holds at least 8 of the 14 core deal shapes (${corePresent} present${FOUND.contradiction ? "" : "; 'contradiction' unproducible under WITHDRAW_ONLY — see the NOTE"})`, corePresent >= 8,
   SHAPES.filter((s) => s.core && !FOUND[s.id]).map((s) => s.id).join(", "));
 
 // The live case view: served by the stack (a merged decision-service) or not (the older jars → fixtures).
@@ -1016,9 +1030,9 @@ async function finish() {
   await browser.close().catch(() => {});
   const count = (s) => results.filter((r) => r.status === s).length;
   const summary = { base: BASE, gateway: GW, sample: SAMPLE, caseView: USE_LIVE_VIEW ? "live" : "fixture", widths: WIDTHS, shapes: FOUND, corePresent,
-    pass: count("PASS"), fail: count("FAIL"), skip: count("SKIP"), failed: results.filter((r) => r.status === "FAIL").map((r) => `[${r.section}] ${r.name}`) };
+    pass: count("PASS"), fail: count("FAIL"), skip: count("SKIP"), notes: NOTES, failed: results.filter((r) => r.status === "FAIL").map((r) => `[${r.section}] ${r.name}`) };
   fs.writeFileSync(REPORT, JSON.stringify({ summary, results }, null, 2) + "\n");
-  console.log(`\n${"=".repeat(72)}\n  case_nav: ${summary.pass} passed, ${summary.fail} failed, ${summary.skip} skipped · core shapes ${corePresent}/14 · case view ${summary.caseView}\n  report: ${REPORT}\n${"=".repeat(72)}`);
+  console.log(`\n${"=".repeat(72)}\n  case_nav: ${summary.pass} passed, ${summary.fail} failed, ${summary.skip} skipped · core shapes ${corePresent}/14 · case view ${summary.caseView}${NOTES.map((n) => `\n  NOTE ${n}`).join("")}\n  report: ${REPORT}\n${"=".repeat(72)}`);
   process.exit(summary.fail ? 1 : 0);
 }
 await finish();
