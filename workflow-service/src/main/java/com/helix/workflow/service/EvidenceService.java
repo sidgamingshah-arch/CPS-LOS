@@ -972,7 +972,6 @@ public class EvidenceService {
         for (WorkflowStageState s : all) {
             if (s.getOrdinal() < from.getOrdinal()) continue;
             if ("PENDING".equals(s.getStatus()) && s.getRearmedAt() != null && !when.isAfter(s.getRearmedAt())) continue;
-            boolean wasOpen = "IN_PROGRESS".equals(s.getStatus()) || "BLOCKED".equals(s.getStatus());
             s.setStatus("PENDING");
             s.setEnteredAt(null);
             s.setCompletedAt(null);
@@ -984,11 +983,9 @@ public class EvidenceService {
             s.setBlockedReason(null);
             WorkflowEngine.clearEvidence(s, when);
             stages.save(s);
-            if (wasOpen || true) {
-                out.rowsClosed += workItems.closeEngineStageRows(wf.getApplicationReference(), s.getStageKey(),
-                        "WITHDRAWN", onBehalfOf == null ? recordedBy : onBehalfOf, "WORKFLOW_REARMED",
-                        "REARMED").size();
-            }
+            // A re-armed stage's open entry row is withdrawn; re-entering it mints a fresh one.
+            out.rowsClosed += workItems.closeEngineStageRows(wf.getApplicationReference(), s.getStageKey(),
+                    "WITHDRAWN", onBehalfOf == null ? recordedBy : onBehalfOf, "WORKFLOW_REARMED", "REARMED").size();
         }
         out.changes++;
         WorkflowTransition t = new WorkflowTransition();
