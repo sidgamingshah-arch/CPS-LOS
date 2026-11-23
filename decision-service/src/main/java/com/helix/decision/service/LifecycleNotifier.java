@@ -60,6 +60,14 @@ public class LifecycleNotifier {
     private final com.helix.decision.client.UpstreamClient upstream;
     private final com.helix.decision.repo.CreditDecisionRepository decisions;
     private final ObjectProvider<com.helix.common.workflow.TaskClient> tasks;
+    /**
+     * The withdrawn callback's OWN mirror-close client, tighter than the shared TaskClient bean (3 s / 10 s):
+     * connect 1 s / read 3 s by default ({@code helix.decision.lifecycle-sync.withdrawn-close-*}). With the
+     * re-read's 1 s / 3 s that bounds the callback at 8 s worst case, inside origination's own 15 s wait, so a
+     * hung workflow-service is a 502 origination can state, never a timeout it cannot tell from a success.
+     * Null when workflow-service is not configured (the shared bean is then absent too).
+     */
+    private final com.helix.common.workflow.TaskClient withdrawnTasks;
 
     public LifecycleNotifier(ApplicationLifecycleClient origination, ObjectProvider<WorkflowClient> workflow,
                              AuditService audit,
@@ -67,7 +75,14 @@ public class LifecycleNotifier {
                              com.helix.common.rbac.ActorDirectory roles,
                              com.helix.decision.client.UpstreamClient upstream,
                              com.helix.decision.repo.CreditDecisionRepository decisions,
-                             ObjectProvider<com.helix.common.workflow.TaskClient> tasks) {
+                             ObjectProvider<com.helix.common.workflow.TaskClient> tasks,
+                             @Value("${helix.workflow-service.base-url:}") String workflowUrl,
+                             @Value("${spring.application.name:helix-service}") String serviceName,
+                             @Value("${helix.decision.lifecycle-sync.withdrawn-close-connect-timeout-ms:1000}")
+                             int closeConnectMs,
+                             @Value("${helix.decision.lifecycle-sync.withdrawn-close-read-timeout-ms:3000}")
+                             int closeReadMs,
+                             ObjectProvider<AuditService> auditProvider) {
         this.origination = origination;
         this.workflow = workflow;
         this.audit = audit;
@@ -76,6 +91,9 @@ public class LifecycleNotifier {
         this.upstream = upstream;
         this.decisions = decisions;
         this.tasks = tasks;
+        this.withdrawnTasks = workflowUrl == null || workflowUrl.isBlank() ? null
+                : new com.helix.common.workflow.TaskClient(workflowUrl, serviceName, closeConnectMs, closeReadMs,
+                auditProvider);
     }
 
     public boolean enabled() {
@@ -206,7 +224,8 @@ public class LifecycleNotifier {
             throw new IllegalStateException("the withdrawn callback must run outside a DB transaction");
         }
         // The re-read: origination's status of record, never the caller's word.
-        com.helix.decision.client.UpstreamClient.LoanApplicationRefDto app = upstream.applicationStrict(ref);
+        // Bounded tighter than the route guard's read: origination is waiting on this answer.
+        com.helix.decision.client.UpstreamClient.LoanApplicationRefDto app = upstream.applicationStrictForCallback(ref);
         if (!"WITHDRAWN".equals(app.status())) {
             throw refuseWithdrawn(ref, who, "APPLICATION_NOT_WITHDRAWN", com.helix.common.web.ApiException.conflict(
                     ("APPLICATION_NOT_WITHDRAWN: origination-service reports %s as %s, not WITHDRAWN — no approval row"
@@ -229,7 +248,8 @@ public class LifecycleNotifier {
         }
         out.put("decisionId", d.getId());
         out.put("decisionStatus", d.getStatus());   // unchanged: the decision row is never touched here
-        com.helix.common.workflow.TaskClient client = tasks.getIfAvailable();
+        com.helix.common.workflow.TaskClient client = tasks.getIfAvailable() == null ? null
+                : withdrawnTasks != null ? withdrawnTasks : tasks.getIfAvailable();
         if (client == null) {
             out.put("outcome", "NOT_CONFIGURED");
             out.put("ignoredFields", ignored);

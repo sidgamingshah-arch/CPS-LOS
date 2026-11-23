@@ -4,10 +4,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -21,6 +24,13 @@ import java.util.Map;
  *
  * <p>The bean activates only when {@code helix.workflow-service.base-url} is
  * set — services without the property simply don't get the client wired.</p>
+ *
+ * <p><b>BOUNDED</b>, like {@link TaskClient}: connect {@code helix.workflow-service.connect-timeout-ms}
+ * (3 s); a stage record / materialise reads for {@code helix.workflow-service.read-timeout-ms} (10 s), and an
+ * {@link #evidence} post for {@code helix.workflow-service.evidence-read-timeout-ms} (20 s: the engine makes
+ * several sequential bounded reads of the act's owner before it answers). With no timeout a hung
+ * workflow-service held an emitter's request thread forever, after the act had committed and before its
+ * caller got the committed answer. A timeout is an ordinary failure ({@code FAILED(502 ...)}).</p>
  */
 @Component
 @ConditionalOnProperty(name = "helix.workflow-service.base-url")
@@ -29,9 +39,49 @@ public class WorkflowClient {
     private static final Logger log = LoggerFactory.getLogger(WorkflowClient.class);
 
     private final RestClient client;
+    /** The evidence post's own client: the same connect bound, a longer read bound (see the class doc). */
+    private final RestClient evidenceClient;
+    private final int connectTimeoutMs;
+    private final int evidenceReadTimeoutMs;
 
-    public WorkflowClient(@Value("${helix.workflow-service.base-url}") String baseUrl) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+    public WorkflowClient(@Value("${helix.workflow-service.base-url}") String baseUrl,
+                          @Value("${helix.workflow-service.connect-timeout-ms:3000}") int connectTimeoutMs,
+                          @Value("${helix.workflow-service.read-timeout-ms:10000}") int readTimeoutMs,
+                          @Value("${helix.workflow-service.evidence-read-timeout-ms:20000}") int evidenceReadTimeoutMs) {
+        HttpClient http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(Math.max(1, connectTimeoutMs))).build();
+        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(bounded(http, readTimeoutMs)).build();
+        this.evidenceClient = RestClient.builder().baseUrl(baseUrl)
+                .requestFactory(bounded(http, evidenceReadTimeoutMs)).build();
+        this.connectTimeoutMs = connectTimeoutMs;
+        this.evidenceReadTimeoutMs = evidenceReadTimeoutMs;
+    }
+
+    /**
+     * A bounded call that ran out of time, in human words ({@code "did not answer within 10000 ms"}), or null
+     * when {@code e} is not a timeout. {@code UpstreamErrors.reason} words every transport failure as
+     * "not reachable", which misstates an upstream that accepted the connection and then never answered.
+     */
+    static String timeoutReason(Throwable e, long connectMs, long readMs) {
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof java.net.http.HttpConnectTimeoutException) {
+                return "did not accept a connection within " + connectMs + " ms";
+            }
+            String m = String.valueOf(t.getMessage()).toLowerCase(java.util.Locale.ROOT);
+            if (t instanceof java.net.http.HttpTimeoutException || t instanceof java.net.SocketTimeoutException
+                    || t instanceof java.util.concurrent.CancellationException
+                    || t instanceof java.util.concurrent.TimeoutException
+                    || m.contains("request cancelled") || m.contains("timed out")) {
+                return "did not answer within " + readMs + " ms";
+            }
+        }
+        return null;
+    }
+
+    private static JdkClientHttpRequestFactory bounded(HttpClient http, int readTimeoutMs) {
+        JdkClientHttpRequestFactory rf = new JdkClientHttpRequestFactory(http);
+        rf.setReadTimeout(Duration.ofMillis(Math.max(1, readTimeoutMs)));
+        return rf;
     }
 
     /** Materialise an instance for a new application; idempotent on applicationReference. */
@@ -148,7 +198,7 @@ public class WorkflowClient {
         body.put("act", act);
         body.put("evidenceRef", evidenceRef);
         try {
-            var resp = client.post().uri("/api/workflow/instances/{r}/evidence", applicationReference)
+            var resp = evidenceClient.post().uri("/api/workflow/instances/{r}/evidence", applicationReference)
                     .header("X-Actor", servicePrincipal)
                     .body(body)
                     .retrieve().toEntity(Map.class);
@@ -163,7 +213,8 @@ public class WorkflowClient {
             log.warn("workflow evidence {} {} for {} refused: {}", act, evidenceRef, applicationReference, why);
             return new EvidenceOutcome(false, e.getStatusCode().value(), null, null, why, Map.of());
         } catch (Exception e) {
-            String why = com.helix.common.web.UpstreamErrors.reason("workflow-service", e);
+            String timedOut = timeoutReason(e, connectTimeoutMs, evidenceReadTimeoutMs);
+            String why = timedOut != null ? timedOut : com.helix.common.web.UpstreamErrors.reason("workflow-service", e);
             log.warn("workflow evidence {} {} for {} failed: {}", act, evidenceRef, applicationReference, why);
             return new EvidenceOutcome(false, 0, null, null, "workflow-service " + why, Map.of());
         }

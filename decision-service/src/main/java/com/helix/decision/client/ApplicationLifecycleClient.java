@@ -4,10 +4,13 @@ import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -20,6 +23,12 @@ import java.util.Map;
  * <p>FAIL-LOUD, never throws: every answer — success, refusal or outage — comes back as a
  * {@link LifecycleOutcome} for the caller (after its own commit, outside any transaction) to state in its
  * {@code X-Helix-Lifecycle} header and, on failure, to stamp {@code LIFECYCLE_SYNC_FAILED}.</p>
+ *
+ * <p><b>BOUNDED</b> (connect 3 s, read 10 s by default — {@code helix.decision.lifecycle-sync.origination-*}):
+ * the post runs after the act has committed, on the request thread that still owes the caller its committed
+ * body. With no read timeout a hung origination held that response forever, and the caller saw a timeout on an
+ * act that had already been recorded. The read bound sits above origination's own worst case (it re-reads this
+ * service's history before it answers). A timeout is an ordinary failure: {@code FAILED(502 ...)}.</p>
  */
 @Component
 public class ApplicationLifecycleClient {
@@ -30,9 +39,29 @@ public class ApplicationLifecycleClient {
     public static final String SERVICE_PRINCIPAL = "system.decision-service";
 
     private final RestClient origination;
+    private final int connectTimeoutMs;
+    private final int readTimeoutMs;
 
-    public ApplicationLifecycleClient(@Value("${helix.origination-service.base-url}") String originationUrl) {
-        this.origination = RestClient.builder().baseUrl(originationUrl).build();
+    public ApplicationLifecycleClient(
+            @Value("${helix.origination-service.base-url}") String originationUrl,
+            @Value("${helix.decision.lifecycle-sync.origination-connect-timeout-ms:3000}") int connectTimeoutMs,
+            @Value("${helix.decision.lifecycle-sync.origination-read-timeout-ms:10000}") int readTimeoutMs) {
+        this.origination = RestClient.builder().baseUrl(originationUrl)
+                .requestFactory(bounded(connectTimeoutMs, readTimeoutMs)).build();
+        this.connectTimeoutMs = connectTimeoutMs;
+        this.readTimeoutMs = readTimeoutMs;
+    }
+
+    /**
+     * A JDK HTTP client (the transport an unconfigured {@code RestClient} already used) with a connect and a read
+     * bound. Shared by this service's lifecycle clients.
+     */
+    public static JdkClientHttpRequestFactory bounded(int connectTimeoutMs, int readTimeoutMs) {
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(Math.max(1, connectTimeoutMs)))
+                .build();
+        JdkClientHttpRequestFactory rf = new JdkClientHttpRequestFactory(http);
+        rf.setReadTimeout(Duration.ofMillis(Math.max(1, readTimeoutMs)));
+        return rf;
     }
 
     /**
@@ -80,10 +109,33 @@ public class ApplicationLifecycleClient {
             log.warn("origination lifecycle {} decision #{} for {} refused: {}", event, decisionId, reference, why);
             return new LifecycleOutcome(false, e.getStatusCode().value(), null, null, null, why);
         } catch (Exception e) {
-            String why = UpstreamErrors.reason("origination-service", e);
+            String timedOut = timeoutReason(e, connectTimeoutMs, readTimeoutMs);
+            String why = timedOut != null ? timedOut : UpstreamErrors.reason("origination-service", e);
             log.warn("origination lifecycle {} decision #{} for {} failed: {}", event, decisionId, reference, why);
             return new LifecycleOutcome(false, 0, null, null, null, "origination-service " + why);
         }
+    }
+
+
+    /**
+     * A bounded call that ran out of time, in human words ({@code "did not answer within 10000 ms"}), or null
+     * when {@code e} is not a timeout. {@code UpstreamErrors.reason} words every transport failure as
+     * "not reachable", which misstates an upstream that accepted the connection and then never answered.
+     */
+    public static String timeoutReason(Throwable e, long connectMs, long readMs) {
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof java.net.http.HttpConnectTimeoutException) {
+                return "did not accept a connection within " + connectMs + " ms";
+            }
+            String m = String.valueOf(t.getMessage()).toLowerCase(java.util.Locale.ROOT);
+            if (t instanceof java.net.http.HttpTimeoutException || t instanceof java.net.SocketTimeoutException
+                    || t instanceof java.util.concurrent.CancellationException
+                    || t instanceof java.util.concurrent.TimeoutException
+                    || m.contains("request cancelled") || m.contains("timed out")) {
+                return "did not answer within " + readMs + " ms";
+            }
+        }
+        return null;
     }
 
     private static String str(Object o) {

@@ -30,16 +30,45 @@ public class UpstreamClient {
     private final RestClient counterparty;
     private final RestClient origination;
     private final RestClient risk;
+    /**
+     * BOUNDED origination client for the WITHDRAWN guard on route / decide ({@link #applicationStrict}):
+     * connect 3 s / read 5 s by default. The route guard runs while the route lock is held, so an unbounded read
+     * of a hung origination stalled every other route and committee vote until they failed ROUTING_BUSY.
+     */
+    private final RestClient originationStrict;
+    /**
+     * Tighter still for the withdrawn callback's re-read ({@link #applicationStrictForCallback}): connect 1 s /
+     * read 3 s by default, so the callback answers inside origination's own wait with the mirror close included.
+     */
+    private final RestClient originationCallback;
+    private final int guardConnectMs;
+    private final int guardReadMs;
+    private final int callbackConnectMs;
+    private final int callbackReadMs;
     private final AuditService audit;
 
     public UpstreamClient(@Value("${helix.config-service.base-url}") String configUrl,
                           @Value("${helix.counterparty-service.base-url}") String counterpartyUrl,
                           @Value("${helix.origination-service.base-url}") String originationUrl,
                           @Value("${helix.risk-service.base-url}") String riskUrl,
+                          @Value("${helix.decision.lifecycle-sync.guard-connect-timeout-ms:3000}") int guardConnectMs,
+                          @Value("${helix.decision.lifecycle-sync.guard-read-timeout-ms:5000}") int guardReadMs,
+                          @Value("${helix.decision.lifecycle-sync.withdrawn-reread-connect-timeout-ms:1000}")
+                          int callbackConnectMs,
+                          @Value("${helix.decision.lifecycle-sync.withdrawn-reread-read-timeout-ms:3000}")
+                          int callbackReadMs,
                           AuditService audit) {
         this.config = RestClient.builder().baseUrl(configUrl).build();
         this.counterparty = RestClient.builder().baseUrl(counterpartyUrl).build();
         this.origination = RestClient.builder().baseUrl(originationUrl).build();
+        this.originationStrict = RestClient.builder().baseUrl(originationUrl)
+                .requestFactory(ApplicationLifecycleClient.bounded(guardConnectMs, guardReadMs)).build();
+        this.originationCallback = RestClient.builder().baseUrl(originationUrl)
+                .requestFactory(ApplicationLifecycleClient.bounded(callbackConnectMs, callbackReadMs)).build();
+        this.guardConnectMs = guardConnectMs;
+        this.guardReadMs = guardReadMs;
+        this.callbackConnectMs = callbackConnectMs;
+        this.callbackReadMs = callbackReadMs;
         this.risk = RestClient.builder().baseUrl(riskUrl).build();
         this.audit = audit;
     }
@@ -549,14 +578,34 @@ public class UpstreamClient {
     /**
      * STRICT read of one application ({@code GET /api/applications/{ref}}), for the lifecycle guards
      * (LIFECYCLE-PLAN §4.2 / §4.3): a 404 is a 404 naming the application, anything else that is not an
-     * answer is a 502 — never a default status. Must be called outside any transaction.
+     * answer is a 502 — never a default status. Must be called outside any transaction. BOUNDED (connect 3 s /
+     * read 5 s by default): a hung origination is a 502, never a hang under the route lock.
      */
     public LoanApplicationRefDto applicationStrict(String reference) {
+        return applicationStrict(originationStrict, reference, guardConnectMs, guardReadMs);
+    }
+
+    /**
+     * {@link #applicationStrict} for the withdrawn callback (LIFECYCLE-PLAN §4.3), on the tighter
+     * {@link #originationCallback} bound (connect 1 s / read 3 s by default): origination waits on this callback,
+     * so its re-read plus the approval-row close must answer inside that wait.
+     */
+    public LoanApplicationRefDto applicationStrictForCallback(String reference) {
+        return applicationStrict(originationCallback, reference, callbackConnectMs, callbackReadMs);
+    }
+
+    private static LoanApplicationRefDto applicationStrict(RestClient client, String reference, int connectMs,
+                                                           int readMs) {
         LoanApplicationRefDto app;
         try {
-            app = origination.get().uri("/api/applications/{ref}", reference)
+            app = client.get().uri("/api/applications/{ref}", reference)
                     .retrieve().body(LoanApplicationRefDto.class);
         } catch (Exception e) {
+            String timedOut = ApplicationLifecycleClient.timeoutReason(e, connectMs, readMs);
+            if (timedOut != null) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: it " + timedOut
+                        + " reading application " + reference);
+            }
             throw readFailure("origination-service", "application " + reference, e);
         }
         if (app == null || app.status() == null) {
