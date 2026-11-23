@@ -453,14 +453,18 @@ def _profile_cpt_backfill(port, before, dbfile):
 
 
 def _profile_prior_disposers(port, before, dbfile):
+    # model_answers carries instance_id; the deal is on its model_instances row.
+    inst = {r["id"]: r["application_reference"] for _, r in _legacy(before, "model_instances", None)}
     legacy = _legacy(before, "model_answers", None)
-    refs = sorted({r["application_reference"] for _, r in legacy})[:3]
+    refs = sorted({inst.get(r["instance_id"]) for _, r in legacy} - {None})[:3]
+    check("[profile] every legacy model answer belongs to a model instance of a deal",
+          all(r["instance_id"] in inst for _, r in legacy), "")
+    note("prior_disposers is read by the disposer != confirmer SoD check only; no read endpoint "
+         "publishes it, so the entity read over the migrated rows (schema self-check above) is the API-level proof")
     for ref in refs:
-        st, mv = _p_get(port, f"/api/risk/{urllib.parse.quote(ref, safe='')}/model")
-        # The model view resolves the scorecard through config-service, which is deliberately DEAD
-        # here; the entity read itself is what /api/schema/health proved. Recorded, not asserted.
-        note(f"GET /api/risk/{ref}/model -> {st} (upstreams are dead on purpose; the ModelAnswer "
-             f"entity read over the migrated rows is the schema self-check above)")
+        st, _mv = _p_get(port, f"/api/risk/{urllib.parse.quote(ref, safe='')}/model")
+        note(f"GET /api/risk/{ref}/model -> {st} (it resolves the scorecard through config-service, "
+             f"which is deliberately DEAD here; recorded, not asserted)")
 
 
 PROFILES = {
