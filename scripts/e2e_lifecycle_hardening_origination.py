@@ -27,8 +27,21 @@ ports. Fixture statuses are set on the private COPY only.
   #7  APPLICATION_LIFECYCLE_REFUSED records the caller's directory-resolved kind.
   #27 The WITHDRAWN callback's read timeout outlasts the callee's bounded worst case (a 7 s answer is CLOSED).
 
+Then (the first three stopped first: at most three private JVMs alive, each -Xmx384m -XX:+UseSerialGC), against
+stub workflow / decision / counterparty services that script an HTTP code per post:
+
+  #402 the WITHDRAWN emitters go through a transactional outbox (V106.6): (a) healthy delivery, rows DELIVERED,
+       header tokens unchanged; (b) a 503 stays PENDING ('; outbox=2 pending'), sweep-now delivers it,
+       LIFECYCLE_SYNC_DELIVERED, the re-delivery is the same post and a second sweep sends nothing; (c) a 409 is
+       REFUSED and never retried; (d) 5xx past max-attempts is FAILED (LIFECYCLE_SYNC_FAILED once); (e) sweep-now
+       is SERVICE-or-ops; (f) the CRASH case: immediate=false, SIGKILL, restart over the same dir, sweep delivers.
+  #407 opt-in flags, defaults = today: helix.origination.withdraw.owner-only (owner RM / RM_HEAD / CREDIT_HEAD,
+       a counterparty outage 502, an unknown counterparty 404) and helix.origination.lifecycle.reconcile-roles
+       (a role-less caller 403; directory down 403) — each proved ON and OFF.
+
 Usage: python3 scripts/e2e_lifecycle_hardening_origination.py [path/to/origination-service.jar]
 Env:   HELIX_ORIG_SEED_DB  an origination.db to COPY (read-only) for the fixture rows (optional).
+       HELIX_ONLY_OUTBOX=1 run only the #402 / #407 sections (a narrowing aid).
 """
 import json
 import os
@@ -913,13 +926,15 @@ def main():
     cfg_up = start_config_stub(False)
     cfg_down = start_config_stub(True)
     stub_wo, stub_ad, stub_dn = DecisionStub(), DecisionStub(), DecisionStub()
-    boots = [boot("wo", "WITHDRAW_ONLY", cfg_up, stub_wo.url()), boot("ad", "ADMIN", cfg_up, stub_ad.url()),
-             boot("dn", "ADMIN", cfg_down, stub_dn.url())]
+    # HELIX_ONLY_OUTBOX=1 runs just the #402 / #407 sections (a narrowing aid; the registered run runs all).
+    boots = [] if os.environ.get("HELIX_ONLY_OUTBOX") else [
+        boot("wo", "WITHDRAW_ONLY", cfg_up, stub_wo.url()), boot("ad", "ADMIN", cfg_up, stub_ad.url()),
+        boot("dn", "ADMIN", cfg_down, stub_dn.url())]
     try:
         ups = [wait_up(b) for b in boots]
         for b, up in zip(boots, ups):
             check(f"the private {b['name']} origination came up on an OS-assigned port", up, b["base"])
-        if all(ups) and not os.environ.get("HELIX_ONLY_OUTBOX"):
+        if boots and all(ups):
             section_wo(boots[0], stub_wo)
             section_ad(boots[1], stub_ad)
             section_dn(boots[2])
