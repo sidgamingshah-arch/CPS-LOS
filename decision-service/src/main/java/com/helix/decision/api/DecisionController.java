@@ -11,6 +11,8 @@ import com.helix.decision.service.CovenantService;
 import com.helix.decision.service.CreditProposalService;
 import com.helix.decision.service.DecisionService;
 import com.helix.decision.service.DocGenService;
+import com.helix.decision.service.LifecycleNotifier;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,11 +38,14 @@ public class DecisionController {
     private final com.helix.decision.service.AiCamMemoService aiCam;
     /** Mirrors route / decide into approval.queue — after the service's transaction, fail-soft. */
     private final com.helix.decision.service.DecisionQueueMirror queue;
+    /** Tells origination / workflow THAT the act happened — after the commit, fail-loud (LIFECYCLE-PLAN §4.1). */
+    private final LifecycleNotifier lifecycle;
 
     public DecisionController(DecisionService decisions, CovenantService covenants, CreditProposalService proposals,
                              DocGenService docGen, com.helix.decision.service.AiCamMemoService aiCam,
-                             com.helix.decision.service.DecisionQueueMirror queue) {
+                             com.helix.decision.service.DecisionQueueMirror queue, LifecycleNotifier lifecycle) {
         this.queue = queue;
+        this.lifecycle = lifecycle;
         this.decisions = decisions;
         this.covenants = covenants;
         this.proposals = proposals;
@@ -50,19 +55,31 @@ public class DecisionController {
 
     @PostMapping("/{reference}/route")
     public CreditDecision route(@PathVariable String reference,
-                                @RequestHeader(value = "X-Actor", defaultValue = "credit.ops") String actor) {
+                                @RequestHeader(value = "X-Actor", defaultValue = "credit.ops") String actor,
+                                HttpServletResponse response) {
         CreditDecision routed = decisions.initiate(reference, actor);
         // initiate's transaction has committed by now: the approval-queue item is created outside it.
         queue.onRouted(routed, actor);
+        // Then the lifecycle: origination derives PENDING_APPROVAL from the history, workflow evidences the
+        // route. The body stays the CreditDecision; the result is the header (and LIFECYCLE_SYNC_FAILED).
+        lifecycleHeader(response, lifecycle.onRouted(routed));
         return routed;
     }
 
     @PostMapping("/{reference}/decide")
     public CreditDecision decide(@PathVariable String reference, @Valid @RequestBody DecisionRequest req,
-                                 @RequestHeader(value = "X-Actor", defaultValue = "credit.officer") String actor) {
+                                 @RequestHeader(value = "X-Actor", defaultValue = "credit.officer") String actor,
+                                 HttpServletResponse response) {
         CreditDecision decided = decisions.decide(reference, req, actor);
         queue.onDecided(decided, actor);
+        lifecycleHeader(response, lifecycle.onDecided(decided));
         return decided;
+    }
+
+    static void lifecycleHeader(HttpServletResponse response, String value) {
+        if (response != null && value != null && !value.isBlank()) {
+            response.setHeader(LifecycleNotifier.HEADER, value);
+        }
     }
 
     /** Book-wide queue of decisions awaiting approval (literal path; matched ahead of /{reference}). */

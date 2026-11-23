@@ -64,6 +64,27 @@ public class DecisionService {
      */
     private final java.util.concurrent.locks.ReentrantLock routeLock = new java.util.concurrent.locks.ReentrantLock(true);
     static final long ROUTE_LOCK_WAIT_SECONDS = 120;
+    /**
+     * The lifecycle kill switch (LIFECYCLE-PLAN §9, shared with {@link LifecycleNotifier}): false drops the
+     * WITHDRAWN guard on route / decide along with the emission — the pre-round behaviour.
+     */
+    @org.springframework.beans.factory.annotation.Value("${helix.decision.lifecycle-sync.enabled:true}")
+    private boolean lifecycleSyncEnabled = true;
+
+    /**
+     * 409 {@code APPLICATION_WITHDRAWN} when origination's status of record is WITHDRAWN; 502 (or origination's
+     * 404) when it cannot be read. Called outside any transaction. A no-op with the lifecycle sync switched off.
+     */
+    private void refuseWithdrawnApplication(String reference, String act) {
+        if (!lifecycleSyncEnabled) return;
+        UpstreamClient.LoanApplicationRefDto app = upstream.applicationStrict(reference);
+        if ("WITHDRAWN".equals(app.status())) {
+            throw ApiException.conflict(("APPLICATION_WITHDRAWN: %s is WITHDRAWN in origination-service%s, so it"
+                    + " cannot be %s; nothing was recorded").formatted(reference,
+                    app.statusAttributedTo() == null || app.statusAttributedTo().isBlank() ? ""
+                            : " (withdrawn by " + app.statusAttributedTo() + ")", act));
+        }
+    }
 
     public DecisionService(CreditDecisionRepository decisions, UpstreamClient upstream,
                            DoaRouter router, ActorDirectory roles, AuditService audit,
@@ -140,6 +161,9 @@ public class DecisionService {
     }
 
     private CreditDecision routeUnlocked(String reference, String actor) {
+        // A WITHDRAWN application is never routed (LIFECYCLE-PLAN §4.2) — read outside any transaction, before
+        // anything is written; an unreadable origination is a 502 (as the credit-inputs read already is).
+        refuseWithdrawnApplication(reference, "routed");
         CreditDecision priorRow = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
                 .orElse(null);
         PriorSnapshot prior = PriorSnapshot.of(priorRow, votes);
@@ -654,6 +678,11 @@ public class DecisionService {
      * and write.</p>
      */
     public CreditDecision decide(String reference, DecisionRequest req, String actor) {
+        // The WITHDRAWN guard of the admission (LIFECYCLE-PLAN §4.2): origination's status is read HERE, before
+        // the single-signatory transaction opens and before a committee vote reaches the engine — never inside a
+        // transaction. 409 APPLICATION_WITHDRAWN; 502 when origination cannot be read (a new availability
+        // dependency of decide, switched off with the lifecycle sync).
+        refuseWithdrawnApplication(reference, "decided");
         if (!latest(reference).isCommitteeMode()) {
             CreditDecision decided = txTemplate.execute(status -> decideSingleSignatory(reference, req, actor));
             if (decided != null) {

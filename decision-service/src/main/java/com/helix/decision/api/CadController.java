@@ -14,6 +14,8 @@ import com.helix.decision.entity.ChecklistItem;
 import com.helix.decision.entity.Deviation;
 import com.helix.decision.service.CadDocAiService;
 import com.helix.decision.service.CadService;
+import com.helix.decision.service.LifecycleNotifier;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -35,8 +37,12 @@ public class CadController {
     private final CadDocAiService docAi;
     /** Mirrors case open / complete into cad.queue — after the service's transaction, fail-soft. */
     private final com.helix.decision.service.DecisionQueueMirror queue;
+    /** Workflow evidence for CAD_COMPLETED / CAD_LIMIT_RELEASED — after the commit, fail-loud (LIFECYCLE-PLAN §4.1). */
+    private final LifecycleNotifier lifecycle;
 
-    public CadController(CadService cad, CadDocAiService docAi, com.helix.decision.service.DecisionQueueMirror queue) {
+    public CadController(CadService cad, CadDocAiService docAi, com.helix.decision.service.DecisionQueueMirror queue,
+                         LifecycleNotifier lifecycle) {
+        this.lifecycle = lifecycle;
         this.cad = cad;
         this.docAi = docAi;
         this.queue = queue;
@@ -89,25 +95,39 @@ public class CadController {
 
     @PostMapping("/cases/{id}/complete")
     public CadCaseView complete(@PathVariable Long id,
-                                @RequestHeader(value = "X-Actor", required = false) String actor) {
+                                @RequestHeader(value = "X-Actor", required = false) String actor,
+                                HttpServletResponse response) {
         CadCaseView v = cad.complete(id, actor);
         // complete()'s transaction has committed: the cad.queue row closes as this service, on behalf of
         // the checker (who is never the cad.queue maker the pool assigned it to).
         queue.onCadClosed(id, applicationRefOf(v), "CAD_COMPLETED", actor);
+        if (hasStatus(v, "COMPLETED")) {
+            DecisionController.lifecycleHeader(response, lifecycle.onCad(id, applicationRefOf(v), "CAD_COMPLETED"));
+        }
         return v;
     }
 
     @PostMapping("/cases/{id}/limit-release")
     public CadCaseView limitRelease(@PathVariable Long id, @Valid @RequestBody LimitReleaseRequest req,
-                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
+                                    @RequestHeader(value = "X-Actor", required = false) String actor,
+                                    HttpServletResponse response) {
         CadCaseView v = cad.limitRelease(id, req, actor);
         // Idempotent backstop: a LIMIT_RELEASED case must never leave its documentation row open.
         queue.onCadClosed(id, applicationRefOf(v), "CAD_LIMIT_RELEASED", actor);
+        if (hasStatus(v, "LIMIT_RELEASED")) {
+            DecisionController.lifecycleHeader(response,
+                    lifecycle.onCad(id, applicationRefOf(v), "CAD_LIMIT_RELEASED"));
+        }
         return v;
     }
 
     private static String applicationRefOf(CadCaseView v) {
         return v != null && v.cadCase() instanceof CadCase c ? c.getApplicationRef() : null;
+    }
+
+    /** The act is evidenced only when the case actually reached it (the service committed that status). */
+    private static boolean hasStatus(CadCaseView v, String status) {
+        return v != null && v.cadCase() instanceof CadCase c && status.equals(c.getStatus());
     }
 
     // ---- CAD document-AI (advisory signature + title/property-doc verification) ----

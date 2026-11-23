@@ -47,7 +47,12 @@ public final class CaseViewDtos {
      * {@code commentary}, {@code decision}, the committee {@code round}); documentation and release
      * ({@code cad}, {@code perfection}, {@code cpGates}, {@code limits}, {@code disbursement}); monitoring ({@code covenants}, {@code schedules}, {@code mer},
      * {@code collections}, {@code ratingReviews}); the open {@code workItems}; and the risk summary's
-     * {@code capital} row (appended last, additively: an older reader that does not know it ignores it).</p>
+     * {@code capital} row (appended last, additively: an older reader that does not know it ignores it); then
+     * (LIFECYCLE-PLAN §6.1, appended after it, additively) origination's lifecycle verdict ({@code lifecycle},
+     * quoting {@code GET /origination/api/applications/{ref}/lifecycle}) and the workflow tracker
+     * ({@code tracker}, quoting {@code GET /workflow/api/workflow/instances/{ref}}: the instance, its
+     * {@code tracking} verdict — owner and stage SLA, computed by workflow-service — and its stages' evidence
+     * fields).</p>
      *
      * @param notStatedSections the names of the sections that read NOT_STATED (empty when every read answered)
      */
@@ -60,6 +65,7 @@ public final class CaseViewDtos {
                            CaseSection schedules, CaseSection collections, CaseSection ratingReviews,
                            CaseSection structure, CaseSection validity, CaseSection scoringApproval,
                            CaseSection perfection, CaseSection cpGates, CaseSection round,
-                           CaseSection counterparty, CaseSection capital, List<String> notStatedSections) {
+                           CaseSection counterparty, CaseSection capital, CaseSection lifecycle,
+                           CaseSection tracker, List<String> notStatedSections) {
     }
 }

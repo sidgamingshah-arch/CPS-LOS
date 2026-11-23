@@ -132,7 +132,8 @@ public class CaseViewService {
         // counterparty; the envelope serves the proposal and the CP gates' facility list; the risk summary
         // serves rating, pricing and capital. CaseReadClient never throws, so every future resolves to a Read.
         CaseSection deal, proposal, spread, rating, pricing, limits, workItems, documents, analysis,
-                pricingExceptions, ratingReviews, structure, validity, scoringApproval, cpGates, counterparty, capital;
+                pricingExceptions, ratingReviews, structure, validity, scoringApproval, cpGates, counterparty, capital,
+                lifecycle, tracker;
         CaseSection decision, cadSection, disbursement, covenantSection, merSection, proposalVersions,
                 commentarySection, scheduleSection, collectionsSection, perfection, round;
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -150,6 +151,8 @@ public class CaseViewService {
             Future<Read> validityF = fetch(pool, Upstream.RISK, "/api/rating-review/validity?reference={ref}", ref);
             Future<Read> limitsF = fetch(pool, Upstream.LIMITS, "/api/limits/by-application/{ref}/release-status", ref);
             Future<Read> tasksF = fetch(pool, Upstream.WORKFLOW, "/api/tasks/subject?ref={ref}", ref);
+            Future<Read> lifecycleF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}/lifecycle", ref);
+            Future<Read> trackerF = fetch(pool, Upstream.WORKFLOW, "/api/workflow/instances/{ref}", ref);
 
             // Local reads (this service's own records), meanwhile. The decision history is read ONCE: it serves
             // the decision section, the covenant comparison and the committee round.
@@ -180,6 +183,8 @@ public class CaseViewService {
             Read validityRead = await(validityF, Upstream.RISK);
             Read limitsRead = await(limitsF, Upstream.LIMITS);
             Read tasksRead = await(tasksF, Upstream.WORKFLOW);
+            Read lifecycleRead = await(lifecycleF, Upstream.ORIGINATION);
+            Read trackerRead = await(trackerF, Upstream.WORKFLOW);
 
             deal = section("deal", () -> deal(applicationRead, locksRead, r));
             proposal = section("proposal", () -> proposal(envelopeRead, r));
@@ -199,6 +204,8 @@ public class CaseViewService {
             // The CP gates need the envelope's facility list; the counterparty needs the application's ref.
             cpGates = section("cpGates", () -> cpGates(envelopeRead, ref, r));
             counterparty = section("counterparty", () -> counterparty(applicationRead, r));
+            lifecycle = section("lifecycle", () -> lifecycle(lifecycleRead, r));
+            tracker = section("tracker", () -> tracker(trackerRead, ref, r));
         }
 
         Map<String, CaseSection> all = new LinkedHashMap<>();
@@ -230,6 +237,9 @@ public class CaseViewService {
         all.put("round", round);
         all.put("counterparty", counterparty);
         all.put("capital", capital);
+        // LIFECYCLE-PLAN §6.1: appended at the END, so the order of every earlier section is stable.
+        all.put("lifecycle", lifecycle);
+        all.put("tracker", tracker);
         List<String> notStatedSections = all.entrySet().stream()
                 .filter(e -> NOT_STATED.equals(e.getValue().state())).map(Map.Entry::getKey).toList();
 
@@ -241,7 +251,8 @@ public class CaseViewService {
                 deal, proposal, spread, rating, pricing, decision, cadSection, limits, disbursement,
                 covenantSection, merSection, workItems, documents, analysis, proposalVersions, commentarySection,
                 pricingExceptions, scheduleSection, collectionsSection, ratingReviews, structure, validity,
-                scoringApproval, perfection, cpGates, round, counterparty, capital, notStatedSections);
+                scoringApproval, perfection, cpGates, round, counterparty, capital, lifecycle, tracker,
+                notStatedSections);
     }
 
     // ------------------------------------------------------------------------------------------ sections
@@ -1137,6 +1148,70 @@ public class CaseViewService {
             return new CaseSection(NOT_STATED, List.of(), name + " read failed: "
                     + UpstreamErrors.reason("decision-service", e), null, List.of());
         }
+    }
+
+    /**
+     * GET /origination/api/applications/{ref}/lifecycle: origination's OWN lifecycle verdict — the status of
+     * record with its basis, and the status it derives from the decision of record (LIFECYCLE-PLAN §3.2) —
+     * quoted, never re-derived here. An unknown ref is origination's 404: NOT_STATED, like every other
+     * origination section.
+     */
+    private CaseSection lifecycle(Read read, String r) {
+        String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/lifecycle");
+        if (!read.ok()) {
+            return gap(Upstream.ORIGINATION, src, read, "the lifecycle read");
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(read.body(), notStated, "", "status", "statusBasis", "statusDecisionId",
+                "statusChangedAt", "statusAttributedTo", "derivedStatus", "derivedBasisDecisionId", "expectedEvent",
+                "derivation", "derivationReason", "inSync", "rule");
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /** The stage fields the tracker section quotes (LIFECYCLE-PLAN §6.1), each verbatim. */
+    private static final String[] TRACKER_STAGE_FIELDS = {"stageKey", "lifecycleRole", "status", "completionBasis",
+            "completedBy", "completedByType", "attributedTo", "attributedToKind", "evidenceKind", "evidenceRef",
+            "enteredAt", "slaDueAt", "slaBreached", "slaBasis"};
+
+    /**
+     * GET /workflow/api/workflow/instances/{ref}: the workflow tracker — the instance's status and cursor, the
+     * {@code tracking} verdict workflow-service computes (whether the tracker follows the deal's evidence, its
+     * gap, the stage SLA and the owner, each with its basis) and every stage's evidence fields — quoted, never
+     * recomputed. A 404 is NONE (no instance was materialised for the deal); any other failure is NOT_STATED.
+     */
+    private CaseSection tracker(Read read, String ref, String r) {
+        String src = src(Upstream.WORKFLOW, "/api/workflow/instances/" + r);
+        if (read.notFound()) {
+            return new CaseSection(NONE, List.of(src), "No workflow instance for " + ref, null, List.of());
+        }
+        if (!read.ok()) {
+            return gap(Upstream.WORKFLOW, src, read, "the workflow instance read");
+        }
+        JsonNode v = read.body();
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("instance", quote(v.path("instance"), notStated, "instance.", "status", "currentStageKey",
+                "definitionCode", "definitionVersion", "lastEvidenceAct", "lastEvidenceAt"));
+        JsonNode tracking = v.get("tracking");
+        if (tracking == null || !tracking.isObject()) {
+            facts.put("tracking", null);
+            notStated.add("tracking: the instance read returned no tracking verdict");
+        } else {
+            facts.put("tracking", quote(tracking, notStated, "tracking.", "followsEvidence", "gapStageKey",
+                    "gapReason", "lastEvidenceAct", "lastEvidenceAt", "catchUpMode", "stageSla", "owner"));
+        }
+        JsonNode stages = v.get("stages");
+        if (stages == null || !stages.isArray()) {
+            facts.put("stages", null);
+            notStated.add("stages: the instance read returned no stages list");
+        } else {
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (JsonNode st : stages) {
+                rows.add(quote(st, notStated, "stages[].", TRACKER_STAGE_FIELDS));
+            }
+            facts.put("stages", rows);
+        }
+        return new CaseSection(OK, List.of(src), null, facts, dedupe(notStated));
     }
 
     /**

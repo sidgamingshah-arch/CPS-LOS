@@ -95,3 +95,9 @@ helix:
     # seeded packs ship APPROVAL ("DoA routing & named-human decision", humanGate=true); a bank whose
     # pack names it differently points this at their key rather than editing code.
     approval-gate-stage: ${DECISION_APPROVAL_GATE_STAGE:APPROVAL}
+    # LIFECYCLE-PLAN §4.1 / §9: after a route / decide / CAD completion / limit release commits, tell
+    # origination (POST /api/applications/{ref}/lifecycle {event, decisionId}) and workflow (evidence) THAT the
+    # act happened, as system.decision-service — fail-loud in the X-Helix-Lifecycle header, never a rollback.
+    # false = the pre-round behaviour: no emission, and no WITHDRAWN guard on route / decide.
+    lifecycle-sync:
+      enabled: ${HELIX_DECISION_LIFECYCLE_SYNC_ENABLED:true}

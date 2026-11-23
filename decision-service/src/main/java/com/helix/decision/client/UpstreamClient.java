@@ -533,10 +533,37 @@ public class UpstreamClient {
                                    List<GroupMemberDto> members, Map<String, Object> riskFlags) {
     }
 
+    /**
+     * One loan application as origination answers it. {@code statusBasis} / {@code statusDecisionId} /
+     * {@code statusAttributedTo} are origination's own record of who / what last moved the status
+     * (LIFECYCLE-PLAN §2.1: ORIGINATION | LIFECYCLE | ADMIN_PATCH, null on a legacy row); the withdrawn
+     * endpoint (§4.3) closes the approval row on behalf of {@code statusAttributedTo}.
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record LoanApplicationRefDto(String reference, String counterpartyRef,
                                         String counterpartyName, String status,
-                                        String createdAt, Double requestedAmount, String currency) {
+                                        String createdAt, Double requestedAmount, String currency,
+                                        String statusBasis, Long statusDecisionId, String statusAttributedTo) {
+    }
+
+    /**
+     * STRICT read of one application ({@code GET /api/applications/{ref}}), for the lifecycle guards
+     * (LIFECYCLE-PLAN §4.2 / §4.3): a 404 is a 404 naming the application, anything else that is not an
+     * answer is a 502 — never a default status. Must be called outside any transaction.
+     */
+    public LoanApplicationRefDto applicationStrict(String reference) {
+        LoanApplicationRefDto app;
+        try {
+            app = origination.get().uri("/api/applications/{ref}", reference)
+                    .retrieve().body(LoanApplicationRefDto.class);
+        } catch (Exception e) {
+            throw readFailure("origination-service", "application " + reference, e);
+        }
+        if (app == null || app.status() == null) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: it answered application "
+                    + reference + " with no status");
+        }
+        return app;
     }
 
     public CounterpartyGroupDto groupByReference(String groupReference) {
