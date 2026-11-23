@@ -1,5 +1,6 @@
 package com.helix.workflow.api;
 
+import com.helix.common.rbac.ActorDirectory;
 import com.helix.workflow.client.WorkflowMasterClient;
 import com.helix.workflow.dto.TaskDtos.AssignRequest;
 import com.helix.workflow.dto.TaskDtos.CompleteResult;
@@ -13,7 +14,9 @@ import com.helix.workflow.dto.TaskDtos.SendBackResult;
 import com.helix.workflow.entity.WorkItem;
 import com.helix.workflow.entity.WorkItemEvent;
 import com.helix.workflow.service.ActorTypeResolver;
+import com.helix.workflow.service.DirectoryPin;
 import com.helix.workflow.service.WorkItemService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -57,10 +60,23 @@ public class TaskController {
     /** The case-management masters, prefetched before each task transaction (see the class note). */
     private final WorkflowMasterClient masters;
 
-    public TaskController(WorkItemService tasks, ActorTypeResolver actorTypes, WorkflowMasterClient masters) {
+    /** The ACTOR_ROLE directory; null when config-service has no base-url (the bean is conditional). */
+    private final ActorDirectory directory;
+
+    public TaskController(WorkItemService tasks, ActorTypeResolver actorTypes, WorkflowMasterClient masters,
+                          @Autowired(required = false) ActorDirectory directory) {
         this.tasks = tasks;
         this.actorTypes = actorTypes;
         this.masters = masters;
+        this.directory = directory;
+    }
+
+    /**
+     * The masters this path reads, AND the ACTOR_ROLE directory's answers about the caller (its kind, its roles
+     * for a role-based pool), both read before the task transaction opens and replayed inside it (#302).
+     */
+    private <T> T pinned(String actor, List<String> types, java.util.function.Supplier<T> work) {
+        return DirectoryPin.around(directory, actorTypes, actor, () -> masters.prefetched(types, work));
     }
 
     @PostMapping
@@ -68,14 +84,14 @@ public class TaskController {
                            @RequestHeader(value = "X-Actor", required = false) String actor) {
         // Derive actorType server-side — a request body cannot forge SYSTEM/AI over the
         // public HTTP boundary (the trusted in-process stage-entry mirror keeps its own).
-        return masters.prefetched(WorkflowMasterClient.ASSIGNMENT_TYPES,
+        return pinned(actor, WorkflowMasterClient.ASSIGNMENT_TYPES,
                 () -> tasks.create(withDerivedActorType(body, actor), actor));
     }
 
     @PostMapping("/fanout")
     public FanoutResult fanout(@RequestBody FanoutRequest body,
                                @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return masters.prefetched(WorkflowMasterClient.ASSIGNMENT_TYPES,
+        return pinned(actor, WorkflowMasterClient.ASSIGNMENT_TYPES,
                 () -> tasks.fanout(withDerivedActorType(body, actor), actor));
     }
 
@@ -89,13 +105,13 @@ public class TaskController {
         boolean team = scope != null && "team".equalsIgnoreCase(scope.trim());
         List<String> types = team ? WorkflowMasterClient.TEAM_TYPES
                 : actor != null && actor.equalsIgnoreCase(assignee) ? List.of() : WorkflowMasterClient.POOL_TYPES;
-        return masters.prefetched(types, () -> tasks.inbox(assignee, actor, scope));
+        return pinned(actor, types, () -> tasks.inbox(assignee, actor, scope));
     }
 
     @GetMapping("/queue/{key}")
     public List<WorkItem> queue(@PathVariable("key") String queueKey,
                                 @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return masters.prefetched(WorkflowMasterClient.POOL_TYPES, () -> tasks.queue(queueKey, actor));
+        return pinned(actor, WorkflowMasterClient.POOL_TYPES, () -> tasks.queue(queueKey, actor));
     }
 
     /** Server-derived actorType — never the body's. Delegates to the service's single authority. */
@@ -153,7 +169,7 @@ public class TaskController {
     @PostMapping("/{ref}/claim")
     public WorkItem claim(@PathVariable("ref") String taskRef,
                           @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return masters.prefetched(WorkflowMasterClient.POOL_TYPES, () -> tasks.claim(taskRef, actor));
+        return pinned(actor, WorkflowMasterClient.POOL_TYPES, () -> tasks.claim(taskRef, actor));
     }
 
     @PostMapping("/{ref}/assign")
@@ -162,7 +178,7 @@ public class TaskController {
                            @RequestHeader(value = "X-Actor", required = false) String actor) {
         String reason = body == null ? null : body.reason();
         String assignee = body == null ? null : body.assignee();
-        return masters.prefetched(WorkflowMasterClient.POOL_TYPES,
+        return pinned(actor, WorkflowMasterClient.POOL_TYPES,
                 () -> tasks.assign(taskRef, assignee, reason, actor));
     }
 
@@ -171,7 +187,7 @@ public class TaskController {
                                    @RequestBody(required = false) NoteRequest body,
                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
         String note = body == null ? null : body.note();
-        return masters.prefetched(WorkflowMasterClient.POOL_TYPES, () -> tasks.complete(taskRef, note, actor));
+        return pinned(actor, WorkflowMasterClient.POOL_TYPES, () -> tasks.complete(taskRef, note, actor));
     }
 
     /**
@@ -183,7 +199,7 @@ public class TaskController {
     @PostMapping("/mirror/close")
     public MirrorCloseResult mirrorClose(@RequestBody(required = false) MirrorCloseRequest body,
                                          @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return tasks.mirrorClose(body, actor);
+        return DirectoryPin.around(directory, actorTypes, actor, () -> tasks.mirrorClose(body, actor));
     }
 
     @PostMapping("/{ref}/send-back")
@@ -191,7 +207,7 @@ public class TaskController {
                                    @RequestBody(required = false) NoteRequest body,
                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
         String note = body == null ? null : body.note();
-        return masters.prefetched(WorkflowMasterClient.POOL_TYPES, () -> tasks.sendBack(taskRef, note, actor));
+        return pinned(actor, WorkflowMasterClient.POOL_TYPES, () -> tasks.sendBack(taskRef, note, actor));
     }
 
     @PostMapping("/{ref}/withdraw")
@@ -199,6 +215,6 @@ public class TaskController {
                              @RequestBody(required = false) NoteRequest body,
                              @RequestHeader(value = "X-Actor", required = false) String actor) {
         String note = body == null ? null : body.note();
-        return masters.prefetched(WorkflowMasterClient.POOL_TYPES, () -> tasks.withdraw(taskRef, note, actor));
+        return pinned(actor, WorkflowMasterClient.POOL_TYPES, () -> tasks.withdraw(taskRef, note, actor));
     }
 }
