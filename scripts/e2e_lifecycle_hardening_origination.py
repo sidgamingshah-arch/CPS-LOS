@@ -43,6 +43,19 @@ stub workflow / decision / counterparty services that script an HTTP code per po
        a counterparty outage 502, an unknown counterparty 404) and helix.origination.lifecycle.reconcile-roles
        (a role-less caller 403; directory down 403) — each proved ON and OFF.
 
+Minors (unit MINORS), each failing on the pre-fix jar:
+  #502 the first-attempt guard at its DEFAULT covers the workflow evidence post's own bound (connect 3 s + read
+       20 s) plus the decision callback's: on a boot with withdrawn-read-timeout-seconds=1 and a 1 s sweep, a
+       workflow receiver that answers after 13 s (well inside its 20 s bound) gets exactly ONE evidence post for
+       the withdrawal, and the fresh rows are held back 29 s (pre-fix: 10 s, so the sweep re-posted mid-flight).
+  #503 sweep-now is recorded under the name that asked for it: LIFECYCLE_OUTBOX_SWEPT (subject LifecycleOutbox /
+       sweep) — HUMAN for the credit.ops operator, SYSTEM with requestedBy for a declared SERVICE caller, nothing
+       for a refused caller.
+  #504 the post-commit delivery is FAIL-SOFT: with the private database locked (BEGIN EXCLUSIVE from this suite)
+       while the workflow post is in flight, the outbox read / mark fails, yet the committed withdrawal answers 200
+       WITHDRAWN with 'PENDING(outbox #<id>: ...)' tokens and '; outbox=2 pending' (pre-fix: a 500 for an act that
+       happened); the rows stay PENDING and sweep-now delivers them.
+
 Usage: python3 scripts/e2e_lifecycle_hardening_origination.py [path/to/origination-service.jar]
 Env:   HELIX_ORIG_SEED_DB  an origination.db to COPY (read-only) for the fixture rows (optional).
        HELIX_ONLY_OUTBOX=1 run only the #402 / #407 sections (a narrowing aid).
@@ -74,6 +87,7 @@ FAIL = 0
 PROCS = []
 SERVERS = []
 DIRS = []
+REF_SEQ = [0]
 
 
 def check(name, cond, detail=""):
@@ -329,7 +343,8 @@ def db(b):
 def refs_of(b, n):
     """n NEW fixture applications on this boot's private database (inserted after Flyway built the schema, so the
     suite needs no counterparty / directory upstream to create them; a copied seed's own rows are never touched)."""
-    tag = f"LCH-{b['name'].upper()}-{int(time.time()) % 100000}"
+    REF_SEQ[0] += 1   # two calls inside one second on one boot must not collide on the unique reference
+    tag = f"LCH-{b['name'].upper()}-{int(time.time()) % 100000}-{REF_SEQ[0]}"
     now = int(time.time() * 1000)   # epoch millis, as the service stores its timestamps
     out = []
     with db(b) as c:
@@ -617,11 +632,13 @@ def section_dn(b):
 class PostStub:
     """One stub for decision-service (GET history -> [], POST /lifecycle/withdrawn), workflow-service (POST
     /api/workflow/instances/{ref}/evidence) and counterparty-service (GET /api/counterparties/{id} -> rmId).
-    codes[ref]: a list of HTTP codes consumed one per POST (the last is sticky; default 200). owners[id]: the
-    counterparty's rmId, or an int code to answer instead. Every POST is recorded (path, actor, body)."""
+    codes[ref]: a list of HTTP codes consumed one per POST (the last is sticky; default 200). delays[ref]: seconds
+    to hold each POST before answering, consumed one per POST (then 0). owners[id]: the counterparty's rmId, or an
+    int code to answer instead. Every POST is recorded (path, actor, body, the time it arrived)."""
 
     def __init__(self, ok_body):
         self.codes = {}
+        self.delays = {}
         self.owners = {}
         self.posts = []
         self.cp_reads = []
@@ -662,8 +679,12 @@ class PostStub:
                     seq = stub.codes.get(ref, [200])
                     k = sum(1 for p in stub.posts if p["ref"] == ref)
                     code = seq[min(k, len(seq) - 1)]
+                    dl = stub.delays.get(ref, [])
+                    delay = dl[k] if k < len(dl) else 0
                     stub.posts.append({"ref": ref, "path": self.path, "actor": self.headers.get("X-Actor"),
-                                       "body": raw, "code": code})
+                                       "body": raw, "code": code, "at": time.time()})
+                if delay:
+                    time.sleep(delay)
                 if code == 200:
                     return self._send(200, stub.ok_body)
                 return self._send(code, {"message": f"stub answered {code}"})
@@ -736,6 +757,143 @@ def by_target(rows):
     return {r.get("target"): r for r in rows}
 
 
+def swept(b):
+    """LIFECYCLE_OUTBOX_SWEPT lines on this boot's trail, OLDEST first (#503)."""
+    st, rows, _ = call(b["base"], "GET", "/api/audit/subject?type=LifecycleOutbox&id=sweep")
+    rows = rows if st == 200 and isinstance(rows, list) else []
+    return sorted([e for e in rows if e.get("eventType") == "LIFECYCLE_OUTBOX_SWEPT"], key=lambda e: e.get("id") or 0)
+
+
+def instant_ms(v):
+    """An Instant as the API renders it (ISO-8601 text, or epoch seconds / millis) -> epoch millis."""
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) * (1000.0 if v < 1e11 else 1.0)
+    from datetime import datetime
+    t = str(v).replace("Z", "+00:00")
+    if "." in t:   # trim the fraction to microseconds (Python's limit)
+        head, tail = t.split(".", 1)
+        frac = "".join(ch for ch in tail if ch.isdigit())
+        zone = tail[len(frac):]
+        t = f"{head}.{(frac + '000000')[:6]}{zone}"
+    return datetime.fromisoformat(t).timestamp() * 1000.0
+
+
+def patch_in_thread(b, ref, actor="rm.user", timeout=90):
+    """PATCH WITHDRAWN on a thread; returns (thread, out) where out fills with status/body/headers/elapsed."""
+    out = {}
+
+    def run():
+        t0 = time.time()
+        st, body, h = call(b["base"], "PATCH", f"/api/applications/{urllib.parse.quote(ref)}/status",
+                           {"status": "WITHDRAWN"}, actor=actor, timeout=timeout)
+        out.update(status=st, body=body, headers=h, elapsed=time.time() - t0)
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    return th, out
+
+
+def wait_posts(stub, ref, n, secs):
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        if len(stub.for_ref(ref)) >= n:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+WF_SLOW_S = 13   # past the pre-fix guard (10 s here), well inside WorkflowClient's default 20 s evidence read bound
+GUARD_PROPS = {"helix.origination.lifecycle.withdrawn-read-timeout-seconds": "1",
+               "helix.origination.lifecycle-outbox.sweep-interval-ms": "1000"}   # NO first-attempt-guard-ms
+GUARD_DEFAULT_MS = (3000 + 20000) + (3000 + 1 * 1000) + 2000   # workflow bound + decision bound + 2 s
+GUARD_PREFIX_MS = 2 * (1 + 3) * 1000 + 2000                       # the pre-fix formula: decision bound only, twice
+
+
+def section_guard(b, dec, wf):
+    """#502: the DEFAULT first-attempt guard covers the workflow evidence post's own bound."""
+    print("\n== #502 the default first-attempt guard covers the workflow post's own bound (no mid-flight re-post) ==")
+    (G1,) = refs_of(b, 1)
+    fixture(b, G1, "SPREADING", "ORIGINATION")
+    wf.delays[G1] = [WF_SLOW_S]
+    th, out = patch_in_thread(b, G1)
+    arrived = wait_posts(wf, G1, 1, 15)
+    time.sleep(1.0)
+    so, rows = outbox(b, G1)   # read while the first attempt is still in flight (no transaction is held)
+    held = [instant_ms(r.get("nextAttemptAt")) - instant_ms(r.get("createdAt")) for r in rows
+            if r.get("nextAttemptAt") is not None and r.get("createdAt") is not None]
+    check(f"#502: mid-flight, both fresh rows are PENDING (attempt 0) and held back for the first attempt's whole "
+          f"bounded worst case ({GUARD_DEFAULT_MS} ms = workflow 3 s + 20 s, decision 3 s + 1 s, + 2 s; pre-fix "
+          f"{GUARD_PREFIX_MS} ms)", arrived and so == 200 and len(rows) == 2
+          and all(r.get("status") == "PENDING" and r.get("attempts") == 0 for r in rows)
+          and len(held) == 2 and all(abs(h - GUARD_DEFAULT_MS) < 1000 for h in held), f"{so} {held} {rows}")
+    th.join(timeout=90)
+    lh = hdr_of(out.get("headers") or {})
+    print(f"  NOTE  #502 rows held back {held} ms; PATCH answered {out.get('status')} after "
+          f"{round(out.get('elapsed') or 0, 1)} s; X-Helix-Lifecycle: {lh or '(none)'}")
+    check(f"#502: the withdrawal answers 200 once the slow receiver has answered (~{WF_SLOW_S} s), its header "
+          "carrying the FIRST attempt's own tokens (workflow=EVIDENCED, decision=CLOSED)",
+          out.get("status") == 200 and (out.get("elapsed") or 0) >= WF_SLOW_S - 1 and "workflow=EVIDENCED" in lh
+          and "decision=CLOSED" in lh and "outbox=" not in lh, f"{out.get('status')} {out.get('elapsed')} {lh}")
+    time.sleep(2.5)   # the 1 s sweep has run several times since
+    wp, dp = wf.for_ref(G1), dec.for_ref(G1)
+    so, rows = outbox(b, G1)
+    check("#502: exactly ONE workflow evidence post and ONE decision post for the one withdrawal — the 1 s sweep "
+          "never re-posted a row whose first attempt was still in flight (pre-fix: a second evidence post at ~10 s)",
+          len(wp) == 1 and len(dp) == 1, f"workflow posts at +{[round(p['at'] - wp[0]['at'], 1) for p in wp]} s; "
+          f"decision posts {len(dp)}")
+    check("#502: both rows DELIVERED on attempt 1, and no late-delivery stamp (nothing was delivered by the sweep)",
+          len(rows) == 2 and all(r.get("status") == "DELIVERED" and r.get("attempts") == 1 for r in rows)
+          and not events(audit(b, G1), "LIFECYCLE_SYNC_DELIVERED"), rows)
+
+
+def section_dbfail(b, dec, wf):
+    """#504: a DB failure in the post-commit outbox read / mark never turns the committed act into a 500."""
+    print("\n== #504 the post-commit delivery is fail-soft: the outbox read / mark fails, the PATCH is still 200 ==")
+    (D1,) = refs_of(b, 1)
+    fixture(b, D1, "SPREADING", "ORIGINATION")
+    wf.delays[D1] = [4]
+    th, out = patch_in_thread(b, D1)
+    arrived = wait_posts(wf, D1, 1, 15)   # the withdrawal has COMMITTED: its first post is in flight
+    lock = sqlite3.connect(os.path.join(b["dir"], "origination.db"), timeout=15, isolation_level=None)
+    locked = False
+    try:
+        if arrived:
+            lock.execute("BEGIN EXCLUSIVE")   # the service's one connection now cannot read or mark the outbox
+            locked = True
+            th.join(timeout=60)
+    finally:
+        if locked:
+            lock.execute("ROLLBACK")
+        lock.close()
+    th.join(timeout=30)
+    lh = hdr_of(out.get("headers") or {})
+    print(f"  NOTE  #504 PATCH answered {out.get('status')} after {round(out.get('elapsed') or 0, 1)} s; "
+          f"X-Helix-Lifecycle: {lh or '(none)'}")
+    check("#504 precondition: the workflow post arrived (the withdrawal committed) and the suite held the database "
+          "lock while the outbox mark ran", arrived and locked, f"{arrived} {locked}")
+    check("#504: the committed withdrawal answers 200 WITHDRAWN (pre-fix: 500 for an act that happened)",
+          out.get("status") == 200 and (out.get("body") or {}).get("status") == "WITHDRAWN",
+          f"{out.get('status')} {msg(out.get('body'))}")
+    check("#504: the header states it: workflow=PENDING(outbox #<id>: ...) and decision=PENDING(outbox #<id>: ...), "
+          "'; outbox=2 pending'",
+          "workflow=PENDING(outbox #" in lh and "decision=PENDING(outbox #" in lh and lh.endswith("; outbox=2 pending"),
+          lh)
+    so, rows = outbox(b, D1)
+    check("#504: the status of record is WITHDRAWN and both rows are still PENDING (attempt 0) for the sweep",
+          app(b, D1).get("status") == "WITHDRAWN" and so == 200 and len(rows) == 2
+          and all(r.get("status") == "PENDING" and r.get("attempts") == 0 for r in rows), f"{so} {rows}")
+    time.sleep(0.5)
+    ss, sw = sweep(b)
+    so, rows = outbox(b, D1)
+    wp = wf.for_ref(D1)
+    check("#504: sweep-now delivers both (DELIVERED, attempt 1); the workflow re-delivery is the SAME post (the "
+          "receivers are idempotent), and the status moved exactly once",
+          ss == 200 and len(rows) == 2 and all(r.get("status") == "DELIVERED" and r.get("attempts") == 1 for r in rows)
+          and len(wp) == 2 and wp[0]["body"] == wp[1]["body"] and dec.for_ref(D1)
+          and len(events(audit(b, D1), "APPLICATION_STATUS_CHANGED")) == 1, f"{ss} {sw} {rows} {len(wp)}")
+
+
 def hdr_of(h):
     return h.get("X-Helix-Lifecycle") or h.get("x-helix-lifecycle") or ""
 
@@ -794,11 +952,20 @@ def section_outbox(b, dec, wf):
           and {(e.get("detail") or {}).get("target") for e in sf} == {"workflow-service", "decision-service"}
           and all((e.get("detail") or {}).get("outboxStatus") == "PENDING" for e in sf), sf)
     time.sleep(0.8)   # past the 300 ms backoff step
+    sw0 = len(swept(b))
     ss, sw = sweep(b)
     so, rows = outbox(b, T1)
     check("#402b: sweep-now (credit.ops) re-posts both and they are DELIVERED on attempt 2",
           ss == 200 and len(rows) == 2 and all(r.get("status") == "DELIVERED" and r.get("attempts") == 2 for r in rows),
           f"{ss} {sw} {rows}")
+    mine = swept(b)[sw0:]
+    d503 = (mine[0].get("detail") or {}) if mine else {}
+    check("#503: the sweep-now is recorded under the name that asked for it — one LIFECYCLE_OUTBOX_SWEPT line, actor "
+          "credit.ops, actorType HUMAN, requestedBy credit.ops (HUMAN), attempted 2 / DELIVERED 2 (pre-fix: no line "
+          "names credit.ops)",
+          len(mine) == 1 and mine[0].get("actor") == "credit.ops" and mine[0].get("actorType") == "HUMAN"
+          and d503.get("requestedBy") == "credit.ops" and d503.get("requestedByKind") == "HUMAN"
+          and d503.get("attempted") == 2 and d503.get("DELIVERED") == 2, mine)
     ld = events(audit(b, T1), "LIFECYCLE_SYNC_DELIVERED")
     check("#402b: LIFECYCLE_SYNC_DELIVERED is stamped once per target (SYSTEM, attempts 2)",
           len(ld) == 2 and all(e.get("actorType") == "SYSTEM" and (e.get("detail") or {}).get("attempts") == 2
@@ -857,12 +1024,19 @@ def section_outbox(b, dec, wf):
         r.get("applicationRef") == M1 for r in (frows or [])), f"{so} {frows}")
 
     print("\n== #402 (e) sweep-now is SERVICE-or-ops; #407 flags OFF (defaults = today) ==")
+    sw0 = len(swept(b))
     s1, b1 = sweep(b, "rm.user")
     s2, b2 = sweep(b, "svc.declared")
     s3, b3 = sweep(b, "ai.holder")
     s4, b4, _ = call(b["base"], "POST", "/api/applications/lifecycle/outbox/sweep", {})
     check("#402e: sweep-now refuses an RM (403), an AI_AGENT (403) and a missing X-Actor (400); a declared SERVICE "
           "runs it (200)", s1 == 403 and s3 == 403 and s4 == 400 and s2 == 200, f"{s1} {s3} {s4} {s2}")
+    mine = swept(b)[sw0:]
+    check("#503: the declared SERVICE's sweep-now is ONE LIFECYCLE_OUTBOX_SWEPT line stamped SYSTEM (actor engine, "
+          "never HUMAN) naming requestedBy svc.declared (SERVICE); the refused callers stamp nothing",
+          len(mine) == 1 and mine[0].get("actorType") == "SYSTEM" and mine[0].get("actor") == "engine"
+          and (mine[0].get("detail") or {}).get("requestedBy") == "svc.declared"
+          and (mine[0].get("detail") or {}).get("requestedByKind") == "SERVICE", mine)
     # owner-only OFF: an RM that is NOT the counterparty's owner withdraws (today), and counterparty is never read
     dec_reads = len(dec.cp_reads)
     dec.owners["1"] = "rm.owner"
@@ -990,22 +1164,31 @@ def main_outbox_and_flags(cfg_up, cfg_down):
     dec = PostStub({"outcome": "CLOSED"})
     wf = PostStub({"outcome": "EVIDENCED", "stageKey": "APPLICATION"})
     ob = boot2("outbox", cfg_up, dec.url(), wf.url(), dec.url(), OUTBOX_PROPS)
+    gd_dec = PostStub({"outcome": "CLOSED"})
+    gd_wf = PostStub({"outcome": "EVIDENCED", "stageKey": "APPLICATION"})
+    gd = boot2("guard", cfg_up, gd_dec.url(), gd_wf.url(), gd_dec.url(), GUARD_PROPS)   # #502: the DEFAULT guard
     fl_props = dict(OUTBOX_PROPS)
     fl_props["helix.origination.withdraw.owner-only"] = "true"
     fl_props["helix.origination.lifecycle.reconcile-roles"] = "CREDIT_OPS"
     dec_fl = PostStub({"outcome": "CLOSED"})
-    fl = boot2("flags", cfg_up, dec_fl.url(), released(), dec_fl.url(), fl_props)
+    fl = boot2("flags", cfg_up, dec_fl.url(), released(), dec_fl.url(), fl_props)   # three private JVMs at most
     try:
-        up_ob, up_fl = wait_up(ob), wait_up(fl)
+        up_ob, up_gd, up_fl = wait_up(ob), wait_up(gd), wait_up(fl)
         check("the private outbox origination came up on an OS-assigned port", up_ob, ob["base"])
+        check("the private guard origination (#502: the DEFAULT first-attempt guard) came up", up_gd, gd["base"])
         check("the private flags origination came up on an OS-assigned port", up_fl, fl["base"])
+        if up_gd:
+            section_guard(gd, gd_dec, gd_wf)
+        stop(gd)
         if up_ob:
             section_outbox(ob, dec, wf)
             section_burst(ob, dec, wf)
+            section_dbfail(ob, dec, wf)
         if up_fl:
             section_flags(fl, dec_fl, cfg_down)
     finally:
         stop(ob)
+        stop(gd)
         stop(fl)
     dn = boot2("flagsdn", cfg_down, released(), released(), released(), fl_props)
     crash_dec = PostStub({"outcome": "CLOSED"})

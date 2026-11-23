@@ -55,6 +55,11 @@ GOVERNANCE_POSTURE) DOWN after they were read once:
        role reconciles (200). Set: a caller without one of the roles is 403 RECONCILE_ROLE_REQUIRED naming them, a
        holder reconciles (200), and a directory outage fails CLOSED (403) for the holder too.
 
+Minor 501 (unit MINORS), on one more private engine at the DEFAULTS with a SHORT directory TTL (3 s), the #406 pair
+retired first: the posture view's directoryServedStale is true while a lapsed TTL serves the stale snapshot during
+an outage, and FALSE once an unknown actor's invalidate has DROPPED the snapshot and the re-read failed (no directory
+is served then; every actor is decided by the fail-closed posture alone). Pre-fix it stayed true.
+
 Jars: WF_JAR (default <repo>/workflow-service/target/workflow-service.jar) and CONFIG_JAR (default
 <repo>/config-service/target/config-service.jar).
 """
@@ -516,6 +521,64 @@ def run406_all(DEF, KS):
     run406_recovery(DEF, KS, refs)
 
 
+# ------------------------------------------------------------------ minor 501 (unit MINORS)
+K501 = f"wf501.known.{SUF}"      # holds CREDIT_OFFICER through the stub's overlay
+G501 = f"wf501.ghost.{SUF}"      # no record: its requireRole invalidates (DROPS the snapshot at the default) + re-reads
+SHORT_TTL = ["--helix.rbac.cache-ttl-seconds=3"]   # the TTL lapses inside the outage
+
+
+def boot501(work, up, quiet):
+    port = free_port()
+    os.makedirs(os.path.join(work, "wf-ttl501"), exist_ok=True)
+    boot("wf-ttl501", WF_JAR, port, os.path.join(work, "wf-ttl501"), dict(up), quiet + SHORT_TTL)
+    if not wait_health(port):
+        print(f"== {SUITE}: the #501 workflow-service did not start (logs under {work}) ==")
+        sys.exit(1)
+    return f"http://127.0.0.1:{port}"
+
+
+def run501(B):
+    print("== #501 directoryServedStale says what is served: true for a stale snapshot, false once none is left ==")
+    stub(actorRoles={K501: ["CREDIT_OFFICER"]}, rbacDown=False)
+    ref = f"HX501-{SUF}"
+    st, b = materialise(B, ref)
+    check("#501 setup: the probe deal's lifecycle materialises", st == 200, f"{st} {b}")
+    st, b = blk(B, ref, K501)
+    check(f"#501 setup: {K501} blocks S5 with config-service healthy (the directory's first read)",
+          st == 200 and (b or {}).get("status") == "BLOCKED", f"{st} {str(b)[:300]}")
+    p = posture(B)
+    check("#501 healthy: the engine runs the DEFAULT (invalidateKeepsStale false) and serves a fresh directory "
+          "(directoryServedStale false)", p.get("invalidateKeepsStale") is False
+          and p.get("directoryServedStale") is False, str(p))
+
+    stub(rbacDown=True)
+    time.sleep(4.5)                    # the 3 s directory TTL lapses during the outage
+    st, b = unblk(B, ref, K501)
+    check(f"#501 lapsed TTL in the outage: the failed refresh serves the stale snapshot, so {K501} unblocks (200)",
+          st == 200 and (b or {}).get("status") != "BLOCKED", f"{st} {str(b)[:300]}")
+    p = posture(B)
+    check("#501 ...and the posture view says so: directoryServedStale true (a stale directory IS being served)",
+          p.get("directoryServedStale") is True, str(p))
+
+    st, b = blk(B, ref, G501)
+    check("#501 the unknown actor's invalidate DROPS the snapshot at the default, the re-read fails -> 403 by the "
+          "FAIL-CLOSED posture", fail_closed_posture(st, b), f"{st} {str(b)[:300]}")
+    st, b = blk(B, ref, K501)
+    check(f"#501 a later {K501}: 403 FAIL-CLOSED too - no directory is served any more (the posture alone decides)",
+          fail_closed_posture(st, b), f"{st} {str(b)[:300]}")
+    p = posture(B)
+    check("#501 the posture view no longer claims a stale directory is served: directoryServedStale false once the "
+          "snapshot is dropped and the re-read failed (pre-fix: still true)",
+          p.get("directoryServedStale") is False and p.get("failClosed") is True, str(p))
+
+    stub(rbacDown=False)
+    st, b = blk(B, ref, K501)
+    p = posture(B)
+    check(f"#501 config-service back: a fresh read serves {K501} again (block 200) and directoryServedStale stays "
+          "false", st == 200 and (b or {}).get("status") == "BLOCKED" and p.get("directoryServedStale") is False,
+          f"{st} {str(b)[:300]} {p}")
+
+
 class SectionDone(Exception):
     """WF_HARDENING_ONLY ran its one section."""
 
@@ -546,6 +609,10 @@ def main():
         if ONLY == "406":             # the #406 / #407 sections alone (pre-fix comparison)
             stub(packs={PROBE_JUR: probe_pack(PROBE_JUR)})
             run406_all(*boot406(work, up, quiet))
+            raise SectionDone()
+        if ONLY == "501":             # the #501 section alone (pre-fix comparison)
+            stub(packs={PROBE_JUR: probe_pack(PROBE_JUR)})
+            run501(boot501(work, up, quiet))
             raise SectionDone()
         boot("wf-nr", WF_JAR, wn, os.path.join(work, "wf-nr"),
              dict(up, HELIX_WORKFLOW_EVIDENCE_CATCH_UP="NOT_RECORDED"), quiet)
@@ -585,6 +652,10 @@ def main():
         for p in PROCS[1:]:
             retire(p)
         run406_all(*boot406(work, up, quiet))
+        # #501 needs an engine at the defaults with a SHORT directory TTL: the #406 pair is retired first.
+        for p in PROCS[1:]:
+            retire(p)
+        run501(boot501(work, up, quiet))
     except SectionDone:
         pass
     finally:

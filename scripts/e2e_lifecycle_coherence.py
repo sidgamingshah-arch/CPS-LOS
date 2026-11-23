@@ -15,8 +15,9 @@ The binding Correction (REVIEW-ASSESSMENT (i)#1), asserted directly:
 
 Sections (plan §10.1): A route · B lock texts · C forged lifecycle (literal) · D decide APPROVE · E forged and
 fabricated evidence · F CAD -> limits, SME · G REFER rework · H DECLINE · I WITHDRAWN while pending · J fail-loud ·
-K committee · L reconcile and staleness · M private boots (incl. the ADMIN audit kind, M1/N) · N typed PATCH
-refused on the shared stack · O queue truth · P safety contract.
+K committee · L reconcile and staleness · M private boots (incl. the ADMIN audit kind, M1/N, and M6: the ADMIN
+fixture can never relabel a LIFECYCLE status) · N typed PATCH refused on the shared stack · O queue truth · P safety
+contract.
 
 Runs on the run-all.sh stack (the SHIPPED status-PATCH mode WITHDRAW_ONLY since P0-2c — run-all.sh no longer
 exports ADMIN; HELIX_WORKFLOW_EVIDENCE_CATCH_UP=NOT_RECORDED). On the shared stack a typed non-WITHDRAWN status
@@ -504,14 +505,21 @@ class Stub:
         self.server.shutdown()
 
 
+def jar_of(svc):
+    """The private boots' jar: <repo>/<svc>/target/<svc>.jar, or HELIX_COHERENCE_<SVC>_JAR (e.g.
+    HELIX_COHERENCE_ORIGINATION_JAR) for a pre-fix / mutant comparison."""
+    return (os.environ.get(f"HELIX_COHERENCE_{svc.split('-')[0].upper()}_JAR")
+            or os.path.join(ROOT, svc, "target", f"{svc}.jar"))
+
+
 def boot(svc, env_extra, data_dir, wait=True):
-    jar = os.path.join(ROOT, svc, "target", f"{svc}.jar")
+    jar = jar_of(svc)
     port = free_port()
     log = os.path.join(data_dir, f"{svc}-{port}.log")
     env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=data_dir, **env_extra)
     fh = open(log, "w")
-    proc = subprocess.Popen(["java", "-jar", jar, "--helix.notify.sweep-enabled=false"], env=env, stdout=fh,
-                            stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(["java", "-Xmx384m", "-XX:+UseSerialGC", "-jar", jar, "--helix.notify.sweep-enabled=false"],
+                            env=env, stdout=fh, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{port}"
     if not wait:
         return proc, base, log
@@ -1203,8 +1211,18 @@ def main():
             typed_patch_refused("N", refN, "CAPITAL", "rm.user")
         if A.get("fin"):
             st, b = patch_status(A["ref"], "DECLINED", "system")
-            check("N: a typed PATCH of a different value over a LIFECYCLE status is 409 STATUS_IS_DERIVED (both modes)",
-                  st == 409 and "STATUS_IS_DERIVED" in msg(b), f"{st} {msg(b)}")
+            if SHARED_ADMIN:
+                check("N: on the ADMIN shared stack a typed PATCH of a different value over a LIFECYCLE status is 409 "
+                      "STATUS_IS_DERIVED from the ADMIN fixture's own LIFECYCLE guard ('even the ADMIN fixture')",
+                      st == 409 and "STATUS_IS_DERIVED" in msg(b) and "even the ADMIN fixture" in msg(b),
+                      f"{st} {msg(b)}")
+            else:
+                # WITHDRAW_ONLY refuses EVERY typed status before the ADMIN LIFECYCLE guard is reached, so this check
+                # does not cover that guard: M6 asserts it on a private ADMIN boot over a LIFECYCLE-basis row.
+                check("N: on the WITHDRAW_ONLY shared stack a typed PATCH of a different value over a LIFECYCLE "
+                      "status is 409 STATUS_IS_DERIVED (WITHDRAW_ONLY refuses every typed status; the ADMIN "
+                      "fixture's LIFECYCLE guard is M6, on a private ADMIN boot)",
+                      st == 409 and "STATUS_IS_DERIVED" in msg(b), f"{st} {msg(b)}")
 
     # ---------------------------------------------------------------- O. queue truth
     if section("O", "Queue truth: no open STAGE_* row belongs to a closed stage or sorts before its cursor") and stack:
@@ -1235,8 +1253,8 @@ def main():
 
 
 def private_boots():
-    jar_o = os.path.join(ROOT, "origination-service", "target", "origination-service.jar")
-    jar_w = os.path.join(ROOT, "workflow-service", "target", "workflow-service.jar")
+    jar_o = jar_of("origination-service")
+    jar_w = jar_of("workflow-service")
     if not (os.path.exists(jar_o) and os.path.exists(jar_w)):
         check("M: the origination and workflow jars are built", False, f"{jar_o} / {jar_w}")
         return
@@ -1478,6 +1496,43 @@ def private_boots():
                       f"{st} {msg(b)} {status_triple(app(refX, base=base))} "
                       f"{[(e.get('actorType'), (e.get('detail') or {}).get('refusal')) for e in refl]}")
         stop(p2)
+        # ---- M6: ADMIN against the stub decision-service: a LIFECYCLE status is never relabelled -------------
+        # The ADMIN fixture's gate is basis-only (LIFECYCLE-PLAN §2.4 (2)), but a status DERIVED from the decision
+        # of record (basis LIFECYCLE) may only be re-sent or WITHDRAWN, even by the fixture. WITHDRAW_ONLY refuses
+        # every typed status first, so only an ADMIN boot holding a LIFECYCLE-basis row reaches this guard.
+        adir = os.path.join(work, "orig-admin")
+        os.makedirs(adir)
+        env6 = dict(env1, DECISION_SERVICE_URL=stub.url())
+        p6, base6, log6 = boot("origination-service", env6, adir)
+        procs.append(p6)
+        check("M6: a private origination-service (ADMIN, the stub decision-service) came up", base6 is not None, log6)
+        if base6:
+            st, a = create_private_app(base6, cp, "L")
+            refL = (a or {}).get("reference") if st == 200 else None
+            stub.history[refL] = [hist_row(7501, "PENDING_APPROVAL")]
+            st, b = lifecycle_post(refL, {"event": "ROUTED", "decisionId": 7501}, DECISION_SVC, base=base6)
+            trL = status_triple(app(refL, base=base6))
+            check("M6 precondition: the true ROUTED event moves the ADMIN boot's deal to PENDING_APPROVAL, basis "
+                  "LIFECYCLE, decision #7501",
+                  st == 200 and (b or {}).get("outcome") == "MOVED" and trL == ("PENDING_APPROVAL", "LIFECYCLE", 7501),
+                  f"{st} {b} {trL}")
+            chg0 = len(events(orig_audit(refL, base=base6), "APPLICATION_STATUS_CHANGED"))
+            st1, b1 = patch_status(refL, "DECLINED", "system", base=base6)
+            st2, b2 = patch_status(refL, "APPROVED", "rm.user", base=base6)
+            check("M6: on the ADMIN fixture a typed DECLINED (as system) and APPROVED (as rm.user) over the LIFECYCLE "
+                  "status are 409 STATUS_IS_DERIVED naming the guard ('even the ADMIN fixture may only re-send it or "
+                  "WITHDRAWN') and decision #7501",
+                  st1 == 409 and "STATUS_IS_DERIVED" in msg(b1) and "even the ADMIN fixture" in msg(b1)
+                  and "#7501" in msg(b1) and st2 == 409 and "even the ADMIN fixture" in msg(b2),
+                  f"{st1} {msg(b1)} / {st2} {msg(b2)}")
+            check("M6: ...the status, basis and decision id are unchanged and no APPLICATION_STATUS_CHANGED was written",
+                  status_triple(app(refL, base=base6)) == trL
+                  and len(events(orig_audit(refL, base=base6), "APPLICATION_STATUS_CHANGED")) == chg0,
+                  f"{status_triple(app(refL, base=base6))} {trL}")
+            st, b = patch_status(refL, "PENDING_APPROVAL", "system", base=base6)
+            check("M6: re-sending the derived status is the 200 no-op the guard allows (status / basis / decision id "
+                  "unchanged)", st == 200 and status_triple(app(refL, base=base6)) == trL, f"{st} {msg(b)}")
+        stop(p6)
         # ---- M4: workflow with catch-up OFF, its own data dir, the stack's services as upstreams ------------
         if any(x in ONLY for x in "M"):
             _, refW, _ = new_deal("W")

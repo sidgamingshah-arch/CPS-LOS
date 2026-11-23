@@ -969,12 +969,36 @@ check("every open flag names the CURRENT segment as its target, so nothing is st
       all(f["toSegment"] == "SME" for f in flags_for_app(ref_a, "OPEN")),
       str([(f["flagType"], f["toSegment"]) for f in flags_for_app(ref_a, "OPEN")]))
 
-# P0-2c: no fixture TYPES a status the lifecycle owns — the only status PATCH is the WITHDRAWN act.
+# P0-2c: no fixture TYPES a status the lifecycle owns — the only status PATCH is the WITHDRAWN act. The check
+# reads this file's own source: EVERY status-PATCH call must send exactly {"status": "WITHDRAWN"} (a variable body,
+# or any other literal, is a typed status), there must be at least one such call (so the check cannot pass
+# vacuously), and the retired typed-status helper must be neither defined nor called. Run against the pre-P0-2c
+# source (05c4f0e: the helper sent {"status": status} for APPROVED / PENDING_APPROVAL) it FAILS.
 import re as _re_p
+
+
+def typed_status_offenders(src):
+    """(offenders, withdrawn_calls) for a suite's source text."""
+    patch_call = _re_p.compile(r'call\(\s*"PATCH",\s*(f?"[^"\n]*/status")\s*,\s*(\{[^}\n]*\}|[A-Za-z_][\w.\[\]"\']*)')
+    offenders, withdrawn = [], 0
+    for m in patch_call.finditer(src):
+        body = " ".join(m.group(2).split())
+        if body == '{"status": "WITHDRAWN"}':
+            withdrawn += 1
+        else:
+            offenders.append(f"PATCH {m.group(1)} sends {body}")
+    helper = "set_" + "status"   # assembled, so this line is not itself a match
+    for m in _re_p.finditer(r"\b" + helper + r"\s*\(", src):
+        line = src.count("\n", 0, m.start()) + 1
+        offenders.append(f"line {line}: the retired typed-status helper {helper}(...)")
+    return offenders, withdrawn
+
+
 with open(__file__, encoding="utf-8") as _fh:
-    _src = _fh.read()
-_typed = [v for v in _re_p.findall(r'\{"status":\s*"([A-Z_]+)"\}', _src) if v != "WITHDRAWN"]
-check("P0-2c: the suite types no lifecycle status (only WITHDRAWN, a person's act)", not _typed, str(_typed))
+    _offenders, _withdrawn = typed_status_offenders(_fh.read())
+check("P0-2c: every status PATCH this suite sends is exactly {\"status\": \"WITHDRAWN\"} (a person's act), at "
+      "least one is found, and no typed-status helper is defined or called",
+      not _offenders and _withdrawn >= 1, f"withdrawn calls {_withdrawn}; offenders {_offenders}")
 
 print(f"\n== counterparty lifecycle (R10-F): {PASS} passed, {FAIL} failed ==")
 sys.exit(1 if FAIL else 0)

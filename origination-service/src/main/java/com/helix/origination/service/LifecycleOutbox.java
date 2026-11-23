@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -40,6 +41,15 @@ import java.util.Map;
  *       transactions; every post is made with NO transaction open (the pool holds one SQLite connection).</li>
  *   <li>A 4xx is PERMANENT: REFUSED, never retried. A 5xx / timeout / refused connection stays PENDING until the
  *       maximum attempts, then FAILED (LIFECYCLE_SYNC_FAILED). A late success stamps LIFECYCLE_SYNC_DELIVERED.</li>
+ *   <li>The first delivery is FAIL-SOFT, as the emitters were before the outbox: a failure to read or mark a row
+ *       (the single SQLite connection busy, an audit insert refused) never turns the committed act into a 500 —
+ *       the row is still PENDING in the table, the header says {@code PENDING(outbox #<id>: <reason>)} and the
+ *       sweep retries it.</li>
+ *   <li>The sweep holds a fresh row back for the first attempt's BOUNDED worst case — the workflow evidence post
+ *       ({@code helix.workflow-service.connect-timeout-ms} + {@code evidence-read-timeout-ms}) followed by the
+ *       decision callback (3 s connect + {@code helix.origination.lifecycle.withdrawn-read-timeout-seconds}), plus
+ *       2 s — so it never re-posts a row whose first attempt is still in flight. A configured
+ *       {@code first-attempt-guard-ms} below that bound is a test switch, and is logged as one.</li>
  * </ul>
  * Every stamp is SYSTEM ({@code audit.engine}); the receivers are idempotent (a re-delivery changes nothing).
  */
@@ -65,6 +75,10 @@ public class LifecycleOutbox {
     private final long firstAttemptGuardMs;
     private final Object sweepLock = new Object();
 
+    /** A row the withdrawal wrote: its id and its target, so a failed first attempt still names its token. */
+    public record Queued(Long id, String target) {
+    }
+
     public LifecycleOutbox(LifecycleOutboxRepository rows, AuditService audit, PlatformTransactionManager txm,
                            @Value("${helix.decision-service.base-url:${DECISION_SERVICE_URL:http://localhost:8085}}")
                            String decisionBaseUrl,
@@ -76,6 +90,10 @@ public class LifecycleOutbox {
                            @Value("${helix.origination.lifecycle-outbox.backoff-max-ms:600000}") long backoffMaxMs,
                            @Value("${helix.origination.lifecycle-outbox.first-attempt-guard-ms:-1}")
                            long firstAttemptGuardMs,
+                           // The workflow evidence post's own bounds (WorkflowClient reads the same two keys).
+                           @Value("${helix.workflow-service.connect-timeout-ms:3000}") long workflowConnectTimeoutMs,
+                           @Value("${helix.workflow-service.evidence-read-timeout-ms:20000}")
+                           long workflowEvidenceReadTimeoutMs,
                            @Autowired(required = false) WorkflowClient workflow) {
         this.rows = rows;
         this.audit = audit;
@@ -86,9 +104,18 @@ public class LifecycleOutbox {
         this.backoffBaseMs = Math.max(1, backoffBaseMs);
         this.backoffMaxMs = Math.max(this.backoffBaseMs, backoffMaxMs);
         // The sweep must not race the immediate first attempt still in flight: hold a fresh row back for longer than
-        // both posts can take (each bounded by its read timeout + the 3 s connect timeout), unless configured.
-        long inFlight = 2 * (Math.max(1, withdrawnReadTimeoutSeconds) + 3) * 1000L + 2000L;
+        // the first attempt can take. Its posts run one after the other, each bounded by ITS OWN connect + read
+        // timeout: the workflow evidence post by WorkflowClient's bounds, the decision callback by this class's.
+        long workflowBoundMs = workflow == null ? 0L
+                : Math.max(1, workflowConnectTimeoutMs) + Math.max(1, workflowEvidenceReadTimeoutMs);
+        long decisionBoundMs = 3000L + Math.max(1, withdrawnReadTimeoutSeconds) * 1000L;
+        long inFlight = workflowBoundMs + decisionBoundMs + 2000L;
         this.firstAttemptGuardMs = firstAttemptGuardMs >= 0 ? firstAttemptGuardMs : Math.max(this.backoffBaseMs, inFlight);
+        if (immediate && this.firstAttemptGuardMs < inFlight) {
+            log.warn("helix.origination.lifecycle-outbox.first-attempt-guard-ms={} is below the first attempt's bounded "
+                    + "worst case ({} ms): the sweep may re-post a row whose first attempt is still in flight (the "
+                    + "receivers are idempotent) — a test setting", this.firstAttemptGuardMs, inFlight);
+        }
         JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
                 .version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(3)).build());
@@ -105,9 +132,9 @@ public class LifecycleOutbox {
 
     /**
      * Writes the WITHDRAWN rows. MUST be called inside the withdrawal's own transaction (it joins it), so the rows
-     * commit with the status or not at all. Returns the new row ids, for {@link #deliverNow}.
+     * commit with the status or not at all. Returns the new rows (id + target), for {@link #deliverNow}.
      */
-    public List<Long> enqueueWithdrawn(String ref) {
+    public List<Queued> enqueueWithdrawn(String ref) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("the lifecycle outbox is written inside the act's own transaction");
         }
@@ -115,11 +142,11 @@ public class LifecycleOutbox {
         // An immediate delivery follows the commit, so the sweep is held off past its bounded worst case (it does not
         // race the first attempt); with immediate=false the row is due at once.
         Instant due = immediate ? now.plusMillis(firstAttemptGuardMs) : now;
-        List<Long> ids = new ArrayList<>();
+        List<Queued> ids = new ArrayList<>();
         if (workflow != null) {
-            ids.add(rows.save(row(ref, WORKFLOW, "application:" + ref, now, due)).getId());
+            ids.add(new Queued(rows.save(row(ref, WORKFLOW, "application:" + ref, now, due)).getId(), WORKFLOW));
         }
-        ids.add(rows.save(row(ref, DECISION, null, now, due)).getId());
+        ids.add(new Queued(rows.save(row(ref, DECISION, null, now, due)).getId(), DECISION));
         return ids;
     }
 
@@ -139,9 +166,9 @@ public class LifecycleOutbox {
     /**
      * After the withdrawal's commit, outside any transaction: the first delivery of each row (unless the immediate
      * switch is off). Returns the X-Helix-Lifecycle value: {@code workflow=<token>; decision=<token>} as before,
-     * plus {@code ; outbox=<n> pending} when something is left pending.
+     * plus {@code ; outbox=<n> pending} when something is left pending. Never throws: the act has committed.
      */
-    public String deliverNow(String ref, List<Long> ids) {
+    public String deliverNow(String ref, List<Queued> ids) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             log.warn("WITHDRAWN sync for {} deferred to the outbox sweep: called inside a transaction (the single "
                     + "SQLite connection would be held across the calls)", ref);
@@ -151,8 +178,21 @@ public class LifecycleOutbox {
         String wf = workflow == null ? "NOT_CONFIGURED" : null;
         String dec = null;
         int pending = 0;
-        for (Long id : ids) {
-            Attempt a = immediate ? attempt(id, true) : queued(id);
+        for (Queued q : ids) {
+            Attempt a;
+            try {
+                a = immediate ? attempt(q.id(), true) : queued(q.id());
+            } catch (RuntimeException e) {
+                // Fail-soft, as the emitters were before the outbox: the row could not be read or marked (the one
+                // SQLite connection busy, an audit insert refused), but it is still PENDING in the table, so the
+                // sweep retries it — and the committed withdrawal is answered 200, stating this, never a 500.
+                Throwable cause = NestedExceptionUtils.getMostSpecificCause(e);
+                String why = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+                log.warn("WITHDRAWN delivery of outbox #{} ({} -> {}) could not be recorded; left PENDING for the "
+                        + "sweep: {}", q.id(), ref, WORKFLOW.equals(q.target()) ? "workflow-service" : "decision-service",
+                        why);
+                a = new Attempt(q.target(), "PENDING", "PENDING(outbox #" + q.id() + ": " + clean(why) + ")");
+            }
             if (a == null) continue;
             if ("PENDING".equals(a.status())) pending++;
             if (WORKFLOW.equals(a.target())) wf = a.token();
