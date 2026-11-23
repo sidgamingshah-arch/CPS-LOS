@@ -694,23 +694,24 @@ verifier tried to break the fix.
 | UI | A declined / withdrawn lifecycle reads closed (no green EVIDENCED tick, no live SLA, no CURRENT stage); NOT_RECORDED stages read NOT RECORDED (warn); the gate text states approvals and dissents; the owner card and stage SLA stay loading until their read answers; the SLA due shows the time. | `case:selftest` (223/0) |
 | Suites | The decision-half write guard has its own fixture again (only the decision read can refuse); engine-side forgeries of the consequential acts are posted with exact codes and byte-identical stage rows; engine audit kinds asserted; reconcile reports' failures asserted; the migration fixture is clock-independent. | `e2e_lifecycle_coherence` (150), `e2e_deal_edit`, `e2e_lifecycle_migration` |
 
-**Still open after the review (named):**
-* **Case rules vs the decision of record (CR-01).** On a route → APPROVE → re-route → REFER history (`e2e_spread_versions`
-  §12) both server rules keep the approval of record (`/locks`, `/lifecycle`), but the UI's case rules key on the LATEST
-  decision row and show the sanction stage NOT STATED ("contradiction"). Conservative, not false; aligning the case rules
-  to quote the lifecycle verdict is the next UI unit.
-* **Engine write paths other than evidence / materialise** (advance, record, send-back, gate votes, the auto-movement sweep)
-  still read ASSIGNMENT_POOL / OOO inside their transactions; the master client is now bounded (2 s / 3 s), so the hold is
-  bounded, not removed.
-* **CAD acts bind to their cycle by time** (the case's createdAt against the stages' rearm) because a CAD case records no
-  decision id.
-* **No live positive `stagesThrough` mirror sweep** assertion (review minor 208): no fixture leaves an engine-minted stage
-  row open for the mirror to sweep.
-* **The workflow evidence read bound (20 s) is below the engine's own worst case** for an act whose catch-up makes several
-  bounded upstream reads, so a slow-but-answering engine can be reported `FAILED(502 ...)` while it applied the act (the
-  next event / reconcile shows the truth). The better fix is a total wall-clock deadline inside `EvidenceService` below the
-  client's read (verifier minor).
-* **Two UI fixes have no automated assertion yet** (verifier minor): the loading owner / stage SLA (#23) was verified by a
-  browser probe that delays the reads, and the SLA due time (#24, `fmt.dateTime`) by inspection.
-* **CAD case cycle binding** now checks only the APPROVAL-role stage's re-arm (a human send-back to DOCUMENTATION keeps the
-  approval's own CAD case current; review fix-up).
+**Closed by the open-items round (items 301-307, each with a test that fails on the pre-fix code):**
+
+| Item | Closed | Proof |
+|---|---|---|
+| 301 CR-01 | The case rules quote origination's lifecycle verdict when the latest decision row is not a sanction: a standing sanction under a later round (re-route pending / REFER) reads SANCTIONED quoting its decision id, the later round reads as such, the release hub's Sanctioned line and the CAD open gate say so; CR-01 (NOT STATED) stays for no verdict / out of sync / no approving decision (UI-CONTRACT §17.c). | `case:selftest` 241/0, case-view equivalence 265/0, `case_nav` `laterRound` shape |
+| 302 | No HTTP call inside any workflow engine or task transaction: the masters, the ACTOR_ROLE directory and the spread-maker read are taken before the transaction and the write runs pinned; an unpinned master read inside a transaction is refused. helix-common `ActorDirectory`'s client is bounded (2 s / 3 s). | `e2e_lifecycle_hardening_workflow` (a hung ASSIGNMENT_POOL / ACTOR_ROLE blocks no other deal) |
+| 303 | A CAD case records its decision (decision `V99.7.48`, nullable, backfilled only where derivable — proved over 29 populated cases, 13 derived / 16 NULL): it binds the latest decision only when that decision sanctions, a superseded case cannot release limits, and workflow binds CAD evidence by that id (legacy NULL keeps the time rule). | `e2e_lifecycle_hardening_emitters`, `e2e_lifecycle_hardening_workflow`, `regression-reports/migration-decision-service-V99.7.48-*` |
+| 304 | A positive mirror sweep: `stagesThrough` closes an engine-minted STAGE row on behalf of the named human (SERVICE-only). | `e2e_lifecycle_hardening_workflow` #304 |
+| 305 | The evidence request has a total deadline (`helix.workflow.evidence.deadline-ms`, 15 s, below the poster's 20 s read), checked after every read and again once the connection is held — past it 502 `EVIDENCE_DEADLINE`, nothing written; decision's two post-commit emitter posts run concurrently (worst case ≈ 36 s, was ≈ 49 s). | both hardening suites |
+| 306 | The loading owner / stage SLA and the SLA due time are asserted in the browser (`case_header` §2b, both nav modes; fails on the pre-fix tree). | `case_header` |
+| 307 | The five suites' status PATCH no-ops are gone (P0-1e); where a deal has a decision the derived status is asserted; `e2e_rating_reports` / `e2e_reporting` now decide for real (the body names the route's authority) and assert DECIDED APPROVE. | the five suites |
+
+**Still open (named):**
+* **Owner calls:** D-L2 (catch-up of unevidenced gated stages), the RM-owner withdrawal check, the reconcile role, minor 3
+  (which seeded identities to declare SERVICE).
+* **ADMIN-mode retirement (P0-2c)** — the test stack keeps the fenced typed-status door for the §7.1(b) fixtures that have no
+  real flow (a status lock with decision-service down).
+* **Two commits per act** (plan §12.2): loud, not atomic.
+* **A CAD complete on a superseded case** answers 200 (workflow treats its evidence as STALE and the release through it is
+  refused); only the release is gated.
+* **The case view's `cad` section** does not yet quote the case's `decisionId` (its oracle pins the field list).
