@@ -58,6 +58,16 @@ import java.util.Set;
  *       inside it) that materialises a missing instance and re-reads it.</li>
  * </ol>
  *
+ * <p><b>A total deadline before the write.</b> The poster waits on this request with its own bounded read
+ * (helix-common {@code WorkflowClient}, 20 s), and the reads above are each bounded but sequential, so a slow
+ * but answering owner could keep this request reading past the poster's bound: the poster would report the
+ * sync FAILED (502) while the engine went on to apply the act. So the whole request has a wall-clock deadline,
+ * {@code helix.workflow.evidence.deadline-ms} (default 15 000, below the poster's bound), checked after every
+ * read and BEFORE the write transaction: past it the act is refused 502 {@code EVIDENCE_DEADLINE} with nothing
+ * written (no stage, no instance, no audit line). The write itself makes no HTTP call, so an act the engine
+ * applies is answered well inside the poster's bound; one it does not is re-delivered or derived by the
+ * reconcile (which has no deadline: nobody waits on it with a bound).</p>
+ *
  * <p>{@code completedBy} is always the recorder ({@code completedByType SYSTEM}); {@code attributedTo} /
  * {@code attributedToKind} are their own columns, resolved by the engine, never copied into completedBy.
  * There is never an {@code audit.human} for an evidence close.</p>
@@ -100,12 +110,17 @@ public class EvidenceService {
 
     public enum CatchUpMode { OFF, NOT_RECORDED }
 
-    /** One piece of re-fetched evidence: the owner's record for one stage (or for the act itself). */
+    /**
+     * One piece of re-fetched evidence: the owner's record for one stage (or for the act itself). A CAD act's
+     * evidence also carries its case's cycle: {@code cycleAt} (the case's createdAt) and {@code cycleDecisionId}
+     * (the approved credit decision the case was opened for, as decision-service records it; null on a legacy
+     * case) — see {@link #cycleStaleReason}.
+     */
     record Ev(String evidenceKind, String evidenceRef, Instant occurredAt, String attributedTo,
-              String attributedToKind, String maker, Instant cycleAt) {
+              String attributedToKind, String maker, Instant cycleAt, Long cycleDecisionId) {
         Ev(String evidenceKind, String evidenceRef, Instant occurredAt, String attributedTo,
            String attributedToKind, String maker) {
-            this(evidenceKind, evidenceRef, occurredAt, attributedTo, attributedToKind, maker, null);
+            this(evidenceKind, evidenceRef, occurredAt, attributedTo, attributedToKind, maker, null, null);
         }
     }
 
@@ -153,6 +168,8 @@ public class EvidenceService {
     private final TransactionTemplate tx;
     private final boolean enabled;
     private final CatchUpMode mode;
+    /** {@code helix.workflow.evidence.deadline-ms}: the evidence request's total wall-clock budget before its write. */
+    private final long deadlineMs;
 
     public EvidenceService(WorkflowEngine engine, WorkflowInstanceRepository instances,
                            WorkflowStageStateRepository stages, WorkflowTransitionRepository transitions,
@@ -163,7 +180,8 @@ public class EvidenceService {
                            com.helix.workflow.client.DefinitionClient definitions,
                            PlatformTransactionManager txManager,
                            @Value("${helix.workflow.evidence.enabled:true}") boolean enabled,
-                           @Value("${helix.workflow.evidence.catch-up:OFF}") String catchUp) {
+                           @Value("${helix.workflow.evidence.catch-up:OFF}") String catchUp,
+                           @Value("${helix.workflow.evidence.deadline-ms:15000}") long deadlineMs) {
         this.engine = engine;
         this.instances = instances;
         this.stages = stages;
@@ -187,6 +205,7 @@ public class EvidenceService {
             m = CatchUpMode.OFF;
         }
         this.mode = m;
+        this.deadlineMs = deadlineMs;
     }
 
     public CatchUpMode mode() {
@@ -204,6 +223,7 @@ public class EvidenceService {
      * SQLite connection is never held across an HTTP call.
      */
     public Map<String, Object> evidenceRaw(String ref, String rawBody, String actor) {
+        long startedNanos = System.nanoTime();   // the deadline counts the whole request
         // 1. KIND GATE FIRST — before the body, the kill switch or the act name is even looked at.
         requireActOwnerKind(ref, actor);
         Object parsed;
@@ -219,7 +239,7 @@ public class EvidenceService {
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> body = (Map<String, Object>) parsed;
-        return evidence(ref, body, actor);
+        return evidence(ref, body, actor, startedNanos);
     }
 
     /** The first gate: a SERVICE principal that owns at least one act. A human or an AI agent never records one. */
@@ -242,6 +262,10 @@ public class EvidenceService {
 
     /** Record one domain act as evidence (the body already read as an object). */
     public Map<String, Object> evidence(String ref, Map<String, Object> body, String actor) {
+        return evidence(ref, body, actor, System.nanoTime());
+    }
+
+    private Map<String, Object> evidence(String ref, Map<String, Object> body, String actor, long startedNanos) {
         requireActOwnerKind(ref, actor);
         Map<String, Object> b = body == null ? Map.of() : body;
         List<String> ignored = new ArrayList<>();
@@ -282,7 +306,7 @@ public class EvidenceService {
         }
         Applied done;
         try {
-            done = apply(ref, ae, actor, app);
+            done = apply(ref, ae, actor, app, startedNanos);
         } catch (ApiException e) {
             if (e.getStatus() == HttpStatus.FORBIDDEN || e.getStatus() == HttpStatus.CONFLICT) {
                 stampRefused(ref, actor, act, evidenceRef, e.getStatus().value(), e.getMessage());
@@ -421,7 +445,7 @@ public class EvidenceService {
     private Applied applyDerived(String ref, Act act, String evidenceRef, JsonNode app) {
         try {
             ActEvidence ae = fetchAct(ref, act, evidenceRef, app);
-            return apply(ref, ae, RECONCILER, app);
+            return apply(ref, ae, RECONCILER, app, null);
         } catch (EvidenceNotFound nf) {
             Applied a = new Applied();
             a.outcome = "EVIDENCE_NOT_FOUND";
@@ -523,7 +547,7 @@ public class EvidenceService {
                             + (act == Act.CAD_COMPLETED ? "COMPLETED" : "LIMIT_RELEASED"));
                 }
                 Ev ev = cadLine(ref, act == Act.CAD_COMPLETED ? "CAD_COMPLETED" : "CAD_LIMIT_RELEASE",
-                        instant(cas, "createdAt"), act.name(), evidenceRef);
+                        instant(cas, "createdAt"), act.name(), evidenceRef, id, decisionIdOf(cas));
                 if (ev == null) {
                     throw new EvidenceNotFound("decision-service records no "
                             + (act == Act.CAD_COMPLETED ? "CAD_COMPLETED" : "CAD_LIMIT_RELEASE")
@@ -550,19 +574,47 @@ public class EvidenceService {
         }
     }
 
-    /** decision-service's own audit line for a CAD act (the case records no completer). */
-    private Ev cadLine(String ref, String eventType, Instant notBefore, String evidenceKind, String evidenceRef) {
+    /**
+     * decision-service's own audit line for a CAD act (the case records no completer). A line whose detail names
+     * a {@code caseId} belongs to that case only; a line naming none (a legacy line) is matched by time, as
+     * before. {@code caseDecisionId} is the case's own decisionId (null on a legacy case), carried as the
+     * evidence's cycle.
+     */
+    private Ev cadLine(String ref, String eventType, Instant notBefore, String evidenceKind, String evidenceRef,
+                       long caseId, Long caseDecisionId) {
         JsonNode best = null;
         for (JsonNode e : decisions.applicationAudit(ref)) {
             if (!eventType.equals(e.path("eventType").asText())) continue;
+            JsonNode lineCase = e.path("detail").path("caseId");
+            if (!lineCase.isMissingNode() && !lineCase.isNull() && !lineCase.asText("").isBlank()
+                    && lineCase.asLong(Long.MIN_VALUE) != caseId) {
+                continue;   // another case's line
+            }
             Instant at = instant(e, "occurredAt");
             if (notBefore != null && at != null && at.isBefore(notBefore)) continue;
             if (best == null || (at != null && at.isAfter(instant(best, "occurredAt")))) best = e;
         }
         if (best == null) return null;
         String by = text(best, "actor");
-        // cycleAt = the CASE's createdAt: the act belongs to the cycle the case was opened in (see cycleStale).
-        return new Ev(evidenceKind, evidenceRef, instant(best, "occurredAt"), by, kindName(by), null, notBefore);
+        // The act belongs to the cycle its CASE was opened in: the approved decision the case records
+        // (cycleDecisionId), else — a legacy case — the case's createdAt (cycleAt). See cycleStaleReason.
+        return new Ev(evidenceKind, evidenceRef, instant(best, "occurredAt"), by, kindName(by), null, notBefore,
+                caseDecisionId);
+    }
+
+    /** A CAD case's {@code decisionId} as decision-service serves it, verbatim; null when absent (legacy). */
+    static Long decisionIdOf(JsonNode cas) {
+        if (cas == null) return null;
+        JsonNode v = cas.path("decisionId");
+        if (v.isMissingNode() || v.isNull()) return null;
+        if (v.canConvertToLong()) return v.asLong();
+        String t = v.asText("").trim();
+        if (t.isEmpty()) return null;
+        try {
+            return Long.parseLong(t);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**
@@ -579,19 +631,67 @@ public class EvidenceService {
     }
 
     /**
-     * A CAD act belongs to the DECISION cycle its CASE was opened in. A case opened before APPROVAL was re-armed
-     * (a re-route, a REFER, a send-back to APPROVAL or earlier) is a superseded cycle's case: its acts are
-     * STALE_EVIDENCE and close nothing, however late the completion line itself is. A send-back that re-arms only
-     * DOCUMENTATION or a later stage is rework inside the SAME approval: its one CAD case stays current, and a
-     * completion line from before that send-back is already refused by the act's own {@code stale} check.
+     * A CAD act belongs to the DECISION cycle its CASE was opened in; a superseded cycle's act is STALE_EVIDENCE
+     * and closes nothing, however late the completion line itself is. Returns why it is stale, or null.
+     *
+     * <ul>
+     *   <li><b>The case records its decision</b> ({@code cycleDecisionId}): the act is current only when that
+     *       decision is APPROVAL's decision of record — the DECIDED evidence that closed APPROVAL (its
+     *       {@code evidenceRef} {@code decision:<id>}), or that this very apply's catch-up closes it with
+     *       ({@link #approvalOfRecord}). APPROVAL open with nothing closing it (re-armed by a re-route, a REFER or
+     *       a send-back) holds no decision of record, so the act is stale.</li>
+     *   <li><b>A legacy case</b> (no decisionId), or an APPROVAL closed WITHOUT a decision reference (the
+     *       committee gate's votes, a manual close): bound by time, as before — a case opened before APPROVAL was
+     *       re-armed is a superseded cycle's case. A send-back that re-arms only DOCUMENTATION or a later stage is
+     *       rework inside the SAME approval: its one CAD case stays current, and a completion line from before
+     *       that send-back is already refused by the act's own {@code stale} check.</li>
+     * </ul>
      */
-    static boolean cycleStale(List<WorkflowStageState> all, Ev ev) {
-        if (ev == null || ev.cycleAt() == null) return false;
+    static String cycleStaleReason(List<WorkflowStageState> all, Ev ev, String approvalOfRecord) {
+        if (ev == null) return null;
+        if (ev.cycleDecisionId() != null && approvalOfRecord != null) {
+            String bound = "decision:" + ev.cycleDecisionId();
+            if (bound.equals(approvalOfRecord)) return null;
+            return "belongs to a superseded decision cycle: its case was opened for decision #" + ev.cycleDecisionId()
+                    + ", and " + (NO_DECISION_OF_RECORD.equals(approvalOfRecord)
+                    ? "APPROVAL holds no decision of record (it is open and nothing closes it)"
+                    : "APPROVAL's decision of record is " + approvalOfRecord);
+        }
+        if (ev.cycleAt() == null) return null;
         for (WorkflowStageState s : all) {
             if (!LifecycleRole.APPROVAL.name().equals(s.getLifecycleRole())) continue;
-            if (s.getRearmedAt() != null && ev.cycleAt().isBefore(s.getRearmedAt())) return true;
+            if (s.getRearmedAt() != null && ev.cycleAt().isBefore(s.getRearmedAt())) {
+                return "belongs to a superseded decision cycle (its case was opened before APPROVAL was re-armed)";
+            }
         }
-        return false;
+        return null;
+    }
+
+    /** {@link #approvalOfRecord}: APPROVAL is open and nothing in this apply closes it. */
+    static final String NO_DECISION_OF_RECORD = "";
+
+    /**
+     * APPROVAL's decision of record as this apply leaves it, for binding a CAD act by its case's decisionId:
+     * the {@code decision:<id>} evidence that closed APPROVAL (basis EVIDENCED), else — APPROVAL still open — the
+     * catch-up evidence this apply closes it with (the same conditions the catch-up loop applies), else
+     * {@link #NO_DECISION_OF_RECORD}. {@code null} when no binding by id is possible (no APPROVAL stage, APPROVAL
+     * closed without a decision reference, or BLOCKED — a human hold, which the act then meets as STAGE_BLOCKED),
+     * so the legacy time rule applies.
+     */
+    private String approvalOfRecord(List<WorkflowStageState> all, Map<LifecycleRole, Ev> fetched) {
+        WorkflowStageState appr = byRole(all, LifecycleRole.APPROVAL);
+        if (appr == null || "BLOCKED".equals(appr.getStatus())) return null;
+        if (isClosed(appr)) {
+            String ref = appr.getEvidenceRef();
+            return WorkflowEngine.BASIS_EVIDENCED.equals(appr.getCompletionBasis()) && ref != null
+                    && ref.startsWith("decision:") ? ref : null;
+        }
+        Ev se = fetched == null ? null : fetched.get(LifecycleRole.APPROVAL);
+        if (se != null && isOpen(appr) && !stale(appr, se.occurredAt()) && !engine.approvalGateOpen(appr)
+                && closable(appr, se)) {
+            return se.evidenceRef();
+        }
+        return NO_DECISION_OF_RECORD;
     }
 
     /** One read per role, for the open stages before the act's stage. Absent evidence is simply not in the map. */
@@ -668,14 +768,17 @@ public class EvidenceService {
             if (latest != null) {
                 String st = latest.path("status").asText("");
                 String cref = "cad:" + latest.path("id").asLong();
+                long caseId = latest.path("id").asLong();
+                Long caseDecision = decisionIdOf(latest);
                 if (roles.contains(LifecycleRole.DOCUMENTATION)
                         && ("COMPLETED".equals(st) || "LIMIT_RELEASED".equals(st))) {
-                    Ev ev = cadLine(ref, "CAD_COMPLETED", instant(latest, "createdAt"), Act.CAD_COMPLETED.name(), cref);
+                    Ev ev = cadLine(ref, "CAD_COMPLETED", instant(latest, "createdAt"), Act.CAD_COMPLETED.name(), cref,
+                            caseId, caseDecision);
                     if (ev != null) out.put(LifecycleRole.DOCUMENTATION, ev);
                 }
                 if (roles.contains(LifecycleRole.LIMIT_SETUP_BOOKING) && "LIMIT_RELEASED".equals(st)) {
                     Ev ev = cadLine(ref, "CAD_LIMIT_RELEASE", instant(latest, "createdAt"),
-                            Act.CAD_LIMIT_RELEASED.name(), cref);
+                            Act.CAD_LIMIT_RELEASED.name(), cref, caseId, caseDecision);
                     if (ev != null) out.put(LifecycleRole.LIMIT_SETUP_BOOKING, ev);
                 }
             }
@@ -685,7 +788,11 @@ public class EvidenceService {
 
     // =============================================================== apply
 
-    private Applied apply(String ref, ActEvidence ae, String recordedBy, JsonNode app) {
+    /**
+     * @param startedNanos when the evidence request began ({@link System#nanoTime}), for the deadline; null for the
+     *                     reconcile, which nobody waits on with a bound
+     */
+    private Applied apply(String ref, ActEvidence ae, String recordedBy, JsonNode app, Long startedNanos) {
         boolean catchUp = ae.act() != Act.APPLICATION_WITHDRAWN
                 && !(ae.act() == Act.CREDIT_DECISION_DECIDED && "REFER".equals(ae.outcome()));
         Set<LifecycleRole> roles = EnumSet.noneOf(LifecycleRole.class);
@@ -733,6 +840,9 @@ public class EvidenceService {
         Map<LifecycleRole, Ev> fetched = fetchCatchUp(ref, roles, app);
         Map<String, List<com.helix.workflow.client.WorkflowMasterClient.MasterRecordDto>> masters =
                 engine.masterSnapshot(anyQueue);
+        // Every read is done: past the request's deadline the act is refused with NOTHING written, so the poster
+        // (whose own read is bounded above the deadline) never reports FAILED an act the engine then applies.
+        requireWithinDeadline(ref, ae, startedNanos);
         // 5. Apply in ONE short transaction (materialising a missing instance first) that re-reads the instance.
         final com.helix.workflow.dto.WorkflowDefinitionDto pack = def;
         final String jur = text(app, "jurisdiction");
@@ -741,6 +851,19 @@ public class EvidenceService {
             if (pack != null) engine.materialiseWith(ref, jur, seg, RECONCILER, pack);
             return applyInTx(ref, ae, recordedBy, fetched);
         }));
+    }
+
+    /** 502 EVIDENCE_DEADLINE when the request has spent its deadline; called before the write, nothing is written. */
+    private void requireWithinDeadline(String ref, ActEvidence ae, Long startedNanos) {
+        if (startedNanos == null || deadlineMs <= 0) return;
+        long spentMs = (System.nanoTime() - startedNanos) / 1_000_000L;
+        if (spentMs <= deadlineMs) return;
+        log.warn("evidence {} {} on {} refused: {} ms of upstream reads, past the {} ms deadline — nothing written",
+                ae.act(), ae.evidenceRef(), ref, spentMs, deadlineMs);
+        throw new ApiException(HttpStatus.BAD_GATEWAY, "EVIDENCE_DEADLINE: recording " + ae.act() + " "
+                + ae.evidenceRef() + " on " + ref + " took " + spentMs + " ms of upstream reads, past the engine's "
+                + deadlineMs + " ms evidence deadline (helix.workflow.evidence.deadline-ms), so nothing was written."
+                + " The act stays recorded by its owner; a re-delivery or the evidence reconcile applies it");
     }
 
     private Applied applyInTx(String ref, ActEvidence ae, String recordedBy, Map<LifecycleRole, Ev> fetched) {
@@ -771,12 +894,15 @@ public class EvidenceService {
         if ("BLOCKED".equals(target.getStatus())) {
             throw blocked(ref, target, act);
         }
-        // Staleness of the act itself against its stage's current arming, and (a CAD act) of its case's cycle.
-        if (stale(target, ev.occurredAt()) || cycleStale(all, ev)) {
-            boolean cycle = !stale(target, ev.occurredAt());
+        // Staleness of the act itself against its stage's current arming, and (a CAD act) of its case's cycle:
+        // the case's decision against APPROVAL's decision of record (a legacy case: its createdAt against the
+        // re-arm). Computed once, before anything moves; the catch-up below closes APPROVAL only as predicted.
+        String approvalRecord = approvalOfRecord(all, fetched);
+        String cycleWhy = cycleStaleReason(all, ev, approvalRecord);
+        if (stale(target, ev.occurredAt()) || cycleWhy != null) {
+            boolean own = stale(target, ev.occurredAt());
             stampStale(wf, target, ev, recordedBy, out, act + " " + ae.evidenceRef()
-                    + (cycle ? " belongs to a superseded decision cycle (its case was opened before APPROVAL was re-armed)"
-                    : " predates the re-arming of " + target.getStageKey()));
+                    + (own ? " predates the re-arming of " + target.getStageKey() : " " + cycleWhy), approvalRecord);
             return finish(out, wf, "STALE_EVIDENCE", target.getStageKey());
         }
         if (act == Act.CREDIT_DECISION_DECIDED && "REFER".equals(ae.outcome())) {
@@ -812,10 +938,12 @@ public class EvidenceService {
             String why;
             if (role == null || !role.evidenceClosable()) why = "NOT_EVIDENCE_DRIVEN";
             else if (se == null) why = "NO_RECORDED_ACT";
-            else if (stale(s, se.occurredAt()) || cycleStale(all, se)) {
+            else if (stale(s, se.occurredAt()) || cycleStaleReason(all, se, approvalRecord) != null) {
                 why = "STALE_EVIDENCE";
+                String cycle = cycleStaleReason(all, se, approvalRecord);
                 stampStale(wf, s, se, recordedBy, out, se.evidenceKind() + " " + se.evidenceRef()
-                        + " predates the current arming of " + s.getStageKey());
+                        + (stale(s, se.occurredAt()) || cycle == null
+                        ? " predates the current arming of " + s.getStageKey() : " " + cycle), approvalRecord);
             } else if (engine.approvalGateOpen(s)) why = "GATE_OPEN";
             else if (!closable(s, se)) why = "EVIDENCE_NOT_ATTRIBUTABLE";
             else why = null;
@@ -1231,7 +1359,7 @@ public class EvidenceService {
      * stale evidence is not newly stale, so it is neither stamped nor counted again.
      */
     private void stampStale(WorkflowInstance wf, WorkflowStageState s, Ev ev, String recordedBy, Applied out,
-                            String summary) {
+                            String summary, String approvalOfRecord) {
         String armed = s.getRearmedAt() == null ? "" : s.getRearmedAt().toString();
         if (stampedBefore(wf.getApplicationReference(), "WORKFLOW_EVIDENCE_STALE", s.getStageKey(), ev.evidenceRef(),
                 "rearmedAt", armed)) {
@@ -1241,6 +1369,8 @@ public class EvidenceService {
         Map<String, Object> d = evidenceDetail(s.getStageKey(), ev, recordedBy);
         d.put("rearmedAt", armed);
         d.put("cycleAt", ev.cycleAt() == null ? "" : ev.cycleAt().toString());
+        d.put("cycleDecisionId", ev.cycleDecisionId() == null ? "" : String.valueOf(ev.cycleDecisionId()));
+        d.put("approvalOfRecord", approvalOfRecord == null ? "" : approvalOfRecord);
         audit.engine("WORKFLOW_EVIDENCE_STALE", "WorkflowInstance", wf.getApplicationReference(), trim(summary), d);
     }
 
