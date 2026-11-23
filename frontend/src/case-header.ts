@@ -15,11 +15,13 @@
  *     (4A.3 request_type / parent_application_ref is not built), so it is never computed here.
  *   - Two figures are never added together, and never across currencies.
  *
- * The owner is shown only from an OPEN WorkItem on the deal (the rows the My Workspace inbox reads).
- * Workflow-engine stage items are left out: the engine is not driven by domain events yet (P0-1b), the
- * same reason the Lifecycle card hides the engine stage. A domain item whose act the header can see is
- * already done (a decision approval on a DECIDED decision, a rating approval on a confirmed rating) has
- * outlived it — domain services do not close their own items yet (4A.6) — and is never shown as the owner.
+ * The owner (LIFECYCLE-PLAN §6.2) is the workflow tracker's OWNER VERDICT — computed by workflow-service with
+ * its basis, quoted by the case view's `tracker` section — but only while the tracker FOLLOWS the deal's domain
+ * evidence (`tracking.followsEvidence`). Otherwise (the verdict's basis NOT_TRACKED, or no / an unreadable
+ * tracker) the owner is shown only from an OPEN WorkItem on the deal (the rows the My Workspace inbox reads),
+ * exactly as before: workflow-engine stage items are left out, because their stage does not follow the deal, and
+ * a domain item whose act the header can see is already done (a decision approval on a DECIDED decision, a
+ * rating approval on a confirmed rating) has outlived it and is never shown as the owner.
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
 import "./case-header.css";
@@ -222,7 +224,9 @@ export type CaseTasks = { open: CaseTask[]; owners: CaseTask[]; engineStageItems
 
 /**
  * The deal's open WorkItems, split into those that may name an owner and those that cannot: engine
- * stage items (P0-1b) are only counted; a domain item whose act is visibly done is marked stale.
+ * stage items are only counted (an engine item is never the owner unless the tracker follows the deal's
+ * evidence — and then the owner is the tracker's own verdict, not this list); a domain item whose act is
+ * visibly done is marked stale.
  */
 export function caseTasks(items: WorkItemView[] | null | undefined, d: CaseDecision | null | undefined, rating: CaseRating | null): CaseTasks {
   const open = (items ?? []).filter((t) => OPEN_STATES.has(up(t.status)));
@@ -239,8 +243,12 @@ export function caseTasks(items: WorkItemView[] | null | undefined, d: CaseDecis
   return { open: domain, owners: domain.filter((t) => !t.stale), engineStageItems: engine.length };
 }
 
+/**
+ * The generic "owner not tracked" reason, for a screen with no tracker read. Where the tracker is read, the reason
+ * is re-worded from its own gap (`ownerNotTrackedText` in case-view-facts.ts).
+ */
 export const OWNER_NOT_TRACKED =
-  "The workflow engine is not driven by domain events yet (P0-1b), so nothing records who holds this deal at each step. An owner is shown only when an open queue item for this deal names one; engine stage items are not used, because their stage does not follow the deal.";
+  "The workflow tracker states an owner only while it follows this deal's domain evidence. Until then an owner is shown only when an open queue item for this deal names one; engine stage items are not used, because their stage does not follow the deal.";
 
 /* ------------------------------------------------------------------ reads (deduplicated) */
 

@@ -496,8 +496,12 @@ export const origination = {
   list: () => call<any[]>("/origination/api/applications", "GET"),
   get: (ref: string) => call<any>(`/origination/api/applications/${ref}`, "GET"),
   create: (body: any, actor: string) => call<any>("/origination/api/applications", "POST", body, actor),
-  status: (ref: string, status: string, actor: string) =>
-    call<any>(`/origination/api/applications/${ref}/status`, "PATCH", { status }, actor),
+  // The status of record is DERIVED from the decision of record (LIFECYCLE-PLAN §2): the only status a person
+  // may type is WITHDRAWN (origination's PATCH runs WITHDRAW_ONLY by default; 409 STATUS_IS_DERIVED otherwise).
+  withdraw: (ref: string, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/status`, "PATCH", { status: "WITHDRAWN" }, actor),
+  /** Origination's own lifecycle verdict (GET /lifecycle): the status of record, its basis and the derived status. */
+  lifecycle: (ref: string) => call<ApplicationLifecycle>(`/origination/api/applications/${ref}/lifecycle`, "GET"),
   uploadDoc: (ref: string, body: any, actor: string) =>
     call<any>(`/origination/api/applications/${ref}/documents`, "POST", body, actor),
   // REAL file upload: sends the actual bytes as multipart/form-data. The server stores them in the
@@ -1749,14 +1753,50 @@ export type WorkflowStage = {
   status: string; enteredAt?: string; completedAt?: string;
   completedBy?: string; completedByType?: string; note?: string;
   slaDueAt?: string; slaBreached: boolean; blockedReason?: string;
+  /** LIFECYCLE-PLAN §5: the stage's lifecycle role and how it was closed (null on a legacy row). */
+  lifecycleRole?: string | null;
+  completionBasis?: "MANUAL" | "GATE" | "CARRIED" | "JOIN" | "SWEEP" | "EVIDENCED" | "NOT_RECORDED" | string | null;
+  /** The domain human the close is attributed to (distinct from completedBy, the SYSTEM recorder). */
+  attributedTo?: string | null; attributedToKind?: "HUMAN" | "AI" | "SYSTEM" | string | null;
+  evidenceKind?: string | null; evidenceRef?: string | null; evidencedAt?: string | null; rearmedAt?: string | null;
+  slaBasis?: string | null;
+};
+/** workflow-service's owner verdict (LIFECYCLE-PLAN §5.11): computed there, quoted everywhere else. */
+export type WorkflowOwnerVerdict = {
+  basis: "NOT_TRACKED" | "CLOSED" | "LIVE_GATE" | "DOMAIN_ROW" | "STAGE_ROW" | "STAGE_QUEUE" | "NONE" | string;
+  assignee?: string | null; queueKey?: string | null; taskRef?: string | null; taskType?: string | null;
+  subjectType?: string | null; dedupeKey?: string | null; stageKey?: string | null; lifecycleRole?: string | null;
+  gate?: { mode?: string | null; quorum?: number | null; votesCast?: number | null } | null;
+  reason?: string | null;
+};
+/** The stage SLA workflow-service states for the current stage, with its basis. */
+export type WorkflowStageSla = {
+  stageKey?: string | null; lifecycleRole?: string | null; enteredAt?: string | null; slaHours?: number | null;
+  slaDueAt?: string | null; slaBreached?: boolean | null; slaBasis?: "DECLARED" | "NO_SLA" | "GAP_BEHIND_ACT" | string | null;
+};
+/** GET /workflow/api/workflow/instances/{ref} `tracking`: whether the tracker follows the deal's evidence. */
+export type WorkflowTracking = {
+  followsEvidence: boolean; gapStageKey?: string | null; gapReason?: string | null;
+  lastEvidenceAct?: string | null; lastEvidenceAt?: string | null; catchUpMode?: string | null;
+  stageSla?: WorkflowStageSla | null; owner?: WorkflowOwnerVerdict | null;
+};
+/** GET /origination/api/applications/{ref}/lifecycle (LIFECYCLE-PLAN §3.2). */
+export type ApplicationLifecycle = {
+  applicationRef?: string; status: string; statusBasis?: string | null; statusDecisionId?: number | null;
+  statusChangedAt?: string | null; statusAttributedTo?: string | null; derivedStatus?: string | null;
+  derivedBasisDecisionId?: number | null; expectedEvent?: string | null; derivation?: string | null;
+  derivationReason?: string | null; inSync?: boolean | null; rule?: string | null;
 };
 export type WorkflowInstance = {
   id: number; applicationReference: string; definitionCode?: string; definitionVersion?: number;
   jurisdiction?: string; segment?: string; currentStageKey?: string; status: string;
   startedAt?: string; completedAt?: string; slaBreached: boolean;
+  lastEvidenceAct?: string | null; lastEvidenceAt?: string | null;
 };
 export type WorkflowView = {
   instance: WorkflowInstance; stages: WorkflowStage[]; transitions: any[];
+  /** Absent on a pre-evidence workflow-service. */
+  tracking?: WorkflowTracking | null;
 };
 export const workflow = {
   materialise: (applicationReference: string, jurisdiction: string, segment: string, actor: string) =>
@@ -3729,7 +3769,11 @@ export type CaseViewSectionName =
   | "deal" | "proposal" | "spread" | "rating" | "pricing" | "decision" | "cad" | "limits" | "disbursement"
   | "covenants" | "mer" | "workItems" | "documents" | "analysis" | "proposals" | "commentary" | "pricingExceptions"
   | "schedules" | "collections" | "ratingReviews" | "structure" | "validity" | "scoringApproval" | "perfection"
-  | "cpGates" | "round" | "counterparty" | "capital";
+  | "cpGates" | "round" | "counterparty" | "capital"
+  // LIFECYCLE-PLAN §6.1, appended last: origination's lifecycle verdict and the workflow tracker (its
+  // tracking verdict — owner and stage SLA — and the stages' evidence fields). An older decision-service
+  // answers neither; a reader treats the absent section as not carried.
+  | "lifecycle" | "tracker";
 /** GET /decision/api/case/{ref}: a pure, fail-soft, read-only aggregation (each section NOT_STATED on its own). */
 export type CaseView = {
   applicationRef: string; asOf: string; readOnly: boolean; basis: string;

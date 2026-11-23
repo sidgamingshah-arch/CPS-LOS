@@ -27,8 +27,9 @@
  *   IP_NOTE_APPROVAL          IpNoteService :153-157 — ipNoteRef, counterpartyRef, proposedAmount; subject
  *                             IpNote / <IP note ref> (pre-application: no deal).
  *   STAGE_<KEY> (engine)      WorkflowEngine.fireStageEntryHook :1991-1999 — stageKey, stageLabel, source;
- *                             subject WorkflowInstance / <deal ref>. Folded away: the engine is not driven
- *                             by domain events yet (P0-1b), so its stage is never a status source.
+ *                             subject WorkflowInstance / <deal ref>. Folded away: tracker rows close when
+ *                             their stage closes (on the domain act); a row still open behind the deal is a
+ *                             legacy row the fold keeps as a backstop. Its stage is never a status source.
  *   a rework item             WorkItemService.sendBack :537-553 — reworkCycle + 1, createdBy = the sender,
  *                             payload + rework / originTaskRef / reworkReason. A SENT_BACK row itself is
  *                             terminal and never in the inbox (:60); the return is this fresh open item.
@@ -79,6 +80,8 @@ export const ENGINE_STAGE_TO_CASE: Readonly<Record<string, StageKey>> = {
 export const DEAL_STATUS_TO_CASE: Readonly<Record<string, StageKey>> = {
   DRAFT: "request", INTAKE: "request",
   SPREADING: "evidence", RATING: "evidence", CAPITAL: "evidence", PRICING: "evidence",
+  // LIFECYCLE-PLAN §2 / §6.2: a deal the decision returned for rework is back in the evidence stage.
+  RETURNED: "evidence",
   PENDING_APPROVAL: "review", DECLINED: "review",
   APPROVED: "release", CONDITIONALLY_APPROVED: "release",
   DISBURSED: "monitoring",
@@ -379,7 +382,7 @@ export function classifyTask(t: WorkItemRow, viewer: Viewer, cadView?: CadViewRe
     }
     case "ENGINE":
       // Folded away by the page; never a status source. Classified for completeness only.
-      return waiting(t.assignee ?? "the engine's queue", "A workflow-engine stage item: the engine is not driven by domain events yet (P0-1b)");
+      return waiting(t.assignee ?? "the engine's queue", "A workflow-engine stage item: tracker rows close when their stage closes, on the domain act");
     default:
       // No rule is known for this type: an item assigned to the viewer is theirs; the screen that resolves it decides.
       return t.assignee

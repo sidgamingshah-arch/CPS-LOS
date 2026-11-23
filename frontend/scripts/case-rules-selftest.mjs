@@ -716,6 +716,46 @@ t("caseViewProblem: a case view of this deal is usable; another deal's, a non-ob
     r.first.key === "notStated" && /deal record/.test(r.first.headline) && /not stated there: deal/.test(r.m.source.text));
 }
 
+/* ================================================================== 5. the workflow tracker (LIFECYCLE-PLAN §6) */
+console.log("\n== 5. the workflow tracker: owner verdict, stage SLA and strip, only while the tracker follows evidence ==");
+{
+  const trk = (tracking, stages = []) => sOK({ instance: { status: "IN_PROGRESS", currentStageKey: "APPROVAL", definitionCode: "d", definitionVersion: 1 }, tracking, stages });
+  const follows = { followsEvidence: true, gapStageKey: null, gapReason: null, lastEvidenceAct: "CREDIT_DECISION_ROUTED", catchUpMode: "OFF",
+    stageSla: { stageKey: "APPROVAL", slaBasis: "DECLARED", slaHours: 48, slaDueAt: "2026-11-25T10:00:00Z", slaBreached: false },
+    owner: { basis: "DOMAIN_ROW", assignee: "credit.officer", dedupeKey: "DEC:41", taskRef: "WI-9", queueKey: "approval.queue", reason: "the open approval item" } };
+  const ok = CV.trackerFromCaseView({ ...caseViewOf(), tracker: trk(follows) }, "HLX-T");
+  const own = CV.trackedOwner(ok);
+  t("tracker follows evidence: the owner is the verdict's assignee with its basis (from the open queue item DEC:41)",
+    ok.state === "OK" && own && own.who === "credit.officer" && own.basis === "DOMAIN_ROW" && /DEC:41/.test(own.text), JSON.stringify(own));
+  const sla = CV.stageSlaView(ok);
+  t("…the stage SLA is tracking.stageSla (DECLARED: due date, not breached)", sla.dueAt === "2026-11-25T10:00:00Z" && sla.tone === "ok", JSON.stringify(sla));
+  const gap = CV.trackerFromCaseView({ ...caseViewOf(), tracker: trk({ ...follows, followsEvidence: false, gapStageKey: "RATING", gapReason: "no evidence for RATING" }) }, "HLX-T");
+  t("tracker does NOT follow evidence: no verdict owner (the queue-item display stays), the reason is the tracker's own gap",
+    CV.trackedOwner(gap) === null && /does not follow this deal's evidence at stage RATING — no evidence for RATING/.test(CV.ownerNotTrackedText(gap)));
+  t("…and the stage SLA is NOT STATED with that reason; the strip is hidden",
+    CV.stageSlaView(gap).value === "NOT_STATED" && /gap at RATING/.test(CV.stageSlaView(gap).title) && !CV.trackerFollows(gap));
+  const nt = CV.trackerFromCaseView({ ...caseViewOf(), tracker: trk({ ...follows, owner: { basis: "NOT_TRACKED", reason: "r" } }) }, "HLX-T");
+  t("a NOT_TRACKED verdict is never used as the owner", CV.trackedOwner(nt) === null);
+  t("NO_SLA reads 'No SLA declared'", CV.stageSlaView(CV.trackerFromCaseView({ ...caseViewOf(), tracker: trk({ ...follows, stageSla: { slaBasis: "NO_SLA" } }) }, "HLX-T")).label === "No SLA declared");
+  const none = CV.trackerFromCaseView({ ...caseViewOf(), tracker: sNONE("No workflow instance for HLX-T") }, "HLX-T");
+  const ns = CV.trackerFromCaseView({ ...caseViewOf(), tracker: sNS("the workflow instance read failed — workflow-service: HTTP 503") }, "HLX-T");
+  const older = CV.trackerFromCaseView(caseViewOf(), "HLX-T");
+  t("NONE / NOT_STATED / a view without the section: no verdict owner, the SLA NOT STATED with the reason",
+    none.state === "NONE" && CV.trackedOwner(none) === null && ns.state === "NOT_STATED" && /HTTP 503/.test(CV.stageSlaView(ns).title)
+    && older.state === "NOT_STATED" && /carries no tracker section/.test(older.reason));
+  t("factsFromCaseView carries the tracker on raw.tracker", CV.factsFromCaseView("HLX-T", { ...caseViewOf(), tracker: trk(follows) }, DEPS).raw.tracker.state === "OK");
+  const L = CV.trackerStageLabel;
+  t("strip labels: EVIDENCED · attributed to X (ok, ticked) / NOT RECORDED (warn) / GATE / DECLINED is bad and never a tick",
+    L({ stageKey: "APPROVAL", status: "COMPLETE", completionBasis: "EVIDENCED", attributedTo: "credit.officer" }).label === "EVIDENCED · attributed to credit.officer"
+    && L({ stageKey: "RATING", status: "COMPLETE", completionBasis: "NOT_RECORDED" }).tone === "warn"
+    && /^GATE/.test(L({ stageKey: "APPROVAL", status: "COMPLETE", completionBasis: "GATE" }).label)
+    && L({ stageKey: "APPROVAL", status: "DECLINED" }).tone === "bad" && L({ stageKey: "APPROVAL", status: "DECLINED" }).done === false);
+  const direct = CV.trackerFromWorkflowView(null, null, "HLX-T");
+  t("the workflow view read directly: a 404 (null) is NONE, an error is NOT_STATED, a view without tracking is NOT_STATED",
+    direct.state === "NONE" && CV.trackerFromWorkflowView(null, "HTTP 502", "HLX-T").state === "NOT_STATED"
+    && CV.trackerFromWorkflowView({ instance: {}, stages: [] }, null, "HLX-T").state === "NOT_STATED");
+}
+
 /* ================================================================== summary */
 const total = pass + fail;
 console.log(`\ncase-rules selftest: ${pass} passed, ${fail} failed (${total} cases; minimum ${MIN_CASES})`);

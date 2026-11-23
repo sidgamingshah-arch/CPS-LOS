@@ -31,7 +31,7 @@ import {
  * Case-led navigation (docs/CASE-NAV-PLAN.md §9): the WorkItem queue is "What needs my attention?" —
  * each row is placed and classified by pages/work-items.ts from the WorkItem's own taskType, payload,
  * assignee and createdBy (never a per-row case state; the only per-row read is the CAD case view of a
- * VISIBLE CAD row). Workflow-engine stage items are folded away (P0-1b). Every domain queue card below
+ * VISIBLE CAD row). Workflow-engine stage items are folded away (tracker rows close when their stage closes; the fold is the legacy backstop). Every domain queue card below
  * stays: the WorkItem mirror is best-effort, so where it and a domain card disagree, a Notice says so.
  */
 
@@ -286,7 +286,7 @@ export default function RoleDashboard() {
       <StatGrid>
         <Stat label={scope === "team" ? "Team open tasks" : "My open tasks"} value={countOf([taskLane], () => domainItems.length)}
           onClick={() => scrollTo("home-tasks")}
-          title={`Jump to What needs my attention? — open queue items; ${engineItems.length} workflow-engine stage item(s) are listed separately (P0-1b)`} />
+          title={`Jump to What needs my attention? — open queue items; ${engineItems.length} workflow-engine stage item(s) are listed separately (tracker rows close when their stage closes)`} />
         <Stat label="My open queries / RFIs" value={countOf([myQueries], () => len(myQueries, openQueries))}
           onClick={() => scrollTo("home-queries")} title="Jump to the query threads" />
         {isCredit && <>
@@ -856,7 +856,7 @@ function EnginePanel({ items, dealsByRef, dealsRead, nowMs }: { items: WorkItemR
     ? `The engine item sits in ${stageLabel(r.stale.engineStage)}; the deal's recorded status reads ${r.stale.dealStatus}${r.stale.dealStage ? ` (${stageLabel(r.stale.dealStage)})` : ""}`
     : "");
   return (
-    <Panel className="mt-12" title={`Workflow-engine stage items (${items.length}): the engine is not driven by domain events yet (P0-1b)`}
+    <Panel className="mt-12" title={`Workflow-engine stage items (${items.length}): tracker rows close when their stage closes`}
       right={staleN ? <StatusChip status="STALE" label={`${staleN} STALE`} title="Engine items whose stage sorts before the deal's recorded status" /> : undefined}>
       <div className="small muted mb-8">
         These rows are the engine's own stage-entry items. Their stage does not follow the deal, so they never place a case, set an owner or count toward the tabs above; open one on Workflow Tracker to see the engine view.

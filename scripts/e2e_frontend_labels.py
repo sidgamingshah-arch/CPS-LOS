@@ -274,8 +274,9 @@ BANNED += [
     # P0-2b: no write path calls FieldAccessService.enforce and no screen reads fieldAccess.get.
     ("pages/RoleDashboard.tsx", "the server enforces it",
      "My Workspace no longer claims the server enforces FIELD_ACCESS"),
-    # P0-1 (hide until P0-1b): every engine instance sits at its first stage with a running SLA
-    # clock, because no domain act drives the engine — the badge reported a breach on every deal.
+    # The instance-level SLA roll-up is sticky history (an instance that once sat at its first stage with a
+    # running clock keeps slaBreached, "91 of 94") — LIFECYCLE-PLAN §6.2 keeps it hidden; the stage SLA is the
+    # tracker's own tracking.stageSla, shown only while the tracker follows the deal's evidence.
     ("pages/DealWorkspace.tsx", 'label="SLA BREACHED"',
      "the Deal Workspace lifecycle card no longer shows the engine's SLA BREACHED badge"),
     # U3 publishes overallConfidence null for a synthetic extraction: `|| 0` turned it into 0 %.
@@ -453,8 +454,12 @@ REQUIRED += [
      "the demo super-user is badged as such, not rendered as an ADMIN lane"),
     ("pages/DealWorkspace.tsx", "Workflow Tracker (engine view)",
      "the lifecycle card keeps a neutral link to the engine view"),
-    ("pages/DealWorkspace.tsx", "not yet driven by domain events",
-     "...and says why the engine stage and SLA are not shown"),
+    ("pages/DealWorkspace.tsx", "so its stages are not shown on the case file.",
+     "...and says why the engine stages are not shown when the tracker does not follow the deal's evidence"),
+    ("pages/DealWorkspace.tsx", "const follows = trackerFollows(tracker);",
+     "...the tracker strip is re-shown only when workflow-service says the tracker follows evidence (LIFECYCLE-PLAN §6.2)"),
+    ("pages/DealWorkspace.tsx", "<StatusChip status={st.status} tone={st.tone} label={st.label} title={st.title} />",
+     "...each shown stage is labelled by how the server closed it (EVIDENCED · attributed to X / NOT RECORDED / MANUAL / GATE)"),
     ("pages/DealWorkspace.tsx", 'e.overallConfidence == null ? "—"',
      "an absent extraction confidence reads '—'"),
     ("pages/Disbursement.tsx", "Facility ${i + 1} — ",
@@ -1303,16 +1308,20 @@ check("the rating validity comes from RatingValidity and names the confirmed rat
       "ratingReview.validity({ reference: ref! })" in ch_src and "not the grade of record" in ch_src
       and 'label: `Valid to ${due}`' in ch_src and '<CaseFact fact="validity" k="Rating"' in ui_src,
       "validity is missing, or silently attributed to the grade of record")
-check("the owner comes only from an open WorkItem on the deal — never an engine stage item, never an approval item whose act is done",
+check("absent the tracker's verdict, the owner comes only from an open WorkItem on the deal — never an engine stage item, never an approval item whose act is done",
       "tasks.subject(ref!)" in ch_src and 'const OPEN_STATES = new Set(["OPEN", "ASSIGNED"]);' in ch_src
       and 'up(t.subjectType) === "WORKFLOWINSTANCE"' in ch_src
       and 'up(item.taskType) === "CREDIT_DECISION_APPROVAL" && up(d?.status) === "DECIDED"' in ch_src
       and 'up(item.taskType) === "RATING_APPROVAL" && rating?.confirmed' in ch_src,
       "an owner can be named from the engine's stale stage or from an item that outlived its act")
-check("with no owner the card says 'Owner not tracked yet' with an InfoDot giving the reason (P0-1b) — no faked owner",
-      "<b>Owner not tracked yet</b><InfoDot title=\"Why no owner is shown\" text={OWNER_NOT_TRACKED}" in ws_src
-      and "The workflow engine is not driven by domain events yet (P0-1b)" in ch_src
-      and "<CaseHeaderCard reference={reference} deal={a} refreshKey={caseKey} />" in ws_src,
+check("the owner is the tracker's own verdict (with its basis) only while it follows the deal's evidence; with no owner the card says 'Owner not tracked yet' with the tracker's own gap as the reason — no faked owner, no '(P0-1b)' copy",
+      "<b>Owner not tracked yet</b><InfoDot title=\"Why no owner is shown\" text={ownerNotTrackedText(tracker)}" in ws_src
+      and "const verdict = trackedOwner(tracker);" in ws_src
+      and "if (!t || t.state !== \"OK\" || !t.followsEvidence || !t.owner) return null;" in read("case-view-facts.ts")
+      and "The workflow tracker does not follow this deal's evidence" in read("case-view-facts.ts")
+      and "P0-1b" not in ch_src and "P0-1b" not in ws_src
+      and 'return { stageKey, label: "DECLINED", status: "DECLINED", tone: "bad", done: false,' in read("case-view-facts.ts")
+      and "<CaseHeaderCard reference={reference} deal={a} refreshKey={caseKey} wf={wfView} />" in ws_src,
       "the workspace has no owner card, or it fills the owner from nothing")
 check("AskSpec and GateButton carry consequence / nextOwner, and the confirm renders 'This records … · Next: …'",
       "  consequence?: React.ReactNode;\n" in ui_src and "nextOwner?: React.ReactNode;" in ui_src

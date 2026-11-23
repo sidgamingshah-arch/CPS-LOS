@@ -23,9 +23,12 @@ import {
 } from "../ui";
 import { ExplainCard, type XaiFactor } from "../xai";
 import {
-  INCREMENTAL_NOT_STATED, OWNER_NOT_TRACKED, caseRating, caseTasks, existingExposure, invalidateCaseHeader, proposedExposure,
+  INCREMENTAL_NOT_STATED, caseRating, caseTasks, existingExposure, invalidateCaseHeader, proposedExposure,
   useCaseHeader, useCaseTasks, validityText, type CaseFigure,
 } from "../case-header";
+import {
+  ownerNotTrackedText, stageSlaView, trackedOwner, trackerFollows, trackerFromWorkflowView, trackerStageLabel, type CaseTracker,
+} from "../case-view-facts";
 import { useCodes } from "../code-values";
 import CopilotPanel from "../CopilotPanel";
 import { CalibrationChip } from "./CalibrationPreview";
@@ -245,7 +248,7 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
           stage bar replaces the pill strip, so the case file shows neither; module mode is unchanged. */}
       {framed
         ? <CaseHeaderRefresh reference={reference} refreshKey={caseKey} />
-        : <CaseHeaderCard reference={reference} deal={a} refreshKey={caseKey} />}
+        : <CaseHeaderCard reference={reference} deal={a} refreshKey={caseKey} wf={wfView} />}
 
       <LifecycleCard reference={reference} counterpartyRef={a.counterpartyRef} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction}
         framed={framed} />
@@ -362,8 +365,9 @@ function CaseRow({ k, fig, children }: { k: string; fig: string; children: React
 /**
  * The case header cards (REVIEW-ASSESSMENT 4A.5 exposure, 4A.7 rating and validity, 4A.6 owner): every
  * figure quoted from its owner with its basis visible — the same derivations as the DealContextBar's
- * compact facts (case-header.ts). The owner is named only by an open queue item for this deal; nothing
- * else records who holds it until domain events drive the workflow engine (P0-1b).
+ * compact facts (case-header.ts). The owner is the workflow tracker's own owner verdict (with its basis)
+ * while the tracker follows the deal's evidence (LIFECYCLE-PLAN §6.2); otherwise it is named only by an
+ * open queue item for this deal, and the reason is the tracker's own gap.
  */
 function useCaseHeaderRefresh(reference: string, refreshKey: string | null) {
   const seen = useRef<string | null>(null);
@@ -384,8 +388,14 @@ function CaseHeaderRefresh({ reference, refreshKey }: { reference: string; refre
   return null;
 }
 
-function CaseHeaderCard({ reference, deal, refreshKey }: { reference: string; deal: any; refreshKey: string | null }) {
+function CaseHeaderCard({ reference, deal, refreshKey, wf }: {
+  reference: string; deal: any; refreshKey: string | null; wf: AsyncResult<WorkflowView | null>;
+}) {
   const h = useCaseHeader(reference, deal.status);
+  // The workflow view the Lifecycle card already reads: its `tracking` is workflow-service's verdict, quoted.
+  const tracker: CaseTracker | null = wf.loading ? null : trackerFromWorkflowView(wf.data, wf.error ? String(wf.error) : null, reference);
+  const verdict = trackedOwner(tracker);
+  const sla = stageSlaView(tracker);
   const tq = useCaseTasks(reference, deal.status);
   useCaseHeaderRefresh(reference, refreshKey);
   const dec = h.decision.data;
@@ -439,11 +449,17 @@ function CaseHeaderCard({ reference, deal, refreshKey }: { reference: string; de
           </CaseRow>
         </Panel>
         <Panel title="Current owner · task">
-          <div className="stack" data-owner={t ? (t.owners.length > 0 ? "tracked" : "not-tracked") : "loading"}>
-            {tq.error ? (
+          <div className="stack" data-owner={verdict ? (verdict.who || verdict.basis === "STAGE_QUEUE" || verdict.basis === "LIVE_GATE" || verdict.basis === "DOMAIN_ROW" || verdict.basis === "STAGE_ROW" ? "tracked" : "none")
+            : t ? (t.owners.length > 0 ? "tracked" : "not-tracked") : "loading"} data-owner-basis={verdict ? verdict.basis : t ? (t.owners.length > 0 ? "QUEUE_ITEM" : "NOT_TRACKED") : undefined}>
+            {verdict ? (
+              <div className="stack" data-owner-verdict={verdict.basis}>
+                <span className="row gap-6"><b>{verdict.text}</b><InfoDot title="Where the owner comes from" text={verdict.title} align="right" /></span>
+                <span className="case-basis">The workflow tracker follows this deal's evidence; the owner is its own verdict.</span>
+              </div>
+            ) : tq.error ? (
               <DegradedNotice source="Workflow tasks" error={tq.error}>the owner is unknown — the deal's queue items could not be read</DegradedNotice>
             ) : !t ? loading : t.owners.length === 0 ? (
-              <span className="row gap-6"><b>Owner not tracked yet</b><InfoDot title="Why no owner is shown" text={OWNER_NOT_TRACKED} align="right" /></span>
+              <span className="row gap-6"><b>Owner not tracked yet</b><InfoDot title="Why no owner is shown" text={ownerNotTrackedText(tracker)} align="right" /></span>
             ) : (
               t.owners.slice(0, 3).map(({ item }) => (
                 <div key={item.taskRef} className="stack" data-task={item.taskRef}>
@@ -460,15 +476,22 @@ function CaseHeaderCard({ reference, deal, refreshKey }: { reference: string; de
                 </div>
               ))
             )}
-            {t && t.owners.length > 3 && <span className="case-basis">+{t.owners.length - 3} more open queue items on this deal.</span>}
-            {t && t.open.some((x) => x.stale) && (
+            {!verdict && t && t.owners.length > 0 && <span className="case-basis">From an open queue item on this deal.</span>}
+            {!verdict && t && t.owners.length > 3 && <span className="case-basis">+{t.owners.length - 3} more open queue items on this deal.</span>}
+            {!verdict && t && t.open.some((x) => x.stale) && (
               <span className="case-basis">
                 Not used as the owner: {t.open.filter((x) => x.stale).map((x) => `${humanizeKey(String(x.item.taskType ?? "task"))} (${x.item.taskRef}) — ${x.stale}`).join("; ")}.
               </span>
             )}
-            {t && t.engineStageItems > 0 && (
-              <span className="case-basis">{t.engineStageItems} workflow-engine stage item{t.engineStageItems === 1 ? "" : "s"} not used: the engine is not driven by domain events yet (P0-1b), so its stage does not follow the deal.</span>
+            {!verdict && t && t.engineStageItems > 0 && (
+              <span className="case-basis">{t.engineStageItems} workflow-engine stage item{t.engineStageItems === 1 ? "" : "s"} not used: the tracker does not follow this deal's evidence, so its stage does not follow the deal.</span>
             )}
+            <span className="row gap-6" data-fact="stage-sla" data-value={sla.value}>
+              <span className="small">Stage SLA</span>
+              {sla.tone ? <StatusChip status={sla.tone === "bad" ? "OVERDUE" : sla.value === "GAP_BEHIND_ACT" ? "GAP_BEHIND_ACT" : "ACTIVE"} tone={sla.tone}
+                label={sla.dueAt ? `${sla.label.toUpperCase()} ${fmt.date(sla.dueAt)}` : sla.label.toUpperCase()} title={sla.title} />
+                : <span className="muted" title={sla.title}>{sla.label}</span>}
+            </span>
           </div>
         </Panel>
       </div>
@@ -485,6 +508,10 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
   framed?: boolean;
 }) {
   const inst = wf.data?.instance;
+  // LIFECYCLE-PLAN §6.2: the engine's stages are shown only while the tracker follows the deal's evidence.
+  const tracker = wf.loading ? null : trackerFromWorkflowView(wf.data, wf.error ? String(wf.error) : null, reference);
+  const follows = trackerFollows(tracker);
+  const trackerStages = follows && tracker?.state === "OK" ? tracker.stages.map(trackerStageLabel) : [];
   // Only the modules this user can open (NavLink renders nothing for the rest), and no group heading
   // left standing over an empty row — a role-scoped user otherwise saw bare LIMITS / REPORT labels.
   const app = useApp();
@@ -494,15 +521,30 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
   return (
     <Card title="Lifecycle">
       {wf.error && <DegradedNotice source="Workflow engine" error={wf.error}>the engine view link opens without a stage</DegradedNotice>}
-      {/* P0-1 ("hide until P0-1b"): no domain act drives the workflow engine yet, so every instance
-          sits at its first stage and its SLA clock runs regardless of the deal. The raw engine stage,
-          its status chip and the SLA badge are therefore NOT shown here — only a neutral link to the
-          engine's own view. The pill steps below are computed from the deal's own records. */}
-      <div className="ws-workflow-strip">
+      {/* LIFECYCLE-PLAN §6.2: the engine's stages are re-shown only when workflow-service says its tracker
+          FOLLOWS the deal's domain evidence (tracking.followsEvidence). Each stage is labelled by how the server
+          closed it (EVIDENCED · attributed to X / NOT RECORDED / MANUAL / GATE …); DECLINED is bad, never a tick.
+          The instance-level SLA roll-up stays hidden (it is sticky history); the pill steps below are computed
+          from the deal's own records. */}
+      <div className="ws-workflow-strip" data-tracker={follows ? "follows" : "hidden"}>
         <NavLink to="workflowtracker" deal={reference} kind="chip"
           opts={inst?.currentStageKey ? { focus: `stage:${inst.currentStageKey}` } : undefined}>Workflow Tracker (engine view)</NavLink>
-        <span className="wsw-note">The workflow engine is not yet driven by domain events, so its stage and SLA are not shown on the case file.</span>
+        {follows
+          ? <span className="wsw-note">The tracker follows this deal's evidence: each stage below is closed by the domain act that evidences it.</span>
+          : <span className="wsw-note">{tracker && tracker.state === "OK"
+            ? `The tracker does not follow this deal's evidence${tracker.gapStageKey ? ` (gap at ${tracker.gapStageKey})` : ""}${tracker.gapReason ? ` — ${tracker.gapReason}` : ""}, so its stages are not shown on the case file.`
+            : `The tracker's stages are not shown on the case file${tracker ? `: ${tracker.reason}` : ""}.`}</span>}
       </div>
+      {follows && trackerStages.length > 0 && (
+        <div className="ws-tracker-stages row gap-6" data-tracker-stages={trackerStages.length}>
+          {trackerStages.map((st) => (
+            <span key={st.stageKey} className="row gap-6" data-stage={st.stageKey} data-stage-status={st.status}>
+              <span className="small">{humanizeKey(st.stageKey)}</span>
+              <StatusChip status={st.status} tone={st.tone} label={st.label} title={st.title} />
+            </span>
+          ))}
+        </div>
+      )}
       {!framed && (
         <div className="pill-steps">
           {steps.map((s) => (

@@ -68,8 +68,9 @@ const COMMITTEE_VOTERS = ["cro", "credit.committee", "credit.officer", "policy.o
 /**
  * Take a rated + confirmed deal to APPROVED in the order the platform requires: capital → pricing →
  * route (credit.ops) → decide APPROVE by a second human holding the routed authority (a committee
- * tier takes distinct votes until DECIDED) → status APPROVED (as e2e_smoke §9 does). Idempotent: a
- * step whose result already exists is skipped. Throws unless the deal ends sanctioned.
+ * tier takes distinct votes until DECIDED) → origination DERIVES APPROVED from the decision of record
+ * (statusBasis LIFECYCLE; no status PATCH). Idempotent: a step whose result already exists is skipped.
+ * Throws unless the deal ends sanctioned with the derived basis.
  */
 async function sanction(ref) {
   let app = await must("deal", gw("GET", `/origination/api/applications/${ref}`));
@@ -104,10 +105,16 @@ async function sanction(ref) {
     }
     if (!approved(d)) throw new Error(`decision not approved: status ${d?.status} outcome ${d?.outcome}`);
   }
-  await must("status APPROVED", gw("PATCH", `/origination/api/applications/${ref}/status`, { status: "APPROVED" }, "credit.ops"));
+  // No status PATCH (LIFECYCLE-PLAN §7): the decide's lifecycle emitter tells origination THAT the decision was
+  // recorded, and origination DERIVES the status from the decision of record. The fixture only asserts it.
   app = await must("deal", gw("GET", `/origination/api/applications/${ref}`));
-  if (!SANCTIONED.has(String(app.status || "").toUpperCase())) throw new Error(`deal ${ref} is ${app.status} after approval, not sanctioned`);
-  return { status: app.status, decision: { status: d.status, outcome: d.outcome, decidedBy: d.decidedBy, requiredAuthority: d.requiredAuthority } };
+  if (!SANCTIONED.has(String(app.status || "").toUpperCase())) {
+    throw new Error(`deal ${ref} is ${app.status} (basis ${app.statusBasis ?? "not stated"}) after approval: origination did not derive the sanctioned status from decision #${d.id ?? "?"}`);
+  }
+  if (app.statusBasis !== "LIFECYCLE") {
+    throw new Error(`deal ${ref} is ${app.status} with basis ${app.statusBasis ?? "not stated"}, not LIFECYCLE: the sanctioned status was not derived from the decision of record`);
+  }
+  return { status: app.status, statusBasis: app.statusBasis, decision: { status: d.status, outcome: d.outcome, decidedBy: d.decidedBy, requiredAuthority: d.requiredAuthority } };
 }
 
 async function step(name, fn) {

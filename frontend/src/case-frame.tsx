@@ -25,9 +25,10 @@ import { fmt } from "./api";
 import { screenMeta, stageDef, stageTabs, STAGES, type StageKey, type StageTab, type StageTabFlags } from "./screens";
 import { useCaseFrame, type CaseFrameValue } from "./case-frame-context";
 import {
-  INCREMENTAL_NOT_STATED, OWNER_NOT_TRACKED, caseRating, caseTasks, existingExposure, proposedExposure, useCaseHeader,
+  INCREMENTAL_NOT_STATED, caseRating, caseTasks, existingExposure, proposedExposure, useCaseHeader,
   useCaseTasks, validityText,
 } from "./case-header";
+import { ownerNotTrackedText, stageSlaView, trackedOwner } from "./case-view-facts";
 import {
   SOURCE_LABEL, STAGE_LABELS, STAGE_TONE, codeLead, stageInScope, waitingOnFor, type StageState,
 } from "./case-rules";
@@ -215,13 +216,20 @@ function CaseCards({ reference, deal, cs }: { reference: string; deal: any; cs: 
   const existing = h.decision.loading ? null : existingExposure(dec, h.decision.error);
   const validity = h.validity.loading ? null : validityText(h.validity.data, rating.ratingId);
   const tasks = t.loading ? null : caseTasks(t.data, dec, rating);
-  const owner = tasks?.owners[0]?.item ?? null;
+  // LIFECYCLE-PLAN §6.2: the tracker's owner verdict (workflow-service's, quoted by the case view) is used only
+  // while the tracker follows the deal's evidence; otherwise the open-queue-item display below, unchanged.
+  const tracker = cs?.raw.tracker ?? null;
+  const tracked = trackedOwner(tracker);
+  const notTracked = ownerNotTrackedText(tracker);
+  const sla = stageSlaView(tracker);
+  const owner = tracked ? null : tasks?.owners[0]?.item ?? null;
   const nba = cs?.steps[0];
-  const ownerText = t.loading ? "…"
-    : owner ? `${owner.assignee ?? `Unclaimed · ${owner.queueKey ?? "queue"}`} · ${String(owner.taskType ?? "item").replace(/_/g, " ")}`
+  const ownerText = tracked ? tracked.text
+    : t.loading ? "…"
+    : owner ? `${owner.assignee ?? `Unclaimed · ${owner.queueKey ?? "queue"}`} · ${String(owner.taskType ?? "item").replace(/_/g, " ")} · from an open queue item`
     : nba && !nba.terminal ? `${nba.owner.label} (role, from the next action): no queue item names a person`
     : "Owner not tracked yet";
-  const ownerTitle = owner ? `Open queue item ${owner.taskRef} on this deal.` : OWNER_NOT_TRACKED;
+  const ownerTitle = tracked ? tracked.title : owner ? `Open queue item ${owner.taskRef} on this deal.` : notTracked;
   return (
     <details className="case-cards" open={open}
       onToggle={(e) => { const o = (e.currentTarget as HTMLDetailsElement).open; setOpen(o); lsSet(CARDS_KEY, o ? "open" : "closed"); }}>
@@ -256,13 +264,22 @@ function CaseCards({ reference, deal, cs }: { reference: string; deal: any; cs: 
         <div className="case-card">
           <div className="case-card-k">Current owner · task</div>
           <div className="case-card-v">
-            <CaseFact fact="owner" k="Owner" title={ownerTitle} value={t.loading ? null : owner ? (owner.assignee ?? "UNCLAIMED") : nba && !nba.terminal ? "ROLE" : "NOT_TRACKED"}>
-              <span className={`case-fact-v${owner ? "" : " not-stated"}`}>{ownerText}</span>
+            <CaseFact fact="owner" k="Owner" title={ownerTitle}
+              value={tracked ? tracked.value : t.loading ? null : owner ? (owner.assignee ?? "UNCLAIMED") : nba && !nba.terminal ? "ROLE" : "NOT_TRACKED"}>
+              <span className={`case-fact-v${tracked || owner ? "" : " not-stated"}`} data-owner-basis={tracked ? tracked.basis : owner ? "QUEUE_ITEM" : "NOT_TRACKED"}>{ownerText}</span>
+            </CaseFact>
+            <CaseFact fact="stage-sla" k="Stage SLA" title={sla.title} tone={sla.tone ?? undefined} value={sla.value}>
+              <span className={`case-fact-v${sla.tone ? "" : " not-stated"}`}>{sla.dueAt ? `${sla.label} ${fmt.date(sla.dueAt)}` : sla.label}</span>
             </CaseFact>
             <InfoDot title="Who holds this deal" align="right" text={<div className="stack">
-              <div>{owner ? `An open queue item on this deal names ${owner.assignee ?? "no assignee (unclaimed)"}.` : "No open queue item on this deal names a person."}</div>
-              <div>{OWNER_NOT_TRACKED}</div>
-              {tasks && tasks.engineStageItems > 0 && <div>{tasks.engineStageItems} workflow-engine stage item(s) are not used (P0-1b).</div>}
+              {tracked
+                ? <div>The workflow tracker follows this deal's evidence and states the owner: {tracked.text}.</div>
+                : <>
+                  <div>{owner ? `An open queue item on this deal names ${owner.assignee ?? "no assignee (unclaimed)"}.` : "No open queue item on this deal names a person."}</div>
+                  <div>{notTracked}</div>
+                  {tasks && tasks.engineStageItems > 0 && <div>{tasks.engineStageItems} workflow-engine stage item(s) are not used: the tracker does not follow this deal's evidence.</div>}
+                </>}
+              <div>{sla.title}</div>
             </div>} />
           </div>
         </div>

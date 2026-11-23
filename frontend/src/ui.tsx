@@ -110,13 +110,18 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "RECONCILES", "FULLY_SEARCHED", "MEETS_HURDLE", "WITHIN_DP", "STANDARD", "STAGE_1", "OK", "STRONG", "ADDED",
     "DISBURSED", "LIMIT_RELEASED", "LIE_CERTIFIED", "DRAWN", "FUNDED",
     // case navigator (contract §5): a sanction is the decision's approving outcome of record
-    "SANCTIONED"],
+    "SANCTIONED",
+    // lifecycle (LIFECYCLE-PLAN §6.2): a stage closed on the domain act's evidence
+    "EVIDENCED"],
   warn: ["PENDING", "PENDING_APPROVAL", "PENDING_L1", "PENDING_L2", "PENDING_CONFIRMATION", "SUBMITTED", "REVIEWED",
     "PROPOSED", "IN_REVIEW", "AWAITING", "OPEN", "DUE", "DUE_SOON", "ESCALATED", "RE_KYC_DUE", "STAGE_2",
     "CONDITIONAL_APPROVE", "REFER", "DEFERRED", "WAIVED", "EXCEPTION_GRANTED", "PARTIAL", "PARTIALLY_SEARCHED",
     "NOT_SEARCHED", "ASSUMED_REGISTRABLE", "SENT", "CIRCULATED", "WARNING", "WARN", "WATCH", "STALE", "DISAGREES",
     "DIFFERS", "CHANGED", "OFFLINE", "HIGH", "MAJOR", "CONDITIONALLY_APPROVED", "LEGAL", "NOT_ENQUEUED", "UNMAPPED",
-    "DEVIATION", "EXTENDED"],
+    "DEVIATION", "EXTENDED",
+    // lifecycle (LIFECYCLE-PLAN §6.2): a deal returned for rework; a stage retired with no evidence recorded;
+    // a stage SLA that is behind the deal's latest act (DECLINED is already bad)
+    "RETURNED", "NOT_RECORDED", "GAP_BEHIND_ACT"],
   bad: ["REJECTED", "DECLINED", "DECLINE", "FAILED", "FAIL", "BREACH", "BREACHED", "OVERDUE", "EXPIRED", "BLOCKED",
     "FROZEN", "SHORTFALL", "BELOW_HURDLE", "CONFLICTED", "WRITTEN_OFF", "NPA", "STAGE_3", "SEVERE", "CRITICAL", "LOSS",
     "EXIT", "REMOVED", "INSECURE", "NOT_ELIGIBLE", "DOES_NOT_RECONCILE", "UNREACHABLE",

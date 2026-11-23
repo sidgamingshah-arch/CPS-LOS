@@ -11,7 +11,7 @@
     ["pages/RoleDashboard.tsx", "calendar days · checked in browser; business-day SLA not stated", "Age is calendar days checked in the browser; business-day SLA not stated"],
     ["pages/RoleDashboard.tsx", "PAST DUE · CHECKED IN BROWSER", "a passed due date is labelled as a browser check, never a server SLA status"],
     ["pages/RoleDashboard.tsx", "label=\"Escalation owner\" value=\"NOT STATED\"", "the escalation owner reads NOT STATED (no server field)"],
-    ["pages/RoleDashboard.tsx", "Workflow-engine stage items (${items.length}): the engine is not driven by domain events yet (P0-1b)", "engine stage items are folded into their own panel"],
+    ["pages/RoleDashboard.tsx", "Workflow-engine stage items (${items.length}): tracker rows close when their stage closes", "engine stage items are folded into their own panel (the legacy backstop: tracker rows close when their stage closes)"],
     ["pages/RoleDashboard.tsx", "title=\"Cases I am working\"", "Cases I am working card"],
     ["pages/RoleDashboard.tsx", "title=\"Returned for rework\"", "Returns: open items with reworkCycle >= 1"],
     ["pages/RoleDashboard.tsx", "Linked to the proposal section: NOT STATED", "a query thread carries no proposal-section key"],

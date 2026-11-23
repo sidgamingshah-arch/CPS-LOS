@@ -38,7 +38,7 @@ import {
   ratingReview, risk, structure as structureApi, tasks as tasksApi, tracking, workflow, limits, type CaseView,
 } from "./api";
 import {
-  caseViewProblem, caseViewRead, factsFromCaseView, fanOutSource, loadingFacts, type CaseStateSource,
+  caseViewProblem, caseViewRead, factsFromCaseView, fanOutSource, loadingFacts, type CaseStateSource, type CaseTracker,
 } from "./case-view-facts";
 import { caseKey, invalidateCaseHeader, maybe, shared, useBump, useInboxEpoch, useRead, type CaseRead } from "./case-header";
 import {
@@ -72,7 +72,9 @@ export type CaseStateResult = {
    * case view they are built from its quoted facts only (a subset of each read: a field it does not quote is
    * absent, never filled in); `view` is the whole case view when it was the source.
    */
-  raw: { summary: any | null; release: any | null; round: any | null; structure: any | null; view?: CaseView | null };
+  raw: { summary: any | null; release: any | null; round: any | null; structure: any | null; view?: CaseView | null;
+    /** The workflow tracker (LIFECYCLE-PLAN §6): the case view's `tracker` section, or NOT_STATED without the view. */
+    tracker?: CaseTracker };
   /** Where the facts came from: ONE case-view read, or the per-endpoint reads (the fallback) and why. */
   source: CaseStateSource;
   /** Re-read every fact (invalidateCaseHeader(ref)). */
@@ -241,7 +243,8 @@ export function useCaseState(ref: string | undefined, o: { active: boolean }): C
       const state = deriveCase(facts);
       return {
         ref: ref!, facts, state, steps: nextSteps(facts, state), loading: true, failed: [], deal: cached, decisionRow: null, reload,
-        raw: { summary: null, release: null, round: null, structure: null, view: null },
+        raw: { summary: null, release: null, round: null, structure: null, view: null,
+          tracker: { state: "NOT_STATED", source: null, reason: "the case view is still being read" } },
         source: { via: "CASE_VIEW", read: caseViewRead(ref!), asOf: null, notStatedSections: [], text: facts.via!.text },
       };
     }
@@ -423,7 +426,9 @@ function useFanOut(ref: string | undefined, active: boolean, fallbackError: stri
     return {
       ref: ref!, facts, state, steps, loading: loadingAny, failed: state.failed.map((x) => x.source),
       deal: dealRow, decisionRow: decRow && isRouted(decRow) ? decRow : null, reload: () => invalidateCaseHeader(ref!),
-      raw: { summary: sumR.data ?? null, release: relR.data ?? null, round: roundR.data ?? null, structure: structR.data ?? null, view: null },
+      raw: { summary: sumR.data ?? null, release: relR.data ?? null, round: roundR.data ?? null, structure: structR.data ?? null, view: null,
+        // The per-endpoint path reads no workflow view: the tracker is not stated (the owner falls back to the queue item).
+        tracker: { state: "NOT_STATED", source: null, reason: "the case view could not be read, so the workflow tracker is not quoted" } },
       source,
     };
     // useRead returns a fresh wrapper each render; its data / error / loading are the stable parts.

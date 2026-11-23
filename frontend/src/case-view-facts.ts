@@ -53,8 +53,11 @@ export type CaseViewMapped = {
   deal: any | null;
   /** The latest decision as the case view quotes it (a subset of GET /decision/api/decisions/{ref}). */
   decisionRow: any | null;
-  /** Rows shaped like the API reads the gate-consequence sentences take, built from the quoted facts only. */
-  raw: { summary: any | null; release: any | null; round: any | null; structure: any | null };
+  /**
+   * Rows shaped like the API reads the gate-consequence sentences take, built from the quoted facts only; and the
+   * workflow tracker as the view's `tracker` section quotes it (LIFECYCLE-PLAN §6.1).
+   */
+  raw: { summary: any | null; release: any | null; round: any | null; structure: any | null; tracker: CaseTracker };
   source: CaseStateSource;
 };
 
@@ -69,6 +72,7 @@ export const CASE_VIEW_SECTIONS: readonly CaseViewSectionKey[] = [
   "deal", "proposal", "spread", "rating", "pricing", "decision", "cad", "limits", "disbursement", "covenants", "mer",
   "workItems", "documents", "analysis", "proposals", "commentary", "pricingExceptions", "schedules", "collections",
   "ratingReviews", "structure", "validity", "scoringApproval", "perfection", "cpGates", "round", "counterparty", "capital",
+  "lifecycle", "tracker",
 ];
 
 /** The case view's own path for a deal (what the source and the fallback reason name). */
@@ -459,6 +463,7 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
         ? { structure: { structureType: structureS.facts.structureType ?? null, islamic: structureS.facts.islamic ?? null }, valid: structureS.facts.valid ?? null,
             findingCount: structureS.facts.findingCount ?? null, participantCount: structureS.facts.participantCount ?? null }
         : null,
+      tracker: trackerFromCaseView(view, ref),
     },
     source: { via: "CASE_VIEW", read: caseViewRead(ref), asOf, notStatedSections: nsSections, text },
   };
@@ -473,4 +478,193 @@ export function loadingFacts(ref: string): CaseFacts {
     drawdowns: L, perfection: L, cpGates: L, covenants: L, schedules: L, mer: L, collections: L, ratingReviews: L,
     via: { kind: "CASE_VIEW", text: `reading the case view (${caseViewRead(ref)})` },
   };
+}
+
+/* ------------------------------------------------------------------ the workflow tracker (LIFECYCLE-PLAN §6) */
+
+/**
+ * The workflow tracker as the case view's `tracker` section quotes it (GET /workflow/api/workflow/instances/{ref}),
+ * or as the workflow view itself answers it. workflow-service computes `tracking` (whether the tracker follows the
+ * deal's domain evidence, its gap, the stage SLA and the owner verdict, each with its basis); these helpers only
+ * read it. An engine stage is never used as a fact unless `followsEvidence` is true.
+ */
+export type CaseTracker =
+  | {
+    state: "OK";
+    followsEvidence: boolean;
+    gapStageKey: string | null;
+    gapReason: string | null;
+    owner: Record<string, any> | null;
+    stageSla: Record<string, any> | null;
+    stages: Record<string, any>[];
+    instanceStatus: string | null;
+    currentStageKey: string | null;
+    source: string;
+  }
+  | { state: "NONE" | "NOT_STATED"; reason: string; source: string | null };
+
+const trackerSource = (ref: string) => `GET /workflow/api/workflow/instances/${ref}`;
+
+function trackerOf(tracking: Record<string, any> | null, instance: Record<string, any> | null, stages: unknown, source: string): CaseTracker {
+  if (!tracking) {
+    return { state: "NOT_STATED", source, reason: "the workflow instance read states no tracking verdict (a workflow-service that does not follow domain evidence)" };
+  }
+  return {
+    state: "OK",
+    followsEvidence: tracking.followsEvidence === true,
+    gapStageKey: str(tracking.gapStageKey),
+    gapReason: str(tracking.gapReason),
+    owner: obj(tracking.owner),
+    stageSla: obj(tracking.stageSla),
+    stages: arr(stages).map((x) => obj(x)).filter((x): x is Record<string, any> => x != null),
+    instanceStatus: str(instance?.status),
+    currentStageKey: str(instance?.currentStageKey),
+    source,
+  };
+}
+
+/** The case view's `tracker` section → the tracker. An older decision-service carries no section: NOT_STATED, saying so. */
+export function trackerFromCaseView(view: CaseView | null | undefined, ref: string): CaseTracker {
+  if (!view) return { state: "NOT_STATED", source: null, reason: "the case view could not be read, so the workflow tracker is not quoted" };
+  if (!carries(view, "tracker")) {
+    return { state: "NOT_STATED", source: caseViewRead(ref), reason: "the case view carries no tracker section (a decision-service that does not quote the workflow tracker)" };
+  }
+  const s = sec(view, "tracker");
+  const src = arr(obj((view as any).tracker)?.sources).map(String)[0] ?? trackerSource(ref);
+  if (s.state === "NOT_STATED") return { state: "NOT_STATED", source: src, reason: s.reason ?? "the tracker section is not stated" };
+  if (s.state === "NONE") return { state: "NONE", source: src, reason: s.reason ?? `No workflow instance for ${ref}` };
+  return trackerOf(obj(s.facts.tracking), obj(s.facts.instance), s.facts.stages, src);
+}
+
+/**
+ * The workflow view (GET /workflow/api/workflow/instances/{ref}) read directly → the tracker: `view` null with no
+ * error is the 404 (no instance); an error is NOT_STATED with it.
+ */
+export function trackerFromWorkflowView(view: any | null | undefined, error: string | null | undefined, ref: string): CaseTracker {
+  const src = trackerSource(ref);
+  if (error) return { state: "NOT_STATED", source: src, reason: `the workflow instance read failed — ${error}` };
+  if (!view) return { state: "NONE", source: src, reason: `No workflow instance for ${ref}` };
+  return trackerOf(obj(view.tracking), obj(view.instance), view.stages, src);
+}
+
+/** Whether the tracker follows the deal's evidence (the only condition under which an engine fact is shown). */
+export const trackerFollows = (t: CaseTracker | null | undefined): boolean => !!t && t.state === "OK" && t.followsEvidence;
+
+/** The owner verdict as the card shows it: who, and from what (the verdict's own basis). */
+export type TrackedOwner = { basis: string; who: string | null; value: string; text: string; title: string };
+
+const OWNER_BASIS_TEXT: Record<string, string> = {
+  CLOSED: "the tracker is closed — nobody holds this deal",
+  LIVE_GATE: "from the live approval gate",
+  DOMAIN_ROW: "from the open queue item",
+  STAGE_ROW: "from the open stage item",
+  STAGE_QUEUE: "from the stage's queue (no item names a person)",
+  NONE: "no open item names one",
+};
+
+/**
+ * The owner verdict workflow-service states, or null when it must not be used: the tracker does not follow the
+ * deal's evidence, the section is NONE / NOT_STATED, or the verdict's basis is NOT_TRACKED. Null means "show the
+ * domain-item display" (an open queue item on the deal), unchanged.
+ */
+export function trackedOwner(t: CaseTracker | null | undefined): TrackedOwner | null {
+  if (!t || t.state !== "OK" || !t.followsEvidence || !t.owner) return null;
+  const o = t.owner;
+  const basis = up(o.basis);
+  if (!basis || basis === "NOT_TRACKED") return null;
+  const who = str(o.assignee);
+  const ref = str(o.dedupeKey) ?? str(o.taskRef);
+  const gate = obj(o.gate);
+  const from = basis === "LIVE_GATE"
+    ? `${OWNER_BASIS_TEXT.LIVE_GATE}${gate ? ` (${[str(gate.mode), num(gate.votesCast) != null && num(gate.quorum) != null ? `${gate.votesCast} of ${gate.quorum} votes` : null].filter(Boolean).join(", ")})` : ""}`
+    : basis === "DOMAIN_ROW" || basis === "STAGE_ROW"
+      ? `${OWNER_BASIS_TEXT[basis]}${ref ? ` (${ref})` : ""}`
+      : OWNER_BASIS_TEXT[basis] ?? `basis ${basis}`;
+  const holder = basis === "CLOSED" || basis === "NONE" ? null
+    : who ?? (str(o.queueKey) ? `Unclaimed · ${o.queueKey}` : "Unclaimed");
+  const value = basis === "CLOSED" ? "CLOSED" : basis === "NONE" ? "NONE" : who ?? "UNCLAIMED";
+  const text = holder ? `${holder} · ${from}` : from.charAt(0).toUpperCase() + from.slice(1);
+  const title = `Owner verdict of the workflow tracker (basis ${basis}${str(o.stageKey) ? `, stage ${o.stageKey}` : ""})${str(o.reason) ? `: ${o.reason}` : ""}`;
+  return { basis, who, value, text, title };
+}
+
+/**
+ * Why no owner verdict is used — re-worded from the tracker's own gap reason when it states one. Shown beside the
+ * domain-item display (an open queue item on the deal), which is what names the owner meanwhile.
+ */
+export function ownerNotTrackedText(t: CaseTracker | null | undefined): string {
+  const tail = "An owner is shown only when an open queue item for this deal names one; engine stage items are not used while the tracker does not follow the deal.";
+  if (!t) return `The workflow tracker is not read here. ${tail}`;
+  if (t.state !== "OK") {
+    return t.state === "NONE" ? `${t.reason}: no tracker records who holds this deal. ${tail}` : `The workflow tracker is not stated (${t.reason}). ${tail}`;
+  }
+  if (!t.followsEvidence) {
+    const at = t.gapStageKey ? ` at stage ${t.gapStageKey}` : "";
+    return `The workflow tracker does not follow this deal's evidence${at}${t.gapReason ? ` — ${t.gapReason}` : ""}. ${tail}`;
+  }
+  const o = t.owner;
+  return `The tracker states no owner${o && str(o.reason) ? ` (${o.reason})` : ""}. ${tail}`;
+}
+
+/** The stage SLA as the frame shows it: from tracking.stageSla only when the tracker follows evidence, else NOT STATED. */
+export type StageSlaView = { value: string; label: string; dueAt: string | null; tone: "ok" | "warn" | "bad" | null; title: string };
+
+export function stageSlaView(t: CaseTracker | null | undefined): StageSlaView {
+  if (!t || t.state !== "OK") {
+    const why = !t ? "the workflow tracker is not read here" : t.reason;
+    return { value: "NOT_STATED", label: "NOT STATED", dueAt: null, tone: null, title: `Stage SLA not stated: ${why}.` };
+  }
+  if (!t.followsEvidence) {
+    return { value: "NOT_STATED", label: "NOT STATED", dueAt: null, tone: null,
+      title: `Stage SLA not stated: the workflow tracker does not follow this deal's evidence${t.gapStageKey ? ` (gap at ${t.gapStageKey})` : ""}${t.gapReason ? ` — ${t.gapReason}` : ""}.` };
+  }
+  const s = t.stageSla;
+  if (!s) return { value: "NOT_STATED", label: "NOT STATED", dueAt: null, tone: null, title: "Stage SLA not stated: the tracker states no stage SLA." };
+  const basis = up(s.slaBasis);
+  const stage = str(s.stageKey) ?? t.currentStageKey ?? "the current stage";
+  if (basis === "NO_SLA") return { value: "NO_SLA", label: "No SLA declared", dueAt: null, tone: null, title: `The workflow definition declares no SLA for ${stage}.` };
+  if (basis === "GAP_BEHIND_ACT") {
+    return { value: "GAP_BEHIND_ACT", label: "NOT STATED · behind the act", dueAt: null, tone: "warn",
+      title: `Stage SLA not stated: ${stage} is behind the deal's latest act, so its clock does not measure the deal.` };
+  }
+  const due = str(s.slaDueAt);
+  if (basis === "DECLARED" && due) {
+    const breached = s.slaBreached === true;
+    return { value: due, label: breached ? "BREACHED" : "Due", dueAt: due, tone: breached ? "bad" : "ok",
+      title: `${stage}: ${num(s.slaHours) != null ? `${s.slaHours} h SLA declared` : "SLA declared"}, due ${due}${breached ? " — breached" : ""} (workflow-service's stage SLA).` };
+  }
+  return { value: "NOT_STATED", label: "NOT STATED", dueAt: null, tone: null, title: `Stage SLA not stated: basis ${basis || "not given"}${due ? "" : ", no due date"}.` };
+}
+
+/** One stage of the tracker strip: how it was closed, as the server records it. DECLINED is never a tick. */
+export type TrackerStageLabel = { stageKey: string; label: string; status: string; tone: "ok" | "warn" | "bad" | "info" | "neutral"; title: string; done: boolean };
+
+export function trackerStageLabel(st: Record<string, any>): TrackerStageLabel {
+  const stageKey = str(st.stageKey) ?? "stage";
+  const status = up(st.status);
+  const basis = up(st.completionBasis);
+  const who = str(st.attributedTo);
+  const ev = str(st.evidenceRef);
+  if (status === "DECLINED") {
+    return { stageKey, label: "DECLINED", status: "DECLINED", tone: "bad", done: false, title: `${stageKey} closed DECLINED${who ? ` — attributed to ${who}` : ""}${ev ? ` (${ev})` : ""}` };
+  }
+  if (status === "COMPLETE" || status === "COMPLETED") {
+    if (basis === "EVIDENCED") {
+      return { stageKey, label: `EVIDENCED${who ? ` · attributed to ${who}` : ""}`, status: "EVIDENCED", tone: "ok", done: true,
+        title: `${stageKey} closed on the domain act's evidence${ev ? ` (${ev})` : ""}${str(st.completedBy) ? `, recorded by ${st.completedBy}` : ""}` };
+    }
+    if (basis === "NOT_RECORDED") {
+      return { stageKey, label: "NOT RECORDED", status: "NOT_RECORDED", tone: "warn", done: true,
+        title: `${stageKey} was retired by the engine behind a later act; no evidence of it was recorded` };
+    }
+    const b = basis || "MANUAL";
+    return { stageKey, label: `${b.replace(/_/g, " ")}${str(st.completedBy) ? ` · ${st.completedBy}` : ""}`, status: "COMPLETED", tone: "ok", done: true,
+      title: `${stageKey} completed (${basis ? `basis ${basis}` : "basis not recorded — a legacy row"})` };
+  }
+  if (status === "SKIPPED") return { stageKey, label: "SKIPPED", status: "SKIPPED", tone: "neutral", done: false, title: `${stageKey} was skipped` };
+  if (status === "IN_PROGRESS" || status === "BLOCKED") {
+    return { stageKey, label: status === "BLOCKED" ? "BLOCKED" : "CURRENT", status, tone: status === "BLOCKED" ? "bad" : "info", done: false,
+      title: `${stageKey} is ${status.replace(/_/g, " ").toLowerCase()}` };
+  }
+  return { stageKey, label: status ? status.replace(/_/g, " ") : "NOT STARTED", status: status || "NOT_STARTED", tone: "neutral", done: false, title: `${stageKey}: ${status || "not started"}` };
 }
