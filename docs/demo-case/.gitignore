@@ -1,2 +1,4 @@
 html/
 last-run.json
+.walkthrough-state.json
+.walkthrough-report.json

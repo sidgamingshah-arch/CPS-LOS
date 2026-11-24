@@ -1,5 +1,8 @@
 # Helix — quick demo manual (live AI)
 
+> For a step-by-step **user** manual of one live case — which also runs in the offline HTML copy of the app —
+> see [`DEMO-USER-MANUAL.md`](DEMO-USER-MANUAL.md).
+
 **Helix is governed AI for wholesale credit: AI where it helps, humans where regulation demands, deterministic figures throughout.**
 The screens carry no product slogans: governance shows on the outputs themselves — an AI-drafted output is badged as such, a figure of record an overlay left alone is tagged **UNCHANGED** / **PRESERVED**, and every human gate shows its reason before the click. The demo's job is to show all three working together, with a live model. Navigation follows the credit lifecycle, in nine groups: Overview · Counterparties · Origination · Credit Analysis · Credit Decision · Documentation & Disbursement · Monitoring · Reports & Operations · Administration. The deal you pick stays active on every deal screen, and the URL (`#/<screen>/<deal>`) can be shared.
 

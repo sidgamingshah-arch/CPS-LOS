@@ -115,7 +115,9 @@ export const FALLBACK: RoleWorkspaceMap = {
   CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: ["deals"], landing: "home" },
   // Compliance is a control function (2nd/3rd line): oversight of governance + audit, NOT origination.
   // The backend also blocks a COMPLIANCE actor from originating (ProtectedAction.ORIGINATE).
-  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications"], landing: "home" },
+  // Counterparties (owner default, reversible — docs/NAV-REDESIGN.md §2.2): screening dispositions and the CDD / KYC
+  // sign-off are compliance's own acts (creator ≠ signer is enforced server-side), so the screen they live on is in scope.
+  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications", "counterparties"], landing: "home" },
   // Ops roles own limit setup / disbursement / drawing power → the Limits section; monitoring roles
   // own the Portfolio & Monitoring section. Roles that do both get both (the split is structural).
   PORTFOLIO:        { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], landing: "dashboard" },
@@ -367,7 +369,7 @@ const ROLE_QUICK: Record<string, readonly string[]> = {
   POLICY_APPROVER: ["rulepacks"],
   MODEL_RISK: ["rulepacks", "calibrationpreview"],
   ACCESS_ADMIN: ["masters"],
-  COMPLIANCE: ["audit", "governance"],
+  COMPLIANCE: ["counterparties", "audit", "governance"],
   LIE: ["monitoringartifacts", "escrow"],
   LOAN_OPS: ["disbursement", "drawingpower"],
   TREASURY_OPS: ["icrcountry"],

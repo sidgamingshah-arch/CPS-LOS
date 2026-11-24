@@ -520,8 +520,10 @@ t("an explicit choice wins over the role default", nm("rm.user", ["RM"], {}, "mo
   t("quick access · RM: Deal Pipeline, Counterparties", eq(q(["RM"]), ["deals", "counterparties"]));
   t("quick access · credit officer: Deal Pipeline, Notings", eq(q(["CREDIT_OFFICER"]), ["deals", "notings"]));
   t("quick access · CAD ops: Deal Pipeline, CAD Checklist, Limits", eq(q(["CAD_OPS"]), ["deals", "cad", "limits"]));
-  t("quick access · compliance: its own desk (Audit Trail, AI Governance) ahead of the portfolio lane's",
-    eq(q(["COMPLIANCE"]).slice(0, 3), ["audit", "governance", "dashboard"]));
+  t("quick access · compliance: its own desk (Counterparties for KYC / screening, Audit Trail, AI Governance) ahead of the portfolio lane's",
+    eq(q(["COMPLIANCE"]).slice(0, 4), ["counterparties", "audit", "governance", "dashboard"]));
+  t("compliance holds Counterparties in scope (screening dispositions and the KYC sign-off are its acts)",
+    (RS.FALLBACK.COMPLIANCE.items ?? []).includes("counterparties"));
   t("quick access · rule-pack sign-off roles (no lane) get Rule Packs", eq(q(["POLICY_APPROVER"]), ["rulepacks"]) && eq(q(["MODEL_RISK"]), ["rulepacks", "calibrationpreview"]));
   t("quick access · a multi-role identity leads with its most senior role's work, not a minor desk it also holds",
     eq(q(["LIE", "TREASURY_OPS", "RM", "CREDIT_OFFICER"]).slice(0, 3), ["deals", "notings", "counterparties"]));

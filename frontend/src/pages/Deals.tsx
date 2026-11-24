@@ -243,11 +243,11 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
   };
 
   return (
-    <Modal wide title="+ New deal" sub="Facility, collateral and purpose. The deal opens in its Deal Workspace once created."
+    <Modal wide title="+ New deal" sub="Facility, collateral and purpose. The deal opens as soon as it is created."
       onClose={onClose}
       footer={<>
         <Button kind="subtle" onClick={onClose}>Cancel</Button>
-        {cps.length > 0 && <Button busy={busy} onClick={submit}>Create &amp; open workspace</Button>}
+        {cps.length > 0 && <Button busy={busy} onClick={submit}>Create &amp; open</Button>}
       </>}>
       {cps.length === 0 && !cpLoading ? (
         <Notice kind="warn" title="No counterparty yet">

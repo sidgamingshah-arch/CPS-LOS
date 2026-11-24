@@ -97,7 +97,7 @@ opened or closed keeps that choice), so the tree reads as nine headings, not 73 
 | Reports & Operations | **Portfolio MIS**, Ad-hoc Reports, Rating Transitions, Company Rating, RAROC Roll-ups, **Turnaround (TAT) Reports**, Workflow Tracker, Downstream Exports |
 | Administration | Jurisdictions & Rule Packs, Calibration Impact Preview, Master Data, Borrower Profile Policy, Model Builder, Formula Builder, Approval Rules, AI Governance, LLM Configuration, LLM Usage, Integration Hub, Notifications, Audit Trail |
 
-Role scope is unchanged except two stated corrections (owner defaults, reversible; each is a delta in
+Role scope is unchanged except three stated corrections (owner defaults, reversible; each is a delta in
 `frontend/e2e/fixtures/nav-baseline.json`):
 
 1. **Proposal Commentary** moves from the always-in-scope set to the credit roles' scope (Assess & Decide), with the RM
@@ -107,6 +107,8 @@ Role scope is unchanged except two stated corrections (owner defaults, reversibl
    had no list of cases at all: the pipeline is how a case worker finds a case. It is a read; originating stays refused
    to these roles by the server (ProtectedAction.ORIGINATE), and on the pipeline **+ New deal** is a gate that says why
    (Quick create is not offered to them).
+3. **Counterparties** joins the COMPLIANCE scope (and leads its quick access): screening dispositions and the CDD / KYC
+   sign-off are compliance's own acts — creator ≠ signer is enforced server-side — and they live on that screen.
 
 ### 2.3 Flows
 

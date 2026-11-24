@@ -75,9 +75,37 @@ function isProspect(c: any): boolean {
 function extractField(s: any, key: string): any {
   if (!s) return undefined;
   const fromFields = s.fields && typeof s.fields === "object" ? s.fields[key] : undefined;
-  const v = fromFields ?? s[key];
+  const raw = fromFields ?? s[key];
+  // The extractor states each field as {value, confidence, sourceLine}; the value is what the form takes.
+  const v = raw && typeof raw === "object" && !Array.isArray(raw) && "value" in raw ? raw.value : raw;
   return v === "" || v == null ? undefined : v;
 }
+/**
+ * A document's date as the ISO date the profile stores ("14 March 2011", "14/03/2011", "2011-03-14" → "2011-03-14");
+ * null when it does not read as a real calendar date — never a guessed one.
+ */
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+function toIsoDate(v: any): string | null {
+  if (v == null) return null;
+  const t = String(v).trim();
+  const iso = (y: number, m: number, d: number) => {
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d
+      ? `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` : null;
+  };
+  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(t);
+  if (m) return iso(+m[1], +m[2], +m[3]);
+  m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(t);          // day first, as Indian documents print it
+  if (m) return iso(+m[3], +m[2], +m[1]);
+  m = /^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)\.?,?\s+(\d{4})$/.exec(t);
+  if (m) { const mi = MONTHS.findIndex((x) => x.startsWith(m![2].toLowerCase().slice(0, 3))); return mi >= 0 ? iso(+m[3], mi + 1, +m[1]) : null; }
+  return null;
+}
+/** An identity field the form holds as text (never an object, whatever shape the extractor used). */
+const extractText = (s: any, key: string): string => {
+  const v = extractField(s, key);
+  return v == null || typeof v === "object" ? "" : String(v).trim();
+};
 
 /** Normalise the extractor's directors[] (array of strings or {name,designation,din}) to a name list of objects. */
 function extractDirectors(s: any): { name: string; designation?: string; din?: string }[] {
@@ -563,10 +591,10 @@ function CreateForm({ onClose, onDone }: {
       const s = mergeSuggestions(ok);
       setF((prev: any) => ({
         ...prev,
-        legalName: prev.legalName || extractField(s, "legalName") || "",
-        registrationNo: prev.registrationNo || extractField(s, "registrationNo") || "",
-        cin: prev.cin || extractField(s, "cin") || "",
-        gstin: prev.gstin || extractField(s, "gstin") || "",
+        legalName: prev.legalName || extractText(s, "legalName"),
+        registrationNo: prev.registrationNo || extractText(s, "registrationNo"),
+        cin: prev.cin || extractText(s, "cin"),
+        gstin: prev.gstin || extractText(s, "gstin"),
       }));
       setDetected(s);
       const n = ok.length;
@@ -1384,14 +1412,20 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
       // extractor can surface — map every one it recognises (advisory; never clobbers a typed value).
       for (const k of [
         "tan", "iec", "udyamRegistration", "dunsNumber",
-        "incorporationDate", "commencementDate", "registrationAuthority", "placeOfIncorporation",
-        "ownershipType", "listingStatus", "employeeCount",
+        "registrationAuthority", "placeOfIncorporation",
+        "ownershipType", "listingStatus",
         "website", "email", "phone",
         "natureOfBusiness", "industryCode",
         "auditorFirm",
       ]) {
         fillIfEmpty(k, extractField(s, k));
       }
+      // Dates go in as the ISO date the date fields and the server take; one that does not parse is left empty.
+      for (const k of ["incorporationDate", "commencementDate"]) fillIfEmpty(k, toIsoDate(extractField(s, k)));
+      // A count goes in as a number (documents print "1,240"); text that is not a whole number is left empty.
+      { const raw = extractField(s, "employeeCount");
+        const n = raw == null ? NaN : Number(String(raw).replace(/[,\s]/g, ""));
+        if (Number.isInteger(n) && n >= 0) fillIfEmpty("employeeCount", n); }
       fillIfEmpty("statutoryAuditorName", extractField(s, "statutoryAuditorName") ?? extractField(s, "statutoryAuditor"));
       // registeredAddress → an addresses[] row (append; skip if the same line1 already exists).
       const addr = extractField(s, "registeredAddress");

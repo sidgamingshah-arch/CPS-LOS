@@ -3,6 +3,10 @@
 One fictional borrower, taken from first contact to a booked, monitored loan in the live UI. Every
 document is a **specimen** marked as such; the company, people, banks and firms are invented.
 
+> **Click-by-click in the UI:** [`../DEMO-USER-MANUAL.md`](../DEMO-USER-MANUAL.md) walks this exact case through the
+> screens, persona by persona, and works both on a live stack and in the offline HTML copy of the app
+> (`offline/helix-demo-app.html`). `manual_walkthrough.mjs` proves it in both.
+
 **The deal:** ₹150 Cr term loan · 84 months · capex for a new 4,000-tonne forging line · secured on
 the Chakan plant (market value ₹225 Cr) · borrower revenue ₹684 Cr, EBITDA ₹134 Cr.
 
