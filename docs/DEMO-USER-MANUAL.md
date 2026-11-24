@@ -185,8 +185,8 @@ the same; the drafted text and the extracted values then come from the model. Th
 
 ### Step 17 — Work the CAD checklist · `cad.maker`
 1. **CAD Checklist** → **+ Open case** → **Case type** New sanction → **Open case**. Expect the documentation
-   checklist for a term loan secured on property (sanction letter, mortgage, title search, valuation, CERSAI,
-   insurance assignment, …).
+   checklist for a term loan secured on property — eight items (sanction letter, mortgage, title search,
+   valuation, CERSAI, insurance assignment, …).
 2. **Comply…** each item with its DMS evidence reference (e.g. `DMS/KESTREL/2026/001`) → **Mark complied**.
 3. Try **Complete checklist**: it is refused — *cad.maker complied checklist items and cannot also complete the
    case (maker-checker)*.
@@ -228,8 +228,9 @@ the same; the drafted text and the extracted values then come from the model. Th
 ## 7. Close
 
 ### Step 23 — The audit trail · `compliance.officer`
-1. **Quick access → Audit Trail**, filtered to the deal. Expect every act on the case, each stamped **HUMAN**,
-   **AI** or **SYSTEM**, with the person's name.
+1. **Quick access → Audit Trail** (tab **All services**). Type the deal's reference (`HLX-2026-…`, in the case
+   head) into **Counterparty / text** → **Apply filters**. Expect every act on the case, across the services,
+   each stamped **HUMAN**, **AI** or **SYSTEM** with the person's name — from the onboarding to the release.
 
 ### Then explore
 Sign in as `demo.user` and open anything: **Deal Pipeline**, **Portfolio Dashboard**, **Portfolio MIS**,

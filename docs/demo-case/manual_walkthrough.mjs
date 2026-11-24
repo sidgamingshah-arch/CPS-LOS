@@ -93,7 +93,7 @@ async function signIn(actor) {
     await page.click('.topbar-actor button:has-text("Logout")').catch(() => {});
     await page.waitForSelector('button:has-text("Sign in")', { timeout: 20000 });
   } else {
-    await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await page.goto(APP ? BASE : `${BASE}/`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('button:has-text("Sign in")', { timeout: 30000 });
   }
   await page.selectOption("select", actor);
@@ -146,26 +146,35 @@ async function bodyText() { return (await page.locator(".content").innerText().c
 
 /** A Card by its title. */
 const card = (title) => page.locator(".card, .panel").filter({ has: page.locator(":scope > div h3, :scope > .panel-head .panel-title", { hasText: title }) }).last();
-/** Confirm every row of a card one by one ("Confirm…" → the dialog's confirm), waiting for each to leave the queue. */
+/**
+ * How many of `loc` are on screen once the page has settled: the network quiet, then the same count twice
+ * (a list that is reloading after an action briefly holds none, which must not read as "all done").
+ */
+async function stableCount(loc) {
+  for (let i = 0; i < 12; i++) {
+    await settle(400);
+    const a = await loc.count();
+    await page.waitForTimeout(700);
+    const b = await loc.count();
+    if (a === b) return b;
+  }
+  return loc.count();
+}
+/** Confirm every row of a card one by one ("Confirm…" → the dialog's confirm). */
 async function confirmAll(cardTitle, dialogButton, doneToast) {
-  const c = card(cardTitle);
+  const btns = () => card(cardTitle).getByRole("button", { name: "Confirm…" });
   let done = 0;
   for (let guard = 0; guard < 20; guard++) {
-    const btns = c.getByRole("button", { name: "Confirm…" });
-    const before = await btns.count();
-    if (!before) break;
-    await btns.first().click();
+    if (!(await stableCount(btns()))) break;
+    await btns().first().click();
     const d = page.locator('[role="dialog"]');
     await d.waitFor();
     await d.getByRole("button", { name: dialogButton }).click();
     await toast(doneToast, 30000);
-    await page.waitForFunction(([title, n]) => {
-      const cardEl = [...document.querySelectorAll(".card, .panel")].reverse().find((x) => (x.querySelector(":scope > .panel-head .panel-title") || x.querySelector(":scope > div h3"))?.textContent?.includes(title));
-      return cardEl && [...cardEl.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Confirm…").length < n;
-    }, [cardTitle, before], { timeout: 20000 });
+    await d.waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
     done++;
   }
-  return { done, left: await c.getByRole("button", { name: "Confirm…" }).count() };
+  return { done, left: await stableCount(btns()) };
 }
 
 /* ------------------------------------------------------------------ the steps */
@@ -443,18 +452,16 @@ step(17, "Work the CAD checklist", "cad.maker", async () => {
   check("a CAD case opens with the documentation checklist for this product and security", /open/i.test(t), t);
   await settle(1500);
   let guard = 0;
+  const comply = () => page.getByRole("button", { name: "Comply…" });
   while (guard++ < 40) {
-    const b = page.getByRole("button", { name: "Comply…" }).first();
-    if (!(await b.count())) break;
-    await b.click();
+    if (!(await stableCount(comply()))) break;
+    await comply().first().click();
     const d = page.locator('[role="dialog"]');
     await d.waitFor();
     await field("Evidence reference (DMS)", d).fill(`DMS/KESTREL/2026/${String(guard).padStart(3, "0")}`);
     await d.getByRole("button", { name: "Mark complied" }).click();
     await toast(/Item marked complied/i, 30000);
-    await page.waitForFunction((n) => [...document.querySelectorAll(".content button")].filter((x) => x.textContent.trim() === "Comply…").length < n,
-      await page.getByRole("button", { name: "Comply…" }).count() + 1, { timeout: 15000 }).catch(() => {});
-    await settle(300);
+    await d.waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
   }
   check("every checklist item is marked complied with its DMS evidence reference", guard > 1, `${guard - 1} items`);
   state.cadItems = guard - 1;
@@ -506,24 +513,24 @@ step(19, "Clear the conditions precedent and request the first drawdown", "credi
   check("the CP register is seeded from CP_MASTER for this facility", /seed/i.test(t) && !/refus|error/i.test(t), t);
   await settle(1200);
   let n = 0;
+  const clearBtns = () => page.getByRole("button", { name: "Clear…" });
   while (n < 30) {
-    const b = page.getByRole("button", { name: "Clear…" }).first();
-    if (!(await b.count())) break;
-    await b.click();
+    if (!(await stableCount(clearBtns()))) break;
+    await clearBtns().first().click();
     const d = page.locator('[role="dialog"]');
     await d.waitFor();
     const sel = field("Evidence document", d);
     if (await sel.count() && await sel.evaluate((el) => el.tagName === "SELECT" && el.options.length > 1)) {
       await sel.selectOption({ index: 1 });
     } else {
-      const ref = d.locator("label.field").filter({ hasText: /evidence reference/i }).locator("input").first();
-      await ref.fill(`DMS/KESTREL/CP/${String(++n).padStart(2, "0")}`);
+      await d.locator("label.field").filter({ hasText: /evidence reference/i }).locator("input").first().fill(`DMS/KESTREL/CP/${String(n + 1).padStart(2, "0")}`);
     }
     await d.getByRole("button", { name: "Clear condition" }).click();
     await toast(/cleared/i, 30000);
+    await d.waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
     n++;
-    await settle(500);
   }
+  state.cpsCleared = n;
   await settle(800);
   const body = await bodyText();
   check("every mandatory condition is cleared; the drawdown gate opens", /GATE OPEN/i.test(body), (body.match(/GATE [A-Z]+[^\n]{0,40}/) || [""])[0]);
@@ -570,14 +577,12 @@ step(22, "Monitor: assess the Q1 compliance certificate", "credit.officer", asyn
 });
 
 step(23, "Close: the audit trail", "compliance.officer", async () => {
-  await open("audit", null, `?filter=${encodeURIComponent(`subject:${state.dealRef}`)}`);
+  await open("audit");
+  await field("Counterparty / text").fill(state.dealRef);
+  await click("Apply filters");
   await settle(1500);
-  let body = await bodyText();
-  if (!body.includes(state.dealRef)) {
-    const search = page.locator(".content input[type=search], .content input[placeholder*=earch]").first();
-    if (await search.count()) { await search.fill(state.dealRef); await settle(1200); body = await bodyText(); }
-  }
-  check("every act on the case is on the trail, each stamped HUMAN, AI or SYSTEM", body.includes(state.dealRef) && /HUMAN/.test(body) && /SYSTEM|AI/.test(body));
+  const body = await bodyText();
+  check("every act on the case is on the trail (all services), each stamped HUMAN, AI or SYSTEM", body.includes(state.dealRef) && /HUMAN/.test(body) && /SYSTEM|AI/.test(body));
   await shot("23-audit");
 });
 
@@ -598,6 +603,15 @@ step(24, "Explore (read-only): the book and the other screens", "demo.user", asy
 browser = await chromium.launch();
 context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 if (RECORD) attachRecorder(context);
+// Against the offline copy nothing may reach a network: every request that leaves the page is aborted and counted.
+const leaked = [];
+// (Web fonts are the one exception: the page asks Google Fonts for Inter / JetBrains Mono and falls back to system
+// fonts when it cannot reach them — no data is involved.)
+if (APP) await context.route(/^https?:\/\//, (route) => {
+  const u = route.request().url();
+  if (!/^https:\/\/fonts\.(googleapis|gstatic)\.com\//.test(u)) leaked.push(u);
+  return route.abort();
+});
 page = await context.newPage();
 const pageErrors = [];
 page.on("pageerror", (e) => pageErrors.push(`${current}: ${String(e?.message || e)}`));
@@ -624,6 +638,12 @@ if (RECORD) {
   console.log(`recorded ${events.length} responses → ${RECORD}`);
 }
 if (pageErrors.length) console.log(`page errors: ${pageErrors.slice(0, 5).join(" | ")}`);
+if (APP) {
+  current = "offline";
+  const misses = await page.evaluate(() => window.__helixMisses || []).catch(() => []);
+  console.log(`offline copy: ${misses.length} request(s) the recording did not hold${misses.length ? ` — ${[...new Set(misses)].slice(0, 12).join(" | ")}` : ""}`);
+  check("no request left the offline copy (everything answered from the file)", leaked.length === 0, leaked.slice(0, 5).join(" | "));
+}
 console.log(`\nmanual walkthrough: ${pass} passed, ${fail} failed`);
 fs.writeFileSync(path.join(HERE, ".walkthrough-report.json"), JSON.stringify({ pass, fail, results, state, pageErrors }, null, 1));
 await browser.close();
