@@ -11,7 +11,9 @@ import { useAsync } from "../ui";
 export default function PostureChip() {
   // ui-contract: allow optional-read — a missing posture simply hides the chip
   const { data } = useAsync(() => governance.posture("decision").catch(() => null), []);
-  if (!data) return null;
+  // The shipped, normal posture (fail-closed) needs no chip on every user's screen; only a fail-open
+  // posture — a directory outage would ALLOW actions — is worth a warning beside "Signed in as".
+  if (!data || data.failClosed) return null;
   return (
     <span className={`badge nowrap posture-chip ${data.failClosed ? "info" : "warn"}`}
       title={`RBAC directory-outage posture reported by ${data.service || "decision-service"}: `

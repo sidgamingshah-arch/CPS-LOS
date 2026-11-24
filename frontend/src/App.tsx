@@ -14,7 +14,7 @@ import {
   CASE_WIDE, isHubKey, isStageKey, journeyOf, stageLabel, stageHubKey, stageOf, type StageKey,
 } from "./screens";
 import {
-  Toast, GovernanceStrip, ConfirmHost, PageHeader, RequireDeal,
+  Toast, ConfirmHost, PageHeader, RequireDeal,
   EmptyState, NavLink, Badge, Button, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg,
 } from "./ui";
 import { useCaseState } from "./case-state";
@@ -1019,7 +1019,6 @@ function InternalApp() {
         <aside className="sidebar" id="app-sidebar" ref={sidebarRef}>
           <div className="brand">
             <div className="logo">Heli<span>x</span></div>
-            <div className="tag">Governed AI for Wholesale Credit</div>
             <button
               className="rail-toggle"
               onClick={() => setRailCollapsed((r) => !r)}
@@ -1113,21 +1112,6 @@ function InternalApp() {
                 <span className="topsearch-label">Search screens, counterparties, deals…</span>
                 <kbd>⌘K</kbd>
               </button>
-              {/* The compact governance triad (CLAUDE.md chrome). Same lane classes and titles as
-                  AiBadge / HumanBadge / DeterministicBadge; the second half of each label drops
-                  below 1500 px so the topbar stays one row, and the whole triad hides ≤ 640 px
-                  where the GovernanceStrip and the page lanes carry it. */}
-              <div className="gov-chips topbar-triad" aria-label="Governance">
-                <span className="gov-badge ai" data-lane="ai" title="AI where it helps — AI-generated output is advisory and non-binding">
-                  <span className="gdot" aria-hidden="true" />AI<span className="triad-long"> · ADVISORY</span>
-                </span>
-                <span className="gov-badge human" data-lane="human" title="Humans where regulation demands — a named accountable human gates every decision">
-                  <span className="gdot" aria-hidden="true" />HUMAN<span className="triad-long">-GATED</span>
-                </span>
-                <span className="gov-badge det" data-lane="det" title="Deterministic figures throughout — AI never produces a figure of record">
-                  <span className="gdot" aria-hidden="true" />DETERMINISTIC<span className="triad-long"> FIGURES</span>
-                </span>
-              </div>
               <NotificationBell />
               <div className="topbar-actor" title={`Verified identity from your login token — drives every SoD check${roles.length ? ` · roles: ${roles.join(", ")}` : ""}`}>
                 <span className="ta-label">Signed in as</span>
@@ -1143,12 +1127,10 @@ function InternalApp() {
               </div>
             </div>
           </header>
-          {/* The demo banner sits above the governance strip; on a phone both share one row (styles.css
-              .shell-strips) so the ≤ 120 px chrome budget holds. */}
-          <div className="shell-strips">
-            <DemoBanner />
-            <GovernanceStrip />
-          </div>
+          {/* The shell carries no product slogans (docs/NAV-REDESIGN.md §2.4): what AI drafted, what a human
+              gated and which figure is of record is shown on the output itself. The one line above the page is
+              the DEMO ENVIRONMENT banner, which renders nothing under the bank's identity provider. */}
+          <DemoBanner />
           <div className="content" data-view={view} data-case-state={caseActive ? "on" : undefined}>
             {renderView()}
           </div>

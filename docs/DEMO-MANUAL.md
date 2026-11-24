@@ -1,7 +1,7 @@
 # Helix — quick demo manual (live AI)
 
 **Helix is governed AI for wholesale credit: AI where it helps, humans where regulation demands, deterministic figures throughout.**
-Every screen carries three chips top-right (purple **AI · ADVISORY**, green **HUMAN-GATED**, blue **DETERMINISTIC FIGURES** — shortened to AI / HUMAN / DETERMINISTIC on narrower screens). The demo's job is to show all three working together, with a live model. Navigation follows the credit lifecycle, in nine groups: Overview · Counterparties · Origination · Credit Analysis · Credit Decision · Documentation & Disbursement · Monitoring · Reports & Operations · Administration. The deal you pick stays active on every deal screen, and the URL (`#/<screen>/<deal>`) can be shared.
+The screens carry no product slogans: governance shows on the outputs themselves — an AI-drafted output is badged as such, a figure of record an overlay left alone is tagged **UNCHANGED** / **PRESERVED**, and every human gate shows its reason before the click. The demo's job is to show all three working together, with a live model. Navigation follows the credit lifecycle, in nine groups: Overview · Counterparties · Origination · Credit Analysis · Credit Decision · Documentation & Disbursement · Monitoring · Reports & Operations · Administration. The deal you pick stays active on every deal screen, and the URL (`#/<screen>/<deal>`) can be shared.
 
 **Screen names changed in the redesign**, if you know the older build:
 - **Document Intelligence** was *Doc Intelligence*.

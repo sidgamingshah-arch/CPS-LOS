@@ -12,9 +12,9 @@
  *     F2 url-hash          the URL hash is #/<view>[/<deal>] (the deal for deal- and record-scoped screens)
  *     F3 chrome-height     ≤ 120 px of chrome above .content at 390 px (§1.8 / critic 31 i)
  *     F4 topbar-one-row    the topbar is a single row at ≥ 1280 px
- *     F5 shell-overflow    topbar and governance strip fit the viewport (the strip's own content too:
- *                          scrollWidth ≤ clientWidth, so no promise is clipped behind a hidden scroll)
- *     F6 shell-marks       no .badge.err / .badge.ai in the chrome (the triad is allow-listed), and on
+ *     F5 shell-overflow    the topbar and the DEMO banner fit the viewport (scrollWidth ≤ clientWidth)
+ *     F6 shell-marks       no .badge.err / .badge.ai / .gov-badge.ai in the chrome (the shell carries no
+ *                          product slogans — docs/NAV-REDESIGN.md §2.4), and on
  *                          provider=none no AI-purple Credit Intel launcher / dock header (class-based
  *                          tints a badge check cannot see)
  *     F7 deal-chip         no topbar deal chip while a .deal-bar is on screen (critic 13)
@@ -141,8 +141,8 @@ function srcFileOf(url) {
 const isFoundation = (file) => !!file && FOUNDATION_FILES.has(file);
 /**
  * → {owner: "foundation" | "page" | "unknown", file?, why}. Order:
- *  1. "[ui-contract] …" — a primitive reporting its own MISUSE (e.g. PageHeader variant="banner" off
- *     the allow-list): the calling page is at fault, even though ui.tsx logged it.
+ *  1. "[ui-contract] …" — a primitive reporting its own MISUSE: the calling page is at fault, even though
+ *     ui.tsx logged it.
  *  2. a React warning naming its component ("Check the render method of `X`" / "… using <X>"):
  *     X's frame in the component stack, else the file that defines X (ambiguous names → unknown).
  *  3. otherwise the /src/ frames of the stack (and the console location): only foundation frames →
@@ -376,9 +376,9 @@ for (const width of WIDTHS) {
           const headers = content ? q(".page-header", content) : [];
           const chrome = (sel) => q(sel).filter((el) => !content?.contains(el));
           const topbar = document.querySelector(".topbar");
-          const strip = document.querySelector(".gov-strip");
+          const strip = document.querySelector(".demo-banner");
           const tb = topbar?.getBoundingClientRect();
-          const rowItems = topbar ? q(".hamburger, .crumbs, .deal-chip, .topsearch, .topbar-triad, .notif-bell, .topbar-actor", topbar).filter(vis) : [];
+          const rowItems = topbar ? q(".hamburger, .crumbs, .deal-chip, .topsearch, .notif-bell, .topbar-actor", topbar).filter(vis) : [];
           // One row = every visible topbar item crosses a common horizontal line.
           const rects = rowItems.map((e) => e.getBoundingClientRect());
           const oneRow = rects.length === 0 || Math.max(...rects.map((r) => r.top)) < Math.min(...rects.map((r) => r.bottom));
@@ -392,7 +392,7 @@ for (const width of WIDTHS) {
             topbarRows: oneRow ? 1 : 2,
             shellOverflow: [topbar, strip].filter(Boolean).map((el) => ({ cls: el.className, sw: el.scrollWidth, cw: el.clientWidth, right: Math.round(el.getBoundingClientRect().right) }))
               .filter((x) => x.right > innerWidth + 1 || x.sw > x.cw + 1),
-            chromeMarks: chrome(".badge.err, .badge.ai").length + chrome(".gov-badge.ai").filter((e) => !e.closest(".topbar-triad")).length,
+            chromeMarks: chrome(".badge.err, .badge.ai").length + chrome(".gov-badge.ai").length,
             // The AI colour as the browser resolves it, compared with the launcher / dock header.
             aiTintedShell: (() => {
               if (!providerNone) return [];
@@ -631,7 +631,7 @@ for (const width of WIDTHS) {
               if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) continue;
               const hit = document.elementFromPoint(cx, cy);
               if (hit && hit !== el && !el.contains(hit)) {
-                const shell = hit.closest(".copilot-fab, .copilot-dock, .topbar, .gov-strip, .toast");
+                const shell = hit.closest(".copilot-fab, .copilot-dock, .topbar, .demo-banner, .toast");
                 (shell ? out.coveredByShell : out.covered).push(`${label(el)} under ${hit.className || hit.tagName}`);
               }
             }

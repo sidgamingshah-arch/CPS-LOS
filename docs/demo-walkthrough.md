@@ -418,5 +418,5 @@ FY2026 projected revenue: INR 4,900,000,000; projected EBITDA: INR 910,000,000.
   clean way to show the external surface without exposing anything internal.
 - If a showcase screen looks empty, the seed didn't run — re-run `python3 scripts/seed_demo_data.py`
   and confirm it prints the five showcase names.
-- Governance chips (AI · ADVISORY / HUMAN-GATED / DETERMINISTIC / RBAC) sit top-right on every
-  screen — point at them once and let them reinforce the story.
+- The chrome carries no governance slogans; point at the governance where it acts — an AI-drafted
+  output's badge, an UNCHANGED tag beside a figure of record, a gate's stated reason.

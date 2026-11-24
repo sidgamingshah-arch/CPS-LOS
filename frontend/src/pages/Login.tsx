@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { auth, security, setAuthToken, type SecurityMode } from "../api";
 import { beginOidcLogin, completeOidcLogin, isOidcCallback } from "../oidc";
 import { ACTORS } from "../app-context";
-import { Button, Field, GovernanceStrip, Select } from "../ui";
+import { Button, Field, Select } from "../ui";
 
 const DEMO_PASSWORD = "Helix@2026";
 
@@ -95,7 +95,6 @@ export default function Login({ onLogin }: { onLogin: (token: string, actor: str
       <div className="stack w-100" style={{ maxWidth: 420 }}>
         <div className="portal-head">
           <div className="portal-brand">Heli<span>x</span></div>
-          <div className="portal-tag">Governed AI for Wholesale Credit</div>
         </div>
 
         <div className="portal-card">
@@ -130,8 +129,6 @@ export default function Login({ onLogin }: { onLogin: (token: string, actor: str
             </form>
           )}
         </div>
-
-        <GovernanceStrip />
       </div>
     </div>
   );

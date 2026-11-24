@@ -5,7 +5,7 @@ import { useCodes } from "./code-values";
 import {
   useApp, canOpen, cannotOpenReason, buildHash, routeFor, type NavOpts,
 } from "./app-context";
-import { screenMeta, BANNER_SCREENS, isSyndicatedDeal, SANCTIONED_LABEL, SYNDICATED_LABEL } from "./screens";
+import { screenMeta, isSyndicatedDeal, SANCTIONED_LABEL, SYNDICATED_LABEL } from "./screens";
 import { counterparty as counterpartyApi, fmt, origination, syndication } from "./api";
 import {
   INCREMENTAL_NOT_STATED, caseRating, existingExposure, invalidateCaseHeader, proposedExposure, useCaseHeader, validityText,
@@ -325,9 +325,8 @@ export function Toast({ msg, onClose }: { msg: ToastMsg | null; onClose: () => v
 }
 
 /* ---- Governance design language ----
-   The product's spine: AI where it helps · Humans where regulation demands ·
-   Deterministic figures throughout. These badges are used consistently wherever an
-   action is AI-generated, human-gated, or a deterministic figure that AI never touches. */
+   These badges mark an OUTPUT, where it is shown: AI-generated (advisory), human-gated, or a
+   deterministic figure that AI never touches. The shell carries no product slogans. */
 
 export function AiBadge({ label = "AI · ADVISORY" }: { label?: string }) {
   return <span className="gov-badge ai" data-lane="ai" title="AI-generated · advisory · non-binding"><span className="gdot" aria-hidden="true" />{label}</span>;
@@ -484,20 +483,6 @@ export function ProvenanceBadge({ modelDrafted, aiLabel = "AI · advisory", engi
   return <UnstatedBadge label="PROVENANCE NOT STATED" />;
 }
 
-/** The three-part governance promise, rendered as a slim strip (used in the app shell). */
-export function GovernanceStrip() {
-  return (
-    // On a phone the tails drop (styles.css) so the three promises fit one line without a hidden
-    // scroll: "AI · Humans · Deterministic figures" (each keeps its full sentence as a tooltip).
-    <div className="gov-strip">
-      <span title="AI where it helps"><b>AI</b><span className="gs-tail"> where it helps</span></span>
-      <span className="gsep" aria-hidden="true" />
-      <span title="Humans where regulation demands"><b>Humans</b><span className="gs-tail"> where regulation demands</span></span>
-      <span className="gsep" aria-hidden="true" />
-      <span title="Deterministic figures throughout"><b>Deterministic figures</b><span className="gs-tail"> throughout</span></span>
-    </div>
-  );
-}
 
 const ADVISORY_LANE_LABEL: Record<Lane, string> = {
   ai: "AI · ADVISORY", det: "DETERMINISTIC · ADVISORY", human: "HUMAN-AUTHORED · ADVISORY", source: "SOURCE · ADVISORY",
@@ -3896,13 +3881,7 @@ export function RequireCounterparty({ children, title, sub }: {
 /* ---------------------------------------------------------------- page shell */
 
 const LANE_ORDER: Lane[] = ["ai", "human", "det", "source"];
-const LANE_DEFAULT_LABEL: Record<Lane, string> = { ai: "AI · ADVISORY", human: "HUMAN-GATED", det: "DETERMINISTIC", source: "SOURCE FEEDS" };
 
-/**
- * The page's AI lane chip (critic correction 20): AI · ADVISORY only when a provider is live;
- * MODEL-CAPABLE · NO PROVIDER on provider=none; AI · OFF when the capability is switched off.
- * The two neutral states never use the AI colour.
- */
 /**
  * True only when ctx.llmProvider names a LIVE provider (not "none", not unreadable, not loading).
  * The one test every AI-coloured shell element uses (PageHeader AI lane, Credit Intel launcher),
@@ -3912,27 +3891,28 @@ export function providerIsLive(llmProvider: string | null | undefined): boolean 
   return typeof llmProvider === "string" && !!llmProvider && llmProvider.toLowerCase() !== "none";
 }
 
-function AiLaneChip({ capability, label }: { capability?: string; label?: string }) {
-  const { aiEnabled, llmProvider } = useApp();
-  if (capability && aiEnabled[capability] === false) {
-    return <span className="gov-badge unstated lane-off" data-lane="ai-off" title={`AI capability ${capability} is switched off — see AI Governance`}>AI · OFF</span>;
-  }
-  if (llmProvider === undefined) {
-    return <span className="gov-badge unstated" data-lane="ai-capable" title="Reading the model provider…">MODEL-CAPABLE</span>;
-  }
-  if (llmProvider === null) {
-    return <span className="gov-badge unstated" data-lane="ai-capable" title="The model provider could not be read">MODEL-CAPABLE · PROVIDER UNKNOWN</span>;
-  }
-  if (!providerIsLive(llmProvider)) {
-    return <span className="gov-badge unstated" data-lane="ai-capable" title="No model provider is configured — every capability runs its deterministic built-in path">MODEL-CAPABLE · NO PROVIDER</span>;
-  }
-  // ui-contract: allow ai-badge — a live provider is configured and the capability is on
-  return <AiBadge label={label ?? LANE_DEFAULT_LABEL.ai} />;
+/**
+ * The one page-level AI state worth a word on screen: the page's AI capability is switched OFF on AI Governance,
+ * so its suggestions are unavailable. Every other state needs no page chip — each AI output says what produced it
+ * where it is shown (ProvenanceBadge / GovFlow), and the shell no longer advertises the lanes.
+ */
+function AiOffStatus({ capability }: { capability?: string }) {
+  const { aiEnabled } = useApp();
+  if (!capability || aiEnabled[capability] !== false) return null;
+  return (
+    <span className="badge neutral nowrap" data-lane="ai-off" title={`The ${capability} capability is switched off on AI Governance`}>
+      AI suggestions off
+    </span>
+  );
 }
 
 export type PageHeaderProps = {
-  /** The governance lanes the page carries (contract §1.4), rendered in canonical order. */
+  /**
+   * The governance lanes the page carries (contract §1.4). Recorded on the header as `data-lanes` (canonical
+   * order) — not drawn as chips: the provenance a user needs is on each output itself.
+   */
   lanes: Lane[];
+  /** Kept for the call sites; no longer drawn. */
   laneLabels?: Partial<Record<Lane, string>>;
   /** The capability the AI lane reflects (defaults to the registry's aiCapability). */
   aiCapability?: string;
@@ -3949,10 +3929,8 @@ export type PageHeaderProps = {
   cpFilter?: (c: any) => boolean;
   /** At most two default-kind Buttons; the rest ghost/subtle. */
   actions?: React.ReactNode;
-  /** Status chips beside the lanes. */
+  /** Status chips under the purpose. */
   status?: React.ReactNode;
-  /** "banner" (dark hero) only on risklab, pricinglab and cockpit. */
-  variant?: "standard" | "banner";
 };
 
 /**
@@ -3960,34 +3938,23 @@ export type PageHeaderProps = {
  * default to the screen registry, so a page that passes nothing still reads its own name.
  */
 export function PageHeader({
-  lanes, laneLabels, aiCapability, title, purpose, info, context, dealFilter, dealFilterLabel, cpFilter,
-  actions, status, variant = "standard",
+  lanes, aiCapability, title, purpose, info, context, dealFilter, dealFilterLabel, cpFilter, actions, status,
 }: PageHeaderProps) {
   const ctx = useApp();
   const meta = screenMeta(ctx.view);
-  const banner = variant === "banner";
-  useEffect(() => {
-    if (banner && !BANNER_SCREENS.has(ctx.view)) {
-      // eslint-disable-next-line no-console
-      console.error(`[ui-contract] PageHeader variant="banner" is reserved for risklab, pricinglab and cockpit (got "${ctx.view}")`);
-    }
-  }, [banner, ctx.view]);
   const t = title ?? meta?.label ?? "";
   const p = purpose ?? meta?.purpose;
   const inf = info ?? meta?.info;
   const cap = aiCapability ?? meta?.aiCapability;
   const laneSet = new Set(lanes.map((l) => normLane(l as LaneProp) as Lane));
-  const chips = LANE_ORDER.filter((l) => laneSet.has(l)).map((l) => (
-    l === "ai"
-      ? <AiLaneChip key="ai" capability={cap} label={laneLabels?.ai} />
-      : <LaneBadge key={l} lane={l} label={laneLabels?.[l] ?? LANE_DEFAULT_LABEL[l]} />
-  ));
+  const laneData = LANE_ORDER.filter((l) => laneSet.has(l)).join(" ");
+  const aiOff = laneSet.has("ai") ? <AiOffStatus capability={cap} /> : null;
   let contextNode: React.ReactNode = null;
   if (context === "deal") contextNode = <DealContextBar filter={dealFilter} filterLabel={dealFilterLabel} />;
   else if (context === "counterparty") contextNode = <CounterpartyContextBar filter={cpFilter} />;
   else if (context && context !== "none") contextNode = context;
   return (
-    <header className={`page-header${banner ? " banner" : ""}`} data-view={ctx.view}>
+    <header className="page-header" data-view={ctx.view} data-lanes={laneData || undefined}>
       <div className="ph-top">
         <div className="ph-titles">
           <h1 className="page-title">{t}</h1>
@@ -3996,9 +3963,9 @@ export function PageHeader({
         {actions && <div className="ph-actions">{actions}</div>}
       </div>
       {p && <div className="ph-purpose">{p}</div>}
-      {(chips.length > 0 || status) && (
+      {(aiOff || status) && (
         <div className="ph-meta">
-          {chips.length > 0 && <div className="ph-lanes">{chips}</div>}
+          {aiOff}
           {status && <div className="ph-status">{status}</div>}
         </div>
       )}

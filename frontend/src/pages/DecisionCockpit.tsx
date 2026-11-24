@@ -53,7 +53,7 @@ export default function DecisionCockpit() {
 
   return (
     <div className="grid dc-page">
-      <PageHeader variant="banner" context="deal" lanes={["ai", "human", "det"]} aiCapability="commentary"
+      <PageHeader context="deal" lanes={["ai", "human", "det"]} aiCapability="commentary"
         status={ref ? (
           <>
             {decA.loading && !d ? null

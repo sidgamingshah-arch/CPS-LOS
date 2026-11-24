@@ -13,10 +13,11 @@ frontend behind a Spring Cloud Gateway. The product thesis is the spine of every
 
 > **AI where it helps. Humans where regulation demands. Deterministic figures throughout.**
 
-That triad shows up in the chrome itself (governance chips top-right on every screen, the promise
-strip beneath the topbar, the AI-ADVISORY ↔ AUTHORITATIVE-UNCHANGED split on Risk Lab, the
-PRICING-OF-RECORD-PRESERVED tag on Pricing Lab, AI→Human flow badges on the suggest-confirm
-screens). See `README.md`, `docs/ARCHITECTURE.md`, `docs/FEATURE-COVERAGE.md`,
+That triad shows on the outputs themselves, never as slogans in the chrome (the app runs inside a bank,
+it is not a pitch — `docs/NAV-REDESIGN.md` §2.4): the AI-ADVISORY ↔ AUTHORITATIVE-UNCHANGED split on Risk
+Lab, the PRICING-OF-RECORD-PRESERVED tag on Pricing Lab, provenance badges on AI-drafted output and AI→Human
+flow badges on the suggest-confirm screens. The shell has no topbar triad, promise strip, tagline or dark
+banner header. See `README.md`, `docs/ARCHITECTURE.md`, `docs/FEATURE-COVERAGE.md`,
 `docs/INTEGRATIONS.md`. Pitch artefacts live in `docs/` (see "Pitch & demo assets" below).
 
 ## Build · run · test
@@ -305,21 +306,20 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
 The "AI / Human / Deterministic" thesis is built into the UI, not just narrated over it.
 When adding a new screen, reuse these primitives from `frontend/src/ui.tsx`:
 
-- `AiBadge` · `HumanBadge` · `DeterministicBadge` — colour-coded chips that appear in the
-  topbar on every screen (purple / green / blue), and inline wherever an output is AI-drafted,
-  human-gated, or a deterministic figure.
+- `AiBadge` · `HumanBadge` · `DeterministicBadge` — colour-coded chips (purple / green / blue) shown
+  inline on an output that is AI-drafted, human-gated, or a deterministic figure. Never in the shell.
 - `Unchanged` — green-dashed `● UNCHANGED` / `PRESERVED` tag for an authoritative figure an
   AI overlay left untouched (the visual proof that the e2e's "unchanged" assertion is true).
-- `GovernanceStrip` — the slim three-part promise under the topbar. App-shell only; don't
-  duplicate.
 - `GovSplit` — the signature left/right frame: **AI · ADVISORY** on the left, an arrow, and
   **AUTHORITATIVE · UNCHANGED** on the right. Risk Lab uses it (advisory RAG band beside the
   authoritative grade); reuse it whenever an AI output should sit next to an unchanged
   source-of-record value.
 - `GovFlow({ai, human, note})` — an inline "AI EXTRACTS → HUMAN CONFIRMS" flow badge for
   suggest/confirm screens (Document Intelligence / Document Generation / Proposal Commentary).
-- `gov-banner` (CSS class) — a dark hero banner with the one-line governance message
-  for a screen (used at the top of Risk Lab and Pricing Lab). Use sparingly — one per page.
+- **No slogans at the top of a screen.** `PageHeader` records its `lanes` as `data-lanes` and draws no
+  lane chips (it shows only "AI suggestions off" when the page's capability is switched off); the dark
+  `gov-banner` header is retired (lint `no-gov-banner`). The RBAC posture chip shows only a fail-open
+  posture, and the DEMO ENVIRONMENT banner renders nothing under the bank's identity provider.
 
 **The UI contract (`docs/UI-CONTRACT.md`) is binding for every screen** and is enforced, not just
 documented: `node frontend/scripts/ui-contract-lint.mjs --strict <files>` (no raw tables / native dialogs

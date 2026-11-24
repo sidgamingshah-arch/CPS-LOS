@@ -456,8 +456,6 @@ export function groupOf(key: string | undefined | null): string | undefined {
   return screenMeta(key)?.group;
 }
 
-/** The three screens allowed the dark banner header variant (contract §1.7). */
-export const BANNER_SCREENS: ReadonlySet<string> = new Set(["risklab", "pricinglab", "cockpit"]);
 
 /* ---------------------------------------------------------------- subject types */
 

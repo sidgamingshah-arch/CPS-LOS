@@ -148,7 +148,7 @@ export default function PricingLab() {
 
   return (
     <div className="grid">
-      <PageHeader variant="banner" context="deal" lanes={["ai", "human", "det"]} aiCapability="pricing-optimiser"
+      <PageHeader context="deal" lanes={["ai", "human", "det"]} aiCapability="pricing-optimiser"
         laneLabels={{ human: "CONCESSIONS · L1 → L2", det: "RAROC ENGINE · OF RECORD" }}
         actions={<NavLink to="creditproposal" kind="chip">Credit Proposal →</NavLink>} />
       {lookupError && focusExc && (

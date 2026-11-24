@@ -242,7 +242,7 @@ const BANNED_CLASSES = new Map([
   ["doc-preview", "use DocumentFrame"],
   ["helix-doc-preview", "use DocumentFrame"],
   ["statgrid", "use <StatGrid>"],
-  ["gov-banner", "use PageHeader (variant='banner' only on risklab / pricinglab / cockpit)"],
+  ["gov-banner", "use PageHeader (the dark banner header is retired: no slogans at the top of a screen)"],
   ["gate", "use <Notice kind=\"gate\">"],
   ...["ipnote-note", "scf-note", "asr-note", "ih-note", "srm-note", "escrow-note", "noting-note",
       "mon-artifact-note", "perf-gate", "exec-gate"].map((c) => [c, "use <Notice>"]),

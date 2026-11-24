@@ -1,6 +1,6 @@
 {
-  "_about": "nav-redesign (docs/NAV-REDESIGN.md): the sidebar offers + New deal to originating roles, Quick access per lane and role, a Case section that with no case open names the recent cases and the way to one (never five stage links to a 'pick a deal' screen), and All screens collapsed unless the open screen lives there; a Deals row, a new deal and a recent case open the case at its ACTIVE stage (case rules), the jump replacing the history entry; the pipeline humanises facility types; the FIELD_ACCESS configuration-only note moved from My Workspace to its master type. Paths are relative to frontend/src. Live half: e2e/case_nav.mjs sections personas + opencase, e2e/ui_contract_sweep.mjs C5 / M1 (deltas add / remove), e2e/ui_chains.mjs (Deals row → the case).",
-  "min": 14,
+  "_about": "nav-redesign (docs/NAV-REDESIGN.md): the sidebar offers + New deal to originating roles, Quick access per lane and role, a Case section that with no case open names the recent cases and the way to one (never five stage links to a 'pick a deal' screen), and All screens collapsed unless the open screen lives there; a Deals row, a new deal and a recent case open the case at its ACTIVE stage (case rules), the jump replacing the history entry; the pipeline humanises facility types; the FIELD_ACCESS configuration-only note moved from My Workspace to its master type. Paths are relative to frontend/src. Live half: e2e/case_nav.mjs sections personas + opencase, e2e/ui_contract_sweep.mjs C5 / M1 (deltas add / remove), e2e/ui_chains.mjs (Deals row → the case). Chrome (NAV-REDESIGN §2.4): the shell carries no product slogans — no topbar AI / HUMAN / DETERMINISTIC triad, no promise strip, no tagline, no dark banner header; a page header records its lanes as data-lanes and shows only the AI capability's OFF state; the RBAC posture chip shows only a fail-open posture.",
+  "min": 18,
   "required": [
     [
       "App.tsx",
@@ -121,6 +121,26 @@
       "screens.ts",
       "  \"Overview\",\n  \"Counterparties\",\n  \"Origination\",\n  \"Credit Analysis\",\n  \"Credit Decision\",",
       "the index reads as the credit lifecycle (nine groups)"
+    ],
+    [
+      "ui.tsx",
+      "<header className=\"page-header\" data-view={ctx.view} data-lanes={laneData || undefined}>",
+      "a page header records its lanes as data, not chips"
+    ],
+    [
+      "ui.tsx",
+      "AI suggestions off",
+      "...and states only a switched-off AI capability"
+    ],
+    [
+      "pages/PostureChip.tsx",
+      "if (!data || data.failClosed) return null;",
+      "the RBAC posture chip shows only a fail-open posture"
+    ],
+    [
+      "App.tsx",
+      "The shell carries no product slogans",
+      "the shell states why the chrome is bare"
     ]
   ],
   "banned": [
@@ -163,6 +183,51 @@
       "pages/Deals.tsx",
       "onRowClick={(a) => ctx.nav(\"workspace\", a.reference)}",
       "a Deals row no longer always opens the Deal Workspace"
+    ],
+    [
+      "App.tsx",
+      "Governed AI for Wholesale Credit",
+      "no marketing tagline in the sidebar"
+    ],
+    [
+      "pages/Login.tsx",
+      "Governed AI for Wholesale Credit",
+      "no marketing tagline on the sign-in screen"
+    ],
+    [
+      "App.tsx",
+      "<GovernanceStrip",
+      "no promise strip under the topbar"
+    ],
+    [
+      "pages/Login.tsx",
+      "<GovernanceStrip",
+      "no promise strip on the sign-in screen"
+    ],
+    [
+      "App.tsx",
+      "topbar-triad",
+      "no AI / HUMAN / DETERMINISTIC triad in the topbar"
+    ],
+    [
+      "ui.tsx",
+      "AI where it helps",
+      "the slogan is gone from the primitives"
+    ],
+    [
+      "pages/RiskLab.tsx",
+      "variant=\"banner\"",
+      "no dark banner header on Risk Lab"
+    ],
+    [
+      "pages/PricingLab.tsx",
+      "variant=\"banner\"",
+      "no dark banner header on Pricing Lab"
+    ],
+    [
+      "pages/DecisionCockpit.tsx",
+      "variant=\"banner\"",
+      "no dark banner header on the Decision Cockpit"
     ]
   ]
 }

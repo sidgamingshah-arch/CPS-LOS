@@ -21,8 +21,9 @@ is called, and where a click lands.
 | 9 | **Developer caveats on the landing.** My Workspace tells business users that "Field-level visibility per role … the screens do not apply it yet, and server enforcement is not yet wired" and that "who may act is a hint, like a gate's pre-check". | RM / credit officer landings | Implementation notes read as product defects to the people the product is for. |
 | 10 | **Raw codes in the pipeline.** The Deals list shows `TERM_LOAN`, and its only row action is a repeated "Customer-360" link. | Deals | The pipeline reads like a database table, not a credit pipeline. |
 
-Kept on purpose: the governance chips, the promise strip, the case frame (head, stage bar, next action, tabs) and
-the honest NOT STATED states are the product's thesis and stay as they are.
+Kept on purpose: the case frame (head, stage bar, next action, tabs), the provenance shown on each output and
+the honest NOT STATED states. (The governance chips and the promise strip were kept in the first pass; §2.4 retires
+them.)
 
 ## 2. The target
 
@@ -121,6 +122,26 @@ Role scope is unchanged except two stated corrections (owner defaults, reversibl
 * **No developer caveats on the landing.** The "who may act is a hint" note is gone from My Workspace, and the
   FIELD_ACCESS configuration-only statement moved to where it is configured — the FIELD_ACCESS type on Master Data —
   so the honest statement stays, for the person it concerns.
+
+### 2.4 No product slogans in the chrome
+
+The application runs inside a bank; it is not a pitch. A bank user does not need the product's promise on every
+screen, so the shell drops it:
+
+* **Topbar**: no AI · ADVISORY / HUMAN-GATED / DETERMINISTIC FIGURES triad. What remains is the breadcrumb, the
+  active-deal chip, search, notifications and the identity (with the RBAC posture chip only while the posture is
+  fail-open — the shipped, fail-closed posture is the normal state and needs no chip).
+* **Under the topbar**: no "AI where it helps · Humans where regulation demands · Deterministic figures throughout"
+  strip. The only line is the DEMO ENVIRONMENT banner on a demo stack; under the bank's identity provider it renders
+  nothing.
+* **Sidebar and sign-in**: no "Governed AI for Wholesale Credit" tagline.
+* **Page headers**: no AI / HUMAN / DETERMINISTIC lane chips under the title (the lanes stay as `data-lanes` on the
+  header); the one page-level AI state shown is "AI suggestions off" when governance has switched the capability
+  off. Risk Lab, Pricing Lab and the Decision Cockpit lose their dark banner header.
+
+What stays is the governance a user acts on, where it applies: an AI-drafted output says so (ProvenanceBadge /
+GovFlow), an authoritative figure an overlay left alone is tagged UNCHANGED / PRESERVED, and every human gate shows
+its reason before the click.
 
 ## 3. What this does not change
 

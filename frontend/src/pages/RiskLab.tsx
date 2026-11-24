@@ -308,7 +308,7 @@ export default function RiskLab() {
 
   return (
     <div className="grid">
-      <PageHeader variant="banner" context="deal" lanes={["ai", "human", "det"]} aiCapability={CAP_RAG}
+      <PageHeader context="deal" lanes={["ai", "human", "det"]} aiCapability={CAP_RAG}
         actions={ref ? (
           <span className="row gap-6">
             {/* §13.3 spine: Spreading → Risk Lab → Pricing Lab (Pricing Lab links back to tab:capital). */}
