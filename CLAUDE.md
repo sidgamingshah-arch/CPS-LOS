@@ -182,6 +182,13 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   (decision V99.1; NULL on legacy rows, shown LEGACY_SINGLE_SIGNATORY).
   `DoaRouter` lifts every committee-class authority to committee mode with quorum = max(2, declared,
   committee_default_quorum) for credit decisions; other `route()` callers are unchanged (deferred P0-3b).
+- **A DECLINE closes the application, and CAD refuses a closed case or a WITHDRAWN deal.** Routing refuses a deal
+  whose decision of record is DECIDED / DECLINE (409 `APPLICATION_DECLINED`; a declined borrower returns as a new
+  application, since workflow's DECLINED instance is terminal). Every decide, the single signature included, shares
+  `DecisionService.routeLock` with routes, and a committee route re-checks its inputs before it convenes the gate
+  (convening a decided deal sends its lifecycle back, which a later 409 cannot undo). CAD `complete` refuses a
+  COMPLETED / LIMIT_RELEASED case (409 `CAD_CASE_CLOSED`), and `complete` / `limit-release` re-read origination and
+  refuse a WITHDRAWN application (409 `APPLICATION_WITHDRAWN`), outside the write transaction.
 - **Financials of record are locked past PRICING** (409 `FINANCIALS_LOCKED` on spread writes, overrides
   and doc-intel population once the deal is past PRICING or has a routed / decided credit decision), and
   **a spread holding any `SIMULATED` cell can never be confirmed** (409 `SIMULATED_SPREAD`, checked before
@@ -255,7 +262,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
 - **Entities** use Lombok `@Getter`/`@Setter`; **DTOs are Java records**. Every
   `@SpringBootApplication` scans `com.helix` so shared audit/web beans (in helix-common) are
   picked up automatically — keep that scan base.
-- **`X-Actor` header** on every write; persisted into the audit trail. The frontend's actor
+- **`X-Actor` header** on every write; persisted into the audit trail. A human gate never defaults it: a missing
+  or blank X-Actor is 400, never a seeded person's name standing in for the caller. The frontend's actor
   selector drives this; the e2e scripts pass per-step actors so SoD checks trigger.
 - **Maker-checker / segregation of duties** is enforced server-side in: master records
   (config); rule-pack sign-off — X-Actor is REQUIRED with no default on draft and sign-off (400);

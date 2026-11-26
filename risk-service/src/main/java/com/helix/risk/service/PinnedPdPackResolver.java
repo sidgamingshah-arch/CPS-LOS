@@ -239,8 +239,11 @@ public class PinnedPdPackResolver {
                 }
                 return remember(v.toDto());
             }
-            String key = code + "#" + version;
-            RulePackDto cached = byCodeVersion.get(key);
+            // The code + version cache is keyed BY JURISDICTION: config's codes are hand-given, so two jurisdictions
+            // can each hold a RATING_PD_MAP with the same code and version, and a key without the jurisdiction
+            // returned one jurisdiction's table for the other's rating — skipping both the jurisdiction filter and
+            // the ambiguity refusal below. A pin that names no jurisdiction is never answered from the cache.
+            RulePackDto cached = jurisdiction == null ? null : byCodeVersion.get(codeVersionKey(jurisdiction, code, version));
             if (cached != null) {
                 return cached;
             }
@@ -285,9 +288,15 @@ public class PinnedPdPackResolver {
             if (p.id() != null) {
                 byId.put(p.id(), p);
             }
-            byCodeVersion.put(p.code() + "#" + p.version(), p);
+            if (p.jurisdiction() != null) {
+                byCodeVersion.put(codeVersionKey(p.jurisdiction(), p.code(), p.version()), p);
+            }
         }
         return p;
+    }
+
+    private static String codeVersionKey(String jurisdiction, String code, int version) {
+        return jurisdiction + "#" + code + "#" + version;
     }
 
     private static void requireNoTransaction() {

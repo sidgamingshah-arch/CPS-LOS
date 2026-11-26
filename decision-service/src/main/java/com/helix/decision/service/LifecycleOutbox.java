@@ -69,6 +69,8 @@ public class LifecycleOutbox {
     public static final String WORKFLOW = "WORKFLOW_EVIDENCE";
     static final String SYNC_FAILED = "LIFECYCLE_SYNC_FAILED";
     static final String SYNC_REFUSED = "LIFECYCLE_SYNC_REFUSED";
+    /** A DECIDED post origination refused because the application is WITHDRAWN: the cross-service race. */
+    static final String DECIDED_ON_WITHDRAWN = "DECISION_ON_WITHDRAWN_APPLICATION";
     static final String SYNC_DELIVERED = "LIFECYCLE_SYNC_DELIVERED";
     static final String SWEPT = "LIFECYCLE_OUTBOX_SWEPT";
 
@@ -196,6 +198,11 @@ public class LifecycleOutbox {
      * exactly as before ({@code application=} only for an act origination is told about), plus
      * {@code ; outbox=<n> pending} when something is left pending. Never throws.
      */
+    /** Whether workflow-service is configured — i.e. whether {@link #enqueue} writes a WORKFLOW row at all. */
+    boolean workflowConfigured() {
+        return workflow.getIfAvailable() != null;
+    }
+
     String deliverAct(String ref, String act, String evidenceRef, boolean toOrigination) {
         if (!enabled || ref == null || ref.isBlank()) return null;
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -417,6 +424,16 @@ public class LifecycleOutbox {
                             .formatted(upstream(cur), cur.getAct(), cur.getEvidenceRef(), said(p));
                     if (!late) stamp(cur, SYNC_FAILED, why, p);
                     stamp(cur, SYNC_REFUSED, why, p);
+                    if (decidedOnWithdrawn(cur, p)) {
+                        // A withdrawal and a decide raced across the two services and BOTH committed: origination
+                        // holds WITHDRAWN while this decision stands DECIDED. Named on the trail as what it is, not
+                        // left as reconcile drift; CAD completion and limit release refuse a WITHDRAWN application.
+                        stamp(cur, DECIDED_ON_WITHDRAWN, ("Credit decision #%s of %s was DECIDED, but origination"
+                                + " holds the application WITHDRAWN: the withdrawal and the decision raced and both"
+                                + " committed. The decision cannot take effect — CAD completion and limit release are"
+                                + " refused on a withdrawn application. Review it: %s")
+                                .formatted(cur.getDecisionId(), cur.getApplicationRef(), said(p)), p);
+                    }
                 } else {
                     cur.setLastError(trim(p.message(), 1000));
                     if (cur.getAttempts() >= maxAttempts) {
@@ -476,6 +493,11 @@ public class LifecycleOutbox {
         d.put("outboxStatus", r.getStatus());
         d.put("attempts", r.getAttempts());
         audit.engine(event, "Application", r.getApplicationRef(), summary, d);
+    }
+
+    private static boolean decidedOnWithdrawn(LifecycleOutboxRow r, Post p) {
+        return ORIGINATION.equals(r.getTarget()) && "CREDIT_DECISION_DECIDED".equals(r.getAct())
+                && p.message() != null && p.message().contains("APPLICATION_WITHDRAWN");
     }
 
     private static String upstream(LifecycleOutboxRow r) {

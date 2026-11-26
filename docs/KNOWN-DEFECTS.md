@@ -561,6 +561,28 @@ report's commit message).
 
 ---
 
+## Code-review round (2026-11-26): ten findings, all closed in code
+
+| # | Finding | Fix | Asserted by |
+|---|---|---|---|
+| 1 | A route convened the committee gate (voiding an earlier round) and only then hit 409 `ROUTING_MOVED`, leaving an armed gate that belongs to no decision | Every decide, the single signature included, now shares `routeLock` with routes; a committee route re-checks its inputs BEFORE it convenes; a write that still fails after convening stamps `COMMITTEE_GATE_UNBOUND` naming the stage | Existing routing suites (`e2e_decisioning`, `e2e_lifecycle_coherence`); the race itself has no live harness |
+| 2 | A DECLINED deal could be re-routed and approved while workflow refused every act on its terminal instance | Routing refuses a deal whose decision of record is DECIDED / DECLINE: 409 `APPLICATION_DECLINED` | `e2e_lifecycle_coherence` §H |
+| 3 | The pinned-PD code+version cache had no jurisdiction in its key, so a rating could be remapped through another jurisdiction's table | Key is `jurisdiction#code#version`; a pin naming no jurisdiction is never answered from the cache | Code only (needs two jurisdictions with one hand-given code) |
+| 4 | A withdrawal and an approval racing across services could both commit; CAD then completed / released a WITHDRAWN deal | CAD `complete` and `limit-release` re-read origination and refuse WITHDRAWN (409 `APPLICATION_WITHDRAWN`); origination's refusal of the DECIDED event now stamps `DECISION_ON_WITHDRAWN_APPLICATION` | Code only for the race; the guards run on every CAD suite's happy path |
+| 5 | The figure check dropped minus signs, so `12.5%` matched a package `-12.5%` | The sign is part of the token on both sides (a hyphen after a letter / digit is not a sign) | `e2e_aicam_memo` §C vectors |
+| 6 | `complete()` had no status guard: a LIMIT_RELEASED case could be completed and released again, lifting a later freeze | 409 `CAD_CASE_CLOSED` on a COMPLETED / LIMIT_RELEASED case | `e2e_smoke` §28 |
+| 7 | One request naming an unknown actor dropped workflow's whole directory, locking everyone out during a config outage | The unknown-actor re-read uses `ActorDirectory.refreshForUnknownActor()`, which EXPIRES and never drops; `invalidate-keeps-stale` now governs only the explicit cache invalidate | `e2e_lifecycle_hardening_workflow` #406 / #501, `e2e_governance_posture` §5b |
+| 8 | FinExtract adopt / reject checked only a non-blank X-Actor | The principal KIND must be HUMAN (403 `forbiddenAutonomy`) | `e2e_finextract_adoption` §C |
+| 9 | Inbound-mail accept / reject and registry review / bind defaulted X-Actor to a person's name | `required = false`, a blank actor is 400 | `e2e_collateral_inbound` §8 |
+| 10 | The emitter's fail-soft header claimed a WORKFLOW row when workflow-service was not configured | The count and token follow `workflowConfigured()`, as `deliverAct`'s own fallback does | Code only |
+
+**Residue.** #1 cannot UNDO a gate the engine armed (the engine has no governed disarm); the in-process lock
+assumes one decision-service instance, which SQLite already requires. #7: a stream of unknown names still
+re-reads the directory once each while config-service is up (no throttle, to keep a just-granted role
+effective at once).
+
+---
+
 ## The lesson this file exists to carry: a list-shaped brief produces list-shaped fixes
 
 Four units, three rounds, one pattern. Every unit fixed the sites it was *named* and left the same

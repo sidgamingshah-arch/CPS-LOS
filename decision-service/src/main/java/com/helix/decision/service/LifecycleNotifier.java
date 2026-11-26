@@ -155,9 +155,13 @@ public class LifecycleNotifier {
             // FAIL-SOFT: the act has committed; its rows are in the outbox for the sweep.
             log.warn("lifecycle sync for {} {} {} (decision #{}) could not be delivered now ({}) - the outbox sweep"
                     + " delivers it", ref, act, evidenceRef, decisionId, e.getMessage());
+            // The header states only the rows that exist: enqueue writes a WORKFLOW row only when workflow-service
+            // is configured, so the count and the workflow token follow that, as deliverAct's own fallback does.
             String why = "PENDING(" + LifecycleOutbox.clean(e.getMessage()) + ")";
-            return (event != null ? "application=" + why + "; " : "") + "workflow=" + why + "; outbox="
-                    + (event != null ? 2 : 1) + " pending";
+            boolean wf = outbox.workflowConfigured();
+            int pending = (event != null ? 1 : 0) + (wf ? 1 : 0);
+            return (event != null ? "application=" + why + "; " : "")
+                    + (wf ? "workflow=" + why : "workflow=NOT_CONFIGURED") + "; outbox=" + pending + " pending";
         }
     }
 

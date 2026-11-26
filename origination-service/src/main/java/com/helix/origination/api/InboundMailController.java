@@ -102,15 +102,28 @@ public class InboundMailController {
     @PostMapping("/{mailItemId}/accept")
     public MailAcceptResult accept(@PathVariable Long mailItemId,
                                    @RequestBody(required = false) AcceptMailRequest req,
-                                   @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
-        return mail.accept(mailItemId, req, actor);
+                                   @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return mail.accept(mailItemId, req, namedActor(actor, "accepting an inbound mail"));
     }
 
     /** HUMAN GATE: reject the mail. It stays on file — an arrival is evidence something arrived. */
     @PostMapping("/{mailItemId}/reject")
     public InboundMailItem reject(@PathVariable Long mailItemId,
                                   @RequestBody(required = false) RejectMailRequest req,
-                                  @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
-        return mail.reject(mailItemId, req == null ? null : req.note(), actor);
+                                  @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return mail.reject(mailItemId, req == null ? null : req.note(), namedActor(actor, "rejecting an inbound mail"));
+    }
+
+    /**
+     * A human gate takes its person from X-Actor and never makes one up: a missing or blank header is 400, so the
+     * trail never stamps a named person who did not act and the service's segregation-of-duties checks always see
+     * the real caller (a default name used to stand in for it).
+     */
+    private static String namedActor(String actor, String act) {
+        if (actor == null || actor.isBlank()) {
+            throw com.helix.common.web.ApiException.badRequest("X-Actor is required: " + act
+                    + " is a named person's act, and no default name stands in for one");
+        }
+        return actor.strip();
     }
 }

@@ -78,8 +78,9 @@ CONFIG_URL = os.environ.get("HELIX_EMIT_CONFIG_URL", "http://localhost:8081")
 FLOOR = "99.7.47"          # decision-service's migration floor before V99.7.48
 JVM = ["-Xmx384m", "-XX:+UseSerialGC"]
 
-# Seeded rows (decision.db of the seed): single-signatory RM_HEAD PENDING_APPROVAL decisions and a COMPLETED
-# CAD case whose checker is cad.maker.
+# Seeded rows (decision.db of the seed): single-signatory RM_HEAD PENDING_APPROVAL decisions and an OPEN CAD case
+# (CHECKLIST, every item complied by cad.officer) whose checker is cad.maker — the suite's complete is its FIRST
+# completion: a case already COMPLETED / LIMIT_RELEASED is closed (409 CAD_CASE_CLOSED).
 DECIDE_REF = "HLX-2026-GYBC6W"
 ROUTE_REFS = ["HLX-2026-JBXU4Y", "HLX-2026-4JC3NG"]
 WITHDRAWN_REF = "HLX-2026-KZNL54"     # decision 14 DECIDED APPROVE, then 15 PENDING_APPROVAL (a re-route)
@@ -437,6 +438,9 @@ def main():
         src = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)
         dst = sqlite3.connect(db)
         src.backup(dst)
+        # The private copy only: the suite completes case 4, so it must still be open (see the seeded rows).
+        dst.execute("UPDATE cad_cases SET status = 'CHECKLIST' WHERE id = ? AND status = 'COMPLETED'", (CAD_CASE,))
+        dst.commit()
         dst.close()
         src.close()
     elif not os.path.isfile(FIXTURE):

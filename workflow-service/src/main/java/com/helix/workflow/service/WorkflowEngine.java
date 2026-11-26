@@ -884,7 +884,7 @@ public class WorkflowEngine {
             if (held == null || !held.isEmpty()) {
                 throw denied;
             }
-            directory.invalidate();
+            directory.refreshForUnknownActor();   // expire, never drop (an unknown name must not empty the directory)
             directory.require(actor, action);
         }
     }

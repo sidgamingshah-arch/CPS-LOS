@@ -688,6 +688,18 @@ check("the ASSUMED-registrability caveat IS present and names the type",
 
 # ============================================================ 8. the human gate on the finding
 print("\n== 8. The human gate — the sole writer of the bank's charge ranking, SoD-guarded ==")
+# A human gate never makes up its person: with no X-Actor the review used to run as 'credit.officer' and the mail
+# accept as 'analyst.user', so the trail named a person who never acted and SoD could not see the real caller.
+st, noact = call("POST", f"/origination/api/collateral-registry/searches/{prior_search_id}/review",
+                 {"acknowledge": True, "ourRanking": 2, "note": "no actor"}, actor="")
+check("a finding review with no X-Actor is 400 (no default 'credit.officer' stands in) and the finding stays PENDING",
+      st == 400 and (searches_for(h_prior["id"])[0] if searches_for(h_prior["id"]) else {}).get("reviewStatus")
+      == "PENDING", f"HTTP {st} {noact}")
+st, noact = call("POST", "/origination/api/inbound-mail/999999999/accept", {}, actor="")
+check("an inbound-mail accept with no X-Actor is 400 (no default 'analyst.user'), before any mail is read",
+      st == 400 and "X-Actor" in str(noact), f"HTTP {st} {noact}")
+st, noact = call("POST", "/origination/api/inbound-mail/999999999/reject", {"note": "x"}, actor="")
+check("...and so is a reject (400)", st == 400, f"HTTP {st} {noact}")
 st, sod = call("POST", f"/origination/api/collateral-registry/searches/{prior_search_id}/review",
                {"acknowledge": True, "ourRanking": 2, "note": "self-review attempt"},
                actor=REGISTRY_OPS)

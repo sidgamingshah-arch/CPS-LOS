@@ -92,8 +92,10 @@ public final class DirectoryPin {
         Answer<PrincipalKind> raw = Answer.of(() -> directory.principalKind(actor));
         Answer<Set<String>> roles = Answer.of(() -> directory.rolesFor(actor));
         if (kind == PrincipalKind.HUMAN && roles.error() == null && roles.value() != null && roles.value().isEmpty()) {
-            // requireRole's one re-read for a principal the snapshot holds no record for, made here.
-            directory.invalidate();
+            // requireRole's one re-read for a principal the snapshot holds no record for, made here. It EXPIRES the
+            // snapshot rather than dropping it, so during an outage an unknown name cannot take the directory away
+            // from every other actor.
+            directory.refreshForUnknownActor();
             roles = Answer.of(() -> directory.rolesFor(actor));
         }
         Map<ProtectedAction, Set<String>> allowed = new EnumMap<>(ProtectedAction.class);

@@ -1008,6 +1008,15 @@ def main():
         check("H: the instance is DECLINED", (v.get("instance") or {}).get("status") == "DECLINED", v.get("instance"))
         openrows = [brief(t) for t in stage_items(refH) if t.get("status") in OPEN]
         check("H: the deal has no open STAGE_* row", not openrows, openrows)
+        # A DECLINE closes the application: a re-route used to be accepted, so the deal could be approved and its
+        # limits released while workflow refused every later act on the terminal DECLINED instance.
+        n_before = len(history(refH))
+        st, rr = route(refH)
+        check("H: a declined deal cannot be routed again (409 APPLICATION_DECLINED, nothing routed)",
+              st == 409 and "APPLICATION_DECLINED" in str(rr) and len(history(refH)) == n_before,
+              f"{st} {str(rr)[:300]} history {n_before} -> {len(history(refH))}")
+        check("H: ...the status of record is still DECLINED", status_triple(app(refH))[:2] == ("DECLINED", "LIFECYCLE"),
+              status_triple(app(refH)))
 
     # ---------------------------------------------------------------- I. WITHDRAWN while pending
     if section("I", "WITHDRAWN while pending (graft 2): the DEC: row withdrawn on behalf of the RM; route/decide "

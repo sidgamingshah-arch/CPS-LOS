@@ -255,6 +255,16 @@ else:
     st, r = call("POST", f"/origination/api/applications/{refA}/fin-extract/{rid}/adopt", {"basis": "CONSOLIDATED"}, actor="analyst.user")
     check("a basis the module did not state is refused (409) and the refusal names what it did state",
           st == 409 and "STANDALONE" in msg(r), f"{st} {r}")
+    # Adoption is a PERSON's act (stamped audit.human): the principal KIND decides, not a non-blank X-Actor.
+    st, r = call("POST", f"/origination/api/applications/{refA}/fin-extract/{rid}/adopt", {"basis": "STANDALONE"},
+                 actor="system.finextract-batch")
+    st2, still = call("GET", f"/origination/api/applications/{refA}/fin-extract/{rid}")
+    check("a system principal cannot adopt the module's AI extraction (403 forbiddenAutonomy naming its kind) and"
+          " the run stays READY", st == 403 and "SYSTEM" in msg(r).upper() and st2 == 200
+          and (still or {}).get("status") == "READY", f"{st} {r} {st2} {(still or {}).get('status')}")
+    st, r = call("POST", f"/origination/api/applications/{refA}/fin-extract/{rid}/reject", {"reason": "machine"},
+                 actor="system.finextract-batch")
+    check("...nor reject it (403)", st == 403, f"{st} {r}")
     st, ad = call("POST", f"/origination/api/applications/{refA}/fin-extract/{rid}/adopt",
                   {"basis": "STANDALONE", "note": "checked to the signed accounts"}, actor="analyst.user")
     ad = must(st, ad, "adopt")

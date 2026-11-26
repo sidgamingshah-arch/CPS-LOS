@@ -75,6 +75,10 @@ public class CadService {
 
     private static final Logger log = LoggerFactory.getLogger(CadService.class);
 
+    /** The lifecycle kill switch shared with {@link DecisionService}: false drops the WITHDRAWN guard. */
+    @org.springframework.beans.factory.annotation.Value("${helix.decision.lifecycle-sync.enabled:true}")
+    private boolean lifecycleSyncEnabled = true;
+
     /**
      * The roles that may COMPLETE a CAD case and RELEASE its limits — the credit-administration checker.
      * The same set as {@link NotingService}'s CAD authority. (A {@code ProtectedAction} entry in
@@ -665,6 +669,30 @@ public class CadService {
                 + c.getApplicationRef() + " (the case stays readable)");
     }
 
+    /** 409 {@code CAD_CASE_CLOSED} when the case is already COMPLETED or LIMIT_RELEASED. Local only. */
+    private static void refuseClosedCase(CadCase c, String what) {
+        if ("COMPLETED".equals(c.getStatus()) || "LIMIT_RELEASED".equals(c.getStatus())) {
+            throw ApiException.conflict("CAD_CASE_CLOSED: CAD case #" + c.getId() + " is already " + c.getStatus()
+                    + ", so it cannot be " + what + " again; nothing was recorded");
+        }
+    }
+
+    /**
+     * 409 {@code APPLICATION_WITHDRAWN} when origination's status of record is WITHDRAWN; 502 (or origination's own
+     * 404) when it cannot be read. HTTP — called outside any transaction. A no-op with the lifecycle sync switched
+     * off, as decision-service's route / decide guard is.
+     */
+    private void refuseWithdrawnApplication(String reference, String act) {
+        if (!lifecycleSyncEnabled) return;
+        UpstreamClient.LoanApplicationRefDto app = upstream.applicationStrict(reference);
+        if ("WITHDRAWN".equals(app.status())) {
+            throw ApiException.conflict(("APPLICATION_WITHDRAWN: %s is WITHDRAWN in origination-service%s, so it"
+                    + " cannot %s; nothing was recorded").formatted(reference,
+                    app.statusAttributedTo() == null || app.statusAttributedTo().isBlank() ? ""
+                            : " (withdrawn by " + app.statusAttributedTo() + ")", act));
+        }
+    }
+
     /** A case opened on the pre-fix labelled fallback (FALLBACK / CONFIG_UNAVAILABLE) perfects nothing real. */
     private static void refuseLabelledFallback(CadCase c, String what) {
         if (isLabelledFallback(c.getChecklistKey())) {
@@ -849,10 +877,26 @@ public class CadService {
 
     // ---- completion + limit release ----
 
-    @Transactional
+    /**
+     * Completes a CAD case: every mandatory item complied or waived, by a checker who complied none of them.
+     *
+     * <p>Refused (409, nothing written) when the case is no longer open — {@code COMPLETED} or
+     * {@code LIMIT_RELEASED}: completing a released case again used to move it back to COMPLETED, which re-opened
+     * {@link #limitRelease}, and a second release then lifted a freeze ops had put on the tree since. Refused too
+     * when origination's status of record is WITHDRAWN ({@link #refuseWithdrawnApplication}), read before the
+     * write transaction opens.</p>
+     */
     public CadCaseView complete(Long caseId, String actor) {
         requireCadChecker(actor, "complete a CAD case");
+        CadCase open = getCase(caseId);
+        refuseClosedCase(open, "completed");
+        refuseWithdrawnApplication(open.getApplicationRef(), "have its CAD case completed");
+        return txTemplate.execute(status -> completeInTx(caseId, actor));
+    }
+
+    private CadCaseView completeInTx(Long caseId, String actor) {
         CadCase c = getCase(caseId);
+        refuseClosedCase(c, "completed");
         refuseLabelledFallback(c, "complete");
         refuseSuperseded(c, "be completed");
         List<ChecklistItem> all = items.findByCadCaseIdOrderByIdAsc(caseId);
@@ -918,6 +962,10 @@ public class CadService {
             throw ApiException.conflict("Complete the documentation checklist before limit release");
         }
         requireNotAMaker(actor, caseId, items.findByCadCaseIdOrderByIdAsc(caseId), "release its limits");
+        // A WITHDRAWN application releases nothing, whatever its decision of record says: a withdrawal and an
+        // approval racing each other across the two services can both commit (each read the other's state
+        // before the other's write), and the APPROVE then stands here while origination holds WITHDRAWN.
+        refuseWithdrawnApplication(c.getApplicationRef(), "have its limits released");
         // Limits are activated for disbursement only under a SANCTION: the deal's credit decision of
         // record must be DECIDED with APPROVE / CONDITIONAL_APPROVE. A completed checklist is
         // documentation, not a sanction — a never-rated deal used to have its limits released here.

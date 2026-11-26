@@ -318,8 +318,8 @@ public class ActorDirectory {
 
     /**
      * Make the next lookup re-fetch, so an approved ACTOR_ROLE / ACTION_ROLE / GOVERNANCE_POSTURE change
-     * takes effect now instead of after the TTL. Exposed per-service via the cache endpoint, and called by
-     * {@code WorkflowEngine.requireRole} to re-read the directory once for an empty-role actor.
+     * takes effect now instead of after the TTL. Exposed per-service via the cache endpoint. (The engine's one
+     * re-read for an empty-role actor uses {@link #refreshForUnknownActor()}, which never drops the directory.)
      *
      * <p>The directory and action-role snapshots are dropped (a role change, a revocation above all, must
      * not be answered from the copy it replaced) — unless the owner opted into
@@ -330,6 +330,20 @@ public class ActorDirectory {
      * last-known governed posture still decides — not the deployment property, which answers only when no
      * posture record was ever read (KNOWN-DEFECTS refute minor 5).</p>
      */
+    /**
+     * Re-read the ACTOR_ROLE directory once for an actor the snapshot holds no record for (a role granted since the
+     * snapshot was read). It EXPIRES the directory snapshot — never drops it, whatever
+     * {@code helix.rbac.invalidate-keeps-stale} says — so the next lookup re-reads it and a re-read that fails keeps
+     * serving the snapshot. {@link #invalidate()} used to be called here: at its default it DROPPED the snapshot,
+     * so during a config-service outage one request naming an unknown actor (a typo, an unknown caller) left the
+     * service with no directory and refused every later actor, legitimate ones included, until config-service
+     * returned. The action-role and posture snapshots are not touched: an unknown actor says nothing about them.
+     */
+    public void refreshForUnknownActor() {
+        Snapshot d = snapshot;
+        if (d != null) snapshot = new Snapshot(d.records, Instant.EPOCH);
+    }
+
     public void invalidate() {
         if (invalidateKeepsStale) {
             Snapshot d = snapshot;

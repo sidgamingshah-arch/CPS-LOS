@@ -934,6 +934,17 @@ check("incomplete limit-release checklist rejected (400)", badrel is not None an
 st, rel = call("POST", f"/decision/api/cad/cases/{case_id}/limit-release",
                {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True, "comment": "ok"}, actor="cad.maker")
 check("limit release triggers feed to limit mgmt", st == 200 and rel["cadCase"]["status"] == "LIMIT_RELEASED", f"{st}")
+# A released case is closed: completing it again used to move it back to COMPLETED, which re-opened the limit
+# release (and a second release lifted any freeze put on the tree since). Refused now; the case stays released.
+st, recomp = call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.maker")
+st2, after_recomp = call("GET", f"/decision/api/cad/cases/{case_id}")
+check("a LIMIT_RELEASED CAD case cannot be completed again (409 CAD_CASE_CLOSED) and stays LIMIT_RELEASED",
+      st == 409 and "CAD_CASE_CLOSED" in str(recomp) and st2 == 200
+      and (after_recomp or {}).get("cadCase", {}).get("status") == "LIMIT_RELEASED", f"{st} {recomp}")
+st, rerel = call("POST", f"/decision/api/cad/cases/{case_id}/limit-release",
+                 {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True, "comment": "again"},
+                 actor="cad.maker")
+check("...and its limits cannot be released a second time (409)", st == 409, f"{st} {rerel}")
 
 print("== 29. Covenant tracking workflow (schedule · state machine · waiver) ==")
 st, scheds = call("POST", "/decision/api/covenants/tracking/init",

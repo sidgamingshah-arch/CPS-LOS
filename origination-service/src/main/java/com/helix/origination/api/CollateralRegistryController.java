@@ -74,8 +74,9 @@ public class CollateralRegistryController {
     @PostMapping("/collaterals/{collateralId}/asset-id")
     public Collateral bindAsset(@PathVariable Long collateralId,
                                 @Valid @RequestBody BindRegistryAssetRequest req,
-                                @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
-        return registry.bindRegistryAsset(collateralId, req.registryAssetId(), actor);
+                                @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return registry.bindRegistryAsset(collateralId, req.registryAssetId(),
+                namedActor(actor, "binding a holding to its registry asset"));
     }
 
     /** Every search ever run against one holding, newest first (append-only). */
@@ -91,13 +92,26 @@ public class CollateralRegistryController {
     @PostMapping("/searches/{searchId}/review")
     public CollateralChargeSearch review(@PathVariable Long searchId,
                                         @RequestBody(required = false) RegistryFindingReviewRequest req,
-                                        @RequestHeader(value = "X-Actor", defaultValue = "credit.officer") String actor) {
-        return registry.reviewFinding(searchId, req, actor);
+                                        @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return registry.reviewFinding(searchId, req, namedActor(actor, "ruling on a registry finding"));
     }
 
     /** Charge posture for a deal — COVERAGE, not presence. */
     @GetMapping("/{reference}/charge-posture")
     public ChargePosture chargePosture(@PathVariable String reference) {
         return registry.chargePosture(reference);
+    }
+
+    /**
+     * A human gate takes its person from X-Actor and never makes one up: a missing or blank header is 400, so the
+     * trail never stamps a named person who did not act and the service's segregation-of-duties checks always see
+     * the real caller (a default name used to stand in for it).
+     */
+    private static String namedActor(String actor, String act) {
+        if (actor == null || actor.isBlank()) {
+            throw com.helix.common.web.ApiException.badRequest("X-Actor is required: " + act
+                    + " is a named person's act, and no default name stands in for one");
+        }
+        return actor.strip();
     }
 }

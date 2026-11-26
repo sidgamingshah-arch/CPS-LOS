@@ -9,6 +9,8 @@ import com.helix.common.dms.StoredDocument;
 import com.helix.common.governance.AiCapability;
 import com.helix.common.governance.AiGovernanceClient;
 import com.helix.common.web.ApiException;
+import com.helix.common.actor.PrincipalKind;
+import com.helix.common.rbac.ActorDirectory;
 import com.helix.origination.client.FinExtractClient;
 import com.helix.origination.client.FinancialTemplateClient;
 import com.helix.origination.dto.Dtos.SpreadAnalysis;
@@ -125,6 +127,9 @@ public class FinExtractService {
     private final AuditService audit;
     private final ObjectMapper json;
     private final TransactionTemplate tx;
+    /** The identity directory: who is a person ({@link #requireHuman}). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ActorDirectory directory;
 
     public FinExtractService(FinExtractClient module, FinExtractRunRepository runs,
                              LoanApplicationRepository applications, SpreadVersionRepository spreadVersions,
@@ -570,6 +575,7 @@ public class FinExtractService {
     @SuppressWarnings("unchecked")
     public AdoptResult adopt(String reference, Long id, AdoptRequest req, String actor) {
         requireActor(actor);
+        requireHuman(actor, "adopting a FinExtract run (its AI extraction becomes a draft spread)");
         String basis = req == null || req.basis() == null ? "" : req.basis().trim().toUpperCase(Locale.ROOT);
         if (!Set.of("STANDALONE", "CONSOLIDATED").contains(basis)) {
             throw ApiException.badRequest("basis is required: STANDALONE or CONSOLIDATED (the adopter's choice for this deal)");
@@ -713,6 +719,7 @@ public class FinExtractService {
 
     public RunView reject(String reference, Long id, RejectRequest req, String actor) {
         requireActor(actor);
+        requireHuman(actor, "rejecting a FinExtract run");
         String reason = req == null || req.reason() == null ? "" : req.reason().trim();
         if (reason.isEmpty()) {
             throw ApiException.badRequest("reason is required to reject a FinExtract run");
@@ -902,6 +909,25 @@ public class FinExtractService {
             throw ApiException.notFound("FinExtract run #%d does not belong to %s".formatted(id, reference));
         }
         return run;
+    }
+
+    /**
+     * The adoption and the rejection are a PERSON's acts — each is stamped {@code audit.human}. Is this a person
+     * is the principal KIND, not the name ({@link ActorDirectory#principalKind}: the system / engine name rule,
+     * the identity's declared kind, then the AI_AGENT role): a {@code system.*} principal or an AI_AGENT holder
+     * is refused 403 {@code forbiddenAutonomy} naming its kind, as every other person-only gate refuses it. Only a
+     * non-blank X-Actor used to be checked, so an integration holding AI_AGENT could adopt the module's own AI
+     * extraction and the trail recorded it as a human decision. No directory wired (a bare test context): the
+     * name rule alone decides.
+     */
+    private void requireHuman(String actor, String act) {
+        PrincipalKind byName = PrincipalKind.byName(actor);
+        PrincipalKind kind = byName != null ? byName : directory == null ? PrincipalKind.HUMAN
+                : directory.principalKind(actor);
+        if (kind != PrincipalKind.HUMAN) {
+            throw ApiException.forbiddenAutonomy(("'%s' resolves as a %s principal: %s is a named person's act")
+                    .formatted(actor, kind == null ? "unresolved" : kind, act));
+        }
     }
 
     private static void requireActor(String actor) {

@@ -313,6 +313,10 @@ VECTORS = [
     ("PD of 0.05% is low.", [], None),
     ("1. Leverage peaks at 9.87x in 2027.", ["9.87"], ["2027"]),
     ("Sales of INR 2,050 were booked.", ["2,050"], None),
+    # The SIGN is part of the figure: the package's margin is +19.6%, so a narrative printing it negative is
+    # flagged (the tokeniser used to drop the '-' on both sides and match it), while a hyphen is not a sign.
+    ("EBITDA margin of -19.6% is reported.", ["-19.6"], None),
+    ("EBITDA margin (FY24-19.6%) is reported.", [], None),
 ]
 for text, flagged, years in VECTORS:
     st, r = call("POST", "/decision/api/aicam/figure-check", {"applicationReference": ref, "text": text})

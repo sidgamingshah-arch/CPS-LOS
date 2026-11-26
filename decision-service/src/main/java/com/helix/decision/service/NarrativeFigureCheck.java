@@ -22,13 +22,16 @@ import java.util.regex.Pattern;
  * A match means "present in the package"; attribution to the right metric is not verified.
  *
  * <p>The tokeniser mirrors AI CAM's own figure rule (modules/ai-cam/src/cam/common/numbers.py): two or
- * more digits, or a decimal point, or a percent sign; standalone (not glued to an identifier).</p>
+ * more digits, or a decimal point, or a percent sign; standalone (not glued to an identifier). A figure's
+ * leading minus sign is part of it: a sign-less narrative figure matches only a package value of the same
+ * sign, so a negative figure printed without its sign (or a positive one printed negative) is flagged.</p>
  */
 public final class NarrativeFigureCheck {
 
     public static final String RULE = "cps-figure-check/1";
 
-    private static final Pattern NUMBER = Pattern.compile("\\d[\\d,]*(?:\\.\\d+)?%?");
+    /** A figure, with its leading minus sign ('-' or the Unicode minus '−') when it carries one. */
+    private static final Pattern NUMBER = Pattern.compile("[-\u2212]?\\d[\\d,]*(?:\\.\\d+)?%?");
     private static final Pattern ISO_DATE = Pattern.compile("\\b(19|20)\\d{2}-\\d{2}-\\d{2}(T[\\d:.]+Z?)?");
     private static final Pattern DAY_MONTH = Pattern.compile("\\b([1-9]|[12]\\d|3[01])\\s+(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\\b(\\s+(19|20)\\d{2})?");
     private static final Pattern LIST_MARKER = Pattern.compile("(?m)^\\s{0,3}\\d+\\.\\s");
@@ -127,6 +130,15 @@ public final class NarrativeFigureCheck {
             // strip a trailing comma that is punctuation, not a separator
             while (raw.endsWith(",")) raw = raw.substring(0, raw.length() - 1);
             int start = m.start();
+            // A leading '-' is a MINUS SIGN only where it starts a word; after a letter or a digit it is a hyphen
+            // ("FY24-25", "2024-2025", "Q1-2026"), so it is not part of the figure.
+            if (raw.charAt(0) == '-' || raw.charAt(0) == '\u2212') {
+                char b = start > 0 ? text.charAt(start - 1) : ' ';
+                if (Character.isLetterOrDigit(b) || b == '_' || b == '.') {
+                    raw = raw.substring(1);
+                    start++;
+                }
+            }
             int end = start + raw.length();
             if (start > 0) {
                 char b = text.charAt(start - 1);
@@ -135,7 +147,9 @@ public final class NarrativeFigureCheck {
             if (end < text.length() && text.charAt(end) == '_') continue;
             long digits = raw.chars().filter(Character::isDigit).count();
             if (digits < 2 && !raw.contains(".") && !raw.contains("%")) continue;
-            String norm = raw.replace(",", "");
+            // The sign is KEPT (normalised to '-'): it used to be dropped on both sides, so a narrative printing
+            // 12.5% matched a package figure of -12.5% — an inverted figure the reviewer was never shown.
+            String norm = raw.replace(",", "").replace('\u2212', '-');
             out.add(new Tok(raw, norm, start, end));
         }
         return out;

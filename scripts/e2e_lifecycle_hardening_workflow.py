@@ -46,19 +46,23 @@ Open items 406-407 (unit COMMON), on two more private engines with a long direct
 invalidate can make the directory re-read; the stub can take config-service's RBAC reads (ACTOR_ROLE, ACTION_ROLE,
 GOVERNANCE_POSTURE) DOWN after they were read once:
   #406 helix.rbac.invalidate-keeps-stale (opt-in, default false). An unknown actor on the requireRole path makes the
-       engine invalidate and re-read; during the outage: at the DEFAULT the directory is dropped, so a later KNOWN
-       actor is denied by the fail-closed posture (403 FAIL-CLOSED, as today); with the flag ON the snapshot is only
-       expired, the failed refresh serves the stale copy, the known actor is still served (200) and the unknown
-       actor is refused by its missing role (not by the posture). The posture view reports the setting, and with
-       config-service back an invalidate still forces the refresh (a revoked role is refused at once);
+       engine re-read the directory once; that re-read EXPIRES the snapshot and never drops it, at either setting
+       (code review: one unknown name used to DROP the directory at the default, so during an outage every later
+       actor, legitimate ones included, was refused by the fail-closed posture). During the outage the failed
+       refresh serves the stale copy: the unknown actor is refused by its missing role (not by the posture) and a
+       later KNOWN actor is still served (200). The flag governs the operator's explicit cache invalidate: at the
+       DEFAULT it drops the directory (the known actor is then 403 FAIL-CLOSED); ON, it only expires it. The
+       posture view reports the setting, and with config-service back an invalidate still forces the refresh (a
+       revoked role is refused at once);
   #407 helix.workflow.evidence.reconcile-roles (opt-in, default empty = any named X-Actor). Unset: an actor with no
        role reconciles (200). Set: a caller without one of the roles is 403 RECONCILE_ROLE_REQUIRED naming them, a
        holder reconciles (200), and a directory outage fails CLOSED (403) for the holder too.
 
 Minor 501 (unit MINORS), on one more private engine at the DEFAULTS with a SHORT directory TTL (3 s), the #406 pair
 retired first: the posture view's directoryServedStale is true while a lapsed TTL serves the stale snapshot during
-an outage, and FALSE once an unknown actor's invalidate has DROPPED the snapshot and the re-read failed (no directory
-is served then; every actor is decided by the fail-closed posture alone). Pre-fix it stayed true.
+an outage — still true after an unknown actor's re-read, which expires the snapshot and never drops it — and FALSE
+once an explicit cache invalidate has DROPPED the snapshot at the default and the re-read failed (no directory is
+served then; every actor is decided by the fail-closed posture alone). Pre-fix it stayed true.
 
 Jars: WF_JAR (default <repo>/workflow-service/target/workflow-service.jar) and CONFIG_JAR (default
 <repo>/config-service/target/config-service.jar).
@@ -344,7 +348,7 @@ def wait_health(port, secs=180):
 
 # ------------------------------------------------------------------ open items 406-407 (unit COMMON)
 K406 = f"wf406.known.{SUF}"      # holds CREDIT_OFFICER (a WORKFLOW_ADVANCE role) through the stub's overlay
-G406 = f"wf406.ghost.{SUF}"      # the directory holds no record for it: requireRole invalidates and re-reads
+G406 = f"wf406.ghost.{SUF}"      # the directory holds no record for it: requireRole expires the snapshot and re-reads
 H407 = f"wf407.head.{SUF}"       # holds CREDIT_HEAD: the reconcile role the gated engine is configured with
 O407 = f"wf407.officer.{SUF}"    # a named actor holding CREDIT_OFFICER only
 RECONCILE_ROLE = "CREDIT_HEAD"
@@ -416,13 +420,19 @@ def run406(DEF, KS):
     st, b = blk(DEF, refs["default"], G406)
     with LOCK:
         h1 = STATE["rbacHits"]
-    check("#406 default: the unknown actor's invalidate + re-read finds config-service down -> 403 by the"
-          " FAIL-CLOSED posture", fail_closed_posture(st, b), f"{st} {str(b)[:300]}")
-    check("#406 default: ...the invalidate made the directory re-read (the stub saw the attempt)", h1 > h0,
-          f"{h0} -> {h1}")
+    check("#406 default: the unknown actor's re-read finds config-service down; it EXPIRED the snapshot (never"
+          " dropped it), so the actor is refused by its missing role in the stale directory (403 'does not hold a"
+          " role'), not by the posture", role_refusal(st, b), f"{st} {str(b)[:300]}")
+    check("#406 default: ...the re-read was attempted (the stub saw it)", h1 > h0, f"{h0} -> {h1}")
     st, b = blk(DEF, refs["default"], K406)
-    check("#406 default (today's behaviour, unchanged): the dropped snapshot leaves a LATER known actor to the"
-          " posture alone -> 403 FAIL-CLOSED", fail_closed_posture(st, b), f"{st} {str(b)[:300]}")
+    check("#406 default: one unknown name no longer empties the directory - the LATER known actor is still served"
+          " from the stale snapshot -> block 200 (pre-fix: 403 FAIL-CLOSED for every later actor)",
+          st == 200 and (b or {}).get("status") == "BLOCKED", f"{st} {str(b)[:300]}")
+    must_invalidate(DEF)              # the operator's explicit invalidate, during the outage
+    st, b = blk(DEF, refs["default"], K406)
+    check("#406 default: an explicit cache invalidate during the outage still DROPS the directory (the owner's"
+          " flag at its default), so the known actor is left to the posture -> 403 FAIL-CLOSED",
+          fail_closed_posture(st, b), f"{st} {str(b)[:300]}")
 
     with LOCK:
         h0 = STATE["rbacHits"]
@@ -523,7 +533,7 @@ def run406_all(DEF, KS):
 
 # ------------------------------------------------------------------ minor 501 (unit MINORS)
 K501 = f"wf501.known.{SUF}"      # holds CREDIT_OFFICER through the stub's overlay
-G501 = f"wf501.ghost.{SUF}"      # no record: its requireRole invalidates (DROPS the snapshot at the default) + re-reads
+G501 = f"wf501.ghost.{SUF}"      # no record: its requireRole EXPIRES the snapshot (never drops it) + re-reads
 SHORT_TTL = ["--helix.rbac.cache-ttl-seconds=3"]   # the TTL lapses inside the outage
 
 
@@ -561,8 +571,13 @@ def run501(B):
           p.get("directoryServedStale") is True, str(p))
 
     st, b = blk(B, ref, G501)
-    check("#501 the unknown actor's invalidate DROPS the snapshot at the default, the re-read fails -> 403 by the "
-          "FAIL-CLOSED posture", fail_closed_posture(st, b), f"{st} {str(b)[:300]}")
+    check("#501 the unknown actor's re-read EXPIRES the snapshot (never drops it); the refresh fails and the stale "
+          "directory refuses it by its missing role -> 403 by role, not FAIL-CLOSED", role_refusal(st, b),
+          f"{st} {str(b)[:300]}")
+    p = posture(B)
+    check("#501 ...and the stale directory is still served: directoryServedStale true", p.get("directoryServedStale")
+          is True, str(p))
+    must_invalidate(B)                 # an explicit invalidate at the default DROPS the snapshot
     st, b = blk(B, ref, K501)
     check(f"#501 a later {K501}: 403 FAIL-CLOSED too - no directory is served any more (the posture alone decides)",
           fail_closed_posture(st, b), f"{st} {str(b)[:300]}")

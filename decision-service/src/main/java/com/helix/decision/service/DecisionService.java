@@ -39,6 +39,8 @@ import java.util.Set;
 @Service
 public class DecisionService {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(DecisionService.class);
+
     private final CreditDecisionRepository decisions;
     private final UpstreamClient upstream;
     private final DoaRouter router;
@@ -57,10 +59,10 @@ public class DecisionService {
     /** {@link #initiate}'s one short write transaction, opened only after every upstream read has answered. */
     private final TransactionTemplate txTemplate;
     /**
-     * Serialises credit-decision ROUTES and COMMITTEE VOTES in this service, as the single SQLite connection used to
-     * while {@link #initiate} and {@link #decide} held it — but WITHOUT holding the connection: single-signatory
-     * decides, reads and every other service's callbacks proceed while a route waits on its upstream reads or a
-     * vote waits on the workflow engine. Fair, and bounded ({@link #ROUTE_LOCK_WAIT_SECONDS}).
+     * Serialises credit-decision ROUTES and DECIDES (single signature and committee vote) in this service, as
+     * the single SQLite connection used to while {@link #initiate} and {@link #decide} held it — but WITHOUT
+     * holding the connection: reads and every other service's callbacks proceed while a route waits on its
+     * upstream reads or a vote waits on the workflow engine. Fair, and bounded ({@link #ROUTE_LOCK_WAIT_SECONDS}).
      */
     private final java.util.concurrent.locks.ReentrantLock routeLock = new java.util.concurrent.locks.ReentrantLock(true);
     static final long ROUTE_LOCK_WAIT_SECONDS = 120;
@@ -137,8 +139,11 @@ public class DecisionService {
      *       a 409 naming it, with nothing written: re-route.</li>
      * </ol>
      * <p>Routes themselves stay serialised in-process ({@link #routeLock}), as the held connection serialised
-     * them, so two routes never interleave between the reads and the write; only committee votes share that lock
-     * ({@link #decide}), so a vote and a route never interleave either.</p>
+     * them, so two routes never interleave between the reads and the write; every decide — single signature or
+     * committee vote — shares that lock ({@link #decide}), so a decide and a route never interleave either. The
+     * re-check is therefore run once more BEFORE the gate is convened, so a route that is going to be refused
+     * never touches the engine; a write that still fails after the gate was convened (a database error) is
+     * stamped {@code COMMITTEE_GATE_UNBOUND} on the trail, naming the stage, rather than passing silently.</p>
      */
     public CreditDecision initiate(String reference, String actor) {
         boolean locked;
@@ -175,6 +180,7 @@ public class DecisionService {
         CreditDecision priorRow = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
                 .orElse(null);
         PriorSnapshot prior = PriorSnapshot.of(priorRow, votes);
+        refuseRouteAfterDecline(reference, priorRow);
         refuseRerouteOverLiveRound(reference, priorRow);
         CreditInputsDto inputs = upstream.creditInputs(reference);
         // THE SPREAD OF RECORD IS CONFIRMED (checked before anything else is read or saved). Routing used to
@@ -274,12 +280,41 @@ public class DecisionService {
         // the route's transaction, holding the service's one connection across the engine's HTTP writes.)
         // A single-approver tier opens no gate at all and is byte-identical to before.
         if (routing.committee()) {
+            // Re-check what the route was formed on BEFORE the engine is touched: convening a deal decided before
+            // sends its lifecycle back and voids the earlier round, which a later ROUTING_MOVED cannot undo.
+            txTemplate.executeWithoutResult(status -> recheckRoutingInputs(reference, prior, exposure));
             decision.setApprovalGateStageKey(
                     convene(reference, inputs.jurisdiction(), inputs.segment(),
                             decision.getQuorumRequired(), actor, actor));
         }
-        return txTemplate.execute(status -> persistRouted(reference, prior, exposure, decision, routing, deviations,
-                committeeClassEnforced, inputs, doaPack));
+        try {
+            return txTemplate.execute(status -> persistRouted(reference, prior, exposure, decision, routing,
+                    deviations, committeeClassEnforced, inputs, doaPack));
+        } catch (RuntimeException e) {
+            if (decision.getApprovalGateStageKey() != null) {
+                recordUnboundGate(reference, decision.getApprovalGateStageKey(), actor, e);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * A committee gate convened for a route whose write then failed. Under {@link #routeLock} nothing in this
+     * service can move the routing inputs in between, so this is a database failure; the gate is left armed (the
+     * engine has no governed disarm), and the trail says so, naming the stage — a re-route on the same terms
+     * re-opens that gate idempotently and binds it to the new decision.
+     */
+    private void recordUnboundGate(String reference, String stageKey, String actor, RuntimeException cause) {
+        try {
+            audit.engine("COMMITTEE_GATE_UNBOUND", "Application", reference,
+                    "The committee gate on " + stageKey + " was convened but the route's decision was not written ("
+                            + cause.getMessage() + ") — re-route the deal to bind the gate to a decision",
+                    Map.of("gateStageKey", stageKey, "routedBy", actor == null ? "" : actor,
+                            "reason", String.valueOf(cause.getMessage())));
+        } catch (RuntimeException ignored) {
+            log.warn("could not stamp COMMITTEE_GATE_UNBOUND for {} on {}: {}", reference, stageKey,
+                    ignored.getMessage());
+        }
     }
 
     /**
@@ -292,23 +327,7 @@ public class DecisionService {
     private CreditDecision persistRouted(String reference, PriorSnapshot prior, RoutedExposure exposure,
                                          CreditDecision decision, DoaRouter.Routing routing, List<String> deviations,
                                          boolean committeeClassEnforced, CreditInputsDto inputs, RulePackDto doaPack) {
-        PriorSnapshot now = PriorSnapshot.of(
-                decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null), votes);
-        if (!now.equals(prior)) {
-            throw ApiException.conflict("ROUTING_MOVED: the credit decision of " + reference + " changed while this"
-                    + " route read its inputs (it was " + priorLabel(prior) + ", it is now " + priorLabel(now)
-                    + ") — nothing was routed; route again on the current state");
-        }
-        Map<String, CreditDecision> latestNow = latestDecisions(exposure.siblingState().keySet());
-        for (Map.Entry<String, String> sib : exposure.siblingState().entrySet()) {
-            String current = siblingState(latestNow.get(sib.getKey()));
-            if (!current.equals(sib.getValue())) {
-                throw ApiException.conflict("ROUTING_MOVED: the obligor aggregate of " + reference + " moved while"
-                        + " this route read its inputs — sibling application " + sib.getKey() + "'s latest credit"
-                        + " decision was " + sib.getValue() + " and is now " + current + "; nothing was routed —"
-                        + " route again on the current aggregate");
-            }
-        }
+        recheckRoutingInputs(reference, prior, exposure);
         CreditDecision saved = decisions.save(decision);
 
         Map<String, Object> routedDetail = new LinkedHashMap<>();
@@ -347,6 +366,27 @@ public class DecisionService {
         // In THIS transaction: the ROUTED event and its evidence commit with the decision, or not at all.
         lifecycleOutbox.enqueueRouted(saved);
         return saved;
+    }
+
+    /** The deal's latest decision and every counted sibling's must still be what the route read: 409 otherwise. */
+    private void recheckRoutingInputs(String reference, PriorSnapshot prior, RoutedExposure exposure) {
+        PriorSnapshot now = PriorSnapshot.of(
+                decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null), votes);
+        if (!now.equals(prior)) {
+            throw ApiException.conflict("ROUTING_MOVED: the credit decision of " + reference + " changed while this"
+                    + " route read its inputs (it was " + priorLabel(prior) + ", it is now " + priorLabel(now)
+                    + ") — nothing was routed; route again on the current state");
+        }
+        Map<String, CreditDecision> latestNow = latestDecisions(exposure.siblingState().keySet());
+        for (Map.Entry<String, String> sib : exposure.siblingState().entrySet()) {
+            String current = siblingState(latestNow.get(sib.getKey()));
+            if (!current.equals(sib.getValue())) {
+                throw ApiException.conflict("ROUTING_MOVED: the obligor aggregate of " + reference + " moved while"
+                        + " this route read its inputs — sibling application " + sib.getKey() + "'s latest credit"
+                        + " decision was " + sib.getValue() + " and is now " + current + "; nothing was routed —"
+                        + " route again on the current aggregate");
+            }
+        }
     }
 
     private static String priorLabel(PriorSnapshot p) {
@@ -680,12 +720,12 @@ public class DecisionService {
      *   <li>ONE short {@link #txTemplate} transaction re-checks that the decision is still the one the vote was
      *       cast on (the deal's latest decision, same status, same gate stage) and writes the vote's projection,
      *       its audit event and, at quorum, the finalisation — the same writes, atomically, as before;</li>
-     *   <li>committee decides are serialised in-process with each other and with routes ({@link #routeLock}), as
-     *       the held connection serialised them, so a vote and a re-route of the same deal never interleave
-     *       between the engine and the local write — and nothing else waits on that lock.</li>
+     *   <li>every decide is serialised in-process with each other and with routes ({@link #routeLock}), as
+     *       the held connection serialised them, so a decide and a re-route of the same deal never interleave
+     *       between the route's read, its engine calls and its local write.</li>
      * </ol>
-     * <p>The single-signatory path calls no engine; it is unchanged — one transaction around its reads, checks
-     * and write.</p>
+     * <p>The single-signatory path calls no engine: one transaction around its reads, checks and write, under
+     * the same lock.</p>
      */
     public CreditDecision decide(String reference, DecisionRequest req, String actor) {
         // The WITHDRAWN guard of the admission (LIFECYCLE-PLAN §4.2): origination's status is read HERE, before
@@ -693,27 +733,34 @@ public class DecisionService {
         // transaction. 409 APPLICATION_WITHDRAWN; 502 when origination cannot be read (a new availability
         // dependency of decide, switched off with the lifecycle sync).
         refuseWithdrawnApplication(reference, "decided");
-        if (!latest(reference).isCommitteeMode()) {
-            CreditDecision decided = txTemplate.execute(status -> decideSingleSignatory(reference, req, actor));
-            if (decided != null) {
-                return decided;
-            }
-            // null: the deal was re-routed to a committee between the two reads — nothing was written; it is
-            // decided as a committee vote below.
-        }
+        // EVERY decide — the single signature as well as a committee vote — is serialised with every route on
+        // routeLock. A route reads the deal's latest decision, convenes the committee gate in the engine (which,
+        // on a deal decided before, sends the lifecycle back and voids that round) and only then writes; a
+        // single-signatory decide that committed in between used to make the route's write a 409 ROUTING_MOVED
+        // AFTER the gate had been armed and the earlier round voided, leaving the lifecycle on a gate that
+        // belongs to no decision. Holding the lock here means nothing in this service can move a decision while
+        // a route is between its read and its write.
         boolean locked;
         try {
             locked = routeLock.tryLock(ROUTE_LOCK_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw ApiException.conflict("DECISION_BUSY: the committee vote on " + reference + " was interrupted while"
-                    + " waiting for another credit-decision route or vote to finish; nothing was recorded — vote again");
+            throw ApiException.conflict("DECISION_BUSY: the decision on " + reference + " was interrupted while"
+                    + " waiting for another credit-decision route or vote to finish; nothing was recorded — decide again");
         }
         if (!locked) {
             throw ApiException.conflict("DECISION_BUSY: another credit-decision route or vote has been in progress for"
-                    + " over " + ROUTE_LOCK_WAIT_SECONDS + "s; nothing was recorded on " + reference + " — vote again");
+                    + " over " + ROUTE_LOCK_WAIT_SECONDS + "s; nothing was recorded on " + reference + " — decide again");
         }
         try {
+            if (!latest(reference).isCommitteeMode()) {
+                CreditDecision decided = txTemplate.execute(status -> decideSingleSignatory(reference, req, actor));
+                if (decided != null) {
+                    return decided;
+                }
+                // null: the latest decision is a committee's — nothing was written; it is decided as a committee
+                // vote below.
+            }
             Admission a = admit(reference, req, actor);
             if (!a.decision().isCommitteeMode()) {
                 throw ApiException.conflict("DECISION_MOVED: the credit decision of " + reference + " was re-routed"
@@ -833,6 +880,25 @@ public class DecisionService {
                     + " before the committee-class invariant — a committee authority is decided by a committee,"
                     + " so no single signature is recorded on it. Re-route the deal to convene the committee;"
                     + " the decision stays " + decision.getStatus());
+        }
+    }
+
+    /**
+     * A DECLINE CLOSES THE APPLICATION. Once the decision of record is DECIDED / DECLINE, workflow-service ends the
+     * lifecycle instance (DECLINED, terminal) and refuses every later act on it. Routing used to refuse only a
+     * WITHDRAWN application, so a declined deal could be re-routed and approved: origination moved DECLINED to
+     * APPROVED (a binding-to-binding move is legal there), CAD released the limits, and every evidence post the
+     * outbox carried was refused as INSTANCE_TERMINAL for good — an approved, limit-released deal the tracker
+     * showed DECLINED. Refused instead (409, nothing read further, nothing written): a declined borrower comes
+     * back as a NEW application, with its own lifecycle.
+     */
+    private static void refuseRouteAfterDecline(String reference, CreditDecision prior) {
+        if (prior != null && "DECIDED".equals(prior.getStatus())
+                && DecisionOutcome.DECLINE.name().equals(prior.getOutcome())) {
+            throw ApiException.conflict("APPLICATION_DECLINED: " + reference + " was declined (decision #"
+                    + prior.getId() + (prior.getDecidedBy() == null ? "" : ", decided by " + prior.getDecidedBy())
+                    + ") and its lifecycle is closed, so it cannot be routed again; nothing was routed. Originate a"
+                    + " new application to bring the borrower back to credit");
         }
     }
 

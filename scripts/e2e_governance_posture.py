@@ -36,8 +36,9 @@ Order (the default is asserted FIRST, on a fresh stack, before this suite touche
   §5  a REAL config-service outage (configUnreachable: the posture unreadable too) after the posture
       was read — KNOWN-DEFECTS refute minor 5: (a) decision, an invalidate during the outage keeps the
       LAST-KNOWN governed posture (MASTER_LAST_KNOWN) and it decides (200, not the property's 403);
-      (b) workflow, the requireRole path (an empty-role actor makes the engine invalidate and re-read)
-      after a single ordinary directory read — that read also read the posture, so the governed
+      (b) workflow, the requireRole path after a single ordinary directory read: an empty-role actor's
+      re-read EXPIRES the directory (the stale snapshot refuses it by role, 403); once an explicit
+      invalidate has dropped it, that earlier read had also read the posture, so the governed
       fail-open record decides (200 BLOCKED); (c) a genuine cold start (nothing ever read) — the
       deployment property decides (PROPERTY_FALLBACK, 403 FAIL-CLOSED + RBAC_POSTURE_DENY on
       workflow-service, a known actor refused too).
@@ -649,7 +650,8 @@ simulate_on("/decision/api/governance/rbac", True)          # back to §4's ACTO
 assert_invariant("§5a decision outage + invalidate")
 
 # (b) workflow-service, the requireRole path: a principal the directory holds NO record for makes the
-# engine invalidate and re-read once. With config-service down, that re-read finds nothing.
+# engine re-read once (expiring the snapshot, never dropping it). With config-service down, that re-read finds
+# nothing and the stale snapshot answers; after an explicit invalidate drops it, the posture decides.
 must(*call("POST", "/workflow/api/workflow/instances",
            {"applicationReference": REF, "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE"}, actor="rm.user"),
      "materialise the posture deal's workflow instance")
@@ -677,9 +679,17 @@ check("(b) the directory read ALSO read the governed posture: with config-servic
       pb.get("failClosed") is False and pb.get("source") in ("MASTER", "MASTER_LAST_KNOWN")
       and pb.get("postureReadAt"), str(pb))
 deny_b0 = len(wf_posture_denies_for(GHOST))
+st, rb = call("POST", f"{BLOCK}/block", {"reason": "posture probe (outage)"}, actor=GHOST)
+check("(b) an EMPTY-ROLE actor on the requireRole path re-reads once; that re-read EXPIRES the directory (never"
+      " drops it), so with config-service down the stale snapshot still answers and refuses it by its missing role"
+      " (403 'does not hold a role') - one unknown name no longer empties the directory for everyone",
+      st == 403 and "does not hold a role" in str(rb), f"{st} {str(rb)[:200]}")
+must(*call("POST", "/workflow/api/governance/rbac/cache/invalidate", actor="config.admin"),
+     "invalidate workflow's cache DURING the outage (drops the directory at the default)")
 st, blk = call("POST", f"{BLOCK}/block", {"reason": "posture probe (outage)"}, actor=GHOST)
-check("(b) an EMPTY-ROLE actor on the requireRole path (invalidate + one re-read, which fails) is decided by"
-      " the last-known GOVERNED fail-open posture -> 200 BLOCKED (the property used to decide: 403)",
+check("(b) with the directory DROPPED by an explicit invalidate during the outage, the empty-role actor (one"
+      " re-read, which fails) is decided by the last-known GOVERNED fail-open posture -> 200 BLOCKED (the"
+      " property used to decide: 403)",
       st == 200 and (blk or {}).get("status") == "BLOCKED", f"{st} {str(blk)[:200]}")
 check("(b) ...no posture deny was stamped on workflow-service for it",
       len(wf_posture_denies_for(GHOST)) == deny_b0, f"{deny_b0} -> {len(wf_posture_denies_for(GHOST))}")
