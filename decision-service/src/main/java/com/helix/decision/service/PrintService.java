@@ -262,15 +262,24 @@ public class PrintService {
      */
     private String standalone(String title, String govChips, String metaRows, String flow, String bodyHtml) {
         String safeTitle = escape(stripTags(title));
+        // DEFENCE IN DEPTH. The frontend opens this page as a blob URL, which runs in the APP's origin (a blob
+        // inherits its creator's origin; noopener does not change that), so a script injected into the body
+        // could read the signed-in user's token. The generators escape every value they weave in; this policy
+        // means that even an unescaped value cannot run: only this page's own nonce'd script executes, no
+        // inline handler, no external fetch. It is the FIRST element of <head>, before any artifact content.
+        String nonce = newNonce();
         return "<!DOCTYPE html>\n"
-                + "<html lang=\"en\"><head><meta charset=\"utf-8\"/>"
+                + "<html lang=\"en\"><head>"
+                + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline';"
+                + " img-src data:; script-src 'nonce-" + nonce + "'; base-uri 'none'; form-action 'none'\"/>"
+                + "<meta charset=\"utf-8\"/>"
                 + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>"
                 + "<title>" + safeTitle + " — Helix</title>"
                 + "<style>" + PRINT_CSS + "</style></head><body>"
                 + "<div class=\"toolbar no-print\">"
                 + "<span class=\"tbnote\">Print-optimised rendering. Use “Print / Save as PDF” and choose "
                 + "“Save as PDF” as the destination.</span>"
-                + "<button type=\"button\" onclick=\"window.print()\">Print / Save as PDF</button>"
+                + "<button type=\"button\" id=\"helix-print\">Print / Save as PDF</button>"
                 + "</div>"
                 + "<div class=\"page\">"
                 + "<header class=\"letterhead\">"
@@ -288,7 +297,8 @@ public class PrintService {
                 + " &middot; Helix &middot; a faithful rendering of an already-generated artifact — "
                 + "no figure recomputed, no authoritative value changed.</footer>"
                 + "</div>"
-                + "<script>setTimeout(function(){try{window.print();}catch(e){}},350);</script>"
+                + "<script nonce=\"" + nonce + "\">document.getElementById('helix-print').addEventListener('click',"
+                + "function(){window.print();});setTimeout(function(){try{window.print();}catch(e){}},350);</script>"
                 + "</body></html>";
     }
 
@@ -347,6 +357,15 @@ public class PrintService {
             + ".page{max-width:none;margin:0;padding:0;box-shadow:none}}";
 
     // ------------------------------------------------------------- small helpers
+
+    private static final java.security.SecureRandom NONCES = new java.security.SecureRandom();
+
+    /** A fresh CSP nonce per rendered page (128 bits, base64url). */
+    private static String newNonce() {
+        byte[] b = new byte[16];
+        NONCES.nextBytes(b);
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+    }
 
     private void metaRow(StringBuilder sb, String label, String value) {
         if (value == null || value.isBlank()) return;

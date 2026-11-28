@@ -1214,12 +1214,13 @@ def run_route_holds_no_connection_section():
               str((xd.get("status"), xd.get("routedExposure"), (xd.get("routingBasis") or {}).get("routedOn"))))
         check_figures_unchanged("0l", x_before, figures_of_record(xref))
 
-        # ---- 0l (b): what the route was formed on is RE-CHECKED at its write ----
-        # The held connection used to freeze decision-service's own state for the length of a route. Without
-        # it, a sibling decided mid-route must not slip under the aggregate: the write re-checks every sibling's
-        # latest decision and refuses (409 ROUTING_MOVED, nothing written). The decide is sent well inside the
-        # route (after the aggregate's read, before its write); old code: the decide waited for the route's
-        # commit, so the route wrote on the pre-decide aggregate (200) — the assertion below fails on it.
+        # ---- 0l (b): a sibling's decide sent mid-route is SERIALISED after the route ----
+        # Every decide — the single signature included — shares the route lock (code review #1: a decide that
+        # committed between a committee route's read and its write used to leave the engine gate armed for no
+        # decision). So a sibling decided mid-route cannot slip under the aggregate at all: its decide waits for
+        # the route, the route commits on the aggregate it read (the sibling still PENDING in its basis), and the
+        # decide lands after it. Reads never wait (asserted above). The write's re-check (409 ROUTING_MOVED) stays
+        # as the backstop for any writer outside the lock.
         first_id = xd["id"]
         res2 = {}
 
@@ -1234,6 +1235,7 @@ def run_route_holds_no_connection_section():
                         {"outcome": "APPROVE", "role": tdec["requiredAuthority"],
                          "rationale": "0l: a sibling decided while the obligor's other deal is being routed"},
                         actor="credit.officer")
+        dend = time.monotonic()
         th2.join()
         st2, r2, a2, z2 = res2["route"]
         d2 = z2 - a2
@@ -1241,14 +1243,20 @@ def run_route_holds_no_connection_section():
             print(f"  SKIP  0l (b) the sibling's decide was sent at {dsend - a2:.3f}s of a {d2:.3f}s route, outside its"
                   " middle — the mid-route re-check is NOT asserted on this run")
         else:
-            check("0l (b) non-vacuity: the sibling's decide succeeded while the route was in flight",
+            check("0l (b) non-vacuity: the sibling's decide, sent mid-route, succeeded",
                   st_d == 200 and (dd or {}).get("status") == "DECIDED", f"{st_d} {dd}")
-            check("0l (b) a sibling decided while the route read its inputs -> 409 ROUTING_MOVED naming the sibling"
-                  " (the write re-checks the aggregate; the held connection used to freeze it)",
-                  st2 == 409 and "ROUTING_MOVED" in str(r2) and tref in str(r2), f"{st2} {str(r2)[:400]}")
+            check("0l (b) the sibling's decide WAITED for the route (serialised on the route lock): it answered only"
+                  " after the route had committed", dend >= z2 - 0.05, f"decide done {dend - a2:.3f}s, route done"
+                  f" {z2 - a2:.3f}s")
+            sib = [m for m in (((r2 or {}).get("routingBasis") or {}).get("obligorAggregate") or {}).get("members")
+                   or [] if m.get("applicationReference") == tref]
+            check("0l (b) the route committed on the aggregate it read: 200, the sibling still PENDING in its basis",
+                  st2 == 200 and sib and sib[0].get("decisionStatus") == "PENDING_APPROVAL",
+                  f"{st2} {sib} {str(r2)[:200]}")
             st, xl = call("GET", f"/decision/api/decisions/{xref}")
-            check("0l (b) ...and nothing was written: the deal's latest decision is still the first route's",
-                  st == 200 and xl.get("id") == first_id, str((st, (xl or {}).get("id"), first_id)))
+            check("0l (b) ...and nothing interleaved: the deal's latest decision is that route's",
+                  st == 200 and xl.get("id") == (r2 or {}).get("id") != first_id,
+                  str((st, (xl or {}).get("id"), (r2 or {}).get("id"), first_id)))
             st, x3 = call("POST", f"/decision/api/decisions/{xref}/route", actor="credit.ops")
             check("0l (b) BOTH DIRECTIONS: routed again on the moved aggregate, it routes (a new decision, the decided"
                   " sibling still counted as live exposure)",
@@ -2326,6 +2334,18 @@ try:
     call("POST", f"/decision/api/decisions/{uref}/route", actor="credit.ops")
     st, no = call("POST", f"/decision/api/decisions/{uref}/sanction-letter", actor="cad.officer")
     check("sanction letter refused on an un-decided deal -> 409", st == 409, f"{st}")
+
+    # The credit decision's two acts name their person: they used to default an unnamed request to
+    # 'credit.ops' / 'credit.officer', so it routed or decided under a seeded person's name.
+    n_hist = len((call("GET", f"/decision/api/decisions/{uref}/history")[1]) or [])
+    st, r = call("POST", f"/decision/api/decisions/{uref}/route", actor="")
+    check("a route with no X-Actor is 400 (no default 'credit.ops'), nothing routed",
+          st == 400 and "X-Actor" in str(r)
+          and len((call("GET", f"/decision/api/decisions/{uref}/history")[1]) or []) == n_hist, f"{st} {r}")
+    st, r = call("POST", f"/decision/api/decisions/{uref}/decide",
+                 {"outcome": "APPROVE", "role": "CREDIT_OFFICER", "rationale": "no actor"}, actor="")
+    check("a decide with no X-Actor is 400 (no default 'credit.officer'), nothing decided",
+          st == 400 and "X-Actor" in str(r), f"{st} {r}")
 
 finally:
     restore_original_pack()

@@ -360,6 +360,17 @@ if not UP:
     check("the legacy defaulted-actor review refuses a fallback draft (409)", st == 409, f"{st} {r}")
     st, r = call("POST", f"/decision/api/aicam/narratives/{fid}/review", {"approve": True}, actor="analyst.user")
     check("the drafter cannot approve the fallback draft (403)", st == 403, f"{st} {r}")
+    # Approving AI-drafted narrative is a PERSON's act: the principal KIND decides, not a non-blank X-Actor.
+    st, r = call("POST", f"/decision/api/aicam/narratives/{fid}/review", {"approve": True}, actor="system.cam-bot")
+    check("a system principal cannot approve AI narrative (403 forbiddenAutonomy naming its kind)",
+          st == 403 and "SYSTEM" in str(r).upper(), f"{st} {r}")
+    st, r = call("POST", f"/decision/api/aicam/narratives/{fid}/edit", {"narrative": "machine edit"},
+                 actor="system.cam-bot")
+    check("...nor edit it (403)", st == 403, f"{st} {r}")
+    st, r = call("POST", f"/decision/api/commentary/{fid}/review", {"approve": True}, actor="system.cam-bot")
+    check("the commentary review refuses a system principal too (403, before the row is read)", st == 403, f"{st} {r}")
+    st, r = call("POST", f"/decision/api/commentary/{fid}/review", {"approve": True}, actor=None)
+    check("...and a commentary review with no X-Actor is 400 (no default 'credit.officer')", st == 400, f"{st} {r}")
     st, r = call("POST", f"/decision/api/aicam/narratives/{fid}/review", {"approve": True}, actor="credit.officer")
     check("a different named person confirms it", st == 200 and r.get("status") == "CONFIRMED", f"{st} {r}")
     st, prop = call("POST", f"/decision/api/decisions/{ref}/credit-proposal/generate", {}, actor="credit.ops")
@@ -479,6 +490,17 @@ else:
     check("the requester cannot approve (403)", st == 403, f"{st} {r}")
     st, r = call("POST", f"/decision/api/aicam/narratives/{K['id']}/edit", {"narrative": "x"}, actor="analyst.user")
     check("the requester cannot edit (403)", st == 403, f"{st} {r}")
+    # Reviewing / editing AI-drafted narrative is a PERSON's act: the principal KIND decides, not a non-blank X-Actor.
+    st, r = call("POST", f"/decision/api/aicam/narratives/{K['id']}/review", {"approve": True}, actor="system.cam-bot")
+    check("a system principal cannot approve AI CAM narrative (403 forbiddenAutonomy naming its kind)",
+          st == 403 and "SYSTEM" in str(r).upper(), f"{st} {r}")
+    st, r = call("POST", f"/decision/api/aicam/narratives/{K['id']}/edit", {"narrative": "machine"},
+                 actor="system.cam-bot")
+    check("...nor edit it (403)", st == 403, f"{st} {r}")
+    st, r = call("POST", f"/decision/api/commentary/{K['id']}/review", {"approve": True}, actor="system.cam-bot")
+    check("the commentary review refuses a system principal too (403)", st == 403, f"{st} {r}")
+    st, r = call("POST", f"/decision/api/commentary/{K['id']}/review", {"approve": True}, actor=None)
+    check("...and a commentary review with no X-Actor is 400 (no default 'credit.officer')", st == 400, f"{st} {r}")
     st, r = call("POST", f"/decision/api/aicam/narratives/{G['id']}/review", {"approve": False}, actor="credit.officer")
     check("a rejection without a note is 400", st == 400, f"{st} {r}")
     st, r = call("POST", f"/decision/api/commentary/{K['id']}/review", {"approve": True})

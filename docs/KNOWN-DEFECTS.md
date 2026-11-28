@@ -583,6 +583,30 @@ effective at once).
 
 ---
 
+## Security review (2026-11-27): one finding, fixed; three below-bar items, two fixed
+
+Six read-only reviewers covered the branch (`origin/main...HEAD`) by area: gateway / helix-common / config / deploy;
+decision + workflow; the other Java services; the frontend + offline copy; FinExtract; AI CAM + Auto-scoring.
+
+| Item | Status | Asserted by |
+|---|---|---|
+| **Stored XSS in the print / PDF window.** `DocGenService` wove the borrower (a counterparty's legal name, or a caller-supplied variable), currency, jurisdiction and tenor into trusted clause HTML unescaped, and its number formatters printed a non-number raw. "Download PDF" opens that HTML as a blob URL, which runs in the APP's origin and can read the stored token (verified in Chromium) — in `oidc` mode, the victim's bearer token | **Fixed**: every woven value is escaped (`h()`), and both print pages (server `PrintService`, client `CompanyRating`) carry a nonce CSP as the first head element, with no inline handler | `e2e_doc_office` §5b |
+| Route / decide defaulted X-Actor to `credit.ops` / `credit.officer` | **Fixed**: 400 without one | `e2e_decisioning` |
+| AI CAM narrative edit / review and commentary review / edit checked only a non-blank X-Actor | **Fixed**: the principal must be HUMAN (`PersonGate`, outside the transaction); commentary review / edit also lose their default actor | `e2e_aicam_memo` |
+| CAD deviation decisions check segregation of duties but no role | **Open — owner decision**: which roles may approve a CAD deviation at L1 / L2 is CAD policy, and the suites' `cad.l1` / `cad.l2` hold no seeded role |  |
+| Auto-scoring trusts X-Actor on network isolation alone (AI CAM also checks the peer IP) | **Open — accepted**: the module is reachable only on its internal compose network and through the CPS gateway, which strips role headers and blocks `/api/cps/**` |  |
+| ~300 older endpoints still default X-Actor | **Open**: harmless under secure modes (the validated identity wins); a platform-wide retirement needs its own regression round |  |
+
+**A regression `c2e1bb8` introduced, repaired here.** That round opened CAD case 4 in the shared fixture
+`scripts/fixtures/lifecycle_emitters_seed.json` so `e2e_lifecycle_hardening_emitters` could complete it — which broke
+`e2e_lifecycle_outbox` (it releases that case's limits and needs it COMPLETED). It was not seen because the outbox
+suite had run before the fixture edit. The fixture is back to COMPLETED; the emitters suite re-opens the case in its
+private copy only. Also from `c2e1bb8`: `e2e_decisioning` 0l (b) asserted that a sibling decided MID-ROUTE makes the
+route 409 `ROUTING_MOVED`; with every decide on the route lock the decide now waits and lands after the route, and
+0l (b) asserts that serialisation instead (the re-check stays as the backstop).
+
+---
+
 ## The lesson this file exists to carry: a list-shaped brief produces list-shaped fixes
 
 Four units, three rounds, one pattern. Every unit fixed the sites it was *named* and left the same

@@ -358,6 +358,40 @@ check("proposal office-render stamped a DOCUMENT_RENDERED audit event", st == 20
 check("proposal render audit actorType is HUMAN",
       all(e.get("actorType") == "HUMAN" for e in prop_rendered) if prop_rendered else False, str(prop_rendered[:1]))
 
+# ------------------------------------------------------------------ 5b. the print window cannot run injected script
+# The frontend opens the print HTML as a blob URL, which runs in the APP's own origin (a blob inherits its creator's
+# origin), so a script there could read the signed-in user's token. Two layers, both asserted: every value woven
+# into a generated document is HTML-escaped — the borrower (a counterparty's legal name, or a caller-supplied
+# variable), the currency, the tenor, and a non-numeric amount / rate, which the formatters used to print raw — and
+# the print page carries a nonce Content-Security-Policy, with no inline handler, so nothing unescaped could run.
+print("== doc-office 5b. Values woven into a document are escaped; the print page runs only its own script ==")
+HOSTILE = '<img src=x onerror="alert(1)">'
+st, hd = call("POST", f"/decision/api/docs/applications/{ref}/generate",
+              {"templateKey": "FACILITY_AGREEMENT",
+               "variables": {"borrower": "Acme " + HOSTILE, "currency": HOSTILE, "amount": "<b>9</b>",
+                             "tenorMonths": "<i>7</i>", "jurisdiction": HOSTILE, "rate": "<u>r</u>"}},
+              actor="cad.officer")
+hhtml = (hd or {}).get("html") or ""
+check("a hostile borrower / currency / jurisdiction / amount / tenor is HTML-escaped in the stored document",
+      st == 200 and "<img" not in hhtml and "<b>9</b>" not in hhtml and "<i>7</i>" not in hhtml
+      and "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in hhtml, f"{st} {hhtml[:400]}")
+st, hp, _ = call_text_full(f"/decision/api/docs/{(hd or {}).get('id')}/print", actor="cad.officer")
+check("...and in the print page", st == 200 and "<img" not in hp and "&lt;img" in hp, f"{st}")
+csp = hp.split("<head>", 1)[-1][:400]
+check("the print page's FIRST head element is a nonce Content-Security-Policy (script-src 'nonce-…', default-src 'none')",
+      st == 200 and csp.startswith('<meta http-equiv="Content-Security-Policy"') and "default-src 'none'" in csp
+      and "script-src 'nonce-" in csp, csp[:200])
+nonce = csp.split("'nonce-", 1)[-1].split("'", 1)[0] if "'nonce-" in csp else None
+check("...its only script carries that nonce and there is no inline event handler",
+      nonce and hp.count("<script") == 1 and f'<script nonce="{nonce}">' in hp and "onclick=" not in hp,
+      f"nonce={nonce} scripts={hp.count('<script')}")
+st, hp2, _ = call_text_full(f"/decision/api/docs/{(hd or {}).get('id')}/print", actor="cad.officer")
+nonce2 = hp2.split("'nonce-", 1)[-1].split("'", 1)[0] if "'nonce-" in hp2 else None
+check("...and a fresh nonce on every render", st == 200 and nonce2 and nonce2 != nonce, f"{nonce} {nonce2}")
+st, pp, _ = call_text_full(PP, actor="cad.officer")
+check("the credit-proposal print page carries the same policy and no inline handler",
+      st == 200 and "<head><meta http-equiv=\"Content-Security-Policy\"" in pp and "onclick=" not in pp, f"{st}")
+
 # ------------------------------------------------------------------ 6. unknown id -> 404
 print("== doc-office 6. Unknown artifacts -> 404 ==")
 st, _ = call("GET", "/decision/api/docs/999999999/print?format=rtf")

@@ -75,6 +75,9 @@ public class AiCamMemoService {
     private final ObjectMapper json;
     private final TransactionTemplate tx;
     private final String defaultTemplateKey;
+    /** Who is a person, for the edit / review gates (outside their transactions). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PersonGate personGate;
     private final Map<String, String> segmentMap;
     private final Map<String, String> productMap;
 
@@ -488,6 +491,7 @@ public class AiCamMemoService {
 
     public ProposalCommentary editNarrative(Long id, String narrative, String actorHeader) {
         String actor = requireActor(actorHeader, "an AI CAM narrative is edited by a named person");
+        if (personGate != null) personGate.requirePerson(actor, "editing an AI CAM narrative");
         if (narrative == null || narrative.isBlank()) throw ApiException.badRequest("narrative required");
         return tx.execute(st -> {
             ProposalCommentary c = loadNarrative(id);
@@ -521,6 +525,9 @@ public class AiCamMemoService {
 
     public ProposalCommentary reviewNarrative(Long id, Boolean approve, String note, String actorHeader) {
         String actor = requireActor(actorHeader, "an AI CAM narrative is reviewed by a named person");
+        // Approving or rejecting AI-drafted narrative is a PERSON's act (it is stamped audit.human): the principal
+        // kind decides, so a system / service / AI identity with a name cannot approve the module's own draft.
+        if (personGate != null) personGate.requirePerson(actor, "reviewing an AI CAM narrative");
         if (approve == null) throw ApiException.badRequest("approve (true|false) is required");
         if (!approve && (note == null || note.isBlank())) throw ApiException.badRequest("a rejection needs a note");
         ProposalCommentary pre = tx.execute(st -> loadNarrative(id));

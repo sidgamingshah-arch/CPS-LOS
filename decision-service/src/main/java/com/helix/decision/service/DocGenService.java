@@ -629,14 +629,21 @@ public class DocGenService {
     /** Clause boilerplate, grounded with vars — placeholder for an LLM template engine. */
     @SuppressWarnings("unchecked")
     private String renderTemplateClause(String key, Map<String, Object> vars) {
+        // These clauses are TRUSTED HTML (system-authored markup), so every value woven into them is
+        // HTML-escaped here: the borrower is the counterparty's legal name (typed at onboarding, or prefilled
+        // from the borrower's own KYC document), and a caller may supply any variable in the generate request.
+        // Unescaped, a name such as "Acme <img src=x onerror=...>" ran as script in the print / PDF window,
+        // which is a blob page in the app's own origin and could read the signed-in user's token.
         Object amount = vars.getOrDefault("amount", 0);
-        Object ccy = vars.getOrDefault("currency", "INR");
-        Object tenor = vars.getOrDefault("tenorMonths", 0);
-        Object borrower = vars.getOrDefault("borrower", "the Borrower");
-        Object grade = vars.getOrDefault("grade", "—");
+        Object ccyRaw = vars.getOrDefault("currency", "INR");
+        Object tenorRaw = vars.getOrDefault("tenorMonths", 0);
+        String ccy = h(ccyRaw);
+        String tenor = h(tenorRaw);
+        String borrower = h(vars.getOrDefault("borrower", "the Borrower"));
+        String grade = h(vars.getOrDefault("grade", "—"));
         Object rate = vars.getOrDefault("rate", null);
         Object raroc = vars.getOrDefault("raroc", null);
-        Object jur = vars.getOrDefault("jurisdiction", "India");
+        String jur = h(vars.getOrDefault("jurisdiction", "India"));
         return switch (key.toLowerCase()) {
             case "sanction_summary" -> "Helix Bank is pleased to advise the sanction of credit facilities to " +
                     "<b>" + borrower + "</b> aggregating " + ccy + " " + fmt(amount) + ", on the terms set out below " +
@@ -644,7 +651,7 @@ public class DocGenService {
                     "This letter, once accepted, together with the executed facility documentation, constitutes the " +
                     "agreement between the Borrower and the Lender in respect of the facilities and supersedes all " +
                     "prior term sheets and indicative offers.";
-            case "approved_facilities" -> renderFacilitiesTable(vars, ccy, amount, tenor);
+            case "approved_facilities" -> renderFacilitiesTable(vars, ccyRaw, amount, tenorRaw);
             case "pricing_terms" -> (rate == null
                     ? "Pricing shall be as advised by the Lender in accordance with its schedule of charges."
                     : "Indicative all-in rate: <b>" + percent(rate) + " per annum</b>" +
@@ -792,7 +799,7 @@ public class DocGenService {
             case "governing_law" -> "This Agreement shall be governed by and construed in accordance with the laws of " +
                     jur + ", and the parties submit to the exclusive " +
                     "jurisdiction of the courts at the Lender's head office.";
-            default -> "[Clause '" + key + "' — populate from template].";
+            default -> "[Clause '" + h(key) + "' — populate from template].";
         };
     }
 
@@ -801,7 +808,7 @@ public class DocGenService {
     private String renderFacilitiesTable(Map<String, Object> vars, Object ccy, Object amount, Object tenor) {
         Object raw = vars.get("facilities");
         if (!(raw instanceof List<?> list) || list.isEmpty()) {
-            return "Facility: " + ccy + " " + fmt(amount) + " for a tenor of " + tenor + " months.";
+            return "Facility: " + h(ccy) + " " + fmt(amount) + " for a tenor of " + h(tenor) + " months.";
         }
         StringBuilder sb = new StringBuilder("<table class=\"facilities\"><thead><tr>")
                 .append("<th>Facility</th><th>Type</th><th>Amount</th><th>Tenor (months)</th><th>Indicative rate</th>")
@@ -812,8 +819,8 @@ public class DocGenService {
             Object rate = f.get("indicativeRate");
             sb.append("<tr><td>").append(escape(String.valueOf(f.get("reference"))))
                     .append("</td><td>").append(escape(String.valueOf(f.get("facilityType"))))
-                    .append("</td><td>").append(f.getOrDefault("currency", ccy)).append(" ").append(fmt(f.get("amount")))
-                    .append("</td><td>").append(f.getOrDefault("tenorMonths", tenor))
+                    .append("</td><td>").append(h(f.getOrDefault("currency", ccy))).append(" ").append(fmt(f.get("amount")))
+                    .append("</td><td>").append(h(f.getOrDefault("tenorMonths", tenor)))
                     .append("</td><td>").append(rate == null ? "—" : percent(rate))
                     .append("</td></tr>");
         }
@@ -841,9 +848,9 @@ public class DocGenService {
         StringBuilder sb = new StringBuilder("<article class=\"helix-doc\">")
                 .append("<h1>").append(escape(d.getTitle())).append("</h1>")
                 .append("<p class=\"meta\"><b>Borrower:</b> ").append(escape(String.valueOf(d.getVariables().get("borrower"))))
-                .append(" &middot; <b>Amount:</b> ").append(d.getVariables().get("currency")).append(" ")
+                .append(" &middot; <b>Amount:</b> ").append(h(d.getVariables().get("currency"))).append(" ")
                 .append(fmt(d.getVariables().get("amount")))
-                .append(" &middot; <b>Tenor:</b> ").append(d.getVariables().get("tenorMonths")).append(" months")
+                .append(" &middot; <b>Tenor:</b> ").append(h(d.getVariables().get("tenorMonths"))).append(" months")
                 .append("</p>");
         int i = 1;
         for (String key : d.getClauseOrder()) {
@@ -880,12 +887,12 @@ public class DocGenService {
     private String fmt(Object amount) {
         if (amount == null) return "0";
         try { return String.format("%,.0f", ((Number) amount).doubleValue()); }
-        catch (Exception e) { return String.valueOf(amount); }
+        catch (Exception e) { return h(amount); }   // a caller-supplied non-number is text, escaped
     }
 
     private String percent(Object rate) {
         try { return String.format("%.2f%%", ((Number) rate).doubleValue() * 100); }
-        catch (Exception e) { return String.valueOf(rate); }
+        catch (Exception e) { return h(rate); }
     }
 
     private String humanise(String key) {
@@ -895,7 +902,13 @@ public class DocGenService {
     }
 
     private String escape(String s) {
-        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;");
+    }
+
+    /** Any value woven into document HTML, as escaped text. */
+    private String h(Object v) {
+        return escape(v == null ? "" : String.valueOf(v));
     }
 
     /**

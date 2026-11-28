@@ -27,8 +27,26 @@ public class CommentaryController {
 
     private final CommentaryService commentary;
 
-    public CommentaryController(CommentaryService commentary) {
+    private final com.helix.decision.service.PersonGate personGate;
+
+    public CommentaryController(CommentaryService commentary, com.helix.decision.service.PersonGate personGate) {
         this.commentary = commentary;
+        this.personGate = personGate;
+    }
+
+    /**
+     * The review and the edit are a PERSON's acts (stamped audit.human): a named X-Actor (400 when missing — no
+     * default name stands in) that resolves as a human principal (403 otherwise). Checked here, before the
+     * service's transaction opens, because the principal-kind read can reach config-service.
+     */
+    private String person(String actor, String act) {
+        if (actor == null || actor.isBlank()) {
+            throw com.helix.common.web.ApiException.badRequest("X-Actor is required: " + act
+                    + " is a named person's act, and no default name stands in for one");
+        }
+        String who = actor.strip();
+        personGate.requirePerson(who, act);
+        return who;
     }
 
     @PostMapping("/applications/{reference}/draft")
@@ -50,13 +68,13 @@ public class CommentaryController {
 
     @PostMapping("/{id}/review")
     public ProposalCommentary review(@PathVariable Long id, @RequestBody ReviewRequest req,
-                                     @RequestHeader(value = "X-Actor", defaultValue = "credit.officer") String actor) {
-        return commentary.review(id, req.approve(), req.note(), actor);
+                                     @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return commentary.review(id, req.approve(), req.note(), person(actor, "reviewing proposal commentary"));
     }
 
     @PostMapping("/{id}/edit")
     public ProposalCommentary edit(@PathVariable Long id, @RequestBody EditRequest req,
-                                   @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
-        return commentary.edit(id, req.narrative(), actor);
+                                   @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return commentary.edit(id, req.narrative(), person(actor, "editing proposal commentary"));
     }
 }

@@ -179,6 +179,13 @@ function printTable(head: PrintCell[] | null, rows: PrintCell[][], cls?: string)
 
 const kvTable = (rows: [string, string][]) => printTable(null, rows.map(([k, v]) => [pc(k), pc(v)]), "kv");
 
+/** A fresh CSP nonce for one print page (128 bits). */
+function printNonce(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
 /** Compose the standalone, print-optimised document from the already-fetched payload. */
 function buildPrintHtml(r: CompanyRatingReport): string {
   const ccy = r.obligor?.currency ?? "";
@@ -350,14 +357,18 @@ function buildPrintHtml(r: CompanyRatingReport): string {
     ? "the response states that no AI step contributed to this document"
     : r.aiInvolved === true ? "the response states that an AI step was involved" : "the response does not state whether an AI step was involved";
 
+  // The print window is a blob page in THIS app's origin, so its policy allows only its own nonce'd script:
+  // every value above is escaped, and this keeps an unescaped one from ever running (defence in depth).
+  const nonce = printNonce();
   return `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"/>
+<html lang="en"><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'"/>
+<meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Company Rating ${esc(r.applicationReference)} — Helix</title>
 <style>${PRINT_CSS}</style></head><body>
 <div class="toolbar"><span class="tbnote">Print-optimised rendering. Use &ldquo;Print / Save as PDF&rdquo;
  and choose &ldquo;Save as PDF&rdquo; as the destination.</span>
-<button type="button" onclick="window.print()">Print / Save as PDF</button></div>
+<button type="button" id="helix-print">Print / Save as PDF</button></div>
 <div class="page">
 <header class="letterhead">
  <div class="brand"><span class="mark">H</span><span class="name">HELIX BANK</span></div>
@@ -375,7 +386,7 @@ ${parts.join("\n")}
 <footer class="docfoot">Rendered ${esc(new Date().toISOString())} &middot; Helix &middot; a faithful
  rendering of already-persisted figures of record — nothing recomputed, nothing changed.</footer>
 </div>
-<script>setTimeout(function(){try{window.print();}catch(e){}},350);</script>
+<script nonce="${nonce}">document.getElementById("helix-print").addEventListener("click",function(){window.print();});setTimeout(function(){try{window.print();}catch(e){}},350);</script>
 </body></html>`;
 }
 

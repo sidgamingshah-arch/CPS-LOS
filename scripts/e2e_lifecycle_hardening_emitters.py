@@ -78,9 +78,11 @@ CONFIG_URL = os.environ.get("HELIX_EMIT_CONFIG_URL", "http://localhost:8081")
 FLOOR = "99.7.47"          # decision-service's migration floor before V99.7.48
 JVM = ["-Xmx384m", "-XX:+UseSerialGC"]
 
-# Seeded rows (decision.db of the seed): single-signatory RM_HEAD PENDING_APPROVAL decisions and an OPEN CAD case
-# (CHECKLIST, every item complied by cad.officer) whose checker is cad.maker — the suite's complete is its FIRST
-# completion: a case already COMPLETED / LIMIT_RELEASED is closed (409 CAD_CASE_CLOSED).
+# Seeded rows (decision.db of the seed): single-signatory RM_HEAD PENDING_APPROVAL decisions and a COMPLETED CAD
+# case (every item complied by cad.officer) whose checker is cad.maker. The fixture is shared with
+# e2e_lifecycle_outbox, which releases that case's limits as COMPLETED; THIS suite completes it, and a case already
+# COMPLETED / LIMIT_RELEASED is closed (409 CAD_CASE_CLOSED), so it re-opens case 4 (CHECKLIST) in its PRIVATE copy
+# only (reopen_cad_case), on both the fixture and the seed path.
 DECIDE_REF = "HLX-2026-GYBC6W"
 ROUTE_REFS = ["HLX-2026-JBXU4Y", "HLX-2026-4JC3NG"]
 WITHDRAWN_REF = "HLX-2026-KZNL54"     # decision 14 DECIDED APPROVE, then 15 PENDING_APPROVAL (a re-route)
@@ -282,6 +284,16 @@ def cad_rows(base, query=""):
 
 
 # ------------------------------------------------------------------ rows
+def reopen_cad_case(db_path):
+    """The private copy only: the suite completes case 4, so it must still be open (see the seeded rows)."""
+    con = sqlite3.connect(db_path, timeout=30)
+    try:
+        con.execute("UPDATE cad_cases SET status = 'CHECKLIST' WHERE id = ? AND status = 'COMPLETED'", (CAD_CASE,))
+        con.commit()
+    finally:
+        con.close()
+
+
 def insert_rows(db_path, rows):
     """Insert rows {table: [row]} naming each column explicitly and only the columns the live schema has. Any
     conflict raises: the fixture never silently merges."""
@@ -438,10 +450,8 @@ def main():
         src = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)
         dst = sqlite3.connect(db)
         src.backup(dst)
-        # The private copy only: the suite completes case 4, so it must still be open (see the seeded rows).
-        dst.execute("UPDATE cad_cases SET status = 'CHECKLIST' WHERE id = ? AND status = 'COMPLETED'", (CAD_CASE,))
-        dst.commit()
         dst.close()
+        reopen_cad_case(db)
         src.close()
     elif not os.path.isfile(FIXTURE):
         print("fixture not found:", FIXTURE)
@@ -482,6 +492,7 @@ def main():
                 return
             synth, expected = backfill_rows(fixture)
             n = insert_rows(db, fixture) + insert_rows(db, synth)
+            reopen_cad_case(db)
             check(f"fixture + synthetic backfill rows inserted at the floor ({n} rows)", n > 0, n)
             cols_before, cad_before = cad_snapshot(db)
             check("at the floor cad_cases has no decision_id column yet", "decision_id" not in cols_before,

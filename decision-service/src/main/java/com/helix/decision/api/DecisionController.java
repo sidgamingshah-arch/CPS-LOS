@@ -55,8 +55,9 @@ public class DecisionController {
 
     @PostMapping("/{reference}/route")
     public CreditDecision route(@PathVariable String reference,
-                                @RequestHeader(value = "X-Actor", defaultValue = "credit.ops") String actor,
+                                @RequestHeader(value = "X-Actor", required = false) String actor,
                                 HttpServletResponse response) {
+        actor = namedActor(actor, "routing a deal for its credit decision");
         CreditDecision routed = decisions.initiate(reference, actor);
         // initiate's transaction has committed by now: the approval-queue item is created outside it.
         queue.onRouted(routed, actor);
@@ -68,12 +69,25 @@ public class DecisionController {
 
     @PostMapping("/{reference}/decide")
     public CreditDecision decide(@PathVariable String reference, @Valid @RequestBody DecisionRequest req,
-                                 @RequestHeader(value = "X-Actor", defaultValue = "credit.officer") String actor,
+                                 @RequestHeader(value = "X-Actor", required = false) String actor,
                                  HttpServletResponse response) {
+        actor = namedActor(actor, "recording a credit decision");
         CreditDecision decided = decisions.decide(reference, req, actor);
         queue.onDecided(decided, actor);
         lifecycleHeader(response, lifecycle.onDecided(decided));
         return decided;
+    }
+
+    /**
+     * The credit decision's two acts name their person: a missing or blank X-Actor is 400. They used to default to
+     * 'credit.ops' / 'credit.officer', so an unnamed request was routed or decided under a seeded person's name.
+     */
+    private static String namedActor(String actor, String act) {
+        if (actor == null || actor.isBlank()) {
+            throw com.helix.common.web.ApiException.badRequest("X-Actor is required: " + act
+                    + " is a named person's act, and no default name stands in for one");
+        }
+        return actor.strip();
     }
 
     static void lifecycleHeader(HttpServletResponse response, String value) {

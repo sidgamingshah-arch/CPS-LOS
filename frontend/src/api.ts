@@ -2272,12 +2272,15 @@ export const printing = {
   // Open a loaded standalone-HTML string in a new window; the page auto-invokes the
   // browser print dialog so the user can "Save as PDF". Pop-up-blocker aware.
   //
-  // Security: the HTML is served from a Blob URL opened with `noopener`, so the new
-  // window gets NO `window.opener` handle back to this app (no reverse-tabnabbing) and
-  // is NOT same-origin with us. We never `document.write` fetched HTML into a live,
-  // opener-retaining, same-origin window. The blob page still auto-prints via its own
-  // embedded <script>. The object URL is revoked after a short delay so the browser has
-  // time to load it.
+  // Security: the HTML is served from a Blob URL opened with `noopener`, so the new window
+  // gets NO `window.opener` handle back to this app (no reverse-tabnabbing). It IS, however,
+  // same-origin with us — a blob URL inherits the origin of the page that created it — so a
+  // script in it could read this app's storage (the signed-in user's token). Two layers keep
+  // that from happening: every producer HTML-escapes the values it weaves in (server
+  // DocGen / credit proposal, client company-rating print), and every print page carries a
+  // Content-Security-Policy that runs only its own nonce'd auto-print script. Never open
+  // HTML here that lacks that policy. The object URL is revoked after a short delay so the
+  // browser has time to load it.
   openHtmlWindow: (html: string, notify?: (m: string, err?: boolean) => void): boolean => {
     const blobUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
     const w = window.open(blobUrl, "_blank", "noopener");

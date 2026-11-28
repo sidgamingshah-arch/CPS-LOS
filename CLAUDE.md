@@ -262,8 +262,16 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
 - **Entities** use Lombok `@Getter`/`@Setter`; **DTOs are Java records**. Every
   `@SpringBootApplication` scans `com.helix` so shared audit/web beans (in helix-common) are
   picked up automatically — keep that scan base.
-- **`X-Actor` header** on every write; persisted into the audit trail. A human gate never defaults it: a missing
-  or blank X-Actor is 400, never a seeded person's name standing in for the caller. The frontend's actor
+- **`X-Actor` header** on every write; persisted into the audit trail. A NEW human gate never defaults it: a missing
+  or blank X-Actor is 400, never a seeded person's name standing in for the caller (route / decide, commentary and
+  AI CAM review, FinExtract adopt, inbound-mail and registry gates already follow this). About 300 older endpoints
+  still carry a `defaultValue`; it only matters under `helix.security.mode=none` (secure modes overwrite X-Actor with
+  the validated identity) and they are being retired — do not copy the pattern.
+- **Print / PDF pages run in the APP's origin.** The frontend opens them as blob URLs (`printing.openHtmlWindow`),
+  and a blob inherits its creator's origin, so script there could read the signed-in user's token. Every value woven
+  into document HTML is HTML-escaped (`DocGenService.h`, `CreditProposalService` builder, `CompanyRating` `esc`), and
+  every print page's FIRST head element is a nonce Content-Security-Policy that runs only its own auto-print script
+  (`PrintService.standalone`, `CompanyRating.buildPrintHtml`) — no inline handlers. Keep both when adding a print page. The frontend's actor
   selector drives this; the e2e scripts pass per-step actors so SoD checks trigger.
 - **Maker-checker / segregation of duties** is enforced server-side in: master records
   (config); rule-pack sign-off — X-Actor is REQUIRED with no default on draft and sign-off (400);
