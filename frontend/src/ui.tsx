@@ -2,6 +2,7 @@ import React, {
   forwardRef, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
 } from "react";
 import { useCodes } from "./code-values";
+import { term, termNode, useNomenclature } from "./nomenclature";
 import {
   useApp, canOpen, cannotOpenReason, buildHash, routeFor, type NavOpts,
 } from "./app-context";
@@ -48,6 +49,7 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
   /** When set, the whole tile becomes a keyboard-accessible drill-down control. */
   onClick?: () => void; title?: string;
 }) {
+  useNomenclature();
   const clickable = !!onClick;
   const tokenTone = tone === "ok" || tone === "warn" || tone === "bad" ? tone : null;
   if (tokenTone) {
@@ -63,7 +65,7 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
         } : undefined}
       >
         {/* ui-contract: allow undefined-class — the Stat tile's own label */}
-        <div className="label">{label}</div>
+        <div className="label">{term(label)}</div>
         <div className="value">{value}</div>
         {delta && <div className="delta">{delta}</div>}
       </div>
@@ -81,7 +83,7 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
       } : undefined}
     >
       {/* ui-contract: allow undefined-class — the Stat tile's own label */}
-      <div className="label">{label}</div>
+      <div className="label">{term(label)}</div>
       <div className="value">{value}</div>
       {delta && <div className="delta" style={{ color: tone }}>{delta}</div>}
     </div>
@@ -208,6 +210,7 @@ export function Field({ label, children, required, hint, error }: {
   // Stable, collision-free ids so the label / hint / error associate with the
   // control for assistive tech. Additive only — the visual output is unchanged.
   const rid = useId();
+  useNomenclature();   // re-render when the bank renames a term (Master Data → Nomenclature)
   const hintId = hint ? `${rid}-hint` : undefined;
   const errorId = error ? `${rid}-err` : undefined;
   const describedBy = error ? errorId : hintId;
@@ -232,11 +235,11 @@ export function Field({ label, children, required, hint, error }: {
 
   return (
     <label className={`field${error ? " has-error" : ""}`} htmlFor={forId}>
-      <span className="lbl">{label}{required && <span className="req" aria-hidden="true"> *</span>}</span>
+      <span className="lbl">{term(label)}{required && <span className="req" aria-hidden="true"> *</span>}</span>
       {control}
       {error
         ? <span className="field-error" id={errorId} role="alert">{error}</span>
-        : hint && <span className="field-hint" id={hintId}>{hint}</span>}
+        : hint && <span className="field-hint" id={hintId}>{term(hint)}</span>}
     </label>
   );
 }
@@ -641,9 +644,14 @@ export function DataTable<T>(props: DataTableProps<T>) {
 }
 
 function DataTableInner<T>({
-  id, columns, rows, rowKey, onRowClick, initialPageSize = 25, empty, toolbarRight,
+  id, columns: columnsIn, rows, rowKey, onRowClick, initialPageSize = 25, empty, toolbarRight,
   rowClassName, onCellSave, initialSort, minimal,
 }: DataTableProps<T>) {
+  // Every header (screen, sort / filter labels, CSV) in the bank's own names (Master Data → Nomenclature).
+  const nomenclatureVersion = useNomenclature();
+  const columns = useMemo(() => columnsIn.map((c) => ({ ...c, header: term(c.header) })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [columnsIn, nomenclatureVersion]);
   const colsKey = `helix.dt.${id}.cols`;
   const sizeKey = `helix.dt.${id}.size`;
   const viewsKey = `helix.dt.${id}.views`;
@@ -1175,7 +1183,7 @@ export function QuickCreate({
     const errs: Record<string, string> = {};
     for (const f of fields) {
       const v = (values[f.name] ?? "").trim();
-      if (f.required && !v) errs[f.name] = `${f.label} is required`;
+      if (f.required && !v) errs[f.name] = `${term(f.label)} is required`;
       else if (f.type === "number" && v && Number.isNaN(Number(v))) errs[f.name] = "Enter a valid number";
     }
     setErrors(errs);
@@ -1325,7 +1333,7 @@ export function Tabs({ tabs, active, onChange }: {
           tabIndex={active === t.key ? 0 : -1}
           className={`chip-toggle${active === t.key ? " on" : ""}`}
           onClick={() => onChange(t.key)}
-        >{t.label}</button>
+        >{termNode(t.label)}</button>
       ))}
     </div>
   );
@@ -2071,13 +2079,14 @@ export function EntityPicker({
     else if (e.key === "Tab") { setOpen(false); }
   };
 
-  const contextName = ariaLabel ?? label ?? "Selection";
+  useNomenclature();
+  const contextName = ariaLabel ?? (label ? term(label) : undefined) ?? "Selection";
   const stateName = selected ? selected.label : (loading ? "loading" : "none selected");
   const activeOptionId = display.length ? `${baseId}-opt-${activeIndex}` : undefined;
 
   return (
     <div className={`entity-picker${disabled ? " disabled" : ""}${className ? " " + className : ""}`} ref={wrapRef}>
-      {label && <span className="entity-picker-label" id={labelId}>{label}</span>}
+      {label && <span className="entity-picker-label" id={labelId}>{term(label)}</span>}
       <button
         ref={triggerRef}
         type="button"
@@ -2679,11 +2688,12 @@ export function StatGrid({ children }: { children: React.ReactNode }) {
 
 /** Key/value facts (contract §8.2) as a keyed div.kv — never table.kv. */
 export function KeyValue({ items, keyPrefix = "kv" }: { items: Array<[React.ReactNode, React.ReactNode]>; keyPrefix?: string }) {
+  useNomenclature();
   return (
     <div className="kv">
       {items.map(([k, v], i) => (
         <React.Fragment key={`${keyPrefix}-${i}`}>
-          <div className="k">{k}</div>
+          <div className="k">{termNode(k)}</div>
           <div className="v">{v}</div>
         </React.Fragment>
       ))}
@@ -3269,7 +3279,7 @@ function fieldError(f: AskField, v: string | boolean, all: AskResult): string | 
     return f.validate ? f.validate(v, all) : null;
   }
   const s = String(v ?? "").trim();
-  if (f.required && !s) return `${f.label} is required`;
+  if (f.required && !s) return `${term(f.label)} is required`;
   if (s && kind === "number") {
     const n = Number(s);
     if (!Number.isFinite(n)) return "Enter a valid number";
@@ -3335,7 +3345,7 @@ function ConfirmDialog({ spec, onDone }: { spec: AskSpec; onDone: (r: AskResult 
             <div key={f.name} className={`ask-check${err ? " has-error" : ""}`}>
               <label>
                 <input type="checkbox" checked={v === true} onChange={(e) => set(f.name, e.target.checked)} />
-                <span>{f.label}{f.required && <span className="req" aria-hidden="true"> *</span>}</span>
+                <span>{term(f.label)}{f.required && <span className="req" aria-hidden="true"> *</span>}</span>
               </label>
               {err ? <span className="field-error" role="alert">{err}</span> : f.hint && <span className="field-hint">{f.hint}</span>}
             </div>
@@ -3942,7 +3952,8 @@ export function PageHeader({
 }: PageHeaderProps) {
   const ctx = useApp();
   const meta = screenMeta(ctx.view);
-  const t = title ?? meta?.label ?? "";
+  useNomenclature();
+  const t = termNode(title ?? meta?.label ?? "");
   const p = purpose ?? meta?.purpose;
   const inf = info ?? meta?.info;
   const cap = aiCapability ?? meta?.aiCapability;

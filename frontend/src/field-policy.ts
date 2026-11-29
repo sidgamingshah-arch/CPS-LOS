@@ -65,6 +65,25 @@ export function useFieldPolicy(formKey: string): FieldSpec[] {
   return specs;
 }
 
+/** The forms whose FIELD_POLICY the screens apply — read once at sign-in, so a form opens already governed. */
+export const POLICY_FORMS = ["ORIGINATION_APPLICATION", "COUNTERPARTY_ONBOARDING", "FACILITY", "COLLATERAL", "DRAWDOWN_REQUEST"];
+
+/** Fetch these forms' policies into the cache now (failures cache empty, as on a form's own first read). */
+export function prefetchFieldPolicies(formKeys: string[] = POLICY_FORMS) {
+  for (const k of formKeys) void fetchPolicy(k);
+}
+
+let lastRefresh = 0;
+
+/** Re-read the governed forms' policies (throttled to once a minute) — e.g. when the window regains focus. */
+export function refreshFieldPolicies() {
+  const now = Date.now();
+  if (now - lastRefresh < 60_000) return;
+  lastRefresh = now;
+  for (const k of POLICY_FORMS) cache.delete(k);
+  prefetchFieldPolicies();
+}
+
 /** Imperative cache reset — call after an admin approves a new FIELD_POLICY revision. */
 export function invalidateFieldPolicy(formKey?: string) {
   if (formKey) cache.delete(formKey);
@@ -101,8 +120,11 @@ export function evalPolicy(specs: FieldSpec[], values: Record<string, any>): Rec
   const out: Record<string, FieldState> = {};
   for (const s of specs) {
     if (!s.field) continue;
-    const hidden = s.hidden === true || (s.visibleWhen ? !holds(s.visibleWhen, values) : false);
-    const required = s.required === true || (s.requiredWhen ? holds(s.requiredWhen, values) : false);
+    // A condition that names no field or op (an empty editor row) is no condition at all — never "hide always".
+    const vw = s.visibleWhen && s.visibleWhen.field && s.visibleWhen.op ? s.visibleWhen : undefined;
+    const rw = s.requiredWhen && s.requiredWhen.field && s.requiredWhen.op ? s.requiredWhen : undefined;
+    const hidden = s.hidden === true || (vw ? !holds(vw, values) : false);
+    const required = s.required === true || (rw ? holds(rw, values) : false);
     out[s.field] = { hidden, required, label: s.label, help: s.help };
   }
   return out;

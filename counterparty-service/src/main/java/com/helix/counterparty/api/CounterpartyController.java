@@ -46,6 +46,16 @@ import java.util.Map;
 @RequestMapping("/api/counterparties")
 public class CounterpartyController {
 
+    /** FIELD_POLICY for this controller's create forms (absent with no config-service URL: no-op). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
+
+    private void enforceForm(String formKey, Object request) {
+        com.helix.common.fieldpolicy.FieldPolicyService fp = fieldPolicy.getIfAvailable();
+        if (fp != null) fp.enforceRecord(formKey, request);
+    }
+
+
     private final CounterpartyService counterparties;
     private final UboService ubo;
     private final ScreeningService screening;
@@ -127,6 +137,7 @@ public class CounterpartyController {
     @PostMapping
     public Counterparty create(@Valid @RequestBody CreateCounterpartyRequest req,
                                @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
+        enforceForm("COUNTERPARTY_ONBOARDING", req);   // the form's FIELD_POLICY, before anything is written
         return counterparties.create(req, actor);
     }
 

@@ -294,6 +294,41 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
   },
 
   /* ---- Reference / Generic ---- */
+  NOMENCLATURE: {
+    keyHint: "any stable id for this rename, e.g. counterparty, facility-amount",
+    fields: [
+      { name: "term", label: "Term (as shipped)", type: "text", required: true,
+        hint: "The platform's own name, exactly as screens show it, e.g. Counterparty, Facility amount" },
+      { name: "label", label: "Your name for it", type: "text", required: true,
+        hint: "Shown instead of the term on every screen, e.g. Customer, Limit amount" },
+      { name: "termPlural", label: "Plural term (optional)", type: "text", hint: "e.g. Counterparties — give both plurals or neither" },
+      { name: "labelPlural", label: "Your plural (optional)", type: "text", hint: "e.g. Customers" },
+      { name: "active", label: "Active", type: "checkbox", default: true,
+        hint: "Untick to retire the rename (the shipped term comes back)" },
+    ],
+  },
+  FIELD_POLICY: {
+    keyHint: "the form: ORIGINATION_APPLICATION, COUNTERPARTY_ONBOARDING, FACILITY, COLLATERAL, DRAWDOWN_REQUEST",
+    fields: [
+      {
+        name: "fields", label: "Fields of the form", type: "list", required: true, itemLabel: "field",
+        hint: "One row per field (its request key). Leave a row's rules empty to keep the field as shipped.",
+        itemFields: [
+          { name: "field", label: "Field (request key)", type: "text", required: true, hint: "e.g. purpose, location" },
+          { name: "label", label: "Label on this form", type: "text", hint: "Optional — to rename a term everywhere use Nomenclature" },
+          { name: "help", label: "Help text", type: "text" },
+          { name: "hidden", label: "Hidden", type: "checkbox" },
+          { name: "required", label: "Required", type: "checkbox" },
+          { name: "requiredSeverity", label: "If missing", type: "select", enum: ["ERROR", "WARN"],
+            hint: "ERROR blocks the submit; WARN only records it" },
+          { name: "visibleWhen", label: "Show only when", type: "json",
+            hint: "{field, op, value} — op PRESENT, BLANK, EQ, NE or IN (values: [...])" },
+          { name: "requiredWhen", label: "Required when", type: "json",
+            hint: "{field, op, value} — same ops" },
+        ],
+      },
+    ],
+  },
   CODE_VALUE: {
     keyHint: "domain key, e.g. GRADE_SCALE, SECTOR, FACILITY_TYPE",
     fields: [

@@ -53,6 +53,13 @@ public class MasterSeeder implements CommandLineRunner {
      * ERROR with the exact record, never swallowed silently, and the missing record simply stays
      * missing until the next restart.
      */
+    /** A FIELD_POLICY field list with no rule on any field: {@code [{field: k}, ...]}. */
+    private static List<Map<String, Object>> fieldsOf(String... keys) {
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (String k : keys) out.add(map("field", k));
+        return out;
+    }
+
     private void seedShipped(String masterType, String recordKey, String jurisdiction,
                              Map<String, Object> payload) {
         try {
@@ -144,6 +151,21 @@ public class MasterSeeder implements CommandLineRunner {
                                 "visibleWhen", map("field", "collateralType", "op", "PRESENT"),
                                 "requiredWhen", map("field", "collateralType", "op", "PRESENT"),
                                 "requiredSeverity", "ERROR"))));
+        // FIELD_POLICY for the other main lifecycle forms — each lists its fields (the server request's own keys)
+        // with NO rule, so the shipped behaviour is unchanged until a bank authors one: a label / help, hidden,
+        // required, visibleWhen / requiredWhen. The create endpoint enforces it (FieldPolicyService.enforceRecord)
+        // and the screen applies it (frontend policy-field.tsx). Names shared across forms are renamed once, in
+        // NOMENCLATURE, not per form.
+        seedShipped("FIELD_POLICY", "COUNTERPARTY_ONBOARDING", null, map("fields", fieldsOf(
+                "legalName", "registrationNo", "cin", "gstin", "legalForm", "jurisdiction", "segment", "sector",
+                "country", "rmId", "groupTag")));
+        seedShipped("FIELD_POLICY", "FACILITY", null, map("fields", fieldsOf(
+                "facilityType", "amount", "currency", "tenorMonths", "purpose", "indicativeRate")));
+        seedShipped("FIELD_POLICY", "COLLATERAL", null, map("fields", fieldsOf(
+                "collateralType", "description", "marketValue", "valuationDate", "valuationSource", "haircut",
+                "owner", "location", "perfectionStatus", "facilityId")));
+        seedShipped("FIELD_POLICY", "DRAWDOWN_REQUEST", null, map("fields", fieldsOf(
+                "facilityRef", "amount", "currency", "purpose", "narrative", "milestoneSequence")));
         // USER_HIERARCHY — organisational supervisor tree (U9 / CLoM F13,F47,F77). recordKey =
         // actorId; payload {supervisor, department, role}. Read best-effort by workflow-service to
         // resolve a supervisor's subordinates for the "view my team" inbox scope. ADDITIVE and

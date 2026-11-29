@@ -41,15 +41,18 @@ public class MasterController {
     private final ModelDefinitionValidator models;
     private final CpConfigValidator cpConfig;
     private final AutoscoringMapValidator autoscoringMaps;
+    private final com.helix.config.service.NomenclatureValidator nomenclature;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
-                            AutoscoringMapValidator autoscoringMaps) {
+                            AutoscoringMapValidator autoscoringMaps,
+                            com.helix.config.service.NomenclatureValidator nomenclature) {
         this.masters = masters;
         this.formulas = formulas;
         this.models = models;
         this.cpConfig = cpConfig;
         this.autoscoringMaps = autoscoringMaps;
+        this.nomenclature = nomenclature;
     }
 
     /**
@@ -68,6 +71,8 @@ public class MasterController {
         // question (module step 3a): a map onto a module-sourced figure, a label the question does
         // not have, or an inverted option order is refused here.
         autoscoringMaps.validate(masterType, recordKey, payload);
+        // NOMENCLATURE renames a term on every screen: a blank / markup name or a term two records claim is refused.
+        nomenclature.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

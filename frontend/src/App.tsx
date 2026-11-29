@@ -1,3 +1,5 @@
+import { loadNomenclature, term, useNomenclature } from "./nomenclature";
+import { prefetchFieldPolicies, refreshFieldPolicies } from "./field-policy";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AppContext, canOpen, cannotOpenReason, buildHash, parseHash, isFilterShaped,
@@ -478,6 +480,17 @@ function InternalApp() {
     }
   }, []);
   useEffect(() => { if (token) loadLlm(); }, [token, loadLlm]);
+  // The bank's names for the platform's terms (Master Data → Nomenclature): loaded at sign-in and re-read when
+  // the window regains focus (throttled), so a rename approved elsewhere reaches this screen without a reload.
+  useNomenclature();
+  useEffect(() => {
+    if (!token) return;
+    loadNomenclature(true);
+    prefetchFieldPolicies();   // the governed forms' rules, so a form opens already governed
+    const onFocus = () => { loadNomenclature(); refreshFieldPolicies(); };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [token]);
   useEffect(() => {
     if (!token) return;
     const onChanged = (e: Event) => {
@@ -961,7 +974,7 @@ function InternalApp() {
           aria-expanded={!groupCollapsed}
           aria-controls={groupId}
         >
-          <span>{g.title}</span>
+          <span>{term(g.title)}</span>
           <span className="chev" aria-hidden="true">▾</span>
         </button>
         <div className="nav-group-items" id={groupId}>
@@ -975,12 +988,12 @@ function InternalApp() {
                 e.preventDefault();
                 nav(n.key);
               }}
-              title={n.label}
+              title={term(n.label)}
               data-glyph={n.label.charAt(0)}
               data-view={n.key}
               aria-current={view === n.key ? "page" : undefined}
             >
-              <span className="dot" aria-hidden="true" /> <span className="nav-label">{n.label}</span>
+              <span className="dot" aria-hidden="true" /> <span className="nav-label">{term(n.label)}</span>
             </a>
           ))}
         </div>
@@ -1002,9 +1015,9 @@ function InternalApp() {
         if (!m) return null;
         return (
           <a key={k} href={buildHash(k, ref)} className={`nav-item nav-quick-item${view === k ? " active" : ""}`}
-            onClick={navClick(k)} title={m.label} data-glyph={m.label.charAt(0)} data-view={k}
+            onClick={navClick(k)} title={term(m.label)} data-glyph={term(m.label).charAt(0)} data-view={k}
             aria-current={view === k ? "page" : undefined}>
-            <span className="dot" aria-hidden="true" /> <span className="nav-label">{m.label}</span>
+            <span className="dot" aria-hidden="true" /> <span className="nav-label">{term(m.label)}</span>
           </a>
         );
       })}
@@ -1035,7 +1048,7 @@ function InternalApp() {
                 <button type="button" className="nav-new-deal" data-glyph="+"
                   title="Start a new deal: facility, collateral and purpose"
                   onClick={() => nav("deals", undefined, { focus: "create" })}>
-                  <span className="nav-new-deal-plus" aria-hidden="true">+</span> <span className="nav-label">New deal</span>
+                  <span className="nav-new-deal-plus" aria-hidden="true">+</span> <span className="nav-label">{term("New deal")}</span>
                 </button>
               </div>
             )}
@@ -1045,8 +1058,8 @@ function InternalApp() {
                     section · All screens ▸ (the module tree, collapsed). */}
                 <a href={buildHash("home", ref)} className={`nav-item nav-home${view === "home" ? " active" : ""}`}
                   onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); nav("home"); }}
-                  title={homeMeta?.label} data-glyph={homeMeta?.label.charAt(0)} data-view="home" aria-current={view === "home" ? "page" : undefined}>
-                  <span className="dot" aria-hidden="true" /> <span className="nav-label">{homeMeta?.label}</span>
+                  title={homeMeta ? term(homeMeta.label) : undefined} data-glyph={homeMeta ? term(homeMeta.label).charAt(0) : undefined} data-view="home" aria-current={view === "home" ? "page" : undefined}>
+                  <span className="dot" aria-hidden="true" /> <span className="nav-label">{homeMeta ? term(homeMeta.label) : null}</span>
                 </a>
                 {quickAccess()}
                 <CaseNavSection state={caseState} activeStage={framed ? frameStage : null} />
@@ -1092,9 +1105,9 @@ function InternalApp() {
               <button ref={hamburgerRef} className="hamburger" aria-label="Toggle navigation"
                 aria-expanded={navOpen} aria-controls="app-sidebar" onClick={() => setNavOpen((o) => !o)}>≡</button>
               <nav className="crumbs" aria-label="Breadcrumb">
-                <span className="crumb-group">{crumbGroup}</span>
+                <span className="crumb-group">{typeof crumbGroup === "string" ? term(crumbGroup) : crumbGroup}</span>
                 <span className="crumb-sep" aria-hidden="true">›</span>
-                <span className="crumb-screen" aria-current="page">{meta?.label ?? "Screen not found"}</span>
+                <span className="crumb-screen" aria-current="page">{meta?.label ? term(meta.label) : "Screen not found"}</span>
               </nav>
               {showDealChip && (
                 <a className="deal-chip" href={buildHash(chipTarget, ref)}

@@ -13,6 +13,8 @@
  * amount, reason, purpose and evidence reference is typed by the human in the confirm dialog.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { policyAskFields } from "../policy-field";
+import { useFieldPolicy } from "../field-policy";
 import { cps as cpApi, disbursement, fmt, origination, pf as pfApi, repayments as rpmtApi } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
@@ -573,6 +575,7 @@ function DrawdownsCard({ reference, facility, history, milestones, isPf }: {
   const releaseConsequence = (d: any) =>
     drawdownReleaseConsequence(d, money(d.amount, d.currency), facility.reference, releaseQ.data, !!releaseQ.error);
 
+  const drawdownPolicy = useFieldPolicy("DRAWDOWN_REQUEST");
   const request = () => run((input) => disbursement.request(reference, {
     facilityRef: facility.reference, amount: Number(input?.amount), currency: ccy,
     purpose: String(input?.purpose ?? "").trim(),
@@ -582,7 +585,8 @@ function DrawdownsCard({ reference, facility, history, milestones, isPf }: {
     confirm: {
       title: `Request a drawdown on ${facility.reference}`, confirmLabel: "Request drawdown",
       body: "A different person authorizes it against the CP gate, and a third person releases it.",
-      fields: [
+      // FIELD_POLICY form DRAWDOWN_REQUEST (Master Data → Field rules): labels, help, hide / required per field.
+      fields: policyAskFields(drawdownPolicy, [
         { name: "amount", label: `Drawdown amount (${ccy})`, kind: "number", required: true, min: 0, validate: positive },
         { name: "purpose", label: "Purpose", required: true, hint: "What this tranche funds." },
         { name: "narrative", label: "Narrative (optional)", kind: "textarea" },
@@ -591,7 +595,7 @@ function DrawdownsCard({ reference, facility, history, milestones, isPf }: {
             options: milestones.map((m: any) => ({ code: String(m.sequence), label: `#${m.sequence} · ${m.name} · ${humanize(m.status)}` })),
             hint: "The PF gate blocks the draw until this milestone is LIE-certified." }
           : { name: "milestone", label: "Milestone sequence (optional)", kind: "number" as const, min: 1 }] : []),
-      ],
+      ], { milestone: "milestoneSequence" }),
     },
     success: "Drawdown requested — a different person must authorize it", reload: history.reload,
   });

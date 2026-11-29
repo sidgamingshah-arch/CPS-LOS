@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { PolicyField, policyMissing, useFormPolicy } from "../policy-field";
 import { counterparty, documents, fmt, initiation, profileSuggestions, sourceIngest } from "../api";
 import { useApp } from "../app-context";
 import {
@@ -534,6 +535,14 @@ function UboGraphView({ nodes, edges, threshold, classification }: {
 // config-driven RISK_FLAG catalogue, each with an inline "what it does" hint. Every regime-specific
 // choice (jurisdiction, segment, sector, country, legal form) is a config-fed picker: nothing is
 // pre-chosen by the screen — an admin-authored CODE_VALUE default may pre-fill a code field.
+
+/** The onboarding form's own labels, for the policy's "still required" list (FIELD_POLICY COUNTERPARTY_ONBOARDING). */
+const ONBOARDING_LABELS: Record<string, string> = {
+  legalName: "Legal name", registrationNo: "Registration / trade-licence no", cin: "CIN", gstin: "GSTIN",
+  legalForm: "Legal form", jurisdiction: "Jurisdiction", segment: "Segment", sector: "Sector", country: "Country",
+  rmId: "Relationship Manager (RM)", groupTag: "Borrower group",
+};
+
 function CreateForm({ onClose, onDone }: {
   onClose: () => void;
   onDone: (cp: any) => void;
@@ -570,9 +579,13 @@ function CreateForm({ onClose, onDone }: {
   const [detected, setDetected] = useState<any | null>(null);
   const toggle = (k: string) => setFlags((prev) => ({ ...prev, [k]: !prev[k] }));
   const rmRequired = rmDir.rms.length > 0;
+  // The form's FIELD_POLICY (Master Data → Field rules, form COUNTERPARTY_ONBOARDING): labels, help, show / hide
+  // and required per field — the server enforces the same rules on onboarding.
+  const pol = useFormPolicy("COUNTERPARTY_ONBOARDING", f);
   const missing = [
     !f.legalName.trim() && "legal name", !f.jurisdiction && "jurisdiction", !f.segment && "segment",
     rmRequired && !f.rmId && "RM",
+    ...policyMissing(pol, f, ONBOARDING_LABELS),
   ].filter(Boolean) as string[];
 
   // PARSER EXTRACTS -> HUMAN CONFIRMS: upload one OR MORE trade licences / MOA / AOA; each is parsed
@@ -693,47 +706,47 @@ function CreateForm({ onClose, onDone }: {
         })()}
       </Panel>
       <div className="mt-12">
-        <Field label="Legal name" required>
+        <PolicyField policy={pol} name="legalName" label="Legal name" required>
           <input value={f.legalName} onChange={(e) => setF({ ...f, legalName: e.target.value })} placeholder="e.g. Meridian Steel Ltd" />
-        </Field>
+        </PolicyField>
       </div>
       <div className="form-grid">
-        <Field label="Registration / trade-licence no" hint="CIN or trade-licence number">
+        <PolicyField policy={pol} name="registrationNo" label="Registration / trade-licence no" hint="CIN or trade-licence number">
           <input value={f.registrationNo} onChange={(e) => setF({ ...f, registrationNo: e.target.value })} placeholder="e.g. U27100MH2015PLC123456" />
-        </Field>
-        <Field label="CIN" hint="India Corporate Identification Number">
+        </PolicyField>
+        <PolicyField policy={pol} name="cin" label="CIN" hint="India Corporate Identification Number">
           <input value={f.cin} onChange={(e) => setF({ ...f, cin: e.target.value })} placeholder="21-char CIN" />
-        </Field>
-        <Field label="GSTIN" hint="India GST identification number">
+        </PolicyField>
+        <PolicyField policy={pol} name="gstin" label="GSTIN" hint="India GST identification number">
           <input value={f.gstin} onChange={(e) => setF({ ...f, gstin: e.target.value })} placeholder="15-char GSTIN" />
-        </Field>
-        <Field label="Legal form" hint="Constitution — drives KYB documentation">
+        </PolicyField>
+        <PolicyField policy={pol} name="legalForm" label="Legal form" hint="Constitution — drives KYB documentation">
           <CodeSelect domain="LEGAL_FORM" value={f.legalForm} onChange={(v) => setF({ ...f, legalForm: v })} placeholder="— choose —" />
-        </Field>
-        <Field label="Jurisdiction" required hint="Onboarding is RBI (India) only."
+        </PolicyField>
+        <PolicyField policy={pol} name="jurisdiction" label="Jurisdiction" required hint="Onboarding is RBI (India) only."
           error={jur.error ? `Jurisdictions unavailable — ${jur.error}` : null}>
           <Select value={f.jurisdiction} onChange={(v) => setF({ ...f, jurisdiction: v })}
             options={jur.options} placeholder={jur.loading ? "Loading…" : "— choose —"} ariaLabel="Jurisdiction" />
-        </Field>
-        <Field label="Segment" required>
+        </PolicyField>
+        <PolicyField policy={pol} name="segment" label="Segment" required>
           <CodeSelect domain="SEGMENT" value={f.segment} onChange={(v) => setF({ ...f, segment: v })} placeholder="— choose —" />
-        </Field>
-        <Field label="Sector">
+        </PolicyField>
+        <PolicyField policy={pol} name="sector" label="Sector">
           <CodeSelect domain="SECTOR" value={f.sector} onChange={(v) => setF({ ...f, sector: v })} placeholder="— choose —" />
-        </Field>
-        <Field label="Country">
+        </PolicyField>
+        <PolicyField policy={pol} name="country" label="Country">
           <CodeSelect domain="COUNTRY" value={f.country} onChange={(v) => setF({ ...f, country: v })} placeholder="— choose —" />
-        </Field>
-        <Field label="Relationship Manager (RM)" required={rmRequired}
+        </PolicyField>
+        <PolicyField policy={pol} name="rmId" label="Relationship Manager (RM)" required={rmRequired}
           hint="Owning RM — drives coverage & segregation-of-duties. From the ACTOR_ROLE directory.">
           <Select value={f.rmId} onChange={(v) => setF({ ...f, rmId: v })} placeholder="— select RM —"
             options={rmDir.rms} autoSingle={false} ariaLabel="Relationship Manager" />
-        </Field>
-        <Field label="Borrower group (optional)" hint="Tags the obligor to an existing group for combined exposure">
+        </PolicyField>
+        <PolicyField policy={pol} name="groupTag" label="Borrower group (optional)" hint="Tags the obligor to an existing group for combined exposure">
           <Select value={f.groupTag} onChange={(v) => setF({ ...f, groupTag: v })} placeholder="— ungrouped —" autoSingle={false}
             options={taggableGroups.map((g: any) => ({ code: String(g.name), label: `${g.name} · ${g.reference}` }))}
             ariaLabel="Borrower group" />
-        </Field>
+        </PolicyField>
       </div>
       {rmDir.error && <DegradedNotice source="RM directory" error={rmDir.error}>no RM can be picked — the RM defaults server-side to you, the creator</DegradedNotice>}
       <div className="small muted">

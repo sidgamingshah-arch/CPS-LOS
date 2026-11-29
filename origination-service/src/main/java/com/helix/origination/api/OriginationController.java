@@ -49,6 +49,16 @@ import java.util.Map;
 @RequestMapping("/api/applications")
 public class OriginationController {
 
+    /** FIELD_POLICY for this controller's create forms (absent with no config-service URL: no-op). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
+
+    private void enforceForm(String formKey, Object request) {
+        com.helix.common.fieldpolicy.FieldPolicyService fp = fieldPolicy.getIfAvailable();
+        if (fp != null) fp.enforceRecord(formKey, request);
+    }
+
+
     private static final Logger log = LoggerFactory.getLogger(OriginationController.class);
 
     private final OriginationService origination;
@@ -230,6 +240,7 @@ public class OriginationController {
     @PostMapping("/{reference}/facilities")
     public ProposedFacility addFacility(@PathVariable String reference, @Valid @RequestBody AddFacilityRequest req,
                                         @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
+        enforceForm("FACILITY", req);   // the form's FIELD_POLICY, before anything is written
         return origination.addFacility(reference, req, actor);
     }
 
@@ -279,6 +290,7 @@ public class OriginationController {
     @PostMapping("/{reference}/collaterals")
     public Collateral addCollateral(@PathVariable String reference, @Valid @RequestBody AddCollateralRequest req,
                                     @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
+        enforceForm("COLLATERAL", req);   // the form's FIELD_POLICY, before anything is written
         return origination.addCollateral(reference, req, actor);
     }
 

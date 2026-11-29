@@ -9,6 +9,8 @@ import {
 import { mayOriginate } from "../role-scope";
 import { useCodes } from "../code-values";
 import { evalPolicy, useFieldPolicy } from "../field-policy";
+import { PolicyField } from "../policy-field";
+import { term } from "../nomenclature";
 
 /** The counterparty a `counterparty:<ref>` filter or a `create:<ref>` focus names (reference or id). */
 function findCp(cps: any[], key?: string | null): any | undefined {
@@ -179,6 +181,12 @@ export default function Deals() {
   );
 }
 
+/** The new-deal form's own labels (FIELD_POLICY ORIGINATION_APPLICATION), for a policy-required message. */
+const DEAL_LABELS: Record<string, string> = {
+  facilityType: "Facility type", requestedAmount: "Requested amount", currency: "Currency", tenorMonths: "Tenor (months)",
+  collateralType: "Collateral type", collateralValue: "Collateral value", purpose: "Purpose",
+};
+
 type DealForm = {
   facilityType: string; requestedAmount: string; currency: string; tenorMonths: string;
   purpose: string; collateralType: string; collateralValue: string;
@@ -221,6 +229,12 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
       const cv = Number(f.collateralValue);
       if (!f.collateralValue.trim() || !Number.isFinite(cv) || cv < 0) e.collateralValue = "Enter the collateral value";
     }
+    // Any further field the policy makes required (statically or by condition), shown under that field.
+    for (const [field, st] of Object.entries(policy)) {
+      if (!st.required || st.hidden || e[field]) continue;
+      const val = (f as any)[field];
+      if (val == null || String(val).trim() === "") e[field] = `${term(st.label || DEAL_LABELS[field] || field)} is required`;
+    }
     return e;
   };
 
@@ -259,36 +273,34 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
             <Select value={effectiveCp} onChange={setCpId} placeholder="Select a counterparty" autoSingle={false}
               options={cps.map((c) => ({ code: String(c.id), label: cpLabel(c) }))} />
           </Field>
-          <Field label="Facility type" required error={errs.facilityType ?? null}>
+          <PolicyField policy={policy} name="facilityType" label="Facility type" required error={errs.facilityType ?? null}>
             <CodeSelect domain="FACILITY_TYPE" value={f.facilityType} placeholder="Select…"
               onChange={(v) => set({ facilityType: v })} />
-          </Field>
-          <Field label={policy.requestedAmount?.label || "Requested amount"} hint={policy.requestedAmount?.help}
-            required error={errs.requestedAmount ?? null}>
+          </PolicyField>
+          <PolicyField policy={policy} name="requestedAmount" label="Requested amount" required error={errs.requestedAmount ?? null}>
             <input type="number" inputMode="decimal" value={f.requestedAmount}
               onChange={(e) => set({ requestedAmount: e.target.value })} />
-          </Field>
-          <Field label="Currency" required error={errs.currency ?? null}>
+          </PolicyField>
+          <PolicyField policy={policy} name="currency" label="Currency" required error={errs.currency ?? null}>
             <CodeSelect domain="CURRENCY" value={f.currency} placeholder="Select…" onChange={(v) => set({ currency: v })} />
-          </Field>
-          <Field label="Tenor (months)" required error={errs.tenorMonths ?? null}>
+          </PolicyField>
+          <PolicyField policy={policy} name="tenorMonths" label="Tenor (months)" required error={errs.tenorMonths ?? null}>
             <input type="number" inputMode="numeric" value={f.tenorMonths}
               onChange={(e) => set({ tenorMonths: e.target.value })} />
-          </Field>
-          <Field label="Collateral type">
+          </PolicyField>
+          <PolicyField policy={policy} name="collateralType" label="Collateral type" error={errs.collateralType ?? null}>
             <CodeSelect domain="COLLATERAL_TYPE" value={f.collateralType} autoSingle={false}
               onChange={(v) => set({ collateralType: v })} placeholder="(unsecured)" />
-          </Field>
-          {f.collateralType && !policy.collateralValue?.hidden && (
-            <Field label={policy.collateralValue?.label || "Collateral value"} hint={policy.collateralValue?.help}
-              required error={errs.collateralValue ?? null}>
+          </PolicyField>
+          {f.collateralType && (
+            <PolicyField policy={policy} name="collateralValue" label="Collateral value" required error={errs.collateralValue ?? null}>
               <input type="number" inputMode="decimal" value={f.collateralValue}
                 onChange={(e) => set({ collateralValue: e.target.value })} />
-            </Field>
+            </PolicyField>
           )}
-          <Field label="Purpose">
+          <PolicyField policy={policy} name="purpose" label="Purpose" error={errs.purpose ?? null}>
             <CodeSelect domain="PURPOSE" value={f.purpose} placeholder="Select…" onChange={(v) => set({ purpose: v })} />
-          </Field>
+          </PolicyField>
         </div>
       )}
     </Modal>

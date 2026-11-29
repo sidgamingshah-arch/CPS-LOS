@@ -267,6 +267,18 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   AI CAM review, FinExtract adopt, inbound-mail and registry gates already follow this). About 300 older endpoints
   still carry a `defaultValue`; it only matters under `helix.security.mode=none` (secure modes overwrite X-Actor with
   the validated identity) and they are being retired — do not copy the pattern.
+- **A term's name comes from NOMENCLATURE; a form field's behaviour from FIELD_POLICY.** NOMENCLATURE (Master
+  Data → Nomenclature, payload `{term, label, termPlural?, labelPlural?, active?}`, gated by `NomenclatureValidator`)
+  renames a term once for every screen: the shared label points pass their text through `term()`
+  (`frontend/src/nomenclature.ts`, rule in `nomenclature-rules.ts`, selftest `npm run nomenclature:selftest`) —
+  `Field` label + hint, `DataTable` headers (and CSV), `Stat`, `KeyValue`, `Tabs`, `PageHeader`, `EntityPicker`, the
+  confirm-dialog fields, the navigation and the breadcrumb — and the server's field-rule messages use helix-common
+  `Nomenclature`. A NEW label point must call `term()` too; never hard-code a rename. FIELD_POLICY (one record per
+  form: ORIGINATION_APPLICATION, COUNTERPARTY_ONBOARDING, FACILITY, COLLATERAL, DRAWDOWN_REQUEST) keys each field by
+  the create request's own component name: the create endpoint calls `FieldPolicyService.enforceRecord(form, req)`
+  outside its transaction, and the screen renders the field through `PolicyField` (or `policyAskFields` for a confirm
+  dialog). A newly governed form needs all three plus a seeded field list with no rule. `e2e_field_policy_forms`
+  (API) and `frontend/e2e/nomenclature_ui.mjs` (browser) assert both.
 - **Print / PDF pages run in the APP's origin.** The frontend opens them as blob URLs (`printing.openHtmlWindow`),
   and a blob inherits its creator's origin, so script there could read the signed-in user's token. Every value woven
   into document HTML is HTML-escaped (`DocGenService.h`, `CreditProposalService` builder, `CompanyRating` `esc`), and

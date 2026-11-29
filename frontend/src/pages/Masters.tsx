@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
 import { config, governance, masters } from "../api";
+import { loadNomenclature } from "../nomenclature";
+import { invalidateFieldPolicy } from "../field-policy";
 import { routeForMaster, useApp } from "../app-context";
 import { screenMeta } from "../screens";
 import {
@@ -118,7 +120,10 @@ const TYPES: MasterType[] = [
   { key: "REPORT_DEFINITION", label: "Saved report definitions", family: "AI & Reporting" },
 
   { key: "CODE_VALUE", label: "Code values (dropdown domains)", family: "Reference / Generic" },
-  { key: "FIELD_POLICY", label: "Field labels & help text", family: "Reference / Generic" },
+  { key: "FIELD_POLICY", label: "Field rules (labels, help, show / hide, required)", family: "Reference / Generic",
+    note: "One record per form (record key = the form): ORIGINATION_APPLICATION (new deal), COUNTERPARTY_ONBOARDING, FACILITY, COLLATERAL, DRAWDOWN_REQUEST. Each field (its request key) may set label, help, hidden, required, visibleWhen and requiredWhen (ops PRESENT, BLANK, EQ, NE, IN). The server enforces required on submit; the screen applies all of it. To rename a term everywhere, use Nomenclature instead." },
+  { key: "NOMENCLATURE", label: "Nomenclature (the bank's names for terms)", family: "Reference / Generic",
+    note: "Rename a term once and every screen follows: payload {term, label} — e.g. term \"Facility amount\", label \"Limit amount\" — with optional termPlural / labelPlural (\"Counterparties\" → \"Customers\"). Applied to form fields and hints, table headers, figures, key / value labels, page titles, tabs, the navigation and the server's field-rule messages, as a whole phrase in the matching case. active: false retires a rename. Buttons and running prose keep their wording." },
   { key: "VENDOR_MASTER", label: "Vendors", family: "Reference / Generic" },
 ];
 const TYPE_BY_KEY: Record<string, MasterType> = Object.fromEntries(TYPES.map((t) => [t.key, t]));
@@ -233,6 +238,9 @@ export default function Masters() {
     if (rec.masterType === "AI_GOVERNANCE") {
       governance.invalidateCaches().finally(() => { void ctx.refreshAi(); });
     }
+    // A rename or a field rule takes effect on this screen at once (other open screens re-read on focus).
+    if (rec.masterType === "NOMENCLATURE") void loadNomenclature(true);
+    if (rec.masterType === "FIELD_POLICY") invalidateFieldPolicy();
   };
 
   const typeItems = useMemo(() => TYPES.map((t) => ({ id: t.key, label: t.label, sublabel: t.key, meta: t.family }))

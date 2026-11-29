@@ -1,6 +1,7 @@
 package com.helix.common.fieldpolicy;
 
 import com.helix.common.web.ApiException;
+import com.helix.common.nomenclature.Nomenclature;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -49,6 +50,9 @@ public class FieldPolicyService {
     private final long ttlSeconds;
     private final Object refreshLock = new Object();
     private volatile Snapshot snapshot;   // null until the first successful fetch
+    /** The bank's names for the platform's terms, applied to the refusal text (optional). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<Nomenclature> nomenclature;
 
     public FieldPolicyService(@Value("${helix.config-service.base-url}") String baseUrl,
                               @Value("${helix.fieldpolicy.cache-ttl-seconds:5}") long ttlSeconds) {
@@ -119,7 +123,10 @@ public class FieldPolicyService {
             String severity = spec.get("requiredSeverity") == null
                     ? "ERROR" : str(spec.get("requiredSeverity")).toUpperCase();
             String label = str(spec.get("label"));
-            String message = (label.isBlank() ? field : label) + " is required";
+            // The field's name as the bank calls it: the form's label (or the field key), through NOMENCLATURE.
+            String named = label.isBlank() ? field : label;
+            Nomenclature n = nomenclature == null ? null : nomenclature.getIfAvailable();
+            String message = (n == null ? named : n.apply(named)) + " is required";
             if ("WARN".equals(severity)) {
                 log.warn("FIELD_POLICY[{}] advisory: {}", formKey, message);
             } else {
@@ -130,6 +137,28 @@ public class FieldPolicyService {
             throw ApiException.badRequest(
                     "Field policy [" + formKey + "]: " + String.join("; ", errors));
         }
+    }
+
+    /**
+     * {@link #enforce} on a request RECORD, its components standing for the form's fields (component name =
+     * field key) — so a create endpoint enforces its form's policy with one call, outside its write transaction.
+     * A non-record (or null) is a no-op. Partial updates are not enforced this way: a null there means
+     * "unchanged", not "blank".
+     */
+    public void enforceRecord(String formKey, Object request) {
+        if (request == null || !request.getClass().isRecord()) return;
+        Map<String, Object> values = new java.util.LinkedHashMap<>();
+        for (java.lang.reflect.RecordComponent c : request.getClass().getRecordComponents()) {
+            try {
+                java.lang.reflect.Method m = c.getAccessor();
+                m.setAccessible(true);
+                values.put(c.getName(), m.invoke(request));
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                log.warn("FIELD_POLICY[{}]: could not read {} from the request ({})", formKey, c.getName(),
+                        e.getMessage());
+            }
+        }
+        enforce(formKey, values);
     }
 
     /**

@@ -8,6 +8,7 @@
  * verified actor). Advisory and source-lane outputs say which lane produced them, per object.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { PolicyField, policyMissing, useFormPolicy } from "../policy-field";
 import { collateralRegistry, config, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
 import { canOpen, focusTarget, useApp } from "../app-context";
 import { useCaseFrame } from "../case-frame-context";
@@ -712,6 +713,17 @@ function FacilityPanel({ f, editable, onChange }: { f: any; editable: boolean; o
   );
 }
 
+/** The facility form's own labels (FIELD_POLICY FACILITY), for the policy's "still required" list. */
+const FACILITY_LABELS: Record<string, string> = {
+  facilityType: "Facility type", amount: "Amount", currency: "Currency", tenorMonths: "Tenor (months)", purpose: "Purpose",
+};
+
+/** The collateral form's own labels (FIELD_POLICY COLLATERAL), for the policy's "still required" list. */
+const COLLATERAL_LABELS: Record<string, string> = {
+  collateralType: "Type", description: "Description", marketValue: "Market value", currency: "Currency",
+  haircut: "Haircut (0–1)", perfectionStatus: "Perfection", facilityId: "Facility", owner: "Owner", location: "Location",
+};
+
 function FacilityModal({ reference, existing, currency, onClose, onDone }: {
   reference?: string; existing?: any; currency?: string; onClose: () => void; onDone: () => void;
 }) {
@@ -721,7 +733,10 @@ function FacilityModal({ reference, existing, currency, onClose, onDone }: {
     facilityType: existing.facilityType, amount: String(existing.amount ?? ""), tenorMonths: String(existing.tenorMonths ?? ""),
     purpose: existing.purpose || "", currency: existing.currency ?? currency ?? "",
   } : { facilityType: "", amount: "", tenorMonths: "", purpose: "", currency: currency ?? "" });
-  const valid = !!v.facilityType && Number(v.amount) > 0 && Number(v.tenorMonths) > 0 && !!v.currency;
+  // FIELD_POLICY form FACILITY (Master Data → Field rules): labels, help, show / hide and required per field.
+  const pol = useFormPolicy("FACILITY", v);
+  const policyGaps = policyMissing(pol, v, FACILITY_LABELS);
+  const valid = !!v.facilityType && Number(v.amount) > 0 && Number(v.tenorMonths) > 0 && !!v.currency && policyGaps.length === 0;
   const save = () => act.run(() => {
     const body = { facilityType: v.facilityType, amount: Number(v.amount), tenorMonths: Number(v.tenorMonths), purpose: v.purpose || undefined, currency: v.currency };
     return existing ? origination.updateFacility(existing.id, body, actor) : origination.addFacility(reference!, body, actor);
@@ -729,13 +744,13 @@ function FacilityModal({ reference, existing, currency, onClose, onDone }: {
   return (
     <Modal title={existing ? `Edit facility #${existing.ordinal}` : "New facility"} onClose={onClose}
       sub={existing ? "The amount cannot fall below what its sublimits allocate (server-enforced)." : undefined}
-      footer={<><Button kind="ghost" onClick={onClose}>Cancel</Button><GateButton allowed={valid} reason={valid ? null : "Type, amount, currency and tenor are required"} busy={act.busy} onClick={save}>{existing ? "Save facility" : "Add facility"}</GateButton></>}>
+      footer={<><Button kind="ghost" onClick={onClose}>Cancel</Button><GateButton allowed={valid} reason={valid ? null : policyGaps.length ? `Required: ${policyGaps.join(", ")}` : "Type, amount, currency and tenor are required"} busy={act.busy} onClick={save}>{existing ? "Save facility" : "Add facility"}</GateButton></>}>
       <div className="form-grid">
-        <Field label="Facility type" required><CodeSelect domain="FACILITY_TYPE" value={v.facilityType} onChange={(x) => setV({ ...v, facilityType: x })} placeholder="Select" autoSingle={false} /></Field>
-        <Field label="Amount" required><input type="number" min={0} value={v.amount} onChange={(e) => setV({ ...v, amount: e.target.value })} /></Field>
-        <Field label="Currency" required><CodeSelect domain="CURRENCY" value={v.currency} onChange={(x) => setV({ ...v, currency: x })} applyMasterDefault={false} autoSingle={false} disabled={!!existing} /></Field>
-        <Field label="Tenor (months)" required><input type="number" min={1} value={v.tenorMonths} onChange={(e) => setV({ ...v, tenorMonths: e.target.value })} /></Field>
-        <Field label="Purpose"><CodeSelect domain="PURPOSE" value={v.purpose} onChange={(x) => setV({ ...v, purpose: x })} placeholder="—" autoSingle={false} applyMasterDefault={false} /></Field>
+        <PolicyField policy={pol} name="facilityType" label="Facility type" required><CodeSelect domain="FACILITY_TYPE" value={v.facilityType} onChange={(x) => setV({ ...v, facilityType: x })} placeholder="Select" autoSingle={false} /></PolicyField>
+        <PolicyField policy={pol} name="amount" label="Amount" required><input type="number" min={0} value={v.amount} onChange={(e) => setV({ ...v, amount: e.target.value })} /></PolicyField>
+        <PolicyField policy={pol} name="currency" label="Currency" required><CodeSelect domain="CURRENCY" value={v.currency} onChange={(x) => setV({ ...v, currency: x })} applyMasterDefault={false} autoSingle={false} disabled={!!existing} /></PolicyField>
+        <PolicyField policy={pol} name="tenorMonths" label="Tenor (months)" required><input type="number" min={1} value={v.tenorMonths} onChange={(e) => setV({ ...v, tenorMonths: e.target.value })} /></PolicyField>
+        <PolicyField policy={pol} name="purpose" label="Purpose"><CodeSelect domain="PURPOSE" value={v.purpose} onChange={(x) => setV({ ...v, purpose: x })} placeholder="—" autoSingle={false} applyMasterDefault={false} /></PolicyField>
       </div>
       {act.refusal && <RefusalNotice message={act.refusal} />}
     </Modal>
@@ -865,7 +880,11 @@ function CollateralModal({ reference, deal, facilities, existing, onClose, onDon
     facilityId: existing.facilityId ? String(existing.facilityId) : "",
   } : { collateralType: "", description: "", marketValue: "", currency: deal.currency ?? "", haircut: "", perfectionStatus: "", facilityId: "", owner: "", location: "" });
   const h = Number(v.haircut);
-  const valid = !!v.collateralType && str(v.haircut) !== "" && h >= 0 && h <= 1 && (existing || (Number(v.marketValue) > 0 && !!v.currency));
+  // FIELD_POLICY form COLLATERAL (Master Data → Field rules): labels, help, show / hide and required per field.
+  const pol = useFormPolicy("COLLATERAL", v);
+  const policyGaps = policyMissing(pol, v, COLLATERAL_LABELS).filter((l) => !existing || !/market value|currency/i.test(l));
+  const valid = !!v.collateralType && str(v.haircut) !== "" && h >= 0 && h <= 1 && (existing || (Number(v.marketValue) > 0 && !!v.currency))
+    && policyGaps.length === 0;
   const save = () => act.run(() => {
     const common = {
       collateralType: v.collateralType, description: v.description, haircut: h, owner: v.owner || undefined,
@@ -878,18 +897,18 @@ function CollateralModal({ reference, deal, facilities, existing, onClose, onDon
   return (
     <Modal title={existing ? `Edit collateral #${existing.id}` : "New collateral"} onClose={onClose}
       sub={existing ? "Descriptive fields only — the market value moves through the revaluation apply-gate." : "The opening market value is the captured valuation; later movements route through the revaluation apply-gate."}
-      footer={<><Button kind="ghost" onClick={onClose}>Cancel</Button><GateButton allowed={!!valid} reason={valid ? null : "Type, haircut (0–1)" + (existing ? "" : ", market value and currency") + " are required"} busy={act.busy} onClick={save}>{existing ? "Save collateral" : "Add collateral"}</GateButton></>}>
+      footer={<><Button kind="ghost" onClick={onClose}>Cancel</Button><GateButton allowed={!!valid} reason={valid ? null : policyGaps.length ? `Required: ${policyGaps.join(", ")}` : "Type, haircut (0–1)" + (existing ? "" : ", market value and currency") + " are required"} busy={act.busy} onClick={save}>{existing ? "Save collateral" : "Add collateral"}</GateButton></>}>
       <div className="form-grid">
-        <Field label="Type" required><CodeSelect domain="COLLATERAL_TYPE" value={v.collateralType} onChange={(x) => setV({ ...v, collateralType: x })} placeholder="Select" autoSingle={false} /></Field>
-        <Field label="Description"><input value={v.description} onChange={(e) => setV({ ...v, description: e.target.value })} /></Field>
-        {!existing && <Field label="Market value" required><input type="number" min={0} value={v.marketValue} onChange={(e) => setV({ ...v, marketValue: e.target.value })} /></Field>}
-        {!existing && <Field label="Currency" required><CodeSelect domain="CURRENCY" value={v.currency} onChange={(x) => setV({ ...v, currency: x })} applyMasterDefault={false} autoSingle={false} /></Field>}
-        <Field label="Haircut (0–1)" required><input type="number" min={0} max={1} step="0.01" value={v.haircut} onChange={(e) => setV({ ...v, haircut: e.target.value })} /></Field>
-        <Field label="Perfection"><Select value={v.perfectionStatus} onChange={(x) => setV({ ...v, perfectionStatus: x })} placeholder="—" autoSingle={false} options={PERFECTION_STATUSES} /></Field>
-        <Field label="Facility"><Select value={v.facilityId} onChange={(x) => setV({ ...v, facilityId: x })} placeholder="(pooled to deal)" autoSingle={false}
-          options={facilities.map((f) => ({ code: String(f.id), label: `#${f.ordinal} ${f.facilityType}` }))} /></Field>
-        <Field label="Owner"><input value={v.owner} onChange={(e) => setV({ ...v, owner: e.target.value })} /></Field>
-        <Field label="Location"><input value={v.location} onChange={(e) => setV({ ...v, location: e.target.value })} /></Field>
+        <PolicyField policy={pol} name="collateralType" label="Type" required><CodeSelect domain="COLLATERAL_TYPE" value={v.collateralType} onChange={(x) => setV({ ...v, collateralType: x })} placeholder="Select" autoSingle={false} /></PolicyField>
+        <PolicyField policy={pol} name="description" label="Description"><input value={v.description} onChange={(e) => setV({ ...v, description: e.target.value })} /></PolicyField>
+        {!existing && <PolicyField policy={pol} name="marketValue" label="Market value" required><input type="number" min={0} value={v.marketValue} onChange={(e) => setV({ ...v, marketValue: e.target.value })} /></PolicyField>}
+        {!existing && <PolicyField policy={pol} name="currency" label="Currency" required><CodeSelect domain="CURRENCY" value={v.currency} onChange={(x) => setV({ ...v, currency: x })} applyMasterDefault={false} autoSingle={false} /></PolicyField>}
+        <PolicyField policy={pol} name="haircut" label="Haircut (0–1)" required><input type="number" min={0} max={1} step="0.01" value={v.haircut} onChange={(e) => setV({ ...v, haircut: e.target.value })} /></PolicyField>
+        <PolicyField policy={pol} name="perfectionStatus" label="Perfection"><Select value={v.perfectionStatus} onChange={(x) => setV({ ...v, perfectionStatus: x })} placeholder="—" autoSingle={false} options={PERFECTION_STATUSES} /></PolicyField>
+        <PolicyField policy={pol} name="facilityId" label="Facility"><Select value={v.facilityId} onChange={(x) => setV({ ...v, facilityId: x })} placeholder="(pooled to deal)" autoSingle={false}
+          options={facilities.map((f) => ({ code: String(f.id), label: `#${f.ordinal} ${f.facilityType}` }))} /></PolicyField>
+        <PolicyField policy={pol} name="owner" label="Owner"><input value={v.owner} onChange={(e) => setV({ ...v, owner: e.target.value })} /></PolicyField>
+        <PolicyField policy={pol} name="location" label="Location"><input value={v.location} onChange={(e) => setV({ ...v, location: e.target.value })} /></PolicyField>
       </div>
       {existing && <div className="row small"><span>Market value {fmt.money(existing.marketValue, existing.currency ?? deal.currency)}</span><Unchanged label="UNCHANGED" /></div>}
       {act.refusal && <RefusalNotice message={act.refusal} />}
