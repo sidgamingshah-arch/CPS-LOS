@@ -19,7 +19,8 @@ import { fmt } from "../api";
 import type { StageSummaryProps } from "../case-state";
 import { StageSummaryPlaceholder } from "../case-frame";
 import { isRouted, isSanctioned } from "../case-rules";
-import { Card, DataTable, NavLink, Panel, StatusChip, type Col } from "../ui";
+import { Card, DataTable, NavLink, Panel, Stat, StatGrid, StatusChip, type Col } from "../ui";
+import { canOpen, useApp } from "../app-context";
 import { gradeRows, sanctionGrade, sanctionOf } from "./rating-grades";
 import {
   Facts, NotStated, Reading, StageLine, failedText, human, okv, str, summaryRowOf, up,
@@ -89,9 +90,88 @@ function EvidenceBody({ deal, cs }: { deal: any; cs: StageSummaryProps["cs"] }) 
   ) : f.analysis.s === "none" ? <span className="muted">no spread yet</span>
     : f.analysis.s === "failed" ? <NotStated why={`the spread could not be read (${f.analysis.error})`} /> : <Reading />;
 
+  // The four figures the stage is about, as tiles; each opens the screen that owns it.
+  const ctx = useApp();
+  const go = (to: string, opts?: any) => (canOpen(to, ctx) ? () => ctx.nav(to, undefined, opts) : undefined);
+  const spreadWord = !ana ? (f.analysis.s === "none" ? "None" : f.analysis.s === "failed" ? "Not stated" : "…")
+    : ana.periods === 0 ? "None" : ana.simulatedCells > 0 ? "Simulated" : ana.spreadConfirmed ? "Confirmed" : "Draft";
+  const spreadTone = !ana || ana.periods === 0 ? undefined : ana.simulatedCells > 0 ? "bad" : ana.spreadConfirmed ? "ok" : "warn";
+  const grade = rating?.finalGrade || rating?.modelGrade || null;
+  const validTo = validity?.confirmed && validity?.configured && validity?.dueDate ? validity.dueDate : null;
+  const ratingNote = !rating ? (f.summary.s === "loading" ? "" : "not rated yet")
+    : !rating.confirmed ? "awaiting confirmation"
+    : validity?.expired ? `expired ${fmt.date(validity.dueDate)}`
+    : validTo ? `confirmed · valid to ${fmt.date(validTo)}` : "confirmed";
+  const pricingValue = pricing?.raroc != null ? fmt.pct(pricing.raroc, 1) : pricing ? "—" : "Not priced";
+  const pricingNote = !pricing ? "" : pricing.hurdleRaroc == null ? "RAROC"
+    : `RAROC · ${pricing.belowHurdle ? "below" : "meets"} ${fmt.pct(pricing.hurdleRaroc, 1)} hurdle`;
+  const locked = routed;
   return (
-    <Card title="Financial verification" sub="Documents, the spread of record, rating, capital and pricing — each quoted from its record, with what routing requires.">
+    <Card title="Appraisal">
       <div className="stack" data-stage-summary="evidence">
+        <StatGrid>
+          <Stat label="Documents" value={docs ? String(docs.count) : f.documents.s === "none" ? "0" : "—"} delta="on file" onClick={go("docintel")} />
+          <Stat label="Spread" value={<span className="stat-word">{spreadWord}</span>} delta={ana && ana.periods > 0 ? `${ana.periods} period${ana.periods === 1 ? "" : "s"}` : undefined}
+            tone={spreadTone} onClick={go("spreading")} />
+          <Stat label="Rating" value={grade ?? "—"} delta={ratingNote || undefined}
+            tone={!rating ? undefined : rating.confirmed && !validity?.expired ? "ok" : "warn"} onClick={go("risklab", { focus: "tab:rating" })} />
+          <Stat label="Pricing" value={pricing?.raroc != null ? pricingValue : <span className="stat-word">{pricingValue}</span>} delta={pricingNote || undefined}
+            tone={!pricing ? undefined : pricing.belowHurdle ? "warn" : "ok"} onClick={go("pricinglab")} />
+        </StatGrid>
+        <div className="hub-plain" data-hub-plain="">
+          {locked
+            ? <>Locked for the credit decision: the spread, rating and pricing of record can no longer change.</>
+            : !ana?.spreadConfirmed ? <>Next: a second person confirms the spread, then the deal is rated.</>
+            : !rating ? <>Next: rate the deal.</>
+            : !rating.confirmed ? <>Next: a second person confirms the rating.</>
+            : <>Ready for pricing and routing.</>}
+        </div>
+        <details className="hub-details">
+          <summary>Show the full appraisal record</summary>
+          <EvidenceDetails deal={deal} cs={cs} />
+        </details>
+      </div>
+    </Card>
+  );
+}
+
+/** The full record behind the tiles — every grade, pin, capital figure and routing precondition, quoted. */
+function EvidenceDetails({ deal, cs }: { deal: any; cs: StageSummaryProps["cs"] }) {
+  const f = cs.facts;
+  const ana = okv(f.analysis);
+  const docs = okv(f.documents);
+  const sum = okv(f.summary);
+  const rating = sum?.rating ?? null;
+  const rawSummary = summaryRowOf(cs);
+  const rawRating = rawSummary?.rating ?? null;
+  const d = okv(f.decision);
+  const routed = isRouted(d);
+  const sanctioned = isSanctioned(d);
+  const decLike = d && routed ? { id: d.id, status: d.status, outcome: d.outcome, finalGrade: d.finalGrade, decidedBy: d.decidedBy, decidedAt: d.decidedAt, routedBy: d.routedBy } : null;
+  const sg = sanctionGrade(sanctionOf(null, decLike), decLike);
+  const gradeOf = rawRating ?? rating;
+  const validity = okv(f.validity);
+  const pex = (okv(f.pricingExceptions) ?? []).filter((x) => PENDING.has(up(x.status)));
+  const ccy = str(deal?.currency);
+  const sumErr = failedText(f.summary);
+  const pins = rawRating ? [
+    rawRating.pdPackCode ? `PD map ${rawRating.pdPackCode}${rawRating.pdPackVersion != null ? ` v${rawRating.pdPackVersion}` : ""}` : null,
+    rawRating.lgdPackCode ? `LGD ${rawRating.lgdPackCode}${rawRating.lgdPackVersion != null ? ` v${rawRating.lgdPackVersion}` : ""}` : null,
+    rawRating.scorecardPackCode ? `scorecard ${rawRating.scorecardPackCode}${rawRating.scorecardPackVersion != null ? ` v${rawRating.scorecardPackVersion}` : ""}` : null,
+    rawRating.modelKey ? `model ${rawRating.modelKey}${rawRating.modelVersion != null ? ` v${rawRating.modelVersion}` : ""}` : null,
+  ].filter((x): x is string => !!x) : [];
+  const rawCapital = rawSummary?.capital ?? null;
+  const pricing = sum?.pricing ?? null;
+  const spreadValue = ana ? (
+    <span className="row gap-6" data-fact-value="spread">
+      <span>{ana.periods} period{ana.periods === 1 ? "" : "s"}</span>
+      {ana.periods > 0 && <StatusChip status={ana.spreadConfirmed ? "CONFIRMED" : "DRAFT"} />}
+      {ana.simulatedCells > 0 && <StatusChip status="SIMULATED" label={`${ana.simulatedCells} SIMULATED`} tone="bad" title="SIMULATED_SPREAD: a spread holding a SIMULATED cell can never be confirmed" />}
+    </span>
+  ) : f.analysis.s === "none" ? <span className="muted">no spread yet</span>
+    : f.analysis.s === "failed" ? <NotStated why={`the spread could not be read (${f.analysis.error})`} /> : <Reading />;
+  return (
+      <div className="stack">
         <StageLine stage="evidence" cs={cs} />
         <div className="hub-sections hub-two">
           <Panel title="Documents and spread" className="hub-wide">
@@ -173,6 +253,5 @@ function EvidenceBody({ deal, cs }: { deal: any; cs: StageSummaryProps["cs"] }) 
           </Panel>
         </div>
       </div>
-    </Card>
   );
 }

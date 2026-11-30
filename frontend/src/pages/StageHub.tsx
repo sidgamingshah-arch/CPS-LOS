@@ -53,10 +53,18 @@ function StageStatusChip({ stage }: { stage: StageKey }) {
   return <span data-stage-status={s.status}><StatusChip status={s.status} tone={STAGE_TONE[s.status]} label={scoped ? s.label : s.label.split(" · ")[0]} title={scoped ? s.detail : withheldLine(stage)} /></span>;
 }
 
+/**
+ * The stages already on the clean layout (rolled out one stage at a time): the page carries no description line,
+ * the side column only the compact Case readiness (every row folded — the frame's Next-action strip already says
+ * what to do), and no "In this stage" tile grid (the frame's stage tabs are the way to each screen).
+ */
+const CLEAN: ReadonlySet<StageKey> = new Set<StageKey>(["evidence"]);
+
 export default function StageHub({ stage }: { stage: StageKey }) {
   return (
     <div className="grid">
-      <PageHeader lanes={["human", "det"]} context="deal" status={<StageStatusChip stage={stage} />} />
+      <PageHeader lanes={["human", "det"]} context="deal" status={<StageStatusChip stage={stage} />}
+        purpose={CLEAN.has(stage) ? "" : undefined} />
       <RequireDeal sub="Pick a deal to see where its case stands.">{(ref, deal) => <HubBody stage={stage} reference={ref} deal={deal} />}</RequireDeal>
     </div>
   );
@@ -69,15 +77,16 @@ function HubBody({ stage, reference, deal }: { stage: StageKey; reference: strin
   if (!cs || cs.ref !== reference) return <LoadingState label={`Reading the case ${reference}`} />;
   const scoped = inScope(stage);
   const Summary = SUMMARY[stage];
+  const clean = CLEAN.has(stage);
   return (
-    <div className="hub-grid" data-hub={stage}>
+    <div className={`hub-grid${clean ? " hub-clean" : ""}`} data-hub={stage}>
       <div className="hub-side">
-        <NextActionCard cs={cs} />
-        <ReadinessCard cs={cs} stage={stage} />
+        {!clean && <NextActionCard cs={cs} />}
+        <ReadinessCard cs={cs} stage={stage} folded={clean} />
       </div>
       <div className="hub-main">
         <Summary reference={reference} deal={deal} cs={cs} viewer={viewer} inScope={scoped} />
-        <StageScreensCard stage={stage} cs={cs} scoped={scoped} />
+        {!clean && <StageScreensCard stage={stage} cs={cs} scoped={scoped} />}
       </div>
     </div>
   );
@@ -146,12 +155,13 @@ function NextActionCard({ cs }: { cs: CaseStateResult }) {
 
 /* ------------------------------------------------------------------ Case readiness (§8) */
 
-function ReadinessCard({ cs, stage }: { cs: CaseStateResult; stage: StageKey }) {
+function ReadinessCard({ cs, stage, folded = false }: { cs: CaseStateResult; stage: StageKey; folded?: boolean }) {
   const { inScope } = useViewerScope();
-  const [open, setOpen] = useState<ReadinessKey>(STAGE_ROW[stage]);
+  const initial = (folded ? "" : STAGE_ROW[stage]) as ReadinessKey;
+  const [open, setOpen] = useState<ReadinessKey>(initial);
   const rowsRef = useRef<HTMLDivElement>(null);
   const focused = useFocus("row", (v) => { if (v in READINESS_LABELS) setOpen(v as ReadinessKey); });
-  useEffect(() => { setOpen(STAGE_ROW[stage]); }, [stage]);
+  useEffect(() => { setOpen(initial); }, [stage, initial]);
   useEffect(() => {
     if (!focused || !(focused in READINESS_LABELS)) return;
     rowsRef.current?.querySelector(`[data-row="${focused}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });

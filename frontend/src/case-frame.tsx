@@ -183,14 +183,17 @@ function CaseHead({ frame }: { frame: CaseFrameValue }) {
         </div>
       )}
       {switched && <div className="case-switched small" role="status">{switched}</div>}
-      <div className="case-head-line2 small">
-        <span>Deal status (origination) <StatusChip status={deal?.status ?? null} /></span>
-        <span>Proposal {proposal}</span>
-        <span>Group: {group}</span>
-        <span>Structure {structure}</span>
-        <span>KYC {String(kyc).replace(/_/g, " ")}</span>
-      </div>
-      {deal && <CaseCards reference={frame.ref} deal={deal} cs={cs} />}
+      {/* The deal's secondary facts live inside the Case facts fold (closed by default), not on the head: the head
+          is the borrower, the reference, the case state and — below — the stage bar and the next action. */}
+      {deal && <CaseCards reference={frame.ref} deal={deal} cs={cs} line2={(
+        <div className="case-head-line2 small">
+          <span>Deal status (origination) <StatusChip status={deal?.status ?? null} /></span>
+          <span>Proposal {proposal}</span>
+          <span>Group: {group}</span>
+          <span>Structure {structure}</span>
+          <span>KYC {String(kyc).replace(/_/g, " ")}</span>
+        </div>
+      )} />}
     </div>
   );
 }
@@ -198,13 +201,11 @@ function CaseHead({ frame }: { frame: CaseFrameValue }) {
 /* ------------------------------------------------------------------ the three cards (§2.2a) */
 
 function initialCardsOpen(): boolean {
-  const stored = lsGet(CARDS_KEY);
-  if (stored === "open") return true;
-  if (stored === "closed") return false;
-  try { return !window.matchMedia("(max-width: 640px)").matches; } catch { return true; }
+  // Closed unless this viewer opened it before: the head stays short, the facts are one click away.
+  return lsGet(CARDS_KEY) === "open";
 }
 
-function CaseCards({ reference, deal, cs }: { reference: string; deal: any; cs: CaseStateResult | null }) {
+function CaseCards({ reference, deal, cs, line2 }: { reference: string; deal: any; cs: CaseStateResult | null; line2?: ReactNode }) {
   const [open, setOpen] = useState(initialCardsOpen);
   // The same reads (and keys) as the DealContextBar's DealCaseFacts — shared with the case state.
   const h = useCaseHeader(reference, deal?.status);
@@ -244,6 +245,7 @@ function CaseCards({ reference, deal, cs }: { reference: string; deal: any; cs: 
           <span className="case-source muted" data-case-source="FAN_OUT" title={cs.source.reason}>{" · read per endpoint (fallback)"}</span>
         )}
       </summary>
+      {line2}
       <div className="case-facts" data-case-facts={reference}>
         <div className="case-card">
           <div className="case-card-k">Existing → proposed</div>
