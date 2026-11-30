@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { copilot } from "./api";
 import { useApp } from "./app-context";
 import { Badge, GovFlow, Notice, ProvenanceBadge, providerIsLive } from "./ui";
@@ -103,7 +104,12 @@ function MessageBubble({ msg }: { msg: Msg }) {
   );
 }
 
-export default function CopilotDock({ reference }: { reference?: string }) {
+/**
+ * `launcherSlot`: the top-bar element the launcher renders into (App's .topbar-intel). With a slot the launcher stays
+ * in the bar — open or not, as a toggle — and the dock drops from the top right under it; without one (a test
+ * harness) it is the floating launcher in the bottom-right corner, as before.
+ */
+export default function CopilotDock({ reference, launcherSlot }: { reference?: string; launcherSlot?: HTMLElement | null }) {
   const { actor, notify, llmProvider } = useApp();
   const live = providerIsLive(llmProvider);
   const tint = live ? " ai-live" : "";
@@ -161,8 +167,20 @@ export default function CopilotDock({ reference }: { reference?: string }) {
     }
   };
 
-  // Collapsed → a single floating launcher (FAB) in the bottom-right corner.
+  // In the top bar: the launcher is a toggle that stays put; the dock, when open, hangs under it.
+  const inBar = !!launcherSlot;
+  const barLauncher = inBar ? createPortal(
+    <button ref={fabRef} className={`copilot-fab in-bar${tint}`} aria-label={open ? "Close Credit Intel" : "Open Credit Intel"}
+      aria-expanded={open} data-provider={live ? "live" : "none"}
+      title={live ? "Credit Intel — grounded, non-binding assistant" : "Credit Intel — grounded, non-binding; no model provider is configured"}
+      onClick={() => (open ? closeDock() : openDock())}>
+      <span className="copilot-fab-glyph" aria-hidden="true">✦</span>
+      <span className="copilot-fab-label">Credit Intel</span>
+    </button>, launcherSlot!) : null;
+
+  // Collapsed → the launcher only (in the bar, or the floating one in the bottom-right corner).
   if (!open) {
+    if (inBar) return barLauncher;
     return (
       <button ref={fabRef} className={`copilot-fab${tint}`} aria-label="Open Credit Intel" data-provider={live ? "live" : "none"}
         title={live ? "Credit Intel — grounded, non-binding assistant" : "Credit Intel — grounded, non-binding; no model provider is configured"}
@@ -174,7 +192,9 @@ export default function CopilotDock({ reference }: { reference?: string }) {
   }
 
   return (
-    <div className={`copilot-dock${tint}`} role="dialog" aria-label="Credit Intel chat" data-provider={live ? "live" : "none"}
+    <>
+    {barLauncher}
+    <div className={`copilot-dock${tint}${inBar ? " from-bar" : ""}`} role="dialog" aria-label="Credit Intel chat" data-provider={live ? "live" : "none"}
       onKeyDown={(e) => {
         // Escape minimises (unless something inside claimed it) and returns focus to the launcher.
         if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); closeDock(); }
@@ -230,5 +250,6 @@ export default function CopilotDock({ reference }: { reference?: string }) {
         </button>
       </div>
     </div>
+    </>
   );
 }

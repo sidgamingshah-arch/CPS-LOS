@@ -235,3 +235,77 @@ a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: 
   .hub-grid.hub-clean { grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr); }
 }
 .hub-clean .readiness-row summary { padding-top: 6px; padding-bottom: 6px; }
+
+/* ============================================================================================================
+   The case band (rail-shell layout, docs/NAV-REDESIGN.md §2.5): a full-width white band under the top bar holding
+   the borrower, the one status, one line of facts and the five-stage stepper; the next action follows as one callout
+   on the page; the stage's screens sit as tabs on the page's own title row (PageHeader .ph-tabs).
+   ============================================================================================================ */
+.rail-shell .case-frame { margin: -24px 0 20px; padding: 0; border: 0; border-radius: 0; background: transparent; gap: 16px; }
+.rail-shell .case-band { position: relative; background: var(--canvas); padding: 18px 0 0;
+  box-shadow: 0 0 0 100vmax var(--canvas); clip-path: inset(0 -100vmax); }
+.rail-shell .case-band::after { content: ""; position: absolute; left: -100vmax; right: -100vmax; bottom: 0; height: 1px; background: var(--hairline); }
+.rail-shell .case-frame .case-head { gap: 6px; }
+.rail-shell .case-frame .case-head-row { gap: 6px 12px; }
+.rail-shell .case-frame .case-head-title { font-size: 21px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+.rail-shell .case-frame .case-head-links { gap: 8px; }
+/* the facts line IS the Case facts fold's summary: a click on it opens the case's other facts */
+.rail-shell .case-frame .case-cards > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 18px; padding: 0;
+  list-style: none; font-size: 13px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--muted); }
+.rail-shell .case-frame .case-cards > summary::-webkit-details-marker { display: none; }
+.case-facts-line { display: contents; }
+.case-facts-line-wrap { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--muted); }
+.case-facts-line b { color: var(--ink); font-weight: 500; }
+.case-facts-line .ref { font-size: 12.5px; color: var(--muted); background: none; padding: 0; }
+.case-facts-toggle { color: var(--ocean-8); font-weight: 500; }
+.case-facts-toggle::after { content: " ▸"; }
+.case-cards[open] .case-facts-toggle::after { content: " ▾"; }
+.rail-shell .case-frame .case-cards[open] > summary { margin-bottom: 10px; }
+.rail-shell .case-frame .case-cards > .case-head-line2 { margin-bottom: 8px; }
+.rail-shell .case-frame .case-cards > .case-facts { padding-bottom: 6px; }
+
+/* the stepper */
+.rail-shell .case-frame .stage-bar { gap: 0; margin-top: 10px; }
+.rail-shell .case-frame .stage-bar > li { min-width: 150px; }
+.rail-shell .case-frame .stage-seg { gap: 10px; padding: 12px 4px 13px; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: transparent; box-shadow: none; font-size: 13px; }
+.rail-shell .case-frame .stage-seg:hover { border-bottom-color: var(--hairline); }
+.rail-shell .case-frame .stage-seg[aria-current="step"] { background: transparent; box-shadow: none; border-bottom-color: var(--ocean-8); }
+.rail-shell .case-frame .stage-seg-n { width: 26px; height: 26px; font-size: 12px; font-weight: 600; }
+.rail-shell .case-frame .stage-seg.tone-info .stage-seg-n { background: var(--light-blue-soft); color: var(--ocean-8); box-shadow: inset 0 0 0 1.5px var(--ocean-6); }
+.rail-shell .case-frame .stage-seg-label { font-weight: 500; color: var(--ink); }
+.rail-shell .case-frame .stage-seg[aria-current="step"] .stage-seg-label { color: var(--ocean-8); font-weight: 600; }
+.rail-shell .case-frame .stage-seg-status { font-size: 11.5px; letter-spacing: 0; color: var(--muted); }
+.rail-shell .case-frame .stage-seg.tone-ok .stage-seg-status { color: var(--muted); }
+
+/* the next action, as one callout */
+.rail-shell .case-frame .nba-strip { gap: 14px; padding: 12px 16px; border: 1px solid var(--hairline); border-left: 3px solid var(--ocean-6);
+  border-radius: var(--r-md); background: var(--canvas); font-size: 14px; flex-wrap: wrap; }
+.nba-ic { width: 34px; height: 34px; border-radius: 9px; background: var(--light-blue-soft); color: var(--ocean-8); flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center; }
+.nba-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 300px; }
+.rail-shell .case-frame .nba-k { font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--muted); }
+.rail-shell .case-frame .nba-text { color: var(--ink); }
+.rail-shell .case-frame .nba-text b { font-weight: 500; }
+.nba-stance { color: var(--muted); }
+.rail-shell .case-frame .nba-control { display: flex; align-items: center; gap: 16px; margin-left: auto; }
+.nba-more { position: relative; }
+.nba-more > summary { cursor: pointer; list-style: none; color: var(--ocean-8); font-size: 13px; white-space: nowrap; }
+.nba-more > summary::-webkit-details-marker { display: none; }
+.nba-more-list { position: absolute; right: 0; top: calc(100% + 10px); z-index: 30; width: 360px; max-width: 86vw; margin: 0;
+  padding: 10px 14px 10px 30px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; background: var(--canvas);
+  border: 1px solid var(--hairline); border-radius: var(--r-md); box-shadow: var(--shadow-hover); }
+
+/* the stage's screens on the page's title row */
+.ph-tabs { margin-left: auto; min-width: 0; max-width: 100%; }
+.ph-tabs .stage-tabs { border-top: 0; padding: 3px; gap: 2px; background: var(--surface-strong); border-radius: 10px; overflow: visible; flex-wrap: wrap; }
+.ph-tabs .stage-tab { padding: 6px 13px; border: 0; border-radius: 8px; color: var(--body); font-size: 13px; font-weight: 500; }
+.ph-tabs .stage-tab:hover { background: rgba(255,255,255,.6); }
+.ph-tabs .stage-tab.current { background: var(--canvas); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(4,46,57,.08); }
+.ph-tabs .stage-more > summary { padding: 6px 13px; border-radius: 8px; list-style: none; }
+.ph-tabs .stage-more > summary::-webkit-details-marker { display: none; }
+.ph-tabs .stage-more > summary::after { content: " ▾"; font-size: 10px; }
+.ph-tabs .stage-more.current > summary { background: var(--canvas); color: var(--ink); }
+.ph-tabs .stage-more-menu { left: auto; right: 0; top: calc(100% + 6px); }
+.nba-body .nba-text { flex: 0 0 auto; }
+.nba-body .nba-text { white-space: normal; overflow: visible; text-overflow: clip; }

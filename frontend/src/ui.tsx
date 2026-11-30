@@ -12,7 +12,7 @@ import {
   INCREMENTAL_NOT_STATED, caseRating, existingExposure, invalidateCaseHeader, proposedExposure, useCaseHeader, validityText,
   type CaseFigure,
 } from "./case-header";
-import { useCaseFrame } from "./case-frame-context";
+import { useCaseFrame, useCaseTabs } from "./case-frame-context";
 
 /** The governance lanes (contract §3.1). One type for every lane prop (critic correction 17). */
 export type Lane = "ai" | "human" | "det" | "source";
@@ -3953,6 +3953,8 @@ export function PageHeader({
   const ctx = useApp();
   const meta = screenMeta(ctx.view);
   useNomenclature();
+  // Framed (case navigator): the stage's screens sit on the title row, as one row of tabs beside the title.
+  const stageTabs = useCaseTabs();
   const t = termNode(title ?? meta?.label ?? "");
   const p = purpose ?? meta?.purpose;
   const inf = info ?? meta?.info;
@@ -3971,6 +3973,7 @@ export function PageHeader({
           <h1 className="page-title">{t}</h1>
           {inf && <InfoDot title={t} text={inf} />}
         </div>
+        {stageTabs && <div className="ph-tabs">{stageTabs}</div>}
         {actions && <div className="ph-actions">{actions}</div>}
       </div>
       {p && <div className="ph-purpose">{p}</div>}

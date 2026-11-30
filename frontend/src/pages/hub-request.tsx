@@ -14,7 +14,7 @@
  * the same read the case state and the header make for an unrouted deal. Out of scope (§4) it is ONE Notice.
  * It never writes (lint nba-no-write).
  */
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { fmt, origination } from "../api";
 import type { StageSummaryProps } from "../case-state";
 import { StageSummaryPlaceholder } from "../case-frame";
@@ -24,10 +24,11 @@ import { Card, DataTable, DegradedNotice, NavLink, Panel, StatusChip, type Col }
 import {
   FigureText, Facts, NotStated, Reading, StageLine, arr, countBy, dealVersion, decisionRowOf, failedText, human, num, okv as okFact, str, up, useHubRead,
 } from "./hub-pre-common";
+import { HubLayout, type HubTile } from "./hub-layout";
 
-export default function RequestSummary({ reference, deal, cs, inScope }: StageSummaryProps) {
+export default function RequestSummary({ reference, deal, cs, inScope, readiness }: StageSummaryProps) {
   if (!inScope) return <StageSummaryPlaceholder stage="request" cs={cs} inScope={false} />;
-  return <RequestBody reference={reference} deal={deal} cs={cs} />;
+  return <RequestBody reference={reference} deal={deal} cs={cs} readiness={readiness} />;
 }
 
 /** One row of the facility table: a main-line facility, or a sublimit carved inside its parent. */
@@ -70,7 +71,7 @@ const LINE_COLS: Col<LineRow>[] = [
   { key: "group", header: "Group", title: "Interchangeable group: a pool of sublimits sharing one combined cap", render: (r) => (r.group ? <span className="ref">{r.group}</span> : <span className="muted">none</span>), value: (r) => r.group ?? "" },
 ];
 
-function RequestBody({ reference, deal, cs }: { reference: string; deal: any; cs: StageSummaryProps["cs"] }) {
+function RequestBody({ reference, deal, cs, readiness }: { reference: string; deal: any; cs: StageSummaryProps["cs"]; readiness?: ReactNode }) {
   const version = dealVersion(cs, deal);
   const dec = okFact(cs.facts.decision);
   const routed = isRouted(dec);
@@ -91,9 +92,34 @@ function RequestBody({ reference, deal, cs }: { reference: string; deal: any; cs
   const cp = okFact(cpFact);
   const cpRef = str(deal?.counterpartyRef) ?? cp?.reference ?? null;
 
+  // The tiles: what is asked for, and on what. Each figure is the one the full record below quotes.
+  const sublimits = rows.filter((r) => r.kind === "sublimit").length;
+  const facilityCount = routed ? dec!.facilityCount : env.loading || env.error ? null : mainLine;
+  const kyc = cp?.kycStatus ? human(cp.kycStatus) : null;
+  const tiles: HubTile[] = [
+    { key: "facilities", label: "Facilities", value: facilityCount != null ? String(facilityCount) : "—",
+      note: routed ? "main line(s) as routed" : sublimits ? `main line(s) · ${sublimits} sublimit(s)` : "main line(s)", to: "workspace" },
+    { key: "proposed", label: "Proposed total", value: proposed ? (proposed.state === "STATED" ? fmt.money(proposed.amount, proposed.currency) : "Not stated") : "…",
+      word: !proposed || proposed.state !== "STATED", note: proposed?.state === "STATED" ? (proposed.source === "ROUTING_BASIS" ? "as routed" : proposed.source === "ENVELOPE" ? "from the facilities" : "the requested amount") : undefined },
+    { key: "security", label: "Security", value: env.loading ? "…" : env.error ? "—" : String(collaterals.length),
+      note: types.length ? types.map((t) => `${human(t.k)}${t.n > 1 ? ` ×${t.n}` : ""}`).join(" · ") : "none offered", to: "workspace", opts: { focus: "section:collateral" } },
+    { key: "kyc", label: "KYC", value: kyc ? kyc.charAt(0) + kyc.slice(1).toLowerCase() : cpFact.s === "loading" ? "…" : "Not stated", word: true,
+      tone: up(cp?.kycStatus) === "VERIFIED" ? "ok" : cp?.kycStatus ? "warn" : undefined,
+      note: cp ? (cp.groupId != null && cp.groupId !== "" ? `group #${cp.groupId}` : "no group tagged") : undefined,
+      to: "counterparties", opts: cpRef ? { cp: cpRef } : undefined },
+  ];
+  // Origination's own structure-lock verdict (quoted by the case view), never re-derived here.
+  const lk = okFact(cs.facts.structureLock);
+  const status = lk?.locked
+    ? <>Locked: the request changes only through an amendment (<span className="mono">STRUCTURE_LOCKED</span>).</>
+    : lk ? <>Open: facilities, sublimits and collateral can still change on the case file.</>
+    : <>The request as origination records it{cs.facts.structureLock?.s === "failed" ? "; the structure lock verdict could not be read" : ""}.</>;
   return (
+    <div data-stage-summary="request">
+    <HubLayout stage="request" tiles={tiles} status={status} readiness={readiness}
+      detailsLabel="Show the full request — facilities, structure, security and counterparty">
     <Card title="Request definition" sub="The deal's request as origination records it: facilities, structure, security offered and the counterparty.">
-      <div className="stack" data-stage-summary="request">
+      <div className="stack" data-request-record="">
         <StageLine stage="request" cs={cs} />
         <div className="hub-sections">
           <Panel title="Facilities">
@@ -156,5 +182,7 @@ function RequestBody({ reference, deal, cs }: { reference: string; deal: any; cs
         </div>
       </div>
     </Card>
+    </HubLayout>
+    </div>
   );
 }

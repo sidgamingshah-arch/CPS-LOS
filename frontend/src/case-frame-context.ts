@@ -7,7 +7,7 @@
  * another counterparty, NotFound and the portal — and every frame-aware primitive then renders exactly as
  * it did before the case navigator.
  */
-import { createContext, useContext } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import type { StageKey } from "./case-stages";
 import type { CaseStateResult } from "./case-state";
 
@@ -27,4 +27,15 @@ export const CaseFrameContext = createContext<CaseFrameValue | null>(null);
 /** The frame the current page renders in, or null when it is not framed. */
 export function useCaseFrame(): CaseFrameValue | null {
   return useContext(CaseFrameContext);
+}
+
+/**
+ * The stage's screen tabs of the framed page (case-frame.tsx StageTabs), handed to the page's own PageHeader so the
+ * title and its stage's screens share one row. Null outside a frame: an unframed PageHeader renders as before.
+ */
+export const CaseTabsContext = createContext<ReactNode>(null);
+
+/** The framed page's stage tabs, or null. */
+export function useCaseTabs(): ReactNode {
+  return useContext(CaseTabsContext);
 }

@@ -87,7 +87,11 @@ export type CaseStateResult = {
  * viewer's workspace scope excludes every screen of the stage: the summary renders ONE Notice and nothing
  * else (status-only stages, §4).
  */
-export type StageSummaryProps = { reference: string; deal: any; cs: CaseStateResult; viewer: Viewer; inScope: boolean };
+export type StageSummaryProps = {
+  reference: string; deal: any; cs: CaseStateResult; viewer: Viewer; inScope: boolean;
+  /** The Case readiness ticks (StageHub), which the summary's layout places beside the stage's status. */
+  readiness?: import("react").ReactNode;
+};
 
 const MAX_CP_GATES = 6;
 const FOCUS_REREAD_MS = 15000;

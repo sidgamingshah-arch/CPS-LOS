@@ -98,6 +98,7 @@ import PostureChip from "./pages/PostureChip";
 import SourceFeeds from "./pages/SourceFeeds";
 import IcrCountryReview from "./pages/IcrCountryReview";
 import NotificationBell from "./notification-center";
+import { ShellIcon } from "./shell-icons";
 import { prefetchAllCodes } from "./code-values";
 import RatingQuestionnaire from "./pages/RatingQuestionnaire";
 import CollateralJourney from "./pages/CollateralJourney";
@@ -222,6 +223,16 @@ type GatewayIdentityProvider = { configured?: boolean; enforced?: boolean; kind?
  */
 function DemoBanner() {
   const q = useAsync(() => auth.mode(), []);
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => { if (!boxRef.current?.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  }, [open]);
   const sec = String(q.data?.securityMode ?? "").toLowerCase();
   const idp = (q.data as { identityProvider?: GatewayIdentityProvider } | null | undefined)?.identityProvider;
   const idpEnforced = (sec === "oidc" || sec === "ldap") && idp?.configured === true && idp?.enforced === true;
@@ -234,17 +245,96 @@ function DemoBanner() {
         ? `Security mode ${sec.toUpperCase()} is set, but the gateway does not confirm an enforced identity provider${idp?.reason ? ` (${idp.reason})` : ""}`
         : mode === "PERMISSIVE" ? "Gateway auth mode PERMISSIVE: requests without a token are accepted"
           : mode ? `Gateway auth mode ${mode}${q.data.enforced ? ": every request needs a token" : ""}` : "Gateway auth mode not stated";
+  // The short warning the pill itself carries whenever the gateway does not require a token — it is never only behind
+  // the click: a permissive, unreadable or unconfirmed gateway is said on the bar, in words.
+  const warning = q.error ? "Auth mode unread"
+    : !q.data ? null
+      : (sec === "oidc" || sec === "ldap") ? "IdP not confirmed"
+        : mode === "PERMISSIVE" ? "No token required"
+          : mode && q.data.enforced ? null : "Auth mode not stated";
   const idpState = !idp ? "not-stated" : idp.configured !== true ? "not-configured" : idp.enforced === true ? "enforced" : "not-enforced";
   return (
-    <div className="demo-banner" role="status" aria-live="polite" data-gateway-mode={mode ?? (q.error ? "unreadable" : "unknown")}
-      data-identity-provider={idpState}
-      title={`DEMO ENVIRONMENT — security mode: ${sec || "not stated"}. This deployment is not a production environment.`}>
-      <b className="demo-banner-tag">DEMO<span className="demo-banner-tag-tail"> ENVIRONMENT</span></b>
-      <span className="demo-banner-text">
-        <span className="demo-banner-sep" aria-hidden="true">·</span> Fictional data
-        <span className="demo-banner-sep" aria-hidden="true">·</span> Demo logins (shared demo password)
-        <span className="demo-banner-sep" aria-hidden="true">·</span> {modeText}
-      </span>
+    <div className={`demo-banner demo-pill-box${warning ? " warn" : ""}`} ref={boxRef} role="status" aria-live="polite"
+      data-gateway-mode={mode ?? (q.error ? "unreadable" : "unknown")} data-identity-provider={idpState}>
+      <button type="button" className="demo-pill" aria-expanded={open} aria-controls="demo-notice"
+        title={`DEMO ENVIRONMENT — ${modeText}. This deployment is not a production environment.`}
+        onClick={() => setOpen((o) => !o)}>
+        <b className="demo-banner-tag">DEMO<span className="demo-banner-tag-tail"> ENVIRONMENT</span></b>
+        {warning && <span className="demo-pill-warn">{warning}</span>}
+      </button>
+      <div id="demo-notice" className="demo-notice" hidden={!open}>
+        <div className="demo-notice-title">Demo environment</div>
+        <ul className="demo-banner-text">
+          <li>Fictional data</li>
+          <li>Demo logins (shared demo password)</li>
+          <li>{modeText}</li>
+        </ul>
+        <div className="small muted">Security mode: {sec || "not stated"}. This deployment is not a production environment.</div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The signed-in person, behind their avatar (docs/NAV-REDESIGN.md §2.5): who they are and their roles, the navigation
+ * mode (By case / By module, and Reset while an explicit choice is stored) and Logout. The panel stays in the DOM
+ * (hidden) so its state is readable; it opens on a click and closes on Escape, a click outside or a choice.
+ */
+function UserMenu({ actor, roles, navMode, explicit, setNavMode, resetNavMode, onLogout }: {
+  actor: string; roles: string[]; navMode: NavMode; explicit: boolean;
+  setNavMode: (m: NavMode) => void; resetNavMode: () => void; onLogout: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => { if (!boxRef.current?.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setOpen(false); btnRef.current?.focus(); } };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  }, [open]);
+  const initials = actor.split(/[^a-z0-9]+/i).filter(Boolean).slice(0, 2).map((w) => w.charAt(0).toUpperCase()).join("") || "?";
+  // "CREDIT_OFFICER" → "Credit officer"; a short code stays an acronym ("RM", "CAD", "LIE").
+  const roleText = (r: string) => (r.length <= 3 ? r.toUpperCase()
+    : r.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase()));
+  return (
+    <div className="topbar-actor user-menu" ref={boxRef}
+      title={`Verified identity from your login token — drives every SoD check${roles.length ? ` · roles: ${roles.join(", ")}` : ""}`}>
+      <button type="button" ref={btnRef} className="user-menu-btn" aria-expanded={open} aria-controls="user-menu-pop"
+        aria-label={`Signed in as ${actor}. Open the account menu`} onClick={() => setOpen((o) => !o)}>
+        <span className="avatar" aria-hidden="true">{initials}</span>
+        <span className="user-menu-who">
+          <span className="mono ta-name">{actor}</span>
+          {roles.length > 0 && <span className="user-menu-role">{roleText(roles[0])}{roles.length > 1 ? ` +${roles.length - 1}` : ""}</span>}
+        </span>
+        <span className="user-menu-chev" aria-hidden="true">▾</span>
+      </button>
+      <div id="user-menu-pop" className="user-menu-pop" hidden={!open}>
+        <div className="user-menu-id">
+          <span className="ta-label">Signed in as</span> <b className="mono">{actor}</b>
+          {roles.length > 0 && (
+            <div className="ta-roles">{roles.map((r) => <Badge key={r} kind="info">{r.replace(/_/g, " ")}</Badge>)}</div>
+          )}
+        </div>
+        {/* The mode toggle (§2.1): By case / By module, per actor; Reset while an explicit choice is stored. */}
+        <div className="nav-mode" role="group" aria-label="Navigation">
+          <span className="nav-mode-label">Navigation</span>
+          <Button size="sm" kind="subtle" ariaPressed={navMode === "case"} onClick={() => setNavMode("case")} title="By case">
+            <span className="nav-mode-long">By case</span>
+          </Button>
+          <Button size="sm" kind="subtle" ariaPressed={navMode === "modules"} onClick={() => setNavMode("modules")} title="By module">
+            <span className="nav-mode-long">By module</span>
+          </Button>
+          {explicit && (
+            <span className="nav-mode-reset"><Button size="sm" kind="subtle" onClick={resetNavMode}>Reset to my role&apos;s default</Button></span>
+          )}
+        </div>
+        <div className="user-menu-foot">
+          <button type="button" className="cmdk-btn" onClick={onLogout}>Logout</button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -269,9 +359,9 @@ const NAV_COLLAPSE_KEY = "helix.nav.collapsed.v2";
 const NAV_MODE_KEY = "helix.nav.mode";
 /** A ?nav= opened on the Login screen, held for whoever signs in next (consumed at that sign-in). */
 const NAV_PENDING_KEY = "helix.nav.mode.next";
-/** The "All screens" disclosure in case mode (a UI preference, identity-free). A new key: the old one was set
- *  open for anyone who ever landed on My Workspace, which is exactly the default the redesign drops. */
-const NAV_ALL_MODULES_KEY = "helix.nav.allScreens";
+/** The "All screens" panel beside the rail, pinned open or not (a UI preference, identity-free). Unpinned, the panel
+ *  is a flyout that opens from the rail and closes on a choice; pinned, it stays beside the page in both modes. */
+const NAV_PANEL_PIN_KEY = "helix.nav.panelPinned";
 function readNavModes(): Record<string, NavMode> {
   try {
     const v = JSON.parse(localStorage.getItem(NAV_MODE_KEY) ?? "{}");
@@ -429,7 +519,8 @@ function InternalApp() {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(lsGet(NAV_COLLAPSE_KEY, "{}")) as Record<string, boolean>; } catch { return {}; }
   });
-  const [railCollapsed, setRailCollapsed] = useState(() => lsGet("helix.nav.rail", "0") === "1");
+  const [panelPinned, setPanelPinned] = useState(() => lsGet(NAV_PANEL_PIN_KEY, "0") === "1");
+  const [panelOpen, setPanelOpen] = useState(false); // the All-screens flyout beside the rail
   const [navOpen, setNavOpen] = useState(false);   // mobile drawer
   const [cmdkOpen, setCmdkOpen] = useState(false); // ⌘K palette
   const [aiEnabled, setAiEnabled] = useState<Record<string, boolean>>({});
@@ -584,6 +675,7 @@ function InternalApp() {
     if (o.focus) { setFocus(o.focus); setFocusSeq((s) => s + 1); } else setFocus(undefined);
     if (o.cp !== undefined) setCp(o.cp || undefined);
     setNavOpen(false); // close the mobile drawer on navigation
+    setPanelOpen(false); // and the All-screens flyout (a pinned panel stays: it is not a flyout)
   }, [notify]);
 
   const setDeal = useCallback((r?: string) => {
@@ -752,7 +844,7 @@ function InternalApp() {
   useEffect(() => { lsSet("helix.roles", JSON.stringify(roles)); }, [roles]);
   useEffect(() => { if (token) lsSet("helix.token", token); }, [token]);
   useEffect(() => { lsSet(NAV_COLLAPSE_KEY, JSON.stringify(collapsed)); }, [collapsed]);
-  useEffect(() => { lsSet("helix.nav.rail", railCollapsed ? "1" : "0"); }, [railCollapsed]);
+  useEffect(() => { lsSet(NAV_PANEL_PIN_KEY, panelPinned ? "1" : "0"); }, [panelPinned]);
 
   // Global ⌘K / Ctrl-K to open the command palette.
   useEffect(() => {
@@ -891,8 +983,6 @@ function InternalApp() {
   // the deal bar, so a framed view hides it; elsewhere in case mode it opens the case's active stage hub.
   const showDealChip = !!ref && dealBars === 0 && view !== "workspace";
   const chipTarget = navMode === "case" ? stageHubKey(caseState?.state.active ?? "request") : "workspace";
-  // Breadcrumb (§2.6): the stage label on a framed screen, "Case" on a hub; the screen label is the registry's.
-  const crumbGroup = isHubKey(view) ? "Case" : framed && isStageKey(journey) ? stageLabel(frameStage) : (meta?.group ?? "Overview");
 
   // Quick access (docs/NAV-REDESIGN.md §2.1): the screens the held roles use every day, above the case and the
   // full index. A shortcut only: canOpen filters it exactly like the tree.
@@ -901,24 +991,36 @@ function InternalApp() {
     [actor, roles, canOpenView]);
   // "+ New deal" for the holders of an originating role (ProtectedAction.ORIGINATE) — a hint; the server decides.
   const showNewDeal = mayOriginate(roles) && canOpenView("deals");
-  // "All screens" (case mode): the person's own open / closed choice (stored; collapsed when never chosen). It
-  // REVEALS itself — without storing anything — while the open screen lives only in the index (not My Workspace,
-  // quick access or a stage hub), so the sidebar always shows where you are; closing it there holds for that
-  // screen. Back on a screen shown above, the person's own choice applies again.
-  const [allChoice, setAllChoice] = useState<boolean | null>(() => {
-    const v = lsGet(NAV_ALL_MODULES_KEY, "");
-    return v === "1" ? true : v === "0" ? false : null;
-  });
-  const [allDismissedOn, setAllDismissedOn] = useState<string | null>(null);
-  const shownAbove = view === "home" || quick.includes(view) || isHubKey(view);
-  const revealIndex = (journey === "modules" || journey === "mywork") && !shownAbove;
-  const allModulesOpen = revealIndex ? allDismissedOn !== view : (allChoice ?? false);
+  // "All screens" (docs/NAV-REDESIGN.md §2.5): the full index lives in a panel beside the rail — a flyout that opens
+  // from the rail and closes on a choice, Escape or a click outside, unless the person pinned it open. The rail's All
+  // screens item is current while the open screen lives only in the index (not My Workspace, quick access or a stage
+  // hub), so the rail always says where you are without the panel opening by itself.
+  const allModulesOpen = panelPinned || panelOpen;
+  const shownOnRail = view === "home" || quick.includes(view) || isHubKey(view) || framed;
+  const indexCurrent = !shownOnRail && view !== "notfound";
   const toggleAllModules = () => {
-    const next = !allModulesOpen;
-    setAllChoice(next);
-    setAllDismissedOn(revealIndex && !next ? view : null);
-    lsSet(NAV_ALL_MODULES_KEY, next ? "1" : "0");
+    if (panelPinned) return;
+    setPanelOpen((o) => !o);
   };
+  useEffect(() => {
+    if (!panelOpen || panelPinned) return;
+    const onDown = (e: MouseEvent) => { if (!sidebarRef.current?.contains(e.target as Node)) setPanelOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPanelOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  }, [panelOpen, panelPinned]);
+  // The browser tab names the open screen (the registry label, in the bank's own nomenclature).
+  const nomVersion = useNomenclature();
+  useEffect(() => {
+    try {
+      document.title = !token ? "Sign in · Helix"
+        : view === "notfound" ? "Screen not found · Helix"
+          : meta?.label ? `${term(meta.label)} · Helix` : "Helix";
+    } catch { /* no document */ }
+  }, [token, view, meta?.label, nomVersion]);
+  // The Credit Intel launcher lives in the top bar (a portal target the dock renders its launcher into).
+  const [intelSlot, setIntelSlot] = useState<HTMLElement | null>(null);
 
   // No token → the front door. Everything behind it requires a verified identity.
   if (!token) return <Login onLogin={onLogin} />;
@@ -1006,93 +1108,86 @@ function InternalApp() {
     e.preventDefault();
     nav(k);
   };
-  /** The quick-access block (both modes). Its links are ordinary nav items OUTSIDE any .nav-group. */
+  /** A rail item: an icon over its label. Quick access, My Workspace and New deal are ordinary nav items OUTSIDE any
+   *  .nav-group, so the module index (the panel's tree) stays exactly the role's module list. */
+  const railLink = (k: string, extra = "") => {
+    const m = screenMeta(k);
+    if (!m) return null;
+    const label = term(m.label);
+    return (
+      <a key={k} href={buildHash(k, ref)} className={`nav-item rail-item${extra}${view === k ? " active" : ""}`}
+        onClick={navClick(k)} title={label} data-glyph={label.charAt(0)} data-view={k} aria-current={view === k ? "page" : undefined}>
+        <ShellIcon name={k} label={label} />
+        <span className="nav-label">{label}</span>
+      </a>
+    );
+  };
+  /** The quick-access block (both modes): the screens the held roles use every day. */
   const quickAccess = () => quick.length === 0 ? null : (
     <div className="nav-quick" role="group" aria-label="Quick access">
-      <div className="nav-quick-title">Quick access</div>
-      {quick.map((k) => {
-        const m = screenMeta(k);
-        if (!m) return null;
-        return (
-          <a key={k} href={buildHash(k, ref)} className={`nav-item nav-quick-item${view === k ? " active" : ""}`}
-            onClick={navClick(k)} title={term(m.label)} data-glyph={term(m.label).charAt(0)} data-view={k}
-            aria-current={view === k ? "page" : undefined}>
-            <span className="dot" aria-hidden="true" /> <span className="nav-label">{term(m.label)}</span>
-          </a>
-        );
-      })}
+      <div className="nav-quick-title sr-only">Quick access</div>
+      {quick.map((k) => railLink(k, " nav-quick-item"))}
     </div>
   );
+  const panelShown = allModulesOpen || navOpen;
 
   return (
     <AppContext.Provider value={ctx}>
-      <div className={`app${navOpen ? " nav-open" : ""}${railCollapsed ? " rail-collapsed" : ""}`}>
+      <div className={`app rail-shell${navOpen ? " nav-open" : ""}${panelPinned ? " panel-pinned" : ""}${panelShown ? " panel-open" : ""}`}>
         <a href="#main" className="skip-link" onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}>Skip to content</a>
         <div className="scrim" onClick={() => { setNavOpen(false); hamburgerRef.current?.focus(); }} />
         <aside className="sidebar" id="app-sidebar" ref={sidebarRef}>
-          <div className="brand">
-            <div className="logo">Heli<span>x</span></div>
-            <button
-              className="rail-toggle"
-              onClick={() => setRailCollapsed((r) => !r)}
-              aria-pressed={railCollapsed}
-              aria-label={railCollapsed ? "Expand navigation" : "Collapse navigation"}
-              title={railCollapsed ? "Expand navigation" : "Collapse navigation"}
-            >
-              {railCollapsed ? "»" : "«"}
-            </button>
-          </div>
-          <nav className="nav" aria-label="Primary" data-nav-mode={navMode}>
-            {showNewDeal && (
-              <div className="nav-cta">
-                <button type="button" className="nav-new-deal" data-glyph="+"
-                  title="Start a new deal: facility, collateral and purpose"
-                  onClick={() => nav("deals", undefined, { focus: "create" })}>
-                  <span className="nav-new-deal-plus" aria-hidden="true">+</span> <span className="nav-label">{term("New deal")}</span>
-                </button>
-              </div>
-            )}
-            {navMode === "case" ? (
-              <>
-                {/* Case navigation (contract §12.1, docs/NAV-REDESIGN.md): My Workspace · Quick access · the Case
-                    section · All screens ▸ (the module tree, collapsed). */}
-                <a href={buildHash("home", ref)} className={`nav-item nav-home${view === "home" ? " active" : ""}`}
-                  onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); nav("home"); }}
-                  title={homeMeta ? term(homeMeta.label) : undefined} data-glyph={homeMeta ? term(homeMeta.label).charAt(0) : undefined} data-view="home" aria-current={view === "home" ? "page" : undefined}>
-                  <span className="dot" aria-hidden="true" /> <span className="nav-label">{homeMeta ? term(homeMeta.label) : null}</span>
-                </a>
-                {quickAccess()}
-                <CaseNavSection state={caseState} activeStage={framed ? frameStage : null} />
-                <button className="nav-group-title nav-all-modules" aria-expanded={allModulesOpen} aria-controls="nav-all-modules-tree"
-                  onClick={toggleAllModules}>
-                  <span>All screens</span>
-                  <span className="chev" aria-hidden="true">{allModulesOpen ? "▾" : "▸"}</span>
-                </button>
-                <div id="nav-all-modules-tree" className={`nav-all-modules-tree${allModulesOpen ? "" : " collapsed"}`}>
-                  {moduleTree()}
+          {/* The rail (docs/NAV-REDESIGN.md §2.5): New deal, My Workspace, the held roles' quick access and, at the
+              foot, All screens — which opens the panel holding the Case section and the full module index. */}
+          <div className="rail">
+            <a className="brand rail-logo" href={buildHash("home", ref)} onClick={navClick("home")} aria-label="Helix — My Workspace" title="Helix">
+              <span className="logo">H</span>
+            </a>
+            <div className="rail-nav" role="navigation" aria-label="Primary">
+              {showNewDeal && (
+                <div className="nav-cta">
+                  <button type="button" className="nav-new-deal rail-item" data-glyph="+"
+                    title="Start a new deal: facility, collateral and purpose"
+                    onClick={() => nav("deals", undefined, { focus: "create" })}>
+                    <ShellIcon name="new-deal" /> <span className="nav-label">{term("New deal")}</span>
+                  </button>
                 </div>
-              </>
-            ) : (
-              <>
-                {quickAccess()}
-                {moduleTree()}
-              </>
-            )}
-          </nav>
-          {/* The mode toggle (§2.1): By case / By module, per actor; Reset while an explicit choice is stored. */}
-          <div className="nav-mode" role="group" aria-label="Navigation">
-            <span className="nav-mode-label">Navigation</span>
-            <Button size="sm" kind="subtle" ariaPressed={navMode === "case"} onClick={() => setNavMode("case")} title="By case">
-              <span className="nav-mode-long">By case</span><span className="nav-mode-short" aria-hidden="true">C</span>
-            </Button>
-            <Button size="sm" kind="subtle" ariaPressed={navMode === "modules"} onClick={() => setNavMode("modules")} title="By module">
-              <span className="nav-mode-long">By module</span><span className="nav-mode-short" aria-hidden="true">M</span>
-            </Button>
-            {navRes.source === "explicit" && (
-              <span className="nav-mode-reset"><Button size="sm" kind="subtle" onClick={resetNavMode}>Reset to my role&apos;s default</Button></span>
-            )}
+              )}
+              {homeMeta && railLink("home", " nav-home")}
+              {quickAccess()}
+              <div className="rail-grow" />
+              <button type="button" className={`nav-group-title nav-all-modules rail-item${indexCurrent ? " active" : ""}`}
+                aria-expanded={allModulesOpen} aria-controls="nav-panel" onClick={toggleAllModules}
+                title={panelPinned ? "All screens (pinned open)" : "All screens"}>
+                <ShellIcon name="all-screens" />
+                <span className="nav-label">All screens</span>
+              </button>
+            </div>
           </div>
-          {/* On a phone / tablet the topbar shows only Logout; the drawer carries the identity. */}
+          <div className="nav-panel" id="nav-panel" hidden={!panelShown}>
+            <div className="nav-panel-head">
+              <span className="nav-panel-title">{navMode === "case" ? "Case and screens" : "All screens"}</span>
+              <button type="button" className="nav-panel-btn" aria-pressed={panelPinned}
+                title={panelPinned ? "Unpin: close this panel after each choice" : "Pin this panel open"}
+                aria-label={panelPinned ? "Unpin the screens panel" : "Pin the screens panel open"}
+                onClick={() => { setPanelPinned((p) => !p); setPanelOpen(false); }}>
+                <ShellIcon name="pin" />
+              </button>
+              {!panelPinned && (
+                <button type="button" className="nav-panel-btn nav-panel-close" aria-label="Close the screens panel" title="Close"
+                  onClick={() => { setPanelOpen(false); setNavOpen(false); }}>
+                  <ShellIcon name="close" />
+                </button>
+              )}
+            </div>
+            <nav className="nav" aria-label="All screens" data-nav-mode={navMode}>
+              {navMode === "case" && <CaseNavSection state={caseState} activeStage={framed ? frameStage : null} />}
+              <div id="nav-all-modules-tree" className="nav-all-modules-tree">
+                {moduleTree()}
+              </div>
+            </nav>
+          </div>
+          {/* On a phone / tablet the drawer carries the identity. */}
           <div className="nav-identity">
             <span className="ta-label">Signed in as</span> <b className="mono">{actor}</b>
             {roles.length > 0 && <div className="nav-identity-roles">{roles.map((r) => r.replace(/_/g, " ")).join(" · ")}</div>}
@@ -1104,11 +1199,11 @@ function InternalApp() {
             <div className="topbar-left">
               <button ref={hamburgerRef} className="hamburger" aria-label="Toggle navigation"
                 aria-expanded={navOpen} aria-controls="app-sidebar" onClick={() => setNavOpen((o) => !o)}>≡</button>
-              <nav className="crumbs" aria-label="Breadcrumb">
-                <span className="crumb-group">{typeof crumbGroup === "string" ? term(crumbGroup) : crumbGroup}</span>
-                <span className="crumb-sep" aria-hidden="true">›</span>
-                <span className="crumb-screen" aria-current="page">{meta?.label ? term(meta.label) : "Screen not found"}</span>
-              </nav>
+              <button type="button" className="topsearch" onClick={() => setCmdkOpen(true)} aria-label="Search screens, counterparties and deals">
+                <ShellIcon name="search" />
+                <span className="topsearch-label">{term("Search screens, counterparties, deals…")}</span>
+                <kbd>⌘K</kbd>
+              </button>
               {showDealChip && (
                 <a className="deal-chip" href={buildHash(chipTarget, ref)}
                   title={chipTarget === "workspace" ? `Open the deal workspace for ${ref}` : `Open the case ${ref} at its active stage`}
@@ -1120,31 +1215,17 @@ function InternalApp() {
               )}
             </div>
             <div className="topbar-right">
-              <button type="button" className="topsearch" onClick={() => setCmdkOpen(true)} aria-label="Search screens, counterparties and deals">
-                <span className="ico" aria-hidden="true">⌕</span>
-                <span className="topsearch-label">Search screens, counterparties, deals…</span>
-                <kbd>⌘K</kbd>
-              </button>
+              {/* The shell carries no product slogans (docs/NAV-REDESIGN.md §2.4). The DEMO ENVIRONMENT notice is a pill
+                  here (its gateway warning stays on the pill, in words); it renders nothing under the bank's IdP. */}
+              <DemoBanner />
+              <PostureChip />
+              <span className="topbar-intel" ref={setIntelSlot} />
               <NotificationBell />
-              <div className="topbar-actor" title={`Verified identity from your login token — drives every SoD check${roles.length ? ` · roles: ${roles.join(", ")}` : ""}`}>
-                <span className="ta-label">Signed in as</span>
-                <span className="mono ta-name">{actor}</span>
-                {roles.length > 0 && (
-                  <span className="ta-roles" title={roles.join(", ")}>
-                    {roles.slice(0, 2).map((r) => <Badge key={r} kind="info">{r.replace(/_/g, " ")}</Badge>)}
-                    {roles.length > 2 && <Badge kind="info">+{roles.length - 2}</Badge>}
-                  </span>
-                )}
-                <PostureChip />
-                <button type="button" className="cmdk-btn" onClick={onLogout}>Logout</button>
-              </div>
+              <UserMenu actor={actor} roles={roles} navMode={navMode} explicit={navRes.source === "explicit"}
+                setNavMode={setNavMode} resetNavMode={resetNavMode} onLogout={onLogout} />
             </div>
           </header>
-          {/* The shell carries no product slogans (docs/NAV-REDESIGN.md §2.4): what AI drafted, what a human
-              gated and which figure is of record is shown on the output itself. The one line above the page is
-              the DEMO ENVIRONMENT banner, which renders nothing under the bank's identity provider. */}
-          <DemoBanner />
-          <div className="content" data-view={view} data-case-state={caseActive ? "on" : undefined}>
+          <div className="content" data-view={view} data-case-state={caseActive ? "on" : undefined} data-framed={framed ? "on" : undefined}>
             {renderView()}
           </div>
         </main>
@@ -1154,7 +1235,7 @@ function InternalApp() {
       {/* Credit Intel is the one wholly-AI capability (contract §3.7): its launcher follows the same
           gate as its nav entry, so switching `copilot` off on AI Governance removes it everywhere —
           not only from the sidebar. Hidden on the Credit Intel screen itself. */}
-      {view !== "copilot" && canOpen("copilot", { aiEnabled, workspace }) && <CopilotDock reference={ref} />}
+      {view !== "copilot" && canOpen("copilot", { aiEnabled, workspace }) && <CopilotDock reference={ref} launcherSlot={intelSlot} />}
       <ConfirmHost />
       {/* ui-contract: allow local-toast — the shell's single toast; pages call ctx.notify */}
       <Toast msg={msg} onClose={() => setMsg(null)} />

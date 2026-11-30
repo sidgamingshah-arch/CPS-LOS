@@ -29,10 +29,49 @@ import {
 } from "./covenant-sanction";
 import { sanctionOf } from "./rating-grades";
 import "./hub-post.css";
+import { HubLayout, type HubTile } from "./hub-layout";
 
-export default function MonitoringSummary({ reference, cs, inScope }: StageSummaryProps) {
+export default function MonitoringSummary({ reference, cs, inScope, readiness }: StageSummaryProps) {
   if (!inScope) return <StageSummaryPlaceholder stage="monitoring" cs={cs} inScope={false} />;
-  return <ObligationsCard reference={reference} cs={cs} />;
+  const stage = cs.state.stages.find((x) => x.key === "monitoring");
+  return (
+    <HubLayout stage="monitoring" tiles={monitoringTiles(cs)} readiness={readiness}
+      status={stage ? <>{stage.detail}</> : <>Reading the case…</>}
+      detailsLabel="Show all obligations — covenants, tests, conditions, MER items, collections, reviews and signals">
+      <ObligationsCard reference={reference} cs={cs} />
+    </HubLayout>
+  );
+}
+
+/** The headline tiles: what the sanction left to watch, each a count of its own records (never a sum of amounts). */
+function monitoringTiles(cs: CaseStateResult): HubTile[] {
+  const f = cs.facts;
+  const d = f.decision.s === "ok" ? f.decision.v : null;
+  const dealStatus = f.deal.s === "ok" ? f.deal.v.status : null;
+  if (f.decision.s === "loading" || f.decision.s === "failed" || !isPostSanction(d, dealStatus)) return [];
+  const rows = <T,>(x: Fact<T[]>): T[] | null => (x.s === "ok" ? x.v : x.s === "none" ? [] : null);
+  const covs = f.covenants.s === "ok" ? f.covenants.v : null;
+  const sched = rows(f.schedules);
+  const mer = rows(f.mer);
+  const coll = rows(f.collections);
+  const rrev = rows(f.ratingReviews);
+  const merOpen = mer ? mer.filter((m) => MER_OPEN.has(up(m.status))) : null;
+  const merLate = mer ? mer.filter((m) => up(m.status) === "OVERDUE" || up(m.status) === "ESCALATED").length : 0;
+  const testsAttn = sched ? sched.filter((x) => SCHED_ATTN.has(up(x.status))).length : 0;
+  const collOpen = coll ? coll.filter((c) => COLL_OPEN.has(up(c.status))).length : null;
+  const rrevOpen = rrev ? rrev.filter((r) => RREV_OPEN.has(up(r.status))).length : null;
+  const n = (v: number | null | undefined) => (v == null ? "—" : String(v));
+  return [
+    { key: "covenants", label: "Covenants", value: n(covs?.count ?? (f.covenants.s === "none" ? 0 : null)),
+      note: sched == null ? "of record" : sched.length ? `${plural(sched.length, "test")} scheduled${testsAttn ? ` · ${testsAttn} need attention` : ""}` : "no test scheduled",
+      tone: testsAttn ? "bad" : undefined, to: "covenants" },
+    { key: "mer", label: "MER items", value: n(merOpen?.length), note: mer ? `open · ${plural(mer.length, "item")} on the register` : undefined,
+      tone: merLate ? "bad" : merOpen && merOpen.length ? "warn" : merOpen ? "ok" : undefined, to: "monitoring" },
+    { key: "reviews", label: "Rating reviews", value: n(rrevOpen), note: rrev ? (rrev.length ? `open · ${rrev.length} raised` : "none raised") : undefined,
+      tone: rrevOpen ? "warn" : undefined, to: "exceptions" },
+    { key: "collections", label: "Collections", value: n(collOpen), note: coll ? (coll.length ? `open · ${coll.length} case(s)` : "no case opened") : undefined,
+      tone: collOpen ? "bad" : undefined },
+  ];
 }
 
 const human = (s: unknown) => String(s ?? "").replace(/_/g, " ").trim();

@@ -19,16 +19,16 @@ import { fmt } from "../api";
 import type { StageSummaryProps } from "../case-state";
 import { StageSummaryPlaceholder } from "../case-frame";
 import { isRouted, isSanctioned } from "../case-rules";
-import { Card, DataTable, NavLink, Panel, Stat, StatGrid, StatusChip, type Col } from "../ui";
-import { canOpen, useApp } from "../app-context";
+import { Card, DataTable, NavLink, Panel, StatusChip, type Col } from "../ui";
+import { HubLayout, type HubTile } from "./hub-layout";
 import { gradeRows, sanctionGrade, sanctionOf } from "./rating-grades";
 import {
   Facts, NotStated, Reading, StageLine, failedText, human, okv, str, summaryRowOf, up,
 } from "./hub-pre-common";
 
-export default function EvidenceSummary({ deal, cs, inScope }: StageSummaryProps) {
+export default function EvidenceSummary({ deal, cs, inScope, readiness }: StageSummaryProps) {
   if (!inScope) return <StageSummaryPlaceholder stage="evidence" cs={cs} inScope={false} />;
-  return <EvidenceBody deal={deal} cs={cs} />;
+  return <EvidenceBody deal={deal} cs={cs} readiness={readiness} />;
 }
 
 const PENDING = new Set(["PENDING_L1", "PENDING_L2"]);
@@ -53,7 +53,7 @@ function Check({ met, code, children }: { met: boolean | null; code?: string; ch
   );
 }
 
-function EvidenceBody({ deal, cs }: { deal: any; cs: StageSummaryProps["cs"] }) {
+function EvidenceBody({ deal, cs, readiness }: { deal: any; cs: StageSummaryProps["cs"]; readiness?: ReactNode }) {
   const f = cs.facts;
   const ana = okv(f.analysis);
   const docs = okv(f.documents);
@@ -91,8 +91,6 @@ function EvidenceBody({ deal, cs }: { deal: any; cs: StageSummaryProps["cs"] }) 
     : f.analysis.s === "failed" ? <NotStated why={`the spread could not be read (${f.analysis.error})`} /> : <Reading />;
 
   // The four figures the stage is about, as tiles; each opens the screen that owns it.
-  const ctx = useApp();
-  const go = (to: string, opts?: any) => (canOpen(to, ctx) ? () => ctx.nav(to, undefined, opts) : undefined);
   const spreadWord = !ana ? (f.analysis.s === "none" ? "None" : f.analysis.s === "failed" ? "Not stated" : "…")
     : ana.periods === 0 ? "None" : ana.simulatedCells > 0 ? "Simulated" : ana.spreadConfirmed ? "Confirmed" : "Draft";
   const spreadTone = !ana || ana.periods === 0 ? undefined : ana.simulatedCells > 0 ? "bad" : ana.spreadConfirmed ? "ok" : "warn";
@@ -101,37 +99,35 @@ function EvidenceBody({ deal, cs }: { deal: any; cs: StageSummaryProps["cs"] }) 
   const ratingNote = !rating ? (f.summary.s === "loading" ? "" : "not rated yet")
     : !rating.confirmed ? "awaiting confirmation"
     : validity?.expired ? `expired ${fmt.date(validity.dueDate)}`
-    : validTo ? `confirmed · valid to ${fmt.date(validTo)}` : "confirmed";
+    : validTo ? `Confirmed · valid to ${fmt.date(validTo)}` : "Confirmed";
   const pricingValue = pricing?.raroc != null ? fmt.pct(pricing.raroc, 1) : pricing ? "—" : "Not priced";
   const pricingNote = !pricing ? "" : pricing.hurdleRaroc == null ? "RAROC"
     : `RAROC · ${pricing.belowHurdle ? "below" : "meets"} ${fmt.pct(pricing.hurdleRaroc, 1)} hurdle`;
-  const locked = routed;
+  const tiles: HubTile[] = [
+    { key: "documents", label: "Documents", value: docs ? String(docs.count) : f.documents.s === "none" ? "0" : "—", note: "on file", to: "docintel" },
+    { key: "spread", label: "Spread", value: spreadWord, word: true, tone: spreadTone,
+      note: ana && ana.periods > 0 ? `${ana.periods} period${ana.periods === 1 ? "" : "s"}` : undefined, to: "spreading" },
+    { key: "rating", label: "Rating", value: grade ?? "—", note: ratingNote || undefined,
+      tone: !rating ? undefined : rating.confirmed && !validity?.expired ? "ok" : "warn", to: "risklab", opts: { focus: "tab:rating" } },
+    { key: "pricing", label: "Pricing", value: pricingValue, word: pricing?.raroc == null, note: pricingNote || undefined,
+      tone: !pricing ? undefined : pricing.belowHurdle ? "warn" : "ok", to: "pricinglab" },
+  ];
+  // The lock is origination's own verdict (the case view quotes GET /locks), never re-derived here.
+  const fl = okv(f.financialsLock);
+  const status = fl?.locked
+    ? <>Locked for the credit decision: the spread, rating and pricing of record can no longer change.</>
+    : !ana?.spreadConfirmed ? <>Next: a second person confirms the spread, then the deal is rated.</>
+    : !rating ? <>Next: rate the deal.</>
+    : !rating.confirmed ? <>Next: a second person confirms the rating.</>
+    : routed ? <>Routed for the credit decision.</>
+    : <>Ready for pricing and routing.</>;
   return (
-    <Card title="Appraisal">
-      <div className="stack" data-stage-summary="evidence">
-        <StatGrid>
-          <Stat label="Documents" value={docs ? String(docs.count) : f.documents.s === "none" ? "0" : "—"} delta="on file" onClick={go("docintel")} />
-          <Stat label="Spread" value={<span className="stat-word">{spreadWord}</span>} delta={ana && ana.periods > 0 ? `${ana.periods} period${ana.periods === 1 ? "" : "s"}` : undefined}
-            tone={spreadTone} onClick={go("spreading")} />
-          <Stat label="Rating" value={grade ?? "—"} delta={ratingNote || undefined}
-            tone={!rating ? undefined : rating.confirmed && !validity?.expired ? "ok" : "warn"} onClick={go("risklab", { focus: "tab:rating" })} />
-          <Stat label="Pricing" value={pricing?.raroc != null ? pricingValue : <span className="stat-word">{pricingValue}</span>} delta={pricingNote || undefined}
-            tone={!pricing ? undefined : pricing.belowHurdle ? "warn" : "ok"} onClick={go("pricinglab")} />
-        </StatGrid>
-        <div className="hub-plain" data-hub-plain="">
-          {locked
-            ? <>Locked for the credit decision: the spread, rating and pricing of record can no longer change.</>
-            : !ana?.spreadConfirmed ? <>Next: a second person confirms the spread, then the deal is rated.</>
-            : !rating ? <>Next: rate the deal.</>
-            : !rating.confirmed ? <>Next: a second person confirms the rating.</>
-            : <>Ready for pricing and routing.</>}
-        </div>
-        <details className="hub-details">
-          <summary>Show the full appraisal record</summary>
-          <EvidenceDetails deal={deal} cs={cs} />
-        </details>
-      </div>
-    </Card>
+    <div data-stage-summary="evidence">
+      <HubLayout stage="evidence" tiles={tiles} status={status} readiness={readiness}
+        detailsLabel="Show the full appraisal record — grades, calibration, capital and routing checks">
+        <EvidenceDetails deal={deal} cs={cs} />
+      </HubLayout>
+    </div>
   );
 }
 

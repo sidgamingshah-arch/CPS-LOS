@@ -1,0 +1,74 @@
+/* hub-layout.css — the one stage-hub layout (pages/hub-layout.tsx; docs/NAV-REDESIGN.md §2.6): tiles, one strip with the
+   status beside the readiness ticks, the full record behind a fold. Tokens only. Selectors are scoped under .hub-body
+   (and .hub-clean) so they outrank the global tile rules in styles.css, which load after this file. */
+.hub-clean { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.hub-body { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.hub-body .stat-grid { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+
+/* the tiles: white cards, the state as a thin top accent, the figure in the sans face */
+.hub-body .card.stat { position: relative; padding: 16px 18px 15px; border: 1px solid var(--hairline); border-left: 1px solid var(--hairline);
+  border-radius: var(--r-md); background: var(--canvas); box-shadow: none; min-height: 118px; }
+.hub-body .card.stat::before { content: ""; position: absolute; left: 18px; right: 18px; top: -1px; height: 3px; border-radius: 0 0 3px 3px; background: transparent; }
+.hub-body .card.stat.tone-ok::before { background: var(--ok); opacity: .75; }
+.hub-body .card.stat.tone-warn::before { background: var(--warn); opacity: .8; }
+.hub-body .card.stat.tone-bad::before { background: var(--bad); opacity: .8; }
+.hub-body .card.stat .label { color: var(--muted); font-size: 11.5px; letter-spacing: .06em; }
+.hub-body .card.stat .value { font-family: var(--font-sans); font-size: 28px; font-weight: 600; color: var(--ink); margin-top: 8px; letter-spacing: -0.02em; }
+.hub-body .card.stat.tone-ok .value, .hub-body .card.stat.tone-warn .value, .hub-body .card.stat.tone-bad .value { color: var(--ink); }
+.hub-body .card.stat .value .stat-word { font-size: 20px; }
+.hub-body .card.stat .delta { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+.hub-body .card.stat.stat-click::after { content: "›"; position: absolute; top: 12px; right: 14px; font-size: 18px; color: var(--muted-soft); }
+.hub-body .card.stat.stat-click:hover { transform: none; border-color: var(--ocean-6); }
+
+/* the strip: status | case readiness */
+.hub-strip { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 2fr); background: var(--canvas);
+  border: 1px solid var(--hairline); border-radius: var(--r-md); min-width: 0; }
+.hub-strip.hub-strip-one { grid-template-columns: minmax(0, 1fr); }
+.hub-strip-cell { padding: 14px 18px; min-width: 0; }
+.hub-strip-cell + .hub-strip-cell { border-left: 1px solid var(--hairline-soft); }
+.hub-strip-k { font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+.hub-strip .hub-plain { font-size: 13.5px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .hub-strip { grid-template-columns: minmax(0, 1fr); }
+  .hub-strip-cell + .hub-strip-cell { border-left: 0; border-top: 1px solid var(--hairline-soft); }
+}
+
+/* readiness as ticks on one line; a tick opens its reason as a popover */
+.readiness-inline { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+.readiness-inline .readiness-row { position: relative; border: 0; padding: 0; background: none; margin: 0; }
+.readiness-inline .readiness-row > details > summary { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; list-style: none;
+  font-size: 13.5px; color: var(--ink); padding: 2px 0; }
+.readiness-inline .readiness-row > details > summary::-webkit-details-marker { display: none; }
+.readiness-mark { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%;
+  font-size: 11px; font-weight: 700; flex: 0 0 auto; background: var(--neutral-soft); color: var(--body); }
+.readiness-mark.tone-ok { background: var(--ok-soft); color: var(--ok); }
+.readiness-mark.tone-warn { background: var(--warn-soft); color: var(--warn); }
+.readiness-mark.tone-bad { background: var(--bad-soft); color: var(--bad); }
+.readiness-inline .readiness-label { font-weight: 500; }
+.readiness-word { font-size: 11.5px; font-weight: 600; }
+.readiness-word.tone-warn { color: var(--warn); }
+.readiness-word.tone-bad { color: var(--bad); }
+.readiness-word.tone-neutral { color: var(--muted); }
+.readiness-inline .readiness-row > details[open] > summary + * {
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 25; width: 380px; max-width: 80vw; padding: 12px 14px;
+  background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--r-md); box-shadow: var(--shadow-hover); }
+
+/* the fold */
+.hub-body > .hub-details { border-top: 0; padding-top: 0; }
+.hub-body > .hub-details > summary { display: inline-flex; align-items: center; gap: 6px; color: var(--ocean-8); font-size: 13.5px; font-weight: 500;
+  list-style: none; cursor: pointer; }
+.hub-body > .hub-details > summary::-webkit-details-marker { display: none; }
+.hub-body > .hub-details > summary::before { content: "›"; display: inline-block; font-size: 16px; line-height: 1; transition: transform .12s ease; }
+.hub-body > .hub-details[open] > summary::before { content: "›"; transform: rotate(90deg); }
+.hub-body > .hub-details[open] > summary { margin-bottom: 12px; }
+.hub-details-body { min-width: 0; }
+/* outrank styles.css .card.stat.tone-* (a 3-px left border per tone): the tone is the top accent here */
+.hub-body .stat-grid > .card.stat { border-left: 1px solid var(--hairline); }
+.hub-body .stat-grid > .card.stat.stat-click:hover { border-color: var(--ocean-6); }
+.hub-strip .readiness.readiness-inline { display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px 22px; }
+@media (max-width: 640px) {
+  .hub-body .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .hub-body .card.stat { min-height: 0; padding: 14px 14px 12px; }
+  .hub-body .card.stat .value { font-size: 22px; }
+  .hub-body .card.stat .value .stat-word { font-size: 17px; }
+}

@@ -23,7 +23,7 @@ import "./case-frame.css";
 import { buildHash, useApp, type NavOpts } from "./app-context";
 import { fmt } from "./api";
 import { screenMeta, stageDef, stageTabs, STAGES, type StageKey, type StageTab, type StageTabFlags } from "./screens";
-import { useCaseFrame, type CaseFrameValue } from "./case-frame-context";
+import { CaseTabsContext, useCaseFrame, type CaseFrameValue } from "./case-frame-context";
 import {
   INCREMENTAL_NOT_STATED, caseRating, caseTasks, existingExposure, proposedExposure, useCaseHeader,
   useCaseTasks, validityText,
@@ -36,7 +36,7 @@ import type { CaseStateResult } from "./case-state";
 import { buildViewer, describeStep, firstClause, RULE_DERIVED_LABEL } from "./case-next-action";
 import {
   Badge, Button, Card, CaseFact, DegradedNotice, EntityPicker, GradeBadge, InfoDot, NavLink, Notice, StatusChip,
-  dealPickerItems, figureNode, figureTitle, useCanOpen, useDeal, useDeals,
+  dealPickerItems, figureNode, figureTitle, humanize, useCanOpen, useDeal, useDeals,
 } from "./ui";
 
 /* ------------------------------------------------------------------ shared helpers */
@@ -109,7 +109,15 @@ export function StageDot({ s, withheld }: { s: StageState | undefined; withheld?
  */
 export function CaseFrame({ children }: { children: ReactNode }) {
   const frame = useCaseFrame();
-  return <>{frame ? <CaseFrameHead frame={frame} /> : null}{children}</>;
+  // The stage's screens ride on the page's own title row (PageHeader reads CaseTabsContext), so a framed page reads
+  // "title · its stage's tabs" in one line. The provider is always mounted: framing never moves the page in the tree.
+  const tabs = frame ? <StageTabs frame={frame} /> : null;
+  return (
+    <>
+      {frame ? <CaseFrameHead frame={frame} /> : null}
+      <CaseTabsContext.Provider value={tabs}>{children}</CaseTabsContext.Provider>
+    </>
+  );
 }
 
 function CaseFrameHead({ frame }: { frame: CaseFrameValue }) {
@@ -118,10 +126,12 @@ function CaseFrameHead({ frame }: { frame: CaseFrameValue }) {
   const label = `Case ${frame.ref}${deal?.counterpartyName ? ` · ${deal.counterpartyName}` : ""}`;
   return (
     <section className="case-frame" data-stage={frame.stage} data-ref={frame.ref} aria-label={label}>
-      <CaseHead frame={frame} />
-      <StageBar frame={frame} />
+      {/* The case band: who the case is, its one status, one line of facts and the five stages. */}
+      <div className="case-band">
+        <CaseHead frame={frame} />
+        <StageBar frame={frame} />
+      </div>
       <NextActionStrip frame={frame} />
-      <StageTabs frame={frame} />
       {cs && cs.state.failed.length > 0 && (
         <DegradedNotice source="Case state" error={cs.state.failed.map((x) => SOURCE_LABEL[x.source]).join(", ")}>
           {cs.state.failed.map((x) => SOURCE_LABEL[x.source]).join(", ")} could not be read; the stages that need them read NOT STATED
@@ -163,16 +173,25 @@ function CaseHead({ frame }: { frame: CaseFrameValue }) {
   const proposal = props?.s === "ok" ? (props.v.count ? `v${props.v.latestVersion ?? props.v.count} (latest; the decision records no version)` : "none yet") : props?.s === "failed" ? "NOT STATED" : "…";
   const struct = cs?.facts.structure;
   const structure = struct?.s === "ok" ? String(struct.v.structureType ?? "STANDARD").replace(/_/g, " ") : struct?.s === "none" ? "STANDARD" : struct?.s === "failed" ? "NOT STATED" : "…";
+  // The one line of facts under the name: the reference, the request as originated (product · amount · tenor) and the
+  // segment — each quoted from the deal row, nothing derived. The rest of the case's facts are one click away.
+  const amount = deal && typeof deal.requestedAmount === "number" ? fmt.money(deal.requestedAmount, deal.currency || "INR") : null;
+  const factsLine = (
+    <span className="case-facts-line">
+      <span className="ref mono">{frame.ref}</span>
+      {deal?.facilityType && <span>{humanize(String(deal.facilityType))}{amount && <> · requested <b>{amount}</b></>}</span>}
+      {deal?.tenorMonths != null && <span>{deal.tenorMonths} months</span>}
+      {deal?.segment && <span>{humanize(String(deal.segment))}</span>}
+    </span>
+  );
   return (
     <div className="deal-bar case-head" data-deal={frame.ref} data-locked="true">
       <div className="case-head-row">
         <p className="case-head-title">{deal?.counterpartyName ?? (notFound ? `Deal ${frame.ref} not found` : loading ? "Loading the case…" : "Counterparty not stated")}</p>
-        <span className="ref">{frame.ref}</span>
         {pill && <span data-pill={pill.state}>{/* tone override: the pill's tone is the case state's, not the label's */}<StatusChip status={pill.state} label={pill.label} tone={pill.tone} title={pill.title} /></span>}
         <div className="case-head-links">
-          {ctx.view !== "workspace" && <NavLink to="workspace">Full case file →</NavLink>}
-          {ctx.view !== "customer360" && <NavLink to="customer360">Customer-360</NavLink>}
-          <Button kind="subtle" size="sm" onClick={() => setSwitching((s) => !s)} ariaLabel="Switch deal">{switching ? "Close" : "Switch deal"}</Button>
+          {ctx.view !== "workspace" && <NavLink to="workspace" kind="button">Full case file</NavLink>}
+          <Button kind="ghost" size="sm" onClick={() => setSwitching((s) => !s)} ariaLabel="Switch deal">{switching ? "Close" : "Switch deal ▾"}</Button>
         </div>
       </div>
       {switching && (
@@ -183,17 +202,17 @@ function CaseHead({ frame }: { frame: CaseFrameValue }) {
         </div>
       )}
       {switched && <div className="case-switched small" role="status">{switched}</div>}
-      {/* The deal's secondary facts live inside the Case facts fold (closed by default), not on the head: the head
-          is the borrower, the reference, the case state and — below — the stage bar and the next action. */}
-      {deal && <CaseCards reference={frame.ref} deal={deal} cs={cs} line2={(
+      {/* The deal's secondary facts live inside the Case facts fold (closed by default), opened from the facts line. */}
+      {deal ? <CaseCards reference={frame.ref} deal={deal} cs={cs} summaryLine={factsLine} line2={(
         <div className="case-head-line2 small">
           <span>Deal status (origination) <StatusChip status={deal?.status ?? null} /></span>
           <span>Proposal {proposal}</span>
           <span>Group: {group}</span>
           <span>Structure {structure}</span>
           <span>KYC {String(kyc).replace(/_/g, " ")}</span>
+          {ctx.view !== "customer360" && <NavLink to="customer360">Customer-360 →</NavLink>}
         </div>
-      )} />}
+      )} /> : <div className="case-facts-line-wrap">{factsLine}</div>}
     </div>
   );
 }
@@ -205,7 +224,9 @@ function initialCardsOpen(): boolean {
   return lsGet(CARDS_KEY) === "open";
 }
 
-function CaseCards({ reference, deal, cs, line2 }: { reference: string; deal: any; cs: CaseStateResult | null; line2?: ReactNode }) {
+function CaseCards({ reference, deal, cs, line2, summaryLine }: {
+  reference: string; deal: any; cs: CaseStateResult | null; line2?: ReactNode; summaryLine?: ReactNode;
+}) {
   const [open, setOpen] = useState(initialCardsOpen);
   // The same reads (and keys) as the DealContextBar's DealCaseFacts — shared with the case state.
   const h = useCaseHeader(reference, deal?.status);
@@ -237,7 +258,8 @@ function CaseCards({ reference, deal, cs, line2 }: { reference: string; deal: an
     <details className="case-cards" open={open}
       onToggle={(e) => { const o = (e.currentTarget as HTMLDetailsElement).open; setOpen(o); lsSet(CARDS_KEY, o ? "open" : "closed"); }}>
       <summary>
-        Case facts
+        {summaryLine}
+        <span className="case-facts-toggle">Case facts</span>
         {/* The read path, said on the head when the case state could not use its ONE case-view read (the hub's
             "Derived from" line names the path either way; the one-read path adds nothing here). It rides on the
             cards' summary line, which has the room, so the frame grows no line (C6). */}
@@ -319,6 +341,19 @@ function CaseCards({ reference, deal, cs, line2 }: { reference: string; deal: an
 
 /* ------------------------------------------------------------------ stage bar */
 
+/** A status word in sentence case for the stepper ("DONE · LOCKED" → "Done · locked"); the record's word is unchanged. */
+function sentence(w: string): string {
+  const t = w.toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+function CheckMark() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"
+      strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
+  );
+}
+
 function StageBar({ frame }: { frame: CaseFrameValue }) {
   const cs = frame.state;
   const inScope = useStageScope();
@@ -336,10 +371,10 @@ function StageBar({ frame }: { frame: CaseFrameValue }) {
           <li key={st.key} className={st.key === frame.stage ? "current" : undefined}>
             <CaseLink to={st.hubKey} className={`stage-seg tone-${STAGE_TONE[status]}`} current={st.key === frame.stage ? "step" : undefined} title={title}
               attrs={{ "data-stage": st.key, "data-status": status, "data-withheld": scoped ? undefined : "true" }}>
-              <span className="stage-seg-n" aria-hidden="true">{st.n}</span>
+              <span className="stage-seg-n" aria-hidden="true">{STAGE_TONE[status] === "ok" ? <CheckMark /> : st.n}</span>
               <span className="stage-seg-text">
                 <span className="stage-seg-label">{st.label}</span>
-                <span className="stage-seg-status">{word}</span>
+                <span className="stage-seg-status">{sentence(word)}</span>
               </span>
             </CaseLink>
           </li>
@@ -364,16 +399,23 @@ function NextActionStrip({ frame }: { frame: CaseFrameValue }) {
   const here = !!step.screen && step.screen === frame.view;
   const headline = scoped ? (t.stance.stance === "YOU" ? t.stance.text : step.headline) : `${STAGE_LABELS[step.stage]}: waiting on ${step.owner.label}`;
   const stanceText = t.stance.stance === "YOU" ? null : t.stance.text;
+  // Where the next act happens, when the step names no screen the viewer can open: the stage it belongs to.
+  const hub = stageDef(step.stage).hubKey;
+  const also = cs.steps.slice(1);
   return (
     <div className="nba-strip" data-nba-step={step.key} data-nba-stance={t.stance.stance} data-nba-owner={step.owner.label}
       data-withheld={scoped ? undefined : "true"} role="note" aria-label="Next action">
-      <span className="nba-k">Next action</span>
-      <span className="nba-text">
-        <b>{headline}</b>
-        {scoped && stanceText && <span className="nba-stance"> · {stanceText}</span>}
-        {scoped && t.blockedBy && <span className="nba-blocked"> · BLOCKED {t.blockedBy.code}</span>}
-        {scoped && !step.terminal && <span className="nba-cons muted"> · This records {firstClause(t.consequence.consequence)}</span>}
-        {!scoped && <span className="muted"> · {withheldLine(step.stage)}</span>}
+      <span className="nba-ic" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M5 21V4M5 4h11l-2 4 2 4H5" /></svg>
+      </span>
+      <span className="nba-body">
+        <span className="nba-k">{step.terminal ? "This case" : "Next on this case"}</span>
+        <span className="nba-text">
+          <b>{headline}</b>
+          {scoped && stanceText && <span className="nba-stance"> · {stanceText}</span>}
+          {scoped && t.blockedBy && <span className="nba-blocked"> · BLOCKED {t.blockedBy.code}</span>}
+          {!scoped && <span className="muted"> · {withheldLine(step.stage)}</span>}
+        </span>
       </span>
       {scoped && !step.terminal && (
         <InfoDot title="Next action" align="right" text={<div className="stack">
@@ -385,12 +427,31 @@ function NextActionStrip({ frame }: { frame: CaseFrameValue }) {
         </div>} />
       )}
       <span className="nba-control">
+        {also.length > 0 && (
+          <details className="nba-more" data-nba-more={also.length}>
+            <summary>{also.length} more open</summary>
+            <ul className="nba-more-list">
+              {also.map((a) => {
+                const ok = inScope(a.stage);
+                const at = describeStep(a, cs, viewer);
+                return (
+                  <li key={`${a.key}-${a.focus ?? ""}`} data-nba-also={a.key}>
+                    {ok ? <>{a.headline} · <span className="muted">{at.stance.text}</span>{at.link && <> · <NavLink to={at.link.to} opts={{ focus: at.link.focus, cp: at.link.cp }}>{at.link.label}</NavLink></>}</>
+                      : <>{STAGE_LABELS[a.stage]}: waiting on {a.owner.label}</>}
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        )}
         {here && scoped && !step.terminal ? <span className="muted small">You are on the screen for this action</span>
           : scoped && t.link && t.stance.control === "action"
             ? <NavLink to={t.link.to} kind="action" opts={{ focus: t.link.focus, cp: t.link.cp }}>Open {t.link.label} →</NavLink>
             : scoped && t.link && t.stance.control === "view"
               ? <NavLink to={t.link.to} kind="button" opts={{ focus: t.link.focus, cp: t.link.cp }}>View on {t.link.label}</NavLink>
-              : null}
+              : !step.terminal && frame.view !== hub
+                ? <NavLink to={hub} kind="button">Go to {STAGE_LABELS[step.stage]} →</NavLink>
+                : null}
       </span>
     </div>
   );

@@ -28,10 +28,55 @@ import type { CaseStateResult, StageSummaryProps } from "../case-state";
 import { Card, NavLink, StatusChip, type Tone } from "../ui";
 import { ReleasePostureChip } from "./LimitReleaseStatus";
 import "./hub-post.css";
+import { HubLayout, type HubTile } from "./hub-layout";
 
-export default function ReleaseSummary({ cs, inScope }: StageSummaryProps) {
+export default function ReleaseSummary({ cs, inScope, readiness }: StageSummaryProps) {
   if (!inScope) return <StageSummaryPlaceholder stage="release" cs={cs} inScope={false} />;
-  return <SanctionToDrawCard cs={cs} />;
+  const stage = cs.state.stages.find((x) => x.key === "release");
+  return (
+    <HubLayout stage="release" tiles={releaseTiles(cs)} readiness={readiness}
+      status={stage ? <>{stage.detail}</> : <>Reading the case…</>}
+      detailsLabel="Show sanction to draw — the seven facts from sanction to first drawdown">
+      <SanctionToDrawCard cs={cs} />
+    </HubLayout>
+  );
+}
+
+/**
+ * The four headline tiles: documentation, limits, the CP gate and what is drawn — each quoted from its own fact (the
+ * same facts the seven lines below quote). Counts of conditions are added across facilities; money never is across
+ * currencies (a drawn total is shown only when every released drawdown is in one currency).
+ */
+function releaseTiles(cs: CaseStateResult): HubTile[] {
+  const f = cs.facts;
+  const cad = ok(f.cad);
+  const rel = ok(f.release);
+  const gates = ok(f.cpGates);
+  const dds = ok(f.drawdowns) ?? [];
+  const word = (x: Fact<unknown>, none: string) => (x.s === "loading" ? "…" : x.s === "failed" ? "Not stated" : x.s === "skipped" ? "After sanction" : none);
+  const sentence = (t: string) => { const h = human(t).toLowerCase(); return h.charAt(0).toUpperCase() + h.slice(1); };
+  const released = dds.filter((d) => up(d.status) === "RELEASED");
+  const ccys = [...new Set(released.map((d) => d.currency).filter((c): c is string => !!c))];
+  const drawn = released.length && ccys.length === 1 && released.every((d) => d.amount != null)
+    ? fmt.money(released.reduce((a, d) => a + (d.amount ?? 0), 0), ccys[0]) : null;
+  const open = gates ? gates.gates.reduce((a, g) => a + (g.mandatoryOpen ?? 0), 0) : null;
+  const total = gates ? gates.gates.reduce((a, g) => a + (g.mandatoryTotal ?? 0), 0) : null;
+  const blocked = gates ? gates.gates.some((g) => g.canDrawdown === false) : null;
+  return [
+    { key: "documentation", label: "Documentation", value: cad ? sentence(cad.status) : word(f.cad, "No CAD case"), word: true,
+      note: cad && cad.mandatoryTotal != null ? `${cad.mandatoryResolved ?? 0} of ${cad.mandatoryTotal} mandatory resolved` : undefined,
+      tone: cad ? (CAD_OPEN.has(up(cad.status)) ? "warn" : "ok") : undefined, to: "cad" },
+    { key: "limits", label: "Limits", value: rel && rel.totalNodes ? `${rel.active} of ${rel.totalNodes}` : word(f.release, "No tree"),
+      word: !(rel && rel.totalNodes), note: rel && rel.totalNodes ? `active · ${human(rel.posture).toLowerCase()}` : undefined,
+      tone: rel && rel.totalNodes ? (rel.awaitingRelease > 0 ? "warn" : "ok") : undefined, to: "limits" },
+    { key: "cp-gate", label: "CP gate", value: gates && gates.gates.length ? (blocked ? "Blocked" : "Can draw") : word(f.cpGates, "No gate"), word: true,
+      note: gates && gates.gates.length && total != null ? `${open} of ${total} mandatory open` : undefined,
+      tone: gates && gates.gates.length ? (blocked ? "bad" : "ok") : undefined, to: "disbursement" },
+    { key: "drawn", label: "Drawn", value: drawn ?? (released.length ? String(released.length) : f.drawdowns.s === "ok" || f.drawdowns.s === "none" ? "Nothing yet" : word(f.drawdowns, "Nothing yet")),
+      word: !drawn && !released.length,
+      note: released.length ? `${released.length} drawdown${released.length === 1 ? "" : "s"} released${!drawn && ccys.length > 1 ? ` in ${ccys.length} currencies` : ""}` : undefined,
+      to: "disbursement" },
+  ];
 }
 
 /* ------------------------------------------------------------------ the line vocabulary */
