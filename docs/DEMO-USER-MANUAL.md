@@ -57,13 +57,18 @@ the same; the drafted text and the extracted values then come from the model. Th
 ### 0.4 Signing in and getting around
 
 - **Sign in:** pick the persona in the list; the demo password `Helix@2026` is filled in. To change person,
-  click **Logout** (top right) and sign in again. Each step names its persona.
-- **The sidebar (By case):** **+ New deal**, **My Workspace**, **Quick access** (your daily screens), the
-  **Case** you have open with its five stages, and **All screens** (every screen, by group). People who do
-  not work deals (compliance, portfolio) see the screens by module; the toggle at the bottom switches.
+  open your account menu (your initials, top right) → **Logout**, and sign in again. Each step names its persona.
+- **The rail (left edge):** **+ New deal**, **My Workspace**, **Quick access** (your daily screens) and, at the
+  foot, **All screens** — it opens a panel with the **Case** you have open (its five stages) and every screen by
+  group; the pin keeps that panel open. People who do not work deals (compliance, portfolio) see the screens by
+  module; **By case / By module** is in the account menu.
+- **The top bar:** search (⌘K), the **DEMO** pill (click it for the demo notice; on this stack it also reads
+  *No token required*), **Credit Intel**, the bell and your account menu.
 - **A case** has five stages — *Request & structure · Evidence & appraisal · Review & sanction ·
-  Documentation & release · Monitoring*. Open one and its screens are the tabs under the case head. The
-  **Next action** strip tells you what the case needs next and opens the screen for it.
+  Documentation & release · Monitoring*, shown as the stepper under the borrower's name; the stage's screens
+  are the tabs beside the page title. The **Next on this case** callout tells you what the case needs next and
+  opens the screen for it. Each stage page is four figures, one status line with the case-readiness ticks, and
+  **Show the full … record** for everything else.
 - **Segregation of duties is real:** where a step needs a different person, the button is disabled for
   the first person and says why. That is the point of switching personas.
 
@@ -99,7 +104,7 @@ the same; the drafted text and the extracted values then come from the model. Th
 ## 2. Request & structure
 
 ### Step 4 — Open the credit application · `rm.user`
-1. Click **+ New deal** (top of the sidebar).
+1. Click **+ New deal** (top of the rail).
 2. **Counterparty** Kestrel Auto Forgings · **Facility type** Term loan · **Facility amount** 1500000000 ·
    **Currency** Indian Rupee · **Tenor (months)** 84 · **Collateral type** Property · **Collateral value**
    2250000000 · **Purpose** Term loan / capex. Click **Create & open**.
@@ -109,7 +114,7 @@ the same; the drafted text and the extracted values then come from the model. Th
 ## 3. Evidence & appraisal
 
 ### Step 5 — Attach and read the supporting documents · `analyst.user`
-1. Open the case (sidebar **Case**, or **Deal Pipeline** → the Kestrel row) → tab **Document Intelligence**
+1. Open the case (**All screens** → **Case**, or **Deal Pipeline** → the Kestrel row) → tab **Document Intelligence**
    (or **Next action → Open Document Intelligence**).
 2. **Choose files** → `03_GST…`, `04_Bank_Statement…`, `05_Commercial_Credit_Bureau…`, `06_Facility_Term_Sheet…`
    (all four at once). Click **Upload & extract text**. Expect *Uploaded 4 of 4*, each document classified.

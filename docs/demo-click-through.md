@@ -49,20 +49,22 @@ Log in with the persona a given screen expects. Handy ones: **rm.user** (relatio
 **analyst.user** (credit analyst), **credit.officer** / **credit.committee** / **cro** (approvers),
 **portfolio.manager** (monitoring), **demo.user** (sees everything). Use **demo.user** if you
 want a single persona that can reach every screen: it is badged **DEMO SUPER-USER**, and its My
-Workspace shows the lanes of the roles it holds. Every screen carries the **DEMO ENVIRONMENT**
-banner (fictional data, demo logins, the gateway's auth mode as reported).
+Workspace shows the lanes of the roles it holds. Every screen carries the **DEMO** pill in the top bar
+(click it for the notice: fictional data, demo logins, the gateway's auth mode as reported; on a permissive
+gateway the pill itself reads *No token required*).
 
 ### Two ways to navigate: By case (default for deal workers) and By module
 - **Anyone who works a deal** — rm.user, analyst.user, credit.officer, credit.committee, credit.ops,
   cad.maker, loan.ops, treasury.ops, lie.engineer, demo.user, cro, and the collections roles — signs
-  in **By case** and lands on **My Workspace**. The sidebar reads *+ New deal* (originating roles) *· My
-  Workspace · Quick access* (the two to five screens that role uses daily) *· Case* (the open deal and its
-  five stages; with none open, the last cases opened and *Find a deal in the pipeline →*) *· All screens ▸*.
+  in **By case** and lands on **My Workspace**. The rail reads *+ New deal* (originating roles) *· My
+  Workspace · Quick access* (the two to five screens that role uses daily) *· All screens*, which opens the
+  screens panel: *Case* (the open deal and its five stages; with none open, the last cases opened and *Find a
+  deal in the pipeline →*), then the screen tree. The pin keeps the panel open.
   **portfolio.manager**, **compliance.officer**, the rule-pack signers and administrators sign in
   **By module** (Quick access, then the screen tree).
-- **Every screen path in this script** (*Section → Item*) is the module tree. In case mode it is
-  under **All screens ▸** — the same tree, the same items, nothing removed — or switch with the
-  **By case / By module** buttons at the sidebar foot. The choice is remembered **per login**
+- **Every screen path in this script** (*Section → Item*) is the module tree. In both modes it is
+  under **All screens** — the same tree, the same items, nothing removed — or switch with the
+  **By case / By module** buttons in the account menu (your initials, top right). The choice is remembered **per login**
   (not shared with the next presenter) until **Reset to my role's default**.
 - **To present exactly as before** (module navigation), open the UI with `?nav=modules`, e.g.
   `http://localhost:5173/?nav=modules` — on the Login screen it applies to whoever signs in next;
@@ -98,9 +100,10 @@ deal) for stages 3–5 and any SPREADING-stage deal from the seeded funnel for s
      server does not gate this role)*.
    - the **stage tabs** — the stage's screens the viewer may open, *More (n)* for the rest, then
      *Deal Workspace*.
-3. **Stage hubs** (click a stage in the bar or the sidebar). Each hub opens with its summary, *In
-   this stage*, the **Next action** card and **Case readiness** — four rows: *Request definition ·
-   Financial verification · Sanction · Facility release*, each with its facts and sources.
+3. **Stage hubs** (click a stage on the stepper, or in the screens panel). Each hub shows four figures
+   (each opens its screen), one **Status** line beside **Case readiness** — four ticks: *Request definition ·
+   Financial verification · Sanction · Facility release*, each opening its facts and sources — and **Show the
+   full … record**, which holds the summary below.
    - **Request & structure** — *Request definition*, *Proposed total and structure*, *Security offered*,
      *Counterparty* ("KYC is not a routing precondition in this deployment").
    - **Evidence & appraisal** — *Documents and spread*, *Rating* (grade of record vs model grade),

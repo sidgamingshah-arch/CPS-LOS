@@ -22,7 +22,7 @@ Operations · Administration* — and plain names replace the acronyms: **Deal P
 (MOE)** (MOE Perfection), **Disbursement & CPs**, **Deferrals & Conditions (MER)** (Monitoring · MER), **Reviews &
 Renewals (SRM)**, **Visits & Monitoring Reports** (Monitoring Artifacts), **Exceptions & Reminders**, **Queues &
 Delegation**, **Turnaround (TAT) Reports**, **Country FI Review (ICR)**, **Portfolio MIS** (Book MIS). In case
-navigation the module tree is under **All screens ▸**; **+ New deal** and **Quick access** sit at the top of the sidebar.
+navigation the module tree is in the screens panel behind **All screens** (the rail's last item); **+ New deal** and **Quick access** sit at the top of the rail.
 
 Risk Lab and Pricing Lab keep their names; renaming them is an open owner decision.
 
@@ -38,7 +38,7 @@ cd frontend && npm install && npm run dev # UI on http://localhost:5173
 ```
 Or run everything in one go: `docker compose up --build`, then open http://localhost:5173.
 
-Open the UI, click **Sign in**, and pick a persona. Every screen of the signed-in app carries a **DEMO ENVIRONMENT** banner. It says the data is fictional and the logins are demo logins, and it quotes the gateway's auth mode (PERMISSIVE on this stack, which accepts requests without a token). The banner is not on the Login screen or the external portal. It also disappears if the gateway is set to `oidc` / `ldap`, even with no identity provider behind it, so leave the gateway's security mode alone on a demo stack. **demo.user** is a demo super-user, badged **DEMO SUPER-USER** on My Workspace: it sees every screen, and My Workspace shows the lanes of the roles it holds. Use other personas (`credit.officer`, `cro`, `credit.committee`, `rm.user`) when you want to show segregation of duties.
+Open the UI, click **Sign in**, and pick a persona. Every screen of the signed-in app carries a **DEMO** pill in the top bar; on this stack it also reads *No token required*. Click it for the notice: the data is fictional, the logins are demo logins, and the gateway's auth mode as reported (PERMISSIVE on this stack, which accepts requests without a token). The pill is not on the Login screen or the external portal. It disappears only when the gateway states that the bank's identity provider is configured and enforced; setting `oidc` / `ldap` without one keeps it, and the pill then reads *IdP not confirmed*. **demo.user** is a demo super-user, badged **DEMO SUPER-USER** on My Workspace: it sees every screen, and My Workspace shows the lanes of the roles it holds. Use other personas (`credit.officer`, `cro`, `credit.committee`, `rm.user`) when you want to show segregation of duties.
 
 ## 2. Turn on live AI (≈2 min)
 
@@ -121,7 +121,7 @@ The audit trail (13) is the closing beat. The earlier "switch a capability off o
 ## 4. If something goes wrong mid-demo
 
 - **The AI output looks generic, or the badge says not model-drafted.** The model call failed or timed out (default 20 s), and Helix fell back to its deterministic output on purpose. Check **LLM Usage** and the key / URL / CA on **LLM Configuration**.
-- **"Actor … cannot approve" / 403.** That is segregation of duties working. **Logout** and sign in as a different persona: `credit.officer`, `cro` or `credit.committee` for approvals, `credit.ops` for routing. A committee tier needs two distinct members, neither of them the router.
+- **"Actor … cannot approve" / 403.** That is segregation of duties working. **Logout** (in the account menu, top right) and sign in as a different persona: `credit.officer`, `cro` or `credit.committee` for approvals, `credit.ops` for routing. A committee tier needs two distinct members, neither of them the router.
 - **409 when routing, or when editing a deal.** Read the code in the message:
   - `SPREAD_NOT_CONFIRMED` — have a second person confirm the spread.
   - `RATING_STALE` — re-rate after the latest spread.

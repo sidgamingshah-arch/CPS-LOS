@@ -8,7 +8,7 @@
  * Needs the stack (gateway) and a Vite serving the UI. Per route, at each width, it asserts:
  *
  *   FOUNDATION-owned (the shell; must pass from the foundation commit on)
- *     F1 shell-screen      the topbar breadcrumb names the registry label
+ *     F1 shell-screen      the browser tab (document.title, the shell's screen name) names the registry label
  *     F2 url-hash          the URL hash is #/<view>[/<deal>] (the deal for deal- and record-scoped screens)
  *     F3 chrome-height     ≤ 120 px of chrome above .content at 390 px (§1.8 / critic 31 i)
  *     F4 topbar-one-row    the topbar is a single row at ≥ 1280 px
@@ -332,7 +332,7 @@ for (const width of WIDTHS) {
     // the viewer can open it, else Deal Workspace (scope Overview: every viewer can).
     const seed = inScope("risklab") ? "risklab" : "workspace";
     await page.goto(`${BASE}/#/${seed}/${SAMPLE}`, { waitUntil: "domcontentloaded" });
-    await page.waitForFunction((label) => document.querySelector(".crumb-screen")?.textContent?.trim() === label, SCREEN[seed].label, { timeout: 15000 });
+    await page.waitForFunction((label) => (document.title || "").replace(/ · Helix$/, "").trim() === label, SCREEN[seed].label, { timeout: 15000 });
     // Let the seed screen's own reads finish (Deal Workspace issues deal reads of its own), so none lands in
     // the first route's window and reads as that route's (M2).
     await settle();
@@ -366,7 +366,7 @@ for (const width of WIDTHS) {
         await page.goto(`${BASE}/#/${key}`, { waitUntil: "domcontentloaded" });
         await page.waitForFunction(({ key, label }) =>
           document.querySelector(".content")?.getAttribute("data-view") === key
-          && document.querySelector(".crumb-screen")?.textContent?.trim() === label,
+          && (document.title || "").replace(/ · Helix$/, "").trim() === label,
           { key, label: s.label }, { timeout: 15000 });
         await page.waitForTimeout(1400);
         const m = await page.evaluate(({ width, providerNone }) => {
@@ -378,13 +378,13 @@ for (const width of WIDTHS) {
           const topbar = document.querySelector(".topbar");
           const strip = document.querySelector(".demo-banner");
           const tb = topbar?.getBoundingClientRect();
-          const rowItems = topbar ? q(".hamburger, .crumbs, .deal-chip, .topsearch, .notif-bell, .topbar-actor", topbar).filter(vis) : [];
+          const rowItems = topbar ? q(".hamburger, .topsearch, .deal-chip, .demo-pill, .copilot-fab, .notif-bell, .topbar-actor", topbar).filter(vis) : [];
           // One row = every visible topbar item crosses a common horizontal line.
           const rects = rowItems.map((e) => e.getBoundingClientRect());
           const oneRow = rects.length === 0 || Math.max(...rects.map((r) => r.top)) < Math.min(...rects.map((r) => r.bottom));
           return {
             hash: location.hash,
-            crumb: document.querySelector(".crumb-screen")?.textContent?.trim() ?? null,
+            crumb: (document.title || "").replace(/ · Helix$/, "").trim() ?? null,
             headers: headers.length,
             h1: headers.map((h) => h.querySelector("h1")?.textContent?.trim() ?? null),
             contentTop: content ? Math.round(content.getBoundingClientRect().top + window.scrollY) : null,
@@ -548,7 +548,7 @@ for (const width of WIDTHS) {
               && /^Deal$/i.test(p.querySelector(".entity-picker-label")?.textContent?.trim() ?? "")) : [];
             const segs = frame ? Array.from(frame.querySelectorAll(".stage-seg")).map((s) => s.getAttribute("data-status")) : [];
             const nba = content?.querySelector(".nba-strip, [data-nba-card]");
-            const controls = content ? Array.from(content.querySelectorAll(".nba-strip a, [data-nba-card] .btnrow a")).map((a) => ({
+            const controls = content ? Array.from(content.querySelectorAll(".nba-strip .nba-control > a, [data-nba-card] .btnrow a")).map((a) => ({
               cls: a.className, view: (/^#\/([\w-]+)/.exec(a.getAttribute("href") || "") || [])[1] || null })) : [];
             const side = document.querySelector(".sidebar");
             const h1 = content?.querySelector(".page-header h1");

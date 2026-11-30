@@ -242,9 +242,11 @@ a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: 
    on the page; the stage's screens sit as tabs on the page's own title row (PageHeader .ph-tabs).
    ============================================================================================================ */
 .rail-shell .case-frame { margin: -24px 0 20px; padding: 0; border: 0; border-radius: 0; background: transparent; gap: 16px; }
-.rail-shell .case-band { position: relative; background: var(--canvas); padding: 18px 0 0;
-  box-shadow: 0 0 0 100vmax var(--canvas); clip-path: inset(0 -100vmax); }
-.rail-shell .case-band::after { content: ""; position: absolute; left: -100vmax; right: -100vmax; bottom: 0; height: 1px; background: var(--hairline); }
+/* The band's white runs edge to edge as a layer BEHIND it (never a clip: the Switch-deal list and the facts' popovers
+   drop out of the band); .main's overflow-x: clip stops the layer at the page's edges. */
+.rail-shell .case-band { position: relative; z-index: 0; padding: 18px 0 0; }
+.rail-shell .case-band::before { content: ""; position: absolute; z-index: -1; top: 0; bottom: 0; left: -100vmax; right: -100vmax;
+  background: var(--canvas); border-bottom: 1px solid var(--hairline); }
 .rail-shell .case-frame .case-head { gap: 6px; }
 .rail-shell .case-frame .case-head-row { gap: 6px 12px; }
 .rail-shell .case-frame .case-head-title { font-size: 21px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }

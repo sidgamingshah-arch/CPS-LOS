@@ -76,9 +76,9 @@ What eight personas now see (live, on the populated book):
 stage) and **Find a deal in the pipeline →** — or, for a viewer whose scope does not hold the pipeline, **Pick a
 deal →** to the Request hub, whose header carries the deal picker. Never a link the shell would bounce.
 
-**All screens** follows the person's own stored open / closed choice, collapsed when never chosen. It reveals itself,
-without storing anything, while the open screen lives only in the index (not My Workspace, Quick access or a stage
-hub), so the sidebar always shows where you are; back on a screen shown above, the person's own choice applies again.
+**All screens** is the rail's last item (§2.5): it opens the screens panel beside the rail, closed by default; the item
+is marked current while the open screen lives only in the index (not My Workspace, Quick access or a stage hub), so
+the rail always says where you are without the panel opening by itself.
 
 In module mode the groups start collapsed except Overview and the one holding the open screen (a group the person
 opened or closed keeps that choice), so the tree reads as nine headings, not 73 links.
@@ -130,12 +130,12 @@ Role scope is unchanged except three stated corrections (owner defaults, reversi
 The application runs inside a bank; it is not a pitch. A bank user does not need the product's promise on every
 screen, so the shell drops it:
 
-* **Topbar**: no AI · ADVISORY / HUMAN-GATED / DETERMINISTIC FIGURES triad. What remains is the breadcrumb, the
-  active-deal chip, search, notifications and the identity (with the RBAC posture chip only while the posture is
-  fail-open — the shipped, fail-closed posture is the normal state and needs no chip).
+* **Topbar**: no AI · ADVISORY / HUMAN-GATED / DETERMINISTIC FIGURES triad. What remains is search, the active-deal
+  chip, the DEMO pill, the RBAC posture chip (only while the posture is fail-open — the shipped, fail-closed posture is
+  the normal state and needs no chip), Credit Intel, notifications and the account menu (§2.5).
 * **Under the topbar**: no "AI where it helps · Humans where regulation demands · Deterministic figures throughout"
-  strip. The only line is the DEMO ENVIRONMENT banner on a demo stack; under the bank's identity provider it renders
-  nothing.
+  strip, and no banner at all: the DEMO ENVIRONMENT notice is a pill in the topbar (§2.5); under the bank's identity
+  provider it renders nothing.
 * **Sidebar and sign-in**: no "Governed AI for Wholesale Credit" tagline.
 * **Page headers**: no AI / HUMAN / DETERMINISTIC lane chips under the title (the lanes stay as `data-lanes` on the
   header); the one page-level AI state shown is "AI suggestions off" when governance has switched the capability
@@ -144,6 +144,79 @@ screen, so the shell drops it:
 What stays is the governance a user acts on, where it applies: an AI-drafted output says so (ProvenanceBadge /
 GovFlow), an authoritative figure an overlay left alone is tagged UNCHANGED / PRESERVED, and every human gate shows
 its reason before the click.
+
+### 2.5 The shell: a rail, a screens panel and a slim topbar
+
+```
+┌────┬──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ H  │ [⌕ Search screens, counterparties, deals…  ⌘K] (deal chip)   DEMO|No token required  ✦ Credit Intel  🔔  (CO) credit.officer ▾ │
+│ +  ├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│New │  the page (a framed case: the case band §2.6, then the page)                                  │
+│ ⌂  │                                                                                              │
+│ My │                                                                                              │
+│ …  │                                                                                              │
+│ ▦  │                                                                                              │
+│All │                                                                                              │
+└────┴──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+* **The rail** (80 px, both modes): + New deal (originating roles), My Workspace, the held roles' Quick access (§2.1)
+  as icon-over-label items, and at the foot **All screens**. A rail item is an ordinary nav item outside every
+  `.nav-group`, so the module index stays exactly the role's module list.
+* **The screens panel** opens from All screens beside the rail: the Case section (case mode) and the full module tree.
+  It is a flyout — it closes on a choice, Escape or a click outside — unless the person pins it open
+  (`helix.nav.panelPinned`, a per-viewer convenience); pinned, it sits beside the page in both modes, which is the old
+  sidebar for anyone who wants it. On a phone the drawer holds the rail and the panel side by side.
+* **No breadcrumb.** The page title names the screen, the stepper names the stage, and the browser tab names the
+  screen too (`document.title` = `<label> · Helix`, through the nomenclature) — the screen-identity check of the
+  browser suites reads it.
+* **The DEMO pill** replaces the yellow strip. Its gateway warning is never only behind the click: while the gateway
+  does not require a token (PERMISSIVE), cannot be read, or names an identity provider it does not confirm, the pill
+  says so in words (No token required · Auth mode unread · IdP not confirmed); the full notice opens on a click. It
+  renders nothing under the bank's enforced identity provider (unchanged rule).
+* **The account menu** (the avatar): who is signed in and their roles, the navigation mode (By case / By module, and
+  Reset to my role's default while an explicit choice is stored) and Logout.
+* **Credit Intel** is a topbar control (the dock renders its launcher into the bar and drops from it); the floating
+  corner button remains only where no bar exists (a test harness).
+
+### 2.6 A case screen reads in three lines
+
+```
+Kestrel Auto Forgings Pvt Ltd  (Drawn · monitoring)                          Full case file   Switch deal ▾
+HLX-2026-X57L2W   Term loan · requested ₹150 Cr   84 months   Mid corporate   Case facts ▸
+ ✓ Request & structure   ✓ Evidence & appraisal   ✓ Review & sanction   ✓ Documentation & release   ⑤ Monitoring
+───────────────────────────────────────────────────────────────────────────────────────────────────────
+⚑ NEXT ON THIS CASE  MER item #6 (VALUATION) is OPEN · waiting on demo.user        1 more open   Go to Monitoring →
+Evidence & appraisal                                   [Overview | Financial Spreading | Risk Lab | Pricing Lab | More ▾]
+[ Documents 4 ] [ Spread Confirmed ] [ Rating AA ] [ Pricing 15.0% ]
+[ Status: Locked for the credit decision …        | Case readiness ✓ Request ✓ Financials ✓ Sanction ✓ Release ]
+› Show the full appraisal record
+```
+
+* **The case band** (white, full width): the borrower, ONE status (the case state's pill), one line of facts quoted
+  from the deal row (reference, product and requested amount, tenor, segment) — the line is the Case facts fold's
+  summary, so the other facts (deal status, proposal, group, structure, KYC, Customer-360, the three fact cards) are one
+  click away — and the five stages as a stepper, which is the stage navigation (the panel's stage list is the way back
+  from an unframed screen).
+* **The next action** is one callout on every framed screen, hubs included: the step, its stance, `N more open`, the
+  rule details behind ⓘ, and its control — the step's own screen, else a link to the stage it belongs to. The hub's own
+  Next-action card is retired.
+* **The stage's screens** are tabs on the page's own title row (PageHeader reads them from the frame), so a framed page
+  is title + tabs in one line; a hub's header carries no description line and no stage chip (the stepper says it).
+* **Every hub** uses one layout (`pages/hub-layout.tsx`): four tiles quoted from the case state, each opening the
+  screen that owns it; one strip with the stage's status in plain words beside the Case readiness ticks (a tick opens
+  its reason; `?focus=row:<key>` opens one); the stage's full record — unchanged — behind one fold; and the
+  "Derived from" line. Locks are quoted from origination's own verdict (the case view's structure / financials lock).
+
+| Stage | Tiles |
+|---|---|
+| Request & structure | Facilities · Proposed total · Security · KYC |
+| Evidence & appraisal | Documents · Spread · Rating · Pricing |
+| Review & sanction | Decision · Grade · Conditions · Covenants |
+| Documentation & release | Documentation · Limits · CP gate · Drawn (one currency only; never added across currencies) |
+| Monitoring | Covenants · MER items · Rating reviews · Collections |
+
+At 1460 × 950 every hub of the demo case fits on one screen (it scrolled to 2,200–2,800 px before).
 
 ## 3. What this does not change
 
@@ -154,7 +227,7 @@ governance chrome and every server rule. The command palette (⌘K) remains the 
 
 | Check | What it asserts |
 |---|---|
-| `frontend/e2e/case_nav.mjs` · personas | per persona: the All-screens tree equals the module sidebar; with no case open, "No case open" + Find a deal and no stage links; on My Workspace, All screens collapsed; with a case open, the head names it, × is offered, and the five stages are listed |
+| `frontend/e2e/case_nav.mjs` · personas | per persona: the All-screens tree equals the module sidebar; with no case open, "No case open" + Find a deal and no stage links; on My Workspace, the screens panel closed; with a case open, the head names it, × is offered, and the five stages are listed |
 | `frontend/e2e/case_nav.mjs` · opencase | a Deal Pipeline row opens the case at the oracle's active stage, the jump replacing the history entry (home → pipeline → case), Back returns to the pipeline, × lands on My Workspace with the case under Recent, a Recent case opens at its stage; module mode opens the Deal Workspace |
 | `frontend/e2e/ui_contract_sweep.mjs` · M1 / C5 | each baseline persona's module sidebar equals the baseline + its stated `add` / `remove` deltas; the case sidebar has home, All screens and a well-formed Case section on every route |
 | `frontend/e2e/ui_chains.mjs` | Deals row → the deal (Deal Workspace; case mode: its stage hub, framed) |

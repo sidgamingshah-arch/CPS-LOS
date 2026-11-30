@@ -104,23 +104,42 @@ export async function login(page, actor = ACTOR, { nav = "modules" } = {}) {
   await page.waitForSelector(".topbar", { timeout: 25000 });
 }
 
+/** The screen the shell says is open: the browser tab's name (`<label> · Helix`, App.tsx) — the shell has no breadcrumb. */
+export const SHELL_SCREEN_JS = `(document.title || "").replace(/ · Helix$/, "").trim() || null`;
+export const shellScreen = (page) => page.evaluate(SHELL_SCREEN_JS);
+
+/** Open the account menu (avatar) when it is closed: identity, By case / By module, Reset and Logout live there. */
+export async function openUserMenu(page) {
+  if (await page.locator(".user-menu-pop:not([hidden])").count()) return;
+  await page.click(".user-menu-btn");
+  await page.waitForSelector(".user-menu-pop:not([hidden])", { timeout: 5000 });
+}
+
+/** Open the All-screens panel beside the rail when it is closed (a pinned panel is always open). */
+export async function openScreensPanel(page) {
+  if (await page.locator("#nav-panel:not([hidden])").count()) return;
+  await page.click(".nav-all-modules");
+  await page.waitForSelector("#nav-panel:not([hidden])", { timeout: 5000 });
+}
+
 /**
- * Hash-navigate and wait until the shell renders that screen: the breadcrumb names it, and — once a
- * page unit has migrated the screen — its .page-header h1 equals the registry label too.
+ * Hash-navigate and wait until the shell renders that screen: the browser tab names it (the shell's
+ * screen name), and — once a page unit has migrated the screen — its .page-header h1 equals the registry
+ * label too.
  */
 export async function gotoView(page, key, label, ref) {
   const hash = `#/${key}${ref ? `/${ref}` : ""}`;
   await page.goto(`${BASE}/${hash}`, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(
     ({ key, label }) => {
-      const crumb = document.querySelector(".crumb-screen")?.textContent?.trim();
+      const crumb = (document.title || "").replace(/ · Helix$/, "").trim();
       const view = document.querySelector(".content")?.getAttribute("data-view");
       return crumb === label && view === key;
     },
     { key, label }, { timeout: 15000 },
   );
   return page.evaluate(() => ({
-    crumb: document.querySelector(".crumb-screen")?.textContent?.trim() ?? null,
+    crumb: (document.title || "").replace(/ · Helix$/, "").trim() || null,
     h1: Array.from(document.querySelectorAll(".content .page-header h1")).map((h) => h.textContent?.trim() ?? ""),
     hash: location.hash,
   }));

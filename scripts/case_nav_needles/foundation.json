@@ -11,7 +11,7 @@
     ["case-stages.ts", "export const JOURNEY: Readonly<Record<string, JourneyPlace>>", "the binding JOURNEY map"],
     ["App.tsx", "const NAV_MODE_KEY = \"helix.nav.mode\";", "the per-actor mode key (not a session key)"],
     ["App.tsx", "Reset to my role&apos;s default", "the mode toggle's Reset"],
-    ["App.tsx", "<span>All screens</span>", "case-mode sidebar: All screens disclosure (docs/NAV-REDESIGN.md)"],
+    ["App.tsx", "<span className=\"nav-label\">All screens</span>", "case-mode rail: the All screens item opens the screens panel (docs/NAV-REDESIGN.md §2.5)"],
     ["App.tsx", "<CaseFrameContext.Provider value={frameValue}>", "the always-mounted frame wrapper"],
     ["role-scope.ts", "export function resolveNavMode(", "resolveNavMode (explicit > role > default)"],
     ["role-scope.ts", "CASE_MODE_ROLES: ReadonlySet<string> = new Set([\"COLLECTIONS_OPS\", \"COLLECTIONS_HEAD\"])", "collections roles default to case mode"],
@@ -29,7 +29,7 @@
     ["case-frame.tsx", "Switch deal", "the only deal picker in a frame sits behind Switch deal"],
     ["case-frame.tsx", "data-case-nav=\"\"", "the stage tabs carry data-case-nav"],
     ["case-state.ts", "export function useCaseState(", "the one case-state hook"],
-    ["pages/StageHub.tsx", "data-nba-card=\"\"", "the hub's Next-action card"],
+    ["case-frame.tsx", "<div className=\"nba-strip\" data-nba-step={step.key}", "the next action is ONE callout in the frame, on every framed screen and hub (the hub's own card is retired, §2.6)"],
     ["case-header.ts", "export function caseKey(", "the shared case read key"]
   ],
   "banned": [

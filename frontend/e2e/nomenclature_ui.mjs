@@ -5,11 +5,11 @@
  * Renames, authored by maker-checker before sign-in: "Counterparty" / "Counterparties" → "Customer" / "Customers",
  * "Tenor (months)" → "Term (months)", "Facility amount" → "Limit amount". Field rules: COLLATERAL hides `owner`,
  * FACILITY makes `purpose` required. Then, as demo.user, each rename must show everywhere the term is shown —
- * the navigation, the breadcrumb, a page title, a table header, form labels in two forms, a confirm dialog's own
+ * the navigation (rail + screens panel), the browser tab, a page title, a table header, form labels in two forms, a confirm dialog's own
  * field — with the shipped name gone from each of those places; and each field rule must show on its form.
  * Everything is retired / restored at the end (active: false; the seeded field lists).
  */
-import { BASE, launch, login, gw } from "./e2e_common.mjs";
+import { BASE, launch, login, gw, shellScreen } from "./e2e_common.mjs";
 
 const MAKER = "master.maker", CHECKER = "master.checker";
 const SUF = String(Date.now()).slice(-6);
@@ -76,15 +76,16 @@ try {
   const page = await openPage();
   await login(page, "demo.user", { nav: "modules" });
 
-  console.log("== 1. Navigation, breadcrumb and page title ==");
+  console.log("== 1. Navigation, the browser tab and page title ==");
   const nav = await settle(page, ".nav-label, .nav-group-title span, .nav-group > button span", (t) => t.includes("Customers"));
   check("the navigation says 'Customers' and no longer 'Counterparties'",
     nav.includes("Customers") && !nav.some((t) => /Counterpart/.test(t)), nav.filter((t) => /Counterpart|Customer/.test(t)));
   await page.goto(`${BASE}/#/counterparties`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(".content .page-header h1", { timeout: 15000 });
   const h1 = (await settle(page, ".content .page-header h1", (t) => t[0] === "Customers"))[0];
-  const crumb = (await settle(page, ".crumb-screen", (t) => t[0] === "Customers"))[0];
-  check("the page title and the breadcrumb say 'Customers'", h1 === "Customers" && crumb === "Customers", `${h1} / ${crumb}`);
+  let tab = await shellScreen(page);
+  for (let i = 0; i < 20 && tab !== "Customers"; i++) { await page.waitForTimeout(250); tab = await shellScreen(page); }
+  check("the page title and the browser tab say 'Customers'", h1 === "Customers" && tab === "Customers", `${h1} / ${tab}`);
 
   console.log("== 2. A table header and the new-deal form ==");
   await page.goto(`${BASE}/#/deals`, { waitUntil: "domcontentloaded" });

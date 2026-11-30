@@ -190,6 +190,7 @@ function CaseHead({ frame }: { frame: CaseFrameValue }) {
         <p className="case-head-title">{deal?.counterpartyName ?? (notFound ? `Deal ${frame.ref} not found` : loading ? "Loading the case…" : "Counterparty not stated")}</p>
         {pill && <span data-pill={pill.state}>{/* tone override: the pill's tone is the case state's, not the label's */}<StatusChip status={pill.state} label={pill.label} tone={pill.tone} title={pill.title} /></span>}
         <div className="case-head-links">
+          {ctx.view !== "customer360" && <NavLink to="customer360">Customer-360</NavLink>}
           {ctx.view !== "workspace" && <NavLink to="workspace" kind="button">Full case file</NavLink>}
           <Button kind="ghost" size="sm" onClick={() => setSwitching((s) => !s)} ariaLabel="Switch deal">{switching ? "Close" : "Switch deal ▾"}</Button>
         </div>
@@ -210,7 +211,6 @@ function CaseHead({ frame }: { frame: CaseFrameValue }) {
           <span>Group: {group}</span>
           <span>Structure {structure}</span>
           <span>KYC {String(kyc).replace(/_/g, " ")}</span>
-          {ctx.view !== "customer360" && <NavLink to="customer360">Customer-360 →</NavLink>}
         </div>
       )} /> : <div className="case-facts-line-wrap">{factsLine}</div>}
     </div>

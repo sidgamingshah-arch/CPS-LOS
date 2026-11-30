@@ -67,6 +67,11 @@ function HubBody({ stage, reference, deal }: { stage: StageKey; reference: strin
           <div className="hub-strip-cell"><div className="hub-strip-k">Case readiness</div>{readiness}</div>
         </div>
       )}
+      {/* Where the stepper, the next action and the readiness were read from (the rules read records; the server
+          stays the gate) — the records of the viewer's own scope only. */}
+      <div className="small muted hub-derived" data-derived-from="">
+        Derived from: {cs.state.derivedFrom.filter((x) => inScope(x.stage)).map((x) => x.text).join(" · ") || "records outside your workspace scope"}
+      </div>
     </div>
   );
 }

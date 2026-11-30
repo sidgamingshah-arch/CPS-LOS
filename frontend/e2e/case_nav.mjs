@@ -56,7 +56,13 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { BASE, GW, FRONTEND, registry, stageMap, loadPlaywright, chromePath } from "./e2e_common.mjs";
+import { BASE, GW, FRONTEND, registry, stageMap, loadPlaywright, chromePath, openUserMenu, openScreensPanel } from "./e2e_common.mjs";
+
+/** The navigation-mode buttons, Reset and Logout live in the account menu (avatar): open it, then click. */
+async function menuClick(page, sel) {
+  await openUserMenu(page);
+  await page.click(sel);
+}
 import { liveReads, caseViewFrom, synth } from "./case_view_fixture.mjs";
 import { fromReads, fromView, expectCase, stanceFor, viewerOf, stepStage } from "./case_oracle.mjs";
 import { standingOf } from "./case_oracle.mjs";
@@ -205,7 +211,7 @@ async function settleCase(page, { hub = false } = {}) {
     if (segs.length !== 5 || segs.some((s) => s.dataset.status === "LOADING")) return false;
     const pill = document.querySelector(".case-frame [data-pill]")?.getAttribute("data-pill");
     if (!pill || pill === "LOADING") return false;
-    if (hub && (!document.querySelector("[data-nba-card]") || document.querySelector('.readiness-row[data-state="LOADING"]'))) return false;
+    if (hub && (!document.querySelector(".nba-strip") || !document.querySelector("[data-derived-from]") || document.querySelector('.readiness-row[data-state="LOADING"]'))) return false;
     return true;
   }, hub, { timeout: 25000 }).catch(() => {});
   let prev = null;
@@ -223,7 +229,9 @@ function readCase(page) {
     const q = (s, r = document) => [...r.querySelectorAll(s)];
     const frame = document.querySelector(".content > .case-frame");
     const strip = frame?.querySelector(".nba-strip");
-    const card = document.querySelector("[data-nba-card]");
+    // The hub's own next-action card is retired (docs/NAV-REDESIGN.md §2.6): the frame's callout IS the next action on
+    // every screen, hub included — it is read as both the strip and the card.
+    const card = document.querySelector("[data-nba-card]") ?? strip;
     return {
       framed: !!frame, stage: frame?.getAttribute("data-stage") ?? null, ref: frame?.getAttribute("data-ref") ?? null,
       segs: Object.fromEntries(q(".stage-seg", frame ?? document.createElement("i")).map((s) => [s.dataset.stage, s.dataset.status])),
@@ -234,12 +242,13 @@ function readCase(page) {
       rowWithheld: q(".readiness-row[data-withheld]").map((r) => r.dataset.row),
       rowText: Object.fromEntries(q(".readiness-row").map((r) => [r.dataset.row, (r.textContent ?? "").trim()])),
       strip: strip ? { step: strip.dataset.nbaStep, stance: strip.dataset.nbaStance, owner: strip.dataset.nbaOwner, withheld: strip.dataset.withheld === "true",
-        text: (strip.textContent ?? "").trim(), control: strip.querySelector("a")?.getAttribute("href") ?? null, controlCls: strip.querySelector("a")?.className ?? null } : null,
+        text: (strip.textContent ?? "").trim(), control: strip.querySelector(".nba-control > a")?.getAttribute("href") ?? null, controlCls: strip.querySelector(".nba-control > a")?.className ?? null } : null,
       card: card ? { step: card.dataset.nbaStep, stance: card.dataset.nbaStance, withheld: card.dataset.withheld === "true", text: (card.textContent ?? "").trim() } : null,
       also: q("[data-nba-also]").map((x) => x.dataset.nbaAlso).filter((k) => k !== "own-item"),
       derived: document.querySelector("[data-derived-from]")?.textContent?.trim() ?? null,
-      tabs: q(".case-frame [data-case-nav] [data-tab]").map((t) => t.dataset.tab),
-      currentTab: document.querySelector('.case-frame [data-case-nav] [aria-current="page"]')?.getAttribute("data-tab") ?? null,
+      // the stage's tabs ride on the framed page's own title row (PageHeader .ph-tabs), not inside .case-frame
+      tabs: q(".content [data-case-nav] [data-tab]").map((t) => t.dataset.tab),
+      currentTab: document.querySelector('.content [data-case-nav] [aria-current="page"]')?.getAttribute("data-tab") ?? null,
       summary: q("[data-stage-summary]").map((s) => ({ stage: s.dataset.stageSummary, withheld: s.dataset.withheld === "true", text: (s.textContent ?? "").trim().slice(0, 400) })),
       h1: q(".content .page-header h1").map((h) => (h.textContent ?? "").trim()),
       view: document.querySelector(".content")?.getAttribute("data-view") ?? null,
@@ -559,7 +568,7 @@ if (on("personas")) await guarded("personas", async () => {
     const roles = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem("helix.roles") ?? "[]"); } catch { return []; } });
     const viewer = viewerOf(actor, roles, modKeys);
     // By case: the All-screens tree IS today's module tree
-    await page.click('.nav-mode button:has-text("By case")');
+    await menuClick(page, '.nav-mode button:has-text("By case")');
     await page.waitForFunction(() => document.querySelector(".nav")?.getAttribute("data-nav-mode") === "case", null, { timeout: 10000 });
     const caseKeys = await sidebarKeys(page, "#nav-all-modules-tree");
     check(`${actor}: the All-screens tree equals the module sidebar (${modKeys.length} items)`, eq([...caseKeys].sort(), [...modKeys].sort()),
@@ -716,7 +725,7 @@ if (on("defaults")) await guarded("defaults", async () => {
 
 const modesStored = (page) => page.evaluate(() => { try { return JSON.parse(localStorage.getItem("helix.nav.mode") ?? "{}"); } catch { return null; } });
 async function logout(page) {
-  await page.click(".topbar-actor button:has-text(\"Logout\")");
+  await menuClick(page, ".topbar-actor button:has-text(\"Logout\")");
   await page.waitForSelector('button:has-text("Sign in")', { timeout: 20000 });
 }
 
@@ -726,7 +735,7 @@ if (on("storage")) await guarded("storage", async () => {
   const page = sc.page;
   await signIn(page, "rm.user", null);
   check("rm.user starts in its role default (case)", (await navModeOf(page)) === "case", await navModeOf(page));
-  await page.click('.nav-mode button:has-text("By module")');
+  await menuClick(page, '.nav-mode button:has-text("By module")');
   await page.waitForFunction(() => document.querySelector(".nav")?.getAttribute("data-nav-mode") === "modules", null, { timeout: 10000 });
   let st = await modesStored(page);
   check("rm.user's toggle is stored per actor (helix.nav.mode = {rm.user: modules}) and Reset appears",
@@ -738,7 +747,7 @@ if (on("storage")) await guarded("storage", async () => {
   await logout(page);
   await signIn(page, "rm.user", null);
   check("rm.user signs back in with its own stored choice (modules)", (await navModeOf(page)) === "modules", await navModeOf(page));
-  await page.click('.nav-mode button:has-text("Reset to my role")');
+  await menuClick(page, '.nav-mode button:has-text("Reset to my role")');
   await page.waitForFunction(() => document.querySelector(".nav")?.getAttribute("data-nav-mode") === "case", null, { timeout: 10000 }).catch(() => {});
   st = await modesStored(page);
   check("Reset restores rm.user's role default (case), drops its stored choice and hides Reset",
@@ -822,8 +831,10 @@ if (on("links")) await guarded("links", async () => {
     await settleCase(lc.page, { hub: true });
     await lc.page.waitForTimeout(600);
     const open = await rowsOpen();
-    check(`${width}px #/stage-release/<ref> opens Facility release; ?focus=row:sanction opens the Sanction row instead`,
-      open0.release === true && open0.sanction === false && open.sanction === true && open.release === false, JSON.stringify({ open0, open }));
+    // The readiness rows are ticks whose reasons open as a popover (docs/NAV-REDESIGN.md §2.6): none opens by itself on
+    // a hub; ?focus=row:<key> opens exactly that one.
+    check(`${width}px #/stage-release/<ref> opens no readiness popover by itself; ?focus=row:sanction opens the Sanction row only`,
+      Object.values(open0).every((v) => v === false) && open.sanction === true && open.release === false, JSON.stringify({ open0, open }));
     await goHash(lc.page, `#/stage-request/${SAMPLE}?focus=row:evidence`, "stage-request");
     await settleCase(lc.page, { hub: true });
     await lc.page.waitForTimeout(600);
@@ -865,8 +876,8 @@ if (on("history")) await guarded("history", async () => {
     await page.click(sel);
     await page.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v, view, { timeout: 15000 });
   };
-  await click('.case-frame [data-case-nav] [data-tab="cad"]', "cad");
-  await click('.case-frame [data-case-nav] [data-tab="limits"]', "limits");
+  await click('.content [data-case-nav] [data-tab="cad"]', "cad");
+  await click('.content [data-case-nav] [data-tab="limits"]', "limits");
   await click('.case-frame .stage-seg[data-stage="monitoring"]', "stage-monitoring");
   const walk = [];
   for (const [fn, want] of [["back", "limits"], ["back", "cad"], ["back", "stage-release"], ["forward", "cad"], ["forward", "limits"], ["forward", "stage-monitoring"]]) {
@@ -949,6 +960,7 @@ if (on("opencase")) await guarded("opencase", async () => {
       // close the case (×) on a deal screen: My Workspace, no case open; the Recent list names the case and opens it at its stage
       await page.goForward();
       await page.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v, hub, { timeout: 15000 }).catch(() => {});
+      await openScreensPanel(page).catch(() => {});
       await page.click(".sidebar .nav-case-close").catch(() => {});
       await page.waitForFunction(() => !!document.querySelector(".sidebar .nav-case-none"), null, { timeout: 15000 }).catch(() => {});
       const closed = await page.evaluate(() => ({
@@ -958,6 +970,7 @@ if (on("opencase")) await guarded("opencase", async () => {
       check(`case mode: closing the case (×) on its hub returns to My Workspace with no case open, and Recent lists ${target}`,
         closed.view === "home" && closed.recent.includes(target), JSON.stringify(closed));
       if (closed.recent.includes(target)) {
+        await openScreensPanel(page);
         await page.click(`.sidebar .nav-case-none a.nav-recent[data-recent="${target}"]`);
         await page.waitForFunction(({ v, r }) => document.querySelector(".content")?.getAttribute("data-view") === v && location.hash.startsWith(`#/${v}/${r}`),
           { v: hub, r: target }, { timeout: 25000 }).catch(() => {});
@@ -990,10 +1003,10 @@ if (on("remount")) await guarded("remount", async () => {
   await goHash(page, `#/cad/${SAMPLE}`, "cad");
   await settleCase(page);
   await tag();
-  await page.click('.nav-mode button:has-text("By module")');
+  await menuClick(page, '.nav-mode button:has-text("By module")');
   await page.waitForFunction(() => !document.querySelector(".content > .case-frame"), null, { timeout: 10000 }).catch(() => {});
   const p1 = await probe();
-  await page.click('.nav-mode button:has-text("By case")');
+  await menuClick(page, '.nav-mode button:has-text("By case")');
   await page.waitForFunction(() => !!document.querySelector(".content > .case-frame"), null, { timeout: 10000 }).catch(() => {});
   const p2 = await probe();
   check("toggling the mode on #/cad/<ref> turns the frame off and on without remounting the page (the root probe survives)",
@@ -1068,8 +1081,8 @@ if (on("getcount")) await guarded("getcount", async () => {
     for (let i = 0; i < SEQ.length; i++) {
       const key = SEQ[i];
       if (mode === "case" && i > 0) {
-        if (await page.locator(`.case-frame .stage-more [data-tab="${key}"]`).count()) await page.click(".case-frame .stage-more > summary");
-        await page.click(`.case-frame [data-case-nav] [data-tab="${key}"]`);
+        if (await page.locator(`.content .stage-more [data-tab="${key}"]`).count()) await page.click(".content .stage-more > summary");
+        await page.click(`.content [data-case-nav] [data-tab="${key}"]`);
         await page.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v, key, { timeout: 15000 });
       } else {
         await goHash(page, i === 0 ? `#/${key}/${SAMPLE}` : `#/${key}`, key);

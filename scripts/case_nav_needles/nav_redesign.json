@@ -4,23 +4,23 @@
   "required": [
     [
       "App.tsx",
-      "<span>All screens</span>",
+      "<span className=\"nav-label\">All screens</span>",
       "the case-mode index is called All screens"
     ],
     [
       "App.tsx",
-      "const revealIndex = (journey === \"modules\" || journey === \"mywork\") && !shownAbove;",
-      "All screens reveals itself only while the open screen lives only in the index"
+      "const indexCurrent = !shownOnRail && view !== \"notfound\";",
+      "All screens is marked current while the open screen lives only in the index (the panel never opens by itself)"
     ],
     [
       "App.tsx",
-      "const allModulesOpen = revealIndex ? allDismissedOn !== view : (allChoice ?? false);",
-      "...and otherwise follows the person's own stored choice, collapsed when never chosen"
+      "const allModulesOpen = panelPinned || panelOpen;",
+      "...the panel is open only when the person opened it or pinned it (closed by default)"
     ],
     [
       "App.tsx",
-      "className=\"nav-new-deal\"",
-      "the sidebar carries + New deal"
+      "className=\"nav-new-deal rail-item\"",
+      "the rail carries + New deal"
     ],
     [
       "App.tsx",
