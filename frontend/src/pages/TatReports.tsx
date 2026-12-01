@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { tatMis, fmt } from "../api";
 import {
-  AsyncState, Button, Card, type Col, DataTable, DatePicker, DeterministicBadge, Field, NavLink, Notice, PageHeader,
+  AsyncState, Button, Card, type Col, DataTable, DatePicker, DeterministicBadge, Field, Fold, NavLink, Notice, PageHeader,
   Select, Stat, StatGrid, StatusChip, useAsync,
 } from "../ui";
 
@@ -172,11 +172,9 @@ export default function TatReports() {
           return (
             <>
               <StatGrid>
-                <Stat label="Tasks in scope" value={n(t.count)} />
-                <Stat label="Completed" value={n(t.completedCount)} />
+                <Stat label="Tasks in scope" value={n(t.count)} delta={`${n(t.completedCount)} completed`} />
                 <Stat label="Open backlog" value={n(t.openCount)} />
-                <Stat label="Avg TAT (hours)" value={hrs(t.avgCycleHours)} />
-                <Stat label="Median TAT (hours)" value={hrs(t.medianCycleHours)} />
+                <Stat label="Avg TAT (hours)" value={hrs(t.avgCycleHours)} delta={`median ${hrs(t.medianCycleHours)} h`} />
                 <Stat label="SLA breach rate" value={rate(t.breachRate)}
                   delta={`${n(t.breachedCount)} breached · ${n(t.openOverdueCount)} overdue`}
                   tone={t.breachedCount > 0 ? "bad" : "ok"} />
@@ -196,26 +194,31 @@ export default function TatReports() {
               </Card>
 
               <Card title="Cycle time & SLA by task type" right={<DeterministicBadge />}>
-                <DataTable id="tat.byType" columns={typeCols} rows={data.byTaskType ?? []} rowKey={(r) => r.taskType}
-                  initialPageSize={25}
-                  empty={<Notice kind="info" title="No tasks in scope">No work-item matches these filters.</Notice>} />
+                {/* Open once the report is filtered to a task type (a row's own button does that). */}
+                <Fold label="Show the task types" count={(data.byTaskType ?? []).length} defaultOpen={!!applied.taskType}>
+                  <DataTable id="tat.byType" columns={typeCols} rows={data.byTaskType ?? []} rowKey={(r) => r.taskType}
+                    initialPageSize={25}
+                    empty={<Notice kind="info" title="No tasks in scope">No work-item matches these filters.</Notice>} />
+                </Fold>
               </Card>
 
-              <div className="grid cols-2">
-                <Card title="Rework distribution" right={<DeterministicBadge />}>
-                  <p className="muted small mb-8">Tasks on each rework cycle (0 = first pass).</p>
-                  <DataTable minimal id="tat.rework" columns={reworkCols} rows={data.reworkDistribution ?? []}
-                    rowKey={(r) => String(r.reworkCycle)}
-                    empty={<Notice kind="info">No tasks in scope.</Notice>} />
-                </Card>
+              <Fold label="Show rework distribution and assignee load">
+                <div className="grid cols-2">
+                  <Card title="Rework distribution" right={<DeterministicBadge />}>
+                    <p className="muted small mb-8">Tasks on each rework cycle (0 = first pass).</p>
+                    <DataTable minimal id="tat.rework" columns={reworkCols} rows={data.reworkDistribution ?? []}
+                      rowKey={(r) => String(r.reworkCycle)}
+                      empty={<Notice kind="info">No tasks in scope.</Notice>} />
+                  </Card>
 
-                <Card title="Assignee load" right={<DeterministicBadge />}>
-                  <p className="muted small mb-8">Open (OPEN / ASSIGNED) tasks per assignee; an assignee opens their inbox on Queues & Delegation.</p>
-                  <DataTable id="tat.assignees" columns={assigneeCols} rows={data.assigneeLoad ?? []}
-                    rowKey={(r) => r.assignee} initialPageSize={10}
-                    empty={<Notice kind="info">No open tasks are assigned.</Notice>} />
-                </Card>
-              </div>
+                  <Card title="Assignee load" right={<DeterministicBadge />}>
+                    <p className="muted small mb-8">Open (OPEN / ASSIGNED) tasks per assignee; an assignee opens their inbox on Queues & Delegation.</p>
+                    <DataTable id="tat.assignees" columns={assigneeCols} rows={data.assigneeLoad ?? []}
+                      rowKey={(r) => r.assignee} initialPageSize={10}
+                      empty={<Notice kind="info">No open tasks are assigned.</Notice>} />
+                  </Card>
+                </div>
+              </Fold>
             </>
           );
         }}
@@ -226,26 +229,28 @@ export default function TatReports() {
           Per-service rollup of the query (RFI) lane — open / scheduled / responded / resolved and overdue, by channel.
           Each service reports its own threads (no cross-service fan-out).
         </p>
-        <div className="form-grid">
-          <Field label="Service">
-            <Select value={svc} onChange={setSvc} options={QUERY_SERVICES} autoSingle={false} ariaLabel="Service" />
-          </Field>
-        </div>
-        <AsyncState q={querySla} what={`the ${svc} query rollup`}>
-          {(q: any) => (
-            <div className="stack">
-              <StatGrid>
-                <Stat label="Threads" value={n(q.total)} />
-                <Stat label="Open" value={n(q.open)} />
-                <Stat label="Responded" value={n(q.responded)} />
-                <Stat label="Resolved" value={n(q.resolved)} />
-                <Stat label="Overdue" value={n(q.overdue)} tone={q.overdue > 0 ? "bad" : "ok"} />
-              </StatGrid>
-              <DataTable minimal id="tat.channels" columns={channelCols} rows={q.byChannel ?? []} rowKey={(c) => c.channel}
-                empty={<Notice kind="info">No query threads on this service.</Notice>} />
-            </div>
-          )}
-        </AsyncState>
+        <Fold label="Show the rollup by service" forceOpen={!!querySla.error}>
+          <div className="form-grid">
+            <Field label="Service">
+              <Select value={svc} onChange={setSvc} options={QUERY_SERVICES} autoSingle={false} ariaLabel="Service" />
+            </Field>
+          </div>
+          <AsyncState q={querySla} what={`the ${svc} query rollup`}>
+            {(q: any) => (
+              <div className="stack">
+                <StatGrid>
+                  <Stat label="Threads" value={n(q.total)} />
+                  <Stat label="Open" value={n(q.open)} />
+                  <Stat label="Responded" value={n(q.responded)} />
+                  <Stat label="Resolved" value={n(q.resolved)} />
+                  <Stat label="Overdue" value={n(q.overdue)} tone={q.overdue > 0 ? "bad" : "ok"} />
+                </StatGrid>
+                <DataTable minimal id="tat.channels" columns={channelCols} rows={q.byChannel ?? []} rowKey={(c) => c.channel}
+                  empty={<Notice kind="info">No query threads on this service.</Notice>} />
+              </div>
+            )}
+          </AsyncState>
+        </Fold>
       </Card>
 
       <Notice kind="info">

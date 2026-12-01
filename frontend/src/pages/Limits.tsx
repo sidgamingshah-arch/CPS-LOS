@@ -5,7 +5,7 @@ import { useCaseFrame } from "../case-frame-context";
 import { useCodes } from "../code-values";
 import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import {
-  AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge, EntityPicker, KeyValue,
+  AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge, EntityPicker, Fold, KeyValue,
   NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireCounterparty, Stat, StatGrid, StatusChip, SubjectLink,
   TableScroll, Tabs, useAction, useAsync, useCanOpen, useCounterparty, useDeal, useDeals, useFocus,
 } from "../ui";
@@ -184,29 +184,31 @@ function EodPanel({ lastRun, onSelect, reloadKey }: { lastRun: number | null; on
         <AsyncState q={runs} what="EOD runs" isEmpty={(d) => d.length === 0}
           empty={{ title: "No EOD run yet", sub: "Run EOD from the page header." }}>
           {(rows) => (
-            <DataTable id="limits-eod-runs" columns={runCols} rows={rows} rowKey={(r) => String(r.id)} initialPageSize={8}
-              initialSort={{ key: "id", dir: "desc" }} onRowClick={(r) => onSelect(r.id)}
-              rowClassName={(r) => (r.id === selected ? "is-selected" : undefined)} />
+            <Fold label="Show the EOD run history" count={rows.length} forceOpen={selected != null}>
+              <DataTable id="limits-eod-runs" columns={runCols} rows={rows} rowKey={(r) => String(r.id)} initialPageSize={8}
+                initialSort={{ key: "id", dir: "desc" }} onRowClick={(r) => onSelect(r.id)}
+                rowClassName={(r) => (r.id === selected ? "is-selected" : undefined)} />
+              {selected && (
+                <AsyncState q={detail} what={`EOD run #${selected}`}>
+                  {(d: any) => (
+                    <div className="grid cols-2">
+                      <Panel title={`Revaluations · run #${selected}`}>
+                        {(d.revaluations ?? []).length === 0
+                          ? <div className="muted">No revaluations in this run.</div>
+                          : <DataTable id="limits-eod-revals" columns={revalCols} rows={d.revaluations} rowKey={(r) => String(r.id)} />}
+                      </Panel>
+                      <Panel title={`Reconciliation variances · run #${selected}`}>
+                        {(d.variances ?? []).length === 0
+                          ? <div className="muted">No variances — the ledger reconciles for this run.</div>
+                          : <DataTable minimal id="limits-eod-vars" columns={varCols} rows={d.variances} rowKey={(v) => String(v.id)} />}
+                      </Panel>
+                    </div>
+                  )}
+                </AsyncState>
+              )}
+            </Fold>
           )}
         </AsyncState>
-        {selected && (
-          <AsyncState q={detail} what={`EOD run #${selected}`}>
-            {(d: any) => (
-              <div className="grid cols-2">
-                <Panel title={`Revaluations · run #${selected}`}>
-                  {(d.revaluations ?? []).length === 0
-                    ? <div className="muted">No revaluations in this run.</div>
-                    : <DataTable id="limits-eod-revals" columns={revalCols} rows={d.revaluations} rowKey={(r) => String(r.id)} />}
-                </Panel>
-                <Panel title={`Reconciliation variances · run #${selected}`}>
-                  {(d.variances ?? []).length === 0
-                    ? <div className="muted">No variances — the ledger reconciles for this run.</div>
-                    : <DataTable minimal id="limits-eod-vars" columns={varCols} rows={d.variances} rowKey={(v) => String(v.id)} />}
-                </Panel>
-              </div>
-            )}
-          </AsyncState>
-        )}
       </div>
     </Card>
   );
@@ -249,30 +251,35 @@ function BuildFromDeal() {
     const row = deals.find((d) => d.reference === caseRef) ?? (caseDeal?.reference === caseRef ? caseDeal : null);
     const status = row?.status ? String(row.status).replace(/_/g, " ") : null;
     const rel = frame.state?.ref === caseRef ? frame.state.facts.release : null;
+    // Once limit-service holds the case's tree a second build is refused: that fact stays in view, the build folds.
+    const built = rel?.s === "ok" && rel.v.totalNodes > 0 ? (
+      <div className="small muted">
+        limit-service already holds a tree of {rel.v.totalNodes} node{rel.v.totalNodes === 1 ? "" : "s"} for {caseRef}; a deal&apos;s tree is built once (a second build is refused).
+      </div>
+    ) : null;
+    const body = (
+      <div className="stack" data-build-from-case={caseRef}>
+        <div className="small">
+          Builds the limit tree from <span className="ref">{caseRef}</span> (this case)
+          {row?.counterpartyName ? <> · {row.counterpartyName}</> : null}
+          {status ? <> · deal status (origination) {status}</> : null}.
+        </div>
+        {!ref && (loading && !row
+          ? <div className="small muted">Reading the deal&apos;s status…</div>
+          : <Notice kind="info">
+            {caseRef} {status ? <>reads {status}</> : <>states no status</>}: a limit tree is built only from an approved deal.{" "}
+            <NavLink to="stage-review">Review &amp; sanction</NavLink> shows where its decision stands.
+          </Notice>)}
+        <div className="row">
+          <Button kind="ghost" onClick={build} disabled={!ref} busy={act.busy}>Build tree</Button>
+        </div>
+      </div>
+    );
     return (
       <Card title="Build a limit tree from this case" sub={`Builds only from ${SANCTIONED_LABEL}.`}>
-        <div className="stack" data-build-from-case={caseRef}>
-          {act.refusal && <RefusalNotice message={act.refusal} />}
-          <div className="small">
-            Builds the limit tree from <span className="ref">{caseRef}</span> (this case)
-            {row?.counterpartyName ? <> · {row.counterpartyName}</> : null}
-            {status ? <> · deal status (origination) {status}</> : null}.
-          </div>
-          {!ref && (loading && !row
-            ? <div className="small muted">Reading the deal&apos;s status…</div>
-            : <Notice kind="info">
-              {caseRef} {status ? <>reads {status}</> : <>states no status</>}: a limit tree is built only from an approved deal.{" "}
-              <NavLink to="stage-review">Review &amp; sanction</NavLink> shows where its decision stands.
-            </Notice>)}
-          {rel?.s === "ok" && rel.v.totalNodes > 0 && (
-            <div className="small muted">
-              limit-service already holds a tree of {rel.v.totalNodes} node{rel.v.totalNodes === 1 ? "" : "s"} for {caseRef}; a deal&apos;s tree is built once (a second build is refused).
-            </div>
-          )}
-          <div className="row">
-            <Button kind="ghost" onClick={build} disabled={!ref} busy={act.busy}>Build tree</Button>
-          </div>
-        </div>
+        {act.refusal && <RefusalNotice message={act.refusal} />}
+        {built}
+        {built ? <Fold label="Show the tree build">{body}</Fold> : body}
       </Card>
     );
   }
@@ -322,7 +329,11 @@ function TreeSection({ cif, cp }: { cif: string; cp: any }) {
       <Card title="Utilisation ledger" sub="Append-only — every UTILISE / RELEASE / RESERVE / REVERSAL recorded." right={<DeterministicBadge label="OF RECORD" />}>
         <AsyncState q={ledger} what="the utilisation ledger" isEmpty={(d) => d.length === 0}
           empty={{ title: "No utilisation recorded yet", sub: "Drawdowns and product-processor actions post here." }}>
-          {(rows) => <LedgerTable rows={rows} nodes={tree.data?.nodes ?? []} base={tree.data?.baseCurrency} />}
+          {(rows) => (
+            <Fold label="Show the ledger entries" count={rows.length}>
+              <LedgerTable rows={rows} nodes={tree.data?.nodes ?? []} base={tree.data?.baseCurrency} />
+            </Fold>
+          )}
         </AsyncState>
       </Card>
     </>

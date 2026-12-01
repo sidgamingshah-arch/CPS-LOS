@@ -2,7 +2,7 @@ import { useState } from "react";
 import { mis, fmt, portfolio } from "../api";
 import { useApp } from "../app-context";
 import {
-  type AsyncResult, AsyncState, Button, Card, CodeSelect, type Col, DataTable, DeterministicBadge, ErrorState, Field, LoadingState,
+  type AsyncResult, AsyncState, Button, Card, CodeSelect, type Col, DataTable, DeterministicBadge, ErrorState, Field, Fold, LoadingState,
   NavLink, Notice, PageHeader, Panel, Stat, StatGrid, StatusChip, SubjectLink, useAction, useAsync,
 } from "../ui";
 import {
@@ -34,10 +34,6 @@ export default function Mis() {
         {(d: any) => <MisBody d={d} drill={drill} />}
       </AsyncState>
 
-      <ConcentrationCard q={multi} jur={jur} />
-
-      <ConcentrationStressCard jur={jur} />
-
       <Card title="ECL by stage × jurisdiction"
         sub="Reported provision per jurisdiction policy, by ECL stage. Click a row to list that jurisdiction's exposures."
         right={<span className="row gap-6"><DeterministicBadge label="OF RECORD" />{ecl.data && <BookBasisChip t={totalsTruth(ecl.data)} />}</span>}>
@@ -56,6 +52,13 @@ export default function Mis() {
           }}
         </AsyncState>
       </Card>
+
+      <ConcentrationCard q={multi} jur={jur} />
+
+      {/* The dashboard's own state (loading / error) is stated once, above; these follow it. */}
+      {dash.data && <BookActivity d={dash.data} drill={drill} />}
+
+      <ConcentrationStressCard jur={jur} />
     </div>
   );
 }
@@ -63,11 +66,15 @@ export default function Mis() {
 function MisBody({ d, drill }: { d: any; drill: (f: string) => void }) {
   const comp = d.composition || {};
   const variance = d.rarocVariance || {};
-  const ageing = d.pipelineAgeing || {};
   const watch = d.watchlist || {};
   const threshold = materialThreshold(variance);
   const total = typeof comp.totalEad === "number" ? comp.totalEad : null;
-  const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const scrollTo = (id: string) => {
+    const el = document.getElementById(id);
+    const fold = el?.closest("details");
+    if (fold && !fold.open) fold.open = true;
+    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   const ct = totalsTruth(comp);
   const compRight = <span className="row gap-6"><DeterministicBadge /><BookBasisChip t={ct} /></span>;
 
@@ -85,7 +92,7 @@ function MisBody({ d, drill }: { d: any; drill: (f: string) => void }) {
           tone={(watch.openCount ?? 0) > 0 ? "warn" : undefined}
           onClick={() => scrollTo("mis-watch")} title="Jump to the watchlist summary" />
       </StatGrid>
-      <div><BookBasisLine t={ct} what="Composition figures" /></div>
+      <div><BookBasisLine t={ct} what="Composition figures" chip={false} /></div>
       <CurrencyBreakdown id="mis-comp-ccy" t={ct} counts={comp.exposureCountByCurrency}
         measures={[{ key: "ead", header: "EAD", map: comp.eadByCurrency }]} />
       <BookWarnings t={ct} />
@@ -106,7 +113,16 @@ function MisBody({ d, drill }: { d: any; drill: (f: string) => void }) {
       </div>
 
       <RarocVarianceCard variance={variance} threshold={threshold} />
+    </>
+  );
+}
 
+/** Days on book and the watchlist summary — the open EWS signals the tile counts — behind one fold. */
+function BookActivity({ d, drill }: { d: any; drill: (f: string) => void }) {
+  const ageing = d.pipelineAgeing || {};
+  const watch = d.watchlist || {};
+  return (
+    <Fold label="Show days on book and the watchlist summary">
       <div className="grid cols-2">
         <Card title="Days on book" sub="Average days on book by exposure status — click to list." right={<DeterministicBadge />}>
           <DaysOnBookTable id="mis-days-on-book" ageing={ageing} onPick={(k) => drill(`status:${k}`)} />
@@ -123,7 +139,7 @@ function MisBody({ d, drill }: { d: any; drill: (f: string) => void }) {
           </div>
         </Card>
       </div>
-    </>
+    </Fold>
   );
 }
 
@@ -196,18 +212,18 @@ function ConcentrationCard({ q, jur }: { q: AsyncResult<any>; jur: string }) {
             <>
               <div className="mb-8"><BookBasisLine t={t} what="Shares and limits" chip={false} /></div>
               <ExcludedExposures t={t} />
-              <DataTable minimal id="mis-conc-dimensions" columns={dimCols} rows={dims} rowKey={(d) => d.dimension}
-                onRowClick={(d) => setOpenDim(openDim === d.dimension ? null : d.dimension)}
-                rowClassName={(d) => (d.dimension === openDim ? "is-selected" : undefined)} />
-              {open && (
-                <div className="mt-12">
+              <Fold label="Show the dimensions" count={dims.length}>
+                <DataTable minimal id="mis-conc-dimensions" columns={dimCols} rows={dims} rowKey={(d) => d.dimension}
+                  onRowClick={(d) => setOpenDim(openDim === d.dimension ? null : d.dimension)}
+                  rowClassName={(d) => (d.dimension === openDim ? "is-selected" : undefined)} />
+                {open && (
                   <Panel title={`Buckets · ${String(open.dimension).replace(/_x_/g, " × ")}`}
                     right={<Button kind="ghost" size="sm" onClick={() => setOpenDim(null)}>Close</Button>}>
                     <DataTable id="mis-conc-buckets" columns={lineCols} rows={open.lines ?? []} rowKey={(l) => String(l.key)}
                       initialPageSize={12} initialSort={{ key: "exposure", dir: "desc" }} />
                   </Panel>
-                </div>
-              )}
+                )}
+              </Fold>
               <BookWarnings t={t} />
             </>
           )}
@@ -291,44 +307,46 @@ function ConcentrationStressCard({ jur }: { jur: string }) {
     <Card title="Correlation-stressed concentration"
       sub="Shock one sector's PD; the correlation matrix propagates it to co-moving sectors — the concentration that name diversification hides."
       right={<DeterministicBadge label="SCENARIO · NOT OF RECORD" />}>
-      <div className="form-grid">
-        <Field label="Shocked sector" required>
-          <CodeSelect domain="SECTOR" value={sector} onChange={setSector} placeholder="Select a sector" applyMasterDefault={false} />
-        </Field>
-        <Field label="PD multiplier" required hint="e.g. 3 = the sector's PD × 3"
-          error={mult.trim() !== "" && !multValid ? "Enter a positive number" : undefined}>
-          <input type="number" min={0} step="0.5" value={mult} onChange={(e) => setMult(e.target.value)} placeholder="e.g. 3" />
-        </Field>
-      </div>
-      <div className="row mt-8">
-        <Button busy={busy} disabled={!jur || !sector || !multValid} onClick={go}>Run stress</Button>
-        {jur && <span className="muted small">Against the {jur} capital buffer.</span>}
-      </div>
-      {err && !res && <div className="mt-12"><ErrorState what="the stress scenario" error={err} /></div>}
-      {res && (
-        <div className="mt-12">
-          <StatGrid>
-            <Stat label="Base expected loss" value={m(res.baseExpectedLoss)} />
-            <Stat label="Stressed expected loss" value={m(res.stressedExpectedLoss)} tone={res.capitalBreach ? "bad" : "ok"} />
-            <Stat label="Incremental loss" value={m(res.incrementalLoss)} />
-            <Stat label="% of capital" value={fmt.pct(res.stressedLossPctOfCapital, 3)}
-              delta={res.capitalBreach ? "buffer breached" : "within buffer"} tone={res.capitalBreach ? "bad" : "ok"} />
-          </StatGrid>
-          <div className="mt-8"><BookBasisLine t={rt} what="Scenario figures" /></div>
-          <ExcludedExposures t={rt} />
-          <BookWarnings t={rt} />
-          {(res.alerts ?? []).length > 0 && (
-            <div className="mt-12">
-              <Notice kind="warn" title="Scenario alerts">
-                <ul className="mb-0">{res.alerts.map((a: string, i: number) => <li key={i}>{a}</li>)}</ul>
-              </Notice>
-            </div>
-          )}
-          <div className="mt-12">
-            <DataTable minimal id="mis-conc-stress" columns={sectorCols} rows={res.sectors ?? []} rowKey={(s) => s.sector} />
-          </div>
+      <Fold label="Show the scenario">
+        <div className="form-grid">
+          <Field label="Shocked sector" required>
+            <CodeSelect domain="SECTOR" value={sector} onChange={setSector} placeholder="Select a sector" applyMasterDefault={false} />
+          </Field>
+          <Field label="PD multiplier" required hint="e.g. 3 = the sector's PD × 3"
+            error={mult.trim() !== "" && !multValid ? "Enter a positive number" : undefined}>
+            <input type="number" min={0} step="0.5" value={mult} onChange={(e) => setMult(e.target.value)} placeholder="e.g. 3" />
+          </Field>
         </div>
-      )}
+        <div className="row mt-8">
+          <Button busy={busy} disabled={!jur || !sector || !multValid} onClick={go}>Run stress</Button>
+          {jur && <span className="muted small">Against the {jur} capital buffer.</span>}
+        </div>
+        {err && !res && <div className="mt-12"><ErrorState what="the stress scenario" error={err} /></div>}
+        {res && (
+          <div className="mt-12">
+            <StatGrid>
+              <Stat label="Base expected loss" value={m(res.baseExpectedLoss)} />
+              <Stat label="Stressed expected loss" value={m(res.stressedExpectedLoss)} tone={res.capitalBreach ? "bad" : "ok"} />
+              <Stat label="Incremental loss" value={m(res.incrementalLoss)} />
+              <Stat label="% of capital" value={fmt.pct(res.stressedLossPctOfCapital, 3)}
+                delta={res.capitalBreach ? "buffer breached" : "within buffer"} tone={res.capitalBreach ? "bad" : "ok"} />
+            </StatGrid>
+            <div className="mt-8"><BookBasisLine t={rt} what="Scenario figures" /></div>
+            <ExcludedExposures t={rt} />
+            <BookWarnings t={rt} />
+            {(res.alerts ?? []).length > 0 && (
+              <div className="mt-12">
+                <Notice kind="warn" title="Scenario alerts">
+                  <ul className="mb-0">{res.alerts.map((a: string, i: number) => <li key={i}>{a}</li>)}</ul>
+                </Notice>
+              </div>
+            )}
+            <div className="mt-12">
+              <DataTable minimal id="mis-conc-stress" columns={sectorCols} rows={res.sectors ?? []} rowKey={(s) => s.sector} />
+            </div>
+          </div>
+        )}
+      </Fold>
     </Card>
   );
 }

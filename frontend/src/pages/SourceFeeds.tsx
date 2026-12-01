@@ -14,7 +14,7 @@ import { useState } from "react";
 import { counterparty, fmt, sourceFeeds } from "../api";
 import { useApp } from "../app-context";
 import {
-  AsyncState, Button, Card, CodeSelect, type Col, DataTable, EmptyState, Field, GovFlow, GovSplit,
+  AsyncState, Button, Card, CodeSelect, type Col, DataTable, EmptyState, Field, Fold, GovFlow, GovSplit,
   HumanBadge, NavLink, Notice, PageHeader, RefusalNotice, RequireCounterparty, SourceBadge, Stat, StatGrid,
   StatusChip, Tabs, useAction, useAsync,
 } from "../ui";
@@ -42,6 +42,9 @@ function SourceFeedsBody({ cpId, cpRef }: { cpId: number; cpRef: string }) {
   const { run, busy, refusal } = useAction();
   const [docKind, setDocKind] = useState("");
   const [fieldView, setFieldView] = useState("pending");
+  // A fetch / pull opens its list, so the person sees what landed.
+  const [docsOpen, setDocsOpen] = useState(false);
+  const [newsOpen, setNewsOpen] = useState(false);
 
   const profile = useAsync<any>(() => counterparty.profile(cpId), [cpId]);
   const fields = useAsync<any[]>(() => sourceFeeds.fields(cpId, true), [cpId]);
@@ -205,7 +208,7 @@ function SourceFeedsBody({ cpId, cpRef }: { cpId: number; cpRef: string }) {
 
       <Card
         title="Auto-populate from source systems"
-        sub="Corporate registry, GST / tax registration and credit bureau — each over its own connector and idempotency key. A replay of the same key is recognised and not applied twice."
+        sub="Corporate registry, GST / tax registration and credit bureau — each over its own connector."
         right={
           <GovFlow lane="source" ai="SOURCE FEED PROPOSES" human="NAMED HUMAN DECIDES"
             note="ACCEPT = AUTHORITATIVE WRITE — an ingest writes zero profile fields" />
@@ -250,27 +253,32 @@ function SourceFeedsBody({ cpId, cpRef }: { cpId: number; cpRef: string }) {
             }
           />
         </div>
-        <Notice kind="info">
-          An ingest never moves the profile figures of record — only Accept below does, and only for the field accepted. Fields a
-          source feed may never propose (identity, statutory identifiers, risk flags) are excluded by a closed whitelist, so the
-          completeness gate can never be satisfied entirely by an external system.
-          {completeness?.blockingTabs?.length ? <> Outstanding mandatory tab(s): <b>{completeness.blockingTabs.join(", ")}</b>.</> : null}
-        </Notice>
+        {completeness?.blockingTabs?.length ? (
+          <div className="small mt-8">Outstanding mandatory tab(s): <b>{completeness.blockingTabs.join(", ")}</b>.</div>
+        ) : null}
+        <Fold label="Show how an ingest is governed">
+          <Notice kind="info">
+            An ingest never moves the profile figures of record — only Accept below does, and only for the field accepted. Fields a
+            source feed may never propose (identity, statutory identifiers, risk flags) are excluded by a closed whitelist, so the
+            completeness gate can never be satisfied entirely by an external system. Each connector carries its own idempotency
+            key: a replay of the same key is recognised and not applied twice.
+          </Notice>
+        </Fold>
       </Card>
 
       <Card
         title="Sourced profile fields"
-        sub="Each row is one sourced value with its own provenance — source system, vendor, source reference and retrieved-at. Accept writes it onto the profile under your name; Reject writes nothing."
+        sub="Each row is one sourced value with its own provenance. Accept writes it onto the profile under your name; Reject writes nothing."
         right={<HumanBadge label="NAMED HUMAN DECIDES" />}
       >
-        <Tabs active={fieldView} onChange={setFieldView}
-          tabs={[{ key: "pending", label: `Pending (${pendingCount})` }, { key: "all", label: `All (${allFields.length})` }]} />
-        <div className="mt-8">
+        <Fold label="Show the sourced fields" count={fields.data ? allFields.length : null} defaultOpen={pendingCount > 0 || !!fields.error}>
+          <Tabs active={fieldView} onChange={setFieldView}
+            tabs={[{ key: "pending", label: `Pending (${pendingCount})` }, { key: "all", label: `All (${allFields.length})` }]} />
           <DataTable id="sf-sourced-fields" columns={fieldCols} rows={fieldRows} rowKey={(f: any) => String(f.id)}
             loading={fields.loading} error={fields.error} initialPageSize={15}
             empty={<EmptyState glyph="◇" title={fieldView === "pending" ? "Nothing pending" : "Nothing sourced yet"}
               sub="Run an auto-populate above. Every sourced value lands here, pending your Accept." />} />
-        </div>
+        </Fold>
       </Card>
 
       <Card
@@ -284,7 +292,7 @@ function SourceFeedsBody({ cpId, cpRef }: { cpId: number; cpRef: string }) {
         </div>
         <div className="row">
           <Button busy={busy} disabled={!docKind}
-            onClick={() => ingest("Document fetch", () => sourceFeeds.pullDocument(cpId, docKind, actor), docs.reload)}>
+            onClick={() => ingest("Document fetch", () => sourceFeeds.pullDocument(cpId, docKind, actor), () => { docs.reload(); setDocsOpen(true); })}>
             Fetch from source system
           </Button>
           <span className="small muted">
@@ -292,12 +300,12 @@ function SourceFeedsBody({ cpId, cpRef }: { cpId: number; cpRef: string }) {
             <NavLink to="counterparties" opts={{ cp: cpRef, focus: "tab:documents" }}>Documents tab</NavLink>.
           </span>
         </div>
-        <div className="mt-8">
+        <Fold label="Show the source documents" count={docs.data ? docs.data.length : null} forceOpen={docsOpen || !!docs.error}>
           <DataTable id="sf-source-documents" columns={docCols} rows={docs.data ?? []} rowKey={(d: any) => String(d.id)}
             loading={docs.loading} error={docs.error} initialPageSize={10}
             empty={<EmptyState glyph="▤" title="No source documents yet"
               sub="Fetch one above — it lands in the DMS with its provenance attached." />} />
-        </div>
+        </Fold>
       </Card>
 
       <Card
@@ -306,19 +314,20 @@ function SourceFeedsBody({ cpId, cpRef }: { cpId: number; cpRef: string }) {
         right={<GovFlow lane="source" ai="FEED RAISES A SIGNAL" human="NAMED HUMAN DECIDES" note="no screening hit is created or resolved here" />}
       >
         <div className="row">
-          <Button busy={busy} onClick={() => ingest("News pull", () => sourceFeeds.pullNews(cpId, actor), news.reload)}>Pull news</Button>
+          <Button busy={busy} onClick={() => ingest("News pull", () => sourceFeeds.pullNews(cpId, actor), () => { news.reload(); setNewsOpen(true); })}>Pull news</Button>
           <span className="small muted">{news.data ? `${pendingNews} item(s) awaiting review` : ""}</span>
         </div>
-        <Notice kind="info">
-          "Refer to compliance" is a referral note. If a screening hit is warranted, a named human raises it on the{" "}
-          <NavLink to="counterparties" opts={{ cp: cpRef, focus: "tab:screening" }}>Screening tab</NavLink>.
-        </Notice>
-        <div className="mt-8">
+        <Fold label="Show the news signals" count={news.data ? newsRows.length : null}
+          defaultOpen={pendingNews > 0 || !!news.error} forceOpen={newsOpen}>
+          <Notice kind="info">
+            "Refer to compliance" is a referral note. If a screening hit is warranted, a named human raises it on the{" "}
+            <NavLink to="counterparties" opts={{ cp: cpRef, focus: "tab:screening" }}>Screening tab</NavLink>.
+          </Notice>
           <DataTable id="sf-news-signals" columns={newsCols} rows={newsRows} rowKey={(n: any) => String(n.id)}
             loading={news.loading} error={news.error} initialPageSize={10}
             empty={<EmptyState glyph="≋" title="No news signals yet"
               sub="Pull the news feed above. Items land pending your review." />} />
-        </div>
+        </Fold>
       </Card>
     </>
   );

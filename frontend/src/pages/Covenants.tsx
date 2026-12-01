@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { decision, fmt, risk, tracking } from "../api";
 import { useApp } from "../app-context";
 import {
-  AsyncState, Button, Card, DataTable, DegradedNotice, DeterministicBadge, Field, GateButton, GovFlow, NavLink,
+  AsyncState, Button, Card, DataTable, DegradedNotice, DeterministicBadge, Field, Fold, GateButton, GovFlow, NavLink,
   Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, StatusChip, Unchanged, humanize,
   provenanceFromActor, useAction, useAiCapability, useAsync, useFocus, type Col, type Tone,
 } from "../ui";
@@ -106,6 +106,7 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
   const covs = useAsync(() => decision.covenants(reference), [reference]);
   const tests = useAsync(() => decision.covenantTests(reference), [reference]);
   const { run, busy, refusal, refusalKind } = useAction();
+  const [testsRun, setTestsRun] = useState(false);
   // The sanction of record (latest DECIDED APPROVE / CONDITIONAL_APPROVE): a covenant created after
   // its decidedAt was not part of what the approver sanctioned, and is marked so (never locked here).
   const hist = useDecisionHistory(reference);
@@ -164,7 +165,7 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
 
   const runTests = () => run(() => decision.testCovenants(reference, ctx.actor), {
     success: (r: any[]) => `Tested ${r?.length ?? 0} covenant(s)`,
-    reload: tests.reload,
+    reload: () => { tests.reload(); setTestsRun(true); },
   });
 
   return (
@@ -264,16 +265,18 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
         <AsyncState q={tests} what="covenant tests" isEmpty={(d) => (d ?? []).length === 0}
           empty={{ title: "No tests yet", sub: "Set up covenants, then run the covenant tests." }}>
           {(rows) => (
-            <DataTable<any> id="covenant-tests" rows={rows} rowKey={(t) => String(t.id)} initialSort={{ key: "testedAt", dir: "desc" }}
-              initialPageSize={10}
-              columns={[
-                { key: "testedAt", header: "When", nowrap: true, render: (t) => fmt.dateTime(t.testedAt) },
-                { key: "metric", header: "Metric" },
-                { key: "test", header: "Test", value: (t) => `${t.operator} ${t.threshold}`, render: (t) => <span className="mono nowrap">{t.operator} {t.threshold}</span> },
-                { key: "observed", header: "Observed", align: "right", render: (t) => fmt.num(t.observed, 2) },
-                { key: "passed", header: "Result", value: (t) => (t.passed ? "PASS" : "BREACH"), render: (t) => <StatusChip status={t.passed ? "PASS" : "BREACH"} /> },
-                { key: "breachSeverity", header: "Severity", render: (t) => <StatusChip status={t.breachSeverity} /> },
-              ]} />
+            <Fold label="Show the test history" count={rows.length} forceOpen={testsRun}>
+              <DataTable<any> id="covenant-tests" rows={rows} rowKey={(t) => String(t.id)} initialSort={{ key: "testedAt", dir: "desc" }}
+                initialPageSize={10}
+                columns={[
+                  { key: "testedAt", header: "When", nowrap: true, render: (t) => fmt.dateTime(t.testedAt) },
+                  { key: "metric", header: "Metric" },
+                  { key: "test", header: "Test", value: (t) => `${t.operator} ${t.threshold}`, render: (t) => <span className="mono nowrap">{t.operator} {t.threshold}</span> },
+                  { key: "observed", header: "Observed", align: "right", render: (t) => fmt.num(t.observed, 2) },
+                  { key: "passed", header: "Result", value: (t) => (t.passed ? "PASS" : "BREACH"), render: (t) => <StatusChip status={t.passed ? "PASS" : "BREACH"} /> },
+                  { key: "breachSeverity", header: "Severity", render: (t) => <StatusChip status={t.breachSeverity} /> },
+                ]} />
+            </Fold>
           )}
         </AsyncState>
         {refusal && <div className="mt-8"><RefusalNotice message={refusal} kind={refusalKind ?? undefined} /></div>}
@@ -310,7 +313,8 @@ function CovenantIntel({ reference, latestTests, onConfirmed, focusAssessment, o
   const scrollToAssessment = useCallback((id: number) => {
     setHighlight(id);
     // DataTable rows carry no id; the row is found by its key cell.
-    requestAnimationFrame(() => document.getElementById(`cert-assessment-${id}`)?.scrollIntoView({ block: "center", behavior: "smooth" }));
+    // Two frames: the assessments' fold opens on the highlight (an effect) before the row is scrolled to.
+    requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById(`cert-assessment-${id}`)?.scrollIntoView({ block: "center", behavior: "smooth" })));
   }, []);
 
   // {focus assessment:<id>} — select the row once the deal's assessments are loaded.
@@ -391,7 +395,7 @@ function CovenantIntel({ reference, latestTests, onConfirmed, focusAssessment, o
 
   return (
     <Card title="Covenant intelligence"
-      sub="Candidate covenants from CP free text, and a borrower certificate read against the deterministic recompute. Each row states who produced it; a named human confirms or rejects."
+      sub="Candidate covenants from CP free text, and a borrower certificate read against the deterministic recompute."
       right={<GovFlow modelDrafted={flowDrafted} ai="COVENANTS EXTRACTED / READ" aiLabel="MODEL EXTRACTS / READS"
         engineLabel="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS" note="the deterministic recompute is the arbiter" />}>
       {!aiOn && (
@@ -403,47 +407,52 @@ function CovenantIntel({ reference, latestTests, onConfirmed, focusAssessment, o
       )}
 
       <Panel title="Extraction from CP text">
-        <div className="form-grid">
-          <Field label="Covenant clauses (free text from the CP)" hint="Paste the covenant clauses as written in the credit proposal or sanction.">
-            <textarea rows={4} value={clauseText} onChange={(e) => setClauseText(e.target.value)} />
-          </Field>
-        </div>
-        <GateButton busy={busy} allowed={aiOn} reason={aiOn ? null : `AI capability ${COV_CAP} is off`}
-          disabled={!clauseText.trim()} onClick={extract}>Extract covenants</GateButton>
-        <div className="mt-12">
-          <AsyncState q={extractions} what="extracted covenants" isEmpty={(d) => (d ?? []).length === 0}
-            empty={{ title: "No candidates yet", sub: "Paste CP text above and extract." }}>
-            {(rows) => (
-              <DataTable<any> id="covenant-extractions" rows={rows} rowKey={(e) => String(e.id)} initialSort={{ key: "id", dir: "desc" }}
-                initialPageSize={10}
-                columns={[
-                  {
-                    key: "metric", header: "Metric", render: (e) => (
-                      <div><b>{e.metric}</b>{e.reportedLabel && <div className="small muted">“{e.reportedLabel}”</div>}</div>
-                    ),
-                  },
-                  { key: "test", header: "Test", value: (e) => `${e.operator} ${e.threshold ?? ""}`, render: (e) => <span className="mono nowrap">{e.operator} {e.threshold ?? "—"}</span> },
-                  { key: "testFrequency", header: "Frequency", render: (e) => humanize(e.testFrequency) },
-                  { key: "confidence", header: "Confidence", align: "right", render: (e) => fmt.pct(e.confidence ?? 0, 0) },
-                  {
-                    key: "extractedBy", header: "Produced by", value: (e) => String(e.extractedBy ?? ""),
-                    render: (e) => <ProvenanceBadge modelDrafted={provenanceFromActor(e.extractedBy)} aiLabel="AI · EXTRACTED" engineLabel="PARSER · DETERMINISTIC" />,
-                  },
-                  { key: "status", header: "Status", render: (e) => <StatusChip status={e.status} /> },
-                  {
-                    key: "review", header: "Review", sortable: false, filterable: false, csv: false, render: (e) => (
-                      e.status === "DRAFT" ? (
-                        <div className="btnrow">
-                          <Button size="sm" busy={busy} onClick={() => confirmExtraction(e)}>Confirm…</Button>
-                          <Button size="sm" kind="danger" busy={busy} onClick={() => rejectExtraction(e)}>Reject…</Button>
-                        </div>
-                      ) : <span className="small muted">{e.reviewedBy ?? "—"}{e.reviewNote && <> — {e.reviewNote}</>}</span>
-                    ),
-                  },
-                ]} />
-            )}
-          </AsyncState>
-        </div>
+        {/* A setup act (the covenants of record come from it): folded once its candidates are decided; open while one
+            awaits review or the read failed. */}
+        <Fold label="Show the extraction and its candidates" count={extractions.data ? extractions.data.length : null}
+          defaultOpen={(extractions.data ?? []).some((e: any) => e.status === "DRAFT") || !!extractions.error}>
+          <div className="form-grid">
+            <Field label="Covenant clauses (free text from the CP)" hint="Paste the covenant clauses as written in the credit proposal or sanction.">
+              <textarea rows={4} value={clauseText} onChange={(e) => setClauseText(e.target.value)} />
+            </Field>
+          </div>
+          <GateButton busy={busy} allowed={aiOn} reason={aiOn ? null : `AI capability ${COV_CAP} is off`}
+            disabled={!clauseText.trim()} onClick={extract}>Extract covenants</GateButton>
+          <div className="mt-12">
+            <AsyncState q={extractions} what="extracted covenants" isEmpty={(d) => (d ?? []).length === 0}
+              empty={{ title: "No candidates yet", sub: "Paste CP text above and extract." }}>
+              {(rows) => (
+                <DataTable<any> id="covenant-extractions" rows={rows} rowKey={(e) => String(e.id)} initialSort={{ key: "id", dir: "desc" }}
+                  initialPageSize={10}
+                  columns={[
+                    {
+                      key: "metric", header: "Metric", render: (e) => (
+                        <div><b>{e.metric}</b>{e.reportedLabel && <div className="small muted">“{e.reportedLabel}”</div>}</div>
+                      ),
+                    },
+                    { key: "test", header: "Test", value: (e) => `${e.operator} ${e.threshold ?? ""}`, render: (e) => <span className="mono nowrap">{e.operator} {e.threshold ?? "—"}</span> },
+                    { key: "testFrequency", header: "Frequency", render: (e) => humanize(e.testFrequency) },
+                    { key: "confidence", header: "Confidence", align: "right", render: (e) => fmt.pct(e.confidence ?? 0, 0) },
+                    {
+                      key: "extractedBy", header: "Produced by", value: (e) => String(e.extractedBy ?? ""),
+                      render: (e) => <ProvenanceBadge modelDrafted={provenanceFromActor(e.extractedBy)} aiLabel="AI · EXTRACTED" engineLabel="PARSER · DETERMINISTIC" />,
+                    },
+                    { key: "status", header: "Status", render: (e) => <StatusChip status={e.status} /> },
+                    {
+                      key: "review", header: "Review", sortable: false, filterable: false, csv: false, render: (e) => (
+                        e.status === "DRAFT" ? (
+                          <div className="btnrow">
+                            <Button size="sm" busy={busy} onClick={() => confirmExtraction(e)}>Confirm…</Button>
+                            <Button size="sm" kind="danger" busy={busy} onClick={() => rejectExtraction(e)}>Reject…</Button>
+                          </div>
+                        ) : <span className="small muted">{e.reviewedBy ?? "—"}{e.reviewNote && <> — {e.reviewNote}</>}</span>
+                      ),
+                    },
+                  ]} />
+              )}
+            </AsyncState>
+          </div>
+        </Fold>
       </Panel>
 
       <div className="hr" />
@@ -482,56 +491,59 @@ function CovenantIntel({ reference, latestTests, onConfirmed, focusAssessment, o
             <AsyncState q={assessments} what="certificate assessments" isEmpty={(d) => (d ?? []).length === 0}
               empty={{ title: "No assessments yet", sub: "Paste a compliance certificate above and assess it." }}>
               {(rows) => (
-                <DataTable<any> id="covenant-cert-assessments" rows={rows} rowKey={(a) => String(a.id)} initialSort={{ key: "id", dir: "desc" }}
-                  initialPageSize={10}
-                  rowClassName={(a) => (a.id === highlight ? "is-selected" : undefined)}
-                  columns={[
-                    {
-                      key: "systemMetric", header: "Metric", render: (a) => (
-                        <div id={`cert-assessment-${a.id}`}>
-                          <b>{a.systemMetric ?? "—"}</b>
-                          {a.taxonomyMismatch && <div><StatusChip status="DIFFERS" label="TAXONOMY MISMATCH" /></div>}
-                          {a.reportedLabel && <div className="small muted">“{a.reportedLabel}”</div>}
-                        </div>
-                      ),
-                    },
-                    {
-                      key: "reportedStatus", header: "Reported", render: (a) => (
-                        // tone override: NOT_COMPLIED is a borrower-declared breach (see REPORTED_TONE)
-                        <StatusChip status={a.reportedStatus} tone={REPORTED_TONE[String(a.reportedStatus ?? "")]} />
-                      ),
-                    },
-                    {
-                      key: "recompute", header: "Recompute", sortable: false, value: (a) => a.recomputedObserved ?? "",
-                      render: (a) => (a.recomputedObserved == null
-                        ? <span className="muted">{a.recomputeAvailable === false ? "no spread" : "—"}</span>
-                        : (
-                          <div>
-                            <span className="mono nowrap">{fmt.num(a.recomputedObserved, 2)} {a.operator} {a.threshold}</span>
-                            {a.recomputedPassed != null && <div><StatusChip status={a.recomputedPassed ? "PASS" : "BREACH"} /></div>}
+                <Fold label="Show the certificate assessments" count={rows.length}
+                  defaultOpen={rows.some((a) => a.status === "DRAFT")} forceOpen={highlight != null}>
+                  <DataTable<any> id="covenant-cert-assessments" rows={rows} rowKey={(a) => String(a.id)} initialSort={{ key: "id", dir: "desc" }}
+                    initialPageSize={10}
+                    rowClassName={(a) => (a.id === highlight ? "is-selected" : undefined)}
+                    columns={[
+                      {
+                        key: "systemMetric", header: "Metric", render: (a) => (
+                          <div id={`cert-assessment-${a.id}`}>
+                            <b>{a.systemMetric ?? "—"}</b>
+                            {a.taxonomyMismatch && <div><StatusChip status="DIFFERS" label="TAXONOMY MISMATCH" /></div>}
+                            {a.reportedLabel && <div className="small muted">“{a.reportedLabel}”</div>}
                           </div>
-                        )),
-                    },
-                    {
-                      key: "agreement", header: "Verdict", value: (a) => (a.agreement == null ? "" : a.agreement ? "AGREES" : "DISAGREES"),
-                      render: (a) => (a.agreement == null ? <span className="muted">—</span> : <StatusChip status={a.agreement ? "AGREES" : "DISAGREES"} />),
-                    },
-                    {
-                      key: "assessedBy", header: "Produced by", value: (a) => String(a.assessedBy ?? ""),
-                      render: (a) => <ProvenanceBadge modelDrafted={provenanceFromActor(a.assessedBy)} aiLabel="AI · READ" engineLabel="PARSER · DETERMINISTIC" />,
-                    },
-                    { key: "status", header: "Status", render: (a) => <StatusChip status={a.status} /> },
-                    {
-                      key: "review", header: "Review", sortable: false, filterable: false, csv: false, render: (a) => (
-                        a.status === "DRAFT" ? (
-                          <div className="btnrow">
-                            <Button size="sm" busy={busy} onClick={() => reviewAssessment(a, true)}>Confirm…</Button>
-                            <Button size="sm" kind="danger" busy={busy} onClick={() => reviewAssessment(a, false)}>Reject…</Button>
-                          </div>
-                        ) : <span className="small muted">{a.reviewedBy ?? "—"}{a.reviewNote && <> — {a.reviewNote}</>}</span>
-                      ),
-                    },
-                  ]} />
+                        ),
+                      },
+                      {
+                        key: "reportedStatus", header: "Reported", render: (a) => (
+                          // tone override: NOT_COMPLIED is a borrower-declared breach (see REPORTED_TONE)
+                          <StatusChip status={a.reportedStatus} tone={REPORTED_TONE[String(a.reportedStatus ?? "")]} />
+                        ),
+                      },
+                      {
+                        key: "recompute", header: "Recompute", sortable: false, value: (a) => a.recomputedObserved ?? "",
+                        render: (a) => (a.recomputedObserved == null
+                          ? <span className="muted">{a.recomputeAvailable === false ? "no spread" : "—"}</span>
+                          : (
+                            <div>
+                              <span className="mono nowrap">{fmt.num(a.recomputedObserved, 2)} {a.operator} {a.threshold}</span>
+                              {a.recomputedPassed != null && <div><StatusChip status={a.recomputedPassed ? "PASS" : "BREACH"} /></div>}
+                            </div>
+                          )),
+                      },
+                      {
+                        key: "agreement", header: "Verdict", value: (a) => (a.agreement == null ? "" : a.agreement ? "AGREES" : "DISAGREES"),
+                        render: (a) => (a.agreement == null ? <span className="muted">—</span> : <StatusChip status={a.agreement ? "AGREES" : "DISAGREES"} />),
+                      },
+                      {
+                        key: "assessedBy", header: "Produced by", value: (a) => String(a.assessedBy ?? ""),
+                        render: (a) => <ProvenanceBadge modelDrafted={provenanceFromActor(a.assessedBy)} aiLabel="AI · READ" engineLabel="PARSER · DETERMINISTIC" />,
+                      },
+                      { key: "status", header: "Status", render: (a) => <StatusChip status={a.status} /> },
+                      {
+                        key: "review", header: "Review", sortable: false, filterable: false, csv: false, render: (a) => (
+                          a.status === "DRAFT" ? (
+                            <div className="btnrow">
+                              <Button size="sm" busy={busy} onClick={() => reviewAssessment(a, true)}>Confirm…</Button>
+                              <Button size="sm" kind="danger" busy={busy} onClick={() => reviewAssessment(a, false)}>Reject…</Button>
+                            </div>
+                          ) : <span className="small muted">{a.reviewedBy ?? "—"}{a.reviewNote && <> — {a.reviewNote}</>}</span>
+                        ),
+                      },
+                    ]} />
+                </Fold>
               )}
             </AsyncState>
           </div>

@@ -12,7 +12,7 @@
  * The gate is enforced server-side; the GateButtons state the SoD rule before the click, and every
  * amount, reason, purpose and evidence reference is typed by the human in the confirm dialog.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { policyAskFields } from "../policy-field";
 import { useFieldPolicy } from "../field-policy";
 import { cps as cpApi, disbursement, fmt, origination, pf as pfApi, repayments as rpmtApi } from "../api";
@@ -22,7 +22,7 @@ import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import { ReleaseStatusBlock, useReleaseStatus } from "./LimitReleaseStatus";
 import { drawdownAuthorizeConsequence, drawdownReleaseConsequence } from "./gate-consequence";
 import {
-  AsyncState, Badge, Button, Card, DataTable, DeterministicBadge, EmptyState, Field, GateButton, HumanBadge, KeyValue,
+  AsyncState, Badge, Button, Card, DataTable, DeterministicBadge, EmptyState, Field, Fold, GateButton, HumanBadge, KeyValue,
   Modal, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal, Select, SourceBadge, Stat, StatGrid,
   StatusChip, humanize, useAction, useAsync, useDeal, useFocus, type AskField, type AsyncResult, type Col, type Tone,
 } from "../ui";
@@ -84,6 +84,8 @@ function DisbursementBody({ reference, focusFacility, onFocusUsed }: {
 
   const facility = facilities.find((f) => f.reference === facilityRef) ?? null;
   const options = facilityOptions(facilities);
+  // Deal-level, so it shows before a facility is picked as well as after — beside the drawdowns whose release it governs.
+  const releaseCard = <LimitReleaseCard reference={reference} reloadKey={facs.data} />;
 
   return (
     <AsyncState q={facs} what="facilities" isEmpty={(d) => (d ?? []).length === 0}
@@ -91,11 +93,10 @@ function DisbursementBody({ reference, focusFacility, onFocusUsed }: {
       {() => (
         <>
           {missing && <Notice kind="warn">Record {missing} not found on {reference}.</Notice>}
-          {/* Deal-level, so it shows before a facility is picked as well as after. */}
-          <LimitReleaseCard reference={reference} reloadKey={facs.data} />
           {facility
-            ? <FacilityWorkspace key={facility.reference} reference={reference} facility={facility} facilities={facilities} onFacility={setFacilityRef} />
+            ? <FacilityWorkspace key={facility.reference} reference={reference} facility={facility} facilities={facilities} onFacility={setFacilityRef} releaseCard={releaseCard} />
             : (
+              <>
               <Card>
                 <EmptyState glyph="◯" title="Choose a facility"
                   sub={`${reference} has ${facilities.length} facilities. Pick the facility whose conditions and drawdowns you want to work on.`}
@@ -105,6 +106,8 @@ function DisbursementBody({ reference, focusFacility, onFocusUsed }: {
                     </Field>
                   } />
               </Card>
+              {releaseCard}
+              </>
             )}
         </>
       )}
@@ -120,16 +123,14 @@ function DisbursementBody({ reference, focusFacility, onFocusUsed }: {
 function LimitReleaseCard({ reference, reloadKey }: { reference: string; reloadKey: unknown }) {
   const q = useReleaseStatus(reference, [reloadKey]);
   return (
-    <Card title="Limit release status"
-      sub="Whether this deal's limit lines must be released before a drawdown can book utilisation — read from limit-service."
-      right={<DeterministicBadge label="LIMIT-SERVICE · OF RECORD" />}>
+    <Card title="Limit release status" right={<DeterministicBadge label="LIMIT-SERVICE · OF RECORD" />}>
       <ReleaseStatusBlock reference={reference} q={q} />
     </Card>
   );
 }
 
-function FacilityWorkspace({ reference, facility, facilities, onFacility }: {
-  reference: string; facility: any; facilities: any[]; onFacility: (f: string) => void;
+function FacilityWorkspace({ reference, facility, facilities, onFacility, releaseCard }: {
+  reference: string; facility: any; facilities: any[]; onFacility: (f: string) => void; releaseCard: ReactNode;
 }) {
   const facilityRef: string = facility.reference;
   const ccy: string | undefined = facility.currency ?? undefined;
@@ -147,7 +148,8 @@ function FacilityWorkspace({ reference, facility, facilities, onFacility }: {
     const cp = (register.data ?? []).find((c: any) => c.code === code);
     if (!cp) return;
     setHighlightCp(cp.id);
-    requestAnimationFrame(() => document.getElementById(`cp-row-${cp.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" }));
+    // Two frames: the register's fold opens on the highlight (an effect) before the row is scrolled to.
+    requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById(`cp-row-${cp.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" })));
   };
 
   return (
@@ -158,6 +160,7 @@ function FacilityWorkspace({ reference, facility, facilities, onFacility }: {
       {isPf && <MilestonesCard milestones={milestones} />}
       {isPf && (reserves.data ?? []).length > 0 && <ReservesCard reserves={reserves} />}
       <DrawdownsCard reference={reference} facility={facility} history={history} milestones={milestones.data ?? []} isPf={isPf} />
+      {releaseCard}
       {isPf && released && <WaterfallCard reference={reference} facilityRef={facilityRef} currency={ccy} />}
       {released && <RepaymentsCard reference={reference} facility={facility} history={history} />}
     </>
@@ -421,7 +424,7 @@ function CpRegisterCard({ reference, facility, register, highlight }: {
 
   return (
     <Card title="Conditions precedent register"
-      sub={`Seeded from CP_MASTER for ${facility.facilityType} on ${facility.reference}. Each transition is a named human's.`}
+      sub={`Seeded from CP_MASTER for ${facility.facilityType} on ${facility.reference}.`}
       right={
         <div className="row gap-6">
           <HumanBadge label="NAMED HUMAN DECIDES" />
@@ -438,7 +441,8 @@ function CpRegisterCard({ reference, facility, register, highlight }: {
         <AsyncState q={register} what="the CP register" isEmpty={(d) => (d ?? []).length === 0}
           empty={{ title: "No conditions yet", sub: "Seed the register from CP_MASTER, or add a custom condition.", action: <Button kind="ghost" busy={busy} onClick={seed}>Seed from CP_MASTER</Button> }}>
           {() => (
-            <div className="stack">
+            // Open while a condition awaits a decision; once every one is decided the register is the record.
+            <Fold label="Show the conditions" count={rows.length} defaultOpen={rows.some((c) => c.status === "OPEN")} forceOpen={highlight != null}>
               {groups.map(([k, list]) => {
                 const table = (
                   <DataTable<any> id={flat ? "disbursement-cp-register" : `disbursement-cp-register-${k}`} key={k} rows={list} rowKey={(cp) => String(cp.id)} columns={cols}
@@ -446,7 +450,7 @@ function CpRegisterCard({ reference, facility, register, highlight }: {
                 );
                 return flat ? table : <Panel key={k} title={k}>{table}</Panel>;
               })}
-            </div>
+            </Fold>
           )}
         </AsyncState>
       </div>
@@ -872,11 +876,6 @@ function RepaymentsCard({ reference, facility, history }: { reference: string; f
     <Card title="Repayments — the inbound leg"
       sub="Record (maker) → confirm (a different person) books a limit RELEASE for the principal. Core-banking events arrive through the connector."
       right={<HumanBadge label="MAKER-CHECKER" />}>
-      <div className="form-grid">
-        <Field label="Schedule method">
-          <Select value={method} onChange={setMethod} options={SCHEDULE_METHODS} />
-        </Field>
-      </div>
       <div className="btnrow">
         <Button size="sm" busy={busy} onClick={record}>Record repayment…</Button>
       </div>
@@ -884,6 +883,11 @@ function RepaymentsCard({ reference, facility, history }: { reference: string; f
 
       <div className="mt-12">
         <Panel title="Repayment schedule" right={<DeterministicBadge label="SCHEDULE · DETERMINISTIC" />}>
+          <div className="form-grid">
+            <Field label="Schedule method">
+              <Select value={method} onChange={setMethod} options={SCHEDULE_METHODS} />
+            </Field>
+          </div>
           <AsyncState q={schedule} what="the repayment schedule" notFoundIsEmpty isEmpty={(d) => !d || (d.rows ?? []).length === 0}
             empty={{ title: "No schedule yet", sub: "Release a drawdown to generate the repayment plan." }}>
             {(sd) => (
@@ -893,15 +897,17 @@ function RepaymentsCard({ reference, facility, history }: { reference: string; f
                   {" "}· {sd.periods} periods · total interest {money(sd.totalInterest, ccy)}
                 </div>
                 <div className="mt-8">
-                  <DataTable<any> id="repayment-schedule" rows={sd.rows ?? []} rowKey={(r) => String(r.periodNo)} initialPageSize={12}
-                    columns={[
-                      { key: "periodNo", header: "#", align: "right" },
-                      { key: "dueDate", header: "Due", nowrap: true, render: (r) => fmt.date(r.dueDate) },
-                      { key: "payment", header: "Payment", align: "right", nowrap: true, render: (r) => money(r.payment, ccy) },
-                      { key: "principal", header: "Principal", align: "right", nowrap: true, render: (r) => money(r.principal, ccy) },
-                      { key: "interest", header: "Interest", align: "right", nowrap: true, render: (r) => money(r.interest, ccy) },
-                      { key: "closingBalance", header: "Balance", align: "right", nowrap: true, render: (r) => money(r.closingBalance, ccy) },
-                    ]} />
+                  <Fold label="Show the schedule" count={(sd.rows ?? []).length}>
+                    <DataTable<any> id="repayment-schedule" rows={sd.rows ?? []} rowKey={(r) => String(r.periodNo)} initialPageSize={12}
+                      columns={[
+                        { key: "periodNo", header: "#", align: "right" },
+                        { key: "dueDate", header: "Due", nowrap: true, render: (r) => fmt.date(r.dueDate) },
+                        { key: "payment", header: "Payment", align: "right", nowrap: true, render: (r) => money(r.payment, ccy) },
+                        { key: "principal", header: "Principal", align: "right", nowrap: true, render: (r) => money(r.principal, ccy) },
+                        { key: "interest", header: "Interest", align: "right", nowrap: true, render: (r) => money(r.interest, ccy) },
+                        { key: "closingBalance", header: "Balance", align: "right", nowrap: true, render: (r) => money(r.closingBalance, ccy) },
+                      ]} />
+                  </Fold>
                 </div>
               </>
             )}
@@ -914,27 +920,30 @@ function RepaymentsCard({ reference, facility, history }: { reference: string; f
           <AsyncState q={rpmts} what="repayments" isEmpty={(d) => (d ?? []).length === 0}
             empty={{ title: "No repayments yet", sub: "Record a repayment, or let the core-banking connector feed one in." }}>
             {(rows) => (
-              <DataTable<any> id="repayments" rows={rows} rowKey={(p) => String(p.id)} initialSort={{ key: "id", dir: "desc" }}
-                columns={[
-                  { key: "id", header: "#", align: "right" },
-                  { key: "amount", header: "Amount", align: "right", nowrap: true, render: (p) => money(p.amount, p.currency ?? ccy) },
-                  { key: "principalComponent", header: "Principal", align: "right", nowrap: true, render: (p) => money(p.principalComponent, p.currency ?? ccy) },
-                  {
-                    key: "source", header: "Source",
-                    render: (p) => (p.source === "CORE_BANKING" ? <SourceBadge source="CORE BANKING" /> : <span>{humanize(p.source)}</span>),
-                  },
-                  { key: "status", header: "Status", render: (p) => <Status status={p.status} /> },
-                  { key: "recordedBy", header: "Recorded by", render: (p) => p.recordedBy ?? "—" },
-                  { key: "confirmedBy", header: "Confirmed / rejected by", value: (p) => p.confirmedBy ?? p.rejectedBy ?? "", render: (p) => p.confirmedBy ?? p.rejectedBy ?? "—" },
-                  {
-                    key: "act", header: "Actions", sortable: false, filterable: false, csv: false, render: (p) => (p.status !== "RECORDED" ? null : (
-                      <div className="btnrow">
-                        <GateButton size="sm" busy={busy} allowed={!me(p.recordedBy)} reason="You recorded this — a different person confirms (SoD)" onClick={() => confirmRp(p)}>Confirm…</GateButton>
-                        {!me(p.recordedBy) && <Button kind="danger" size="sm" busy={busy} onClick={() => rejectRp(p)}>Reject…</Button>}
-                      </div>
-                    )),
-                  },
-                ]} />
+              // Open while an entry awaits its confirmation (the checker's gate); otherwise the entries are the record.
+              <Fold label="Show the repayment entries" count={rows.length} defaultOpen={rows.some((p) => p.status === "RECORDED")}>
+                <DataTable<any> id="repayments" rows={rows} rowKey={(p) => String(p.id)} initialSort={{ key: "id", dir: "desc" }}
+                  columns={[
+                    { key: "id", header: "#", align: "right" },
+                    { key: "amount", header: "Amount", align: "right", nowrap: true, render: (p) => money(p.amount, p.currency ?? ccy) },
+                    { key: "principalComponent", header: "Principal", align: "right", nowrap: true, render: (p) => money(p.principalComponent, p.currency ?? ccy) },
+                    {
+                      key: "source", header: "Source",
+                      render: (p) => (p.source === "CORE_BANKING" ? <SourceBadge source="CORE BANKING" /> : <span>{humanize(p.source)}</span>),
+                    },
+                    { key: "status", header: "Status", render: (p) => <Status status={p.status} /> },
+                    { key: "recordedBy", header: "Recorded by", render: (p) => p.recordedBy ?? "—" },
+                    { key: "confirmedBy", header: "Confirmed / rejected by", value: (p) => p.confirmedBy ?? p.rejectedBy ?? "", render: (p) => p.confirmedBy ?? p.rejectedBy ?? "—" },
+                    {
+                      key: "act", header: "Actions", sortable: false, filterable: false, csv: false, render: (p) => (p.status !== "RECORDED" ? null : (
+                        <div className="btnrow">
+                          <GateButton size="sm" busy={busy} allowed={!me(p.recordedBy)} reason="You recorded this — a different person confirms (SoD)" onClick={() => confirmRp(p)}>Confirm…</GateButton>
+                          {!me(p.recordedBy) && <Button kind="danger" size="sm" busy={busy} onClick={() => rejectRp(p)}>Reject…</Button>}
+                        </div>
+                      )),
+                    },
+                  ]} />
+              </Fold>
             )}
           </AsyncState>
         </Panel>

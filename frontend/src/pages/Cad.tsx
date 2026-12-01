@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { cad, fmt, mer, printing } from "../api";
 import { useApp } from "../app-context";
 import { sameActor, sodReason } from "../authz";
@@ -7,7 +7,7 @@ import { isSanctioned } from "../case-rules";
 import type { CaseStateResult } from "../case-state";
 import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import {
-  AsyncState, Button, Card, classifyRefusal, DataTable, DeterministicBadge, EmptyState, GateButton, HumanBadge, NavLink, Notice,
+  AsyncState, Button, Card, classifyRefusal, DataTable, DeterministicBadge, EmptyState, Fold, GateButton, HumanBadge, NavLink, Notice,
   PageHeader, RefusalNotice, RequireDeal, StatusChip, SubjectLink, DealInboxTabs, useAction, useAiCapability, useAsync,
   useDeal, useDeals, useFocus, type AskField, type AskSpec, type Tone,
 } from "../ui";
@@ -215,6 +215,11 @@ function CadStatus({ status }: { status?: string }) {
   return <StatusChip status={status} tone={CAD_TONE[String(status ?? "")]} />;
 }
 
+/** A Fold only when there is something to fold: an empty list keeps its own one-line empty text in view. */
+function FoldIf({ when, children, ...fold }: { when: boolean; children: ReactNode; label: string; count?: number; defaultOpen?: boolean }) {
+  return when ? <Fold {...fold}>{children}</Fold> : <>{children}</>;
+}
+
 function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void }) {
   const ctx = useApp();
   // Limits is counterparty-scoped: the link carries THIS deal's counterparty, never an earlier explicit cp.
@@ -339,17 +344,14 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
             <Card title={`Checklist · ${c.checklistKey ?? "—"}`}
               sub={`Case #${c.id} · ${c.cpType} · opened by ${c.createdBy ?? "—"}`}
               right={<div className="row gap-6"><DeterministicBadge label="CHECKLIST · FROM MASTER" /><CadStatus status={c.status} /></div>}>
-              <Notice kind="gate" lane="human" laneLabel="SoD · RAISER ≠ APPROVER">
-                Every mandatory item must be complied or waived before completion. A waiver or deviation needs two approvals:
-                the approver differs from the raiser, and level 2 differs from level 1.
-              </Notice>
-              <div className="row print-actions mt-8">
+              <div className="row print-actions">
                 <span className="small muted">Deal <SubjectLink type="Application" id={c.applicationRef} deal={c.applicationRef} /></span>
                 <Button kind="ghost" size="sm" onClick={() => { void printProposal(); }}>
                   Download credit proposal PDF
                 </Button>
               </div>
-              <div className="mt-8">
+              {/* Open while the checklist is being worked (or when it holds nothing); past it, the items are the record. */}
+              <Fold label="Show the checklist items" count={items.length} defaultOpen={OPEN_STATUSES.includes(c.status) || items.length === 0}>
                 <DataTable<any> id="cad-items" minimal={items.length <= 12} rows={items} rowKey={(it) => String(it.id)}
                   empty="The checklist master produced no items for this case."
                   columns={[
@@ -382,12 +384,15 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
                       ),
                     },
                   ]} />
-              </div>
+              </Fold>
               {!aiOn && <div className="mt-8"><CadDocAiOff /></div>}
             </Card>
 
-            <Card title="Waivers and deviations" sub="Two-level approval, enforced by the server."
+            <Card title="Waivers and deviations"
+              sub="Each needs two approvals, enforced by the server: the approver differs from the raiser, and level 2 differs from level 1."
               right={<HumanBadge label="SoD · RAISER ≠ APPROVER" />}>
+              <FoldIf when={devs.length > 0} label="Show the waivers and deviations" count={devs.length}
+                defaultOpen={devs.some((dv) => String(dv.status ?? "").startsWith("PENDING"))}>
               <DataTable<any> id="cad-deviations" minimal={devs.length <= 12} rows={devs} rowKey={(dv) => String(dv.id)}
                 empty="No waiver or deviation raised on this case."
                 columns={[
@@ -419,9 +424,11 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
                     },
                   },
                 ]} />
+              </FoldIf>
             </Card>
 
-            <Card title="Completion and limit release" right={<HumanBadge label="HUMAN CONFIRMS" />}>
+            <Card title="Completion and limit release" sub="Every mandatory item must be complied or waived before completion."
+              right={<HumanBadge label="HUMAN CONFIRMS" />}>
               <div className="btnrow">
                 <Button busy={busy} onClick={complete} disabled={!OPEN_STATUSES.includes(c.status)}>Complete checklist</Button>
                 {/* Held until the release posture is read, so the dialog never opens on a guess. */}
@@ -453,7 +460,9 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
             </Card>
 
             <Card title="Document checks" sub="Advisory checks per checklist item; a human accepts or rejects each finding.">
-              <DocVerificationHistory caseId={caseId} items={items} reloadKey={verKey} />
+              <Fold label="Show the document checks" forceOpen={verKey > 0}>
+                <DocVerificationHistory caseId={caseId} items={items} reloadKey={verKey} />
+              </Fold>
             </Card>
 
             {verifying && (
