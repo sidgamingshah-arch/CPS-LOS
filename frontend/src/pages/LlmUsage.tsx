@@ -6,7 +6,7 @@
  */
 import { fmt, llm, type LlmUsageRow, type LlmUsageSummary } from "../api";
 import {
-  AsyncState, Badge, Card, type Col, DataTable, DegradedNotice, NavLink, PageHeader, ProvenanceBadge, Stat,
+  AsyncState, Badge, Card, type Col, DataTable, DegradedNotice, Fold, NavLink, PageHeader, ProvenanceBadge, Stat,
   StatGrid, SubjectLink, useAsync,
 } from "../ui";
 import { CAPABILITY_CONTROLS } from "../screens";
@@ -91,23 +91,21 @@ export default function LlmUsage() {
     <div className="stack">
       <PageHeader lanes={[]} status={<Badge kind="info">TELEMETRY · READ-ONLY</Badge>} />
 
-      <Card title="Totals" sub="Captured at the single governed chokepoint every capability call passes through.">
-        <div className="muted small mb-8">
-          The model provider is set on <NavLink to="llmconfig">LLM Configuration</NavLink>; each capability is
-          switched on or off on <NavLink to="governance">AI Governance</NavLink>.
-        </div>
-        <AsyncState q={summary} what="LLM usage">
-          {(s) => (
-            <StatGrid>
-              <Stat label="Total calls" value={n(s.calls)} />
-              <Stat label="Total tokens" value={n(s.totalTokens)} />
-              <Stat label="Prompt tokens" value={n(s.promptTokens)} delta={`${n(s.completionTokens)} completion`} />
-              <Stat label="Model-provider calls" value={n(s.configuredCalls)}
-                delta={`${n((s.calls ?? 0) - (s.configuredCalls ?? 0))} with no model`} />
-            </StatGrid>
-          )}
-        </AsyncState>
-      </Card>
+      <AsyncState q={summary} what="LLM usage">
+        {(s) => (
+          <StatGrid>
+            <Stat label="Total calls" value={n(s.calls)} />
+            <Stat label="Total tokens" value={n(s.totalTokens)} />
+            <Stat label="Prompt tokens" value={n(s.promptTokens)} delta={`${n(s.completionTokens)} completion`} />
+            <Stat label="Model-provider calls" value={n(s.configuredCalls)}
+              delta={`${n((s.calls ?? 0) - (s.configuredCalls ?? 0))} with no model`} />
+          </StatGrid>
+        )}
+      </AsyncState>
+      <div className="muted small">
+        The model provider is set on <NavLink to="llmconfig">LLM Configuration</NavLink>; each capability is
+        switched on or off on <NavLink to="governance">AI Governance</NavLink>.
+      </div>
 
       <Card title="Tokens by capability"
         sub="Every capability that has called the chokepoint, sorted by total tokens. A zero-token capability ran deterministically — no model provider was configured, so nothing was sent.">
@@ -122,26 +120,30 @@ export default function LlmUsage() {
         </AsyncState>
       </Card>
 
-      <Card title="Recent calls"
-        sub={`Most recent calls across ${RECENT_SERVICES.join(" · ")}, newest first — at most ${RECENT_CAP} shown. Each row is one capability call through the chokepoint.`}>
-        <AsyncState q={recent} what="recent LLM calls">
-          {(d) => (
-            <>
-              {d.failed.length > 0 && (
-                <DegradedNotice source={`Usage on ${d.failed.join(", ")}`}>those services' calls are not shown</DegradedNotice>
-              )}
-              {d.rows.length > RECENT_CAP && (
-                <div className="muted small">Showing the newest {RECENT_CAP} of {n(d.rows.length)} calls read.</div>
-              )}
-              <DataTable id="llm-usage-recent" columns={recentCols}
-                rows={d.rows.slice(0, RECENT_CAP)}
-                rowKey={(r) => `${r.service}-${r.occurredAt}-${r.seq}`}
-                initialPageSize={25}
-                empty={<div className="muted">No call has been sent through the chokepoint yet.</div>} />
-            </>
-          )}
-        </AsyncState>
-      </Card>
+      {/* Open on its own when the read is degraded or failed, so that notice is never behind the fold. */}
+      <Fold label="Show recent calls" count={recent.data ? Math.min(recent.data.rows.length, RECENT_CAP) : null}
+        defaultOpen={!!recent.error || (recent.data?.failed.length ?? 0) > 0}>
+        <Card title="Recent calls"
+          sub={`Most recent calls across ${RECENT_SERVICES.join(" · ")}, newest first — at most ${RECENT_CAP} shown. Each row is one capability call through the chokepoint.`}>
+          <AsyncState q={recent} what="recent LLM calls">
+            {(d) => (
+              <>
+                {d.failed.length > 0 && (
+                  <DegradedNotice source={`Usage on ${d.failed.join(", ")}`}>those services' calls are not shown</DegradedNotice>
+                )}
+                {d.rows.length > RECENT_CAP && (
+                  <div className="muted small">Showing the newest {RECENT_CAP} of {n(d.rows.length)} calls read.</div>
+                )}
+                <DataTable id="llm-usage-recent" columns={recentCols}
+                  rows={d.rows.slice(0, RECENT_CAP)}
+                  rowKey={(r) => `${r.service}-${r.occurredAt}-${r.seq}`}
+                  initialPageSize={25}
+                  empty={<div className="muted">No call has been sent through the chokepoint yet.</div>} />
+              </>
+            )}
+          </AsyncState>
+        </Card>
+      </Fold>
     </div>
   );
 }

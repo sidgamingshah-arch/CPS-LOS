@@ -3,7 +3,7 @@ import { config, decision, DoaLadder, fmt, pdCalibration, RulePackReadiness } fr
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import {
-  Badge, Button, Card, DataTable, DatePicker, DegradedNotice, DeterministicBadge, ErrorState, FallbackBadge, Field,
+  Badge, Button, Card, DataTable, DatePicker, DegradedNotice, DeterministicBadge, ErrorState, FallbackBadge, Field, Fold,
   GateButton, HumanBadge, KeyValue, LoadingState, Modal, NavLink, Notice, PageHeader, Panel, RefusalNotice, Select,
   StatusChip, Tabs, useAction, useAsync,
 } from "../ui";
@@ -285,16 +285,17 @@ export default function RulePacks() {
                         {pdStatusQ.data.problems.join("; ")} — rating keeps per-grade behaviour; author a corrected draft.
                       </Notice>
                     )}
-                    <div>
-                      <div className="sub mb-8">Pack parameters</div>
-                      <PackReadout type={sel} payload={pack.payload} jurisdiction={active} matrixCurrency={doaMatrixCurrency} />
-                    </div>
                     <div className="row small">
                       <NavLink to="audit" opts={{ focus: `subject:RulePack:${pack.id}` }} kind="chip">Pack history in the Audit Trail →</NavLink>
                       {sel === "WORKFLOW_DEFINITION" && <NavLink to="workflowtracker" kind="chip">Workflow Tracker →</NavLink>}
                       {sel === "DOA_MATRIX" && <><NavLink to="approvalrules" kind="chip">Approval Rules →</NavLink><NavLink to="cockpit" kind="chip">Decision Cockpit →</NavLink></>}
                       {sel === "RATING_PD_MAP" && <NavLink to="calibrationpreview" kind="chip">Calibration Impact Preview →</NavLink>}
                     </div>
+                    {/* The pack's full parameter readout (ladders, weights, tiers): the record behind the version and
+                        sign-off facts above, one click away. Opened once, it stays open across the type tabs. */}
+                    <Fold label={`Show the ${sel} pack parameters`}>
+                      <PackReadout type={sel} payload={pack.payload} jurisdiction={active} matrixCurrency={doaMatrixCurrency} />
+                    </Fold>
                   </div>
                 ) : <div className="muted">No {sel} pack is active for {active}.</div>}
             </div>

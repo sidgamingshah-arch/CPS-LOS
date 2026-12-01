@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { audit, fmt, type AuditQuery } from "../api";
 import {
-  ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DatePicker, DegradedNotice, EmptyState, Field,
+  ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DatePicker, DegradedNotice, EmptyState, Field, Fold,
   Notice, PageHeader, SubjectLink, Tabs, useAsync, useDeal, useFocus,
 } from "../ui";
 import { subjectTypeLabel } from "../screens";
@@ -140,8 +140,7 @@ export default function AuditLog() {
           <Badge kind="info">APPEND-ONLY</Badge>
         </>} />
 
-      <Card title="Filters"
-        sub={`Per-service, append-only trails from all ${AUDIT_SERVICES.length} services. Every credit-consequential act is attributed to a named human, a governed AI capability or the system.`}>
+      <Card title="Filters" sub={`Per-service trails from all ${AUDIT_SERVICES.length} services.`}>
         <Tabs active={svc} onChange={setSvc}
           tabs={[{ key: ALL, label: "All services" }, ...AUDIT_SERVICES.map((s) => ({ key: s, label: s }))]} />
 
@@ -166,26 +165,28 @@ export default function AuditLog() {
         <div className="btnrow">
           <Button onClick={apply}>Apply filters</Button>
           {hasFilters && <Button kind="subtle" onClick={clear}>Clear</Button>}
-        </div>
-
-        <div className="form-grid mt-12">
-          <Field label="Subject type" hint="The stored type, e.g. Application, Counterparty, CadCase">
-            <input value={subjType} onChange={(e) => setSubjType(e.target.value)} placeholder="e.g. Application" />
-          </Field>
-          <Field label="Subject id">
-            <input value={subjId} onChange={(e) => setSubjId(e.target.value)} placeholder="e.g. HLX-2026-XXXXXX" />
-          </Field>
-        </div>
-        <div className="btnrow">
           {activeDeal && !(typeQ === "Application" && idQ === activeDeal) && (
             <Button kind="ghost" onClick={() => { setSubjType("Application"); setSubjId(activeDeal); setSvc(ALL); }}>
               Trail for {activeDeal}
             </Button>
           )}
-          {(subjType || subjId) && (
-            <Button kind="subtle" onClick={() => { setSubjType(""); setSubjId(""); }}>Clear subject</Button>
-          )}
         </div>
+
+        <Fold label="Show the subject trail filter" forceOpen={!!(subjType || subjId)}>
+          <div className="form-grid">
+            <Field label="Subject type" hint="The stored type, e.g. Application, Counterparty, CadCase">
+              <input value={subjType} onChange={(e) => setSubjType(e.target.value)} placeholder="e.g. Application" />
+            </Field>
+            <Field label="Subject id">
+              <input value={subjId} onChange={(e) => setSubjId(e.target.value)} placeholder="e.g. HLX-2026-XXXXXX" />
+            </Field>
+          </div>
+          {(subjType || subjId) && (
+            <div className="btnrow">
+              <Button kind="subtle" onClick={() => { setSubjType(""); setSubjId(""); }}>Clear subject</Button>
+            </div>
+          )}
+        </Fold>
 
         <div className="mt-8">
           <div className="small muted">Actor type</div>
@@ -224,7 +225,7 @@ export default function AuditLog() {
                   columns={cols}
                   rows={rows}
                   rowKey={(e) => `${e._svc}-${e.id}`}
-                  initialPageSize={50}
+                  initialPageSize={25}
                   empty={<EmptyState title="No matching events"
                     sub={`Nothing on ${where} matches${bySubject ? " this subject" : hasFilters ? " these filters" : " yet"}.`} />}
                 />

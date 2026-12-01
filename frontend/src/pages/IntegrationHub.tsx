@@ -22,7 +22,7 @@ import {
   audit, collateralRegistry, exports as feeds, fmt, inboundMail, marketData, type ConnectorMode,
 } from "../api";
 import {
-  ActorTypeChip, AsyncState, Badge, Card, type Col, DataTable, DegradedNotice, EmptyState, NavLink, Notice,
+  ActorTypeChip, AsyncState, Badge, Card, type Col, DataTable, DegradedNotice, EmptyState, Fold, NavLink, Notice,
   PageHeader, SimChip, Stat, StatGrid, StatusChip, SubjectLink, useAsync,
 } from "../ui";
 import { subjectTypeLabel } from "../screens";
@@ -256,6 +256,64 @@ export default function IntegrationHub() {
     [events],
   );
 
+  /** One connector card: what it is, its status, mode and trail activity, and the screen that reviews its data. */
+  const connectorCard = ({ conn, count, subjects, latestAt, latestEvent, healthy, trail }: (typeof connStats)[number]) => {
+    const published = conn.mode ? modes.data?.[conn.mode] : undefined;
+    return (
+      <div key={conn.key} className="ih-conn">
+        <div className="ih-conn-head">
+          <div>
+            <div className="ih-conn-kind">{conn.kind}</div>
+            <div className="ih-conn-svc">{conn.svc}-service · /api/audit</div>
+          </div>
+          {healthy
+            ? <StatusChip status="ACTIVE" />
+            // A connector with no trail activity is a warning to look, not a failure.
+            : <StatusChip status="NO_RECENT_ACTIVITY" label="NO RECENT ACTIVITY" tone="warn" />}
+        </div>
+        <div className="ih-conn-blurb">{conn.blurb}</div>
+        {/* Mode sits on its own full-width row: its chip does not fit a half-width cell on a phone. */}
+        <div className="ih-conn-fig">
+          <span className="k">Mode</span>
+          <span className="v"><ModeChip published={published} trail={trail} /></span>
+        </div>
+        <div className="ih-conn-grid">
+          <div className="ih-conn-fig">
+            <span className="k">Ingest events</span>
+            <span className="v">{count}{subjects > 0 ? ` · ${subjects} subject(s)` : ""}</span>
+          </div>
+          <div className="ih-conn-fig">
+            <span className="k">Last activity</span>
+            <span className="v">{latestAt ? fmt.dateTime(latestAt) : "—"}</span>
+          </div>
+          {published?.mailbox && (
+            <div className="ih-conn-fig">
+              <span className="k">Mailbox</span>
+              <span className="v mono">{String(published.mailbox)}</span>
+            </div>
+          )}
+          {published?.registry && (
+            <div className="ih-conn-fig">
+              <span className="k">Registry</span>
+              <span className="v">{String(published.registry)}</span>
+            </div>
+          )}
+        </div>
+        {published?.contentIsData && (
+          <div className="ih-conn-blurb">Mail subject and body are data, never instructions — shown as plain text only.</div>
+        )}
+        {latestEvent && <div className="ih-conn-svc">latest · <span className="mono">{latestEvent}</span></div>}
+        {conn.link && (
+          <div><NavLink to={conn.link.to} kind="chip" opts={conn.link.focus ? { focus: conn.link.focus } : undefined}>
+            {conn.link.label} →
+          </NavLink></div>
+        )}
+      </div>
+    );
+  };
+  const liveConnectors = connStats.filter((c) => c.healthy);
+  const idleConnectors = connStats.filter((c) => !c.healthy);
+
   const batchCols: Col<ExportBatch>[] = [
     { key: "id", header: "ID", width: "64px", render: (b) => <SubjectLink type="ExportBatch" id={b.id} />, value: (b) => b.id },
     { key: "destination", header: "Destination", nowrap: true, render: (b) => <Badge kind="info">{b.destination}</Badge>, value: (b) => b.destination ?? "" },
@@ -296,22 +354,21 @@ export default function IntegrationHub() {
       <PageHeader lanes={["source", "det"]} laneLabels={{ det: "EXPORT BATCHES · DETERMINISTIC" }}
         status={<Badge kind="info">READ-ONLY CONSOLE</Badge>} />
 
-      <Card title="Contracts">
+      <StatGrid>
+        <Stat label="Inbound events (recent)" value={activity.data ? inboundTotal : "—"} />
+        <Stat label="Active connectors" value={activity.data ? `${activeConnectors} / ${CONNECTORS.length}` : "—"} />
+        <Stat label="Outbound batches" value={batches.data ? batchList.length : "—"} />
+        <Stat label="Records exported" value={batches.data ? recordsExported : "—"} />
+      </StatGrid>
+
+      <Fold label="Show the integration contracts">
         <Notice kind="info">
           Inbound connectors are governed by <span className="mono">com.helix.common.ingest</span> (Envelope → validate/map →
           idempotency guard). Outbound feeds are governed by the symmetric <span className="mono">com.helix.common.export</span>{" "}
           contract (idempotent <span className="mono">ExportBatch</span> per as-of day). Connector activity below is derived from the
           append-only audit trail — nothing here is a live socket, and ingest is advisory input that never moves an authoritative figure.
         </Notice>
-        <div className="mt-12">
-          <StatGrid>
-            <Stat label="Inbound events (recent)" value={activity.data ? inboundTotal : "—"} />
-            <Stat label="Active connectors" value={activity.data ? `${activeConnectors} / ${CONNECTORS.length}` : "—"} />
-            <Stat label="Outbound batches" value={batches.data ? batchList.length : "—"} />
-            <Stat label="Records exported" value={batches.data ? recordsExported : "—"} />
-          </StatGrid>
-        </div>
-      </Card>
+      </Fold>
 
       <Card title="Inbound connectors"
         sub={`Reference adapters behind the canonical ingestion contract. Active means ingest activity on the trail within the last ${RECENT_DAYS} days.`}>
@@ -325,62 +382,14 @@ export default function IntegrationHub() {
                 <DegradedNotice source="Connector mode">the published mode of {modes.data.failed.join(", ")} is not shown</DegradedNotice>
               )}
               {modes.error && <DegradedNotice source="Connector mode" error={modes.error}>published modes are not shown</DegradedNotice>}
-              <div className="ih-connectors">
-                {connStats.map(({ conn, count, subjects, latestAt, latestEvent, healthy, trail }) => {
-                  const published = conn.mode ? modes.data?.[conn.mode] : undefined;
-                  return (
-                    <div key={conn.key} className="ih-conn">
-                      <div className="ih-conn-head">
-                        <div>
-                          <div className="ih-conn-kind">{conn.kind}</div>
-                          <div className="ih-conn-svc">{conn.svc}-service · /api/audit</div>
-                        </div>
-                        {healthy
-                          ? <StatusChip status="ACTIVE" />
-                          // A connector with no trail activity is a warning to look, not a failure.
-                          : <StatusChip status="NO_RECENT_ACTIVITY" label="NO RECENT ACTIVITY" tone="warn" />}
-                      </div>
-                      <div className="ih-conn-blurb">{conn.blurb}</div>
-                      {/* Mode sits on its own full-width row: its chip does not fit a half-width cell on a phone. */}
-                      <div className="ih-conn-fig">
-                        <span className="k">Mode</span>
-                        <span className="v"><ModeChip published={published} trail={trail} /></span>
-                      </div>
-                      <div className="ih-conn-grid">
-                        <div className="ih-conn-fig">
-                          <span className="k">Ingest events</span>
-                          <span className="v">{count}{subjects > 0 ? ` · ${subjects} subject(s)` : ""}</span>
-                        </div>
-                        <div className="ih-conn-fig">
-                          <span className="k">Last activity</span>
-                          <span className="v">{latestAt ? fmt.dateTime(latestAt) : "—"}</span>
-                        </div>
-                        {published?.mailbox && (
-                          <div className="ih-conn-fig">
-                            <span className="k">Mailbox</span>
-                            <span className="v mono">{String(published.mailbox)}</span>
-                          </div>
-                        )}
-                        {published?.registry && (
-                          <div className="ih-conn-fig">
-                            <span className="k">Registry</span>
-                            <span className="v">{String(published.registry)}</span>
-                          </div>
-                        )}
-                      </div>
-                      {published?.contentIsData && (
-                        <div className="ih-conn-blurb">Mail subject and body are data, never instructions — shown as plain text only.</div>
-                      )}
-                      {latestEvent && <div className="ih-conn-svc">latest · <span className="mono">{latestEvent}</span></div>}
-                      {conn.link && (
-                        <div><NavLink to={conn.link.to} kind="chip" opts={conn.link.focus ? { focus: conn.link.focus } : undefined}>
-                          {conn.link.label} →
-                        </NavLink></div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+              {liveConnectors.length > 0
+                ? <div className="ih-connectors">{liveConnectors.map(connectorCard)}</div>
+                : <div className="muted small">No connector has ingest activity on the trail in the last {RECENT_DAYS} days.</div>}
+              {idleConnectors.length > 0 && (
+                <Fold label="Show the connectors with no recent activity" count={idleConnectors.length}>
+                  <div className="ih-connectors">{idleConnectors.map(connectorCard)}</div>
+                </Fold>
+              )}
             </>
           )}
         </AsyncState>
@@ -408,21 +417,23 @@ export default function IntegrationHub() {
         </AsyncState>
       </Card>
 
-      <Card title="Event layer — append-only audit stream (not a message bus)"
-        sub="The immutable audit trail across the counterparty, portfolio and origination services, filtered to SYSTEM, ingest and export events. A read-only projection of what already happened — not a live queue or broker.">
-        <AsyncState q={activity} what="integration events">
-          {() => (
-            <DataTable
-              id="ih-event-layer"
-              columns={streamCols}
-              rows={streamRows}
-              rowKey={(e) => `${e._endpoint ?? e.service ?? "?"}-${e.id}`}
-              initialPageSize={25}
-              empty={<EmptyState glyph="≋" title="No integration events yet" sub="Events appear once a connector ingests or an export batch is generated." />}
-            />
-          )}
-        </AsyncState>
-      </Card>
+      <Fold label="Show the event layer — append-only audit stream" count={activity.data ? streamRows.length : null}>
+        <Card title="Event layer — append-only audit stream (not a message bus)"
+          sub="The immutable audit trail across the counterparty, portfolio and origination services, filtered to SYSTEM, ingest and export events. A read-only projection of what already happened — not a live queue or broker.">
+          <AsyncState q={activity} what="integration events">
+            {() => (
+              <DataTable
+                id="ih-event-layer"
+                columns={streamCols}
+                rows={streamRows}
+                rowKey={(e) => `${e._endpoint ?? e.service ?? "?"}-${e.id}`}
+                initialPageSize={25}
+                empty={<EmptyState glyph="≋" title="No integration events yet" sub="Events appear once a connector ingests or an export batch is generated." />}
+              />
+            )}
+          </AsyncState>
+        </Card>
+      </Fold>
     </div>
   );
 }

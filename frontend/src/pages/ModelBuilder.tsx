@@ -46,7 +46,7 @@ import {
 import { useApp } from "../app-context";
 import {
   AiBadge, AsyncState, Badge, Button, Card, CodeSelect, type Col, DataTable, DegradedNotice, DeterministicBadge,
-  EmptyState, Field, HumanBadge, InfoDot, LoadingState, NavLink, Notice, PageHeader, Panel, PendingApprovals,
+  EmptyState, Field, Fold, HumanBadge, InfoDot, LoadingState, NavLink, Notice, PageHeader, Panel, PendingApprovals,
   Select, type SelectOption, StatusChip, TableScroll, Tabs, plainText, useAction, useAsync,
 } from "../ui";
 import { ADVANCED_RAW_TAB, JsonDiff, NumberInput, PayloadView, RationaleBox } from "../config-forms";
@@ -1094,37 +1094,44 @@ export default function ModelBuilder() {
         />
       </Card>
 
-      <Card title="Model repository"
-        sub="Every authored definition — selector, version, maker-checker state and, derived, WHERE it actually resolves. An ACTIVE model a more specific model shadows is authored but inert. The declared scale is recorded and shown; no engine reads it."
-        right={<DeterministicBadge label="DERIVED · READ-ONLY" />}>
-        <DataTable id="modelbuilder-repository" columns={repoCols} rows={(repo.data ?? []) as ModelRepositoryRow[]}
-          rowKey={(r) => String(r.id)} loading={repo.loading} error={repo.error}
-          empty={<EmptyState title="No models yet" sub="Author one below." />} />
-      </Card>
-
+      {/* The definitions (with Clone / edit, the way into the editor) lead; the derived repository view and the
+          resolve tester are one click away under the list they describe. */}
       <Card title="Model definitions" sub={active.data ? `${active.data.length} active` : undefined}>
         <DataTable id="modelbuilder-active" columns={activeCols} rows={active.data ?? []}
           rowKey={(r: any) => String(r.id)} loading={active.loading} error={active.error} initialPageSize={10}
           empty={<EmptyState title="No models yet" sub="Author one below." />} />
-      </Card>
 
-      <Card title="Resolve tester" sub="Which model would a deal with this profile get? The most-specific selector wins.">
-        <div className="form-grid">
-          <Field label="Jurisdiction">
-            <Select value={tester.jurisdiction} onChange={(v) => setTester({ ...tester, jurisdiction: v })}
-              options={jurisdictionOptions} placeholder="(any)" autoSingle={false} />
-          </Field>
-          <Field label="Sector">
-            <CodeSelect domain="SECTOR" value={tester.sector} onChange={(v) => setTester({ ...tester, sector: v })}
-              placeholder="(any)" applyMasterDefault={false} autoSingle={false} />
-          </Field>
-          <Field label="Segment">
-            <CodeSelect domain="SEGMENT" value={tester.segment} onChange={(v) => setTester({ ...tester, segment: v })}
-              placeholder="(any)" applyMasterDefault={false} autoSingle={false} />
-          </Field>
-        </div>
-        <Button kind="subtle" onClick={() => (testQ === tester ? resolved.reload() : setTestQ(tester))}>Resolve</Button>
-        <div className="mt-8">
+        <Fold label="Show the model repository — where each model resolves" count={repo.data ? repo.data.length : null}>
+          <div className="flexbetween">
+            <p className="muted small mb-0">
+              Every authored definition — selector, version, maker-checker state and, derived, WHERE it actually
+              resolves. An ACTIVE model a more specific model shadows is authored but inert. The declared scale is
+              recorded and shown; no engine reads it.
+            </p>
+            <DeterministicBadge label="DERIVED · READ-ONLY" />
+          </div>
+          <DataTable id="modelbuilder-repository" columns={repoCols} rows={(repo.data ?? []) as ModelRepositoryRow[]}
+            rowKey={(r) => String(r.id)} loading={repo.loading} error={repo.error}
+            empty={<EmptyState title="No models yet" sub="Author one below." />} />
+        </Fold>
+
+        <Fold label="Show the resolve tester">
+          <p className="muted small mb-0">Which model would a deal with this profile get? The most-specific selector wins.</p>
+          <div className="form-grid">
+            <Field label="Jurisdiction">
+              <Select value={tester.jurisdiction} onChange={(v) => setTester({ ...tester, jurisdiction: v })}
+                options={jurisdictionOptions} placeholder="(any)" autoSingle={false} />
+            </Field>
+            <Field label="Sector">
+              <CodeSelect domain="SECTOR" value={tester.sector} onChange={(v) => setTester({ ...tester, sector: v })}
+                placeholder="(any)" applyMasterDefault={false} autoSingle={false} />
+            </Field>
+            <Field label="Segment">
+              <CodeSelect domain="SEGMENT" value={tester.segment} onChange={(v) => setTester({ ...tester, segment: v })}
+                placeholder="(any)" applyMasterDefault={false} autoSingle={false} />
+            </Field>
+          </div>
+          <div><Button kind="subtle" onClick={() => (testQ === tester ? resolved.reload() : setTestQ(tester))}>Resolve</Button></div>
           <AsyncState q={resolved} what="the resolved model" notFoundIsEmpty
             empty={{ title: "No model resolves for this profile", sub: "Author one below, or widen the profile." }}>
             {(r: any) => (
@@ -1134,11 +1141,11 @@ export default function ModelBuilder() {
               </p>
             )}
           </AsyncState>
-        </div>
+        </Fold>
       </Card>
 
       <Card id="mb-author" title="Author / edit a model definition"
-        sub="A structured editor over the definition payload; the Advanced · raw JSON tab stays available for anything the form does not model. Submit goes through maker-checker."
+        sub="A structured editor over the definition payload; anything the form does not model is on the Advanced · raw JSON tab."
         right={isEdit
           ? <StatusChip tone="warn" label={`EDIT · SUPERSEDES v${activeMatch.version}`} />
           : <HumanBadge label="MAKER-CHECKER" />}>
@@ -1154,9 +1161,6 @@ export default function ModelBuilder() {
 
         <Tabs tabs={[{ key: "form", label: "Form" }, { key: "raw", label: ADVANCED_RAW_TAB }]} active={mode}
           onChange={(k) => { if (k !== mode) (k === "form" ? toForm() : toRaw()); }} />
-        <p className="muted small mt-4">
-          {mode === "form" ? "Structured — sections and parameters." : "Hand-edit the full payload."}
-        </p>
 
         {mode === "form" ? (
           <div>
@@ -1257,10 +1261,10 @@ export default function ModelBuilder() {
         </Panel>
 
         {isEdit && current.ok && (
-          <Panel title="What changes on approval">
-            <p className="muted small">The component-level diff a checker will read, over the active version of this record.</p>
+          <Fold label="Show what changes on approval">
+            <p className="muted small mb-0">The component-level diff a checker will read, over the active version of this record.</p>
             <ModelChangeTable id="modelbuilder-edit-diff" before={activeMatch.payload} after={current.value} />
-          </Panel>
+          </Fold>
         )}
 
         <RationaleBox value={rationale} onChange={setRationale} show={attempted} required={isEdit}

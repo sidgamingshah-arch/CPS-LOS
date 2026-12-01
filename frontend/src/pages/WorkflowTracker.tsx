@@ -18,7 +18,7 @@ import { useApp } from "../app-context";
 import { isOpsRole } from "../authz";
 import { CommitteeGateChip } from "../governed";
 import {
-  ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge, GateButton, HumanBadge,
+  ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge, Fold, GateButton, HumanBadge,
   NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal, StatGrid, StatusChip, Tabs, useAction, useAsync,
   useFocus,
 } from "../ui";
@@ -225,11 +225,14 @@ function Lifecycle({ reference, focusStage }: { reference: string; focusStage?: 
               </StatGrid>
             </Card>
 
-            <Card title="Transitions" right={<DeterministicBadge label="APPEND-ONLY" />}>
-              <DataTable id="wf.transitions" columns={transitionCols} rows={v.transitions ?? []} rowKey={(t) => String(t.id)}
-                initialSort={{ key: "occurredAt", dir: "desc" }} initialPageSize={10}
-                empty={<Notice kind="info">No transition recorded yet.</Notice>} />
-            </Card>
+            {/* The lifecycle's history: one line under the stages it explains. */}
+            <Fold label="Show the transition history" count={(v.transitions ?? []).length}>
+              <Card title="Transitions" right={<DeterministicBadge label="APPEND-ONLY" />}>
+                <DataTable id="wf.transitions" columns={transitionCols} rows={v.transitions ?? []} rowKey={(t) => String(t.id)}
+                  initialSort={{ key: "occurredAt", dir: "desc" }} initialPageSize={10}
+                  empty={<Notice kind="info">No transition recorded yet.</Notice>} />
+              </Card>
+            </Fold>
           </>
         );
       }}
@@ -266,7 +269,7 @@ function SlaBreaches() {
     },
   ];
 
-  return (
+  const card = (
     <Card title="SLA breaches" right={<span className="badge neutral nowrap">{all.length} open</span>}>
       <p className="muted small mb-8">Stages past their SLA due time across the book. The sweep runs every 5 minutes; a deal opens its stage here.</p>
       {ref && (
@@ -285,6 +288,16 @@ function SlaBreaches() {
         </AsyncState>
       </div>
     </Card>
+  );
+  // With no deal chosen the book's breaches ARE the screen (each opens a deal at its stage). With a deal open, its
+  // lifecycle leads and the book-wide list is one line under it — open on its own when this deal has a breach of its
+  // own or the read failed.
+  if (!ref) return card;
+  return (
+    <Fold label="Show the SLA breaches across the book" count={breaches.data ? all.length : null}
+      defaultOpen={!!breaches.error || mine.length > 0}>
+      {card}
+    </Fold>
   );
 }
 

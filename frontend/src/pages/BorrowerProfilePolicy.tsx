@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { config, masters } from "../api";
 import { useApp } from "../app-context";
 import {
-  AsyncState, Badge, Button, Card, CodeSelect, DataTable, DeterministicBadge, Field, GateButton, HumanBadge,
+  AsyncState, Badge, Button, Card, CodeSelect, DataTable, DeterministicBadge, Field, Fold, GateButton, HumanBadge,
   NavLink, Notice, PageHeader, Panel, PendingApprovals, RefusalNotice, Select, StatusChip, TableScroll, Tabs,
   useAction, useAsync,
 } from "../ui";
@@ -359,29 +359,31 @@ export default function BorrowerProfilePolicy() {
         </div>
       </Card>
 
-      {/* -------- live preview -------- */}
-      <Card title="Preview" sub="What this policy does to each borrower-profile tab.">
-        <div className="grid cols-2">
-          {PROFILE_TAB_DEFS.map((t) => {
-            const fields = PROFILE_POLICY_FIELDS[t.key] || [];
-            const mand = fields.filter((f) => effective(get(t.key, f.key), f.key).mandatory);
-            const hid = fields.filter((f) => effective(get(t.key, f.key), f.key).hidden);
-            return (
-              <Panel key={t.key} title={t.label}
-                right={<span className="row gap-6"><Badge kind="info">{mand.length} req</Badge><Badge kind="info">{hid.length} hidden</Badge></span>}>
-                {mand.length === 0 && hid.length === 0 ? (
-                  <div className="muted small">No overrides — all fields visible and optional.</div>
-                ) : (
-                  <div className="chip-row">
-                    {mand.map((f) => <Badge key={`m-${f.key}`} kind="warn">* {f.label}</Badge>)}
-                    {hid.map((f) => <Badge key={`h-${f.key}`}>⦸ {f.label}</Badge>)}
-                  </div>
-                )}
-              </Panel>
-            );
-          })}
-        </div>
-      </Card>
+      {/* -------- live preview (the tab labels above already carry each tab's count) -------- */}
+      <Fold label="Show what this policy does to each borrower-profile tab">
+        <Card title="Preview">
+          <div className="grid cols-2">
+            {PROFILE_TAB_DEFS.map((t) => {
+              const fields = PROFILE_POLICY_FIELDS[t.key] || [];
+              const mand = fields.filter((f) => effective(get(t.key, f.key), f.key).mandatory);
+              const hid = fields.filter((f) => effective(get(t.key, f.key), f.key).hidden);
+              return (
+                <Panel key={t.key} title={t.label}
+                  right={<span className="row gap-6"><Badge kind="info">{mand.length} req</Badge><Badge kind="info">{hid.length} hidden</Badge></span>}>
+                  {mand.length === 0 && hid.length === 0 ? (
+                    <div className="muted small">No overrides — all fields visible and optional.</div>
+                  ) : (
+                    <div className="chip-row">
+                      {mand.map((f) => <Badge key={`m-${f.key}`} kind="warn">* {f.label}</Badge>)}
+                      {hid.map((f) => <Badge key={`h-${f.key}`}>⦸ {f.label}</Badge>)}
+                    </div>
+                  )}
+                </Panel>
+              );
+            })}
+          </div>
+        </Card>
+      </Fold>
     </div>
   );
 }

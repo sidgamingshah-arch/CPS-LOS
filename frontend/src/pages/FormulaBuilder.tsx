@@ -37,7 +37,7 @@ import {
 import { useApp } from "../app-context";
 import {
   Badge, Button, Card, type Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState, EntityPicker,
-  type EntityPickerItem, ErrorState, Field, GovFlow, HumanBadge, LoadingState, NavLink, Notice, PageHeader, Panel,
+  type EntityPickerItem, ErrorState, Field, Fold, GovFlow, HumanBadge, LoadingState, NavLink, Notice, PageHeader, Panel,
   PendingApprovals, Select, StatusChip, Tabs, useAction, useAsync, useDeal, useDeals,
 } from "../ui";
 import { ADVANCED_RAW_TAB, JsonDiff, PayloadView, RationaleBox } from "../config-forms";
@@ -1144,95 +1144,99 @@ export default function FormulaBuilder() {
           empty={<EmptyState title="No templates" sub="Author one below." />} />
       </Card>
 
-      <Card title="Dry run" sub="Evaluate this template against a real deal's period — a preview, never persisted."
-        right={<DeterministicBadge label="DRY RUN · COMPUTED IN BROWSER · NOT PERSISTED" />}>
-        <div className="form-grid">
-          <Field label="Deal" hint="the active deal; its confirmed or draft spread values feed the preview">
-            <EntityPicker items={dealItems} value={dryRef ?? null} onChange={(id) => setDryRef(id)}
-              loading={dealsLoading && deals.length === 0} recentIds={recentDeals} placeholder="Select a deal"
-              ariaLabel="Dry-run deal" />
-          </Field>
-          <Field label="Period">
-            <Select value={String(periodIdx)} onChange={(v) => setPeriodIdx(Number(v))}
-              placeholder={periods.length === 0 ? "— no spread —" : undefined} autoSingle={false}
-              disabled={periods.length === 0}
-              options={periods.map((p: any, i: number) => ({ code: String(i), label: p.label || `P${i + 1}` }))} />
-          </Field>
-        </div>
-        {dealsError && <DegradedNotice source="Deal list" error={dealsError}>the picker cannot list deals</DegradedNotice>}
-        {dryRef && (
-          <div className="row small mb-8">
-            {analysis.data && (analysis.data.spreadConfirmed
-              ? <StatusChip tone="ok" label="SPREAD CONFIRMED" />
-              : <StatusChip tone="warn" label="SPREAD NOT CONFIRMED" />)}
-            <NavLink to="spreading" kind="chip">Financial Spreading for <span className="ref">{dryRef}</span> →</NavLink>
-            <NavLink to="workspace" kind="chip">Deal Workspace</NavLink>
+      {/* The dry run is a preview of the template being authored: one line until it is wanted, open on its own when
+          a deal is already active (its values then also show inline in the editor below). */}
+      <Fold label="Show the dry run against a deal's spread" defaultOpen={!!dryRef}>
+        <Card title="Dry run" sub="Evaluate this template against a real deal's period — a preview, never persisted."
+          right={<DeterministicBadge label="DRY RUN · COMPUTED IN BROWSER · NOT PERSISTED" />}>
+          <div className="form-grid">
+            <Field label="Deal" hint="the active deal; its confirmed or draft spread values feed the preview">
+              <EntityPicker items={dealItems} value={dryRef ?? null} onChange={(id) => setDryRef(id)}
+                loading={dealsLoading && deals.length === 0} recentIds={recentDeals} placeholder="Select a deal"
+                ariaLabel="Dry-run deal" />
+            </Field>
+            <Field label="Period">
+              <Select value={String(periodIdx)} onChange={(v) => setPeriodIdx(Number(v))}
+                placeholder={periods.length === 0 ? "— no spread —" : undefined} autoSingle={false}
+                disabled={periods.length === 0}
+                options={periods.map((p: any, i: number) => ({ code: String(i), label: p.label || `P${i + 1}` }))} />
+            </Field>
           </div>
-        )}
-        {!dryRef
-          ? <EmptyState title="No deal selected" sub="Pick a deal to evaluate this template against its spread." />
-          : analysis.loading && !analysis.data
-            ? <LoadingState label="Loading the deal's spread" rows={2} />
-            : analysis.error
-              ? <ErrorState what="the deal's spread" error={analysis.error} status={analysis.errorStatus} onRetry={analysis.reload} />
-              : periods.length === 0
-                ? (
-                  <EmptyState title="This deal has no spread yet"
-                    sub="Spread it first, or pick another deal."
-                    action={<NavLink to="spreading" kind="button">Open Financial Spreading</NavLink>} />
-                )
-                : !current.ok
+          {dealsError && <DegradedNotice source="Deal list" error={dealsError}>the picker cannot list deals</DegradedNotice>}
+          {dryRef && (
+            <div className="row small mb-8">
+              {analysis.data && (analysis.data.spreadConfirmed
+                ? <StatusChip tone="ok" label="SPREAD CONFIRMED" />
+                : <StatusChip tone="warn" label="SPREAD NOT CONFIRMED" />)}
+              <NavLink to="spreading" kind="chip">Financial Spreading for <span className="ref">{dryRef}</span> →</NavLink>
+              <NavLink to="workspace" kind="chip">Deal Workspace</NavLink>
+            </div>
+          )}
+          {!dryRef
+            ? <EmptyState title="No deal selected" sub="Pick a deal to evaluate this template against its spread." />
+            : analysis.loading && !analysis.data
+              ? <LoadingState label="Loading the deal's spread" rows={2} />
+              : analysis.error
+                ? <ErrorState what="the deal's spread" error={analysis.error} status={analysis.errorStatus} onRetry={analysis.reload} />
+                : periods.length === 0
                   ? (
-                    <p className="muted small">
-                      The raw JSON does not parse, so there is no template to evaluate — a stale figure
-                      is never shown here.
-                    </p>
+                    <EmptyState title="This deal has no spread yet"
+                      sub="Spread it first, or pick another deal."
+                      action={<NavLink to="spreading" kind="button">Open Financial Spreading</NavLink>} />
                   )
-                  : period && (
-                    <>
-                      <p className="small mt-8">
-                        {Object.keys(previewBase).length} chart value(s) resolved from{" "}
-                        <span className="ref">{dryRef}</span> · <b>{period.label}</b>
-                        {analysis.data?.financialTemplate
-                          ? <span className="muted"> · the deal itself resolves <span className="ref">{analysis.data.financialTemplate}</span></span>
-                          : null}
+                  : !current.ok
+                    ? (
+                      <p className="muted small">
+                        The raw JSON does not parse, so there is no template to evaluate — a stale figure
+                        is never shown here.
                       </p>
-                      {manualCandidates.length > 0 && (
-                        <>
-                          <div className="cfgform-list-hint mt-8">
-                            These extra input lines are not on this deal's spread — each resolves to 0
-                            for the dry run unless you supply a value here (preview only; nothing is
-                            written to the deal):
+                    )
+                    : period && (
+                      <>
+                        <p className="small mt-8">
+                          {Object.keys(previewBase).length} chart value(s) resolved from{" "}
+                          <span className="ref">{dryRef}</span> · <b>{period.label}</b>
+                          {analysis.data?.financialTemplate
+                            ? <span className="muted"> · the deal itself resolves <span className="ref">{analysis.data.financialTemplate}</span></span>
+                            : null}
+                        </p>
+                        {manualCandidates.length > 0 && (
+                          <>
+                            <div className="cfgform-list-hint mt-8">
+                              These extra input lines are not on this deal's spread — each resolves to 0
+                              for the dry run unless you supply a value here (preview only; nothing is
+                              written to the deal):
+                            </div>
+                            <div className="cfgform-inline-row">
+                              {manualCandidates.map((k) => (
+                                <span key={k} className="cfgform-inline-row">
+                                  <span className="cfgform-inline-tag">{k}</span>
+                                  <input className="cfgform-inline-num mono" type="number" value={manualInputs[k] ?? ""}
+                                    aria-label={`Dry-run value for ${k}`} placeholder="0"
+                                    onChange={(e) => setManualInputs((m) => ({ ...m, [k]: e.target.value }))} />
+                                </span>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                        {dryRows.length > 0 && (
+                          <div className="mt-12">
+                            <DataTable id="formulabuilder-dryrun" minimal={dryRows.length <= 12} columns={dryCols}
+                              rows={dryRows} rowKey={(r) => `${r.kind}-${r.key}`} />
                           </div>
-                          <div className="cfgform-inline-row">
-                            {manualCandidates.map((k) => (
-                              <span key={k} className="cfgform-inline-row">
-                                <span className="cfgform-inline-tag">{k}</span>
-                                <input className="cfgform-inline-num mono" type="number" value={manualInputs[k] ?? ""}
-                                  aria-label={`Dry-run value for ${k}`} placeholder="0"
-                                  onChange={(e) => setManualInputs((m) => ({ ...m, [k]: e.target.value }))} />
-                              </span>
-                            ))}
-                          </div>
-                        </>
-                      )}
-                      {dryRows.length > 0 && (
-                        <div className="mt-12">
-                          <DataTable id="formulabuilder-dryrun" minimal={dryRows.length <= 12} columns={dryCols}
-                            rows={dryRows} rowKey={(r) => `${r.kind}-${r.key}`} />
+                        )}
+                        <div className="cfgform-mb-note">
+                          Derived lines are evaluated in DEPENDENCY order (the order the spreading engine
+                          uses), then ratios over the resulting values — so a ratio may reference a
+                          derived line but never another ratio.
                         </div>
-                      )}
-                      <div className="cfgform-mb-note">
-                        Derived lines are evaluated in DEPENDENCY order (the order the spreading engine
-                        uses), then ratios over the resulting values — so a ratio may reference a
-                        derived line but never another ratio.
-                      </div>
-                    </>
-                  )}
-      </Card>
+                      </>
+                    )}
+        </Card>
+      </Fold>
 
       <Card id="fb-author" title="Author / edit a FINANCIAL_TEMPLATE"
-        sub="A structured editor over the template payload; the Advanced · raw JSON tab stays available for anything the form does not model. Submit goes through maker-checker."
+        sub="A structured editor over the template payload; anything the form does not model is on the Advanced · raw JSON tab."
         right={isEdit
           ? <StatusChip tone="warn" label={`EDIT · SUPERSEDES v${activeMatch.version}`} />
           : <HumanBadge label="MAKER-CHECKER" />}>
@@ -1249,11 +1253,9 @@ export default function FormulaBuilder() {
 
         <Tabs tabs={[{ key: "form", label: "Form" }, { key: "raw", label: ADVANCED_RAW_TAB }]} active={mode}
           onChange={(k) => { if (k !== mode) (k === "form" ? toForm() : toRaw()); }} />
-        <p className="muted small mt-4">
-          {mode === "form"
-            ? "Structured — lines, formulas, live validation and dry run."
-            : "Hand-edit the full payload (the extraction map and any key the form does not model live here)."}
-        </p>
+        {mode === "raw" && (
+          <p className="muted small mt-4">Hand-edit the full payload (the extraction map and any key the form does not model live here).</p>
+        )}
 
         {mode === "form" ? (
           <>
@@ -1307,15 +1309,17 @@ export default function FormulaBuilder() {
               previewLabel="dry-run value for the selected deal / period"
               addLabel="+ Ratio" />
 
-            <div className="cfgform-mb-note">
-              Grammar: <span className="mono">+ − * / ^</span>, parentheses, a leading sign, decimal
-              literals, comparisons (<span className="mono">&gt; &gt;= &lt; &lt;= == !=</span>, each
-              yielding 1 or 0) and{" "}
-              <span className="mono">{FUNCTION_SIGNATURES.join(" · ")}</span>. Division by ~0 is 0
-              (never an error), an unresolved reference is 0 — which is exactly why an unknown
-              identifier is rejected at authoring time. There are no cell/range references, no
-              lookups and no error values: this is a governed formula language, not a spreadsheet.
-            </div>
+            <Fold label="Show the formula grammar" className="mb-8">
+              <div className="cfgform-mb-note">
+                Grammar: <span className="mono">+ − * / ^</span>, parentheses, a leading sign, decimal
+                literals, comparisons (<span className="mono">&gt; &gt;= &lt; &lt;= == !=</span>, each
+                yielding 1 or 0) and{" "}
+                <span className="mono">{FUNCTION_SIGNATURES.join(" · ")}</span>. Division by ~0 is 0
+                (never an error), an unresolved reference is 0 — which is exactly why an unknown
+                identifier is rejected at authoring time. There are no cell/range references, no
+                lookups and no error values: this is a governed formula language, not a spreadsheet.
+              </div>
+            </Fold>
           </>
         ) : (
           <div data-raw-json-editor="financial-template">
@@ -1356,10 +1360,10 @@ export default function FormulaBuilder() {
         </Panel>
 
         {isEdit && current.ok && (
-          <Panel title="Diff vs active version">
-            <p className="muted small">What this submission changes on approval.</p>
+          <Fold label="Show the diff vs the active version">
+            <p className="muted small mb-0">What this submission changes on approval.</p>
             <JsonDiff before={activeMatch.payload} after={current.value} />
-          </Panel>
+          </Fold>
         )}
 
         <RationaleBox value={rationale} onChange={setRationale} show={attempted} required={isEdit}

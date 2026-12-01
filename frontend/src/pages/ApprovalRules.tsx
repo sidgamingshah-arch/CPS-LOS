@@ -21,7 +21,7 @@ import { useApp } from "../app-context";
 import { AUTHORITY_RANK } from "../authz";
 import { useCodes } from "../code-values";
 import {
-  AsyncState, Button, Card, CodeSelect, DegradedNotice, DeterministicBadge, EmptyState, ErrorState, Field, GateButton,
+  AsyncState, Button, Card, CodeSelect, DegradedNotice, DeterministicBadge, EmptyState, ErrorState, Field, Fold, GateButton,
   HumanBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel, PendingApprovals, RefusalNotice, Select, StatusChip,
   ValueView, formatScalar, humanizeKey, plainText, useAction, useAsync,
 } from "../ui";
@@ -536,9 +536,25 @@ export default function ApprovalRules() {
       )}
       {jurs.error && <DegradedNotice source="Jurisdiction profiles" error={jurs.error}>jurisdiction choices are not shown</DegradedNotice>}
 
+      {/* ── pending queue (a different person approves) ── */}
+      <Card title="Pending approval" sub="The pending payload is diffed against the active version it would supersede. The maker cannot decide their own submission.">
+        <PendingApprovals<any>
+          items={pendingForType} rowKey={(r) => String(r.id)} loading={pending.loading} error={pending.error}
+          reload={reload} title="Scoring-approval policy versions" maker={(r) => r.maker}
+          describe={(r) => ({
+            title: <span className="ref">{r.recordKey}</span>,
+            subtitle: `v${r.version} · ${r.jurisdiction || "all jurisdictions"}`,
+            submittedAt: r.makerAt, rationale: r.comment || undefined,
+          })}
+          renderDiff={(r) => <PendingPolicyDiff rec={r} q={active} />}
+          onApprove={(r, note) => masterDecision.approve(r.id, actor, note).then((x) => { seededFrom.current = null; return x; })}
+          onReject={(r, reason) => masterDecision.reject(r.id, actor, reason)}
+          empty="No scoring-approval policy version is waiting for approval." />
+      </Card>
+
       {/* ── the rule matrix ── */}
       <Card title="Rule matrix · ordered · first-match-wins"
-        sub="Rules are evaluated top to bottom; the FIRST rule whose conditions all hold decides the routing. Reorder with ↑ / ↓. The catch-all default is pinned last. Routing is a gate: it never changes a grade, PD or price."
+        sub="Top to bottom: the FIRST rule whose conditions all hold decides the routing. Reorder with ↑ / ↓; the catch-all default is pinned last. Routing is a gate: it never changes a grade, PD or price."
         right={<Button kind="ghost" onClick={addRule}>+ Add rule</Button>}>
         {active.loading && !active.data ? <LoadingState label="Loading the policy" /> : (
           <>
@@ -577,17 +593,16 @@ export default function ApprovalRules() {
           label={supersedes ? `Change rationale (required — supersedes v${supersedes.version})` : "Rationale (optional for a new record)"} />
 
         {supersedes ? (
-          <Panel title={`Diff vs active v${supersedes.version}`}>
+          <Fold label={`Show the diff vs active v${supersedes.version}`}>
             <JsonDiff before={supersedes.payload} after={builtPayload} />
-          </Panel>
+          </Fold>
         ) : (
           <div className="muted small">New record — nothing active under this key and jurisdiction, so there is no diff.</div>
         )}
 
-        <details className="mt-8">
-          <summary className="muted small">What this policy says, in order ({builtRules.length} rule{builtRules.length === 1 ? "" : "s"} · first match wins)</summary>
-          <div className="mt-8"><RuleSentenceList rules={builtRules} /></div>
-        </details>
+        <Fold label={`Show what this policy says, in order (${builtRules.length} rule${builtRules.length === 1 ? "" : "s"} · first match wins)`}>
+          <RuleSentenceList rules={builtRules} />
+        </Fold>
 
         {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule="MAKER ≠ CHECKER" />}
         <div className="btnrow mt-12">
@@ -597,24 +612,10 @@ export default function ApprovalRules() {
         </div>
       </Card>
 
-      {/* ── pending queue (a different person approves) ── */}
-      <Card title="Pending approval" sub="The pending payload is diffed against the active version it would supersede. The maker cannot decide their own submission.">
-        <PendingApprovals<any>
-          items={pendingForType} rowKey={(r) => String(r.id)} loading={pending.loading} error={pending.error}
-          reload={reload} title="Scoring-approval policy versions" maker={(r) => r.maker}
-          describe={(r) => ({
-            title: <span className="ref">{r.recordKey}</span>,
-            subtitle: `v${r.version} · ${r.jurisdiction || "all jurisdictions"}`,
-            submittedAt: r.makerAt, rationale: r.comment || undefined,
-          })}
-          renderDiff={(r) => <PendingPolicyDiff rec={r} q={active} />}
-          onApprove={(r, note) => masterDecision.approve(r.id, actor, note).then((x) => { seededFrom.current = null; return x; })}
-          onReject={(r, reason) => masterDecision.reject(r.id, actor, reason)}
-          empty="No scoring-approval policy version is waiting for approval." />
-      </Card>
-
-      {/* ── simulate routing ── */}
-      <SimulatePanel vocab={vocab} jurOptions={jurOptions} />
+      {/* ── simulate routing (a read-only what-if over the ACTIVE policy) ── */}
+      <Fold label="Show the routing simulator">
+        <SimulatePanel vocab={vocab} jurOptions={jurOptions} />
+      </Fold>
     </div>
   );
 }
