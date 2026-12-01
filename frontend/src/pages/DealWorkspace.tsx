@@ -17,7 +17,7 @@ import { dealModuleRoute, dealScreens } from "../screens";
 import { CommitteeGateChip, RatingValidityChip, ReRateBanner } from "../governed";
 import {
   AiBadge, AsyncState, Badge, Button, Card, CodeSelect, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame,
-  Field, GateButton, GovFlow, GradeBadge, HumanBadge, InfoDot, KeyValue, Modal, MultiFileInput, NavLink, Notice, Panel,
+  Field, Fold, GateButton, GovFlow, GradeBadge, HumanBadge, InfoDot, KeyValue, Modal, MultiFileInput, NavLink, Notice, Panel,
   ProvenanceBadge, RefusalNotice, Select, SimChip, Stat, StatGrid, StatusChip, TableScroll, Unchanged,
   PageHeader, humanizeKey, provenanceFromActor, useAction, useAiCapability, useAsync, useFocus,
   type AsyncResult, type Col, type MultiFileStatus,
@@ -102,9 +102,12 @@ const WS_SECTIONS: { id: string; label: string }[] = [
   { id: "ws-booking", label: "Book & monitor" },
   { id: "ws-collections", label: "Collections" },
 ];
-/** focus `section:<name>[:<id>]` → anchor. `monitor` is the EWS disposition inside Book & monitor. */
+/**
+ * focus `section:<name>[:<id>]` → anchor. `monitor` is the EWS disposition inside Book & monitor; `modules` opens the
+ * Lifecycle card's folded module list.
+ */
 const FOCUS_SECTION: Record<string, string> = {
-  facilities: "ws-facilities", collateral: "ws-collateral", documents: "ws-documents", spreading: "ws-spreading",
+  modules: "ws-lifecycle", facilities: "ws-facilities", collateral: "ws-collateral", documents: "ws-documents", spreading: "ws-spreading",
   rating: "ws-rating", capital: "ws-capital", pricing: "ws-pricing", approval: "ws-approval",
   covenants: "ws-covenants", proposal: "ws-proposal", booking: "ws-booking", monitor: "ws-booking",
   collections: "ws-collections",
@@ -252,8 +255,10 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
         ? <CaseHeaderRefresh reference={reference} refreshKey={caseKey} />
         : <CaseHeaderCard reference={reference} deal={a} refreshKey={caseKey} wf={wfView} />}
 
-      <LifecycleCard reference={reference} counterpartyRef={a.counterpartyRef} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction}
-        framed={framed} />
+      <section id="ws-lifecycle" className="ws-anchor">
+        <LifecycleCard reference={reference} counterpartyRef={a.counterpartyRef} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction}
+          framed={framed} modulesFocused={focusName === "modules"} />
+      </section>
 
       <nav className="ws-jumpbar" aria-label="Deal sections">
         {WS_SECTIONS.map((s) => (
@@ -286,15 +291,13 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
       </section>
 
       <section id="ws-rating" className="ws-anchor">
-        <RatingCard reference={reference} deal={a} summary={summary} onChange={reload}
+        <RatingCard reference={reference} deal={a} summary={summary} onChange={reload} capital={capital}
           latestDecision={dec.loading || dec.error ? undefined : dec.data ?? null} />
       </section>
 
       <section id="ws-capital" className="ws-anchor">
         <CapitalCard reference={reference} deal={a} rating={rating} capital={capital} onChange={reload} />
       </section>
-
-      {rating && <WhyThisRatingCard reference={reference} rating={rating} capital={capital} />}
 
       <section id="ws-pricing" className="ws-anchor">
         <PricingCard reference={reference} deal={a} capital={capital} pricing={pricing} onChange={reload} />
@@ -313,7 +316,7 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
       </section>
 
       <section id="ws-proposal" className="ws-anchor">
-        <ProposalCard reference={reference} deal={a} />
+        <ProposalCard reference={reference} deal={a} focused={focusName === "proposal"} />
       </section>
 
       <RarocCard reference={reference} deal={a} />
@@ -326,9 +329,11 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
         <CollectionsCard reference={reference} deal={a} facilities={facs.data ?? []} focusCaseId={focusIdFor("collections")} focusSeq={focusSeq} />
       </section>
 
-      <Card title="Ask Credit Intel about this deal" sub="Scoped to your role, grounded in this deal's data, non-binding.">
-        <CopilotPanel reference={reference} compact />
-      </Card>
+      <Fold label="Show Credit Intel for this deal">
+        <Card title="Ask Credit Intel about this deal" sub="Scoped to your role, grounded in this deal's data, non-binding.">
+          <CopilotPanel reference={reference} compact />
+        </Card>
+      </Fold>
     </>
   );
 }
@@ -510,11 +515,13 @@ function CaseHeaderCard({ reference, deal, refreshKey, wf }: {
 
 /* ------------------------------------------------------------------ lifecycle */
 
-function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAction, framed }: {
+function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAction, framed, modulesFocused }: {
   reference: string; counterpartyRef?: string | null; wf: AsyncResult<WorkflowView | null>; steps: { k: string; done: boolean }[];
   nextStep?: string; nextAction?: { label: string; anchor: string };
   /** Inside the case frame: the frame's stage bar and Next action replace the pill strip and its "Next" button. */
   framed?: boolean;
+  /** `?focus=section:modules` — the folded module list opens. */
+  modulesFocused?: boolean;
 }) {
   const inst = wf.data?.instance;
   // LIFECYCLE-PLAN §6.2: the engine's stages are shown only while the tracker follows the deal's evidence.
@@ -528,6 +535,9 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
   const groups = useMemo(() => dealScreens()
     .map((g) => ({ ...g, items: g.items.filter((m) => canOpen(m.key, app)) }))
     .filter((g) => g.items.length > 0), [app.aiEnabled, app.workspace]);
+  const moduleCount = groups.reduce((n, g) => n + g.items.length, 0);
+  // The case's stage status is the stepper / stage hubs and its navigation the stage tabs and All screens: the engine's
+  // per-stage verdicts and the module list stay on the case file, folded (each still one click away).
   return (
     <Card title="Lifecycle">
       {wf.error && <DegradedNotice source="Workflow engine" error={wf.error}>the engine view link opens without a stage</DegradedNotice>}
@@ -545,16 +555,6 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
             ? `The tracker does not follow this deal's evidence${tracker.gapStageKey ? ` (gap at ${tracker.gapStageKey})` : ""}${tracker.gapReason ? ` — ${tracker.gapReason}` : ""}, so its stages are not shown on the case file.`
             : `The tracker's stages are not shown on the case file${tracker ? `: ${tracker.reason}` : ""}.`}</span>}
       </div>
-      {follows && trackerStages.length > 0 && (
-        <div className="ws-tracker-stages row gap-6 mb-8" data-tracker-stages={trackerStages.length}>
-          {trackerStages.map((st) => (
-            <span key={st.stageKey} className="row gap-6" data-stage={st.stageKey} data-stage-status={st.status}>
-              <span className="small">{humanizeKey(st.stageKey)}</span>
-              <StatusChip status={st.status} tone={st.tone} label={st.label} title={st.title} />
-            </span>
-          ))}
-        </div>
-      )}
       {!framed && (
         <div className="pill-steps">
           {steps.map((s) => (
@@ -567,18 +567,33 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
           )}
         </div>
       )}
-      <div className="small muted">Modules for this deal</div>
-      {groups.map((g) => (
-        <div key={g.group} className="ws-links">
-          <span className="ws-links-label">{g.group}</span>
-          {g.items.map((m) => {
-            // §13.3: a counterparty-scoped module (Limits, Collateral Journey) opens on THIS deal's
-            // counterparty, never on whichever counterparty was chosen last.
-            const r = dealModuleRoute(m, { reference, counterpartyRef });
-            return <NavLink key={m.key} to={r.to} deal={r.deal} opts={r.opts} kind="chip">{m.label}</NavLink>;
-          })}
+      {follows && trackerStages.length > 0 && (
+        <Fold label="Show workflow-engine stages" count={trackerStages.length}>
+          <div className="ws-tracker-stages row gap-6" data-tracker-stages={trackerStages.length}>
+            {trackerStages.map((st) => (
+              <span key={st.stageKey} className="row gap-6" data-stage={st.stageKey} data-stage-status={st.status}>
+                <span className="small">{humanizeKey(st.stageKey)}</span>
+                <StatusChip status={st.status} tone={st.tone} label={st.label} title={st.title} />
+              </span>
+            ))}
+          </div>
+        </Fold>
+      )}
+      <Fold label="Show modules for this deal" count={moduleCount} forceOpen={!!modulesFocused}>
+        <div>
+          {groups.map((g) => (
+            <div key={g.group} className="ws-links">
+              <span className="ws-links-label">{g.group}</span>
+              {g.items.map((m) => {
+                // §13.3: a counterparty-scoped module (Limits, Collateral Journey) opens on THIS deal's
+                // counterparty, never on whichever counterparty was chosen last.
+                const r = dealModuleRoute(m, { reference, counterpartyRef });
+                return <NavLink key={m.key} to={r.to} deal={r.deal} opts={r.opts} kind="chip">{m.label}</NavLink>;
+              })}
+            </div>
+          ))}
         </div>
-      ))}
+      </Fold>
     </Card>
   );
 }
@@ -935,6 +950,7 @@ function CollateralIntelBlock({ reference, deal, cols, revals, onChange }: {
   const ccy = (id: number) => colById.get(id)?.currency ?? deal.currency;
   const mdHolding = mdId ? colById.get(Number(mdId)) : undefined;
   const capOff = !aiOn ? "AI capability collateral-intel is switched off — see AI Governance" : null;
+  const revalPending = (revals.data ?? []).some((r) => r.confirmStatus === "PENDING");
 
   const extractCols: Col<any>[] = [
     { key: "collateralType", header: "Type · kind", render: (e) => (
@@ -983,7 +999,7 @@ function CollateralIntelBlock({ reference, deal, cols, revals, onChange }: {
       setFileStatus({ [file.name]: "done" });
       return r;
     } catch (e) { setFileStatus({ [file.name]: "error" }); throw e; }
-  }, { success: "Document stored and extracted — review the candidate below", reload: () => { extractions.reload(); setFiles([]); } });
+  }, { success: "Document stored and extracted — review the extracted candidate", reload: () => { extractions.reload(); setFiles([]); } });
 
   return (
     <Card title="Collateral intelligence"
@@ -992,7 +1008,15 @@ function CollateralIntelBlock({ reference, deal, cols, revals, onChange }: {
         ai="EXTRACTOR READS / FLAGS" aiLabel="MODEL EXTRACTS / FLAGS" engineLabel="PARSER READS / FLAGS" human="HUMAN CONFIRMS"
         note="capital projection untouched" />}>
       {capOff && <Notice kind="info">{capOff}. <NavLink to="governance" opts={{ focus: "capability:collateral-intel" }}>AI Governance</NavLink></Notice>}
-      <div className="stack">
+      <div>
+        <div className="small muted">Extracted candidates</div>
+        <DataTable id="ws-col-extractions" minimal columns={extractCols} rows={extractions.data ?? []} rowKey={(e) => String(e.id)}
+          loading={extractions.loading} error={extractions.error} initialSort={{ key: "id", dir: "desc" }}
+          empty={<span className="muted">No extraction yet.</span>} />
+      </div>
+      {/* The extractor's inputs, the revaluation capture and the market-data binding are tools: folded, each one click
+          away; the revaluations fold opens by itself while a captured revaluation awaits a second human's apply. */}
+      <Fold label="Show extract from a collateral document">
         <div>
           <Field label="Document kind" required>
             <Select value={docKind} onChange={setDocKind} placeholder="Select" autoSingle={false} options={COLLATERAL_DOC_KINDS} />
@@ -1009,18 +1033,13 @@ function CollateralIntelBlock({ reference, deal, cols, revals, onChange }: {
           </Field>
           <GateButton allowed={!capOff && !!docKind && !!docText.trim()} reason={capOff ?? (!docKind ? "Pick the document kind" : null)} busy={act.busy}
             onClick={() => act.run(() => origination.colExtract(reference, { documentKind: docKind, text: docText }, actor), {
-              success: "Collateral extracted — review the candidate below", reload: extractions.reload,
+              success: "Collateral extracted — review the extracted candidate", reload: extractions.reload,
             })}>Extract from text</GateButton>
         </div>
-        <div>
-          <div className="small muted">Extracted candidates</div>
-          <DataTable id="ws-col-extractions" minimal columns={extractCols} rows={extractions.data ?? []} rowKey={(e) => String(e.id)}
-            loading={extractions.loading} error={extractions.error} initialSort={{ key: "id", dir: "desc" }}
-            empty={<span className="muted">No extraction yet.</span>} />
-        </div>
-      </div>
+      </Fold>
 
-      <Panel title="Revaluation" right={<HumanBadge label="SoD · APPLIER ≠ CAPTURER" />}>
+      <Fold label="Show revaluations" count={revals.data?.length ?? null} forceOpen={revalPending}>
+        <div className="row"><HumanBadge label="SoD · APPLIER ≠ CAPTURER" /></div>
         <div className="form-grid">
           <Field label="Collateral">
             <Select value={revalId} onChange={setRevalId} placeholder="Select" autoSingle={false}
@@ -1043,13 +1062,11 @@ function CollateralIntelBlock({ reference, deal, cols, revals, onChange }: {
           },
           success: "Revaluation captured — it awaits a second human", reload: revals.reload,
         })}>Capture revaluation</Button>
-        <div className="mt-8">
-          <RevaluationTable id="ws-revaluations" rows={revals.data ?? []} currencyOf={(r) => ccy(r.collateralId)}
-            loading={revals.loading} error={revals.error} onChange={onChange} />
-        </div>
-      </Panel>
+        <RevaluationTable id="ws-revaluations" rows={revals.data ?? []} currencyOf={(r) => ccy(r.collateralId)}
+          loading={revals.loading} error={revals.error} onChange={onChange} />
+      </Fold>
 
-      <Panel title="Market data">
+      <Fold label="Show market data">
         <div className="form-grid">
           <Field label="Holding">
             <Select value={mdId} onChange={setMdId} placeholder="Select" autoSingle={false}
@@ -1058,10 +1075,10 @@ function CollateralIntelBlock({ reference, deal, cols, revals, onChange }: {
         </div>
         {mdHolding
           ? <MarketDataControls collateralId={mdHolding.id} instrumentRef={mdHolding.instrumentRef} quantity={mdHolding.instrumentQuantity} onChange={onChange} />
-          : <div className="small muted">Pick a holding to bind it to an instrument or pull its latest quote. A pulled quote lands as a PENDING MARKET_DATA revaluation above.</div>}
-      </Panel>
+          : <div className="small muted">Pick a holding to bind it to an instrument or pull its latest quote. A pulled quote lands as a PENDING MARKET_DATA revaluation under Show revaluations.</div>}
+      </Fold>
 
-      <Panel title="Charge-Excel" right={<a className="btn ghost" href={origination.chargeExcelUrl(reference)} target="_blank" rel="noreferrer">Download CSV</a>}>
+      <Panel className="mt-12" title="Charge-Excel" right={<a className="btn ghost" href={origination.chargeExcelUrl(reference)} target="_blank" rel="noreferrer">Download CSV</a>}>
         <div className="small muted">Every collateral with registration, valuation and perfection — the pre-release file for the limit-release checklist.</div>
       </Panel>
       {act.refusal && <RefusalNotice message={act.refusal} />}
@@ -1251,17 +1268,21 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
                   </table>
                 </TableScroll>
               </div>
-              <div>
-                <h4>Ratios &amp; trends</h4>
-                <KeyValue keyPrefix="ratio" items={Object.entries(latest.ratios || {}).map(([k, v]: any) => [
-                  <span title={k}>{ratioLabel(k, tmplLabel[k])}</span>, <RatioFigure code={k} v={v} />])} />
-                {an.trends && Object.keys(an.trends).length > 0 && (
-                  <>
-                    <h4 className="mt-12">YoY</h4>
-                    <KeyValue keyPrefix="yoy" items={Object.entries(an.trends).map(([k, v]: any) => [<span title={k}>{ratioLabel(k)}</span>, <RatioFigure code={k} v={v} />])} />
-                  </>
-                )}
-              </div>
+              <Fold label="Show ratios and trends" count={Object.keys(latest.ratios || {}).length + Object.keys(an.trends || {}).length}>
+                <div className="grid cols-2">
+                  <div>
+                    <h4>Ratios</h4>
+                    <KeyValue keyPrefix="ratio" items={Object.entries(latest.ratios || {}).map(([k, v]: any) => [
+                      <span title={k}>{ratioLabel(k, tmplLabel[k])}</span>, <RatioFigure code={k} v={v} />])} />
+                  </div>
+                  {an.trends && Object.keys(an.trends).length > 0 && (
+                    <div>
+                      <h4>YoY</h4>
+                      <KeyValue keyPrefix="yoy" items={Object.entries(an.trends).map(([k, v]: any) => [<span title={k}>{ratioLabel(k)}</span>, <RatioFigure code={k} v={v} />])} />
+                    </div>
+                  )}
+                </div>
+              </Fold>
             </div>
             {act.refusal && <RefusalNotice message={act.refusal} rule={/adopted the FinExtract/i.test(act.refusal) ? "ADOPTER ≠ CONFIRMER" : check.rule} />}
           </>
@@ -1273,8 +1294,8 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
 
 /* ------------------------------------------------------------------ rating */
 
-function RatingCard({ reference, deal, summary, latestDecision, onChange }: {
-  reference: string; deal: any; summary: AsyncResult<any>;
+function RatingCard({ reference, deal, summary, capital, latestDecision, onChange }: {
+  reference: string; deal: any; summary: AsyncResult<any>; capital: any;
   /** The deal's latest credit decision: null when never routed, undefined while unread. */
   latestDecision: any | null | undefined; onChange: () => void;
 }) {
@@ -1295,13 +1316,7 @@ function RatingCard({ reference, deal, summary, latestDecision, onChange }: {
     success: (r: any) => { const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers); return w ? `Rating produced — ${w}` : "Rating produced"; },
     reload: onChange,
   });
-  const factorCols: Col<any>[] = [
-    { key: "k", header: "Factor" },
-    { key: "value", header: "Value", align: "right", render: (f) => fmt.num(f.value, 2), value: (f) => f.value },
-    { key: "score", header: "Score", align: "right", render: (f) => fmt.num(f.score, 0), value: (f) => f.score },
-    { key: "contribution", header: "Contribution", align: "right", render: (f) => fmt.num(f.contribution, 1), value: (f) => f.contribution },
-  ];
-  const factors = Object.entries(rating?.scoreBreakdown?.factors ?? {}).map(([k, f]: any) => ({ k, ...f }));
+  const factorCount = Object.keys(rating?.scoreBreakdown?.factors ?? {}).length;
   return (
     <Card title="Risk rating" sub="Scorecard PD / LGD / EAD with per-factor contributions; overrides are notch-limited and logged."
       right={<span className="row gap-6">
@@ -1359,11 +1374,14 @@ function RatingCard({ reference, deal, summary, latestDecision, onChange }: {
                 </div>
                 {act.refusal && <RefusalNotice message={act.refusal} rule={ratingRefusalRule(act.refusal)} />}
               </div>
-              <div>
-                <h4>Factor contributions</h4>
-                <DataTable id="ws-rating-factors" minimal columns={factorCols} rows={factors} rowKey={(f) => f.k}
-                  empty={<span className="muted">The rating carries no factor breakdown.</span>} />
-              </div>
+              {/* The scorecard's own factor breakdown, once (it used to sit here AND in a second "Why this rating" card). */}
+              {factorCount === 0
+                ? <span className="muted">The rating carries no factor breakdown.</span>
+                : (
+                  <Fold label="Show why this rating · factor contributions" count={factorCount}>
+                    <WhyThisRating rating={rating} capital={capital} />
+                  </Fold>
+                )}
             </div>
           </div>
         )}
@@ -1394,6 +1412,17 @@ function explanationWithMoney(text: string, ccy?: string): ReactNode {
   return <>{out}</>;
 }
 
+/** The computation trace in two columns, in its own order (top to bottom, then the second column). */
+function TraceColumns({ items }: { items: Array<[ReactNode, ReactNode]> }) {
+  const half = Math.ceil(items.length / 2);
+  return (
+    <div className="grid cols-2">
+      <KeyValue keyPrefix="trace" items={items.slice(0, half)} />
+      <KeyValue keyPrefix="trace-2" items={items.slice(half)} />
+    </div>
+  );
+}
+
 function CapitalCard({ reference, deal, rating, capital, onChange }: { reference: string; deal: any; rating: any; capital: any; onChange: () => void }) {
   const { actor } = useApp();
   const act = useAction();
@@ -1422,32 +1451,37 @@ function CapitalCard({ reference, deal, rating, capital, onChange }: { reference
               ["DD uplift applied", capital.dueDiligenceUpliftApplied == null ? <span className="muted">—</span> : capital.dueDiligenceUpliftApplied ? "Yes" : "No"],
               ["Rule pack", <span className="mono">{capital.capitalPackCode} v{capital.capitalPackVersion}</span>],
             ]} />
+          </div>
+          <div>
             {expl.error && <DegradedNotice source="Capital explanation" error={expl.error}>the explanation is not shown</DegradedNotice>}
             {expl.data?.explanation && (
               <Notice kind="info" lane="det" laneLabel="TEMPLATE · DETERMINISTIC">{explanationWithMoney(String(expl.data.explanation), ccy)}</Notice>
             )}
-            {act.refusal && <RefusalNotice message={act.refusal} />}
-          </div>
-          <div>
-            <h4>Computation trace</h4>
-            {Object.keys(capital.trace || {}).length === 0 ? <div className="muted">No trace available.</div>
-              : <KeyValue keyPrefix="trace" items={capitalTraceItems(capital.trace, ccy)} />}
           </div>
         </div>
       )}
-      {capital && Array.isArray(capital.trace?.perFacility) && capital.trace.perFacility.length > 0 && (
-        <div className="mt-12">
-          <h4>Per facility</h4>
-          <PerFacilityTable rows={capital.trace.perFacility} ccy={ccy} />
-        </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+      {capital && (
+        <Fold label="Show computation trace">
+          {Object.keys(capital.trace || {}).length === 0 ? <div className="muted">No trace available.</div>
+            : <TraceColumns items={capitalTraceItems(capital.trace, ccy)} />}
+          {Array.isArray(capital.trace?.perFacility) && capital.trace.perFacility.length > 0 && (
+            <div>
+              <h4>Per facility</h4>
+              <PerFacilityTable rows={capital.trace.perFacility} ccy={ccy} />
+            </div>
+          )}
+        </Fold>
       )}
     </Card>
   );
 }
 
-/** "Why this rating" — the scorecard's own factor breakdown and the capital template prose. */
-function WhyThisRatingCard({ reference, rating, capital }: { reference: string; rating: any; capital: any }) {
-  const expl = useAsync<any>(() => (capital ? risk.explainCapital(reference) : Promise.resolve(null)), [reference, capital?.id]);
+/**
+ * "Why this rating" — the scorecard's own factor breakdown, inside the Risk rating card's fold. The capital template
+ * prose it used to repeat is stated once, on the Capital projection card (with its amounts as money).
+ */
+function WhyThisRating({ rating, capital }: { rating: any; capital: any }) {
   const factors: Record<string, any> = rating?.scoreBreakdown?.factors ?? {};
   const ratingFactors: XaiFactor[] = Object.entries(factors).map(([k, f]: [string, any]) => ({
     label: k, value: fmt.num(f.value, 2), subScore: fmt.num(f.score, 0), contribution: fmt.num(f.contribution, 1),
@@ -1459,7 +1493,6 @@ function WhyThisRatingCard({ reference, rating, capital }: { reference: string; 
       subtitle={`Model ${rating.modelGrade ?? "—"} → grade of record ${rating.finalGrade ?? "—"} · PD ${fmt.pct(rating.pd, 2)}`}
       right={<GradeBadge grade={rating.finalGrade} />}
       explanation={{
-        summary: expl.data?.explanation ? <><b>Capital:</b> {expl.data.explanation}</> : undefined,
         factors: ratingFactors,
         factorHeaders: { factor: "Factor", value: "Value", subScore: "Score", contribution: "Contribution" },
         method: methodBits.join(" · "),
@@ -1525,7 +1558,6 @@ function ApprovalCard({ reference, rating, pricing, dec, covs, onChange }: {
         })}>{d ? "Re-route" : "Route for approval"}</GateButton>
       </span>}>
       <div className="row"><CommitteeGateChip reference={reference} /></div>
-      <CovenantsBlock reference={reference} grade={rating?.finalGrade} q={covs} />
       {dec.error && <Notice kind="err" title="Couldn't load the decision">{dec.error}</Notice>}
       {d && (
         <div className="stack mt-12">
@@ -1547,6 +1579,9 @@ function ApprovalCard({ reference, rating, pricing, dec, covs, onChange }: {
         </div>
       )}
       {act.refusal && <RefusalNotice message={act.refusal} />}
+      <Fold label="Show covenants" count={covs.data?.length ?? null}>
+        <CovenantsBlock reference={reference} grade={rating?.finalGrade} q={covs} />
+      </Fold>
     </Card>
   );
 }
@@ -1561,17 +1596,19 @@ function CovenantsBlock({ reference, grade, q }: { reference: string; grade?: st
     { key: "breachSeverity", header: "Severity", render: (c) => <StatusChip status={c.breachSeverity} /> },
   ];
   return (
-    <Panel title="Covenants" right={
-      <GateButton size="sm" kind="subtle" allowed={!!grade} reason={grade ? null : "Rate the deal first — the library suggests by grade"} busy={act.busy}
-        onClick={() => act.run(async () => {
-          const sugg = await decision.suggest(grade!);
-          for (const s of sugg) await decision.addCovenant(reference, s, actor);
-          return sugg.length;
-        }, { success: (n) => `Added ${n} library-suggested covenants`, reload: q.reload })}>+ Add library-suggested covenants</GateButton>}>
+    <>
+      <div className="btnrow">
+        <GateButton size="sm" kind="subtle" allowed={!!grade} reason={grade ? null : "Rate the deal first — the library suggests by grade"} busy={act.busy}
+          onClick={() => act.run(async () => {
+            const sugg = await decision.suggest(grade!);
+            for (const s of sugg) await decision.addCovenant(reference, s, actor);
+            return sugg.length;
+          }, { success: (n) => `Added ${n} library-suggested covenants`, reload: q.reload })}>+ Add library-suggested covenants</GateButton>
+      </div>
       <DataTable id="ws-covenants" minimal columns={cols} rows={q.data ?? []} rowKey={(c) => String(c.id)} loading={q.loading} error={q.error}
         empty={<span className="muted">No covenants yet.</span>} />
       {act.refusal && <RefusalNotice message={act.refusal} />}
-    </Panel>
+    </>
   );
 }
 
@@ -1732,32 +1769,26 @@ function CovenantIntelBlock({ reference, onConfirmed }: { reference: string; onC
       right={<GovFlow modelDrafted={provenanceFromActor(latest?.extractedBy)} ai="EXTRACTS / READS" aiLabel="MODEL EXTRACTS / READS"
         engineLabel="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS" note="never auto-applied to figures" />}>
       {capOff && <Notice kind="info">{capOff}. <NavLink to="governance" opts={{ focus: "capability:covenant-intel" }}>AI Governance</NavLink></Notice>}
+      {/* Each output table leads; the free-text input that feeds it is one click away. */}
       <div className="stack">
-        <div>
-          <Field label="Covenant clauses (free text from the CP)">
-            <textarea rows={4} value={clauseText} onChange={(e) => setClauseText(e.target.value)} placeholder="Paste the covenant clauses as they appear in the CP" />
-          </Field>
-          <GateButton allowed={!capOff && !!clauseText.trim()} reason={capOff} busy={act.busy}
-            onClick={() => act.run(() => decision.covExtract(reference, clauseText, actor), { success: "Covenants extracted — review below", reload: extractions.reload })}>
-            Extract covenants
-          </GateButton>
-        </div>
         <div>
           <div className="small muted">Extracted candidates</div>
           <DataTable id="ws-cov-extractions" minimal columns={extCols} rows={extractions.data ?? []} rowKey={(e) => String(e.id)}
             loading={extractions.loading} error={extractions.error} empty={<span className="muted">None yet.</span>} />
         </div>
+        <Fold label="Show extract covenants from CP text">
+          <div>
+            <Field label="Covenant clauses (free text from the CP)">
+              <textarea rows={4} value={clauseText} onChange={(e) => setClauseText(e.target.value)} placeholder="Paste the covenant clauses as they appear in the CP" />
+            </Field>
+            <GateButton allowed={!capOff && !!clauseText.trim()} reason={capOff} busy={act.busy}
+              onClick={() => act.run(() => decision.covExtract(reference, clauseText, actor), { success: "Covenants extracted — review the extracted candidates", reload: extractions.reload })}>
+              Extract covenants
+            </GateButton>
+          </div>
+        </Fold>
       </div>
       <div className="stack mt-16">
-        <div>
-          <Field label="Compliance certificate (borrower-submitted)">
-            <textarea rows={4} value={certText} onChange={(e) => setCertText(e.target.value)} placeholder="Paste the borrower's compliance certificate" />
-          </Field>
-          <GateButton allowed={!capOff && !!certText.trim()} reason={capOff} busy={act.busy}
-            onClick={() => act.run(() => decision.certAssess(reference, certText, actor), { success: "Certificate assessed — review below", reload: assessments.reload })}>
-            Assess certificate
-          </GateButton>
-        </div>
         <div>
           <div className="small muted">Assessment vs deterministic recompute</div>
           <DataTable id="ws-cert-assessments" minimal columns={assessCols} rows={assessments.data ?? []} rowKey={(a) => String(a.id)}
@@ -1768,6 +1799,17 @@ function CovenantIntelBlock({ reference, onConfirmed }: { reference: string; onC
             </Notice>
           )}
         </div>
+        <Fold label="Show assess a compliance certificate">
+          <div>
+            <Field label="Compliance certificate (borrower-submitted)">
+              <textarea rows={4} value={certText} onChange={(e) => setCertText(e.target.value)} placeholder="Paste the borrower's compliance certificate" />
+            </Field>
+            <GateButton allowed={!capOff && !!certText.trim()} reason={capOff} busy={act.busy}
+              onClick={() => act.run(() => decision.certAssess(reference, certText, actor), { success: "Certificate assessed — review the assessment", reload: assessments.reload })}>
+              Assess certificate
+            </GateButton>
+          </div>
+        </Fold>
       </div>
       {act.refusal && <RefusalNotice message={act.refusal} />}
     </Card>
@@ -1796,7 +1838,7 @@ function CovenantScheduleSummary({ reference }: { reference: string }) {
 
 /* ------------------------------------------------------------------ proposal */
 
-function ProposalCard({ reference, deal }: { reference: string; deal: any }) {
+function ProposalCard({ reference, deal, focused }: { reference: string; deal: any; focused?: boolean }) {
   const { actor } = useApp();
   const act = useAction();
   const latest = useMaybe<any>(() => decision.latestProposal(reference), [reference]);
@@ -1823,17 +1865,20 @@ function ProposalCard({ reference, deal }: { reference: string; deal: any }) {
             <div className="row">
               <Badge kind="neutral">v{x.version}</Badge>
               {x.format && <Badge kind="neutral">CAM · {x.format}</Badge>}
-              <DeterministicBadge label="FIGURES QUOTED · DETERMINISTIC" />
               <span className="small muted">Generated {fmt.dateTime(x.generatedAt)} by <span className="ref">{x.generatedBy}</span></span>
               <NavLink to="creditproposal" deal={reference} kind="chip">Credit Proposal</NavLink>
             </div>
-            <DocumentFrame html={x.html ?? ""} title={`Credit proposal ${reference} v${x.version}`} maxHeight={460} />
-            {Object.keys(x.citations || {}).length > 0 && (
-              <div>
-                <div className="small muted">Citations</div>
-                <ProposalCitations citations={x.citations} />
-              </div>
-            )}
+            {/* The memo itself (and its badge) folded together; the Credit Proposal screen is its full view. */}
+            <Fold label={`Show proposal v${x.version}`} forceOpen={!!focused}>
+              <div className="row"><DeterministicBadge label="FIGURES QUOTED · DETERMINISTIC" /></div>
+              <DocumentFrame html={x.html ?? ""} title={`Credit proposal ${reference} v${x.version}`} maxHeight={460} />
+              {Object.keys(x.citations || {}).length > 0 && (
+                <div>
+                  <div className="small muted">Citations</div>
+                  <ProposalCitations citations={x.citations} />
+                </div>
+              )}
+            </Fold>
           </div>
         )}
       </AsyncState>

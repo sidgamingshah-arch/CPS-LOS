@@ -4,7 +4,7 @@ import { useApp } from "../app-context";
 import { useCodes } from "../code-values";
 import { CollectionsChip } from "../governed";
 import {
-  type AsyncResult, AsyncState, Button, Card, type Col, DataTable, DeterministicBadge, Field, HumanBadge, NavLink, Notice,
+  type AsyncResult, AsyncState, Button, Card, type Col, DataTable, DeterministicBadge, Field, Fold, HumanBadge, NavLink, Notice,
   PageHeader, Panel, Progress, ProvenanceBadge, Select, Stat, StatGrid, StatusChip, SubjectLink, type Tone,
   useAction, useAsync, useCanOpen,
 } from "../ui";
@@ -110,23 +110,25 @@ export default function Dashboard() {
         </AsyncState>
       </Card>
 
-      <div className="grid cols-2">
-        <Card id="dash-staging" title="IFRS 9 / Ind AS 109 staging" sub="Provision by ECL stage (reported = per-jurisdiction policy). Click a stage to list its exposures."
-          right={<DeterministicBadge label="OF RECORD" />}>
-          <AsyncState q={summary} what="ECL staging"
-            isEmpty={(s: any) => Object.keys(s?.byStage || {}).length === 0}
-            empty={{ title: "No exposures booked yet", sub: "Staging appears once a sanctioned deal is booked." }}>
-            {(s: any) => <StagingTable summary={s} t={totalsTruth(s)} onPick={drill && ((st) => drill(`stage:${st}`))} />}
-          </AsyncState>
-        </Card>
-        <OverrideRateCard />
-      </div>
+      <Card id="dash-staging" title="IFRS 9 / Ind AS 109 staging" sub="Provision by ECL stage (reported = per-jurisdiction policy). Click a stage to list its exposures."
+        right={<DeterministicBadge label="OF RECORD" />}>
+        <AsyncState q={summary} what="ECL staging"
+          isEmpty={(s: any) => Object.keys(s?.byStage || {}).length === 0}
+          empty={{ title: "No exposures booked yet", sub: "Staging appears once a sanctioned deal is booked." }}>
+          {(s: any) => <StagingTable summary={s} t={totalsTruth(s)} onPick={drill && ((st) => drill(`stage:${st}`))} />}
+        </AsyncState>
+      </Card>
 
-      <AsyncState q={dash} what="the book analytics">
-        {(d: any) => <AnalyticsCards d={d} drill={drill} scrollTo={scrollTo} />}
-      </AsyncState>
+      {/* What a named human acts on: the signals to disposition and the collections cases. */}
+      <WatchlistCard q={watch} dash={dash} />
 
       <CollectionsBookCard q={book} />
+
+      <ConcentrationCard q={conc} jur={jur} drill={drill} />
+
+      <AsyncState q={dash} what="the book composition">
+        {(d: any) => <CompositionCards d={d} drill={drill} />}
+      </AsyncState>
 
       <Card title="Portfolio-360" sub="Book-level roll-up across every booked exposure."
         right={<span className="row gap-6"><DeterministicBadge />{p360.data && <BookBasisChip t={totalsTruth(p360.data)} />}</span>}>
@@ -147,45 +149,23 @@ export default function Dashboard() {
               <CurrencyBreakdown id="dash-p360-ccy" t={t} counts={p.exposureCountByCurrency}
                 measures={[{ key: "ead", header: "EAD", map: p.eadByCurrency }, { key: "rwa", header: "RWA", map: p.rwaByCurrency }]} />
               <BookWarnings t={t} />
-              <div className="grid cols-2 mt-12">
-                <div>
-                  <h4 className="mb-8">EAD by vintage year</h4>
-                  <DistTable id="dash-p360-vintage" keyHeader="Vintage" map={p.byVintageYear} total={p.totalEad} t={t} byCcy={p.byVintageYearCurrency} />
+              <Fold label="Show EAD by vintage year and exposures by status">
+                <div className="grid cols-2">
+                  <div>
+                    <h4 className="mb-8">EAD by vintage year</h4>
+                    <DistTable id="dash-p360-vintage" keyHeader="Vintage" map={p.byVintageYear} total={p.totalEad} t={t} byCcy={p.byVintageYearCurrency} />
+                  </div>
+                  <div>
+                    <h4 className="mb-8">Exposures by status</h4>
+                    <CountTable id="dash-p360-status" keyHeader="Status" asStatus map={p.byStatus} onPick={drill && ((k) => drill(`status:${k}`))} />
+                  </div>
                 </div>
-                <div>
-                  <h4 className="mb-8">Exposures by status</h4>
-                  <CountTable id="dash-p360-status" keyHeader="Status" asStatus map={p.byStatus} onPick={drill && ((k) => drill(`status:${k}`))} />
-                </div>
-              </div>
+              </Fold>
             </>
             );
           }}
         </AsyncState>
       </Card>
-
-      <ConcentrationCard q={conc} jur={jur} drill={drill} />
-
-      <Card title="Multi-dimensional concentration"
-        sub={multi.data
-          ? `${multi.data.dimensionCount ?? multi.data.dimensions?.length ?? 0} dimensions · ${multi.data.totalBreaches ?? 0} breach(es) · thresholds from the ${jur} CONCENTRATION_LIMITS pack. The full drill-down is on Portfolio MIS.`
-          : "Thresholds from the selected jurisdiction's CONCENTRATION_LIMITS pack."}
-        right={<span className="row gap-6"><DeterministicBadge />{multi.data && <BookBasisChip t={limitTruth(multi.data)} />}</span>}>
-        <AsyncState q={multi} what="multi-dimensional concentration"
-          isEmpty={(m: any) => !m?.dimensions?.length}
-          empty={{ title: jur ? "No exposures booked yet" : "Resolving the jurisdiction…" }}>
-          {(m: any) => (
-            <>
-              <div className="mb-8"><BookBasisLine t={limitTruth(m)} what="Shares and limits" chip={false} /></div>
-              <MultiDimTable dims={m.dimensions} onPick={canMis ? () => nav("mis") : undefined} />
-              <ExcludedExposures t={limitTruth(m)} />
-              <BookWarnings t={limitTruth(m)} />
-              <div className="row mt-12"><NavLink to="mis" kind="chip">Full concentration view on Portfolio MIS</NavLink></div>
-            </>
-          )}
-        </AsyncState>
-      </Card>
-
-      <WatchlistCard q={watch} />
 
       <Card title="Stress testing" sub="Baseline / adverse / severe — PD/LGD stress to ECL and RWA impact."
         right={<span className="row gap-6"><DeterministicBadge label="SCENARIO · NOT OF RECORD" />{stress.data && <BookBasisChip t={totalsTruth(stress.data)} />}</span>}>
@@ -206,6 +186,41 @@ export default function Dashboard() {
         </AsyncState>
         <div className="row mt-12"><NavLink to="mis" kind="chip">Correlation stress on Portfolio MIS</NavLink></div>
       </Card>
+
+      {/* Model fit and the supporting breakdowns: deterministic, but not what a person acts on first. */}
+      {/* A material RAROC miss (portfolio-service's own threshold) is named on the fold line itself. */}
+      <Fold label={dash.data && materialThreshold(dash.data.rarocVariance || {}) != null && dash.data.rarocVariance?.materialMisses
+        ? `Show model fit · ${dash.data.rarocVariance.materialMisses} material RAROC miss(es) · RAROC variance, rating override rate and days on book`
+        : "Show model fit · RAROC variance, rating override rate and days on book"}>
+        <AsyncState q={dash} what="the model-fit figures">
+          {(d: any) => <ModelFitCards d={d} drill={drill} />}
+        </AsyncState>
+        <OverrideRateCard />
+      </Fold>
+
+      <Fold label={multi.data
+        ? `Show multi-dimensional concentration · ${multi.data.dimensionCount ?? multi.data.dimensions?.length ?? 0} dimensions · ${multi.data.totalBreaches ?? 0} breach(es)`
+        : "Show multi-dimensional concentration"}>
+        <Card title="Multi-dimensional concentration"
+          sub={multi.data
+            ? `${multi.data.dimensionCount ?? multi.data.dimensions?.length ?? 0} dimensions · ${multi.data.totalBreaches ?? 0} breach(es) · thresholds from the ${jur} CONCENTRATION_LIMITS pack. The full drill-down is on Portfolio MIS.`
+            : "Thresholds from the selected jurisdiction's CONCENTRATION_LIMITS pack."}
+          right={<span className="row gap-6"><DeterministicBadge />{multi.data && <BookBasisChip t={limitTruth(multi.data)} />}</span>}>
+          <AsyncState q={multi} what="multi-dimensional concentration"
+            isEmpty={(m: any) => !m?.dimensions?.length}
+            empty={{ title: jur ? "No exposures booked yet" : "Resolving the jurisdiction…" }}>
+            {(m: any) => (
+              <>
+                <div className="mb-8"><BookBasisLine t={limitTruth(m)} what="Shares and limits" chip={false} /></div>
+                <MultiDimTable dims={m.dimensions} onPick={canMis ? () => nav("mis") : undefined} />
+                <ExcludedExposures t={limitTruth(m)} />
+                <BookWarnings t={limitTruth(m)} />
+                <div className="row mt-12"><NavLink to="mis" kind="chip">Full concentration view on Portfolio MIS</NavLink></div>
+              </>
+            )}
+          </AsyncState>
+        </Card>
+      </Fold>
     </div>
   );
 }
@@ -215,33 +230,14 @@ export default function Dashboard() {
 /** An Exposures drill, or undefined when the identity cannot open Exposures (no click, no bounce). */
 type Drill = ((filter: string) => void) | undefined;
 
-function AnalyticsCards({ d, drill, scrollTo }: { d: any; drill: Drill; scrollTo: (id: string) => void }) {
+/** Composition of the book (segment · grade · jurisdiction), each line a drill into Exposures. */
+function CompositionCards({ d, drill }: { d: any; drill: Drill }) {
   const comp = d.composition || {};
-  const variance = d.rarocVariance || {};
-  const wl = d.watchlist || {};
-  const sev: Record<string, number> = wl.bySeverity || {};
-  const threshold = materialThreshold(variance);
   const total = typeof comp.totalEad === "number" ? comp.totalEad : null;
   const ct = totalsTruth(comp);
   const compRight = <span className="row gap-6"><DeterministicBadge /><BookBasisChip t={ct} /></span>;
   return (
     <>
-      <Card title="Early warning & model fit" right={<DeterministicBadge />}>
-        <StatGrid>
-          <Stat label="RAROC variance (avg)"
-            value={variance.averageVariance != null ? fmt.pct(variance.averageVariance, 2) : "—"}
-            delta={threshold == null || variance.averageVariance == null ? undefined
-              : variance.materialMisses ? `${variance.materialMisses} material miss(es)` : "within tolerance"}
-            tone={threshold == null ? undefined : variance.materialMisses ? "bad" : "ok"}
-            onClick={() => scrollTo("dash-raroc")} title="Jump to RAROC variance" />
-          <Stat label="Open EWS signals" value={wl.openCount ?? 0}
-            delta={Object.keys(sev).length ? Object.entries(sev).map(([k, v]) => `${v} ${k.toLowerCase()}`).join(" · ") : "none open"}
-            tone={(sev.SEVERE ?? 0) > 0 ? "bad" : (wl.openCount ?? 0) > 0 ? "warn" : "ok"}
-            onClick={() => scrollTo("dash-watchlist")} title="Jump to the early-warning watchlist" />
-          <Stat label="RAROC deals tracked" value={variance.trackedDeals ?? "—"} onClick={() => scrollTo("dash-raroc")} title="Jump to RAROC variance" />
-        </StatGrid>
-      </Card>
-
       <div className="grid cols-3" id="dash-composition">
         <Card title="Composition by segment" sub={drill ? "EAD per segment — click to list." : "EAD per segment."} right={compRight}>
           <DistTable id="dash-comp-segment" keyHeader="Segment" map={comp.bySegment} total={total} t={ct} byCcy={comp.bySegmentCurrency} onPick={drill && ((k) => drill(`segment:${k}`))} />
@@ -256,14 +252,21 @@ function AnalyticsCards({ d, drill, scrollTo }: { d: any; drill: Drill; scrollTo
       {(ct.warnings.length > 0 || ct.basis === FX_UNAVAILABLE) && (
         <div><BookBasisLine t={ct} what="Composition figures" /><BookWarnings t={ct} title="Composition · currency notes from portfolio-service" /></div>
       )}
-
-      <div className="grid cols-2">
-        <Card title="Days on book" sub={drill ? "Average days on book by exposure status — click to list." : "Average days on book by exposure status."} right={<DeterministicBadge />}>
-          <DaysOnBookTable id="dash-days-on-book" ageing={d.pipelineAgeing} onPick={drill && ((k) => drill(`status:${k}`))} />
-        </Card>
-        <RarocVarianceCard variance={variance} threshold={threshold} />
-      </div>
     </>
+  );
+}
+
+/** Model fit: RAROC variance (with its headline figures) beside the days on book by status. */
+function ModelFitCards({ d, drill }: { d: any; drill: Drill }) {
+  const variance = d.rarocVariance || {};
+  const threshold = materialThreshold(variance);
+  return (
+    <div className="grid cols-2">
+      <RarocVarianceCard variance={variance} threshold={threshold} />
+      <Card title="Days on book" sub={drill ? "Average days on book by exposure status — click to list." : "Average days on book by exposure status."} right={<DeterministicBadge />}>
+        <DaysOnBookTable id="dash-days-on-book" ageing={d.pipelineAgeing} onPick={drill && ((k) => drill(`status:${k}`))} />
+      </Card>
+    </div>
   );
 }
 
@@ -292,9 +295,19 @@ function RarocVarianceCard({ variance, threshold }: { variance: any; threshold: 
         ? `RAROC · at origination vs RAROC · actual. Material = |Δ| / at origination > ${fmt.pct(threshold, 0)} (stated by portfolio-service).${canC360 ? " Click a row for Customer-360." : ""}`
         : "RAROC · at origination vs RAROC · actual. The API states no material-miss threshold, so no miss flag is shown."}
       right={<DeterministicBadge />}>
-      <DataTable minimal id="dashboard-raroc-variance" columns={cols} rows={rows} rowKey={(r) => r._k}
-        onRowClick={canC360 ? (r) => { if (r.reference) nav("customer360", r.reference); } : undefined}
-        empty={<div className="muted">No actual-RAROC observations yet — actual RAROC is computed per deal on its Deal Workspace.</div>} />
+      <StatGrid>
+        <Stat label="RAROC variance (avg)"
+          value={variance.averageVariance != null ? fmt.pct(variance.averageVariance, 2) : "—"}
+          delta={threshold == null || variance.averageVariance == null ? undefined
+            : variance.materialMisses ? `${variance.materialMisses} material miss(es)` : "within tolerance"}
+          tone={threshold == null ? undefined : variance.materialMisses ? "bad" : "ok"} />
+        <Stat label="RAROC deals tracked" value={variance.trackedDeals ?? "—"} />
+      </StatGrid>
+      <div className="mt-12">
+        <DataTable minimal id="dashboard-raroc-variance" columns={cols} rows={rows} rowKey={(r) => r._k}
+          onRowClick={canC360 ? (r) => { if (r.reference) nav("customer360", r.reference); } : undefined}
+          empty={<div className="muted">No actual-RAROC observations yet — actual RAROC is computed per deal on its Deal Workspace.</div>} />
+      </div>
     </Card>
   );
 }
@@ -428,8 +441,21 @@ function MultiDimTable({ dims, onPick }: { dims: any[]; onPick?: () => void }) {
   return <DataTable minimal id="dash-multi-dim" columns={cols} rows={dims} rowKey={(d) => d.dimension} onRowClick={onPick} />;
 }
 
-/** Early-warning watchlist. Severity and score are deterministic; the rationale prose states no provenance. */
-function WatchlistCard({ q }: { q: AsyncResult<any[]> }) {
+/**
+ * Early-warning watchlist. Severity and score are deterministic; the rationale prose states no provenance. The open
+ * count by severity (the book analytics' watchlist roll-up, once its own tile) heads the card.
+ */
+function WatchlistCard({ q, dash }: { q: AsyncResult<any[]>; dash: AsyncResult<any> }) {
+  const wl = dash.data?.watchlist || {};
+  const sev: Record<string, number> = wl.bySeverity || {};
+  const openTone = (sev.SEVERE ?? 0) > 0 ? "bad" : (wl.openCount ?? 0) > 0 ? "warn" : "ok";
+  const open = dash.data ? (
+    <div className="row gap-6 mb-8" data-ews-open={wl.openCount ?? 0}>
+      {/* tone: the open count's tone is the old tile's (severe → bad, any open → warn, none → ok) — contract §5 override */}
+      <StatusChip label={`${wl.openCount ?? 0} OPEN`} tone={openTone} title="Open EWS signals (the book analytics' watchlist roll-up)" />
+      <span className="small muted">{Object.keys(sev).length ? Object.entries(sev).map(([k, v]) => `${v} ${k.toLowerCase()}`).join(" · ") : "none open"}</span>
+    </div>
+  ) : null;
   const cols: Col<any>[] = [
     { key: "counterpartyName", header: "Counterparty", value: (s) => s.counterpartyName ?? "" },
     { key: "signalType", header: "Signal", render: (s) => <span className="ref">{s.signalType}</span>, value: (s) => s.signalType ?? "" },
@@ -450,6 +476,7 @@ function WatchlistCard({ q }: { q: AsyncResult<any[]> }) {
     <Card id="dash-watchlist" title="Early-warning watchlist"
       sub="EWS signals ranked by score. A named human dispositions each one — nothing is reclassified automatically."
       right={<span className="row gap-6"><DeterministicBadge label="SEVERITY · SCORE" /><HumanBadge label="NAMED HUMAN DECIDES" /></span>}>
+      {open}
       <AsyncState q={q} what="the watchlist">
         {(rows: any[]) => (
           <>
