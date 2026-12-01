@@ -2686,7 +2686,7 @@ export function Panel({ title, right, children, className }: {
  * on, and the full record, history, method notes and long lists sit here, closed by default — never removed. The
  * content stays in the DOM (it is only folded), so `[data-*]` readers and Ctrl-F still reach it. `forceOpen` opens it
  * (a `?focus=` deep link to something inside, a validation error, a selected row) without fighting the person's own
- * toggle afterwards; `defaultOpen` starts it open.
+ * toggle afterwards; `defaultOpen` opens it (at first paint, or when it turns true) and never closes it on its own.
  */
 export function Fold({ label, children, defaultOpen = false, forceOpen = false, id, className, count }: {
   label: React.ReactNode; children: React.ReactNode; defaultOpen?: boolean; forceOpen?: boolean; id?: string;
@@ -2695,6 +2695,13 @@ export function Fold({ label, children, defaultOpen = false, forceOpen = false, 
   count?: number | null;
 }) {
   const ref = useRef<HTMLDetailsElement>(null);
+  // The fold is never controlled after its first paint: `defaultOpen` opens it when it turns true (a pending item
+  // appears once a read lands) but never closes it on its own when it turns false (the person's last pending item
+  // was just decided) — only the person closes a fold.
+  const initiallyOpen = useRef(defaultOpen);
+  useEffect(() => {
+    if (defaultOpen && ref.current && !ref.current.open) ref.current.open = true;
+  }, [defaultOpen]);
   useEffect(() => {
     if (forceOpen && ref.current && !ref.current.open) {
       ref.current.open = true;
@@ -2703,7 +2710,7 @@ export function Fold({ label, children, defaultOpen = false, forceOpen = false, 
   }, [forceOpen]);
   useNomenclature();
   return (
-    <details ref={ref} id={id} className={`fold${className ? " " + className : ""}`} open={defaultOpen || undefined}>
+    <details ref={ref} id={id} className={`fold${className ? " " + className : ""}`} open={initiallyOpen.current || undefined}>
       <summary>{termNode(label)}{count != null ? <span className="fold-count"> ({count})</span> : null}</summary>
       <div className="fold-body">{children}</div>
     </details>
