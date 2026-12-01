@@ -2681,6 +2681,35 @@ export function Panel({ title, right, children, className }: {
   );
 }
 
+/**
+ * A secondary section behind one "Show …" line (docs/NAV-REDESIGN.md §2.7): a screen leads with what the person acts
+ * on, and the full record, history, method notes and long lists sit here, closed by default — never removed. The
+ * content stays in the DOM (it is only folded), so `[data-*]` readers and Ctrl-F still reach it. `forceOpen` opens it
+ * (a `?focus=` deep link to something inside, a validation error, a selected row) without fighting the person's own
+ * toggle afterwards; `defaultOpen` starts it open.
+ */
+export function Fold({ label, children, defaultOpen = false, forceOpen = false, id, className, count }: {
+  label: React.ReactNode; children: React.ReactNode; defaultOpen?: boolean; forceOpen?: boolean; id?: string;
+  className?: string;
+  /** How many items the fold holds, shown after the label ("Show history (12)"). */
+  count?: number | null;
+}) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (forceOpen && ref.current && !ref.current.open) {
+      ref.current.open = true;
+      ref.current.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [forceOpen]);
+  useNomenclature();
+  return (
+    <details ref={ref} id={id} className={`fold${className ? " " + className : ""}`} open={defaultOpen || undefined}>
+      <summary>{termNode(label)}{count != null ? <span className="fold-count"> ({count})</span> : null}</summary>
+      <div className="fold-body">{children}</div>
+    </details>
+  );
+}
+
 /** Stat row: auto-fit minmax(170px,1fr), 2-up on a phone. */
 export function StatGrid({ children }: { children: React.ReactNode }) {
   return <div className="stat-grid">{children}</div>;

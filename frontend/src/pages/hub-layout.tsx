@@ -9,7 +9,7 @@
  */
 import type { ReactNode } from "react";
 import { canOpen, useApp, type NavOpts } from "../app-context";
-import { Stat, StatGrid } from "../ui";
+import { Fold, Stat, StatGrid } from "../ui";
 import "./hub-layout.css";
 
 export type HubTile = {
@@ -56,10 +56,7 @@ export function HubLayout({ stage, tiles, status, readiness, detailsLabel, child
           </div>
         )}
       </div>
-      <details className="hub-details">
-        <summary>{detailsLabel}</summary>
-        <div className="hub-details-body">{children}</div>
-      </details>
+      <Fold label={detailsLabel} className="hub-details">{children}</Fold>
     </div>
   );
 }

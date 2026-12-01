@@ -3043,3 +3043,41 @@ body { background: var(--surface-soft); }
   .rail-shell .topsearch .topsearch-label, .rail-shell .topsearch kbd { display: none; }
   .rail-shell .topbar-right { margin-left: auto; }
 }
+
+/* ============================================================================================================
+   Clean surfaces, every screen (docs/NAV-REDESIGN.md §2.7). One tile style (the stage hubs' and every other
+   StatGrid's): a white tile, the figure in the sans face, the tone as a thin top rule — and the figure itself
+   coloured only for a warning or a breach (contract §8.2: a breach never reads as healthy). A card is a surface,
+   not a control, so it has no hover shadow; a panel inside a card is a white section, not a grey box in a box.
+   ============================================================================================================ */
+.card:hover { box-shadow: none; }
+.card.stat { position: relative; background: var(--canvas); border: 1px solid var(--hairline); border-left: 1px solid var(--hairline);
+  border-radius: var(--r-md); padding: 16px 18px 15px; }
+.card.stat:hover { box-shadow: none; }
+.card.stat::before { content: ""; position: absolute; left: 18px; right: 18px; top: -1px; height: 3px; border-radius: 0 0 3px 3px; background: transparent; }
+.card.stat.tone-ok, .card.stat.tone-warn, .card.stat.tone-bad { border-left: 1px solid var(--hairline); }
+.card.stat.tone-ok::before { background: var(--ok); opacity: .75; }
+.card.stat.tone-warn::before { background: var(--warn); opacity: .8; }
+.card.stat.tone-bad::before { background: var(--bad); opacity: .8; }
+.stat .label { color: var(--muted); font-size: 11.5px; letter-spacing: .06em; }
+.stat .value { font-family: var(--font-sans); font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); margin-top: 8px; }
+.card.stat.tone-ok .value { color: var(--ink); }
+.card.stat.tone-warn .value { color: var(--warn); }
+.card.stat.tone-bad .value { color: var(--bad); }
+.stat .delta { color: var(--muted); margin-top: 6px; }
+.card.stat.stat-click:hover { transform: none; border-color: var(--ocean-6); box-shadow: none; }
+.card.stat.stat-click::after { color: var(--muted-soft); }
+.card .panel { background: var(--canvas); border-color: var(--hairline-soft); }
+.card .card.stat { box-shadow: none; }
+/* Fold (ui.tsx): a secondary section behind one "Show …" line, closed by default. */
+.fold { min-width: 0; }
+.fold > summary { display: inline-flex; align-items: center; gap: 6px; color: var(--ocean-8); font-size: 13.5px; font-weight: 500;
+  list-style: none; cursor: pointer; padding: 4px 0; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::before { content: "›"; display: inline-block; font-size: 16px; line-height: 1; transition: transform .12s ease; }
+.fold[open] > summary::before { transform: rotate(90deg); }
+.fold[open] > summary { margin-bottom: 10px; }
+.fold > summary:hover { text-decoration: underline; }
+.fold-count { color: var(--muted); font-weight: 400; }
+.fold-body { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.card > .fold { margin-top: 10px; }

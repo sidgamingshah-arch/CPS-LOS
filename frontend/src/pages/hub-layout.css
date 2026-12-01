@@ -5,20 +5,10 @@
 .hub-body { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .hub-body .stat-grid { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
 
-/* the tiles: white cards, the state as a thin top accent, the figure in the sans face */
-.hub-body .card.stat { position: relative; padding: 16px 18px 15px; border: 1px solid var(--hairline); border-left: 1px solid var(--hairline);
-  border-radius: var(--r-md); background: var(--canvas); box-shadow: none; min-height: 118px; }
-.hub-body .card.stat::before { content: ""; position: absolute; left: 18px; right: 18px; top: -1px; height: 3px; border-radius: 0 0 3px 3px; background: transparent; }
-.hub-body .card.stat.tone-ok::before { background: var(--ok); opacity: .75; }
-.hub-body .card.stat.tone-warn::before { background: var(--warn); opacity: .8; }
-.hub-body .card.stat.tone-bad::before { background: var(--bad); opacity: .8; }
-.hub-body .card.stat .label { color: var(--muted); font-size: 11.5px; letter-spacing: .06em; }
-.hub-body .card.stat .value { font-family: var(--font-sans); font-size: 28px; font-weight: 600; color: var(--ink); margin-top: 8px; letter-spacing: -0.02em; }
-.hub-body .card.stat.tone-ok .value, .hub-body .card.stat.tone-warn .value, .hub-body .card.stat.tone-bad .value { color: var(--ink); }
+/* the tiles: the global tile style (styles.css "Clean surfaces"); the hub's own sizing only */
+.hub-body .card.stat { min-height: 118px; }
+.hub-body .card.stat .value { font-size: 28px; }
 .hub-body .card.stat .value .stat-word { font-size: 20px; }
-.hub-body .card.stat .delta { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
-.hub-body .card.stat.stat-click::after { content: "›"; position: absolute; top: 12px; right: 14px; font-size: 18px; color: var(--muted-soft); }
-.hub-body .card.stat.stat-click:hover { transform: none; border-color: var(--ocean-6); }
 
 /* the strip: status | case readiness */
 .hub-strip { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 2fr); background: var(--canvas);
@@ -53,22 +43,5 @@
   position: absolute; left: 0; top: calc(100% + 6px); z-index: 25; width: 380px; max-width: 80vw; padding: 12px 14px;
   background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--r-md); box-shadow: var(--shadow-hover); }
 
-/* the fold */
-.hub-body > .hub-details { border-top: 0; padding-top: 0; }
-.hub-body > .hub-details > summary { display: inline-flex; align-items: center; gap: 6px; color: var(--ocean-8); font-size: 13.5px; font-weight: 500;
-  list-style: none; cursor: pointer; }
-.hub-body > .hub-details > summary::-webkit-details-marker { display: none; }
-.hub-body > .hub-details > summary::before { content: "›"; display: inline-block; font-size: 16px; line-height: 1; transition: transform .12s ease; }
-.hub-body > .hub-details[open] > summary::before { content: "›"; transform: rotate(90deg); }
+/* the fold: the shared Fold (ui.tsx, styles.css) */
 .hub-body > .hub-details[open] > summary { margin-bottom: 12px; }
-.hub-details-body { min-width: 0; }
-/* outrank styles.css .card.stat.tone-* (a 3-px left border per tone): the tone is the top accent here */
-.hub-body .stat-grid > .card.stat { border-left: 1px solid var(--hairline); }
-.hub-body .stat-grid > .card.stat.stat-click:hover { border-color: var(--ocean-6); }
-.hub-strip .readiness.readiness-inline { display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px 22px; }
-@media (max-width: 640px) {
-  .hub-body .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .hub-body .card.stat { min-height: 0; padding: 14px 14px 12px; }
-  .hub-body .card.stat .value { font-size: 22px; }
-  .hub-body .card.stat .value .stat-word { font-size: 17px; }
-}
