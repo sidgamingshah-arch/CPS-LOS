@@ -90,6 +90,8 @@ async function settle(ms = 600) {
 /** Sign in as a persona through the real Login screen (Logout first when someone is signed in). */
 async function signIn(actor) {
   if (await page.locator(".topbar").count()) {
+    // Logout sits in the account menu behind the avatar (docs/NAV-REDESIGN.md §2.5): open it, then Logout.
+    if (!(await page.locator(".user-menu-pop:not([hidden])").count())) await page.click(".user-menu-btn").catch(() => {});
     await page.click('.topbar-actor button:has-text("Logout")').catch(() => {});
     await page.waitForSelector('button:has-text("Sign in")', { timeout: 20000 });
   } else {

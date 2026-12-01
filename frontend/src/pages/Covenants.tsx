@@ -286,6 +286,7 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
         afterSanction={afterSanction} />
 
       <CovenantIntel reference={reference} latestTests={latestTests} onConfirmed={covs.reload}
+        noCovenants={Array.isArray(covs.data) && covs.data.length === 0}
         focusAssessment={focusAssessment} onAssessmentFocused={onAssessmentFocused} />
     </>
   );
@@ -296,8 +297,10 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
 const REPORTED_TONE: Record<string, Tone> = { NOT_COMPLIED: "bad" };
 
 // ── Covenant intelligence: extraction from CP free text + certificate assessment ──
-function CovenantIntel({ reference, latestTests, onConfirmed, focusAssessment, onAssessmentFocused }: {
+function CovenantIntel({ reference, latestTests, onConfirmed, noCovenants, focusAssessment, onAssessmentFocused }: {
   reference: string; latestTests: any[]; onConfirmed: () => void;
+  /** The deal has no covenant of record yet: extracting them is the next thing to do here. */
+  noCovenants: boolean;
   focusAssessment: string | null; onAssessmentFocused: () => void;
 }) {
   const ctx = useApp();
@@ -407,10 +410,10 @@ function CovenantIntel({ reference, latestTests, onConfirmed, focusAssessment, o
       )}
 
       <Panel title="Extraction from CP text">
-        {/* A setup act (the covenants of record come from it): folded once its candidates are decided; open while one
-            awaits review or the read failed. */}
+        {/* A setup act (the covenants of record come from it): open while the deal has no covenant of record yet, while a
+            candidate awaits review or when the read failed; folded once its candidates are decided. */}
         <Fold label="Show the extraction and its candidates" count={extractions.data ? extractions.data.length : null}
-          defaultOpen={(extractions.data ?? []).some((e: any) => e.status === "DRAFT") || !!extractions.error}>
+          defaultOpen={noCovenants || (extractions.data ?? []).some((e: any) => e.status === "DRAFT") || !!extractions.error}>
           <div className="form-grid">
             <Field label="Covenant clauses (free text from the CP)" hint="Paste the covenant clauses as written in the credit proposal or sanction.">
               <textarea rows={4} value={clauseText} onChange={(e) => setClauseText(e.target.value)} />
