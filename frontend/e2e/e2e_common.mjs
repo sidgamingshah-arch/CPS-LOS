@@ -108,6 +108,19 @@ export async function login(page, actor = ACTOR, { nav = "modules" } = {}) {
 export const SHELL_SCREEN_JS = `(document.title || "").replace(/ · Helix$/, "").trim() || null`;
 export const shellScreen = (page) => page.evaluate(SHELL_SCREEN_JS);
 
+/**
+ * Open every Fold (`details.fold`, ui.tsx) inside `scope`, as a person reading that section would: a suite that reads
+ * a section's innerText must open its folds first (innerText skips a closed fold's content; the content stays in the
+ * DOM). With `within`, only the folds that contain an element matching it.
+ */
+export async function openFolds(page, scope = ".content", within = null) {
+  await page.evaluate(({ scope, within }) => {
+    for (const root of document.querySelectorAll(scope)) {
+      for (const d of root.querySelectorAll("details.fold")) if (!within || d.querySelector(within)) d.open = true;
+    }
+  }, { scope, within });
+}
+
 /** Open the account menu (avatar) when it is closed: identity, By case / By module, Reset and Logout live there. */
 export async function openUserMenu(page) {
   if (await page.locator(".user-menu-pop:not([hidden])").count()) return;

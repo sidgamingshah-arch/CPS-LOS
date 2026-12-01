@@ -7,7 +7,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { launch, login, gotoView, GW } from "../e2e_common.mjs";
+import { launch, login, gotoView, GW, openFolds } from "../e2e_common.mjs";
 const FIX = process.env.BOOK_FIXTURES || path.join(os.tmpdir(), "helix-book-fixtures");
 const SHOTS = process.env.BOOK_SHOTS || path.join(os.tmpdir(), "helix-book-screens");
 fs.mkdirSync(SHOTS, { recursive: true });
@@ -59,6 +59,9 @@ for (const set of ["mixed", "unavail", "legacy"]) {
     await sel.selectOption(opt);
     await card.locator("input[type=number]").fill("3");
     await card.locator("button", { hasText: "Run stress" }).click();
+    // The stress scenario sits in a fold inside its card: open the card's folds as a reader would.
+    await page.waitForFunction(() => Array.from(document.querySelectorAll(".content .card")).some((c) => c.querySelector("h3")?.textContent === "Correlation-stressed concentration"), null, { timeout: 15000 }).catch(() => null);
+    await openFolds(page, ".content .card");
     await page.waitForFunction(() => /BASE EXPECTED LOSS/i.test(Array.from(document.querySelectorAll(".content .card")).find((c) => c.querySelector("h3")?.textContent === "Correlation-stressed concentration")?.innerText ?? ""), null, { timeout: 15000 }).catch(() => null);
     const t = norm(await card.innerText());
     await card.screenshot({ path: path.join(SHOTS, `mis-concstress-${set}-${w}.png`) });

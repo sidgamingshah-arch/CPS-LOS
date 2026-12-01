@@ -16,7 +16,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { launch, login, gotoView, GW } from "../e2e_common.mjs";
+import { launch, login, gotoView, GW, openFolds } from "../e2e_common.mjs";
 
 const FIX = process.env.BOOK_FIXTURES || path.join(os.tmpdir(), "helix-book-fixtures");
 const SHOTS = process.env.BOOK_SHOTS || path.join(os.tmpdir(), "helix-book-screens");
@@ -216,6 +216,9 @@ for (const set of SETS) {
 
     // ---------------- Credit Proposal peers (booked AED subject)
     await gotoView(page, "creditproposal", "Credit Proposal", meta.aedRef).catch(() => null);
+    // The peer view sits in a fold ("Show where this deal sits among comparable booked exposures"): open it as a reader would.
+    await page.waitForSelector(".content .peer", { state: "attached", timeout: 20000 }).catch(() => null);
+    await openFolds(page, ".content", ".peer");
     const peerTxt = await page.waitForFunction(() => {
       const el = document.querySelector(".content .peer");
       return el && el.innerText.includes("EAD") ? el.innerText : null;
