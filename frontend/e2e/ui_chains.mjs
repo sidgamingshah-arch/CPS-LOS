@@ -971,7 +971,8 @@ function chains(S) {
   for (const s of S.modules) {
     const ctx = s.context;
     add({ id: `§13.3 Deal Workspace module → ${s.label}`, group: "13.3 workspace modules",
-      setup: activate(null, OTHER), from: D("workspace"),
+      // The module list is folded ("Show modules for this deal"); its own deep link opens it, as a person's click would.
+      setup: activate(null, OTHER), from: `${D("workspace")}?focus=section:modules`,
       link: { href: new RegExp(`^#/${s.key}(/|\\?|$)`), text: new RegExp(`^${R(s.label)}$`), scope: ".content .ws-links" },
       hint: "pages/DealWorkspace.tsx LifecycleCard (NavLink per dealScreens()) · screens.ts dealModuleRoute",
       expect: () => {
