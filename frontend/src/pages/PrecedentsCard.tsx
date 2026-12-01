@@ -15,7 +15,7 @@ import { rationale, fmt } from "../api";
 import { useApp } from "../app-context";
 import { sameActor, sodReason } from "../authz";
 import {
-  AsyncState, Badge, Button, Card, DataTable, DeterministicBadge, ErrorState, Field, GateButton, GovFlow,
+  AsyncState, Badge, Button, Card, DataTable, DeterministicBadge, ErrorState, Field, Fold, GateButton, GovFlow,
   GradeBadge, KeyValue, LoadingState, NavLink, Notice, Panel, ProvenanceBadge, RefusalNotice, StatusChip,
   SubjectLink, humanize, useAction, useAiCapability, useAsync, type Col, type Tone,
 } from "../ui";
@@ -111,19 +111,6 @@ export default function PrecedentsCard({ reference, readOnly = false }: { refere
                   criteria per row before relying on a precedent.
                 </Notice>
               )}
-              <Panel title="Published selection rule" right={<span className="muted small">{set.candidatesConsidered} decision record(s) considered · {set.matched} matched</span>}>
-                {/* A small table, not a row of chips: a nowrap chip ellipsised the value and the excluded count on a phone. */}
-                <DataTable<Criterion> id="cockpit-precedent-rule" minimal rows={set.selectionRule ?? []} rowKey={(r) => r.criterion}
-                  columns={[
-                    { key: "criterion", header: "Criterion", sortable: false, value: (r) => humanize(r.criterion),
-                      render: (r) => <span title={r.rule}>{humanize(r.criterion)}</span> },
-                    { key: "subjectValue", header: "This deal", sortable: false, value: (r) => subjectValueLabel(r.criterion, r.subjectValue),
-                      render: (r) => <span title={subjectValueTitle(r)}>{subjectValueLabel(r.criterion, r.subjectValue)}</span> },
-                    { key: "excludedCount", header: "Excluded", align: "right", sortable: false, value: (r) => r.excludedCount ?? 0,
-                      render: (r) => <span className="num">{r.excludedCount ?? 0}</span> },
-                  ]} />
-                {set.selectionBasis && <div className="muted small mt-8">{set.selectionBasis}</div>}
-              </Panel>
               <DataTable<Precedent> id="cockpit-precedents" columns={cols} rows={precedents}
                 rowKey={(p) => `${p.applicationReference}#${p.decisionId}`}
                 onRowClick={(p) => setOpen((o) => (o === `${p.applicationReference}#${p.decisionId}` ? null : `${p.applicationReference}#${p.decisionId}`))}
@@ -145,18 +132,33 @@ export default function PrecedentsCard({ reference, readOnly = false }: { refere
                   )}
                 </Panel>
               )}
-              {excluded.length > 0 && (
-                <details>
-                  <summary className="small">Excluded ({set.excludedShown ?? excluded.length}/{set.excludedTotal ?? excluded.length})</summary>
-                  <DataTable<Excluded> id="cockpit-precedents-excluded" rows={excluded} initialPageSize={10}
-                    rowKey={(e) => `${e.applicationReference}#${e.decisionId}`}
+              <Fold label="Show the published selection rule and what it excluded" count={(set.selectionRule ?? []).length}>
+                <Panel title="Published selection rule" right={<span className="muted small">{set.candidatesConsidered} decision record(s) considered · {set.matched} matched</span>}>
+                  {/* A small table, not a row of chips: a nowrap chip ellipsised the value and the excluded count on a phone. */}
+                  <DataTable<Criterion> id="cockpit-precedent-rule" minimal rows={set.selectionRule ?? []} rowKey={(r) => r.criterion}
                     columns={[
-                      { key: "applicationReference", header: "Deal", nowrap: true, render: (e) => <SubjectLink type="Application" id={e.applicationReference} /> },
-                      { key: "failedCriteria", header: "Failed criteria", value: (e) => (e.failedCriteria ?? []).join(" "),
-                        render: (e) => (e.failedCriteria ?? []).map(humanize).join(", ") || "—" },
+                      { key: "criterion", header: "Criterion", sortable: false, value: (r) => humanize(r.criterion),
+                        render: (r) => <span title={r.rule}>{humanize(r.criterion)}</span> },
+                      { key: "subjectValue", header: "This deal", sortable: false, value: (r) => subjectValueLabel(r.criterion, r.subjectValue),
+                        render: (r) => <span title={subjectValueTitle(r)}>{subjectValueLabel(r.criterion, r.subjectValue)}</span> },
+                      { key: "excludedCount", header: "Excluded", align: "right", sortable: false, value: (r) => r.excludedCount ?? 0,
+                        render: (r) => <span className="num">{r.excludedCount ?? 0}</span> },
                     ]} />
-                </details>
-              )}
+                  {set.selectionBasis && <div className="muted small mt-8">{set.selectionBasis}</div>}
+                </Panel>
+                {excluded.length > 0 && (
+                  <details>
+                    <summary className="small">Excluded ({set.excludedShown ?? excluded.length}/{set.excludedTotal ?? excluded.length})</summary>
+                    <DataTable<Excluded> id="cockpit-precedents-excluded" rows={excluded} initialPageSize={10}
+                      rowKey={(e) => `${e.applicationReference}#${e.decisionId}`}
+                      columns={[
+                        { key: "applicationReference", header: "Deal", nowrap: true, render: (e) => <SubjectLink type="Application" id={e.applicationReference} /> },
+                        { key: "failedCriteria", header: "Failed criteria", value: (e) => (e.failedCriteria ?? []).join(" "),
+                          render: (e) => (e.failedCriteria ?? []).map(humanize).join(", ") || "—" },
+                      ]} />
+                  </details>
+                )}
+              </Fold>
               <WhyNot reference={reference} />
               <SynthesisPanel reference={reference} readOnly={readOnly} canDraft={precedents.length > 0} />
             </div>
@@ -173,7 +175,8 @@ function WhyNot({ reference }: { reference: string }) {
   const [asked, setAsked] = useState<string | null>(null);
   const q = useAsync<any>(() => (asked ? rationale.candidate(reference, asked) : Promise.resolve(null)), [reference, asked]);
   return (
-    <Panel title="Why not another deal?">
+    <Fold label="Show the “Why not another deal?” check">
+    <Panel>
       <div className="form-grid">
         <Field label="Deal" hint="A decided deal you expected to see as a precedent">
           <input value={candidate} onChange={(e) => setCandidate(e.target.value)} placeholder="HLX-2026-XXXXXX" />
@@ -203,6 +206,7 @@ function WhyNot({ reference }: { reference: string }) {
             </div>
           ))))}
     </Panel>
+    </Fold>
   );
 }
 
@@ -215,7 +219,11 @@ function SynthesisPanel({ reference, readOnly, canDraft }: { reference: string; 
   const [hint, setHint] = useState("");
   const rows = [...(list.data ?? [])].sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
   const latest = rows[0];
+  const pendingReview = !readOnly && rows.some((s) => s.status === "DRAFT");
+  // Open while a draft waits for its second-human review, or when the read failed (its error is never hidden).
+  const readFailed = !!list.error && list.errorStatus !== 404;
   return (
+    <Fold label="Show the rationale synthesis" count={list.data ? rows.length : null} defaultOpen={pendingReview || readFailed}>
     <Panel title="Rationale synthesis"
       right={latest ? <GovFlow modelDrafted={latest.llmDrafted} ai="RATIONALE SYNTHESISED" human="SECOND HUMAN CONFIRMS"
         note="over the quoted precedents — advisory" /> : undefined}>
@@ -292,5 +300,6 @@ function SynthesisPanel({ reference, readOnly, canDraft }: { reference: string; 
         )}
       </AsyncState>
     </Panel>
+    </Fold>
   );
 }

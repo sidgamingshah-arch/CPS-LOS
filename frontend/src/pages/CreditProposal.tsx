@@ -15,7 +15,7 @@ import { aicam, decision, printing, peers, fmt } from "../api";
 import { useApp } from "../app-context";
 import { ChargePostureChip } from "../governed";
 import {
-  Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, Field,
+  Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, Field, Fold,
   GovFlow, KeyValue, LoadingState, ModuleStatus, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal,
   Select, StatusChip,
   Unchanged, printDocumentFrame, useAction, useAsync, type Col,
@@ -170,10 +170,7 @@ function ProposalBody({ reference, deal }: { reference: string; deal: any }) {
 
   return (
     <>
-      {/* ── the narrative: a compact summary; AI CAM and the built-in drafter live on Proposal Commentary ── */}
-      <NarrativeSummaryCard reference={reference} />
-
-      {/* ── generate (persisting) ── */}
+      {/* ── generate (persisting) — the act this screen exists for, so it leads ── */}
       <Card title="Generate proposal · persisting"
         sub="Assembles a NEW, versioned proposal under the chosen CAM format and records it. Compare below uses a non-persisting preview instead."
         right={latestDoc ? <ProvenanceBadge modelDrafted={latestDoc.llmDrafted} aiLabel="AI-DRAFTED NARRATIVE" engineLabel="DETERMINISTICALLY ASSEMBLED" /> : undefined}>
@@ -218,24 +215,29 @@ function ProposalBody({ reference, deal }: { reference: string; deal: any }) {
                   <Button kind="ghost" onClick={() => printDocumentFrame(latestFrame.current)}>Print</Button>
                 </div>
                 <DocumentFrame ref={latestFrame} html={latestDoc.html} title={`Credit proposal v${latestDoc.version}`} maxHeight={460} />
-                <details>
-                  <summary className="small">Citations (every figure traces to a platform service)</summary>
+                <Fold label="Show the citations (every figure traces to a platform service)">
                   <ProposalCitations citations={latestDoc.citations || {}} />
-                </details>
+                </Fold>
               </div>
             )}
           {gen.refusal && <RefusalNotice message={gen.refusal} kind={gen.refusalKind ?? undefined} />}
         </div>
       </Card>
 
-      {/* ── version history ── */}
+      {/* ── the narrative: a compact summary; AI CAM and the built-in drafter live on Proposal Commentary ── */}
+      <NarrativeSummaryCard reference={reference} />
+
+      {/* ── version history (a failed read stays visible; the list itself is history, behind a fold) ── */}
       <Card title="Version history"
-        sub="Every generate creates a new version so the trail is intact. Comparing formats below never adds a version."
         right={<NavLink to="doccompare" kind="chip">Document Compare →</NavLink>}>
         {versions.error && versions.errorStatus !== 404
           ? <ErrorState what="proposal versions" error={versions.error} status={versions.errorStatus} onRetry={versions.reload} />
           : (
-            <div className="stack">
+            <Fold label="Show the proposal versions"
+              count={versions.errorStatus === 404 ? 0 : versions.data ? versions.data.length : null}>
+              <span className="muted small">
+                Every generate creates a new version so the trail is intact. Comparing formats below never adds a version.
+              </span>
               <DataTable id="proposal-versions" loading={versions.loading && !versions.data}
                 rows={versions.errorStatus === 404 ? [] : (versions.data || [])} rowKey={(v: any) => String(v.id)}
                 initialSort={{ key: "version", dir: "desc" }}
@@ -258,15 +260,18 @@ function ProposalBody({ reference, deal }: { reference: string; deal: any }) {
                   <DocumentFrame html={viewed.html} title={`Credit proposal v${viewed.version}`} maxHeight={460} />
                 </Panel>
               )}
-            </div>
+            </Fold>
           )}
       </Card>
 
       {/* ── side-by-side format compare ── */}
       <Card title="Compare formats · side-by-side"
-        sub="Choose two CAM formats to see how their section layouts differ, and optionally render both bodies through a NON-persisting preview."
         right={<DeterministicBadge label="COMPARE · NO PERSIST" />}>
-        <div className="stack">
+        <Fold label="Show the format comparison">
+          <span className="muted small">
+            Choose two CAM formats to see how their section layouts differ, and optionally render both bodies through a
+            NON-persisting preview.
+          </span>
           <div className="form-grid">
             <Field label="Format A"><Select value={fmtA} onChange={setFmtA} options={formatOptions} /></Field>
             <Field label="Format B"><Select value={fmtB} onChange={setFmtB} options={formatOptions} /></Field>
@@ -301,16 +306,20 @@ function ProposalBody({ reference, deal }: { reference: string; deal: any }) {
               </div>
             </>
           )}
-        </div>
+        </Fold>
       </Card>
 
       {/* ── peer comparison (cross-cutting peer-cohort benchmark; carries its own lane chip) ── */}
-      <Card title="Peer comparison"
-        sub="Where this deal sits within comparable booked exposures — PD · LGD · RWA density · EAD · RAROC · priced rate. Context for the memo, never a figure of record.">
-        {segment ? <PeerBenchmark key={peersKey} load={loadPeers} /> : (
-          <EmptyState glyph="◴" title="Segment unavailable"
-            sub="The peer cohort is keyed on the deal's segment. Once the deal carries a segment, the benchmark appears here." />
-        )}
+      <Card title="Peer comparison">
+        <Fold label="Show where this deal sits among comparable booked exposures">
+          <span className="muted small">
+            PD · LGD · RWA density · EAD · RAROC · priced rate. Context for the memo, never a figure of record.
+          </span>
+          {segment ? <PeerBenchmark key={peersKey} load={loadPeers} /> : (
+            <EmptyState glyph="◴" title="Segment unavailable"
+              sub="The peer cohort is keyed on the deal's segment. Once the deal carries a segment, the benchmark appears here." />
+          )}
+        </Fold>
       </Card>
     </>
   );

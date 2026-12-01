@@ -3,7 +3,7 @@ import { config, fmt, origination, spreadExport } from "../api";
 import { useApp } from "../app-context";
 import {
   type AskSpec, Badge, Button, Card, type Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState,
-  ErrorState, FallbackBadge, GateButton, GovFlow, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel,
+  ErrorState, FallbackBadge, Fold, GateButton, GovFlow, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel,
   RefusalNotice, RequireDeal, SimChip, StatusChip, TableScroll, Tabs, humanizeKey, useAction, useAsync,
 } from "../ui";
 import FinExtractPanel from "./FinExtractPanel";
@@ -275,21 +275,14 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
         </div>
         {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule={/adopted the FinExtract/i.test(refusal) ? "ADOPTER ≠ CONFIRMER" : confirmRule} />}
         <div className="mt-12">{fallbackFlow}</div>
-        <Notice kind="info">
-          FinExtract (below) is the extraction path for financial statements. When it is offline, extract the statement
-          on <NavLink to="docintel">Document Intelligence</NavLink> and confirm it there; <strong>Use built-in extraction (offline fallback)</strong> then
-          maps that confirmed extraction into a DRAFT spread. It reads fewer lines; the analyst completes it and a different person confirms it.
-        </Notice>
-        <Notice kind="info" title="Provenance and the confirm gate">
-          A filled dot is a stated extraction confidence (green ≥ 0.85, amber ≥ 0.6, red below); a hollow dot means no confidence was
-          stated — every derived line, and any input line whose source did not score it. Hover a cell for its source document and page.
-          Confirm spread is maker-checker: whoever entered the latest version, adopted the FinExtract batch behind it, or overrode a cell
-          on it is refused, so a different person confirms.
-        </Notice>
-        <Panel title="Spread versions" right={<Badge kind="info">FROM THE AUDIT TRAIL</Badge>}>
-          {trail.error ? (
-            <DegradedNotice source="Audit trail" error={trail.error}>the version list and the maker pre-check are not shown — the server still enforces maker ≠ checker</DegradedNotice>
-          ) : trail.loading && !trail.data ? (
+        {/* A trail that cannot be read stays visible (the maker pre-check on Confirm depends on it); the
+            version list itself is history, behind a fold. */}
+        {trail.error ? (
+          <DegradedNotice source="Audit trail" error={trail.error}>the version list and the maker pre-check are not shown — the server still enforces maker ≠ checker</DegradedNotice>
+        ) : (
+        <Fold label="Show spread versions" count={trail.loading && !trail.data ? null : versions.length}>
+          <div className="row gap-6"><Badge kind="info">FROM THE AUDIT TRAIL</Badge></div>
+          {trail.loading && !trail.data ? (
             <LoadingState rows={1} label="Loading spread versions" />
           ) : versions.length === 0 ? (
             <p className="muted small">No spread version recorded yet.</p>
@@ -320,14 +313,24 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                   : <span className="muted">—</span>), value: (x) => x.confirmedBy ?? "" },
               ] as Col<SpreadVersion>[]} />
           )}
-        </Panel>
+        </Fold>
+        )}
+        <Fold label="Show how extraction, provenance and the confirm gate work">
+          <Notice kind="info">
+            FinExtract (below) is the extraction path for financial statements. When it is offline, extract the statement
+            on <NavLink to="docintel">Document Intelligence</NavLink> and confirm it there; <strong>Use built-in extraction (offline fallback)</strong> then
+            maps that confirmed extraction into a DRAFT spread. It reads fewer lines; the analyst completes it and a different person confirms it.
+          </Notice>
+          <Notice kind="info" title="Provenance and the confirm gate">
+            A filled dot is a stated extraction confidence (green ≥ 0.85, amber ≥ 0.6, red below); a hollow dot means no confidence was
+            stated — every derived line, and any input line whose source did not score it. Hover a cell for its source document and page.
+            Confirm spread is maker-checker: whoever entered the latest version, adopted the FinExtract batch behind it, or overrode a cell
+            on it is refused, so a different person confirms.
+          </Notice>
+        </Fold>
       </Card>
 
       <FinExtractPanel refId={refId} onAdopted={reloadAll} onFallback={runFallback} />
-
-      {template.error ? (
-        <DegradedNotice source="FINANCIAL_TEMPLATE master" error={template.error}>the resolved chart-of-accounts template is not shown; spreading still works</DegradedNotice>
-      ) : template.data ? <TemplateCard t={template.data} /> : null}
 
       {periods.length === 0 ? (
         <Card>
@@ -487,6 +490,12 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
           </div>
         </>
       )}
+
+      {/* The governed chart-of-accounts template is the basis the grid and the extraction mapping read — reference,
+          so it sits after the figures, its detail behind a fold. */}
+      {template.error ? (
+        <DegradedNotice source="FINANCIAL_TEMPLATE master" error={template.error}>the resolved chart-of-accounts template is not shown; spreading still works</DegradedNotice>
+      ) : template.data ? <TemplateCard t={template.data} /> : null}
     </>
   );
 }
@@ -503,8 +512,12 @@ function TemplateCard({ t }: { t: any }) {
   const mapEntries = Object.entries((t.extractionMap || {}) as Record<string, string>).map(([field, key]) => ({ field, key }));
   return (
     <Card title="Resolved chart-of-accounts template"
-      sub="The governed FINANCIAL_TEMPLATE master resolved for this deal. It augments the canonical chart with the extra lines and ratios below, and drives the extraction → spread mapping."
+      sub="The governed FINANCIAL_TEMPLATE master resolved for this deal."
       right={<Badge kind="info">{t.templateKey || t.displayName || "TEMPLATE"}</Badge>}>
+      <Fold label={`Show the template's extra lines (${extra.length}) and extraction mapping (${mapEntries.length})`}>
+      <p className="muted small mb-0">
+        It augments the canonical chart with the extra lines and ratios below, and drives the extraction → spread mapping.
+      </p>
       <div className="grid cols-2">
         <Panel title="Extra lines & ratios" right={<DeterministicBadge />}>
           {extra.length === 0 ? (
@@ -534,6 +547,7 @@ function TemplateCard({ t }: { t: any }) {
           )}
         </Panel>
       </div>
+      </Fold>
     </Card>
   );
 }

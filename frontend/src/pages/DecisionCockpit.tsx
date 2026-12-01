@@ -24,7 +24,7 @@ import { RatingValidityFor } from "./RatingValidityPanel";
 import { CurrentGradeValue, GradeDivergence, GradeTriad, currentGrade, sanctionGrade, sanctionOf, useDecisionHistory } from "./rating-grades";
 import { AddedAfterSanctionChip, addedAfterSanction } from "./covenant-sanction";
 import {
-  Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, GovSplit, GradeBadge, HumanBadge,
+  Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, Fold, GovSplit, GradeBadge, HumanBadge,
   KeyValue, LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RequireDeal, Stat, StatGrid, StatusChip,
   humanize, useAsync, useDeal, type AsyncResult,
 } from "../ui";
@@ -127,8 +127,7 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
       )}
 
       {/* ── signature governance frame: advisory credit view ↔ figures of record ── */}
-      <Card title="Governance view"
-        sub="The advisory credit view on the left; the grade and pricing of record on the right, untouched by it.">
+      <Card title="Governance view">
         <GovSplit
           modelDrafted={lead ? lead.llmDrafted : proposal ? proposal.llmDrafted : undefined}
           advisoryLabel="Credit view (advisory)"
@@ -195,12 +194,14 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
                 ...(rating.overridden ? [["Override", `${fmt.notchMovement(rating)} · ${humanize(rating.reasonCode)}`] as [string, string]] : []),
               ]} />
               {topFactors.length > 0 && (
-                <DataTable minimal id="cockpit-factors" rows={topFactors} rowKey={(f) => f.key}
-                  columns={[
-                    { key: "key", header: "Top factor", render: (f) => humanize(f.key) },
-                    { key: "score", header: "Score", align: "right", render: (f) => fmt.num(f.score, 0) },
-                    { key: "contribution", header: "Contribution", align: "right", render: (f) => fmt.num(f.contribution, 1) },
-                  ]} />
+                <Fold label="Show the top factors" count={topFactors.length}>
+                  <DataTable minimal id="cockpit-factors" rows={topFactors} rowKey={(f) => f.key}
+                    columns={[
+                      { key: "key", header: "Top factor", render: (f) => humanize(f.key) },
+                      { key: "score", header: "Score", align: "right", render: (f) => fmt.num(f.score, 0) },
+                      { key: "contribution", header: "Contribution", align: "right", render: (f) => fmt.num(f.contribution, 1) },
+                    ]} />
+                </Fold>
               )}
               <GradeDivergence rating={rating} s={sanction} />
               {histA.error && <DegradedNotice source="Decision history" error={histA.error}>the sanction grade is read from the latest decision only</DegradedNotice>}
@@ -254,21 +255,25 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
                 <DeterministicBadge label="FIGURES · QUOTED · NOT RECOMPUTED" />
                 <span className="muted small">Generated {fmt.dateTime(proposal.generatedAt)} by {proposal.generatedBy}</span>
               </div>
-              <DocumentFrame html={proposal.html} title={`Credit proposal v${proposal.version}`} maxHeight={520} />
+              <Fold label={`Show credit proposal v${proposal.version}`}>
+                <DocumentFrame html={proposal.html} title={`Credit proposal v${proposal.version}`} maxHeight={520} />
+              </Fold>
               <NavLink to="creditproposal" kind="chip">Credit Proposal →</NavLink>
             </div>
           ) : comments.filter((c) => c.status !== "REJECTED").length > 0 ? (
             <div className="stack">
-              {comments.filter((c) => c.status !== "REJECTED").slice(0, 6).map((c) => (
-                <div key={c.id} className="stack">
-                  <div className="row">
-                    <Badge kind="info">{humanize(c.section) || "Commentary"}</Badge>
-                    <StatusChip status={c.status} />
-                    <ProvenanceBadge modelDrafted={c.llmDrafted} aiLabel="AI · ADVISORY" engineLabel="DETERMINISTIC · ADVISORY" />
+              <Fold label="Show the proposal commentary" count={Math.min(6, comments.filter((c) => c.status !== "REJECTED").length)}>
+                {comments.filter((c) => c.status !== "REJECTED").slice(0, 6).map((c) => (
+                  <div key={c.id} className="stack">
+                    <div className="row">
+                      <Badge kind="info">{humanize(c.section) || "Commentary"}</Badge>
+                      <StatusChip status={c.status} />
+                      <ProvenanceBadge modelDrafted={c.llmDrafted} aiLabel="AI · ADVISORY" engineLabel="DETERMINISTIC · ADVISORY" />
+                    </div>
+                    <div>{c.narrative}</div>
                   </div>
-                  <div>{c.narrative}</div>
-                </div>
-              ))}
+                ))}
+              </Fold>
               <NavLink to="commentary" kind="chip">Proposal Commentary →</NavLink>
             </div>
           ) : (
@@ -281,10 +286,12 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
       <PrecedentsCard reference={reference} />
 
       {decA.data && (
-        <Card title="Routing record" sub="How the DoA matrix routed this deal, as recorded at routing time. Absent fields predate the record."
-          right={<DeterministicBadge label="DoA ROUTING · OF RECORD" />}>
-          <KeyValue keyPrefix="cockpit-routing" items={[committeeRow(decA.data)]} />
-          <RoutingRecord d={decA.data} />
+        <Card title="Routing record" right={<DeterministicBadge label="DoA ROUTING · OF RECORD" />}>
+          <Fold label="Show how the DoA matrix routed this deal">
+            <span className="muted small">As recorded at routing time. Absent fields predate the record.</span>
+            <KeyValue keyPrefix="cockpit-routing" items={[committeeRow(decA.data)]} />
+            <RoutingRecord d={decA.data} />
+          </Fold>
         </Card>
       )}
 
@@ -341,7 +348,7 @@ function CovenantsCard({ covsA, testsA, sanctionDecision }: {
   const loading = (covsA.loading && !covsA.data) || (testsA.loading && !testsA.data);
   const failed = (covsA.error && !none(covsA)) ? covsA : (testsA.error && !none(testsA)) ? testsA : null;
   return (
-    <Card title="Covenants" sub="Structured covenants on the deal and the latest deterministic test observations."
+    <Card title="Covenants"
       right={<DeterministicBadge label="COVENANT TESTS · DETERMINISTIC" />}>
       {loading ? <LoadingState label="Loading covenants" />
         : failed ? <ErrorState what="covenants" error={failed.error} status={failed.errorStatus} onRetry={() => { covsA.reload(); testsA.reload(); }} />
@@ -355,6 +362,7 @@ function CovenantsCard({ covsA, testsA, sanctionDecision }: {
             {covs.length === 0 ? (
               <EmptyState glyph="◴" title="No covenants set on this deal" action={<NavLink to="covenants" kind="chip">Covenants →</NavLink>} />
             ) : (
+              <Fold label="Show the covenants" count={covs.length} defaultOpen={postSanction > 0}>
               <DataTable minimal={covs.length <= 12} id="cockpit-covenants" rows={covs} rowKey={(c: any) => String(c.id)}
                 columns={[
                   {
@@ -366,6 +374,7 @@ function CovenantsCard({ covsA, testsA, sanctionDecision }: {
                   { key: "testFrequency", header: "Frequency", render: (c: any) => humanize(c.testFrequency) },
                   { key: "breachSeverity", header: "Severity", render: (c: any) => <StatusChip status={c.breachSeverity} /> },
                 ]} />
+              </Fold>
             )}
             {postSanction > 0 && (
               <Notice kind="warn" title={`${postSanction} covenant(s) added after the sanction of record`}>

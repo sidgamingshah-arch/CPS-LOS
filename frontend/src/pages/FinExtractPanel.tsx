@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { finExtract, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, type Col, DataTable, ErrorState, Field, HumanBadge, LoadingState, ModuleFlow, ModuleStatus,
+  Badge, Button, Card, type Col, DataTable, ErrorState, Field, Fold, HumanBadge, LoadingState, ModuleFlow, ModuleStatus,
   MultiFileInput, NavLink, Notice, Panel, RefusalNotice, Select, StatusChip, useAction, useAiCapability, useAsync,
 } from "../ui";
 
@@ -172,7 +172,7 @@ export default function FinExtractPanel({ refId, onAdopted, onFallback }: {
 
   return (
     <Card title="Statement extraction · FinExtract"
-      sub="Send the audited statements. CPS keeps its own snapshot of what the module read, with the page and position of every figure. Nothing reaches the spread until a named person adopts the snapshot as one batch, and a different person then confirms the spread."
+      sub="Send the audited statements. CPS keeps its own snapshot of what the module read, with the page and position of every figure."
       right={moduleStatus === undefined ? undefined : <ModuleStatus module="FinExtract" status={moduleStatus} />}>
       <ModuleFlow module="FinExtract" verb="EXTRACTS"
         modelCalled={run && run.snapshotAt ? (typeof run.modelCalled === "boolean" ? run.modelCalled : null) : undefined}
@@ -238,8 +238,11 @@ export default function FinExtractPanel({ refId, onAdopted, onFallback }: {
         </div>
       )}
 
+      {/* The figures the module read: open while the run awaits adoption (the person reviews them before adopting);
+          once adopted or rejected they are the run's record, behind the fold. */}
       {run && periods.length > 0 && (
-        <div className={source ? "grid cols-2 mt-12" : "mt-12"}>
+        <Fold key={run.id} label="Show the figures FinExtract read" count={batchSize} defaultOpen={run.status === "READY"}>
+        <div className={source ? "grid cols-2" : undefined}>
           <div className="stack">
             {periods.map((p) => (
               <Panel key={p.periodKey}
@@ -292,6 +295,7 @@ export default function FinExtractPanel({ refId, onAdopted, onFallback }: {
             </Panel>
           )}
         </div>
+        </Fold>
       )}
 
       {run && run.status === "READY" && (

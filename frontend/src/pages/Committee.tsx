@@ -3,7 +3,7 @@ import { decision, workflow, printing, fmt, type WorkflowApproval, type Workflow
 import { useApp } from "../app-context";
 import { authorityLabel, sameActor } from "../authz";
 import {
-  AsyncState, Badge, Button, Card, DataTable, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, GovFlow,
+  AsyncState, Badge, Button, Card, DataTable, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, Fold, GovFlow,
   HumanBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel, Progress, RefusalNotice, RequireDeal,
   StatusChip, useAction, useAsync, type AsyncResult, type Col,
 } from "../ui";
@@ -182,14 +182,15 @@ function Room({ reference, deal, d, reloadDecision }: { reference: string; deal:
           ["Decided by", d.decidedBy ? <span className="ref">{d.decidedBy}</span> : "—"],
           ["Gate stage (workflow engine)", <span className="ref">{stageKey}</span>],
         ]} />
-        <Panel title="Routing record" right={<DeterministicBadge label="DoA ROUTING · OF RECORD" />}>
-          <RoutingRecord d={d} />
-        </Panel>
-        <DoaLadder jurisdiction={deal.jurisdiction} required={d.requiredAuthority} />
+        <Fold label="Show the routing record and the DoA ladder">
+          <Panel title="Routing record" right={<DeterministicBadge label="DoA ROUTING · OF RECORD" />}>
+            <RoutingRecord d={d} />
+          </Panel>
+          <DoaLadder jurisdiction={deal.jurisdiction} required={d.requiredAuthority} />
+        </Fold>
       </Card>
 
-      <GateCard gateA={gateA} stageKey={stageKey} reference={reference} />
-
+      {/* The member's act leads while the round is open; the gate's live state follows it. */}
       {d.committeeMode && !decided && (
         <Card title="Cast a committee vote" right={<HumanBadge label={`SoD · ${ROUTER_RULE}`} />}>
           <div className="stack">
@@ -214,6 +215,8 @@ function Room({ reference, deal, d, reloadDecision }: { reference: string; deal:
           </div>
         </Card>
       )}
+
+      <GateCard gateA={gateA} stageKey={stageKey} reference={reference} />
 
       <Card title="Votes cast" right={<HumanBadge label="NAMED HUMAN DECIDES" />}>
         <AsyncState q={votesA} what="committee votes" notFoundIsEmpty isEmpty={(v) => v.length === 0}
@@ -305,7 +308,11 @@ function GateCard({ gateA, stageKey, reference }: { gateA: AsyncResult<WorkflowG
               </Notice>
             )}
             {(gate.recordedApprovals ?? []).length > 0
-              ? <DataTable minimal id="committee-round" rows={gate.recordedApprovals} rowKey={(a) => String(a.id)} columns={cols} />
+              ? (
+                <Fold label="Show the votes the gate recorded in this round" count={gate.recordedApprovals.length}>
+                  <DataTable minimal id="committee-round" rows={gate.recordedApprovals} rowKey={(a) => String(a.id)} columns={cols} />
+                </Fold>
+              )
               : gate.quorum > 0 ? <span className="muted small">No member has voted in this round yet.</span> : null}
           </div>
         ) : null}
@@ -331,7 +338,9 @@ function RoundHistory({ reference, stageKey, currentStamp }: { reference: string
         {histA.loading && !histA.data ? <LoadingState label="Loading round history" rows={2} />
           : histA.error ? <ErrorState what="the round history" error={histA.error} status={histA.errorStatus} onRetry={histA.reload} />
           : rounds.length === 0 ? <span className="muted small">No earlier committee round on {stageKey}.</span>
-          : rounds.map(([stamp, rows]) => (
+          : (
+            <Fold label="Show the previous rounds" count={rounds.length}>
+            {rounds.map(([stamp, rows]) => (
             <Panel key={stamp} title={<>Round entered <span className="ref">#{stamp}</span></>} right={<StatusChip status="SUPERSEDED" />}>
               <DataTable minimal id={`committee-round-${stamp}`} rows={rows} rowKey={(a) => String(a.id)}
                 columns={[
@@ -344,8 +353,13 @@ function RoundHistory({ reference, stageKey, currentStamp }: { reference: string
                     render: (a) => <VoteConditions a={a} /> },
                 ]} />
             </Panel>
-          ))}
-        <Panel title="Decision records">
+            ))}
+            </Fold>
+          )}
+        {/* A failed read opens the fold, so its error is never hidden behind it. */}
+        <Fold label="Show the decision records" count={decHistA.data ? decHistA.data.length : null}
+          defaultOpen={!!decHistA.error && decHistA.errorStatus !== 404}>
+        <Panel>
           <AsyncState q={decHistA} what="the decision history" notFoundIsEmpty isEmpty={(r) => r.length === 0}
             empty={{ title: "No decision record yet" }}>
             {(rows) => (
@@ -360,6 +374,7 @@ function RoundHistory({ reference, stageKey, currentStamp }: { reference: string
             )}
           </AsyncState>
         </Panel>
+        </Fold>
       </div>
     </Card>
   );

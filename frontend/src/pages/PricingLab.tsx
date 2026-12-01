@@ -14,7 +14,7 @@ import { risk, optimiser, config, peers, fmt } from "../api";
 import { useApp } from "../app-context";
 import { authorityLabel, sameActor, sodReason } from "../authz";
 import {
-  Badge, Button, Card, Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState, ErrorState, Field,
+  Badge, Button, Card, Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState, ErrorState, Field, Fold,
   GateButton, GovFlow, GovSplit, HumanBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader,
   Panel, ProvenanceBadge, RefusalNotice, RequireDeal, Stat, StatGrid, StatusChip, Unchanged, useAction,
   ValueView, formatScalar, humanizeKey, useAiCapability, useAsync, useFocus,
@@ -176,29 +176,29 @@ function PricingBody({ dealRef, deal, focusExc }: { dealRef: string; deal: any; 
   return (
     <>
       {pricing ? (
-        <PricingOfRecord pricing={pricing} />
+        <PricingOfRecord pricing={pricing} deal={deal} ccy={ccy} />
       ) : (
         <Card title="Pricing of record">
           <EmptyState glyph="◎" title={`${dealRef} is not priced yet`}
             sub="The RAROC price of record is struck by the deterministic engine after rating and capital. Price the deal in Risk Lab; it then appears here beside the optimiser."
             action={<NavLink to="risklab" kind="button" opts={{ focus: "tab:capital" }}>Open Risk Lab →</NavLink>} />
+          <HurdleConfig deal={deal} />
         </Card>
       )}
-      {pricing && <TwoApproaches pricing={pricing} />}
-      {pricing && <PeerCard dealRef={dealRef} deal={deal} sum={sum} />}
-      {pricing && <PerFacility pricing={pricing} ccy={ccy} />}
-      <HurdleConfig deal={deal} />
+      {pricing && <TwoApproaches pricing={pricing} dealRef={dealRef} deal={deal} sum={sum} />}
       <OptimiserCard dealRef={dealRef} pricing={pricing} ccy={ccy} />
       <Concessions dealRef={dealRef} focusExc={focusExc} />
     </>
   );
 }
 
-/** The authoritative price — a deterministic engine output; nothing on this screen writes to it. */
-function PricingOfRecord({ pricing }: { pricing: any }) {
+/**
+ * The authoritative price — a deterministic engine output; nothing on this screen writes to it. Its supporting
+ * detail (the per-facility prices that roll up to it, the PRICING pack the hurdle is read from) sits behind folds.
+ */
+function PricingOfRecord({ pricing, deal, ccy }: { pricing: any; deal: any; ccy?: string }) {
   return (
     <Card title="Pricing of record"
-      sub="Struck by the deterministic RAROC engine. The optimiser and concessions below never write to it."
       right={<span className="gov-chips"><DeterministicBadge label="OF RECORD" /><Unchanged label="PRICING OF RECORD · PRESERVED" /></span>}>
       <StatGrid>
         <Stat label="Recommended rate" value={fmt.pct(pricing.recommendedRate)} />
@@ -212,19 +212,24 @@ function PricingOfRecord({ pricing }: { pricing: any }) {
           <span className="small">A rate below the hurdle needs an approved concession (see Pricing exceptions below).</span>
         )}
       </div>
+      <PerFacility pricing={pricing} ccy={ccy} />
+      <HurdleConfig deal={deal} />
     </Card>
   );
 }
 
-/** Deterministic RAROC price beside the peer / benchmark price — shown, never blended. */
-function TwoApproaches({ pricing }: { pricing: any }) {
+/**
+ * The peer / benchmark price beside the deterministic RAROC price of record above — shown, never blended (the
+ * RAROC-based rate is the Recommended rate of record, so it is not repeated here). The booked-peer cohort
+ * benchmark (PeerBenchmark carries its own "PEER VIEW · DETERMINISTIC · ADVISORY" chip) sits behind a fold.
+ */
+function TwoApproaches({ pricing, dealRef, deal, sum }: { pricing: any; dealRef: string; deal: any; sum: any }) {
   const peer = pricing?.detail?.peer ?? null;
   return (
     <Card title="Recommended price — two approaches"
-      sub="The deterministic RAROC-based price sits beside the peer/benchmark price. Both are shown; they are never silently blended — a human weighs them."
+      sub="The peer/benchmark price beside the RAROC-based rate of record above. Both are shown; they are never silently blended — a human weighs them."
       right={<DeterministicBadge label="RAROC · DETERMINISTIC" />}>
       <StatGrid>
-        <Stat label="RAROC-based rate" value={fmt.pct(pricing.recommendedRate)} />
         <Stat label="Peer / benchmark rate" value={peer?.available ? fmt.pct(peer.peerRate) : "—"} />
         <Stat label="RAROC − peer"
           value={peer?.available ? `${peer.rarocMinusPeerBps >= 0 ? "+" : ""}${peer.rarocMinusPeerBps} bps` : "n/a"}
@@ -241,6 +246,7 @@ function TwoApproaches({ pricing }: { pricing: any }) {
           No PEER_PRICING benchmark configured for this segment/grade/product — showing the RAROC price only.
         </div>
       )}
+      <PeerCard dealRef={dealRef} deal={deal} sum={sum} />
     </Card>
   );
 }
@@ -258,15 +264,17 @@ function PeerCard({ dealRef, deal, sum }: { dealRef: string; deal: any; sum: any
     ead: capital?.ead, rwa: capital?.rwa, raroc: pricing?.raroc, rate: pricing?.recommendedRate, excludeRef: dealRef,
   });
   return (
-    <Card title="Peer comparison — RAROC & priced rate"
-      sub="How this deal's RAROC and priced rate sit against comparable booked exposures. Context, never the pricing of record.">
+    <Fold label="Show the peer comparison — RAROC & priced rate">
+      <p className="muted small mb-0">
+        How this deal's RAROC and priced rate sit against comparable booked exposures. Context, never the pricing of record.
+      </p>
       {segment ? (
         <PeerBenchmark key={peersKey} load={loadPeers} only={["raroc", "rate"]} />
       ) : (
         <EmptyState glyph="◴" title="Segment unavailable"
           sub="The peer cohort is keyed on the deal's segment. Once the deal carries a segment, the benchmark appears here." />
       )}
-    </Card>
+    </Fold>
   );
 }
 
@@ -287,11 +295,15 @@ function PerFacility({ pricing, ccy }: { pricing: any; ccy?: string }) {
       render: (f) => <StatusChip status={f.belowHurdle ? "BELOW_HURDLE" : "MEETS_HURDLE"} /> },
   ];
   return (
-    <Card title="Per-facility pricing"
-      sub="Each proposed facility priced on its own deterministic EAD + RWA and term-structured funding. The deal aggregate above is the pricing of record."
-      right={<DeterministicBadge label="PER-FACILITY · DETERMINISTIC" />}>
+    <Fold label="Show per-facility pricing" count={rows.length}>
+      <div className="row gap-6">
+        <DeterministicBadge label="PER-FACILITY · DETERMINISTIC" />
+        <span className="muted small">
+          Each proposed facility priced on its own deterministic EAD + RWA and term-structured funding. The deal aggregate above is the pricing of record.
+        </span>
+      </div>
       <DataTable minimal id="pricing-per-facility" columns={cols} rows={rows} rowKey={(f) => String(f.facilityReference)} />
-    </Card>
+    </Fold>
   );
 }
 
@@ -307,9 +319,14 @@ function HurdleConfig({ deal }: { deal: any }) {
   const resolved = segOverride ?? flat;
   const overrideRows = Object.entries(overrides).map(([seg, v]) => ({ seg, v: Number(v) }));
   return (
-    <Card title="Hurdle configuration"
-      sub="The RAROC hurdle is read from the PRICING rule pack — never hard-coded. It is authored and signed off in Rule Packs; this panel shows the active value where pricing is decided."
-      right={<HumanBadge label="DUAL SIGN-OFF" />}>
+    // A PRICING pack that cannot be read opens the fold, so the degraded notice is never hidden behind it.
+    <Fold label="Show the hurdle configuration" defaultOpen={!!packQ.error}>
+      <div className="row gap-6">
+        <HumanBadge label="DUAL SIGN-OFF" />
+        <span className="muted small">
+          The RAROC hurdle is read from the PRICING rule pack — never hard-coded. It is authored and signed off in Rule Packs; this panel shows the active value where pricing is decided.
+        </span>
+      </div>
       {!jurisdiction ? (
         <Notice kind="warn">This deal states no jurisdiction, so no PRICING pack can be resolved.</Notice>
       ) : packQ.loading && !pack ? (
@@ -340,7 +357,7 @@ function HurdleConfig({ deal }: { deal: any }) {
           </div>
         </>
       )}
-    </Card>
+    </Fold>
   );
 }
 
@@ -351,7 +368,8 @@ function OptimiserCard({ dealRef, pricing, ccy }: { dealRef: string; pricing: an
   const { run, busy, refusal } = useAction();
   const [form, setForm] = useState<OptimiserForm>(PRESET_STRETCH);
   const [result, setResult] = useState<OptimisationResult | null>(null);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  // Each run renders a fresh result (its breakdown fold starts closed again).
+  const [runNo, setRunNo] = useState(0);
   const setField = (key: keyof OptimiserForm) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm((f) => ({ ...f, [key]: e.target.value }));
 
@@ -364,14 +382,14 @@ function OptimiserCard({ dealRef, pricing, ccy }: { dealRef: string; pricing: an
     }, actor) as Promise<OptimisationResult>,
     {
       success: (r) => `Optimised — recommended scenario "${r.recommended.name}" at RAROC ${fmt.pct(r.recommended.raroc)}`,
-      onDone: (r) => { setResult(r); setDetailsOpen(false); },
+      onDone: (r) => { setResult(r); setRunNo((n) => n + 1); },
     },
   );
   const formInvalid = Object.values(form).some((v) => v.trim() === "" || !Number.isFinite(Number(v)));
 
   return (
     <Card title="Scenario optimiser"
-      sub="Goal-seek rate, fee and collateral mixes toward a target RAROC. Advisory: the pricing of record is never overwritten."
+      sub="Goal-seek rate, fee and collateral mixes toward a target RAROC."
       right={<DeterministicBadge label="GOAL-SEEK · DETERMINISTIC · ADVISORY" />}>
       <div className="btnrow">
         <Button kind="ghost" size="sm" onClick={() => setForm(PRESET_STRETCH)}>Stretch (20%)</Button>
@@ -388,15 +406,12 @@ function OptimiserCard({ dealRef, pricing, ccy }: { dealRef: string; pricing: an
         {!enabled && <NavLink to="governance" opts={{ focus: "capability:pricing-optimiser" }}>AI Governance →</NavLink>}
       </div>
       {refusal && <div className="mt-8"><RefusalNotice message={refusal} /></div>}
-      {result && <OptimiserResult result={result} pricing={pricing} ccy={ccy}
-        detailsOpen={detailsOpen} onToggleDetails={() => setDetailsOpen((o) => !o)} />}
+      {result && <OptimiserResult key={runNo} result={result} pricing={pricing} ccy={ccy} />}
     </Card>
   );
 }
 
-function OptimiserResult({ result, pricing, ccy, detailsOpen, onToggleDetails }: {
-  result: OptimisationResult; pricing: any; ccy?: string; detailsOpen: boolean; onToggleDetails: () => void;
-}) {
+function OptimiserResult({ result, pricing, ccy }: { result: OptimisationResult; pricing: any; ccy?: string }) {
   const narrative = result.recommended.breakdown?.recommendationNarrative;
   const scenarioCols: Col<Scenario>[] = [
     { key: "name", header: "Scenario", nowrap: true,
@@ -453,12 +468,11 @@ function OptimiserResult({ result, pricing, ccy, detailsOpen, onToggleDetails }:
         <DataTable minimal id="pricing-scenarios" columns={scenarioCols} rows={result.scenarios} rowKey={(s) => s.name}
           rowClassName={(s) => (s.name === result.recommended.name ? "is-selected" : undefined)} />
       </Panel>
-      <Panel title="Recommended scenario breakdown"
-        right={<Button kind="subtle" size="sm" onClick={onToggleDetails}>{detailsOpen ? "Collapse" : "Expand"} details</Button>}>
-        {detailsOpen && (breakdown.length > 0
+      <Fold label="Show the recommended scenario breakdown" count={breakdown.length}>
+        {breakdown.length > 0
           ? <KeyValue items={breakdown.map(([k, v]): [ReactNode, ReactNode] => [<span title={k}>{breakdownLabel(k)}</span>, breakdownValue(k, v, ccy)])} />
-          : <span className="muted small">The optimiser returned no breakdown for this scenario.</span>)}
-      </Panel>
+          : <span className="muted small">The optimiser returned no breakdown for this scenario.</span>}
+      </Fold>
     </div>
   );
 }
@@ -546,7 +560,7 @@ function Concessions({ dealRef, focusExc }: { dealRef: string; focusExc?: string
 
   return (
     <Card title="Pricing exceptions / concessions"
-      sub="An RM proposes a rate below the recommended rate; the engine routes it to an authority tier by size and hurdle breach; one or two other humans approve it."
+      sub="An RM proposes a rate below the recommended rate; one or two other humans decide it."
       right={<HumanBadge label="MAKER-CHECKER" />}>
       <GovFlow lane="det" ai="ENGINE ROUTES BY SIZE + HURDLE" human="L1 → L2 APPROVE" note="proposer ≠ approver · L1 ≠ L2" />
       <div className="form-grid mt-12">

@@ -32,7 +32,7 @@ import {
 import { useApp } from "../app-context";
 import { authorityLabel } from "../authz";
 import {
-  ActorTypeChip, Button, Card, DataTable, DegradedNotice, DeterministicBadge, EmptyState, ErrorState,
+  ActorTypeChip, Button, Card, DataTable, DegradedNotice, DeterministicBadge, EmptyState, ErrorState, Fold,
   GradeBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RequireDeal, Stat,
   StatGrid, StatusChip, useAsync, useDeal, type AsyncResult, type Col,
 } from "../ui";
@@ -515,31 +515,33 @@ function DocumentBody({ reference, deal, q, r }: {
 
   return (
     <>
-      <Card title="Document completeness"
-        sub="Each section reports its own status, so a degraded upstream is visible rather than rendering as absent data."
-        right={<ProvenanceBadge modelDrafted={r.aiInvolved} engineLabel="DETERMINISTIC · ASSEMBLED" aiLabel="AI STEP INVOLVED" />}>
-        <Completeness sections={r.sections} />
-        <div className="small muted mt-8">{r.basis}</div>
-        <div className="small muted mt-4">
-          Generated {when(r.generatedAt)} by {r.generatedBy} · read-only; the run is stamped into the audit
-          trail, so it requires a report-run role.
-        </div>
-      </Card>
-
+      {/* The head of the document: what could not be filled (rolled up so nothing is missed by scrolling), then
+          the grade of record. The document's own provenance badge sits beside the OF RECORD tag. */}
       <Card title="Rating of record"
-        sub="Quoted verbatim from the stored rating — the document never recomputes it."
-        right={<DeterministicBadge label="OF RECORD" />}>
+        right={
+          <span className="row gap-6">
+            <ProvenanceBadge modelDrafted={r.aiInvolved} engineLabel="DETERMINISTIC · ASSEMBLED" aiLabel="AI STEP INVOLVED" />
+            <DeterministicBadge label="OF RECORD" />
+          </span>
+        }>
+        <Completeness sections={r.sections} />
         <SectionNotice section={sectionOf(r, "rating")} />
-        <StatGrid>
-          <Stat label="Grade of record" value={<GradeBadge grade={r.rating.finalGrade} />}
-            delta={r.rating.investmentGrade ? "investment grade" : "sub-investment grade"} />
-          <Stat label="Model grade" value={<GradeBadge grade={r.rating.modelGrade} />}
-            delta={`score ${num(r.rating.modelScore, 1)}`} />
-          <Stat label="PD" value={pct(r.rating.pd, 2)} />
-          <Stat label="LGD" value={pct(r.rating.lgd, 2)} />
-          <Stat label="EAD" value={money(r.rating.ead, ccy)} />
-        </StatGrid>
         <div className="mt-12">
+          <StatGrid>
+            <Stat label="Grade of record" value={<GradeBadge grade={r.rating.finalGrade} />}
+              delta={r.rating.investmentGrade ? "investment grade" : "sub-investment grade"} />
+            <Stat label="Model grade" value={<GradeBadge grade={r.rating.modelGrade} />}
+              delta={`score ${num(r.rating.modelScore, 1)}`} />
+            <Stat label="PD" value={pct(r.rating.pd, 2)} />
+            <Stat label="LGD" value={pct(r.rating.lgd, 2)} />
+            <Stat label="EAD" value={money(r.rating.ead, ccy)} />
+          </StatGrid>
+        </div>
+        <div className="row mt-12">
+          <NavLink to="risklab" opts={{ focus: "tab:rating" }} kind="chip">Rating on Risk Lab →</NavLink>
+          <NavLink to="ratingtransitions" kind="chip">Rating Transitions →</NavLink>
+        </div>
+        <Fold label="Show the rating's sources and how this document is assembled">
           <KeyValue items={[
             ["Grade source", r.rating.gradeSource ?? dash],
             ["Scorecard pack", <span className="mono">{r.rating.scorecardSource ?? dash}</span>],
@@ -548,17 +550,22 @@ function DocumentBody({ reference, deal, q, r }: {
             ["Rated at", when(r.rating.ratedAt)],
             ["Scoring runs", String(r.rating.scoringRuns)],
           ]} />
-        </div>
-        <div className="row mt-12">
-          <NavLink to="risklab" opts={{ focus: "tab:rating" }} kind="chip">Rating on Risk Lab →</NavLink>
-          <NavLink to="ratingtransitions" kind="chip">Rating Transitions →</NavLink>
-        </div>
+          <div className="small muted">
+            Quoted verbatim from the stored rating — the document never recomputes it. Each section reports its own status,
+            so a degraded upstream is visible rather than rendering as absent data.
+          </div>
+          <div className="small muted">{r.basis}</div>
+          <div className="small muted">
+            Generated {when(r.generatedAt)} by {r.generatedBy} · read-only; the run is stamped into the audit
+            trail, so it requires a report-run role.
+          </div>
+        </Fold>
       </Card>
 
       <RatingValidityPanel reference={reference} confirmer={p.confirmedBy} readOnly />
 
       <Card title="Scorecard factor breakdown"
-        sub="The deterministic factors that produced the model grade. score × weight is the server's recompute, shown only to evidence that the stored contribution is internally consistent — it never replaces it."
+        sub="The deterministic factors that produced the model grade."
         right={r.scorecard ? (
           <span className="row gap-6">
             <DeterministicBadge label="FACTORS · DETERMINISTIC" />
@@ -570,7 +577,11 @@ function DocumentBody({ reference, deal, q, r }: {
         ) : undefined}>
         <SectionNotice section={sectionOf(r, "scorecard")} />
         {r.scorecard && (
-          <>
+          <Fold label="Show the factor breakdown" count={r.scorecard.factors.length}>
+            <div className="small muted">
+              score × weight is the server's recompute, shown only to evidence that the stored contribution is internally
+              consistent — it never replaces it.
+            </div>
             <StatGrid>
               <Stat label="Stored factor total" value={num(r.scorecard.totalScore, 4)} />
               <Stat label="Sum of contributions" value={num(r.scorecard.contributionTotal, 4)}
@@ -578,22 +589,20 @@ function DocumentBody({ reference, deal, q, r }: {
               <Stat label="Sum of weights" value={num(r.scorecard.weightTotal, 3)} />
               <Stat label="Factors" value={String(r.scorecard.factors.length)} />
             </StatGrid>
-            <div className="mt-12">
-              <DataTable minimal id="companyrating-factors" columns={FACTOR_COLS} rows={r.scorecard.factors}
-                rowKey={(f) => f.factor} empty="No factors in the stored breakdown." />
-            </div>
+            <DataTable minimal id="companyrating-factors" columns={FACTOR_COLS} rows={r.scorecard.factors}
+              rowKey={(f) => f.factor} empty="No factors in the stored breakdown." />
             {Object.keys(r.scorecard.quantitativeSource ?? {}).length > 0 && (
-              <div className="small muted mt-8">
+              <div className="small muted">
                 Quantitative source: {String(r.scorecard.quantitativeSource.template ?? dash)}
                 {r.scorecard.quantitativeSource.note ? <> · {String(r.scorecard.quantitativeSource.note)}</> : null}
               </div>
             )}
-          </>
+          </Fold>
         )}
       </Card>
 
       <Card title="Override & approval provenance"
-        sub="Who moved the grade, on what reason code — and the named human who signed it at the routed authority. The override gate itself lives on Risk Lab."
+        sub="Who moved the grade, on what reason code — and the named human who signed it at the routed authority."
         right={
           <span className="row gap-6">
             {/* OVERRIDDEN is a grade-event word, not a workflow status: it moved the grade, so it reads warn */}
@@ -602,61 +611,66 @@ function DocumentBody({ reference, deal, q, r }: {
           </span>
         }>
         <SectionNotice section={sectionOf(r, "provenance")} />
-        <div className="grid cols-2">
-          <KeyValue keyPrefix="ovr" items={[
-            ["Overridden", yesNo(p.overridden)],
-            ["Notch movement", p.overridden ? <span className="num">{notches(p.overrideNotches)}</span> : dash],
-            ["Reason code", p.reasonCode ?? dash],
-            ["Override note", p.overrideNote ?? dash],
-            ["Overridden by", p.overriddenBy ?? dash],
-            ["Escalated", yesNo(p.escalated)],
-          ]} />
-          <KeyValue keyPrefix="apr" items={[
-            ["Approval required", yesNo(p.approvalRequired)],
-            ["Required authority", p.requiredAuthority ? authorityLabel(p.requiredAuthority) : dash],
-            ["Approval status", <StatusChip status={p.approvalStatus} />],
-            ["Confirmed by", p.confirmedBy ?? dash],
-            ["Confirmed at", when(p.confirmedAt)],
-          ]} />
-        </div>
+        {/* The signature leads (who confirmed, at what state); the override record and the routed authority fold. */}
+        <KeyValue keyPrefix="sig" items={[
+          ["Approval status", <StatusChip status={p.approvalStatus} />],
+          ["Confirmed by", p.confirmedBy ?? dash],
+          ["Confirmed at", when(p.confirmedAt)],
+        ]} />
         <div className="row mt-12">
           <NavLink to="risklab" opts={{ focus: "tab:override" }} kind="chip">Override on Risk Lab →</NavLink>
+          <span className="muted small">The override gate itself lives on Risk Lab.</span>
         </div>
+        <Fold label="Show the override record and the routed authority">
+          <div className="grid cols-2">
+            <KeyValue keyPrefix="ovr" items={[
+              ["Overridden", yesNo(p.overridden)],
+              ["Notch movement", p.overridden ? <span className="num">{notches(p.overrideNotches)}</span> : dash],
+              ["Reason code", p.reasonCode ?? dash],
+              ["Override note", p.overrideNote ?? dash],
+              ["Overridden by", p.overriddenBy ?? dash],
+              ["Escalated", yesNo(p.escalated)],
+            ]} />
+            <KeyValue keyPrefix="apr" items={[
+              ["Approval required", yesNo(p.approvalRequired)],
+              ["Required authority", p.requiredAuthority ? authorityLabel(p.requiredAuthority) : dash],
+            ]} />
+          </div>
+        </Fold>
       </Card>
 
-      <Card title="Capital & RWA"
-        sub="The capital of record with its rule-pack provenance, and — beside it — what the ECRA pack would consume from the accepted external ratings."
-        right={<DeterministicBadge label="OF RECORD" />}>
+      <Card title="Capital & RWA" right={<DeterministicBadge label="OF RECORD" />}>
         <SectionNotice section={sectionOf(r, "capital")} />
         {r.capital && (
-          <>
-            <StatGrid>
-              <Stat label="RWA" value={money(r.capital.rwa, ccy)} delta={`density ${pct(r.capital.rwaDensity, 2)}`} />
-              <Stat label="Capital required" value={money(r.capital.capitalRequired, ccy)}
-                delta={`ratio ${pct(r.capital.capitalRatio, 2)}`} />
-              <Stat label="Applied risk weight" value={pct(r.capital.appliedRiskWeight, 2)}
-                delta={`base ${pct(r.capital.baseRiskWeight, 2)}`} />
-            </StatGrid>
-            <div className="mt-12">
-              <KeyValue keyPrefix="cap" items={[
-                ["Exposure class", r.capital.exposureClass ?? dash],
-                ["Jurisdiction", r.capital.jurisdiction ?? dash],
-                ["EAD", money(r.capital.ead, ccy)],
-                ["Secured / unsecured portion", `${money(r.capital.securedPortion, ccy)} / ${money(r.capital.unsecuredPortion, ccy)}`],
-                ["Collateral haircut", pct(r.capital.collateralHaircut, 2)],
-                ["Rule packs", <span className="mono">{r.capital.capitalPack ?? dash} · {r.capital.ecraPack ?? dash}</span>],
-                ["Computed at", when(r.capital.computedAt)],
-              ]} />
-            </div>
-          </>
+          <StatGrid>
+            <Stat label="RWA" value={money(r.capital.rwa, ccy)} delta={`density ${pct(r.capital.rwaDensity, 2)}`} />
+            <Stat label="Capital required" value={money(r.capital.capitalRequired, ccy)}
+              delta={`ratio ${pct(r.capital.capitalRatio, 2)}`} />
+            <Stat label="Applied risk weight" value={pct(r.capital.appliedRiskWeight, 2)}
+              delta={`base ${pct(r.capital.baseRiskWeight, 2)}`} />
+          </StatGrid>
         )}
-        <div className="mt-12">
+        <Fold label="Show the capital basis and the external-rating (ECRA) readout">
+          <div className="small muted">
+            The capital of record with its rule-pack provenance, and — beside it — what the ECRA pack would consume from the
+            accepted external ratings.
+          </div>
+          {r.capital && (
+            <KeyValue keyPrefix="cap" items={[
+              ["Exposure class", r.capital.exposureClass ?? dash],
+              ["Jurisdiction", r.capital.jurisdiction ?? dash],
+              ["EAD", money(r.capital.ead, ccy)],
+              ["Secured / unsecured portion", `${money(r.capital.securedPortion, ccy)} / ${money(r.capital.unsecuredPortion, ccy)}`],
+              ["Collateral haircut", pct(r.capital.collateralHaircut, 2)],
+              ["Rule packs", <span className="mono">{r.capital.capitalPack ?? dash} · {r.capital.ecraPack ?? dash}</span>],
+              ["Computed at", when(r.capital.computedAt)],
+            ]} />
+          )}
           <EcraReadout counterpartyRef={r.obligor?.counterpartyRef ?? deal?.counterpartyRef} capital={r.capital} currency={ccy} />
-        </div>
+        </Fold>
       </Card>
 
       <Card title="RAROC pricing of record"
-        sub="The risk-adjusted price of record. Quoted, not re-derived — producing this document leaves it untouched."
         right={r.pricing ? (
           <span className="row gap-6">
             <DeterministicBadge label="OF RECORD" />
@@ -673,13 +687,16 @@ function DocumentBody({ reference, deal, q, r }: {
               <Stat label="Expected loss" value={money(r.pricing.expectedLoss, ccy)} />
               <Stat label="Capital charge" value={money(r.pricing.capitalCharge, ccy)} />
             </StatGrid>
-            <div className="mt-12">
+            <Fold label="Show cost of funds, opex and the EAD used">
+              <div className="small muted">
+                The risk-adjusted price of record. Quoted, not re-derived — producing this document leaves it untouched.
+              </div>
               <KeyValue keyPrefix="prc" items={[
                 ["Cost of funds / opex", `${money(r.pricing.costOfFundsAmount, ccy)} / ${money(r.pricing.opexAmount, ccy)}`],
                 ["EAD used", money(r.pricing.ead, ccy)],
                 ["Computed at", when(r.pricing.computedAt)],
               ]} />
-            </div>
+            </Fold>
           </>
         )}
         <div className="row mt-12">
@@ -688,7 +705,6 @@ function DocumentBody({ reference, deal, q, r }: {
       </Card>
 
       <Card title="Peer positioning"
-        sub="Percentiles over comparable BOOKED exposures. Advisory statistics — never a figure of record."
         right={
           <span className="row gap-6">
             <DeterministicBadge label="DETERMINISTIC · ADVISORY" />
@@ -697,27 +713,39 @@ function DocumentBody({ reference, deal, q, r }: {
         }>
         <SectionNotice section={sectionOf(r, "peers")} />
         {r.peers && (
-          <>
+          <Fold label="Show the peer percentiles" count={r.peers.metrics.length}>
+            <div className="small muted">
+              Percentiles over comparable BOOKED exposures. Advisory statistics — never a figure of record.
+            </div>
             <DataTable minimal id="companyrating-peers" columns={PEER_COLS} rows={r.peers.metrics}
               rowKey={(m) => m.metric} empty="No metrics in the cohort." />
-            {r.peers.note && <div className="small muted mt-8">{r.peers.note}</div>}
-          </>
+            {r.peers.note && <div className="small muted">{r.peers.note}</div>}
+          </Fold>
         )}
       </Card>
 
       <Card title="Obligor rollup"
-        sub="The booked-exposure rollup for this obligor, quoted field by field. Absent until the deal is booked — reported explicitly, not as an empty panel."
+        sub="The booked-exposure rollup for this obligor, quoted field by field. Absent until the deal is booked."
         right={<NavLink to="customer360" kind="chip">Customer-360 →</NavLink>}>
         <SectionNotice section={sectionOf(r, "obligorRollup")} />
-        {r.obligorRollup && <ObligorRollup rollup={r.obligorRollup} ccy={ccy || undefined} />}
+        {r.obligorRollup && (
+          <Fold label="Show the obligor rollup">
+            <ObligorRollup rollup={r.obligorRollup} ccy={ccy || undefined} />
+          </Fold>
+        )}
       </Card>
 
-      <Card title="Grade history"
-        sub="Every scoring run merged with the append-only grade events (proposed / overridden / confirmed) and their named actors — oldest first.">
+      <Card title="Grade history">
         <SectionNotice section={sectionOf(r, "history")} />
         {r.history && (
-          <DataTable id="companyrating-history" columns={HISTORY_COLS} rows={historyRows}
-            rowKey={(h) => String(h._i)} initialPageSize={25} empty="No grade movements recorded." />
+          <Fold label="Show the grade history" count={historyRows.length}>
+            <div className="small muted">
+              Every scoring run merged with the append-only grade events (proposed / overridden / confirmed) and their named
+              actors — oldest first.
+            </div>
+            <DataTable id="companyrating-history" columns={HISTORY_COLS} rows={historyRows}
+              rowKey={(h) => String(h._i)} initialPageSize={25} empty="No grade movements recorded." />
+          </Fold>
         )}
       </Card>
     </>
