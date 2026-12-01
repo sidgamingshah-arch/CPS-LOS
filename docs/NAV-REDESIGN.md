@@ -218,6 +218,16 @@ Evidence & appraisal                                   [Overview | Financial Spr
 
 At 1460 × 950 every hub of the demo case fits on one screen (it scrolled to 2,200–2,800 px before).
 
+### 2.7 Every other screen: clean surfaces, the summary first, the rest folded
+
+* **One tile style** (styles.css "Clean surfaces"): a white tile, the figure in the sans face, the tone as a thin top
+  rule; the figure itself turns amber / red only for a warning or a breach. No tinted fill, no monospace figures.
+* **No box in a box.** A card is a surface (no hover shadow); a panel inside a card is a white section with a hairline.
+* **The summary first.** A module screen opens with what the person acts on — its headline figures as one row of
+  tiles, then its working section (the form, the table, the gate) — and folds the rest behind `Fold` ("Show …",
+  closed by default, kept in the DOM, opened by a `?focus=` deep link to something inside). Nothing is removed:
+  history, method notes, explanations and supporting tables move into folds; duplicated captions go.
+
 ## 3. What this does not change
 
 Route keys, URLs, deep links, role scope (apart from the two corrections above), the case frame, the case rules, the

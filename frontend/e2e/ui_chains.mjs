@@ -607,7 +607,9 @@ function chains(S) {
   add({ id: "§13.3 Deals → Customer-360", group: "13.3 counterparty", skipIf: cpGuard,
     from: `#/deals?filter=counterparty:${CPS}`, link: { href: /^#\/customer360/ },
     hint: "pages/Deals.tsx (no Customer-360 link; reachable only via the Deal Workspace)", expect: (r) => ({ view: "customer360", deal: r.ref }) });
-  add({ id: "§13.3 Counterparty → Customer-360", group: "13.3 counterparty", skipIf: cpGuard,
+  // The page's Customer-360 link names the ACTIVE deal: set it here, so the chain never inherits whichever deal the
+  // previous chain left active (it used to fail whenever "Deals → Customer-360" opened another deal of this counterparty).
+  add({ id: "§13.3 Counterparty → Customer-360", group: "13.3 counterparty", skipIf: cpGuard, setup: activate(SAMPLE),
     from: `#/counterparties?cp=${CPS}`, link: { href: /^#\/customer360\/HLX-/, text: /Customer-360/ }, hint: "pages/Counterparties.tsx",
     expect: (r) => ({ view: "customer360", ref: /^HLX-/, deal: r.ref, select: SEL.text(cpOf(r.ref) === CPS ? CPS : `__${CPS}__ (deal ${r.ref} is not this counterparty's)`) }) });
   add({ id: "§13.3 Customer-360 → Counterparty profile", group: "13.3 counterparty", skipIf: cpGuard,
