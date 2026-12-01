@@ -228,6 +228,40 @@ At 1460 × 950 every hub of the demo case fits on one screen (it scrolled to 2,2
   closed by default, kept in the DOM, opened by a `?focus=` deep link to something inside). Nothing is removed:
   history, method notes, explanations and supporting tables move into folds; duplicated captions go.
 
+The 25 longest screens, at 1460 × 950 on the demo book (page height, everything folded that the screen folds):
+
+| Screen | Before | After |
+|---|---:|---:|
+| Deal Workspace | 10,723 px | 7,614 px |
+| My Workspace | 6,149 px | 2,314 px |
+| Portfolio Dashboard | 4,196 px | 3,011 px |
+| Financial Spreading | 5,616 px | 3,888 px |
+| Pricing Lab | 2,378 px | 1,664 px |
+| Company Rating | 4,094 px | 2,293 px |
+| Decision Cockpit | 4,220 px | 2,552 px |
+| Committee Room | 3,735 px | 2,319 px |
+| Credit Proposal | 3,150 px | 1,811 px |
+| Disbursement & CPs | 3,186 px | 2,042 px |
+| CAD Checklist | 2,031 px | 1,396 px |
+| Limits | 2,348 px | 1,812 px |
+| Covenants | 2,876 px | 2,008 px |
+| Source Feeds | 2,238 px | 1,478 px |
+| Portfolio MIS | 2,518 px | 1,583 px |
+| TAT Reports | 2,843 px | 1,521 px |
+| Model Builder | 6,330 px | 5,635 px |
+| Formula Builder | 3,140 px | 2,725 px |
+| Approval Rules | 2,790 px | 2,441 px |
+| Rule Packs | 2,310 px | 1,051 px |
+| Borrower Profile Policy | 2,727 px | 2,319 px |
+| Integration Hub | 3,313 px | 1,185 px |
+| Workflow Tracker | 2,984 px | 1,373 px |
+| LLM Usage | 2,891 px | 1,540 px |
+| Audit Trail | 4,657 px | 2,514 px |
+| **25 screens** | **93,443 px** | **60,089 px** (36% shorter) |
+
+Every fold's content stays in the DOM, so every `data-*` reader, deep link and suite still reaches it; a suite that
+reads a section's `innerText` opens its folds first (`openFolds`, e2e_common.mjs).
+
 ## 3. What this does not change
 
 Route keys, URLs, deep links, role scope (apart from the two corrections above), the case frame, the case rules, the
