@@ -9,7 +9,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PolicyField, policyMissing, useFormPolicy } from "../policy-field";
-import { collateralRegistry, config, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
+import { collateralRegistry, config, counterparty, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
 import { canOpen, focusTarget, useApp } from "../app-context";
 import { useCaseFrame } from "../case-frame-context";
 import { authorityLabel, sameActor } from "../authz";
@@ -186,12 +186,52 @@ export default function DealWorkspace({ reference }: { reference: string }) {
   return (
     <div className="stack">
       <PageHeader lanes={["ai", "human", "det", "source"]} context="deal"
-        actions={<NavLink to="deals" kind="button" withoutDeal>Pipeline</NavLink>} />
+        actions={<>{app.data && <WithdrawDeal a={app.data} reload={app.reload} />}<NavLink to="deals" kind="button" withoutDeal>Pipeline</NavLink></>} />
       <AsyncState q={app} what={`deal ${reference}`} notFoundIsEmpty
         empty={{ title: `Deal ${reference} not found`, sub: "Pick another deal in the Deal picker above.", action: <NavLink to="deals" kind="button" withoutDeal>Open the pipeline</NavLink> }}>
         {(a) => <WorkspaceBody reference={reference} a={a} reloadApp={app.reload} section={section} focusSeq={focusSeq} />}
       </AsyncState>
     </div>
+  );
+}
+
+// Statuses a withdrawal can no longer apply to (origination refuses them: WITHDRAWN is terminal, the BINDING
+// statuses and DISBURSED carry a decision of record). Mirrors StatusOfRecord.BINDING + DISBURSED + WITHDRAWN.
+const NOT_WITHDRAWABLE = new Set(["WITHDRAWN", "APPROVED", "CONDITIONALLY_APPROVED", "DECLINED", "DISBURSED"]);
+// The roles origination's application-withdraw action allows (ProtectedAction.APPLICATION_WITHDRAW).
+const WITHDRAW_ROLES = new Set(["RM", "RM_HEAD", "CREDIT_OPS"]);
+
+/**
+ * Withdraw the deal — the owning RM's act (owner decision 2026-12-02). The owner is the counterparty's RM of record;
+ * when that RM is unavailable or has left, an RM head reassigns the counterparty (Counterparties → Reassign) and the
+ * new owner withdraws. Shown only to people who hold application-withdraw; origination enforces the rule (403
+ * naming the owner) whatever this button shows.
+ */
+function WithdrawDeal({ a, reload }: { a: any; reload: () => void }) {
+  const { actor, roles } = useApp();
+  const cp = useMaybe<any>(() => (a.counterpartyId != null ? counterparty.get(Number(a.counterpartyId)) : Promise.resolve(null)),
+    [a.counterpartyId]);
+  const act = useAction();
+  const status = String(a.status ?? "").toUpperCase();
+  if (NOT_WITHDRAWABLE.has(status) || !roles.some((r) => WITHDRAW_ROLES.has(r))) return null;
+  const owner: string | null = cp.data?.rmId ?? null;
+  const reason = cp.loading ? "Reading the owning RM…"
+    : cp.error ? `The owning RM cannot be read (${cp.error}), so the withdrawal would be refused`
+    : !owner ? "No owning RM is recorded: an RM head assigns one first"
+    : !sameActor(actor, owner) ? `Only the owning RM (${owner}) may withdraw this deal`
+    : null;
+  return (
+    <GateButton kind="ghost" allowed={!reason} reason={reason} busy={act.busy}
+      title={owner && !sameActor(actor, owner) ? `If ${owner} is unavailable or has left, an RM head reassigns the counterparty on Counterparties` : undefined}
+      consequence={<>This records the deal as WITHDRAWN under your name. It is terminal: a withdrawn borrower returns as a new application.</>}
+      onClick={() => act.run(() => origination.withdraw(a.reference, actor), {
+        confirm: {
+          title: `Withdraw deal ${a.reference}?`, tone: "danger", confirmLabel: "Withdraw deal",
+          body: "The deal closes for good; any pending credit decision on it is closed too. Nothing already decided can be withdrawn.",
+        },
+        success: `Deal ${a.reference} withdrawn`,
+        reload,
+      })}>Withdraw deal…</GateButton>
   );
 }
 

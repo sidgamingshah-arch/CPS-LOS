@@ -471,6 +471,8 @@ export function routeForMaster(type: string, id?: string | number | null, record
 export const ACTORS = [
   "demo.user",
   "rm.user",
+  // RM_HEAD: reassigns a borrower (or an RM's whole book) when its owning RM is unavailable or has left.
+  "rm.head",
   "analyst.user",
   "credit.officer",
   "credit.committee",

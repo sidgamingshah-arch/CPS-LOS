@@ -82,11 +82,12 @@ public class ApplicationLifecycleService {
     private final LifecycleOutbox outbox;
     private final Set<String> callers;
     private final boolean withdrawOwnerOnly;
+    /** {@code helix.origination.withdraw.override-roles} (default empty): roles that may withdraw a deal they do not
+     *  own. Empty is the owner decision of 2026-12-02 — only the deal's own RM withdraws; when that RM is unavailable
+     *  or has left, an RM head REASSIGNS the counterparty (counterparty-service) and the new owner withdraws. */
+    private final Set<String> withdrawOverrideRoles;
     private final Set<String> reconcileRoles;
     private final RestClient counterpartyService;
-
-    /** Roles that may withdraw any application when {@code helix.origination.withdraw.owner-only} is on. */
-    static final Set<String> WITHDRAW_OVERRIDE_ROLES = Set.of("RM_HEAD", "CREDIT_HEAD");
 
     public ApplicationLifecycleService(LoanApplicationRepository applications, OriginationService origination,
                                        ActorDirectory roles, AuditService audit, PlatformTransactionManager txm,
@@ -94,8 +95,10 @@ public class ApplicationLifecycleService {
                                        @Value("${helix.origination.lifecycle.callers:system.decision-service}")
                                        String callers,
                                        LifecycleOutbox outbox,
-                                       @Value("${helix.origination.withdraw.owner-only:false}")
+                                       @Value("${helix.origination.withdraw.owner-only:true}")
                                        boolean withdrawOwnerOnly,
+                                       @Value("${helix.origination.withdraw.override-roles:}")
+                                       String withdrawOverrideRoles,
                                        @Value("${helix.origination.lifecycle.reconcile-roles:}")
                                        String reconcileRoles,
                                        @Value("${helix.counterparty-service.base-url:http://localhost:8082}")
@@ -115,6 +118,11 @@ public class ApplicationLifecycleService {
         this.callers = Set.copyOf(c);
         this.outbox = outbox;
         this.withdrawOwnerOnly = withdrawOwnerOnly;
+        Set<String> wo = new TreeSet<>();
+        for (String s : (withdrawOverrideRoles == null ? "" : withdrawOverrideRoles).split(",")) {
+            if (!s.isBlank()) wo.add(s.strip().toUpperCase(Locale.ROOT));
+        }
+        this.withdrawOverrideRoles = Set.copyOf(wo);
         Set<String> rr = new TreeSet<>();
         for (String s : (reconcileRoles == null ? "" : reconcileRoles).split(",")) {
             if (!s.isBlank()) rr.add(s.strip().toUpperCase(Locale.ROOT));
@@ -690,20 +698,24 @@ public class ApplicationLifecycleService {
     }
 
     /**
-     * {@code helix.origination.withdraw.owner-only} (opt-in, default false): the withdrawer must be the
-     * application's owning RM or hold RM_HEAD / CREDIT_HEAD. The application carries no RM of its own, so the owner
-     * is counterparty-service's RM of record for the application's counterparty ({@code rmId}, moved by an accepted
-     * ownership transfer). Read with no transaction open; an outage is 502 (fail CLOSED), a counterparty it does
-     * not hold a 404; a non-owner is 403 forbiddenAutonomy naming the owner.
+     * {@code helix.origination.withdraw.owner-only} (default TRUE — the owner decision of 2026-12-02: "the deal's own
+     * RM can withdraw"): the withdrawer must be the application's owning RM, or hold one of
+     * {@code helix.origination.withdraw.override-roles} (default none). The application carries no RM of its own, so
+     * the owner is counterparty-service's RM of record for the application's counterparty ({@code rmId}), which moves
+     * only on an accepted ownership transfer — when the owner is unavailable or has left, an RM head reassigns the
+     * counterparty and the new owner withdraws. Read with no transaction open; an outage is 502 (fail CLOSED), a
+     * counterparty it does not hold a 404; a non-owner is 403 forbiddenAutonomy naming the owner and the remedy.
      */
     private void requireOwner(LoanApplication app, String actor) {
-        Set<String> held = roles.rolesFor(actor);   // fail-closed outage: 403
-        if (held == null) {
-            throw ApiException.forbiddenAutonomy(("the roles of '%s' cannot be read (the actor directory cannot "
-                    + "answer), so whether it may withdraw deal %s (owner-only) cannot be established")
-                    .formatted(actor, app.getReference()));
+        if (!withdrawOverrideRoles.isEmpty()) {
+            Set<String> held = roles.rolesFor(actor);   // fail-closed outage: 403
+            if (held == null) {
+                throw ApiException.forbiddenAutonomy(("the roles of '%s' cannot be read (the actor directory cannot "
+                        + "answer), so whether it may withdraw deal %s (owner-only) cannot be established")
+                        .formatted(actor, app.getReference()));
+            }
+            if (held.stream().anyMatch(withdrawOverrideRoles::contains)) return;
         }
-        if (held.stream().anyMatch(WITHDRAW_OVERRIDE_ROLES::contains)) return;
         String owner;
         try {
             @SuppressWarnings("unchecked")
@@ -725,14 +737,19 @@ public class ApplicationLifecycleService {
                     + "RM of deal %s cannot be established — the withdrawal is refused (owner-only)")
                     .formatted(UpstreamErrors.reason("counterparty-service", e), app.getReference()));
         }
+        String others = withdrawOverrideRoles.isEmpty() ? ""
+                : ", or a holder of " + HumanText.list(new ArrayList<>(withdrawOverrideRoles));
         if (owner == null || owner.isEmpty()) {
-            throw ApiException.forbiddenAutonomy(("deal %s's counterparty records no owning RM, so only RM_HEAD / "
-                    + "CREDIT_HEAD may withdraw it (owner-only); '%s' holds neither").formatted(app.getReference(), actor));
+            throw ApiException.forbiddenAutonomy(("deal %s's counterparty records no owning RM, so nobody may withdraw "
+                    + "it as its owner (owner-only)%s; an RM head assigns the counterparty an owner first "
+                    + "(ownership REASSIGN)").formatted(app.getReference(),
+                    others.isEmpty() ? "" : " — only" + others.substring(4)));
         }
-        if (!owner.equals(actor)) {
-            throw ApiException.forbiddenAutonomy(("deal %s is owned by RM '%s': only its owning RM, or RM_HEAD / "
-                    + "CREDIT_HEAD, may withdraw it (owner-only); '%s' is neither").formatted(app.getReference(), owner,
-                    actor));
+        if (!owner.equalsIgnoreCase(actor)) {
+            throw ApiException.forbiddenAutonomy(("deal %s is owned by RM '%s': only its owning RM%s may withdraw it "
+                    + "(owner-only), and '%s' is not; if %s is unavailable or has left, an RM head reassigns the "
+                    + "counterparty (ownership REASSIGN) and the new owner withdraws").formatted(app.getReference(),
+                    owner, others, actor, owner));
         }
     }
 

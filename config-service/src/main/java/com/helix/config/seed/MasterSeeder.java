@@ -244,10 +244,11 @@ public class MasterSeeder implements CommandLineRunner {
         // ---- Notification templates ----
         seedShipped("EMAIL_TEMPLATE", "OWNERSHIP_CLAIM", null, map(
                 "subject", "Ownership transfer pending on {{borrower}}",
-                // Wording must hold for BOTH modes: ASSIGN is a push by the outgoing RM, CLAIM is a
-                // pull by the incoming one. "has claimed" was only ever true of the latter.
+                // Wording must hold for every mode: ASSIGN is a push by the outgoing RM, CLAIM a pull by
+                // the incoming one (decided by the owner or an RM head, never the claimer), REASSIGN an RM
+                // head's move for an absent RM. {{decider}} names who moves it out of PENDING.
                 "body", "Ownership of {{borrower}} is set to move from {{oldRm}} to {{newRm}} "
-                        + "({{mode}}). It stays PENDING until {{newRm}} accepts."));
+                        + "({{mode}}). It stays PENDING until {{decider}} accepts it."));
         seedShipped("EMAIL_TEMPLATE", "OWNERSHIP_CHANGE", null, map(
                 "subject", "Ownership changed for {{borrower}}",
                 "body", "Ownership of {{borrower}} reassigned to {{newRm}}."));

@@ -39,9 +39,12 @@ stub workflow / decision / counterparty services that script an HTTP code per po
        The stubs read the request body in full, CHUNKED included (read_body; a stub self-check runs first with no
        JVM): the JDK client streams small bodies chunked, and a stub that answered with the chunks unread made
        about one post in five fail 'Broken pipe' on origination's side, so single-attempt checks were lucky.
-  #407 opt-in flags, defaults = today: helix.origination.withdraw.owner-only (owner RM / RM_HEAD / CREDIT_HEAD,
-       a counterparty outage 502, an unknown counterparty 404) and helix.origination.lifecycle.reconcile-roles
-       (a role-less caller 403; directory down 403) — each proved ON and OFF.
+  #407 helix.origination.withdraw.owner-only — ON BY DEFAULT since the owner decision of 2026-12-02 (the flags boot
+       sets nothing): only the owning RM withdraws; an RM_HEAD is refused too (no override role by default — a head
+       REASSIGNS the counterparty instead); a counterparty outage 502, an unknown counterparty 404. Every other
+       private boot sets it false explicitly, because its subject is not ownership and its counterparty stub does not
+       answer owner reads. helix.origination.lifecycle.reconcile-roles (opt-in: a role-less caller 403; directory
+       down 403) — each proved ON and OFF.
 
 Minors (unit MINORS), each failing on the pre-fix jar:
   #502 the first-attempt guard at its DEFAULT covers the workflow evidence post's own bound (connect 3 s + read
@@ -286,7 +289,9 @@ def boot(name, mode, config_url, decision_url):
     env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=d, CONFIG_SERVICE_URL=config_url,
                DECISION_SERVICE_URL=decision_url, COUNTERPARTY_SERVICE_URL=released(),
                LIMIT_SERVICE_URL=released(), WORKFLOW_SERVICE_URL=released(), FINEXTRACT_SERVICE_URL=released(),
-               HELIX_ORIGINATION_STATUS_PATCH_MODE=mode, HELIX_SECURITY_MODE="none")
+               HELIX_ORIGINATION_STATUS_PATCH_MODE=mode, HELIX_SECURITY_MODE="none",
+               # owner-only is ON by default; these boots are not about ownership and have no counterparty service
+               HELIX_ORIGINATION_WITHDRAW_OWNER_ONLY="false")
     log = open(os.path.join(d, "boot.log"), "w")
     p = subprocess.Popen(["java", *JVM_FLAGS, "-jar", JAR], env=env, stdout=log, stderr=subprocess.STDOUT)
     PROCS.append(p)
@@ -805,7 +810,8 @@ def wait_posts(stub, ref, n, secs):
 
 WF_SLOW_S = 13   # past the pre-fix guard (10 s here), well inside WorkflowClient's default 20 s evidence read bound
 GUARD_PROPS = {"helix.origination.lifecycle.withdrawn-read-timeout-seconds": "1",
-               "helix.origination.lifecycle-outbox.sweep-interval-ms": "1000"}   # NO first-attempt-guard-ms
+               "helix.origination.lifecycle-outbox.sweep-interval-ms": "1000",   # NO first-attempt-guard-ms
+               "helix.origination.withdraw.owner-only": "false"}   # not this boot's subject (#407 is ON by default)
 GUARD_DEFAULT_MS = (3000 + 20000) + (3000 + 1 * 1000) + 2000   # workflow bound + decision bound + 2 s
 GUARD_PREFIX_MS = 2 * (1 + 3) * 1000 + 2000                       # the pre-fix formula: decision bound only, twice
 
@@ -901,7 +907,10 @@ def hdr_of(h):
 OUTBOX_PROPS = {"helix.origination.lifecycle-outbox.backoff-base-ms": "300",
                 "helix.origination.lifecycle-outbox.first-attempt-guard-ms": "300",
                 "helix.origination.lifecycle-outbox.max-attempts": "3",
-                "helix.origination.lifecycle-outbox.sweep-interval-ms": "3600000"}
+                "helix.origination.lifecycle-outbox.sweep-interval-ms": "3600000",
+                # owner-only is ON by default; the outbox sections withdraw as rm.user against stubs that are not
+                # counterparty-service, so this boot opts out explicitly (the flags boot proves the default)
+                "helix.origination.withdraw.owner-only": "false"}
 
 
 def section_outbox(b, dec, wf):
@@ -1037,12 +1046,13 @@ def section_outbox(b, dec, wf):
           len(mine) == 1 and mine[0].get("actorType") == "SYSTEM" and mine[0].get("actor") == "engine"
           and (mine[0].get("detail") or {}).get("requestedBy") == "svc.declared"
           and (mine[0].get("detail") or {}).get("requestedByKind") == "SERVICE", mine)
-    # owner-only OFF: an RM that is NOT the counterparty's owner withdraws (today), and counterparty is never read
+    # owner-only OFF (explicitly false on this boot): a non-owner RM withdraws, and counterparty is never read
     dec_reads = len(dec.cp_reads)
     dec.owners["1"] = "rm.owner"
     st, body, h = patch(b, G1, "WITHDRAWN", "rm.user")
-    check("#407a OFF: with helix.origination.withdraw.owner-only unset, a non-owner RM withdraws (200), and no "
-          "counterparty read is made", st == 200 and len(dec.cp_reads) == dec_reads, f"{st} {msg(body)}")
+    check("#407a OFF: with helix.origination.withdraw.owner-only=false (an explicit opt-out; the default is ON), a "
+          "non-owner RM withdraws (200), and no counterparty read is made", st == 200
+          and len(dec.cp_reads) == dec_reads, f"{st} {msg(body)}")
     sr, rep, _ = call(b["base"], "POST", f"/api/applications/lifecycle/reconcile?ref={urllib.parse.quote(G1)}",
                       actor="rm.user")
     check("#407b OFF: with helix.origination.lifecycle.reconcile-roles unset, any named X-Actor reconciles (200)",
@@ -1126,7 +1136,7 @@ def section_flags(b, dec, cfg_down_url):
             c.execute("update loan_applications set counterparty_id=? where reference=?", (100 + i, r))
     dec.owners.update({"100": "rm.owner", "101": "rm.owner", "102": "rm.owner", "103": 503})   # 104: unknown (404)
 
-    print("\n== #407 (a) helix.origination.withdraw.owner-only=true ==")
+    print("\n== #407 (a) helix.origination.withdraw.owner-only UNSET — the shipped default, ON ==")
     st, body, _ = patch(b, O1, "WITHDRAWN", "rm.user")
     check("#407a ON: a non-owner RM is 403 forbiddenAutonomy naming the owner (rm.owner), status unchanged, "
           "nothing written", st == 403 and "rm.owner" in msg(body) and app(b, O1).get("status") == "SPREADING"
@@ -1135,8 +1145,10 @@ def section_flags(b, dec, cfg_down_url):
     check("#407a ON: the owning RM withdraws (200 WITHDRAWN)", st == 200 and app(b, O2).get("status") == "WITHDRAWN",
           f"{st} {msg(body)}")
     st, body, _ = patch(b, O3, "WITHDRAWN", "rm.head")
-    check("#407a ON: an RM_HEAD withdraws a deal it does not own (200)", st == 200
-          and app(b, O3).get("status") == "WITHDRAWN", f"{st} {msg(body)}")
+    check("#407a ON: an RM_HEAD is refused too (403 naming the owner and the REASSIGN remedy) — the default grants no "
+          "override role; a head reassigns the counterparty and the new owner withdraws", st == 403
+          and "rm.owner" in msg(body) and "REASSIGN" in msg(body) and app(b, O3).get("status") == "SPREADING",
+          f"{st} {msg(body)}")
     st, body, _ = patch(b, O4, "WITHDRAWN", "rm.user")
     check("#407a ON: counterparty-service unreadable (503) is 502 fail CLOSED, status unchanged",
           st == 502 and app(b, O4).get("status") == "SPREADING", f"{st} {msg(body)}")
@@ -1168,7 +1180,7 @@ def main_outbox_and_flags(cfg_up, cfg_down):
     gd_wf = PostStub({"outcome": "EVIDENCED", "stageKey": "APPLICATION"})
     gd = boot2("guard", cfg_up, gd_dec.url(), gd_wf.url(), gd_dec.url(), GUARD_PROPS)   # #502: the DEFAULT guard
     fl_props = dict(OUTBOX_PROPS)
-    fl_props["helix.origination.withdraw.owner-only"] = "true"
+    fl_props.pop("helix.origination.withdraw.owner-only")   # UNSET: the flags boot proves the shipped default (ON)
     fl_props["helix.origination.lifecycle.reconcile-roles"] = "CREDIT_OPS"
     dec_fl = PostStub({"outcome": "CLOSED"})
     fl = boot2("flags", cfg_up, dec_fl.url(), released(), dec_fl.url(), fl_props)   # three private JVMs at most

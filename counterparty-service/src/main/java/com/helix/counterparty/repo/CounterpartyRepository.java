@@ -14,6 +14,9 @@ public interface CounterpartyRepository extends JpaRepository<Counterparty, Long
 
     java.util.List<Counterparty> findByKycStatus(String kycStatus);
 
+    /** The RM's book: every counterparty whose RM of record is {@code rmId}. */
+    java.util.List<Counterparty> findByRmIdIgnoreCaseOrderByIdAsc(String rmId);
+
     /** Rows predating the createdBy column (null) — backfilled from the audit trail at startup. */
     java.util.List<Counterparty> findByCreatedByIsNull();
 }

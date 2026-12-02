@@ -89,23 +89,22 @@ Recorded as the decision; the scope is the deliverable that follows it.
 
 ---
 
-## Still open
+## Decided (owner, 2026-12-02): the three that were still open
 
-Three of the seven have not been decided and are not guessed here:
+The owner answered all three. The scope, order and open questions of each are in
+[`FOUR-PRODUCT-MERGE-PLAN.md`](FOUR-PRODUCT-MERGE-PLAN.md); none is built yet.
 
-* **Audit: ingress vs federate** — whether the other products' audit events land in Helix's
-  append-only trail, or stay in their own and are federated for reading. Note the constraint this
-  programme has established the hard way: an audit event's `actorType` must be a fact about what
-  happened on that run, so a federated read has to carry each source's own attribution rather than
-  flatten it.
-* **OCR / LLM provider consolidation** — whether the four products share one provider boundary. This
-  intersects `KNOWN-DEFECTS.md` D5: today every advisory-invariant assertion in Helix's gate runs
-  with `provider: none`, so consolidating providers without a recorded-provider lane would widen a
-  surface nothing exercises.
-* **Four React SPAs** — whether they merge, share a design system, or stay separate. Helix's
-  governance vocabulary (`AiBadge` / `HumanBadge` / `DeterministicBadge` / `GovFlow` /
-  `ProvenanceBadge`) is the part that must survive any merge: it is how the product states which
-  outputs a model touched, and three rounds of this programme went into making those labels true.
+* **Audit → ONE trail, by ingress.** The other products' audit events land in Helix's append-only trail, and each
+  keeps its source's own attribution. The constraint this programme learned still binds: an event's `actorType` must
+  be a fact about what happened on that run. An ingested event therefore carries the source's actor string verbatim
+  and is never stamped HUMAN unless the identity maps to a CPS person (the D-A4 identity spine); a source that records
+  no actor type is not given one by guesswork.
+* **OCR / LLM → ONE provider boundary** shared by the four products. KNOWN-DEFECTS D5 makes the order binding: the
+  recorded-provider lane comes FIRST, so that the one boundary is exercised under a real-shaped provider before the
+  modules are pointed at it. Consolidating with no recorded lane would widen a surface nothing exercises.
+* **Front ends → MERGE** into Helix's one SPA. Helix's governance vocabulary (`AiBadge` / `HumanBadge` /
+  `DeterministicBadge` / `GovFlow` / `ProvenanceBadge`) is the part that survives: every merged screen states which
+  outputs a model touched from the object's own flag, under `docs/UI-CONTRACT.md` and its lint.
 
 ---
 
@@ -227,12 +226,35 @@ The round ships a safe default for each and records the question; none is decide
   `HELIX_WORKFLOW_EVIDENCE_CATCH_UP=NOT_RECORDED`); (b) move the cursor and leave them open as listed gaps; (c) keep `OFF`,
   the shipped default (compose): the cursor waits at the first gap with `slaBasis GAP_BEHIND_ACT` and no deal shows an
   owner or stage SLA; (d) add an explicit human "pricing accepted" act (new scope).
-* **Withdrawal authority — the RM-owner check (OPEN).** Shipped: any HUMAN holding `application-withdraw` (RM, RM_HEAD,
-  CREDIT_OPS) may withdraw an application that has no binding decision. Correction #3 names an RM owner: should WITHDRAWN be
-  limited to the deal's owning RM (counterparty-service RM ownership), with or without RM_HEAD / CREDIT_OPS?
-  **Built as an opt-in flag (default off = shipped):** `helix.origination.withdraw.owner-only` — when true a WITHDRAW_ONLY
-  withdrawal also needs the counterparty's owning RM (counterparty-service `rmId`, fail-closed 502 when unreadable) or
-  RM_HEAD / CREDIT_HEAD; anyone else is 403 naming the owner (`e2e_lifecycle_hardening_origination` #407).
+* **Withdrawal authority — DECIDED (owner, 2026-12-02) and BUILT.** "The deal's own RM can withdraw, but there has to
+  be a reassign feature in case the RM is unavailable or has left the organisation."
+  - `helix.origination.withdraw.owner-only` is now **ON by default**. Only the owning RM withdraws: counterparty-service's
+    RM of record (`rmId`) for the deal's counterparty. A counterparty outage is a fail-closed 502.
+  - `helix.origination.withdraw.override-roles` is **empty by default**, so an RM head does not withdraw either. A head
+    reassigns the counterparty instead. A non-owner gets a 403 naming the owner and the REASSIGN remedy.
+  - **RM reassignment** (counterparty-service `/api/initiation/ownership/*`, migration V109). The RM of record moves only
+    on an ACCEPTED transfer, and nobody decides a transfer they asked for:
+    - **ASSIGN** — only the owner may hand over; the receiving RM accepts.
+    - **CLAIM** — decided by the owner or an RM head, never the claimer. This closes a self-accept hole: the old rule
+      let `toRm` decide, and in a claim `toRm` is the claimer.
+    - **REASSIGN** — `helix.counterparty.ownership.reassign-roles`, default `RM_HEAD`.
+      - A reason is required: `RM_UNAVAILABLE`, `RM_LEFT_ORGANISATION` or `PORTFOLIO_REBALANCE`.
+      - The head may never name themself as the receiving RM.
+      - The receiving RM must be a person holding an RM role, and accepts the reassignment.
+      - It supersedes a pending transfer.
+    - **Book reassignment** — every counterparty of a departing RM moves as one batch. Transfers waiting on that RM are
+      superseded, and the receiving RM accepts the whole batch in one act.
+  - One pending transfer per counterparty (409 `OWNERSHIP_TRANSFER_PENDING`).
+  - Screens:
+    - Counterparties shows **Hand over… / Claim ownership… / Reassign…** on the profile, the **Reassign an RM's book…**
+      action, and an **Ownership transfers awaiting you** inbox.
+    - Deal Workspace shows **Withdraw deal…**, a gate that names the owner.
+  - Tests: `e2e_rm_reassignment` (53 checks). `e2e_lifecycle_hardening_origination` #407 now proves the default ON (the
+    flags boot sets nothing; an RM head is refused).
+  - **Still open, an owner call:** Workflow Tracker's **Withdraw case**
+    (`POST /workflow/api/workflow/instances/{ref}/withdraw`) ends the workflow process for any WORKFLOW_ADVANCE holder,
+    not only the owning RM. It leaves the application's own status alone, and `e2e_workflow` §13 asserts it as built.
+    Should it follow the owner rule, or be retired in favour of the deal withdrawal?
 * **Reconcile role (OPEN; extends the existing reconcile-role owner call).** `POST /origination/api/applications/lifecycle/
   reconcile` and `POST /workflow/api/workflow/evidence/reconcile` accept no status and no evidence (400
   `RECONCILE_DERIVES_STATUS` / `RECONCILE_DERIVES_EVIDENCE`) and cannot be steered; shipped, any named X-Actor may call them.

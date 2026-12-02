@@ -1421,6 +1421,24 @@ export const tracking = {
 };
 
 // ---- credit-initiation (prospect lifecycle) ----
+export type OwnershipMode = "ASSIGN" | "CLAIM" | "REASSIGN";
+/** A pending ownership transfer and who may decide it (counterparty-service PendingTransferView). */
+export type PendingTransfer = {
+  id: number; counterpartyId: number; counterpartyReference?: string | null; legalName?: string | null;
+  mode: OwnershipMode; fromRm?: string | null; toRm: string; reason?: string | null; batchRef?: string | null;
+  requestedBy?: string | null; requestedAt?: string | null; note?: string | null;
+  deciderActors: string[]; deciderRoles: string[]; barredActors: string[]; decider: string;
+};
+export type BookReassignResult = {
+  batchRef: string; fromRm: string; toRm: string; reason: string; count: number; assignments: any[]; superseded: number[];
+};
+/** Plain words for a reassignment reason code. */
+export const OWNERSHIP_REASONS: Record<string, string> = {
+  RM_UNAVAILABLE: "The RM is unavailable",
+  RM_LEFT_ORGANISATION: "The RM has left the organisation",
+  PORTFOLIO_REBALANCE: "Portfolio rebalance",
+};
+
 export const initiation = {
   createProspect: (body: any, actor: string) => call<any>("/counterparty/api/initiation/prospects", "POST", body, actor),
   dedup: (id: number) => call<any>(`/counterparty/api/initiation/prospects/${id}/dedup`, "GET"),
@@ -1450,14 +1468,27 @@ export const initiation = {
               "POST", undefined, actor),
   // ui-contract: allow optional-read — legacy helper kept for its callers; new code reads groups and renders AsyncState
   listGroups: () => call<any[]>("/counterparty/api/initiation/groups", "GET").catch(() => []),
-  // ---- [UI foundation] RM ownership (the receiving RM must accept) ----
-  requestOwnership: (counterpartyId: number, body: { toRm: string; mode?: string; note?: string }, actor: string) =>
+  // ---- RM ownership. ASSIGN: the owning RM hands over, the receiving RM accepts. CLAIM: an RM asks to take over,
+  // the owning RM or an RM head accepts (never the claimer). REASSIGN: an RM head moves it (owner unavailable / left,
+  // reason required), the receiving RM accepts. The RM of record is who may withdraw the counterparty's deals.
+  requestOwnership: (counterpartyId: number, body: { toRm: string; mode?: OwnershipMode; note?: string; reason?: string }, actor: string) =>
     call<any>(`/counterparty/api/initiation/counterparties/${counterpartyId}/ownership/request`, "POST", body, actor),
-  /** The receiving RM accepts or rejects. The server takes no note on this decision. */
+  /** Accept or reject one pending transfer. The server takes no note on this decision. */
   decideOwnership: (assignmentId: number, accept: boolean, actor: string) =>
     call<any>(`/counterparty/api/initiation/ownership/${assignmentId}/decision?accept=${accept}`, "POST", undefined, actor),
   ownership: (counterpartyId: number) =>
     call<any[]>(`/counterparty/api/initiation/counterparties/${counterpartyId}/ownership`, "GET"),
+  /** An RM head moves every counterparty of an unavailable / departed RM to another RM, as one batch. */
+  reassignBook: (body: { fromRm: string; toRm: string; reason: string; note?: string; counterpartyIds?: number[] }, actor: string) =>
+    call<BookReassignResult>("/counterparty/api/initiation/ownership/reassign-book", "POST", body, actor),
+  /** The receiving RM accepts or rejects a whole book reassignment. */
+  decideOwnershipBatch: (batchRef: string, accept: boolean, actor: string) =>
+    call<any>(`/counterparty/api/initiation/ownership/batch/${encodeURIComponent(batchRef)}/decision?accept=${accept}`, "POST", undefined, actor),
+  /** Pending transfers — all, or only those `rm` may decide. */
+  pendingOwnership: (rm?: string) =>
+    call<PendingTransfer[]>(`/counterparty/api/initiation/ownership/pending${rm ? `?rm=${encodeURIComponent(rm)}` : ""}`, "GET"),
+  ownershipPolicy: () =>
+    call<{ reassignRoles: string[]; reasons: string[]; modes: string[] }>("/counterparty/api/initiation/ownership/policy", "GET"),
 };
 
 // ---- syndication agency: book · fee waterfall · agency reconciliation · feed ----

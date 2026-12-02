@@ -5,6 +5,10 @@ import com.helix.counterparty.dto.CrmPullDtos.CrmPullResult;
 import com.helix.counterparty.dto.CrmPullDtos.PullBatchRequest;
 import com.helix.counterparty.dto.CrmPullDtos.PullBorrowerRequest;
 import com.helix.counterparty.dto.InitiationDtos.AssignOwnershipRequest;
+import com.helix.counterparty.dto.InitiationDtos.BatchDecisionResult;
+import com.helix.counterparty.dto.InitiationDtos.BookReassignResult;
+import com.helix.counterparty.dto.InitiationDtos.PendingTransferView;
+import com.helix.counterparty.dto.InitiationDtos.ReassignBookRequest;
 import com.helix.counterparty.dto.InitiationDtos.CreateGroupRequest;
 import com.helix.counterparty.dto.InitiationDtos.CreateProspectRequest;
 import com.helix.counterparty.dto.InitiationDtos.CreationSummary;
@@ -136,23 +140,50 @@ public class InitiationController {
         return externalChecks.unifiedView(id);
     }
 
-    // ---- RM ownership ----
+    // ---- RM ownership (ASSIGN by the owner · CLAIM decided by the owner or an RM head · REASSIGN by an RM head) ----
+    // Human gates: X-Actor is required (400 when missing), never defaulted to a seeded person.
 
     @PostMapping("/counterparties/{id}/ownership/request")
     public OwnershipAssignment requestOwnership(@PathVariable Long id, @Valid @RequestBody AssignOwnershipRequest req,
-                                                @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
+                                                @RequestHeader(value = "X-Actor", required = false) String actor) {
         return relationship.requestOwnership(id, req, actor);
     }
 
     @PostMapping("/ownership/{assignmentId}/decision")
     public OwnershipAssignment decideOwnership(@PathVariable Long assignmentId, @RequestParam boolean accept,
-                                               @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
+                                               @RequestHeader(value = "X-Actor", required = false) String actor) {
         return relationship.decideOwnership(assignmentId, accept, actor);
     }
 
     @GetMapping("/counterparties/{id}/ownership")
     public List<OwnershipAssignment> ownership(@PathVariable Long id) {
         return relationship.ownershipHistory(id);
+    }
+
+    /** An RM head moves every counterparty an unavailable or departed RM owns to another RM, as one batch. */
+    @PostMapping("/ownership/reassign-book")
+    public BookReassignResult reassignBook(@Valid @RequestBody ReassignBookRequest req,
+                                           @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return relationship.reassignBook(req, actor);
+    }
+
+    /** The receiving RM accepts or rejects a whole book reassignment. */
+    @PostMapping("/ownership/batch/{batchRef}/decision")
+    public BatchDecisionResult decideBatch(@PathVariable String batchRef, @RequestParam boolean accept,
+                                           @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return relationship.decideBatch(batchRef, accept, actor);
+    }
+
+    /** Pending transfers — all of them, or (with {@code rm}) only those that person may decide. */
+    @GetMapping("/ownership/pending")
+    public List<PendingTransferView> pendingTransfers(@RequestParam(required = false) String rm) {
+        return relationship.pendingTransfers(rm);
+    }
+
+    /** Who may reassign, and the reasons a reassignment may give. */
+    @GetMapping("/ownership/policy")
+    public java.util.Map<String, Object> ownershipPolicy() {
+        return relationship.ownershipPolicy();
     }
 
     // ---- groups ----

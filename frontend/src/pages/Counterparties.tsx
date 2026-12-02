@@ -1,19 +1,19 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { PolicyField, policyMissing, useFormPolicy } from "../policy-field";
-import { counterparty, documents, fmt, initiation, profileSuggestions, sourceIngest } from "../api";
+import { counterparty, documents, fmt, initiation, OWNERSHIP_REASONS, type PendingTransfer, profileSuggestions, sourceIngest } from "../api";
 import { useApp } from "../app-context";
 import {
   AsyncState, Badge, Button, Card, CodeSelect, type Col, DataTable, DatePicker, DegradedNotice, DeterministicBadge,
   ErrorState, Field, GateButton, GovFlow, HumanBadge, humanize, InfoDot, KeyValue, Modal, MultiFileInput,
   LoadingState, type MultiFileStatus, NavLink, Notice, PageHeader, Panel, Progress, ProvenanceBadge, QuickCreate, RefusalNotice,
   reloadCounterparties, RequireCounterparty, Select, SimChip, SourceBadge, StatusChip, TableScroll, Tabs, Unchanged,
-  useAction, useAsync, useCounterparty, useDeals, useFocus, ValueView, formatScalar, humanizeKey, plainText,
+  useAction, useAsync, useCounterparties, useCounterparty, useDeals, useFocus, ValueView, formatScalar, humanizeKey, plainText,
 } from "../ui";
 import { useCodes } from "../code-values";
 import { sameActor, sodReason } from "../authz";
 import CounterpartyExternalRatings from "./CounterpartyExternalRatings";
 import CounterpartyLifecycle from "./CounterpartyLifecycle";
-import { sizeLabel, useOnboardingJurisdictions, useRmDirectory } from "./onboarding-shared";
+import { isRmRole, sizeLabel, useOnboardingJurisdictions, useRmDirectory } from "./onboarding-shared";
 
 // The declared ownership graph the UBO editor edits. Shape mirrors the backend resolve contract:
 // a flat node list + directed parent→child ownership edges. The graph is whatever a human declares
@@ -1175,7 +1175,7 @@ const TAB_FOCUS: Record<string, string> = {
 };
 
 function Detail({ id, onChange }: { id: number; onChange: () => void }) {
-  const { actor, notify, ref: activeRef } = useApp();
+  const { actor, notify, roles, ref: activeRef } = useApp();
   const { run, busy, refusal } = useAction();
   const [tab, setTab] = useState<string>("kyc");
   const [unknownTab, setUnknownTab] = useState<string | null>(null);
@@ -1204,6 +1204,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
   }>(() => counterparty.uboGraph(id), [id]);
   const uboNarrativeDrafted = typeof graph.data?.narrativeLlmDrafted === "boolean" ? graph.data.narrativeLlmDrafted : undefined;
   const owners = useAsync<any[]>(() => initiation.ownership(id), [id]);
+  const ownPolicy = useOwnershipPolicy();
   const groupsQ = useAsync<any[]>(() => initiation.listGroups(), []);
   const rmDir = useRmDirectory();
   const { deals } = useDeals();
@@ -1514,37 +1515,58 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
     });
   };
 
-  // ---- RM ownership (the receiving RM must accept; the server takes no note on the decision) ----
+  // ---- RM ownership. The RM of record is the deal's own RM — the only person who may withdraw its deals. It moves
+  // only on an accepted transfer, and nobody decides a transfer they asked for:
+  //   ASSIGN (the owner hands over → the receiving RM accepts) · CLAIM (an RM asks → the owner or an RM head accepts)
+  //   REASSIGN (an RM head moves it because the owner is unavailable or has left → the receiving RM accepts).
   const ownerRows = owners.data ?? [];
   const pendingTransfer = ownerRows.find((o: any) => o.status === "PENDING");
-  const requestTransfer = (c: any) => {
-    const others = rmDir.rms.filter((r) => !sameActor(r, c.rmId));
-    run((input) => {
-      const toRm = String(input?.toRm ?? "").trim();
-      return initiation.requestOwnership(id, {
-        toRm, mode: sameActor(toRm, actor) ? "CLAIM" : "ASSIGN", note: (input?.note as string) || undefined,
-      }, actor);
-    }, {
-      confirm: {
-        title: `Transfer or claim ownership of ${c.legalName}`,
-        body: `Owned by ${c.rmId || "—"}. The transfer stays PENDING until the receiving RM accepts it. Pick yourself to claim it.`,
-        confirmLabel: "Request transfer",
-        fields: [
-          others.length > 0
-            ? { name: "toRm", label: "Receiving RM", kind: "select", required: true, options: others.map((r) => ({ code: r, label: sameActor(r, actor) ? `${r} (you — claim)` : r })) }
-            : { name: "toRm", label: "Receiving RM (the RM directory could not list RMs)", kind: "text", required: true },
-          { name: "note", label: "Note (optional)", kind: "textarea" },
-        ],
-      },
-      success: (a: any) => `Ownership ${String(a?.mode ?? "").toLowerCase()} requested — awaiting ${a?.toRm}'s acceptance`,
+  const isReassigner = roles.some((r) => ownPolicy.reassignRoles.includes(r));
+  const isRm = roles.some(isRmRole);
+  const requestTransfer = (c: any, mode: "ASSIGN" | "CLAIM" | "REASSIGN") => {
+    const candidates = rmDir.rms.filter((r) => !sameActor(r, c.rmId) && !sameActor(r, actor));
+    const rmField = candidates.length > 0
+      ? { name: "toRm", label: "Receiving RM", kind: "select" as const, required: true, options: candidates.map((r) => ({ code: r, label: r })) }
+      : { name: "toRm", label: "Receiving RM (the RM directory could not list RMs)", kind: "text" as const, required: true };
+    const noteField = { name: "note", label: "Note (optional)", kind: "textarea" as const };
+    const spec = mode === "ASSIGN"
+      ? { title: `Hand ${c.legalName} over to another RM`, confirmLabel: "Request hand-over",
+          body: `You own ${c.reference}. It stays yours until the receiving RM accepts.`, fields: [rmField, noteField] }
+      : mode === "CLAIM"
+      ? { title: `Claim ownership of ${c.legalName}`, confirmLabel: "Request to take over",
+          body: `Owned by ${c.rmId || "nobody"}. ${c.rmId ? `${c.rmId} or an RM head` : "An RM head"} decides your claim; you cannot accept it yourself.`,
+          fields: [noteField] }
+      : { title: `Reassign ${c.legalName}`, confirmLabel: "Reassign", tone: "danger" as const,
+          body: `For an owner who is unavailable or has left. Owned by ${c.rmId || "nobody"}; the receiving RM accepts it, so you cannot name yourself.${pendingTransfer ? " The pending transfer is replaced." : ""}`,
+          fields: [rmField,
+            { name: "reason", label: "Reason", kind: "select" as const, required: true,
+              options: ownPolicy.reasons.map((r) => ({ code: r, label: OWNERSHIP_REASONS[r] ?? humanize(r) })) },
+            noteField] };
+    run((input) => initiation.requestOwnership(id, {
+      toRm: mode === "CLAIM" ? actor : String(input?.toRm ?? "").trim(), mode,
+      reason: mode === "REASSIGN" ? String(input?.reason ?? "") : undefined,
+      note: (input?.note as string) || undefined,
+    }, actor), {
+      confirm: spec,
+      success: (a: any) => mode === "CLAIM"
+        ? `Claim requested — awaiting ${c.rmId || "an RM head"}'s decision`
+        : `${mode === "ASSIGN" ? "Hand-over" : "Reassignment"} requested — awaiting ${a?.toRm}'s acceptance`,
       reload: owners.reload,
     });
   };
+  // Who may decide the pending transfer (the same rule counterparty-service enforces).
+  const pendingDecider = (o: any, c: any) => o.mode === "CLAIM"
+    ? `${c.rmId ? `the owning RM ${c.rmId} or ` : ""}an RM head (never the claimer ${o.toRm})`
+    : `the receiving RM ${o.toRm}`;
+  const mayDecide = (o: any, c: any) => o.mode === "CLAIM"
+    ? !sameActor(actor, o.toRm) && !sameActor(actor, o.requestedBy) && (sameActor(actor, c.rmId) || isReassigner)
+    : sameActor(actor, o.toRm) && !sameActor(actor, o.requestedBy);
   const decideTransfer = (o: any, accept: boolean) => run(() => initiation.decideOwnership(o.id, accept, actor), {
     confirm: accept
-      ? { title: `Accept ownership of this counterparty?`, body: `You (${actor}) become the owning RM, replacing ${o.fromRm || "—"}.`, confirmLabel: "Accept ownership" }
+      ? { title: `Accept this ownership transfer?`, confirmLabel: "Accept",
+          body: `${o.toRm} becomes the owning RM, replacing ${o.fromRm || "—"}, and from then on is the one who may withdraw its deals.` }
       : { title: "Reject this ownership transfer?", tone: "danger", confirmLabel: "Reject", body: "The current owner stays. (The server records no reason for this decision.)" },
-    success: accept ? "Ownership accepted — you are now the owning RM" : "Ownership transfer rejected",
+    success: accept ? `Ownership accepted — ${o.toRm} is now the owning RM` : "Ownership transfer rejected",
     reload: () => { reloadCore(); reloadCounterparties(); },
   });
 
@@ -1672,24 +1694,36 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                 {prospect && <StatusChip status="PROSPECT" tone="warn" />}
                 <StatusChip status={c.kycStatus} />
               </span>}>
-              <div className="row">
+              <div className="row" data-ownership="">
                 <span className="small">Owning RM <b>{c.rmId || "—"}</b></span>
-                <Button kind="ghost" size="sm" busy={busy} disabled={!!pendingTransfer} onClick={() => requestTransfer(c)}
-                  title={pendingTransfer ? "A transfer is already pending" : undefined}>Transfer / claim ownership…</Button>
+                {sameActor(actor, c.rmId) && (
+                  <GateButton kind="ghost" size="sm" busy={busy} allowed={!pendingTransfer} reason={pendingTransfer ? "A transfer is already pending" : null}
+                    onClick={() => requestTransfer(c, "ASSIGN")}>Hand over…</GateButton>
+                )}
+                {!sameActor(actor, c.rmId) && isRm && !isReassigner && (
+                  <GateButton kind="ghost" size="sm" busy={busy} allowed={!pendingTransfer} reason={pendingTransfer ? "A transfer is already pending" : null}
+                    onClick={() => requestTransfer(c, "CLAIM")}>Claim ownership…</GateButton>
+                )}
+                {isReassigner && (
+                  <GateButton kind="ghost" size="sm" busy={busy} allowed onClick={() => requestTransfer(c, "REASSIGN")}
+                    title="For an owner who is unavailable or has left">Reassign…</GateButton>
+                )}
               </div>
               {owners.error && <DegradedNotice source="Ownership history" error={owners.error}>pending transfers are not shown</DegradedNotice>}
+              {ownPolicy.error && <DegradedNotice source="Ownership policy" error={ownPolicy.error}>the reassign action is not offered</DegradedNotice>}
               {pendingTransfer && (
                 <div className="mt-8">
-                  <Notice kind="gate" lane="human" laneLabel="RECEIVING RM ACCEPTS"
+                  <Notice kind="gate" lane="human" laneLabel={pendingTransfer.mode === "CLAIM" ? "OWNER OR RM HEAD DECIDES" : "RECEIVING RM ACCEPTS"}
                     title={`${humanize(pendingTransfer.mode)} pending: ${pendingTransfer.fromRm || "—"} → ${pendingTransfer.toRm}`}>
                     Requested by {pendingTransfer.requestedBy} · {fmt.dateTime(pendingTransfer.requestedAt)}
+                    {pendingTransfer.reason ? ` · ${OWNERSHIP_REASONS[pendingTransfer.reason] ?? humanize(pendingTransfer.reason)}` : ""}
                     {pendingTransfer.note ? ` — “${pendingTransfer.note}”` : ""}.
-                    {sameActor(actor, pendingTransfer.toRm) ? (
+                    {mayDecide(pendingTransfer, c) ? (
                       <div className="btnrow mt-8">
                         <Button size="sm" busy={busy} onClick={() => decideTransfer(pendingTransfer, true)}>Accept</Button>
                         <Button size="sm" kind="ghost" busy={busy} onClick={() => decideTransfer(pendingTransfer, false)}>Reject…</Button>
                       </div>
-                    ) : <> Only {pendingTransfer.toRm} can accept or reject it.</>}
+                    ) : <> Decided by {pendingDecider(pendingTransfer, c)}.</>}
                   </Notice>
                 </div>
               )}
@@ -2309,8 +2343,10 @@ export default function Counterparties() {
           />
           <Button kind="subtle" onClick={() => setPulling(true)}>Pull from CRM</Button>
           <Button kind="ghost" onClick={sweep}>Run re-KYC sweep</Button>
+          <ReassignBook />
         </>}
       />
+      <OwnershipInbox />
       {jur.error && <DegradedNotice source="Jurisdictions" error={jur.error}>new counterparties cannot pick a jurisdiction until config is reachable</DegradedNotice>}
 
       <RequireCounterparty title="Select a counterparty to open its profile"
@@ -2331,5 +2367,114 @@ export default function Counterparties() {
         />
       )}
     </div>
+  );
+}
+
+/** The ownership policy as counterparty-service states it: who may reassign, and the reasons. */
+function useOwnershipPolicy(): { reassignRoles: string[]; reasons: string[]; error: string | null } {
+  const q = useAsync(() => initiation.ownershipPolicy(), []);
+  return {
+    reassignRoles: q.data?.reassignRoles ?? [],
+    reasons: q.data?.reasons ?? Object.keys(OWNERSHIP_REASONS),
+    error: q.error,
+  };
+}
+
+/**
+ * Reassign an RM's book — an RM head moves every counterparty of an RM who is unavailable or has left to another RM,
+ * as one batch the receiving RM accepts at once. Shown only to holders of the reassign role.
+ */
+function ReassignBook() {
+  const { actor, roles } = useApp();
+  const policy = useOwnershipPolicy();
+  const { counterparties } = useCounterparties({ passive: true });
+  const rmDir = useRmDirectory();
+  const { run, busy } = useAction();
+  if (!roles.some((r) => policy.reassignRoles.includes(r))) return null;
+  const books = new Map<string, number>();
+  for (const c of counterparties) if (c?.rmId) books.set(String(c.rmId), (books.get(String(c.rmId)) ?? 0) + 1);
+  const owners = [...books.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const receivers = rmDir.rms.filter((r) => !sameActor(r, actor));
+  const open = () => run((input) => initiation.reassignBook({
+    fromRm: String(input?.fromRm ?? ""), toRm: String(input?.toRm ?? "").trim(), reason: String(input?.reason ?? ""),
+    note: (input?.note as string) || undefined,
+  }, actor), {
+    confirm: {
+      title: "Reassign an RM's book", confirmLabel: "Reassign the book", tone: "danger",
+      body: "Every counterparty the RM owns moves to the receiving RM as one batch, pending their acceptance. Pending transfers on those counterparties, and transfers waiting on the outgoing RM, are replaced. You cannot name yourself as the receiving RM.",
+      fields: [
+        { name: "fromRm", label: "RM whose book moves", kind: "select", required: true,
+          options: owners.map(([rm, n]) => ({ code: rm, label: `${rm} (${n} counterpart${n === 1 ? "y" : "ies"})` })) },
+        receivers.length > 0
+          ? { name: "toRm", label: "Receiving RM", kind: "select", required: true, options: receivers.map((r) => ({ code: r, label: r })) }
+          : { name: "toRm", label: "Receiving RM (the RM directory could not list RMs)", kind: "text", required: true },
+        { name: "reason", label: "Reason", kind: "select", required: true,
+          options: policy.reasons.map((r) => ({ code: r, label: OWNERSHIP_REASONS[r] ?? humanize(r) })) },
+        { name: "note", label: "Note (optional)", kind: "textarea" },
+      ],
+    },
+    success: (r: any) => `Book reassignment ${r?.batchRef}: ${r?.count} counterpart${r?.count === 1 ? "y" : "ies"} of ${r?.fromRm} pending ${r?.toRm}'s acceptance`,
+    reload: reloadCounterparties,
+  });
+  return <GateButton kind="ghost" busy={busy} allowed={owners.length > 0} reason={owners.length ? null : "No counterparty records an owning RM"}
+    onClick={open}>Reassign an RM's book…</GateButton>;
+}
+
+/** Ownership transfers awaiting the viewer's decision; a book reassignment is accepted or rejected as one batch. */
+function OwnershipInbox() {
+  const { actor } = useApp();
+  const q = useAsync<PendingTransfer[]>(() => initiation.pendingOwnership(actor), [actor]);
+  const { run, busy } = useAction();
+  if (q.error) return <DegradedNotice source="Ownership transfers" error={q.error}>transfers awaiting you are not listed</DegradedNotice>;
+  const rows = q.data ?? [];
+  if (!rows.length) return null;
+  const batches = new Map<string, PendingTransfer[]>();
+  const singles: PendingTransfer[] = [];
+  for (const r of rows) {
+    if (r.batchRef && r.mode === "REASSIGN") batches.set(r.batchRef, [...(batches.get(r.batchRef) ?? []), r]);
+    else singles.push(r);
+  }
+  const reload = () => { q.reload(); reloadCounterparties(); };
+  const decideOne = (r: PendingTransfer, accept: boolean) => run(() => initiation.decideOwnership(r.id, accept, actor), {
+    confirm: accept
+      ? { title: `Accept ownership of ${r.legalName ?? r.counterpartyReference}?`, confirmLabel: "Accept",
+          body: `${r.toRm} becomes the owning RM, replacing ${r.fromRm || "—"}.` }
+      : { title: "Reject this transfer?", tone: "danger", confirmLabel: "Reject", body: "The current owner stays." },
+    success: accept ? "Ownership accepted" : "Transfer rejected", reload,
+  });
+  const decideBatch = (ref: string, list: PendingTransfer[], accept: boolean) => run(() => initiation.decideOwnershipBatch(ref, accept, actor), {
+    confirm: accept
+      ? { title: `Accept ${list.length} counterpart${list.length === 1 ? "y" : "ies"} from ${list[0].fromRm}?`, confirmLabel: "Accept all",
+          body: `You become the owning RM of every counterparty in book reassignment ${ref}, and the one who may withdraw their deals.` }
+      : { title: `Reject book reassignment ${ref}?`, tone: "danger", confirmLabel: "Reject all", body: `${list[0].fromRm} stays the owner of all ${list.length}.` },
+    success: (r: any) => `${accept ? "Accepted" : "Rejected"} ${r?.count ?? list.length} transfer(s) of ${ref}`, reload,
+  });
+  const cols: Col<PendingTransfer>[] = [
+    { key: "legalName", header: "Counterparty", render: (r) => <span>{r.legalName ?? "—"} <span className="ref muted">{r.counterpartyReference}</span></span>, value: (r) => r.legalName ?? "" },
+    { key: "mode", header: "Transfer", render: (r) => <span>{humanize(r.mode)}: {r.fromRm || "—"} → {r.toRm}</span>, value: (r) => r.mode },
+    { key: "requestedBy", header: "Requested by", render: (r) => <span>{r.requestedBy ?? "—"} · {fmt.dateTime(r.requestedAt)}</span>, value: (r) => r.requestedBy ?? "" },
+    { key: "act", header: "", render: (r) => (
+      <span className="btnrow">
+        <Button size="sm" busy={busy} onClick={() => decideOne(r, true)}>Accept</Button>
+        <Button size="sm" kind="ghost" busy={busy} onClick={() => decideOne(r, false)}>Reject…</Button>
+      </span>
+    ) },
+  ];
+  return (
+    <Card id="ownership-inbox" title={`Ownership transfers awaiting you (${rows.length})`} sub="The owning RM is the one who may withdraw a counterparty's deals">
+      {[...batches.entries()].map(([ref, list]) => (
+        <Notice key={ref} kind="gate" lane="human" laneLabel="RECEIVING RM ACCEPTS"
+          title={`Book reassignment ${ref}: ${list.length} counterpart${list.length === 1 ? "y" : "ies"} of ${list[0].fromRm || "—"} → ${list[0].toRm}`}>
+          Requested by {list[0].requestedBy} · {fmt.dateTime(list[0].requestedAt)}
+          {list[0].reason ? ` · ${OWNERSHIP_REASONS[list[0].reason] ?? humanize(list[0].reason)}` : ""}
+          {list[0].note ? ` — “${list[0].note}”` : ""}.
+          <div className="btnrow mt-8">
+            <Button size="sm" busy={busy} onClick={() => decideBatch(ref, list, true)}>Accept all {list.length}</Button>
+            <Button size="sm" kind="ghost" busy={busy} onClick={() => decideBatch(ref, list, false)}>Reject all…</Button>
+          </div>
+        </Notice>
+      ))}
+      {singles.length > 0 && <DataTable id="ownership-inbox" minimal rows={singles} columns={cols} rowKey={(r) => String(r.id)} />}
+    </Card>
   );
 }

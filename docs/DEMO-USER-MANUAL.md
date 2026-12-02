@@ -243,6 +243,19 @@ Sign in as `demo.user` and open anything: **Deal Pipeline**, **Portfolio Dashboa
 Proposal**. In the offline copy these show the book as it was when the case finished; a further action there
 is refused in words rather than faked.
 
+### Who may withdraw a deal, and reassigning an RM (live stack)
+Only the deal's own RM may withdraw it. That is the borrower's **Owning RM** on **Counterparties**.
+- **Deal Workspace → Withdraw deal…** is open to the owning RM. Anyone else sees the gate naming the owner, and that
+  includes an RM head.
+- When the owning RM is unavailable or has left, sign in as `rm.head` and use one of two actions on **Counterparties**:
+  - **Reassign…** on the borrower's profile moves one borrower. You pick a receiving RM and a reason; you cannot pick
+    yourself.
+  - **Reassign an RM's book…** in the page header moves every borrower the RM owns, as one batch.
+- The receiving RM sees the transfer under **Ownership transfers awaiting you** and accepts it. They can accept a
+  whole book in one click. From then on, they are the one who may withdraw.
+- An RM can also **Hand over…** a borrower they own. Another RM can **Claim ownership…** of one; the owner or an RM
+  head decides the claim, never the claimer.
+
 ---
 
 ## 8. What to expect, in one table

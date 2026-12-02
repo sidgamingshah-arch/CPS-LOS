@@ -28,7 +28,7 @@ export function useOnboardingJurisdictions(): {
 }
 
 /** A role that marks a relationship manager: RM, RM_HEAD, …_RM. */
-function isRmRole(role: string): boolean {
+export function isRmRole(role: string): boolean {
   return /^RM(_|$)|_RM$/i.test(role);
 }
 
