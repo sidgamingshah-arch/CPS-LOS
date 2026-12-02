@@ -791,9 +791,10 @@ its own service's unit. `run-all.sh`, `docker-compose.yml` and `run_regression.p
    - (b) Move the cursor forward and leave them open as listed gaps. This extends the committee gate's existing FORWARD rule, retires nothing, and leaves STAGE rows behind the cursor.
    - (c) Keep OFF, the shipped default. No deal on the compose stack shows an owner or stage SLA.
    - (d) Add an explicit human "pricing accepted" act, as new scope.
-2. **Withdrawal authority.** Correction #3 names an RM owner. Should WITHDRAWN be limited to the deal's owning RM, per
-   counterparty-service RM ownership, with RM_HEAD and CREDIT_OPS added or not? Or may any holder of `APPLICATION_WITHDRAW` withdraw? The shipped
-   rule is any holder, recorded as an open item.
+2. **Withdrawal authority — DECIDED 2026-12-02.** Only the deal's own RM withdraws: `helix.origination.withdraw.owner-only`
+   is ON by default with no override role (RM_HEAD and CREDIT_OPS do not withdraw a deal they do not own). An absent or
+   departed RM is handled by RM REASSIGN in counterparty-service, accepted by the receiving RM. See
+   `ALIGNMENT-DECISIONS.md`, "Withdrawal authority".
 3. **Reconcile role.** This extends the existing open owner call in KNOWN-DEFECTS. The two new reconciles accept no status or
    evidence and cannot be steered. Should they stay callable by any named X-Actor (as shipped), or be restricted to a SERVICE principal or a
    named ops role?
