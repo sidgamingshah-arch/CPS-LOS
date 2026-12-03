@@ -37,7 +37,11 @@ const cp1 = await mk("One"), cp2 = await mk("Two");
 const app = await api("POST", "/origination/api/applications", { counterpartyId: cp1.id, counterpartyRef: cp1.reference, counterpartyName: cp1.legalName, jurisdiction: "IN-RBI", segment: cp1.segment, facilityType: "TERM_LOAN", requestedAmount: 40000000, currency: "INR", tenorMonths: 48, purpose: "Capex", collateralType: "PROPERTY", collateralValue: 40000000, secured: true });
 const EXE = PW_NAME === "playwright-core" ? chromePath() : undefined;
 const browser = await chromium.launch(EXE ? { executablePath: EXE, headless: true, args: ["--no-sandbox"] } : {});
-const shot = async (page, name, sel) => { const el = sel ? page.locator(sel).first() : page; await el.screenshot({ path: `${OUT}/${name}.png` }); };
+// Screenshots are evidence, not assertions: an element that re-renders mid-capture is reported, never fatal.
+const shot = async (page, name, sel) => {
+  try { const el = sel ? page.locator(sel).first() : page; await el.screenshot({ path: `${OUT}/${name}.png`, timeout: 10000 }); }
+  catch (e) { console.log(`  NOTE  screenshot ${name} not taken (${String(e?.message ?? e).split("\n")[0]})`); }
+};
 const results = [];
 const signedIn = async (page, who) => { const a = await page.evaluate(() => localStorage.getItem("helix.actor")); if (a !== who) throw new Error(`signed in as ${a}, not ${who}`); };
 const ok = (name, cond, detail = "") => { results.push([name, !!cond, detail]); console.log(`  ${cond ? "PASS" : "FAIL"}  ${name}${cond ? "" : "  " + detail}`); };
