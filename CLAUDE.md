@@ -309,6 +309,30 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   NOT_CONFIGURED) and `safety_flags` count them apart from answers. `provider: none` is unchanged (nothing screened,
   nothing flagged). A suite that boots private services pins ALL twelve `*_SERVICE_URL`s (`_ai_safety_harness.Stack`),
   or its services fall through to the shared stack's localhost:808x defaults.
+- **AI telemetry is the ledger and the gates, priced by provider + model LABEL, and a rate without a denominator is
+  Not stated** (Theme C4). The ONE ledger (`llm_usage`) carries per row `model_call`, `model_label`, `abstention_kind`
+  and `confidence` (all nullable; a pre-C4 row states none). An abstention a capability decides WITHOUT a model call is
+  one row through `LlmClient.recordAbstention(cap, subjectRef, abstention)` (ABSTAINED, `modelCall=false`, the effective
+  provider, 0 tokens) — never an audit-trail count — and `/summary`'s `calls` / `abstainedCalls` exclude it
+  (`noCallAbstentions`), so the recorded lane's "every call a replay hit" check holds. A capability that states a
+  confidence for its output reports it with `LlmClient.reportConfidence(cap, c)` right after the call. Cost: the
+  maker-checker `LLM_PRICE` master, key `<provider>:<modelLabel>`, `{inputPer1k, outputPer1k, currency}`; the label is
+  `helix.llm.model-label` (`HELIX_LLM_MODEL_LABEL` via `config/llm.yml`) / LLM_CONFIG `modelLabel`, a capability on its
+  own `capability-models` override is unlabelled, a replay's label is its cassette's. Never key a price by the
+  provider's model identifier. The aggregator `GET /decision/api/ai/telemetry` states cost in ONE currency with a basis
+  (`SINGLE_CURRENCY`, `NOT_STATED` when any model call has no price or label, `NO_MODEL_CALL`, `FX_UNAVAILABLE` for two
+  currencies — never 0, never added). Human rates come from the gates' own audit events (`AiHumanGates`): a NEW human
+  gate over AI output states `modelDrafted` (the output's own flag) and, when the confirm takes edits, `edited` on its
+  event detail, and is added to `AiHumanGates.GATES`; rates are over model-drafted outputs. A source that cannot be read
+  is `NOT_STATED` with its reason, never zero calls. `e2e_ai_telemetry`.
+- **Evaluation thresholds are governed configuration; only first-pass output is scored** (Theme C5,
+  `docs/EVAL-HARNESS.md`). `scripts/eval_harness.py --dataset <dir> [--provider-lane none|recorded|live]` drives the real
+  APIs through the gateway and reads its thresholds from the `EVAL_ACCEPTANCE` master (one record per metric, a ratio in
+  [0, 1] or `REPORT`; seeded ILLUSTRATIVE) — never a threshold in code. Every metric is pooled AND per stratum: a stratum
+  that fails fails the metric, a thin stratum is INCONCLUSIVE, no threshold is NOT_ASSESSED, abstention is REPORTED. It
+  refuses a stack on another lane (exit 2), measures on its own probe applications, and asserts the measured steps wrote
+  nothing to a figure of record. The shipped `scripts/golden_datasets/synthetic_v1` is SYNTHETIC and labelled so; a
+  bank's dataset follows the same `helix.eval.dataset/1` format. `e2e_eval_harness`.
 - **Ports 8091-8093 and 8101-8110 belong to the built-in modules** (FinExtract, AI CAM and its ten
   services, Auto-scoring). A suite that boots a private service must bind an OS-assigned free port
   (see `_free_port()` in `e2e_customer_portal.py`), never a fixed one in that range.

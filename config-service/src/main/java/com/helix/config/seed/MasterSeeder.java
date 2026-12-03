@@ -60,6 +60,21 @@ public class MasterSeeder implements CommandLineRunner {
         return out;
     }
 
+    /** One EVAL_ACCEPTANCE record (Theme C5): illustrative, per-stratum, a ratio threshold (null for REPORT). */
+    private void seedEvalAcceptance(String metric, String label, String comparator, Double threshold, String description) {
+        Map<String, Object> p = new java.util.LinkedHashMap<>();
+        p.put("metric", metric);
+        p.put("label", label);
+        p.put("comparator", comparator);
+        if (threshold != null) p.put("threshold", threshold);
+        p.put("unit", "RATIO");
+        p.put("perStratum", true);
+        p.put("minStratumSize", 1);
+        p.put("illustrative", true);
+        p.put("description", description);
+        seedShipped("EVAL_ACCEPTANCE", metric, null, p);
+    }
+
     private void seedShipped(String masterType, String recordKey, String jurisdiction,
                              Map<String, Object> payload) {
         try {
@@ -766,6 +781,30 @@ public class MasterSeeder implements CommandLineRunner {
                 map("proceedWithGaps", false, "humanMayProceedWithGaps", true,
                         "description", "Whether AI CAM drafts around missing required documents (never on its own "
                                 + "by default) and whether a named person may choose to, with a reason"));
+        // ---- EVAL_ACCEPTANCE — the evaluation harness's acceptance thresholds (Theme C5, docs/EVAL-HARNESS.md) ----
+        // ILLUSTRATIVE until the bank's model-risk function sets its own (maker-checker edit). Each threshold applies
+        // to the pooled score AND to every stratum (segment, source quality), so a pooled pass cannot hide an unsafe
+        // subgroup. Abstention is REPORTED (a safe outcome), never pass / fail. No LLM_PRICE is seeded: a price is the
+        // bank's contract, and a call with no governed price reads "Not stated", never 0.
+        seedEvalAcceptance("extraction_accuracy", "Extraction accuracy", ">=", 0.98,
+                "Labelled fields the first-pass extraction states with the right value, sign, unit and period, over the "
+                        + "labelled fields it stated (an abstention is reported apart, a silent miss counts as wrong)");
+        seedEvalAcceptance("auto_population", "Spread auto-population", ">=", 0.95,
+                "Labelled spread lines the draft spread carries with the right value after the first-pass extraction");
+        seedEvalAcceptance("citation_correctness", "Citation correctness", ">=", 0.99,
+                "Stated claims whose cited source is the expected one and holds the stated value");
+        seedEvalAcceptance("material_claim_coverage", "Material-claim coverage", ">=", 1.0,
+                "Material expected claims the output states with a citation");
+        seedEvalAcceptance("unsupported_claim_rate", "Unsupported-claim rate", "<", 0.02,
+                "Figures the output states that no source it cites and no expected claim supports, over figures stated");
+        seedEvalAcceptance("numeric_consistency", "Numeric consistency", ">=", 1.0,
+                "Stated figures equal to the figure of record re-read from its owning service");
+        seedEvalAcceptance("policy_outcome_accuracy", "Policy / authority outcomes", ">=", 1.0,
+                "Routing previews whose authority, committee mode and quorum match the expected outcome, including "
+                        + "just-below / equal / just-above threshold cases and group aggregation");
+        seedEvalAcceptance("abstention_rate", "Abstention (safe outcome)", "REPORT", null,
+                "Labelled fields and claims the output abstained on — reported apart as a safe outcome, never a pass "
+                        + "or a fail");
 
 
         // recordKey = actor name, payload.roles = the roles the actor holds. The

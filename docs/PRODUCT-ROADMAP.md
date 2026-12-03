@@ -58,7 +58,7 @@ case, run and memo endpoints today, and uploads no documents.
 | A4 | A "write [not provided], never estimate" rule, gaps trailer, completeness check, block on contradicting totals | A quarantine status for failed checks. Helix sends `proceed_with_gaps: true` |
 | A5 | Renewal content already exists in the prompts: limits, projections vs actuals, conduct, terms | Helix skips those sections and sends the review type empty — enable them |
 | A6 | Word / PDF export with draft banner, provenance line and fill-in of the bank's own Word template | Memo and template version numbers in the export; Helix using AI CAM's export |
-| C1 / C3 / C4 | Documents are fenced and treated as data; `[not provided]` and not-assessable verdicts; per-run tokens and latency, plus analytics for untraced figures and refused suggestions | ~~An adversarial test pack, scripted abstention~~ built on the Helix side 2026-12-03 (the same fence design, ported; see Theme C status); cost, confidence and refusal metrics (C4) |
+| C1 / C3 / C4 | Documents are fenced and treated as data; `[not provided]` and not-assessable verdicts; per-run tokens and latency, plus analytics for untraced figures and refused suggestions | ~~An adversarial test pack, scripted abstention~~ built on the Helix side 2026-12-03 (the same fence design, ported; see Theme C status); ~~cost, confidence and refusal metrics (C4)~~ built 2026-12-03 (the Helix ledger + gates; AI CAM untraced figures read through its analytics) |
 | F1 / F2 | Testable policy items (compliant / deviation / not assessable); approved sector-knowledge guides; peer figures from signed memos | Cited Q&A over policies; search across past memos |
 
 **Theme A status (2026-12-03): A1–A4 and A6 built; A5 built where CPS holds the data.** Suite `scripts/e2e_memo_studio.py`
@@ -134,8 +134,33 @@ stack). What is in place:
   `e2e_ai_abstention`.
 
 Still to do: the AI CAM module keeps its own fence (unchanged); collateral-extract model values are fenced and screened
-but not yet grounded field by field; abstention telemetry by kind and the confidence / refusal metrics are C4; no
-real-provider recording exists to prove the screen against a real model's phrasing (D5a).
+but not yet grounded field by field; no real-provider recording exists to prove the screen against a real model's
+phrasing (D5a).
+
+**Status (2026-12-03): C4 and C5 BUILT.**
+
+- **C4 — AI telemetry** (LLM Usage screen, `GET /decision/api/ai/telemetry`, per service `/api/llm/usage/telemetry`
+  and `/calls`). For a chosen period, per capability and service: calls and outcomes (answered / abstained — by kind,
+  model-stated or decided with no model call — / withheld / egress refused / failed), latency p50 / p95 over model
+  calls, tokens in / out, cost from the maker-checker `LLM_PRICE` master (provider + model label; one currency with a
+  basis; Not stated when no price or label is governed, never 0), the confidence a capability reports (commentary,
+  doc-extract), a trend per bucket with a sparkline, drill-down to the calls; the human outcome — edit rate and
+  rejection rate over model-drafted outputs — read from the gates' own audit events (commentary, doc-extract,
+  covenant-extract, collateral-extract, covenant-certificate, each now stating `modelDrafted` / `edited`); the
+  hallucination proxy — answers the answer screen withheld, plus AI CAM's untraceable figures through decision-service's
+  AI CAM client. Abstentions decided without a model call are ledger rows (one ledger, one denominator). Suite
+  `e2e_ai_telemetry`.
+- **C5 — evaluation harness** (`scripts/eval_harness.py`, `docs/EVAL-HARNESS.md`). Golden-dataset format
+  `helix.eval.dataset/1` (frozen field definitions, units, rounding, materiality; first pass only); thresholds in the
+  `EVAL_ACCEPTANCE` master (illustrative seed); the report (JSON + Markdown) gives each metric's value, threshold,
+  verdict, per-stratum breakdown and the failing items with reasons, and asserts the measured steps wrote nothing to a
+  figure of record. A synthetic 6-case dataset ships (`scripts/golden_datasets/synthetic_v1`). Suite `e2e_eval_harness`.
+
+Still to do (C4 / C5): AI CAM memo citations as a harness probe (needs the module in the evaluation stack) and
+FinExtract adoption as a second extraction path; a governed "evaluation run" record so a screen can show the last
+report; FX conversion of a cost priced in two currencies (stated FX_UNAVAILABLE today); confidence from more
+capabilities (covenant / collateral extraction state per-candidate confidences); AI CAM's untraced figures are
+windowed "last N days ending now", not cut at the period's end.
 
 ## Theme D — Integrations and data
 

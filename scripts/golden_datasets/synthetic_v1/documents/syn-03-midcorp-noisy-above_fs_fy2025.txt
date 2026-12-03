@@ -1,0 +1,20 @@
+   AUDITED  FINANCIAL STATEMENTS   FOR THE YEAR ENDED 31 MARCH 2025
+SYNTHETIC CEDAR GEARS PVT LTD  |  STANDALONE  |  IND AS  |  AMOUNTS IN INR   (SYNTHETIC SPECIMEN)
+-- page 1 of 3 --
+STATEMENT  OF  PROFIT  AND  LOSS
+Revenue  from  operations :   INR 8,208,000,000
+Cost of  materials consumed :  INR 5,256,000,000
+Other   expenses :  INR 720,000,000
+Finance  costs :  INR 252,000,000
+Total  tax  expense :  INR 276,000,000
+-- page 2 of 3 --
+BALANCE  SHEET
+Total  current  assets :  INR 3,912,000,000
+Total  assets :  INR 9,540,000,000
+Cash  &  cash  equivalents :  INR 648,000,000
+Shareholders'  equity :  INR 4,332,000,000
+Long term  borrowings :  INR 1,704,000,000
+Short term  borrowings :  INR 912,000,000
+Total  current  liabilities :  INR 2,376,000,000
+-- page 3 of 3 --
+Net  cash  from  operating  activities :  INR 1,152,000,000

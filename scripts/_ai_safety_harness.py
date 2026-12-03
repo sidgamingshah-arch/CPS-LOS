@@ -40,6 +40,9 @@ SERVICE_JARS = {
     "config": "config-service", "counterparty": "counterparty-service", "origination": "origination-service",
     "risk": "risk-service", "decision": "decision-service", "portfolio": "portfolio-service",
     "copilot": "copilot-service", "limit": "limit-service", "workflow": "workflow-service",
+    # The gateway reads every *_SERVICE_URL like a service does, so a private one routes only to this stack
+    # (scripts/e2e_eval_harness.py drives the evaluation harness through it).
+    "gateway": "gateway-service",
 }
 # Every inter-service URL placeholder in the services' application.yml (grep '\${[A-Z_]*_SERVICE_URL').
 URL_ENV = {

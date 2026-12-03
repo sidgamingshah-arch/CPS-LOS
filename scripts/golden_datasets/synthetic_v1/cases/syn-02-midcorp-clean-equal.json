@@ -1,0 +1,277 @@
+{
+ "id": "syn-02-midcorp-clean-equal",
+ "synthetic": true,
+ "strata": {
+  "segment": "MID_CORPORATE",
+  "sourceQuality": "CLEAN"
+ },
+ "counterparty": {
+  "legalName": "Synthetic Birch Castings Pvt Ltd",
+  "registrationNo": "U29SYN02EVAL",
+  "segment": "MID_CORPORATE",
+  "sector": "MANUFACTURING",
+  "jurisdiction": "IN-RBI",
+  "country": "IN"
+ },
+ "application": {
+  "facilityType": "TERM_LOAN",
+  "requestedAmount": 50000000,
+  "currency": "INR",
+  "tenorMonths": 60,
+  "purpose": "synthetic evaluation case",
+  "collateralType": "PROPERTY",
+  "collateralValue": 40000000
+ },
+ "documents": [
+  {
+   "file": "documents/syn-02-midcorp-clean-equal_fs_fy2025.txt",
+   "declaredType": "FINANCIAL_STATEMENT",
+   "expectedFields": [
+    {
+     "field": "revenue",
+     "value": 5472000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "REVENUE",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "cogs",
+     "value": 3504000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "COGS",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "operating_expenses",
+     "value": 480000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "OPERATING_EXPENSES",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "interest_expense",
+     "value": 168000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "INTEREST_EXPENSE",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "tax",
+     "value": 184000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "TAX",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "total_assets",
+     "value": 6360000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "TOTAL_ASSETS",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "current_assets",
+     "value": 2608000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "CURRENT_ASSETS",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "cash",
+     "value": 432000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "CASH",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "current_liabilities",
+     "value": 1584000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "CURRENT_LIABILITIES",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "long_term_debt",
+     "value": 1136000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "LONG_TERM_DEBT",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "short_term_debt",
+     "value": 608000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "SHORT_TERM_DEBT",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "net_worth",
+     "value": 2888000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "NET_WORTH",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "cfo",
+     "value": 768000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "CFO",
+     "sourcePage": 1,
+     "material": true
+    }
+   ]
+  }
+ ],
+ "financialsOfRecord": "fixtures/financials_of_record.json",
+ "expectedClaims": [
+  {
+   "id": "dscr",
+   "section": "financial_commentary",
+   "label": "DSCR",
+   "mentions": [
+    "dscr"
+   ],
+   "kind": "ratio",
+   "value": 2.0,
+   "source": "ratios.DSCR",
+   "recordPath": "spread.latest.ratios.DSCR",
+   "material": true
+  },
+  {
+   "id": "net_leverage",
+   "section": "financial_commentary",
+   "label": "Net leverage",
+   "mentions": [
+    "net leverage"
+   ],
+   "kind": "ratio",
+   "value": 1.22,
+   "source": "ratios.NET_LEVERAGE",
+   "recordPath": "spread.latest.ratios.NET_LEVERAGE",
+   "material": true
+  },
+  {
+   "id": "interest_coverage",
+   "section": "financial_commentary",
+   "label": "Interest coverage",
+   "mentions": [
+    "interest coverage"
+   ],
+   "kind": "ratio",
+   "value": 4.67,
+   "source": "ratios.INTEREST_COVERAGE",
+   "recordPath": "spread.latest.ratios.INTEREST_COVERAGE",
+   "material": true
+  },
+  {
+   "id": "current_ratio",
+   "section": "financial_commentary",
+   "label": "Current ratio",
+   "mentions": [
+    "current ratio"
+   ],
+   "kind": "ratio",
+   "value": 1.67,
+   "source": "ratios.CURRENT_RATIO",
+   "recordPath": "spread.latest.ratios.CURRENT_RATIO",
+   "material": false
+  },
+  {
+   "id": "grade",
+   "section": "financial_commentary",
+   "label": "Grade",
+   "mentions": [
+    "grade"
+   ],
+   "kind": "text",
+   "value": "AA",
+   "source": "grade",
+   "recordPath": "risk.rating.finalGrade",
+   "material": true
+  },
+  {
+   "id": "pd",
+   "section": "financial_commentary",
+   "label": "PD",
+   "mentions": [
+    "pd"
+   ],
+   "kind": "pct",
+   "value": 0.0005,
+   "source": "pd",
+   "recordPath": "risk.rating.pd",
+   "material": true
+  },
+  {
+   "id": "raroc",
+   "section": "risk_commentary",
+   "label": "RAROC",
+   "mentions": [
+    "raroc"
+   ],
+   "kind": "pct",
+   "value": 0.15,
+   "source": "raroc",
+   "recordPath": "risk.pricing.raroc",
+   "material": true
+  }
+ ],
+ "expectedPolicy": {
+  "requiredAuthority": "RM_HEAD",
+  "committeeMode": false,
+  "quorumRequired": 1,
+  "edge": "EQUAL",
+  "threshold": 50000000
+ }
+}
