@@ -47,6 +47,20 @@ deterministic. Bank-specific content (formats, methods, limits) is governed conf
 | A5 | **Renewal / enhancement memo pack** | Existing vs proposed vs aggregate limits, compliance with prior conditions, projection vs actual, account conduct (needs D2) | M | Next |
 | A6 | **Bank-format export** | Word / PDF with watermark, version stamp and the approval record | S | Now |
 
+**What the AI CAM module already has** (survey 2026-12-03). Helix calls only AI CAM's health, template-resolve,
+case, run and memo endpoints today, and uploads no documents.
+
+| Item | Already in AI CAM | Still to build |
+|---|---|---|
+| A1 | Versioned templates and prompts (draft → review → published, approver ≠ author), rollback, diff, impact view, sandbox, prompt variants | Choose the template by request type (renewal / concession / short note); a one-page format; a Helix screen for all of it |
+| A2 | Per-figure citations (quoted / derived / unattributed), per-section evidence endpoint | Page and paragraph anchors; Helix sending the deal's documents so citations point at real pages; a viewer that jumps to the page |
+| A3 | Every version kept and tagged generated / manual / chat / regeneration, with diff and restore; reasons on rejected AI suggestions | A reason on each manual edit; an inline redline view. Helix today overwrites the narrative in place and loses the AI draft |
+| A4 | A "write [not provided], never estimate" rule, gaps trailer, completeness check, block on contradicting totals | A quarantine status for failed checks. Helix sends `proceed_with_gaps: true` |
+| A5 | Renewal content already exists in the prompts: limits, projections vs actuals, conduct, terms | Helix skips those sections and sends the review type empty — enable them |
+| A6 | Word / PDF export with draft banner, provenance line and fill-in of the bank's own Word template | Memo and template version numbers in the export; Helix using AI CAM's export |
+| C1 / C3 / C4 | Documents are fenced and treated as data; `[not provided]` and not-assessable verdicts; per-run tokens and latency, plus analytics for untraced figures and refused suggestions | An adversarial test pack, scripted abstention, cost, confidence and refusal metrics |
+| F1 / F2 | Testable policy items (compliant / deviation / not assessable); approved sector-knowledge guides; peer figures from signed memos | Cited Q&A over policies; search across past memos |
+
 ## Theme B — Assessment and structuring engines (deterministic, governed)
 
 | # | Feature | What it does | Size | Horizon |
