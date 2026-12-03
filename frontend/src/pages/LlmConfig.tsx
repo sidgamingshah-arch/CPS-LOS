@@ -55,6 +55,7 @@ export default function LlmConfig() {
   const [provider, setProvider] = useState("none");
   const [baseUrl, setBaseUrl] = useState("");
   const [model, setModel] = useState("");
+  const [modelLabel, setModelLabel] = useState("");
   const [timeoutMs, setTimeoutMs] = useState("");
   const [maxTokens, setMaxTokens] = useState("");
   const [temperature, setTemperature] = useState("");
@@ -78,6 +79,7 @@ export default function LlmConfig() {
     setProvider(c.provider ?? "none");
     setBaseUrl(c.baseUrl ?? "");
     setModel(c.model ?? "");
+    setModelLabel(c.modelLabel ?? "");
     setTimeoutMs(c.timeoutMs != null ? String(c.timeoutMs) : "");
     setMaxTokens(c.maxTokens != null ? String(c.maxTokens) : "");
     setTemperature(c.temperature != null ? String(c.temperature) : "");
@@ -120,6 +122,7 @@ export default function LlmConfig() {
       provider,
       baseUrl: baseUrl.trim(),
       model: model.trim(),
+      modelLabel: modelLabel.trim(),
       anthropicVersion: anthropicVersion.trim(),
       azureApiVersion: azureApiVersion.trim(),
       capabilityModels,
@@ -150,6 +153,7 @@ export default function LlmConfig() {
     cmp("Provider", saved.provider ?? "none", provider);
     cmp("Base URL", saved.baseUrl, baseUrl.trim());
     cmp("Default model", saved.model, model.trim());
+    cmp("Model label", saved.modelLabel, modelLabel.trim());
     cmp("Timeout (ms)", saved.timeoutMs, timeoutMs.trim());
     cmp("Max tokens", saved.maxTokens, maxTokens.trim());
     cmp("Temperature", saved.temperature, temperature.trim());
@@ -246,6 +250,9 @@ export default function LlmConfig() {
                 </Field>
                 <Field label="Model" hint="Default model id used when a capability has no override below.">
                   <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="the provider's model id" />
+                </Field>
+                <Field label="Model label" hint="Your label for the default model. Calls are priced by provider + this label (Master Data, LLM_PRICE); blank leaves their cost Not stated. A capability with its own override below is unlabelled.">
+                  <input value={modelLabel} onChange={(e) => setModelLabel(e.target.value)} placeholder="e.g. bank-standard" />
                 </Field>
                 <Field label="Base URL" hint="Provider API base URL (or your Azure resource endpoint).">
                   <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://…" />

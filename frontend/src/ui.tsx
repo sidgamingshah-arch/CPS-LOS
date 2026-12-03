@@ -2771,6 +2771,46 @@ export function Fold({ label, children, defaultOpen = false, forceOpen = false, 
   );
 }
 
+/**
+ * A small inline trend line (no chart library): one point per bucket, a null bucket is a GAP (not stated), never a
+ * zero. `label` names the series for assistive tech and the hover title; `format` renders a value there. The line is
+ * neutral (deterministic telemetry), never an AI tint.
+ */
+export function Sparkline({ values, label, format, width = 120, height = 26 }: {
+  values: Array<number | null | undefined>; label: string; format?: (v: number) => string; width?: number; height?: number;
+}) {
+  const pts = values.map((v, i) => ({ i, v: v == null || Number.isNaN(v) ? null : Number(v) }));
+  const known = pts.filter((p) => p.v != null) as { i: number; v: number }[];
+  const fmtV = format ?? ((v: number) => v.toLocaleString("en-US"));
+  if (known.length === 0) {
+    return <span className="muted small" aria-label={`${label}: not stated`}>Not stated</span>;
+  }
+  const max = Math.max(...known.map((p) => p.v));
+  const min = Math.min(0, ...known.map((p) => p.v));
+  const span = max - min || 1;
+  const n = Math.max(1, values.length - 1);
+  const x = (i: number) => (values.length === 1 ? width / 2 : (i / n) * (width - 4) + 2);
+  const y = (v: number) => height - 3 - ((v - min) / span) * (height - 6);
+  // Split into runs of known points, so a not-stated bucket breaks the line rather than reading as zero.
+  const runs: { i: number; v: number }[][] = [];
+  let cur: { i: number; v: number }[] = [];
+  pts.forEach((p) => {
+    if (p.v == null) { if (cur.length) runs.push(cur); cur = []; } else cur.push({ i: p.i, v: p.v });
+  });
+  if (cur.length) runs.push(cur);
+  const last = known[known.length - 1];
+  const summary = `${label}: ${known.length} of ${values.length} bucket(s) stated, latest ${fmtV(last.v)}, peak ${fmtV(max)}`;
+  return (
+    <svg className="sparkline" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={summary}>
+      <title>{summary}</title>
+      {runs.map((r, k) => (r.length === 1
+        ? <circle key={k} className="sparkline-dot" cx={x(r[0].i)} cy={y(r[0].v)} r={1.8} />
+        : <polyline key={k} className="sparkline-line" points={r.map((p) => `${x(p.i)},${y(p.v)}`).join(" ")} />))}
+      <circle className="sparkline-dot" cx={x(last.i)} cy={y(last.v)} r={2.2} />
+    </svg>
+  );
+}
+
 /** Stat row: auto-fit minmax(170px,1fr), 2-up on a phone. */
 export function StatGrid({ children }: { children: React.ReactNode }) {
   return <div className="stat-grid">{children}</div>;

@@ -44,13 +44,15 @@ public class MasterController {
     private final com.helix.config.service.NomenclatureValidator nomenclature;
     private final com.helix.config.service.LlmEgressAllowlistValidator egressAllowlist;
     private final com.helix.config.service.RatingSystemMasterValidator ratingSystems;
+    private final com.helix.config.service.AiMeasurementMasterValidator aiMeasurement;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
                             AutoscoringMapValidator autoscoringMaps,
                             com.helix.config.service.NomenclatureValidator nomenclature,
                             com.helix.config.service.LlmEgressAllowlistValidator egressAllowlist,
-                            com.helix.config.service.RatingSystemMasterValidator ratingSystems) {
+                            com.helix.config.service.RatingSystemMasterValidator ratingSystems,
+                            com.helix.config.service.AiMeasurementMasterValidator aiMeasurement) {
         this.masters = masters;
         this.formulas = formulas;
         this.models = models;
@@ -59,6 +61,7 @@ public class MasterController {
         this.nomenclature = nomenclature;
         this.egressAllowlist = egressAllowlist;
         this.ratingSystems = ratingSystems;
+        this.aiMeasurement = aiMeasurement;
     }
 
     /**
@@ -85,6 +88,8 @@ public class MasterController {
         // D1 / D2: the rating system of record, the system definition and its field map, the account-conduct
         // metric definitions and the EWS triggers that name a conduct metric.
         ratingSystems.validate(masterType, recordKey, payload);
+        // LLM_PRICE (C4: a governed price per provider + model label) and EVAL_ACCEPTANCE (C5: the harness thresholds).
+        aiMeasurement.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

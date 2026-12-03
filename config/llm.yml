@@ -59,6 +59,13 @@ helix:
     # the per-capability overrides below. (Use your provider's model identifier.)
     model: ${HELIX_LLM_MODEL:}
 
+    # Theme C4: YOUR label for the model above (e.g. "bank-standard"). The usage
+    # ledger records it and the governed LLM_PRICE master (Master Data) prices
+    # calls by provider + this label, never by the provider's model identifier.
+    # Blank: calls are counted but their cost reads "Not stated". A capability
+    # with its own capability-models override is unlabelled.
+    model-label: ${HELIX_LLM_MODEL_LABEL:}
+
     # Fail-soft budget: an outage or slow model never blocks a request beyond this.
     timeout-ms: ${HELIX_LLM_TIMEOUT_MS:20000}
     max-tokens: ${HELIX_LLM_MAX_TOKENS:1024}

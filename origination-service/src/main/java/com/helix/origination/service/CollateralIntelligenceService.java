@@ -358,9 +358,18 @@ public class CollateralIntelligenceService {
         e.setReviewedAt(Instant.now());
         e.setReviewNote(edits == null ? null : edits.note());
         extractions.save(e);
+        // Theme C4: the gate states whether a model drafted what it decided and whether the person changed a value
+        // in the confirm (the AI telemetry's edit / rejection rates read exactly these keys).
+        boolean edited = edits != null && (changed(edits.description(), stringField(f, "description", null))
+                || (edits.marketValue() != null && !edits.marketValue().equals(doubleField(f, "marketValue")))
+                || changed(edits.valuationDate(), stringField(f, "valuationDate", null))
+                || changed(edits.valuationSource(), stringField(f, "valuerName", null))
+                || changed(edits.owner(), stringField(f, "registeredOwner", null))
+                || changed(edits.location(), stringField(f, "addressLine", null)));
         audit.human(actor, "COLLATERAL_EXTRACTION_CONFIRMED", "Application", e.getApplicationReference(),
                 "Confirmed %s extraction #%d -> collateral #%d".formatted(e.getCollateralType(), id, created.getId()),
-                Map.of("extractionId", id, "collateralId", created.getId()));
+                Map.of("extractionId", id, "collateralId", created.getId(),
+                        "modelDrafted", modelDrafted(e), "edited", edited));
         return created;
     }
 
@@ -377,8 +386,18 @@ public class CollateralIntelligenceService {
         e.setReviewNote(note);
         CollateralExtraction saved = extractions.save(e);
         audit.human(actor, "COLLATERAL_EXTRACTION_REJECTED", "Application", e.getApplicationReference(),
-                "Rejected collateral extraction #" + id, Map.of("extractionId", id));
+                "Rejected collateral extraction #" + id, Map.of("extractionId", id, "modelDrafted", modelDrafted(e)));
         return saved;
+    }
+
+    /** Theme C4: the extraction's own provenance — a model drafted it ({@code ai:} extractor) or the engine did. */
+    private static boolean modelDrafted(CollateralExtraction e) {
+        return e.getExtractedBy() != null && e.getExtractedBy().startsWith("ai:");
+    }
+
+    /** A confirm value that is supplied and differs from the extracted one. */
+    private static boolean changed(String supplied, String extracted) {
+        return supplied != null && !supplied.isBlank() && !supplied.equals(extracted);
     }
 
     // ================================================================ 2. revaluation + LTV alerts

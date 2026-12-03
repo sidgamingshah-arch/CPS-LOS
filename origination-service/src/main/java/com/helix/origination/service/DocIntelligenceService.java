@@ -142,6 +142,19 @@ public class DocIntelligenceService {
         if (llmDrafted) {
             fields = lo.extraction().fields();
             model = lo.extraction().model();
+            // C4: the confidence the model's extraction states — the mean of its cells' own confidences — on the
+            // ledger row of the call that drafted it (none reported when no cell states one).
+            double sum = 0;
+            int nConf = 0;
+            for (Object cell : fields.values()) {
+                if (cell instanceof Map<?, ?> m && m.get("confidence") instanceof Number c && c.doubleValue() >= 0) {
+                    sum += c.doubleValue();
+                    nConf++;
+                }
+            }
+            if (nConf > 0) {
+                llm.reportConfidence("doc-extract", sum / nConf);
+            }
         }
         boolean synthetic = DocExtraction.MODEL_SYNTHETIC.equals(model);
         // Backward-compatible ADVISORY signal for the UI so a silent LLM degrade is VISIBLE. The
@@ -988,6 +1001,8 @@ public class DocIntelligenceService {
     private static Map<String, Object> reviewDetail(DocExtraction e, Long extractionId) {
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("extractionId", extractionId);
+        // Theme C4: the extraction's own provenance, stated at the gate (the AI telemetry's rejection rate reads it).
+        d.put("modelDrafted", wasModelDrafted(e));
         d.put("synthetic", e.isSynthetic());
         if (e.isSynthetic()) d.put("syntheticCause", syntheticCause(e));
         return d;

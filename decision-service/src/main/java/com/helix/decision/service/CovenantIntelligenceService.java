@@ -551,9 +551,18 @@ public class CovenantIntelligenceService {
         e.setReviewedAt(Instant.now());
         e.setReviewNote(edits == null ? null : edits.note());
         extractions.save(e);
+        // Theme C4: whether a model drafted the candidate, and whether the person changed a term in the confirm (the
+        // AI telemetry's edit / rejection rates read exactly these keys).
+        boolean edited = !java.util.Objects.equals(covenantType, e.getCovenantType())
+                || !java.util.Objects.equals(metric, e.getMetric())
+                || !java.util.Objects.equals(operator, e.getOperator())
+                || !java.util.Objects.equals(threshold, e.getThreshold())
+                || !java.util.Objects.equals(freq, canonicalFrequency(e.getTestFrequency()))
+                || !java.util.Objects.equals(severity, e.getBreachSeverity());
         audit.human(actor, "COVENANT_EXTRACTION_CONFIRMED", "Application", e.getApplicationReference(),
                 "Confirmed extracted %s %s %.2f -> covenant #%d".formatted(metric, operator, threshold, created.getId()),
-                Map.of("extractionId", id, "covenantId", created.getId()));
+                Map.of("extractionId", id, "covenantId", created.getId(),
+                        "modelDrafted", modelDrafted(e.getExtractedBy()), "edited", edited));
         return created;
     }
 
@@ -570,8 +579,14 @@ public class CovenantIntelligenceService {
         e.setReviewNote(note);
         CovenantExtraction saved = extractions.save(e);
         audit.human(actor, "COVENANT_EXTRACTION_REJECTED", "Application", e.getApplicationReference(),
-                "Rejected covenant candidate #" + id, Map.of("extractionId", id));
+                "Rejected covenant candidate #" + id,
+                Map.of("extractionId", id, "modelDrafted", modelDrafted(e.getExtractedBy())));
         return saved;
+    }
+
+    /** Theme C4: an output's own provenance — {@code ai:} producer (a model drafted it) or {@code engine:}. */
+    private static boolean modelDrafted(String producer) {
+        return producer != null && producer.startsWith("ai:");
     }
 
     // ====================================================== 2. compliance-certificate assessment
@@ -848,7 +863,8 @@ public class CovenantIntelligenceService {
         audit.human(actor, confirm ? "CERTIFICATE_ASSESSMENT_CONFIRMED" : "CERTIFICATE_ASSESSMENT_REJECTED",
                 "Application", a.getApplicationReference(),
                 "%s certificate assessment #%d (%s)".formatted(confirm ? "Confirmed" : "Rejected", id, a.getSystemMetric()),
-                Map.of("assessmentId", id, "metric", String.valueOf(a.getSystemMetric())));
+                Map.of("assessmentId", id, "metric", String.valueOf(a.getSystemMetric()),
+                        "modelDrafted", modelDrafted(a.getAssessedBy())));
         return saved;
     }
 

@@ -34,7 +34,7 @@ public class LlmConfigController {
     private static final String KEY = "DEFAULT";
     // Non-secret, editable fields (apiKey handled separately, write-only).
     private static final List<String> FIELDS = List.of(
-            "provider", "baseUrl", "model", "timeoutMs", "maxTokens", "temperature",
+            "provider", "baseUrl", "model", "modelLabel", "timeoutMs", "maxTokens", "temperature",
             "anthropicVersion", "azureApiVersion", "capabilityModels",
             // Endpoint TLS trust (R6): let admins point the LLM client at a corporate CA at runtime
             // instead of hand-editing the JVM truststore + restarting. trustStorePassword is handled
@@ -66,6 +66,8 @@ public class LlmConfigController {
         out.put("provider", p.getOrDefault("provider", "none"));
         out.put("baseUrl", p.getOrDefault("baseUrl", ""));
         out.put("model", p.getOrDefault("model", ""));
+        // Theme C4: the price label of the model (LLM_PRICE is keyed by provider + this label).
+        out.put("modelLabel", p.getOrDefault("modelLabel", ""));
         out.put("timeoutMs", p.getOrDefault("timeoutMs", 20000));
         out.put("maxTokens", p.getOrDefault("maxTokens", 1024));
         out.put("temperature", p.getOrDefault("temperature", 0.2));

@@ -278,6 +278,8 @@ export type LlmConfig = {
   provider: string;
   baseUrl: string;
   model: string;
+  /** Theme C4: the operator's label for the model — LLM_PRICE prices calls by provider + this label. */
+  modelLabel?: string;
   timeoutMs: number;
   maxTokens: number;
   temperature: number;
@@ -331,6 +333,84 @@ export type LlmUsageRow = {
   outcome?: string | null;
   /** The boundary's safety flags for the call (injection signals, abstention, egress), comma-joined; null when none. */
   safetyFlags?: string | null;
+  /** Theme C4: whether a model was called (false: provider none, egress refused, a no-call abstention); null on older rows. */
+  modelCall?: boolean | null;
+  /** Theme C4: the operator's label for the model (the price key with the provider); null when none was declared. */
+  modelLabel?: string | null;
+  /** Theme C4: the kind of an ABSTAINED outcome. */
+  abstentionKind?: string | null;
+  /** Theme C4: the confidence the capability reported for this call's output; null when it states none. */
+  confidence?: number | null;
+  id?: number;
+};
+
+// ---- Theme C4: AI telemetry (decision-service /api/ai/telemetry — every service's ledger, one period) ----
+/** Cost of a set of calls in ONE currency with a basis; amount is null unless basis is SINGLE_CURRENCY. */
+export type AiCost = {
+  basis: "SINGLE_CURRENCY" | "NOT_STATED" | "NO_MODEL_CALL" | "FX_UNAVAILABLE";
+  amount: number | null;
+  currency: string | null;
+  byCurrency: Record<string, number>;
+  pricedModelCalls: number;
+  unpricedModelCalls: number;
+  unpriced: { provider: string | null; modelLabel: string | null; modelCalls: number; reason: string }[];
+  note: string | null;
+};
+export type AiGateTally = { decided: number; confirmed: number; rejected: number; editedBeforeConfirm: number | null };
+export type AiHumanGate = {
+  capability: string;
+  gate: string;
+  editGate: boolean;
+  modelDrafted: AiGateTally;
+  deterministic: AiGateTally;
+  provenanceNotStated: number;
+  editRate: number | null;
+  editRateBasis: string;
+  rejectionRate: number | null;
+  rejectionRateBasis: string;
+};
+export type AiConfidence = {
+  n: number; min?: number; median?: number; max?: number; note?: string;
+  buckets?: { from: number; to: number; count: number }[];
+};
+export type AiTelemetryRow = {
+  capability: string;
+  service: string;
+  serviceKey: string;
+  gatewayPrefix: string;
+  calls: number;
+  modelCalls: number;
+  outcomes: Record<string, number>;
+  noCallAbstentions: number;
+  abstentionsByKind: Record<string, number>;
+  injectionFlagged: number;
+  modelAnswers: number;
+  withheldRate: number | null;
+  latency: { basis: string; n: number; p50Ms: number | null; p95Ms: number | null };
+  tokens: { prompt: number; completion: number; total: number };
+  unlabelledModelCalls: number;
+  confidence: AiConfidence;
+  trend: Record<"calls" | "modelCalls" | "failed" | "withheld" | "abstained" | "tokens" | "p50Ms", (number | null)[]>;
+  humanGate: AiHumanGate | null;
+  cost: AiCost;
+};
+export type AiTelemetry = {
+  from: string; to: string; bucket: string; buckets: string[]; generatedAt: string;
+  sources: { service: string; status: "OK" | "NOT_STATED"; reason: string | null; humanGates: string; humanGatesReason: string | null }[];
+  prices: { master: string; status: string; reason: string | null; records: number };
+  totals: {
+    calls: number; modelCalls: number; noCallAbstentions: number; outcomes: Record<string, number>;
+    injectionFlagged: number; tokens: { prompt: number; completion: number; total: number }; cost: AiCost;
+  };
+  hallucinationProxy: {
+    withheld: number; modelAnswers: number; withheldRate: number | null; basis: string;
+    aicam: {
+      status: "OK" | "NOT_STATED"; reason: string | null; windowDays: number; windowNote: string; source: string;
+      runs?: number; blocksDrafted?: number; blocksFailed?: number; untraceableFigures?: number;
+      untraceablePerBlock?: number | null;
+    };
+  };
+  rows: AiTelemetryRow[];
 };
 
 /**
@@ -397,6 +477,15 @@ export const llm = {
     return merged;
   },
   // Recent LlmUsage rows for a single service (default decision), optionally filtered.
+  /** Theme C4: one period across every service's ledger, priced and joined to the human gates (read-only). */
+  telemetry: (from: string, to: string, bucket: string) =>
+    call<AiTelemetry>(`/decision/api/ai/telemetry?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&bucket=${encodeURIComponent(bucket)}`, "GET"),
+  /** Theme C4 drill-down: one capability's calls in a period, through its own service's ledger (newest first). */
+  usageCalls: (gatewayPrefix: string, capability: string, from: string, to: string, outcome?: string) => {
+    const q = new URLSearchParams({ capability, from, to, limit: "500" });
+    if (outcome) q.set("outcome", outcome);
+    return call<LlmUsageRow[]>(`/${gatewayPrefix}/api/llm/usage/calls?${q.toString()}`, "GET");
+  },
   usageRecent: (service = "decision", params?: { capability?: string; subjectRef?: string }) => {
     const q = new URLSearchParams();
     if (params?.capability) q.set("capability", params.capability);

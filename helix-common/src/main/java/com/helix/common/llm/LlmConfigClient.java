@@ -135,6 +135,9 @@ public class LlmConfigClient {
             e.setApiKey(boot.getApiKey());
         }
         e.setModel(str(p.get("model"), boot.getModel()));
+        // Theme C4: the label travels with the model — a master that changes the model states its label too (a
+        // master without one keeps the boot label, as every other key does).
+        e.setModelLabel(str(p.get("modelLabel"), boot.getModelLabel()));
         e.setTimeoutMs(lng(p.get("timeoutMs"), boot.getTimeoutMs()));
         e.setMaxTokens((int) lng(p.get("maxTokens"), boot.getMaxTokens()));
         e.setTemperature(dbl(p.get("temperature"), boot.getTemperature()));

@@ -55,6 +55,16 @@ public class LlmProperties {
     /** Default model / deployment name used when a capability has no per-capability override. */
     private String model;
 
+    /**
+     * Theme C4: the operator's LABEL for {@link #model} — what the usage ledger records and the governed price master
+     * ({@code LLM_PRICE}) is keyed by, with the provider. It stands in for the provider's model identifier, which is
+     * never a price key. Blank (default): no label, so a call's cost reads "Not stated". A capability with its own
+     * {@link #capabilityModels} override is unlabelled (its model is not the one this label names).
+     * Bound from {@code config/llm.yml} ({@code ${HELIX_LLM_MODEL_LABEL:}}) and overlaid by the {@code LLM_CONFIG}
+     * master's {@code modelLabel}.
+     */
+    private String modelLabel;
+
     /** Connect + read timeout in milliseconds. An outage or slow model NEVER blocks a request beyond this. */
     private long timeoutMs = 20_000L;
 
@@ -133,6 +143,26 @@ public class LlmProperties {
         return model;
     }
 
+    /**
+     * Theme C4: the price label of a live call for {@code capability} — {@link #modelLabel}, or null when none is set
+     * or the capability runs on its own per-capability model override (that model is not the one the label names).
+     */
+    public String labelFor(String capability, String override) {
+        if (modelLabel == null || modelLabel.isBlank()) {
+            return null;
+        }
+        if (override != null && !override.isBlank()) {
+            return null;
+        }
+        if (capability != null && capabilityModels != null) {
+            String m = capabilityModels.get(capability);
+            if (m != null && !m.isBlank()) {
+                return null;
+            }
+        }
+        return modelLabel.trim();
+    }
+
     public String normalisedProvider() {
         return provider == null ? "none" : provider.trim().toLowerCase(Locale.ROOT);
     }
@@ -154,6 +184,8 @@ public class LlmProperties {
     public void setApiKey(String apiKey) { this.apiKey = apiKey; }
     public String getModel() { return model; }
     public void setModel(String model) { this.model = model; }
+    public String getModelLabel() { return modelLabel; }
+    public void setModelLabel(String modelLabel) { this.modelLabel = modelLabel; }
     public long getTimeoutMs() { return timeoutMs; }
     public void setTimeoutMs(long timeoutMs) { this.timeoutMs = timeoutMs; }
     public int getMaxTokens() { return maxTokens; }

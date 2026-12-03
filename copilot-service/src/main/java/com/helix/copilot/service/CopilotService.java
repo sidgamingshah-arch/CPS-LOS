@@ -110,6 +110,7 @@ public class CopilotService {
                     Map.of("intent", "ACTION_BLOCKED", "role", role.name(),
                             "capability", "copilot:" + persona, "modelCall", false,
                             "abstention", blocked.toMap()));
+            llm.recordAbstention("copilot", ref, blocked);  // C4: no model call, one ledger row
             return new CopilotAnswer(persona, role.name(), Intent.ACTION_BLOCKED.name(),
                     "I can't perform credit-consequential actions — those require a named human at the right authority.",
                     false, true,
@@ -137,6 +138,7 @@ public class CopilotService {
             d.put("signals", directives);
             d.put("abstention", blocked.toMap());
             audit.engine("COPILOT_ASK", "Application", ref, "Refused an instruction-carrying question", d);
+            llm.recordAbstention("copilot", ref, blocked);  // C4: no model call, one ledger row
             return new CopilotAnswer(persona, role.name(), Intent.ACTION_BLOCKED.name(),
                     "I can't act on that — the copilot only reads and explains. " + blocked.reason() + ".",
                     false, true, blocked.reason(),
@@ -163,6 +165,7 @@ public class CopilotService {
             d.put("modelCall", false);
             d.put("abstention", mixed.toMap());
             audit.engine("COPILOT_ASK", "Application", open != null ? open : ref, "Declined a question that names two cases", d);
+            llm.recordAbstention("copilot", open != null ? open : ref, mixed);  // C4: no model call, one ledger row
             return new CopilotAnswer(persona, role.name(), Intent.UNKNOWN.name(),
                     "I answer about one case at a time. " + mixed.reason() + ". Ask again naming a single deal.",
                     false, false, null, null, List.of(), scope, false, safetyBlock(null, mixed, List.of()));
@@ -292,6 +295,10 @@ public class CopilotService {
     private Rewrite groundedRewrite(AskRequest req, Composed c, String subjectRef) {
         if (c == null || !c.grounded() || c.citations() == null || c.citations().isEmpty()
                 || c.text() == null || c.text().isBlank()) {
+            if (c != null && c.abstention() != null) {
+                // C4: the answer is a stated abstention decided with no model call — one ledger row for it.
+                llm.recordAbstention("copilot", subjectRef, c.abstention());
+            }
             return new Rewrite(c, false, null);
         }
         String system = "You are Helix Copilot, a NON-BINDING assistant for wholesale-credit staff. "

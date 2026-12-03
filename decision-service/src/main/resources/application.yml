@@ -115,6 +115,9 @@ helix:
     base-url: ${LIMIT_SERVICE_URL:http://localhost:8088}
   workflow-service:
     base-url: ${WORKFLOW_SERVICE_URL:http://localhost:8089}
+  # Theme C4: the AI telemetry reads every service's usage ledger, copilot's included (read-only).
+  copilot-service:
+    base-url: ${COPILOT_SERVICE_URL:http://localhost:8087}
   decision:
     # The WORKFLOW_DEFINITION stage that hosts a committee tier's multi-actor approval gate. Both
     # seeded packs ship APPROVAL ("DoA routing & named-human decision", humanGate=true); a bank whose

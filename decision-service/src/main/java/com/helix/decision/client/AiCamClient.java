@@ -231,6 +231,19 @@ public class AiCamClient {
         });
     }
 
+    /**
+     * Theme C4: AI CAM's own run analytics over the last {@code days} days ({@code GET /api/analytics/runs}) —
+     * segment x industry AGGREGATES only (runs, drafted blocks, untraceable figures, tokens), never a borrower or a
+     * line of memo text. Read in the format-admin role, which AI CAM grants {@code analytics:read} un-scoped, so the
+     * figures are the bank's, not one analyst's. 502 when the module is unreachable or refuses.
+     */
+    public Map<String, Object> analyticsRuns(int days, String actor) {
+        int d = Math.max(1, Math.min(days, 3650));
+        return call("read its run analytics", () -> http.get().uri("/api/analytics/runs?days={d}", d)
+                .header("X-Actor", actor).header(ROLES_HEADER, ROLE_FORMAT_ADMIN)
+                .retrieve().body(String.class));
+    }
+
     /** A masters write for the memo studio, as the named person in the format-admin role (after CPS's gate). */
     public Object studioWrite(String path, Object body, String actor) {
         return callAny("change " + path, () -> http.post().uri(path).header("X-Actor", actor)

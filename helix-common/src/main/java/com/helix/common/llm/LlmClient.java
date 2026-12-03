@@ -22,4 +22,21 @@ public interface LlmClient {
     default boolean enabled() {
         return false;
     }
+
+    /**
+     * Theme C4: record on the usage ledger an abstention the CAPABILITY decided WITHOUT a model call (missing facts,
+     * a policy block, a question naming two cases): one row, outcome {@code ABSTAINED}, {@code modelCall=false}, zero
+     * tokens. Without it the ledger counted only abstentions a model stated, so a capability that abstains before
+     * calling looked as if it had never run. Fail-soft, never throws; a no-op outside {@link GovernedLlmClient}.
+     */
+    default void recordAbstention(String capability, String subjectRef, Abstention abstention) {
+    }
+
+    /**
+     * Theme C4: the confidence the capability attached to the output of the call it just made on this thread, written
+     * onto that call's ledger row (the confidence distribution). Only a capability that reports a confidence calls
+     * it. Fail-soft, never throws; a no-op outside {@link GovernedLlmClient}.
+     */
+    default void reportConfidence(String capability, double confidence) {
+    }
 }

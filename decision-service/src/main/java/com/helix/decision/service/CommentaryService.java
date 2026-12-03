@@ -175,6 +175,9 @@ public class CommentaryService {
             abstentions.add(0, missing);
             narrative = "[not provided] " + missing.reason() + ".";
             sources.put("abstention", missing.toMap());
+            // C4: decided with no model call — still one row on the usage ledger (ABSTAINED, modelCall=false), so
+            // the capability's abstentions are counted where its calls are.
+            llm.recordAbstention("commentary", reference, missing);
         } else {
             narrative = switch (s) {
                 case "industry_outlook" -> draftIndustry(env, sources, bullets);
@@ -207,6 +210,11 @@ public class CommentaryService {
         c.setBulletPoints(bullets);
         c.setSources(sources);
         c.setConfidence(rs == null ? 0.65 : 0.78);
+        if (llmDrafted && !sources.containsKey("abstention")) {
+            // C4: the confidence this draft states, on the ledger row of the model call that drafted it (an
+            // abstention states no figure, so no confidence is reported for it).
+            llm.reportConfidence("commentary", c.getConfidence());
+        }
         c.setAdvisory(true);
         // The run's own observation, persisted for the renderer that weaves CONFIRMED commentary
         // into the credit proposal (CreditProposalService#renderConfirmedCommentary) long after this
@@ -358,7 +366,7 @@ public class CommentaryService {
         audit.human(actor, approve ? "COMMENTARY_CONFIRMED" : "COMMENTARY_REJECTED",
                 "ProposalCommentary", String.valueOf(id),
                 (approve ? "Confirmed" : "Rejected") + " '" + c.getSection() + "' commentary",
-                Map.of("section", c.getSection()));
+                Map.of("section", c.getSection(), "modelDrafted", c.isLlmDrafted()));
         return saved;
     }
 
@@ -377,7 +385,7 @@ public class CommentaryService {
         c.setNarrative(narrative);
         ProposalCommentary saved = repo.save(c);
         audit.human(actor, "COMMENTARY_EDITED", "ProposalCommentary", String.valueOf(id),
-                "Edited '" + c.getSection() + "' commentary", Map.of("section", c.getSection()));
+                "Edited '" + c.getSection() + "' commentary", Map.of("section", c.getSection(), "modelDrafted", c.isLlmDrafted()));
         return saved;
     }
 

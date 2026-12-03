@@ -108,6 +108,9 @@ public class GovernedLlmClient implements LlmClient {
         LlmResult result;
         String provider = eff == null ? "none" : eff.normalisedProvider();
         LlmEgressPolicy.Decision refused = null;
+        // C4: whether a request reached a provider (or a cassette replayed), and the price label of the model.
+        boolean modelCall = false;
+        String label = null;
         if (eff == null || eff.isNone()) {
             result = LlmResult.notConfigured();
         } else {
@@ -123,6 +126,10 @@ public class GovernedLlmClient implements LlmClient {
                     refused = d;
                     result = LlmResult.failed("EGRESS_REFUSED: " + d.reason());
                 } else {
+                    modelCall = true;
+                    label = eff.isRecorded() ? null
+                            : eff.labelFor(request == null ? null : request.capability(),
+                                    request == null ? null : request.modelOverride());
                     try {
                         // C1: the request as sent — standing rules + the <case_data> fence.
                         result = clientFor(eff).complete(PromptFence.govern(request));
@@ -135,11 +142,35 @@ public class GovernedLlmClient implements LlmClient {
         if (result == null) {
             result = LlmResult.failed("null result");
         }
+        if (eff != null && eff.isRecorded() && result.model() != null
+                && result.model().startsWith(CassetteLlmClient.MODEL_PREFIX)) {
+            // A replay hit names the cassette's label (never a provider's model identifier).
+            label = result.model().substring(CassetteLlmClient.MODEL_PREFIX.length());
+        }
         result = screen(request, result, refused);
         long latencyMs = (System.nanoTime() - t0) / 1_000_000L;
-        recorder.record(request, result, provider, latencyMs);
+        recorder.record(request, result, provider, latencyMs, label, modelCall);
         stampSafety(request, result, provider, refused);
         return result;
+    }
+
+    /** C4: a capability's abstention decided without a model call — one ledger row, no provider call. */
+    @Override
+    public void recordAbstention(String capability, String subjectRef, Abstention abstention) {
+        String provider;
+        try {
+            LlmProperties eff = configClient.effective();
+            provider = eff == null ? "none" : eff.normalisedProvider();
+        } catch (Exception e) {
+            provider = "none";
+        }
+        recorder.recordAbstention(capability, subjectRef, provider, abstention);
+    }
+
+    /** C4: the capability's own confidence for the output of the call it just made (its ledger row). */
+    @Override
+    public void reportConfidence(String capability, double confidence) {
+        recorder.reportConfidence(capability, confidence);
     }
 
     /**
