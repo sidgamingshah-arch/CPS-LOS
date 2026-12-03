@@ -16,13 +16,14 @@ import { useEffect, useMemo, useState } from "react";
 import { policyLibrary } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
+import { CAPABILITY_CONTROLS } from "../screens";
 import {
   Button, Card, DataTable, DatePicker, DeterministicBadge, EmptyState, Field, GateButton, HumanBadge, KeyValue,
   MultiFileInput, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, SafetyFlags, Select, StatusChip, Tabs,
   useAction, useAiCapability, useAsync, type Col,
 } from "../ui";
 
-const CAPABILITY = "policy-answer";
+const CAPABILITY = CAPABILITY_CONTROLS["policylibrary.ask"];
 const RULE = "PUBLISHER ≠ UPLOADER";
 
 type Viewer = { url: string; page?: number; label: string };

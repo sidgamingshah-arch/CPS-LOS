@@ -516,6 +516,7 @@ export const CAPABILITY_CONTROLS = {
   "cpt.generate": "cpt",
   "groups.identify": "group-suggest",
   "copilot.ask": "copilot",
+  "policylibrary.ask": "policy-answer",
   "spreading.finextract": "financial-extraction",
   "projections.montecarlo": "monte-carlo-projection",
   "cad.docVerify": "cad-doc-ai",
