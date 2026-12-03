@@ -1,0 +1,114 @@
+# Helix product roadmap — enhancement candidates
+
+These are features to add to Helix for the market, not for one bid.
+
+**Where the requirements come from:**
+- what large banks now ask for in AI-assisted corporate credit RFPs — the UBI RFP is one example
+  (`docs/rfp/UBI-AI-UNDERWRITING-SCORECARD.md`);
+- the gaps the scorecard found;
+- the four-product decisions in `docs/ALIGNMENT-DECISIONS.md`.
+
+**What every feature keeps:** Helix's thesis — AI drafts and suggests, a named human decides, figures are
+deterministic. Bank-specific content (formats, methods, limits) is governed configuration, never a code branch.
+
+**Sizes:**
+
+| Size | Build-test-merge rounds |
+|---|---|
+| S | ≤ 1 |
+| M | 2–3 |
+| L | 4 or more |
+
+**Horizons:**
+
+| Horizon | Window |
+|---|---|
+| Now | the next quarter |
+| Next | 3–6 months |
+| Later | 6–12 months |
+
+## In flight (finish first)
+
+| Feature | Why |
+|---|---|
+| Price acceptance and proposal sign-off as named human acts | Workflow stages close on evidence; no "skipped" stages |
+| Owner-only process withdrawal | One withdrawal rule everywhere |
+| Recorded model-response lane | Proves the safety invariant under a real-shaped model; the precondition for the shared LLM boundary |
+| One OCR / LLM boundary, one audit trail, merged front ends | Decided; plan in `FOUR-PRODUCT-MERGE-PLAN.md` |
+
+## Theme A — Credit memo and AI drafting (the most visible value)
+
+| # | Feature | What it does | Size | Horizon |
+|---|---|---|---|---|
+| A1 | **Memo template studio** | Banks define their own memo / summary formats per request type (new, renewal, enhancement, concession, short notes). Formats are versioned and need approval to publish, with a prompt library governed the same way | M | Now |
+| A2 | **Sentence-level traceability** | Every statement links to its source: document, page, paragraph or field. One click opens a side panel. AI CAM's verified citations already exist; this adds the anchors and the viewer | M | Now |
+| A3 | **Redline editing with attribution** | Keeps the AI draft, shows human edits as a redline, attributes AI and human text separately, captures a reason per edit, and keeps the advisory disclaimer | M | Now |
+| A4 | **Section quarantine and missing-information prompts** | A section that fails grounding, numeric or policy checks is held for review. Missing facts are asked for, never estimated | S | Now |
+| A5 | **Renewal / enhancement memo pack** | Existing vs proposed vs aggregate limits, compliance with prior conditions, projection vs actual, account conduct (needs D2) | M | Next |
+| A6 | **Bank-format export** | Word / PDF with watermark, version stamp and the approval record | S | Now |
+
+## Theme B — Assessment and structuring engines (deterministic, governed)
+
+| # | Feature | What it does | Size | Horizon |
+|---|---|---|---|---|
+| B1 | **Working-capital assessment** | Turnover method, MPBF I / II, cash budget and cash-flow methods, picked per segment or product by a governed rule. Workings and policy references are kept for audit | L | Next |
+| B2 | **Trade and non-fund assessment** | Packing credit, bill discounting, vendor / dealer finance; LC, BG and SBLC with workings | M | Next |
+| B3 | **Term-loan and project engine** | DSCR, moratorium, DCCO / SCOD, balloon detection, repayment-schedule options, sensitivity / stress, and product caps on tenor, step-up and balloon | L | Next |
+| B4 | **Exposure-norm escalation** | Sector, unsecured, geography and large-exposure checks at proposal time; a breach forces escalation in the DoA route. Builds on limit-service's norms | S | Now |
+
+## Theme C — AI safety and trust (our differentiator; competitors talk about it, we can prove it)
+
+| # | Feature | What it does | Size | Horizon |
+|---|---|---|---|---|
+| C1 | **Prompt-injection defence and test pack** | Instructions hidden in a document ("approve this", "ignore policy", "send this file") cannot change outputs, permissions or routing. A standing suite proves it | M | Now |
+| C2 | **Egress allow-list and case isolation** | Model and OCR calls reach only approved endpoints, enforced at the one boundary. No answer or draft carries another case's data | S–M | Now |
+| C3 | **Controlled abstention** | Missing, contradictory or adverse evidence produces a stated abstention, not a guess. It is scripted and asserted | S | Now |
+| C4 | **AI telemetry dashboard** | Usage, latency, tokens and cost, confidence distribution, and refusal / override / hallucination rates, per capability. Extends the LLM Usage screen | M | Next |
+| C5 | **Evaluation harness** | Runs a bank's golden dataset and reports measured acceptance numbers: extraction accuracy, citation correctness, unsupported-claim rate, numeric consistency, policy and authority outcomes at threshold edges, fairness per segment. Turns "trust us" into a report | L | Next |
+
+## Theme D — Integrations and data
+
+| # | Feature | What it does | Size | Horizon |
+|---|---|---|---|---|
+| D1 | **Internal-rating-system adapter** | A generic contract for a bank's own rating system of record (for example ICON at UBI): complete-data gating, schema mapping, ingesting the grade and rationale, override flags, request / response log. Helix's scorecard becomes the challenger view | M | Next |
+| D2 | **Core-banking account-conduct feed** | Utilisation, overdrawals, cheque / ECS returns, LC / BG devolvement, SMA history, account turnover. It feeds memos (A5), early warnings and projection vs actual | M | Next |
+| D3 | **External data connector hub** | MCA, bureau (CIBIL / CRILC), GSTN, Account Aggregator, litigation, ratings and news, under a provider registry: licence, quota, cost, refresh monitoring, fallback, evidence retention. Approved providers only | L | Later |
+
+## Theme E — Documents
+
+| # | Feature | What it does | Size | Horizon |
+|---|---|---|---|---|
+| E1 | **Document integrity** | Tamper indicators (edited or overlaid text), uploader watermark, malware scan, CA-certificate verification (UDIN), and a gap report for expired valuations and insurance | M | Next |
+| E2 | **Third-party report intelligence** | Compares legal / title reports, including title chains; tracks stock-audit and inspection observations to closure; extracts LIE / project-monitoring reports (cost, progress, overrun); cross-checks findings against financials and collateral | M | Later |
+| E3 | **Cross-lingual document AI** | Hindi and regional languages, side-by-side translation with confidence, complex tables from poor scans, cross-document Q&A with page trace | M | Later |
+
+## Theme F — Knowledge and intelligence
+
+| # | Feature | What it does | Size | Horizon |
+|---|---|---|---|---|
+| F1 | **Policy and circular library with cited answers** | Versioned policies and circulars; questions answered in natural language with citations | M | Next |
+| F2 | **Decision memory** | Search across past sanctions, renewals and closures; recurring deviation and condition analytics; related-entity discovery | M | Later |
+| F3 | **Company and industry intelligence** | A company profile from filings, charges, ratings, legal matters and news; value-chain concentration; project progress | L | Later |
+| F4 | **Book-level RM next-best-action** | Opportunity scoring across the RM's book, with explanation, human approval and conversion tracking. Extends the client planning template | M | Later |
+
+## Theme G — Platform and enterprise readiness
+
+| # | Feature | What it does | Size | Horizon |
+|---|---|---|---|---|
+| G1 | **PostgreSQL and HA / DR** | A production database profile beside SQLite. Large banks require 99.9% availability, RPO ≤ 15 min and RTO ≤ 4 h, and a single-writer file database cannot give that. This touches every service | L | Next |
+| G2 | **On-prem / air-gapped kit** | No outbound calls by default, a local open-weight model behind the one LLM boundary, GPU sizing guidance, SBOM and AI-BOM | M–L | Later |
+| G3 | **Data-protection features** | Purpose limitation, consent records and retention rules (DPDP Act 2023), as governed masters | M | Later |
+
+## Suggested sequencing
+
+- **Now:** in-flight items; A1–A4 and A6; B4; C1–C3. The memo experience and provable safety are what users and buyers
+  see first, and most of it builds on what exists.
+- **Next:** A5; B1–B3; C4–C5; D1–D2; E1; F1; G1. The deterministic engines and the integrations a bank needs for real
+  cases; PostgreSQL before any large production deployment.
+- **Later:** D3; E2–E3; F2–F4; G2–G3. Breadth and differentiation once the core is production-grade.
+
+## Decisions to make
+
+1. **Horizon fit:** confirm the Now list, or move items.
+2. **PostgreSQL (G1):** commit now or wait for the first production customer? It shapes every migration from here on.
+3. **Packaging:** which themes are core and which are add-on modules (for example D3 connectors and F3 intelligence)?
