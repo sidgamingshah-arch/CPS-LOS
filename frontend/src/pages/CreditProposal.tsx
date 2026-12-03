@@ -9,14 +9,20 @@
  * preview states whether a model drafted any of it from its own `llmDrafted`. The FIGURES (grade /
  * PD / pricing / DSCR) are deterministic and byte-identical across every format — a CAM format is a
  * RENDERING, not a figure source.
+ *
+ * Sign-off (owner decision D-L2 (d)): a named person — never the one who generated it — signs off the LATEST version
+ * as the credit proposal of record. It records who and when on that version and changes nothing in the document; a
+ * re-generate writes a new, unsigned version. The workflow's CREDIT_PROPOSAL stage closes on this act.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { aicam, decision, printing, peers, fmt } from "../api";
 import { useApp } from "../app-context";
+import { sodReason } from "../authz";
 import { ChargePostureChip } from "../governed";
 import {
   Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, Field, Fold,
-  GovFlow, KeyValue, LoadingState, ModuleStatus, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal,
+  GateButton, GovFlow, HumanBadge, KeyValue, LoadingState, ModuleStatus, NavLink, Notice, PageHeader, Panel, ProvenanceBadge,
+  RefusalNotice, RequireDeal,
   Select, StatusChip,
   Unchanged, printDocumentFrame, useAction, useAsync, type Col,
 } from "../ui";
@@ -34,6 +40,52 @@ type Preview = {
   markdown: string; html: string; citations: Record<string, any>; llmDrafted: boolean;
 };
 type CompareRow = { key: string; title: string; inA: boolean; inB: boolean; seg: boolean };
+
+/**
+ * Sign off the credit proposal of record — its latest version (D-L2 (d)). The signer is never the person who generated
+ * that version (maker ≠ checker, server-enforced; the gate shows the reason before the click). Signing records who and
+ * when on the version; the document is unchanged, and a re-generate writes a new version that is signed afresh.
+ */
+function ProposalSignOff({ reference, doc, reload }: { reference: string; doc: any; reload: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  if (doc.signedOffBy) {
+    return (
+      <div className="row" data-signoff="signed">
+        <HumanBadge label="SIGNED OFF" />
+        <StatusChip status="SIGNED" label="SIGNED OFF" />
+        <span className="small">
+          v{doc.version} signed off by <span className="ref">{doc.signedOffBy}</span>
+          {doc.signedOffAt ? <> on {fmt.dateTime(doc.signedOffAt)}</> : null}. A re-generate writes a new version, which is signed off afresh.
+        </span>
+      </div>
+    );
+  }
+  const reason = sodReason(actor, { maker: doc.generatedBy, rule: "GENERATOR ≠ SIGNER", makerRole: "generator" });
+  return (
+    <div className="stack" data-signoff="open">
+      <div className="row gap-6">
+        <StatusChip status="AWAITING" label="AWAITING SIGN-OFF" />
+        <span className="muted small">A named person other than its generator signs off v{doc.version} as the proposal of record.</span>
+      </div>
+      <div className="row">
+        <GateButton allowed={!reason} reason={reason} busy={act.busy}
+          consequence={<>your sign-off of credit proposal v{doc.version} as the proposal of record, in your name. The document does not change; a re-generate writes a new version that is signed off afresh</>}
+          nextOwner="the deal is routed for its credit decision at the DoA authority"
+          onClick={() => act.run(() => decision.signOffProposal(reference, doc.version, actor), {
+            confirm: {
+              title: `Sign off credit proposal v${doc.version}?`,
+              body: <>Generated {fmt.dateTime(doc.generatedAt)} by <b>{doc.generatedBy || "—"}</b>{doc.format ? ` under the ${doc.format} format` : ""}. Read the version below before signing it off.</>,
+              confirmLabel: "Sign off",
+            },
+            success: `Credit proposal v${doc.version} signed off`,
+            reload,
+          })}>Sign off proposal</GateButton>
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined} />}
+    </div>
+  );
+}
 
 /**
  * Where the deal's proposal narrative stands. Proposal Commentary is the one host of AI CAM and the
@@ -208,6 +260,7 @@ function ProposalBody({ reference, deal }: { reference: string; deal: any }) {
                   {latestDoc.format && <Badge kind="info">CAM · {latestDoc.format}</Badge>}
                   <span className="muted small">Generated {fmt.dateTime(latestDoc.generatedAt)} by {latestDoc.generatedBy}</span>
                 </div>
+                <ProposalSignOff reference={reference} doc={latestDoc} reload={() => { latest.reload(); versions.reload(); }} />
                 <div className="row">
                   <Button kind="ghost" onClick={downloadPdf}>Download PDF</Button>
                   <Button kind="ghost" onClick={downloadRtf}>Word (.rtf)</Button>
@@ -253,6 +306,8 @@ function ProposalBody({ reference, deal }: { reference: string; deal: any }) {
                   { key: "sections", header: "Sections", align: "right", value: (v: any) => (v.sections || []).length, render: (v: any) => (v.sections || []).length },
                   { key: "generatedAt", header: "Generated", nowrap: true, value: (v: any) => v.generatedAt ?? "", render: (v: any) => fmt.dateTime(v.generatedAt) },
                   { key: "generatedBy", header: "By", render: (v: any) => <span className="ref">{v.generatedBy || "—"}</span> },
+                  { key: "signedOffBy", header: "Signed off by", value: (v: any) => v.signedOffBy ?? "",
+                    render: (v: any) => (v.signedOffBy ? <span className="ref">{v.signedOffBy}</span> : <span className="muted">—</span>) },
                 ]} />
               {viewed && (
                 <Panel title={<>Version <span className="ref">v{viewed.version}</span>{viewed.format ? ` · ${viewed.format}` : ""}</>}

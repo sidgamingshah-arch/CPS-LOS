@@ -615,6 +615,10 @@ export const risk = {
   capital: (ref: string, actor: string) => call<any>(`/risk/api/risk/${ref}/capital`, "POST", undefined, actor),
   explainCapital: (ref: string) => call<any>(`/risk/api/risk/${ref}/capital/explain`, "GET"),
   pricing: (ref: string, actor: string) => call<any>(`/risk/api/risk/${ref}/pricing`, "POST", undefined, actor),
+  // A named person accepts the price of record (D-L2 (d)): records acceptedBy / acceptedAt on that pricing row, moves
+  // no figure. `pricingId` is the row the person reviewed (409 PRICING_SUPERSEDED when a re-price replaced it).
+  acceptPricing: (ref: string, pricingId: number | undefined, actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/pricing/accept`, "POST", pricingId != null ? { pricingId } : undefined, actor),
   overrideStats: (segment: string) => call<any>(`/risk/api/risk/override-stats?segment=${segment}`, "GET"),
   // ---- advisory overlays (non-binding) ----
   assessRag: (ref: string, actor: string) => call<any>(`/risk/api/risk/${ref}/rag`, "POST", undefined, actor),
@@ -842,6 +846,10 @@ export const decision = {
       format ? { format } : undefined, actor),
   latestProposal: (ref: string) => call<any>(`/decision/api/decisions/${ref}/credit-proposal`, "GET"),
   proposalVersions: (ref: string) => call<any[]>(`/decision/api/decisions/${ref}/credit-proposal/versions`, "GET"),
+  // A named person signs off the credit proposal of record — its latest version (D-L2 (d)); never its generator.
+  signOffProposal: (ref: string, version: number | undefined, actor: string) =>
+    call<any>(`/decision/api/decisions/${ref}/credit-proposal/sign-off`, "POST",
+      version != null ? { version } : undefined, actor),
   // committee / quorum voting (D9/committee mode) + sanction letter (P1 decisioning loop)
   votes: (ref: string) => call<any[]>(`/decision/api/decisions/${ref}/votes`, "GET"),
   sanctionLetter: (ref: string, actor: string) =>

@@ -8,11 +8,17 @@
  * and it carries the run's own `llmDrafted` flag. Concessions are proposed by a human, routed to
  * an authority tier by the engine (size + hurdle breach), and decided by one or two OTHER humans
  * (proposer ≠ approver, L1 ≠ L2 — server-enforced; the GateButtons only pre-check it).
+ *
+ * Accepting the price of record (owner decision D-L2 (d)): a named person — an RM or a credit officer
+ * (`pricing-accept`) — accepts the CURRENT pricing row once no concession on the deal is pending. It records who and
+ * when on that row and moves no figure; a re-price strikes a new, unaccepted row. The workflow's PRICING stage
+ * closes on this act.
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { risk, optimiser, config, peers, fmt } from "../api";
 import { useApp } from "../app-context";
 import { authorityLabel, sameActor, sodReason } from "../authz";
+import type { AsyncResult } from "../ui";
 import {
   Badge, Button, Card, Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState, ErrorState, Field, Fold,
   GateButton, GovFlow, GovSplit, HumanBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader,
@@ -165,6 +171,9 @@ export default function PricingLab() {
 
 function PricingBody({ dealRef, deal, focusExc }: { dealRef: string; deal: any; focusExc?: string }) {
   const summaryQ = useAsync(() => risk.summary(dealRef), [dealRef]);
+  // One concession list for the page: the acceptance gate (a pending concession blocks it) and the concession card
+  // read the same rows, so deciding a concession lifts the gate without a second read.
+  const exceptionsQ = useAsync<PricingException[]>(() => optimiser.listExceptions(dealRef), [dealRef]);
   const sum = summaryQ.data;
   const pricing = sum?.pricing ?? null;
   const ccy: string | undefined = deal?.currency || undefined;
@@ -176,7 +185,8 @@ function PricingBody({ dealRef, deal, focusExc }: { dealRef: string; deal: any; 
   return (
     <>
       {pricing ? (
-        <PricingOfRecord pricing={pricing} deal={deal} ccy={ccy} />
+        <PricingOfRecord pricing={pricing} deal={deal} ccy={ccy} dealRef={dealRef} exceptionsQ={exceptionsQ}
+          reload={summaryQ.reload} />
       ) : (
         <Card title="Pricing of record">
           <EmptyState glyph="◎" title={`${dealRef} is not priced yet`}
@@ -187,7 +197,7 @@ function PricingBody({ dealRef, deal, focusExc }: { dealRef: string; deal: any; 
       )}
       {pricing && <TwoApproaches pricing={pricing} dealRef={dealRef} deal={deal} sum={sum} />}
       <OptimiserCard dealRef={dealRef} pricing={pricing} ccy={ccy} />
-      <Concessions dealRef={dealRef} focusExc={focusExc} />
+      <Concessions dealRef={dealRef} focusExc={focusExc} exceptionsQ={exceptionsQ} />
     </>
   );
 }
@@ -196,7 +206,9 @@ function PricingBody({ dealRef, deal, focusExc }: { dealRef: string; deal: any; 
  * The authoritative price — a deterministic engine output; nothing on this screen writes to it. Its supporting
  * detail (the per-facility prices that roll up to it, the PRICING pack the hurdle is read from) sits behind folds.
  */
-function PricingOfRecord({ pricing, deal, ccy }: { pricing: any; deal: any; ccy?: string }) {
+function PricingOfRecord({ pricing, deal, ccy, dealRef, exceptionsQ, reload }: {
+  pricing: any; deal: any; ccy?: string; dealRef: string; exceptionsQ: AsyncResult<PricingException[]>; reload: () => void;
+}) {
   return (
     <Card title="Pricing of record"
       right={<span className="gov-chips"><DeterministicBadge label="OF RECORD" /><Unchanged label="PRICING OF RECORD · PRESERVED" /></span>}>
@@ -212,9 +224,73 @@ function PricingOfRecord({ pricing, deal, ccy }: { pricing: any; deal: any; ccy?
           <span className="small">A rate below the hurdle needs an approved concession (see Pricing exceptions below).</span>
         )}
       </div>
+      <PriceAcceptance pricing={pricing} dealRef={dealRef} exceptionsQ={exceptionsQ} reload={reload} />
       <PerFacility pricing={pricing} ccy={ccy} />
       <HurdleConfig deal={deal} />
     </Card>
+  );
+}
+
+// The roles risk-service's pricing-accept action allows (ProtectedAction.PRICING_ACCEPT). The server decides; this
+// only shows the reason before the click.
+const PRICING_ACCEPT_ROLES = new Set(["RM", "CREDIT_OFFICER"]);
+const PENDING_CONCESSION = new Set(["PENDING_L1", "PENDING_L2"]);
+
+/**
+ * Accept the price of record (D-L2 (d)): a named RM or credit officer accepts THIS pricing row once no concession on
+ * the deal is pending. It records the acceptance on the row (who, when) and changes no figure; a re-price strikes a
+ * new, unaccepted price. Shows who accepted once it is done.
+ */
+function PriceAcceptance({ pricing, dealRef, exceptionsQ, reload }: {
+  pricing: any; dealRef: string; exceptionsQ: AsyncResult<PricingException[]>; reload: () => void;
+}) {
+  const { actor, roles } = useApp();
+  const act = useAction();
+  if (pricing.acceptedBy) {
+    return (
+      <div className="row mt-8" data-acceptance="accepted">
+        <HumanBadge label="PRICE ACCEPTED" />
+        <StatusChip status="ACCEPTED" />
+        <span className="small">
+          Pricing <span className="ref">#{pricing.id}</span> accepted by <span className="ref">{pricing.acceptedBy}</span>
+          {pricing.acceptedAt ? <> on {fmt.dateTime(pricing.acceptedAt)}</> : null}. A re-price strikes a new price, which is accepted afresh.
+        </span>
+      </div>
+    );
+  }
+  const pending = (exceptionsQ.data ?? []).filter((e) => PENDING_CONCESSION.has(e.status));
+  const heldNone = roles.length > 0 && !roles.some((r) => PRICING_ACCEPT_ROLES.has(String(r).toUpperCase()));
+  const reason = heldNone
+    ? `Accepting the price of record needs RM or CREDIT OFFICER (pricing-accept); you (${actor}) hold ${roles.join(", ")}`
+    : exceptionsQ.loading && !exceptionsQ.data ? "Reading the concessions on this deal…"
+    : exceptionsQ.error ? `The concessions on this deal cannot be read (${exceptionsQ.error}), so the acceptance could be refused`
+    : pending.length > 0
+      ? `Concession ${pending.map((e) => `#${e.id} (${e.status.replace("_", " ")})`).join(", ")} is still pending — it is approved or rejected before the price of record is accepted`
+    : null;
+  return (
+    <div className="stack mt-8" data-acceptance="open">
+      <div className="row gap-6">
+        <StatusChip status="AWAITING" label="AWAITING ACCEPTANCE" />
+        <span className="muted small">
+          A named RM or credit officer accepts this price of record. Accepting records who and when; no figure changes.
+        </span>
+      </div>
+      <div className="row">
+        <GateButton allowed={!reason} reason={reason} busy={act.busy}
+          consequence={<>your acceptance of pricing #{pricing.id} — rate {fmt.pct(pricing.recommendedRate)}, RAROC {fmt.pct(pricing.raroc)} — as the price of record, in your name. No figure changes; a re-price strikes a new price that is accepted afresh</>}
+          nextOwner="the credit proposal is generated and signed off, then the deal is routed for its credit decision"
+          onClick={() => act.run(() => risk.acceptPricing(dealRef, pricing.id, actor), {
+            confirm: {
+              title: `Accept pricing #${pricing.id} as the price of record?`,
+              body: <>Recommended rate {fmt.pct(pricing.recommendedRate)}, RAROC {fmt.pct(pricing.raroc)} against a hurdle of {fmt.pct(pricing.hurdleRaroc)}{pricing.belowHurdle ? " (below hurdle)" : ""}.</>,
+              confirmLabel: "Accept price",
+            },
+            success: `Pricing #${pricing.id} accepted as the price of record`,
+            reload,
+          })}>Accept price of record</GateButton>
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined} />}
+    </div>
   );
 }
 
@@ -478,10 +554,11 @@ function OptimiserResult({ result, pricing, ccy }: { result: OptimisationResult;
 }
 
 /** Concessions: an RM proposes; the engine routes the authority tier; one or two OTHER humans decide. */
-function Concessions({ dealRef, focusExc }: { dealRef: string; focusExc?: string }) {
+function Concessions({ dealRef, focusExc, exceptionsQ }: {
+  dealRef: string; focusExc?: string; exceptionsQ: AsyncResult<PricingException[]>;
+}) {
   const { actor } = useApp();
   const canPropose = useAiCapability("pricing-exception");
-  const exceptionsQ = useAsync<PricingException[]>(() => optimiser.listExceptions(dealRef), [dealRef]);
   const rows = exceptionsQ.data ?? [];
   const { run, busy, refusal } = useAction();
   const [rate, setRate] = useState("");
