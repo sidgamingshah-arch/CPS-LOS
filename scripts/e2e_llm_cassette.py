@@ -17,6 +17,9 @@ check binds for its in-process provider:
      provider (AI-shaped result, `recorded:` model, provider=recorded ledger row), a miss (fail-soft,
      _misses.jsonl), an ambiguous key refused, the SHAPE tier, the fence, and the LLM_CONFIG overlay pin.
 
+  4. THE LANE RUNNER. scripts/llm_cassette/lane_runner_check.py drives _llm_lane.py and
+     run_regression.py --lane against an in-process fake gateway: refusals, ledger verdict, misses.
+
 Run:  python3 scripts/e2e_llm_cassette.py      (needs the jars: mvn -DskipTests clean package)
 """
 import os
@@ -144,12 +147,26 @@ def selfcheck():
         shutil.rmtree(libs, ignore_errors=True)
 
 
+def lane_runner():
+    print("\n-- 4. the lane RUNNER's guards (probe-and-refuse, ledger verdict) against a fake gateway --")
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "llm_cassette" / "lane_runner_check.py"), str(ROOT)],
+                          capture_output=True, text=True, timeout=120, cwd=str(ROOT))
+    for line in proc.stdout.splitlines():
+        if line.startswith("  PASS  ") or line.startswith("  FAIL  "):
+            print("  " + line)
+    passed = len(re.findall(r"^  PASS  ", proc.stdout, re.M))
+    failed = len(re.findall(r"^  FAIL  ", proc.stdout, re.M))
+    check(f"lane_runner_check ran to completion ({passed} passed, {failed} failed)",
+          proc.returncode == 0 and failed == 0 and passed >= 12, f"exit {proc.returncode}\n{proc.stderr[-1500:]}")
+
+
 def main():
     print("== e2e_llm_cassette: the recorded-provider lane's client, stack-free ==")
     deployed()
     prefixes()
     committed_sets()
     selfcheck()
+    lane_runner()
     print(f"\n== e2e_llm_cassette: {PASS} passed, {FAIL} failed ==")
     sys.exit(1 if FAIL else 0)
 
