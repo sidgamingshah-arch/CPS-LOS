@@ -82,4 +82,20 @@ public class CreditProposal {
     @CreationTimestamp
     @Column(updatable = false)
     private Instant generatedAt;
+
+    /**
+     * The named HUMAN who signed off THIS version as the deal's credit proposal (D-L2 (d), decision V99.7.52), and
+     * when. Null until signed. A sign-off belongs to the version: a re-generate writes a NEW version, which starts
+     * unsigned, so a signature never covers a document its signer did not read. The signer is never the person who
+     * generated the version (SoD). Signing writes only these two columns; the document stays byte-identical.
+     */
+    @Column(length = 255)
+    private String signedOffBy;
+
+    private Instant signedOffAt;
+
+    /** Whether a named human signed off this version (derived from {@link #signedOffBy}; never stored). */
+    public boolean isSignedOff() {
+        return signedOffBy != null && !signedOffBy.isBlank();
+    }
 }

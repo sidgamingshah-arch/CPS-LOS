@@ -144,10 +144,16 @@ public class EvidenceService {
         String instanceStatus;
     }
 
+    /**
+     * The roles a catch-up fetches evidence for. PRICING and CREDIT_PROPOSAL joined with owner decision D-L2 (d)
+     * (2026-12-03): each now has an explicit named person's act — the price of record ACCEPTED (risk-service) and the
+     * credit proposal SIGNED OFF (decision-service) — so they close on re-fetched evidence like SPREAD_CONFIRM and
+     * RATING, instead of sitting as a gap behind the credit decision. KYC_CDD is unchanged.
+     */
     private static final Set<LifecycleRole> FETCHABLE = EnumSet.of(LifecycleRole.INTAKE, LifecycleRole.KYC_CDD,
             LifecycleRole.SPREADING, LifecycleRole.SPREAD_CONFIRM, LifecycleRole.RATING,
-            LifecycleRole.CAPITAL_PROJECTION, LifecycleRole.APPROVAL, LifecycleRole.DOCUMENTATION,
-            LifecycleRole.LIMIT_SETUP_BOOKING);
+            LifecycleRole.CAPITAL_PROJECTION, LifecycleRole.PRICING, LifecycleRole.CREDIT_PROPOSAL,
+            LifecycleRole.APPROVAL, LifecycleRole.DOCUMENTATION, LifecycleRole.LIMIT_SETUP_BOOKING);
 
     private static final Set<String> RECONCILE_STEERING = Set.of("evidenceref", "act", "status", "outcome",
             "attributedto", "occurredat", "decisionid");
@@ -775,9 +781,19 @@ public class EvidenceService {
                         instant(cp, "verifiedAt"), by, kindName(by), null));
             }
         }
-        if (roles.contains(LifecycleRole.RATING) || roles.contains(LifecycleRole.CAPITAL_PROJECTION)) {
+        // ONE risk read serves RATING, CAPITAL_PROJECTION and PRICING (the request's deadline counts every read).
+        if (roles.contains(LifecycleRole.RATING) || roles.contains(LifecycleRole.CAPITAL_PROJECTION)
+                || roles.contains(LifecycleRole.PRICING)) {
             JsonNode sum = risk.summary(ref);
             if (sum != null) {
+                // PRICING (D-L2 (d)): the price of record — the summary's CURRENT pricing row — accepted by a named
+                // person. Acceptance is per row, so a re-price (a new, unaccepted row) is no evidence until accepted.
+                JsonNode pricing = sum.path("pricing");
+                String acceptedBy = pricing.isObject() ? text(pricing, "acceptedBy") : null;
+                if (acceptedBy != null && !pricing.path("id").isMissingNode() && !pricing.path("id").isNull()) {
+                    out.put(LifecycleRole.PRICING, new Ev("PRICING_ACCEPTED", "pricing:" + pricing.path("id").asText(),
+                            instant(pricing, "acceptedAt"), acceptedBy, kindName(acceptedBy), null));
+                }
                 JsonNode rating = sum.path("rating");
                 if (rating.isObject() && rating.path("confirmed").asBoolean(false)) {
                     String by = text(rating, "confirmedBy");
@@ -790,6 +806,18 @@ public class EvidenceService {
                             "capital:" + capital.path("id").asText(ref), instant(capital, "createdAt"), null,
                             "SYSTEM", null));
                 }
+            }
+        }
+        // CREDIT_PROPOSAL (D-L2 (d)): the credit proposal of record — its LATEST version — signed off by a named person.
+        // A re-generate writes a new, unsigned version, so an older version's signature is no evidence for the current
+        // document. The generator rides along as the maker: closable() refuses a sign-off by the version's generator.
+        if (roles.contains(LifecycleRole.CREDIT_PROPOSAL)) {
+            JsonNode cp = decisions.creditProposal(ref);
+            String signer = cp == null ? null : text(cp, "signedOffBy");
+            if (signer != null && cp.path("version").canConvertToInt()) {
+                out.put(LifecycleRole.CREDIT_PROPOSAL, new Ev("CREDIT_PROPOSAL_SIGNED_OFF",
+                        "proposal:" + ref + ":v" + cp.path("version").asInt(), instant(cp, "signedOffAt"), signer,
+                        kindName(signer), text(cp, "generatedBy")));
             }
         }
         if (roles.contains(LifecycleRole.APPROVAL)) {
@@ -1385,12 +1413,19 @@ public class EvidenceService {
     /**
      * Guard contract clause 5 (see {@link WorkflowEngine}): an evidence closure of a humanGate or autonomy=D
      * stage is admitted only when the engine-resolved attributedToKind is HUMAN, and SPREAD_CONFIRM only when
-     * the confirmer is not the maker. (Re-fetch is structural: {@link Ev} only ever comes from an owner read.)
+     * the confirmer is not the maker. PRICING and CREDIT_PROPOSAL (D-L2 (d)) close only on a named HUMAN's act
+     * whatever the pack declares for their gate (each IS a person's act: the price accepted, the proposal signed
+     * off), and CREDIT_PROPOSAL only when the signer is not the version's generator — the owner's own SoD rule,
+     * re-checked on the evidence. (Re-fetch is structural: {@link Ev} only ever comes from an owner read.)
      */
     static boolean closable(WorkflowStageState s, Ev ev) {
         boolean gated = s.isHumanGate() || "D".equalsIgnoreCase(s.getAutonomy());
         if (gated && !"HUMAN".equals(ev.attributedToKind())) return false;
-        if (LifecycleRole.SPREAD_CONFIRM.name().equals(s.getLifecycleRole())) {
+        boolean personAct = LifecycleRole.PRICING.name().equals(s.getLifecycleRole())
+                || LifecycleRole.CREDIT_PROPOSAL.name().equals(s.getLifecycleRole());
+        if (personAct && (ev.attributedTo() == null || !"HUMAN".equals(ev.attributedToKind()))) return false;
+        if (LifecycleRole.SPREAD_CONFIRM.name().equals(s.getLifecycleRole())
+                || LifecycleRole.CREDIT_PROPOSAL.name().equals(s.getLifecycleRole())) {
             if (ev.attributedTo() == null) return false;
             if (ev.maker() != null && ev.maker().equalsIgnoreCase(ev.attributedTo())) return false;
         }

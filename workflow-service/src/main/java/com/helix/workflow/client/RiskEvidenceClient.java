@@ -6,9 +6,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 /**
- * risk-service, read-only: the rating confirmation and the capital projection that close RATING and
- * CAPITAL_PROJECTION by catch-up (LIFECYCLE-PLAN §5.4). One read, {@code GET /api/risk/{ref}} (RiskSummary:
- * {@code rating.confirmed / confirmedBy / confirmedAt}, {@code capital.createdAt}). A 404 is "nothing held"
+ * risk-service, read-only: the rating confirmation, the capital projection and the pricing acceptance that close
+ * RATING, CAPITAL_PROJECTION and PRICING by catch-up (LIFECYCLE-PLAN §5.4; PRICING since D-L2 (d)). One read,
+ * {@code GET /api/risk/{ref}} (RiskSummary: {@code rating.confirmed / confirmedBy / confirmedAt},
+ * {@code capital.createdAt}, {@code pricing.id / accepted / acceptedBy / acceptedAt}). A 404 is "nothing held"
  * (null); any other failure is a 502 and nothing changes.
  */
 @Component

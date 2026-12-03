@@ -129,7 +129,15 @@ public enum ProtectedAction {
      * §2.4): the one status a named human may still type. HARD gate ({@link ActorDirectory#require},
      * fail-closed) and a HUMAN principal only; refused 409 after a binding credit decision.
      */
-    APPLICATION_WITHDRAW("application-withdraw", Set.of("RM", "RM_HEAD", "CREDIT_OPS"));
+    APPLICATION_WITHDRAW("application-withdraw", Set.of("RM", "RM_HEAD", "CREDIT_OPS")),
+    /**
+     * Accept the deal's PRICE OF RECORD (risk-service {@code POST /api/risk/{ref}/pricing/accept}; owner decision
+     * D-L2 (d), 2026-12-03). The price is a deterministic engine run, so the PRICING stage had no human act to close
+     * on; this is that act. The relationship manager, who carries the price to the client, or the credit officer over
+     * the deal accepts it. HARD gate ({@link ActorDirectory#require}, fail-closed by default) behind a person-only
+     * check (a SERVICE or AI_AGENT principal is refused whatever roles it holds). Accepting moves no figure.
+     */
+    PRICING_ACCEPT("pricing-accept", Set.of("RM", "CREDIT_OFFICER"));
 
     private final String key;
     private final Set<String> allowedRoles;

@@ -59,6 +59,16 @@ public class DecisionEvidenceClient {
                         .retrieve().body(JsonNode.class));
     }
 
+    /**
+     * The deal's credit proposal of record — its LATEST version, with {@code signedOff / signedOffBy / signedOffAt}
+     * and {@code generatedBy} (D-L2 (d)): the sign-off that closes CREDIT_PROPOSAL by catch-up. Null when
+     * decision-service holds no proposal for the deal (404); any other failure is a 502 and nothing changes.
+     */
+    public JsonNode creditProposal(String ref) {
+        return one(UPSTREAM, "the credit proposal of " + ref,
+                () -> decision.get().uri("/api/decisions/{ref}/credit-proposal", ref).retrieve().body(JsonNode.class));
+    }
+
     /** decision-service's audit lines for subject Application/{ref}. */
     public List<JsonNode> applicationAudit(String ref) {
         return list(UPSTREAM, "the audit trail of " + ref,

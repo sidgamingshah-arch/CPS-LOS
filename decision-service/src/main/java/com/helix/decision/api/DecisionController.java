@@ -40,10 +40,14 @@ public class DecisionController {
     private final com.helix.decision.service.DecisionQueueMirror queue;
     /** Tells origination / workflow THAT the act happened — after the commit, fail-loud (LIFECYCLE-PLAN §4.1). */
     private final LifecycleNotifier lifecycle;
+    /** "Is this a person?" for the proposal sign-off (P0-3c principal kind), run before its transaction. */
+    private final com.helix.decision.service.PersonGate personGate;
 
     public DecisionController(DecisionService decisions, CovenantService covenants, CreditProposalService proposals,
                              DocGenService docGen, com.helix.decision.service.AiCamMemoService aiCam,
-                             com.helix.decision.service.DecisionQueueMirror queue, LifecycleNotifier lifecycle) {
+                             com.helix.decision.service.DecisionQueueMirror queue, LifecycleNotifier lifecycle,
+                             com.helix.decision.service.PersonGate personGate) {
+        this.personGate = personGate;
         this.queue = queue;
         this.lifecycle = lifecycle;
         this.decisions = decisions;
@@ -231,6 +235,26 @@ public class DecisionController {
     @GetMapping("/{reference}/credit-proposal/versions")
     public List<CreditProposal> proposalVersions(@PathVariable String reference) {
         return proposals.versions(reference);
+    }
+
+    /**
+     * A named person signs off the credit proposal of record — its latest version (owner decision D-L2 (d),
+     * 2026-12-03): the act the workflow's CREDIT_PROPOSAL stage closes on. X-Actor is REQUIRED (400); person-only (a
+     * SERVICE / AI_AGENT principal is 403, checked here, outside the transaction); the signer is not the person who
+     * generated that version (403); 409 with no proposal, a superseded {@code version}, or a version already signed.
+     * Writes only {@code signedOffBy} / {@code signedOffAt}; the document is unchanged.
+     */
+    @PostMapping("/{reference}/credit-proposal/sign-off")
+    public CreditProposal signOffProposal(@PathVariable String reference,
+                                          @RequestBody(required = false) ProposalSignOffRequest req,
+                                          @RequestHeader(value = "X-Actor", required = false) String actor) {
+        actor = namedActor(actor, "signing off a credit proposal");
+        personGate.requirePerson(actor, "signing off a credit proposal");
+        return proposals.signOff(reference, req == null ? null : req.version(), actor);
+    }
+
+    /** Optional sign-off body: the version the person read (refused 409 when a re-generate superseded it). */
+    public record ProposalSignOffRequest(Integer version) {
     }
 
     /**

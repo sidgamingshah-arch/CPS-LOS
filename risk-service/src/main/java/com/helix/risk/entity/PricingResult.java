@@ -65,4 +65,20 @@ public class PricingResult {
     @CreationTimestamp
     @Column(updatable = false)
     private Instant createdAt;
+
+    /**
+     * The named HUMAN who accepted THIS row as the deal's price of record (D-L2 (d), risk V109.18), and when. Null
+     * until accepted. Acceptance belongs to the row: a re-price writes a NEW row, which starts unaccepted, so an
+     * acceptance is never carried over to a figure its acceptor did not see. Accepting writes only these two
+     * columns; every figure above stays byte-identical.
+     */
+    @Column(length = 255)
+    private String acceptedBy;
+
+    private Instant acceptedAt;
+
+    /** Whether a named human accepted this price of record (derived from {@link #acceptedBy}; never stored). */
+    public boolean isAccepted() {
+        return acceptedBy != null && !acceptedBy.isBlank();
+    }
 }

@@ -64,7 +64,9 @@ import java.util.Optional;
  *       way a non-HUMAN principal completes a {@code humanGate} or {@code autonomy=D} stage, and it is admitted
  *       only when ALL of these hold: the engine itself re-fetched the act from its owner (the caller supplies
  *       an act name and a reference, never an attribution, an outcome or a time); the engine-resolved
- *       {@code attributedToKind} is HUMAN; for SPREAD_CONFIRM the confirmer is not the maker; and no open
+ *       {@code attributedToKind} is HUMAN; for SPREAD_CONFIRM the confirmer is not the maker (and, D-L2 (d), for
+ *       CREDIT_PROPOSAL the signer is not the version's generator; PRICING and CREDIT_PROPOSAL close only on a
+ *       HUMAN's act whatever their gate flags declare); and no open
  *       approval gate sits on the stage (a gate is closed by its votes, never by evidence). Otherwise the
  *       stage is left open ({@code EVIDENCE_NOT_ATTRIBUTABLE}) and the catch-up mode decides it. The recorder
  *       is {@code completedBy} (SYSTEM); the domain human is {@code attributedTo}, never copied into
