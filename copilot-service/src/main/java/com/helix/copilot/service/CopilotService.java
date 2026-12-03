@@ -370,7 +370,8 @@ public class CopilotService {
     private Composed rating(String ref) {
         if (ref == null) return needRef();
         Map<String, Object> r = sub(up.riskSummary(ref), "rating");
-        if (r == null) return Composed.of("No rating exists for " + ref + " yet — the deal must be rated first.", true, List.of());
+        if (r == null) return noFigure("No rating exists for " + ref + " yet — the deal must be rated first.",
+                "No rating is on record for " + ref, "rating");
         String over = Boolean.TRUE.equals(r.get("overridden"))
                 ? " Overridden from %s (reason %s); ".formatted(str(r, "modelGrade"), str(r, "reasonCode")) : " ";
         // The rating's EAD is risk-service's facility aggregate, which names no currency: the deal's own is
@@ -388,7 +389,8 @@ public class CopilotService {
     private Composed capital(String ref) {
         if (ref == null) return needRef();
         Map<String, Object> cap = sub(up.riskSummary(ref), "capital");
-        if (cap == null) return Composed.of("No capital result for " + ref + " — compute capital after rating.", true, List.of());
+        if (cap == null) return noFigure("No capital result for " + ref + " — compute capital after rating.",
+                "No capital result is on record for " + ref, "capital");
         Map<String, Object> expl = up.capitalExplain(ref);
         DealCurrency dc = DealCurrency.of(up.creditInputs(ref));
         String text;
@@ -418,7 +420,8 @@ public class CopilotService {
     private Composed pricing(String ref) {
         if (ref == null) return needRef();
         Map<String, Object> p = sub(up.riskSummary(ref), "pricing");
-        if (p == null) return Composed.of("No pricing for " + ref + " — compute capital then pricing.", true, List.of());
+        if (p == null) return noFigure("No pricing for " + ref + " — compute capital then pricing.",
+                "No pricing is on record for " + ref, "pricing");
         boolean below = Boolean.TRUE.equals(p.get("belowHurdle"));
         // Expected loss is priced on the rating's aggregate EAD and the capital charge on the aggregate RWA, so both
         // are in the facilities' one currency — and neither is quoted when the facilities mix currencies.
@@ -498,7 +501,8 @@ public class CopilotService {
         Map<String, Object> an = up.analysis(ref);
         if (an == null) return notFound(ref);
         List<Map<String, Object>> periods = list(an, "periods");
-        if (periods.isEmpty()) return Composed.of("No spread exists for " + ref + " yet.", true, List.of());
+        if (periods.isEmpty()) return noFigure("No spread exists for " + ref + " yet.",
+                "No spread is on record for " + ref, "spread");
         Map<String, Object> latest = periods.get(0);
         Map<String, Object> ratios = sub(latest, "ratios");
         List<?> flags = (List<?>) an.get("benchmarkFlags");
@@ -2020,6 +2024,15 @@ public class CopilotService {
         return Composed.abstained(("%s is a single-deal view — name a deal reference (e.g. HLX-2026-XXXXXX). For a book-wide "
                 + "angle, ask e.g. \"%s\".").formatted(topic, bookAlt),
                 Abstention.missing(topic + " needs a deal reference, and none was named", List.of()));
+    }
+
+    /**
+     * C3: a figure the record does not hold is STATED as missing (MISSING_INFORMATION), never estimated. The
+     * text and the grounded flag are unchanged (the absence is itself a grounded fact); the abstention rides on
+     * the answer's promptSafety.
+     */
+    private Composed noFigure(String text, String reason, String what) {
+        return new Composed(text, true, List.of(), null, Abstention.missing(reason, List.of(what)), null);
     }
 
     private Composed notFound(String ref) {

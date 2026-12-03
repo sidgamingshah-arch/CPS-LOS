@@ -3,7 +3,7 @@ import { copilot } from "./api";
 import { useApp } from "./app-context";
 import { SCREENS } from "./screens";
 import {
-  Badge, Button, Field, GovFlow, Notice, NavLink, Panel, ProvenanceBadge, SubjectLink, Tabs, humanizeKey,
+  Badge, Button, Field, GovFlow, Notice, NavLink, Panel, ProvenanceBadge, SafetyFlags, SubjectLink, Tabs, humanizeKey,
 } from "./ui";
 import { readableProse } from "./pages/readable-prose";
 
@@ -123,6 +123,7 @@ export default function CopilotPanel({ reference, compact }: { reference?: strin
         <Panel className={ans.refused ? "copilot-answer refused" : "copilot-answer"}
           title={<span className="btnrow">
             <ProvenanceBadge modelDrafted={drafted} aiLabel="AI-REPHRASED · advisory" engineLabel="DETERMINISTIC · grounded" />
+            <SafetyFlags safety={ans.promptSafety} />
             {ans.intent && <Badge kind="info">{ans.intent}</Badge>}
             {ans.role && <Badge kind="info">role: {ans.role}</Badge>}
             {ans.refused ? <Badge kind="bad">refused</Badge>

@@ -406,8 +406,9 @@ public class CovenantIntelligenceService {
         } else if (!thresholdGrounded(threshold, text)) {
             // C3: never a guess — a threshold the text does not state is withheld, and the reviewer must supply
             // one at confirm (the gate refuses a null threshold).
-            gaps.add("ABSTAINED(" + Abstention.MISSING_INFORMATION + "): the model suggested a threshold of "
-                    + fmt(threshold) + ", which the text does not state — withheld; a human supplies the threshold");
+            // The guessed number is deliberately not repeated: a reviewer must not be shown it as a reading.
+            gaps.add("ABSTAINED(" + Abstention.MISSING_INFORMATION + "): the model suggested a threshold the text "
+                    + "does not state — withheld; a human supplies the threshold");
             threshold = null;
         } else {
             signals.add("suggested threshold " + threshold);

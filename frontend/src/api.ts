@@ -286,7 +286,18 @@ export type LlmConfig = {
   capabilityModels: Record<string, string>;
   apiKeySet: boolean;
 };
-export type LlmUsageCapability = {
+/**
+ * The Theme C safety outcomes the ledger counts APART from answers (helix-common LlmUsageController): a model
+ * abstention is a safe outcome, never a figure; a withheld answer, an egress refusal and a call whose case data
+ * carried instruction-like text are counted too. Optional: a service on an older build does not report them.
+ */
+export type LlmSafetyCounts = {
+  abstainedCalls?: number;
+  quarantinedCalls?: number;
+  egressRefusedCalls?: number;
+  injectionFlaggedCalls?: number;
+};
+export type LlmUsageCapability = LlmSafetyCounts & {
   capability: string;
   calls: number;
   promptTokens: number;
@@ -294,7 +305,7 @@ export type LlmUsageCapability = {
   totalTokens: number;
   configuredCalls: number;
 };
-export type LlmUsageSummary = {
+export type LlmUsageSummary = LlmSafetyCounts & {
   calls: number;
   promptTokens: number;
   completionTokens: number;
@@ -316,6 +327,10 @@ export type LlmUsageRow = {
   latencyMs: number;
   error: string | null;
   occurredAt: string;
+  /** ANSWERED | ABSTAINED | QUARANTINED | EGRESS_REFUSED | FAILED | NOT_CONFIGURED; null on an older row (Theme C). */
+  outcome?: string | null;
+  /** The boundary's safety flags for the call (injection signals, abstention, egress), comma-joined; null when none. */
+  safetyFlags?: string | null;
 };
 
 /**
@@ -350,7 +365,9 @@ export const llm = {
     const merged: LlmUsageSummary = {
       calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0,
       configuredCalls: 0, byCapability: [],
+      abstainedCalls: 0, quarantinedCalls: 0, egressRefusedCalls: 0, injectionFlaggedCalls: 0,
     };
+    const SAFETY: (keyof LlmSafetyCounts)[] = ["abstainedCalls", "quarantinedCalls", "egressRefusedCalls", "injectionFlaggedCalls"];
     const byCap = new Map<string, LlmUsageCapability>();
     for (const r of results) {
       if (r.status !== "fulfilled" || !r.value) continue;
@@ -360,16 +377,19 @@ export const llm = {
       merged.completionTokens += s.completionTokens ?? 0;
       merged.totalTokens += s.totalTokens ?? 0;
       merged.configuredCalls += s.configuredCalls ?? 0;
+      for (const k of SAFETY) merged[k] = (merged[k] ?? 0) + (s[k] ?? 0);
       for (const c of s.byCapability ?? []) {
         const cur = byCap.get(c.capability) ?? {
           capability: c.capability, calls: 0,
           promptTokens: 0, completionTokens: 0, totalTokens: 0, configuredCalls: 0,
+          abstainedCalls: 0, quarantinedCalls: 0, egressRefusedCalls: 0, injectionFlaggedCalls: 0,
         };
         cur.calls += c.calls ?? 0;
         cur.promptTokens += c.promptTokens ?? 0;
         cur.completionTokens += c.completionTokens ?? 0;
         cur.totalTokens += c.totalTokens ?? 0;
         cur.configuredCalls += c.configuredCalls ?? 0;
+        for (const k of SAFETY) cur[k] = (cur[k] ?? 0) + (c[k] ?? 0);
         byCap.set(c.capability, cur);
       }
     }

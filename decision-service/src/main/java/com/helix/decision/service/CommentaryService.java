@@ -247,7 +247,8 @@ public class CommentaryService {
         boolean noRating = rs == null || rs.rating() == null;
         switch (section) {
             case "financial_commentary" -> {
-                boolean noRatios = env == null || env.ratios() == null || env.ratios().isEmpty();
+                // An unspread deal's envelope carries every ratio as 0.0: zeros nobody measured, not ratios.
+                boolean noRatios = env == null || noMeasuredRatios(env.ratios());
                 if (noRatios && noRating) {
                     return Abstention.missing("Financial commentary is not drafted: no confirmed spread ratios and no "
                             + "authoritative rating are on file for this deal", List.of("spread ratios", "rating"));
@@ -417,8 +418,21 @@ public class CommentaryService {
                 + "Reputational/PEP findings (if any) are surfaced on Customer-360.";
     }
 
+    /**
+     * True when the envelope states no measured ratio: no map, an empty one, or every value null / 0.0 — which is
+     * what origination returns for a deal with no spread. Quoting those as "DSCR of 0.00 is tight" presented a
+     * zero nobody measured as a reading (Theme C3; KNOWN-DEFECTS).
+     */
+    static boolean noMeasuredRatios(Map<String, Double> ratios) {
+        if (ratios == null || ratios.isEmpty()) return true;
+        for (Double v : ratios.values()) {
+            if (v != null && v != 0.0) return false;
+        }
+        return true;
+    }
+
     private String draftFinancials(DealEnvelopeDto env, RiskSummaryDto rs, Map<String, Object> sources, List<String> bullets) {
-        Map<String, Double> ratios = env.ratios() == null ? Map.of() : env.ratios();
+        Map<String, Double> ratios = env.ratios() == null || noMeasuredRatios(env.ratios()) ? Map.of() : env.ratios();
         sources.put("ratios", ratios);
         StringBuilder sb = new StringBuilder("Financial position is summarised from the confirmed spread with cell-level provenance. ");
         for (String key : List.of("DSCR", "NET_LEVERAGE", "INTEREST_COVERAGE", "EBITDA_MARGIN", "CURRENT_RATIO")) {

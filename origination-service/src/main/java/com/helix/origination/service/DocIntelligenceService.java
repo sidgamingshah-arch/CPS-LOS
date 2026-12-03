@@ -310,8 +310,10 @@ public class DocIntelligenceService {
                 if (PromptSafety.isNotProvided(raw)) {
                     a = Abstention.missing("The model states the document does not give " + en.getKey(), List.of(en.getKey()));
                 } else if (!PromptSafety.numberGrounded(raw, source)) {
-                    a = Abstention.missing("The model's value " + raw + " for " + en.getKey()
-                            + " is not stated in the document's text — withheld as a guess", List.of(en.getKey()));
+                    // The guessed number itself is deliberately NOT repeated in the reason: a reviewer reading
+                    // the abstention must not be shown the guess as if it were a reading.
+                    a = Abstention.missing("The model gave a figure for " + en.getKey()
+                            + " that the document's text does not state — withheld as a guess", List.of(en.getKey()));
                 }
                 if (a != null) {
                     withheld.add(a);

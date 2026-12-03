@@ -15,7 +15,7 @@ import { useApp } from "../app-context";
 import { sameActor, sodReason } from "../authz";
 import {
   Button, Card, EmptyState, ErrorState, FallbackBadge, Field, GateButton, HumanBadge, KeyValue, LoadingState,
-  NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, RichText, Select, StatusChip,
+  NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, RichText, SafetyFlags, Select, StatusChip,
   humanize, useAction, useAiCapability, useAsync, useDeal,
 } from "../ui";
 import AiCamMemoPanel from "./AiCamMemoPanel";
@@ -37,6 +37,8 @@ interface ProposalCommentary {
   advisory: boolean;
   /** The drafter's own record of whether a model drafted this entry. */
   llmDrafted: boolean;
+  /** The boundary's AI-safety observation and any stated abstention for this draft (Theme C1–C3). */
+  promptSafety?: Record<string, unknown> | null;
   status: CommentaryStatus;
   draftedBy: string;
   editedBy?: string | null;
@@ -82,6 +84,7 @@ function CommentaryEntry({ entry, onReload }: { entry: ProposalCommentary; onRel
       title={<span className="row">
         <StatusChip status={entry.status} />
         {fallback ? <FallbackBadge /> : <ProvenanceBadge modelDrafted={entry.llmDrafted} aiLabel="AI · ADVISORY" engineLabel="DETERMINISTIC · ADVISORY" />}
+        <SafetyFlags safety={entry.promptSafety} />
       </span>}
       right={<span className="muted small">drafted by <span className="ref">{entry.draftedBy}</span></span>}>
       <div className="stack">

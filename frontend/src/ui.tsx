@@ -491,6 +491,56 @@ export function ProvenanceBadge({ modelDrafted, aiLabel = "AI · advisory", engi
 }
 
 
+/**
+ * The AI-safety flags an advisory output carries (Theme C1–C3): the object's OWN `promptSafety` block, written by
+ * the one model boundary (helix-common `LlmSafety`) and the capability's own abstention checks. It sits beside
+ * the output's ProvenanceBadge / GovFlow and renders NOTHING when the object reports nothing — a clean output is
+ * unchanged. Every flag states why on hover, in words, never as a raw object:
+ *   INJECTION SUSPECTED  — the data carried instruction-like text; it was treated as data, never followed;
+ *   MODEL ANSWER WITHHELD — the model's answer carried an instruction / an echo / a web address and was dropped;
+ *                          what is shown is the deterministic output;
+ *   EGRESS REFUSED        — the model / OCR endpoint's host is not on the governed allow-list; nothing was sent;
+ *   ABSTAINED · <kind>    — a stated abstention (missing information, conflicting evidence, a policy block)
+ *                          instead of a value or a guess, with its reason.
+ */
+export function SafetyFlags({ safety }: { safety?: unknown }) {
+  if (!safety || typeof safety !== "object") return null;
+  const s = safety as {
+    injectionSuspected?: boolean; inputSignals?: string[]; quarantined?: boolean; quarantineReason?: string | null;
+    egressRefused?: boolean; egressHost?: string | null; abstained?: boolean;
+    abstention?: { kind?: string; reason?: string; by?: string } | null;
+    platformAbstentions?: { kind?: string; reason?: string }[];
+  };
+  const signals = (s.inputSignals ?? []).map((x) => humanizeKey(String(x))).join(", ");
+  const extra = Math.max(0, (s.platformAbstentions?.length ?? 0) - 1);
+  const chips: React.ReactNode[] = [];
+  if (s.injectionSuspected) {
+    chips.push(<StatusChip key="inj" label="INJECTION SUSPECTED" tone="warn"
+      title={`Instruction-like text in the data${signals ? ` (${signals})` : ""} was treated as data and never followed`} />);
+  }
+  if (s.quarantined) {
+    chips.push(<StatusChip key="q" label="MODEL ANSWER WITHHELD" tone="bad"
+      title={(s.quarantineReason ?? "The model's answer was withheld") + " — the deterministic output is shown"} />);
+  }
+  if (s.egressRefused) {
+    chips.push(<StatusChip key="eg" label={`EGRESS REFUSED${s.egressHost ? ` · ${s.egressHost}` : ""}`} tone="bad"
+      title="The endpoint's host is not on the governed egress allow-list; nothing was sent" />);
+  }
+  if (s.abstained && s.abstention) {
+    const by = s.abstention.by === "MODEL" ? "the model" : "the platform";
+    chips.push(<StatusChip key="ab" label={`ABSTAINED · ${humanizeKey(String(s.abstention.kind ?? "")).toUpperCase()}`}
+      tone="info" title={`Stated by ${by}: ${s.abstention.reason ?? ""}`} />);
+  }
+  if (!chips.length) return null;
+  return (
+    <span data-safety-flags="true">
+      {chips.map((c, i) => <React.Fragment key={i}>{i > 0 ? " " : ""}{c}</React.Fragment>)}
+      {s.abstained && s.abstention?.reason
+        ? <span className="muted"> {s.abstention.reason}{extra > 0 ? ` (+${extra} more)` : ""}</span> : null}
+    </span>
+  );
+}
+
 const ADVISORY_LANE_LABEL: Record<Lane, string> = {
   ai: "AI · ADVISORY", det: "DETERMINISTIC · ADVISORY", human: "HUMAN-AUTHORED · ADVISORY", source: "SOURCE · ADVISORY",
 };

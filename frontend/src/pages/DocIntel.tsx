@@ -25,7 +25,7 @@ import { useApp } from "../app-context";
 import { useCodes } from "../code-values";
 import {
   Badge, Button, Card, CodeSelect, DataTable, DeterministicBadge, Field, GateButton, GovFlow, KeyValue,
-  MultiFileInput, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, Select, SimChip,
+  MultiFileInput, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, SafetyFlags, Select, SimChip,
   StatusChip, ValueView, humanizeKey, plainText, useAction, useAiCapability, useAsync, useFocus,
   type AsyncResult, type Col, type MultiFileStatus, type SelectOption,
 } from "../ui";
@@ -33,7 +33,11 @@ import {
 /** One extracted field. confidence / sourcePage are null when nothing was measured or cited (a
  *  synthetic placeholder, or a line parsed from text that records no page); sourceLine is the 1-based
  *  line of the extracted text the value was read from, when stated. */
-type FieldEntry = { value: unknown; confidence: number | null; sourcePage: number | null; sourceLine?: number | null; synthetic?: boolean };
+type FieldEntry = {
+  value: unknown; confidence: number | null; sourcePage: number | null; sourceLine?: number | null; synthetic?: boolean;
+  /** Theme C3: the extraction ABSTAINS on this field (missing / conflicting) — no value, the stated reason instead. */
+  abstained?: boolean; abstention?: { kind?: string; reason?: string; by?: string } | null;
+};
 /** Statutory identifiers humanizeKey does not know as acronyms ("cin" would read "Cin"). */
 const ID_LABELS: Record<string, string> = {
   cin: "CIN", gstin: "GSTIN", lei: "LEI", tan: "TAN", iec: "IEC", llpin: "LLPIN", uen: "UEN", trn: "TRN", vat: "VAT",
@@ -69,8 +73,12 @@ type DocExtraction = {
   routedRef?: string | null;
   // Per-run signal on the optional model enhancement — present only on the extract RESPONSE
   // (@Transient), never on a stored extraction read back later.
-  aiStatus?: "APPLIED" | "UNAVAILABLE" | "DISABLED";
+  // WITHHELD: the model's answer carried instruction-like content and was dropped at the boundary (Theme C1);
+  // ABSTAINED: the model stated an abstention instead of values (C3).
+  aiStatus?: "APPLIED" | "UNAVAILABLE" | "DISABLED" | "WITHHELD" | "ABSTAINED";
   aiNote?: string | null;
+  /** The boundary's AI-safety observation of the run that produced this row (persisted; Theme C1–C3). */
+  promptSafety?: Record<string, unknown> | null;
 };
 type NormaliseResponse = {
   target: string;
@@ -148,9 +156,15 @@ function SyntheticChips({ ex }: { ex: DocExtraction }) {
   );
 }
 
-/** The run's own AI flag: APPLIED → model-enhanced; UNAVAILABLE / DISABLED → parser only. */
+/**
+ * The run's own AI flag: APPLIED → model-enhanced; UNAVAILABLE / DISABLED → parser only; WITHHELD (the model's
+ * answer was dropped at the boundary, Theme C1) and ABSTAINED (the model stated an abstention, C3) → the fields
+ * shown are the parser's, so the lane is deterministic and the SafetyFlags chip says why.
+ */
 const ranModel = (status?: string): boolean | undefined =>
-  status === "APPLIED" ? true : status === "UNAVAILABLE" || status === "DISABLED" ? false : undefined;
+  status === "APPLIED" ? true
+    : status === "UNAVAILABLE" || status === "DISABLED" || status === "WITHHELD" || status === "ABSTAINED" ? false
+      : undefined;
 
 /** The DocIntelligenceController.checks endpoint audits X-Actor; api.ts does not pass it yet. */
 const runChecks = docIntel.checks as (docId: number, actor?: string) => Promise<any>;
@@ -352,8 +366,11 @@ function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: stri
     // A humanised label ("Key persons"), the stored key in its title; the value through ValueView — a list
     // of names reads as chips, a list of person records (keyPersons) as a small table, never [object Object].
     { key: "field", header: "Field", render: ([k]) => <span title={k}>{fieldLabel(k)}</span>, value: ([k]) => fieldLabel(k) },
-    { key: "value", header: "Value", render: ([k, f]) => <ValueView value={f.value} k={k} maxRows={8} />,
-      value: ([, f]) => plainText(f.value, { full: true }) },
+    // An abstained field (Theme C3) shows its stated abstention, never a blank that could read as zero.
+    { key: "value", header: "Value", render: ([k, f]) => (f.abstained
+        ? <SafetyFlags safety={{ abstained: true, abstention: f.abstention }} />
+        : <ValueView value={f.value} k={k} maxRows={8} />),
+      value: ([, f]) => (f.abstained ? `Abstained: ${f.abstention?.reason ?? ""}` : plainText(f.value, { full: true })) },
     // null = nothing was measured: "—", never a 0 % that reads as a low score.
     { key: "confidence", header: "Confidence", align: "right", render: ([, f]) => (f.confidence == null ? "—" : fmt.pct(f.confidence, 0)),
       value: ([, f]) => f.confidence ?? -1 },
@@ -417,6 +434,7 @@ function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: stri
                 ? <SyntheticChips ex={ex} />
                 : <ProvenanceBadge modelDrafted={lastRun && lastRun.id === ex.id ? latestFlag : undefined}
                     aiLabel="MODEL-ENHANCED" engineLabel="PARSER · DETERMINISTIC" />}
+              <SafetyFlags safety={ex.promptSafety} />
             </span>}>
             <KeyValue keyPrefix={`ex-${ex.id}`} items={exFacts(ex)} />
             {isLegacyTemplate(ex) ? (

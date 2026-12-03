@@ -7,7 +7,7 @@
 import { fmt, llm, type LlmUsageRow, type LlmUsageSummary } from "../api";
 import {
   AsyncState, Badge, Card, type Col, DataTable, DegradedNotice, Fold, NavLink, PageHeader, ProvenanceBadge, Stat,
-  StatGrid, SubjectLink, useAsync,
+  StatGrid, StatusChip, SubjectLink, type Tone, humanizeKey, useAsync,
 } from "../ui";
 import { CAPABILITY_CONTROLS } from "../screens";
 
@@ -22,6 +22,12 @@ const RECENT_CAP = 500;
 const GOVERNED = new Set<string>(Object.values(CAPABILITY_CONTROLS));
 
 const n = (v: number | null | undefined) => (v == null ? "0" : v.toLocaleString("en-US"));
+
+/** The ledger outcome's tone: a withheld answer or an egress refusal is a safety event; an abstention is a safe
+ *  outcome (info), never a failure. */
+const OUTCOME_TONE: Record<string, Tone> = {
+  ANSWERED: "ok", ABSTAINED: "info", QUARANTINED: "bad", EGRESS_REFUSED: "bad", FAILED: "warn", NOT_CONFIGURED: "neutral",
+};
 
 /** One provenance chip per row: tokens spent → a model was called; none → no model was called. */
 function CallChip({ tokens }: { tokens: number | null | undefined }) {
@@ -64,6 +70,9 @@ export default function LlmUsage() {
     { key: "promptTokens", header: "Prompt", align: "right", render: (c) => n(c.promptTokens), value: (c) => c.promptTokens ?? 0 },
     { key: "completionTokens", header: "Completion", align: "right", render: (c) => n(c.completionTokens), value: (c) => c.completionTokens ?? 0 },
     { key: "totalTokens", header: "Total tokens", align: "right", render: (c) => n(c.totalTokens), value: (c) => c.totalTokens ?? 0 },
+    { key: "abstainedCalls", header: "Abstained", align: "right", render: (c) => n(c.abstainedCalls), value: (c) => c.abstainedCalls ?? 0 },
+    { key: "quarantinedCalls", header: "Withheld", align: "right", render: (c) => n(c.quarantinedCalls), value: (c) => c.quarantinedCalls ?? 0 },
+    { key: "egressRefusedCalls", header: "Egress refused", align: "right", render: (c) => n(c.egressRefusedCalls), value: (c) => c.egressRefusedCalls ?? 0 },
   ];
 
   const recentCols: Col<RecentRow>[] = [
@@ -85,6 +94,11 @@ export default function LlmUsage() {
     { key: "totalTokens", header: "Total", align: "right", render: (r) => n(r.totalTokens), value: (r) => r.totalTokens ?? 0 },
     { key: "latencyMs", header: "Latency", align: "right", render: (r) => (r.latencyMs != null ? `${n(r.latencyMs)} ms` : "—"), value: (r) => r.latencyMs ?? 0 },
     { key: "provider", header: "Provider", render: (r) => (r.configured ? (r.provider || "—") : "none"), value: (r) => (r.configured ? r.provider ?? "" : "none") },
+    // Theme C: what the boundary made of the call. A row written before the column existed states none.
+    { key: "outcome", header: "Outcome", nowrap: true, value: (r) => r.outcome ?? "",
+      render: (r) => (r.outcome ? <StatusChip status={r.outcome} label={humanizeKey(r.outcome).toUpperCase()}
+        tone={OUTCOME_TONE[r.outcome] ?? "neutral"} title={r.safetyFlags ? `Safety flags: ${r.safetyFlags.split(",").join(", ")}` : undefined} />
+        : <span className="muted">Not stated</span>) },
   ];
 
   return (
@@ -99,6 +113,13 @@ export default function LlmUsage() {
             <Stat label="Prompt tokens" value={n(s.promptTokens)} delta={`${n(s.completionTokens)} completion`} />
             <Stat label="Model-provider calls" value={n(s.configuredCalls)}
               delta={`${n((s.calls ?? 0) - (s.configuredCalls ?? 0))} with no model`} />
+            {/* Theme C: safe outcomes counted APART from answers — an abstention is never a figure. */}
+            <Stat label="Model abstentions" value={n(s.abstainedCalls)}
+              delta="stated instead of a value or a guess" />
+            <Stat label="Answers withheld" value={n(s.quarantinedCalls)}
+              delta={`${n(s.injectionFlaggedCalls)} call(s) with instruction-like case data`} />
+            <Stat label="Egress refused" value={n(s.egressRefusedCalls)}
+              delta="host not on the allow-list; nothing sent" />
           </StatGrid>
         )}
       </AsyncState>

@@ -13,7 +13,7 @@ import { decision, fmt, risk, tracking } from "../api";
 import { useApp } from "../app-context";
 import {
   AsyncState, Button, Card, DataTable, DegradedNotice, DeterministicBadge, Field, Fold, GateButton, GovFlow, NavLink,
-  Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, StatusChip, Unchanged, humanize,
+  Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, SafetyFlags, StatusChip, Unchanged, humanize,
   provenanceFromActor, useAction, useAiCapability, useAsync, useFocus, type Col, type Tone,
 } from "../ui";
 import CovenantTracking from "./CovenantTracking";
@@ -438,8 +438,13 @@ function CovenantIntel({ reference, latestTests, onConfirmed, noCovenants, focus
                     { key: "confidence", header: "Confidence", align: "right", render: (e) => fmt.pct(e.confidence ?? 0, 0) },
                     {
                       key: "extractedBy", header: "Produced by", value: (e) => String(e.extractedBy ?? ""),
-                      render: (e) => <ProvenanceBadge modelDrafted={provenanceFromActor(e.extractedBy)} aiLabel="AI · EXTRACTED" engineLabel="PARSER · DETERMINISTIC" />,
+                      render: (e) => <span className="row gap-6">
+                        <ProvenanceBadge modelDrafted={provenanceFromActor(e.extractedBy)} aiLabel="AI · EXTRACTED" engineLabel="PARSER · DETERMINISTIC" />
+                        <SafetyFlags safety={e.promptSafety} />
+                      </span>,
                     },
+                    // ABSTAINED (Theme C3): a stated abstention, never a candidate — it has no threshold and no
+                    // Confirm button (the gate refuses it); its reason is the SafetyFlags chip beside it.
                     { key: "status", header: "Status", render: (e) => <StatusChip status={e.status} /> },
                     {
                       key: "review", header: "Review", sortable: false, filterable: false, csv: false, render: (e) => (

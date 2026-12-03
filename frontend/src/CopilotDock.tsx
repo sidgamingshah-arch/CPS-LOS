@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { copilot } from "./api";
 import { useApp } from "./app-context";
-import { Badge, GovFlow, Notice, ProvenanceBadge, providerIsLive } from "./ui";
+import { Badge, GovFlow, Notice, ProvenanceBadge, SafetyFlags, providerIsLive } from "./ui";
 import { CREDIT_INTEL_FLOW, CitationFields, answerDrafted } from "./CopilotPanel";
 
 /**
@@ -39,6 +39,8 @@ type Meta = {
   scope?: string[];
   /** The answer's own provenance (CopilotAnswer.llmDrafted); undefined when the API states none. */
   llmDrafted?: boolean;
+  /** The answer's own AI-safety block (CopilotAnswer.promptSafety, Theme C1–C3); undefined when nothing to report. */
+  promptSafety?: Record<string, unknown> | null;
   /** Transport/gateway failure — rendered inline so the chat never appears frozen
    *  (the notify() toast can be occluded by the open dock, which shares its corner). */
   error?: boolean;
@@ -75,6 +77,7 @@ function MessageBubble({ msg }: { msg: Msg }) {
           {meta.error ? <Badge kind="bad">error</Badge> : <>
             {/* THIS answer's own llmDrafted flag (copilot-service CopilotAnswer) — never the provider. */}
             <ProvenanceBadge modelDrafted={meta.llmDrafted} aiLabel="AI-REPHRASED · advisory" engineLabel="DETERMINISTIC · grounded" />
+            <SafetyFlags safety={meta.promptSafety} />
             {meta.intent && <Badge kind="info">{meta.intent}</Badge>}
             {meta.role && <Badge kind="info">role: {meta.role}</Badge>}
             {meta.refused ? <Badge kind="bad">refused</Badge>
@@ -154,7 +157,7 @@ export default function CopilotDock({ reference, launcherSlot }: { reference?: s
       const meta: Meta = {
         intent: a?.intent, role: a?.role, grounded: a?.grounded, refused: a?.refused,
         refusalReason: a?.refusalReason, suggestedAction: a?.suggestedAction,
-        citations: a?.citations, scope: a?.scope, llmDrafted: answerDrafted(a),
+        citations: a?.citations, scope: a?.scope, llmDrafted: answerDrafted(a), promptSafety: a?.promptSafety,
       };
       setMessages((m) => [...m, { role: "assistant", text: a?.answer ?? "", meta }]);
     } catch (e: any) {
