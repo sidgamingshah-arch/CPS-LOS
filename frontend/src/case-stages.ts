@@ -120,7 +120,7 @@ export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
   scf: "modules", raroccase: "modules", icrcountry: "modules", exposures: "modules", globalcashflow: "modules",
   mis: "modules", reportbuilder: "modules", ratingtransitions: "modules", companyrating: "modules",
   rarocrollup: "modules", exports: "modules", workflowtracker: "modules", tatreports: "modules",
-  rulepacks: "modules", calibrationpreview: "modules", masters: "modules", borrowerprofilepolicy: "modules",
+  rulepacks: "modules", calibrationpreview: "modules", masters: "modules", memotemplates: "modules", borrowerprofilepolicy: "modules",
   modelbuilder: "modules", formulabuilder: "modules", approvalrules: "modules", governance: "modules",
   llmconfig: "modules", llmusage: "modules", integrationhub: "modules", notifications: "modules", audit: "modules",
   // ---- the shell (external portal, NotFound: never framed)

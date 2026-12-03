@@ -5213,8 +5213,11 @@ def _maybe_finalize(run_id: str) -> None:
                 "model_identity": run.model_identity or "",
                 # the template version the run resolved, printed on every export
                 # (CPS Theme A6)
-                **({"template_version": (run.master_versions or {}).get("template")}
-                   if isinstance((run.master_versions or {}).get("template"), int) else {}),
+                # (read defensively: a run whose versions are not a mapping still
+                # hands its memo over, with the version unrecorded)
+                **({"template_version": run.master_versions["template"]}
+                   if isinstance(run.master_versions, dict)
+                   and isinstance(run.master_versions.get("template"), int) else {}),
                 # the deal's own facts, so the assistant that later edits this memo
                 # resolves the bank's standing rules against what drafted it
                 "placeholders": run_placeholders(run, run.resolution or {}),

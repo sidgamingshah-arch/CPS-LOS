@@ -8,6 +8,31 @@ Imported into CPS from `sidgamingshah-arch/AI-Credit-Memo` at commit `8befae0` (
   takes an optional `cps_input` (text + hashes + skip list): frozen on the run, sent whole ahead of the
   documents, listed sections skipped with CPS's reason, an acknowledgement echoed on the run, and each
   drafted section's own `cps.drafted_offline` record. Inert when absent (`tests/test_cps_input.py`).
+- **CPS Theme A — credit memo and AI drafting** (`tests/test_cps_theme_a.py`; CPS's suite
+  `scripts/e2e_memo_studio.py`):
+  - *Request types.* The `review_type` code list gains `renewal`, `renewal_with_enhancement`, `concession`
+    and `short_note`. A code list an install still runs exactly as shipped (its latest version is the
+    published baseline) gains a later release's NEW entries as a further baseline version
+    (`baseline/install._upgrade_codelist`; nothing removed, relabelled or reordered); a list the bank has made
+    its own is never touched — the one narrow exception to "installed once".
+  - *Templates by request type.* A template may name the `review_types` it serves (validated against the code
+    list; empty = general). `GET /api/masters/resolve/template-select?review_type=&segment=&product=&default=`
+    returns the template a memo of that type is drafted with and why (`REQUEST_TYPE`, or a `GENERAL*` fallback),
+    with every template considered. `published/templates` lists `review_types`. The one-page short note ships
+    as `seed/templates/ca-short-note.json`.
+  - *Anchors.* Each drafted section's facts are located in the documents the section was drafted from
+    (`common/citations.anchor_facts`: document, page from the document's own page map, paragraph, character
+    span); the evidence route returns each citation with the `anchors` of its facts. A quote that cannot be
+    located gets none; a figure of record is anchored to the CPS package, never a page.
+  - *Offline extractor.* With CPS input, the mock extractor reads the CPS package and the documents under caps
+    of their own, so the deal's pages yield facts (inert without CPS input).
+  - *Manual edits.* `PUT /api/cams/{id}/sections/{sid}` takes an optional `reason`, stored on the version
+    (`section_versions.reason`, added by `ensure_columns`); a reasoned edit always appends a version.
+  - *Missing documents.* The run refusal for missing required documents names them in `details`
+    (`missing`, `unreadable`).
+  - *Export.* The memo carries `template_version` (handed over by orchestration, `cams.template_version`) and a
+    derived `memo_version`; the export's provenance line prints both (`[template version not recorded]` on an
+    older memo). The draft banner rule is unchanged.
 
 Embedding as a built-in CPS service (`cps-run.sh`):
 

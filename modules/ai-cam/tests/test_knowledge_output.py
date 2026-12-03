@@ -24,7 +24,9 @@ ANALYST = make_user_headers("analyst1", ["analyst"])
 # what a memo response has always carried, and still does
 CAM_KEYS = {"id", "case_id", "run_id", "title", "template_key", "status",
             "model_identity", "created_by", "created_at", "finalised_by",
-            "finalised_at", "supersedes", "verification"}
+            "finalised_at", "supersedes", "verification",
+            # CPS Theme A6: the template version, printed on every export
+            "template_version"}
 
 
 @pytest.fixture

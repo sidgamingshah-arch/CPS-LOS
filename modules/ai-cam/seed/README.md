@@ -18,6 +18,11 @@ and a master they retired stays retired. That also means `seed/` and a running
 deployment can legitimately differ, and `scripts/seed_cbuae_format.py --force` is
 the deliberate route back to a shipped default, through maker-checker.
 
+One narrow exception (CPS Theme A): a **code list** still exactly as shipped — its
+latest version is the published baseline nobody edited — gains the entries a later
+release ADDS to it, as a further baseline version. Nothing is removed, relabelled
+or reordered, and a list the bank has made its own is never touched.
+
 ## What each file is
 
 | File | What it holds |
@@ -31,7 +36,8 @@ the deliberate route back to a shipped default, through maker-checker.
 | `validities.json` | How long each document type stays current (document validity), and the types that deliberately never expire |
 | `house-style.md` | Standing rules prepended to every section prompt |
 | `agent-rules/*.md` | One file per checking agent (extraction, materiality, consistency, deviation, …) |
-| `template.json` | The CREDIT APPLICATION – FULL REVIEW document: which sections, in what order, under which PART heading, and what each depends on |
+| `template.json` | The CREDIT APPLICATION – FULL REVIEW document: which sections, in what order, under which PART heading, and what each depends on. The GENERAL format: it names no `review_types` |
+| `templates/<key>.json` | Request-type formats beside it, each naming the `review_types` it serves (the one-page `ca-short-note` for `short_note`). Selection by request type prefers one of these and falls back to the general format |
 | `sections.json` | Per section: what it may read, and whether it takes industry metrics, external context or the obligor's RAC parameters |
 | `prompts/<section_code>.md` | The authored prompt for that section |
 | `prompt-variants.json` | Product-specific prompt blocks, and where in the base prompt they go |

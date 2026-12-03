@@ -254,6 +254,26 @@ def test_citations_carry_the_anchors_of_their_facts():
     assert cits[1]["anchors"] == []
 
 
+def test_the_offline_extractor_reads_the_deals_documents_beside_the_cps_package():
+    """A CPS run sends the figures package ahead of the documents; under one shared cap the
+    offline stand-in took every fact from the package and none from the deal's pages."""
+    from cam.services.genai.agents import CPS_DOCTYPE, MOCK_FACTS, mock_extract
+    cps_text = "\n".join(f"Figure line {i} is INR {i},000." for i in range(1, 20))
+    doc_text = "Revenue for FY2025 was INR 6,840 million.\nThe order book stood at INR 9,150 million."
+    out = mock_extract({"grounding_docs": [
+        {"doctype_code": CPS_DOCTYPE, "label": "CPS figures of record", "text": cps_text},
+        {"doctype_code": "annual_report", "label": "annual_report:FY2025", "text": doc_text}]})["facts"]
+    by_source = {}
+    for f in out:
+        by_source.setdefault(f["source"], []).append(f)
+    assert len(by_source["CPS figures of record"]) == MOCK_FACTS
+    assert [f["value"] for f in by_source["annual_report:FY2025"]] == ["6840", "9150"]
+    # without a CPS item the extractor is unchanged: one cap over the call
+    plain = mock_extract({"grounding_docs": [{"doctype_code": "annual_report", "label": "a", "text": cps_text},
+                                             {"doctype_code": "annual_report", "label": "b", "text": doc_text}]})
+    assert len(plain["facts"]) == MOCK_FACTS and {f["source"] for f in plain["facts"]} == {"a"}
+
+
 # ---------------------------------------------------------------------- A3 / A6 output
 
 SVC = make_service_headers("orchestration")

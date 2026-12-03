@@ -51,6 +51,7 @@ import Exceptions from "./pages/Exceptions";
 import Srm from "./pages/Srm";
 import Limits from "./pages/Limits";
 import Masters from "./pages/Masters";
+import MemoTemplates from "./pages/MemoTemplates";
 import BorrowerProfilePolicy from "./pages/BorrowerProfilePolicy";
 import LlmConfig from "./pages/LlmConfig";
 import LlmUsage from "./pages/LlmUsage";
@@ -179,6 +180,7 @@ const ROUTES: Record<string, () => React.ReactElement> = {
   rulepacks: () => <RulePacks />,
   calibrationpreview: () => <CalibrationPreview />,
   masters: () => <Masters />,
+  memotemplates: () => <MemoTemplates />,
   borrowerprofilepolicy: () => <BorrowerProfilePolicy />,
   modelbuilder: () => <ModelBuilder />,
   formulabuilder: () => <FormulaBuilder />,

@@ -3590,14 +3590,34 @@ export const aicam = {
   figuresPackage: (ref: string) => call<any>(`/decision/api/aicam/applications/${ref}/figures-package`, "GET"),
   listMemos: (ref: string) => call<any[]>(`/decision/api/aicam/applications/${ref}/memos`, "GET"),
   getMemo: (ref: string, id: number) => call<any>(`/decision/api/aicam/applications/${ref}/memos/${id}`, "GET"),
-  requestMemo: (ref: string, body: { templateKey?: string }, actor: string) =>
+  requestMemo: (ref: string, body: AiCamMemoRequest, actor: string) =>
     call<any>(`/decision/api/aicam/applications/${ref}/memos`, "POST", body, actor),
   refreshMemo: (ref: string, id: number, actor: string) =>
     call<any>(`/decision/api/aicam/applications/${ref}/memos/${id}/refresh`, "POST", {}, actor),
   cancelMemo: (ref: string, id: number, actor: string) =>
     call<any>(`/decision/api/aicam/applications/${ref}/memos/${id}/cancel`, "POST", {}, actor),
-  editNarrative: (id: number, narrative: string, actor: string) =>
-    call<any>(`/decision/api/aicam/narratives/${id}/edit`, "POST", { narrative }, actor),
+  // Theme A3: an edit needs a reason (400 without one) and appends a MANUAL version; the AI draft is kept.
+  editNarrative: (id: number, narrative: string, reason: string, actor: string) =>
+    call<any>(`/decision/api/aicam/narratives/${id}/edit`, "POST", { narrative, reason }, actor),
+  versions: (id: number) => call<any[]>(`/decision/api/aicam/narratives/${id}/versions`, "GET"),
+  redline: (id: number) => call<AiCamRedline>(`/decision/api/aicam/narratives/${id}/redline`, "GET"),
+  // Theme A4: a named person releases a HELD narrative over the checks it failed, with a reason.
+  releaseNarrative: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/aicam/narratives/${id}/release`, "POST", { reason }, actor),
+  // Theme A2: the figures with their document / page / paragraph anchors.
+  evidence: (id: number, actor: string) => call<any>(`/decision/api/aicam/narratives/${id}/evidence`, "GET", undefined, actor),
+  // Theme A2: the deal's document as a blob URL (an <iframe> cannot send X-Actor). The caller revokes it.
+  documentUrl: async (ref: string, memoId: number, docId: number, actor: string): Promise<string> => {
+    const headers: Record<string, string> = {};
+    if (actor) headers["X-Actor"] = actor;
+    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    const res = await fetch(`${GATEWAY}/decision/api/aicam/applications/${ref}/memos/${memoId}/documents/${docId}/file`, { headers });
+    if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()));
+    return URL.createObjectURL(await res.blob());
+  },
+  // Theme A6: AI CAM's Word / PDF export (draft banner, memo and template version on it).
+  exportPath: (ref: string, memoId: number, format: "docx" | "pdf") =>
+    `/decision/api/aicam/applications/${ref}/memos/${memoId}/export.${format}`,
   reviewNarrative: (id: number, approve: boolean, note: string | undefined, actor: string) =>
     call<any>(`/decision/api/aicam/narratives/${id}/review`, "POST", { approve, note }, actor),
   fallbackDrafts: (ref: string, body: { sections?: string[]; hint?: string }, actor: string) =>
@@ -3607,6 +3627,56 @@ export const aicam = {
   narratives: (ref: string) => call<any[]>(`/decision/api/commentary/applications/${ref}`, "GET"),
 };
 // ---- end [unit 4] ----
+
+// ---- [Theme A] memo template studio, request types, redline ----
+// decision-service is CPS's governed door to AI CAM's memo formats (templates, section prompts, code lists): server to
+// server with the named X-Actor, never the browser to /aicam/**. A write needs a person holding memo-template-govern,
+// and maker-checker (the maker / submitter never approves) is checked before the module's own.
+export interface AiCamMemoRequest {
+  templateKey?: string;
+  requestType?: string;
+  proceedWithGaps?: boolean;
+  gapsReason?: string;
+  sendDocuments?: boolean;
+  documentIds?: number[];
+}
+export interface AiCamRedlineSegment { op: "EQUAL" | "INSERT" | "DELETE"; text: string; author: string | null }
+export interface AiCamRedline {
+  narrativeId: number; section: string; sectionName: string; status: string; versions: number; aiAuthor: string;
+  segments: AiCamRedlineSegment[]; wordsKeptFromDraft: number; wordsAddedByPeople: number; wordsRemovedFromDraft: number;
+  humanAuthors: string[]; disclaimer: string;
+}
+export type MemoMasterType = "templates" | "prompts" | "codelists";
+export const memoStudio = {
+  catalog: (actor: string) => call<any>("/decision/api/aicam/studio/catalog", "GET", undefined, actor),
+  requestTypes: (actor: string) => call<any[]>("/decision/api/aicam/studio/request-types", "GET", undefined, actor),
+  item: (type: MemoMasterType, key: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}`, "GET", undefined, actor),
+  version: (type: MemoMasterType, key: string, no: number, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions/${no}`, "GET", undefined, actor),
+  diff: (type: MemoMasterType, key: string, from: number, to: number, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/diff?from=${from}&to=${to}`, "GET", undefined, actor),
+  impact: (type: MemoMasterType, key: string, version: number | null, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/impact${version != null ? `?version=${version}` : ""}`,
+      "GET", undefined, actor),
+  draft: (type: MemoMasterType, key: string, payload: object, changeNote: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions`, "POST", { payload, changeNote }, actor),
+  submit: (type: MemoMasterType, key: string, no: number, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions/${no}/submit`, "POST", {}, actor),
+  approve: (type: MemoMasterType, key: string, no: number, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions/${no}/approve`, "POST", {}, actor),
+  reject: (type: MemoMasterType, key: string, no: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions/${no}/reject`, "POST", { reason }, actor),
+  rollback: (type: MemoMasterType, key: string, no: number, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions/${no}/rollback`, "POST", {}, actor),
+  retire: (type: MemoMasterType, key: string, reason: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/retire`, "POST", { reason }, actor),
+  approveRetire: (type: MemoMasterType, key: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/retire/approve`, "POST", {}, actor),
+  cancelRetire: (type: MemoMasterType, key: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/retire/cancel`, "POST", {}, actor),
+};
+// ---- end [Theme A] ----
 
 // ============================================================================================
 // [UI foundation] backend surfaces that had no screen. Paths and request bodies are verified

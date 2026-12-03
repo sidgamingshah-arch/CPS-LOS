@@ -26,10 +26,18 @@ public class MemoSourcesClient {
 
     public MemoSourcesClient(@Value("${helix.origination-service.base-url}") String originationUrl,
                              @Value("${helix.counterparty-service.base-url}") String counterpartyUrl,
-                             @Value("${helix.portfolio-service.base-url:http://localhost:8086}") String portfolioUrl) {
-        this.origination = RestClient.builder().baseUrl(originationUrl).build();
-        this.counterparty = RestClient.builder().baseUrl(counterpartyUrl).build();
-        this.portfolio = RestClient.builder().baseUrl(portfolioUrl).build();
+                             @Value("${helix.portfolio-service.base-url:http://localhost:8086}") String portfolioUrl,
+                             @Value("${helix.aicam.sources.connect-timeout-ms:3000}") int connectMs,
+                             @Value("${helix.aicam.sources.read-timeout-ms:20000}") int readMs) {
+        // BOUNDED: the figures package reads these on every assembly, so a hung upstream is a stated
+        // "could not be read" (fail-soft) or a 502, never a hang.
+        org.springframework.http.client.SimpleClientHttpRequestFactory f =
+                new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        f.setConnectTimeout(java.time.Duration.ofMillis(connectMs));
+        f.setReadTimeout(java.time.Duration.ofMillis(readMs));
+        this.origination = RestClient.builder().baseUrl(originationUrl).requestFactory(f).build();
+        this.counterparty = RestClient.builder().baseUrl(counterpartyUrl).requestFactory(f).build();
+        this.portfolio = RestClient.builder().baseUrl(portfolioUrl).requestFactory(f).build();
     }
 
     /** The application row (status, counterpartyRef, requestedAmount, ...). */

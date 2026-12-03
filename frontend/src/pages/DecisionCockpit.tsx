@@ -260,10 +260,10 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
               </Fold>
               <NavLink to="creditproposal" kind="chip">Credit Proposal →</NavLink>
             </div>
-          ) : comments.filter((c) => c.status !== "REJECTED").length > 0 ? (
+          ) : comments.filter((c) => c.status !== "REJECTED" && c.status !== "HELD").length > 0 ? (
             <div className="stack">
-              <Fold label="Show the proposal commentary" count={Math.min(6, comments.filter((c) => c.status !== "REJECTED").length)}>
-                {comments.filter((c) => c.status !== "REJECTED").slice(0, 6).map((c) => (
+              <Fold label="Show the proposal commentary" count={Math.min(6, comments.filter((c) => c.status !== "REJECTED" && c.status !== "HELD").length)}>
+                {comments.filter((c) => c.status !== "REJECTED" && c.status !== "HELD").slice(0, 6).map((c) => (
                   <div key={c.id} className="stack">
                     <div className="row">
                       <Badge kind="info">{humanize(c.section) || "Commentary"}</Badge>

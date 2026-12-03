@@ -377,9 +377,28 @@ _HAS_DIGIT = re.compile(r"\d")
 KPI_LINE_RE = re.compile(r"^- (?P<name>[^(]+?) \(")
 
 
+#: The offline stand-in's facts per call. A CPS run (ADR-0054) sends CPS's figures
+#: of record whole AHEAD of the deal's documents, and under one shared cap that one
+#: item used every slot, so no fact was ever taken from the deal's own pages and no
+#: citation could point at one (CPS Theme A2). A real model reads every document it
+#: is sent, so the CPS item is read under a cap of its own and the documents under
+#: theirs. A request with no CPS item is read exactly as before.
+MOCK_FACTS = 12
+CPS_DOCTYPE = "cps_figures"
+
+
 def mock_extract(request: dict) -> dict:
+    docs = list(request.get("grounding_docs") or [])
+    cps = [d for d in docs if d.get("doctype_code") == CPS_DOCTYPE]
+    if not cps:
+        return {"facts": _mock_extract_docs(docs)}
+    rest = [d for d in docs if d.get("doctype_code") != CPS_DOCTYPE]
+    return {"facts": _mock_extract_docs(cps) + _mock_extract_docs(rest)}
+
+
+def _mock_extract_docs(docs: list[dict]) -> list[dict]:
     facts = []
-    for doc in request.get("grounding_docs") or []:
+    for doc in docs:
         label = doc.get("label") or doc.get("doctype_code", "source")
         before = len(facts)
         for raw in _SENTENCE_SPLIT.split(doc.get("text", "")):
@@ -396,9 +415,9 @@ def mock_extract(request: dict) -> dict:
                           "value": figures[0] if figures else "",
                           "unit": "", "source": label,
                           "quote": sentence[:200]})
-            if len(facts) >= 12:
-                return {"facts": facts}
-        if len(facts) == before and len(facts) < 12:
+            if len(facts) >= MOCK_FACTS:
+                return facts
+        if len(facts) == before and len(facts) < MOCK_FACTS:
             # A document that yielded NOTHING still gets one entry. The filter here
             # requires a digit, so a purely qualitative document contributed no fact
             # and was never mentioned in the draft while still being listed as a
@@ -412,7 +431,7 @@ def mock_extract(request: dict) -> dict:
             if opening:
                 facts.append({"item": opening[:80], "value": "", "unit": "",
                               "source": label, "quote": opening[:200]})
-    return {"facts": facts}
+    return facts
 
 
 # ------------------------------------------------- derived metrics (mock only)

@@ -54,7 +54,9 @@ def test_the_shipped_prompts_branch_on_words_the_segment_can_never_hold():
 
 def test_the_review_type_list_carries_exactly_those_words():
     entries = {e["code"]: e["label"] for e in _codelist("review_type")["entries"]}
-    assert set(entries) == {"ntb", "full_review", "annual_review", "enhancement", "ad_hoc"}
+    # CPS Theme A1 added the request types a memo format can be chosen by
+    assert set(entries) == {"ntb", "full_review", "annual_review", "enhancement", "ad_hoc",
+                            "renewal", "renewal_with_enhancement", "concession", "short_note"}
     # and the LABELS are the prose the prompts compare against, which is why
     # `{{case_type}}` resolves to the label rather than to the code
     assert "Annual Review" in entries["annual_review"]

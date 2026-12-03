@@ -111,6 +111,7 @@ function NarrativeSummaryCard({ reference }: { reference: string }) {
               ["Confirmed", <span className="num">{count("CONFIRMED")}</span>],
               ["Awaiting review", <span className="num">{count("DRAFT")}</span>],
               ["Rejected", <span className="num">{count("REJECTED")}</span>],
+              ["Held (failed a check)", <span className="num">{count("HELD")}</span>],
               ["Drafted by AI CAM", <span className="num">{aiCam} of {list.length}</span>],
             ]} />
           )}

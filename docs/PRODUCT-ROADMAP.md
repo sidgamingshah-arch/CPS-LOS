@@ -61,6 +61,19 @@ case, run and memo endpoints today, and uploads no documents.
 | C1 / C3 / C4 | Documents are fenced and treated as data; `[not provided]` and not-assessable verdicts; per-run tokens and latency, plus analytics for untraced figures and refused suggestions | An adversarial test pack, scripted abstention, cost, confidence and refusal metrics |
 | F1 / F2 | Testable policy items (compliant / deviation / not assessable); approved sector-knowledge guides; peer figures from signed memos | Cited Q&A over policies; search across past memos |
 
+**Theme A status (2026-12-03): A1–A4 and A6 built; A5 built where CPS holds the data.** Suite `scripts/e2e_memo_studio.py`
+(every act through the gateway, with pricing / rating / spread / decision JSON byte-identical after each); module tests
+`modules/ai-cam/tests/test_cps_theme_a.py`.
+
+| # | Built | Still open |
+|---|---|---|
+| A1 | **Memo Templates** screen (Administration; credit policy / credit administration, ProtectedAction `memo-template-govern`) over decision-service `/api/aicam/studio/**`: templates, prompts and code lists with versions and states, diff, impact, submit / approve / reject / retire / rollback, maker ≠ approver checked before AI CAM's own. Request types `renewal`, `renewal_with_enhancement`, `concession`, `short_note` (an untouched shipped code list gains them on upgrade); a template names the `review_types` it serves and `resolve/template-select` picks by request type, falling back to the general format; the one-page short note ships. A memo request sends the deal's request type (stated, or derived: a renewal from the copied structure, enhanced when the total grows; `ntb` when CPS holds no prior credit), relationship (`etb` from a prior approved decision) and industry (governed map) — empty with the stated reason when unknown | Identity unification (the module still sees CPS identities through embedded mode) |
+| A2 | The deal's origination documents (with stored bytes) go to the AI CAM case, tagged by a governed class → doctype map; each fact is anchored to the document, page and paragraph its quote is located at; evidence per section names the CPS document and the viewer opens it at the cited page | Paragraph anchors where the document has no blank-line paragraphs; reading-pass facts keep the page the reader gave |
+| A3 | An edit needs a reason (400), appends a MANUAL version beside the AI draft (CPS `aicam_narrative_versions` and AI CAM's own section history, with the reason), and the inline word redline attributes kept and inserted words; the advisory disclaimer travels with it | — |
+| A4 | `proceed_with_gaps` false by default (master `AICAM_MEMO_POLICY`): missing required documents are a NEEDS_INFORMATION memo with one prompt per document; a named person proceeds with a reason. A section failing a check (figure not in the package, decision language, AI CAM's consistency / materiality / structure check, untraced figures) imports HELD — no approval, redline or export — until a named person releases it (reason; releaser ≠ approver) or rewrites it. `[not provided]` facts are listed as prompts, never estimated | — |
+| A5 | Limits existing / proposed / aggregate (from the decision of record and the renewed proposal's facilities), projections vs actuals (spread history, RAROC projected vs actual) as CPS-rendered sections; what CPS does not hold is stated, never 0 | Account conduct waits for the core-banking feed (D2); compliance with prior conditions |
+| A6 | AI CAM's Word / PDF export through decision-service, the draft banner kept, the provenance line naming the memo version and the template version, audited with the file's sha256 | The signed state on the module side (CPS's decision and proposal sign-off are the approval record) |
+
 ## Theme B — Assessment and structuring engines (deterministic, governed)
 
 | # | Feature | What it does | Size | Horizon |

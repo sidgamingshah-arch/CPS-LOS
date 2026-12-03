@@ -11,7 +11,8 @@ than its last editor) approves. Only approved, still-fresh narrative reaches a c
   B. FIGURES PACKAGE (both branches): read-only and repeatable; every figure resolves byte-for-byte at its
      own endpoint + JSON pointer; displays follow the exact-decimal rule from an INDEPENDENT unit table (a
      template ratio CPS does not define, fin-mfg's ASSET_TURNOVER, is unit NUMBER — a plain number, no 'x');
-     nine figure sections, each row equal to its package figure; the text lists the value first.
+     eleven figure sections (Theme A5 added limits existing / proposed / aggregate and projections vs actuals),
+     each row equal to its package figure; the text lists the value first.
   C. FIGURE-CHECK VECTORS (both branches): the deterministic number check, through the read-only API.
   OFFLINE (module down): a memo request is 502 naming the built-in drafter; nothing is persisted; the
      fallback drafts are SYSTEM/modelCall=false and labelled; the drafter cannot approve; the woven label
@@ -28,6 +29,7 @@ integration gate runs this suite with AI CAM down. Against the gateway on :8080;
 """
 import hashlib
 import json
+import os
 import random
 import re
 import string
@@ -37,7 +39,7 @@ import urllib.error
 import urllib.request
 from decimal import Decimal
 
-GW = "http://localhost:8080"
+GW = os.environ.get("HELIX_GATEWAY", "http://localhost:8080")
 PASS, FAIL = 0, 0
 TOKEN = str(int(time.time() * 1000))[-8:]
 
@@ -293,8 +295,10 @@ for s in secs:
     for r in s["rows"] or []:
         if dumps(r["value"]) != dumps(byfig[r["figureKey"]]["value"]) or r["display"] not in s["markdown"]:
             bad.append((s["key"], r["figureKey"]))
-check("nine figure sections; every row equals its package figure and is printed in the section",
-      len(secs) == 9 and not bad, (len(secs), bad[:5]))
+check("eleven figure sections (Theme A5: cps.limits, cps.projections_vs_actuals); every row equals its package "
+      "figure and is printed in the section",
+      len(secs) == 11 and {"cps.limits", "cps.projections_vs_actuals"} <= {s["key"] for s in secs} and not bad,
+      (len(secs), bad[:5]))
 fig_lines = [ln for ln in pk["text"].splitlines() if re.search(r"\d", ln)][:12]
 for want in ("Revenue INR 6,840,000,000.", "EBITDA INR 1,340,000,000.", "Total debt INR 2,180,000,000.",
              "Interest expense INR 210,000,000."):
@@ -392,8 +396,17 @@ else:
     proposal0 = must(st, proposal0, "proposal before")
     check("before any approval the proposal has no AI CAM block",
           "AI CAM narrative — human-approved" not in proposal0["markdown"])
-    st, memo = call("POST", f"/decision/api/aicam/applications/{ref}/memos", {}, actor="analyst.user")
-    memo = must(st, memo, "request memo")
+    st, m0 = call("POST", f"/decision/api/aicam/applications/{ref}/memos", {}, actor="analyst.user")
+    m0 = must(st, m0, "request memo (default)")
+    # Theme A4: proceed_with_gaps is FALSE by default (governed AICAM_MEMO_POLICY), so a case missing the
+    # format's required documents is NEEDS_INFORMATION with one prompt per document, nothing drafted. Old code:
+    # CPS always sent proceed_with_gaps true and the module drafted around the gaps silently.
+    check("by default a case missing required documents is NEEDS_INFORMATION (prompts, nothing drafted)",
+          m0["status"] == "NEEDS_INFORMATION" and (m0.get("missingInformation") or {}).get("documents")
+          and not m0.get("moduleRunId"), {k: m0.get(k) for k in ("status", "missingInformation", "moduleRunId")})
+    st, memo = call("POST", f"/decision/api/aicam/applications/{ref}/memos",
+                    {"proceedWithGaps": True, "gapsReason": "e2e: draft with the gaps disclosed"}, actor="analyst.user")
+    memo = must(st, memo, "request memo (proceed with gaps)")
     check("the memo is DRAFTING around the same package", memo["status"] == "DRAFTING"
           and memo["packageSha256"] == pk["packageSha256"] and memo.get("moduleRunId"), memo)
     st, r = call("POST", f"/decision/api/aicam/applications/{ref}/memos", {}, actor="analyst.user")
@@ -417,7 +430,7 @@ else:
     SKIPPED = {"p1_glcms_facts", "p1_group_credit_appetite", "p1_relationship_economics",
                "p1_financials_at_a_glance", "p2_risk_rating", "p2_cashflow_projections",
                "p2_banking_relationships", "p1_recommendation", "p1_signoff", "p2_policy_exceptions",
-               "p3_attachments"}
+               "p3_attachments", "p2_account_conduct"}
     check("the module echoes CPS's package and text hashes",
           ack.get("package_sha256") == memo["packageSha256"] and ack.get("text_sha256") == memo["packageTextSha256"], ack)
     check("the module skipped exactly CPS's list", set(ack.get("skipped") or []) == SKIPPED, ack.get("skipped"))
@@ -427,7 +440,7 @@ else:
     check("figure sections carry CPS's reason", all((rs[c].get("skip_reason") or "").startswith("rendered by CPS")
                                                     for c in ("p1_glcms_facts", "p1_group_credit_appetite",
                                                               "p1_relationship_economics", "p1_financials_at_a_glance",
-                                                              "p2_risk_rating")))
+                                                              "p2_risk_rating", "p2_cashflow_projections")))
     drafted = [s for s in run["sections"] if s.get("kind") == "initial" and s.get("status") == "complete"]
     check("every drafted section carries the module's own model record",
           drafted and all("drafted_offline" in (s.get("cps") or {}) for s in drafted), [s["section_code"] for s in drafted][:5])
@@ -440,9 +453,10 @@ else:
 
     print("-- N3. the memo view")
     chips = [s["sourceChip"] for s in memo["sections"]]
-    check("26 template sections plus 4 CPS-only", len(memo["sections"]) == 30, len(memo["sections"]))
-    check("5 CPS_FIGURES + 4 CPS-only, 15 narrative, 6 not imported",
-          chips.count("CPS_FIGURES") == 9 and chips.count("AICAM_NARRATIVE") == 15 and chips.count("NOT_IMPORTED") == 6,
+    check("26 template sections plus 5 CPS-only (Theme A5: the proposed facilities moved beside cps.limits)",
+          len(memo["sections"]) == 31, len(memo["sections"]))
+    check("6 CPS_FIGURES + 5 CPS-only, 14 narrative, 6 not imported (A5: projections rendered, conduct skipped)",
+          chips.count("CPS_FIGURES") == 11 and chips.count("AICAM_NARRATIVE") == 14 and chips.count("NOT_IMPORTED") == 6,
           (chips.count("CPS_FIGURES"), chips.count("AICAM_NARRATIVE"), chips.count("NOT_IMPORTED")))
     pk_secs = {s["key"]: s for s in pk["figureSections"]}
     bad = [s["sectionCode"] for s in memo["sections"] if s["sourceChip"] == "CPS_FIGURES"
@@ -486,10 +500,21 @@ else:
         print(f"\n{PASS} passed, {FAIL} failed")
         sys.exit(1)
     markA, markB = mark(), mark()
+    # Theme A4: a section that failed a check imports HELD; the gate walk below starts from released drafts.
+    for X in (K, B, G, M):
+        if X["status"] == "HELD":
+            st, r = call("POST", f"/decision/api/aicam/narratives/{X['id']}/review", {"approve": True},
+                         actor="credit.officer")
+            check(f"a HELD section ({X['section']}) cannot be approved before release (409)", st == 409, f"{st} {r}")
+            X.update(must(*call("POST", f"/decision/api/aicam/narratives/{X['id']}/release",
+                                {"reason": "e2e: checked by hand"}, actor="cro"), f"release {X['section']}"))
     st, r = call("POST", f"/decision/api/aicam/narratives/{K['id']}/review", {"approve": True}, actor="analyst.user")
     check("the requester cannot approve (403)", st == 403, f"{st} {r}")
-    st, r = call("POST", f"/decision/api/aicam/narratives/{K['id']}/edit", {"narrative": "x"}, actor="analyst.user")
+    st, r = call("POST", f"/decision/api/aicam/narratives/{K['id']}/edit", {"narrative": "x", "reason": "x"},
+                 actor="analyst.user")
     check("the requester cannot edit (403)", st == 403, f"{st} {r}")
+    st, r = call("POST", f"/decision/api/aicam/narratives/{K['id']}/edit", {"narrative": "x"}, actor="cro")
+    check("an edit needs a reason (400; Theme A3 — the edit is a version, never an overwrite)", st == 400, f"{st} {r}")
     # Reviewing / editing AI-drafted narrative is a PERSON's act: the principal KIND decides, not a non-blank X-Actor.
     st, r = call("POST", f"/decision/api/aicam/narratives/{K['id']}/review", {"approve": True}, actor="system.cam-bot")
     check("a system principal cannot approve AI CAM narrative (403 forbiddenAutonomy naming its kind)",
@@ -507,14 +532,16 @@ else:
     check("the legacy commentary review refuses an AI CAM row (409)", st == 409, f"{st} {r}")
     before_flags = K.get("flaggedCount") or 0
     st, Ke = call("POST", f"/decision/api/aicam/narratives/{K['id']}/edit",
-                  {"narrative": K["narrative"] + " Leverage peaks at 9.87x. " + markA}, actor="cro")
+                  {"narrative": K["narrative"] + " Leverage peaks at 9.87x. " + markA,
+                   "reason": "add the leverage peak"}, actor="cro")
     check("an edit re-runs the figure check (9.87 flagged)", st == 200 and "9.87" in
           [f["token"] for f in Ke["figureCheck"]["flagged"]] and Ke["flaggedCount"] > before_flags, f"{st} {Ke}")
     st, r = call("POST", f"/decision/api/aicam/narratives/{K['id']}/review", {"approve": True}, actor="cro")
     check("the last editor cannot approve their own text (403)", st == 403, f"{st} {r}")
     st, Ka = call("POST", f"/decision/api/aicam/narratives/{K['id']}/review", {"approve": True}, actor="credit.officer")
     check("a third person approves K", st == 200 and Ka["status"] == "CONFIRMED" and Ka["reviewedBy"] == "credit.officer", f"{st} {Ka}")
-    st, r = call("POST", f"/decision/api/aicam/narratives/{B['id']}/edit", {"narrative": B["narrative"] + " " + markB}, actor="cro")
+    st, r = call("POST", f"/decision/api/aicam/narratives/{B['id']}/edit",
+                 {"narrative": B["narrative"] + " " + markB, "reason": "add the mark"}, actor="cro")
     check("B is edited but stays DRAFT", st == 200 and r["status"] == "DRAFT", f"{st} {r}")
     st, r = call("POST", f"/decision/api/aicam/narratives/{G['id']}/review",
                  {"approve": False, "note": "not supported by the record"}, actor="credit.officer")

@@ -3081,3 +3081,9 @@ body { background: var(--surface-soft); }
 .fold-count { color: var(--muted); font-weight: 400; }
 .fold-body { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .card > .fold { margin-top: 10px; }
+
+/* Theme A3 / A2 — the memo redline (AI draft vs current text, each run attributed) and the document viewer. */
+.redline { line-height: 1.6; white-space: pre-wrap; }
+.redline-ins { background: var(--human-soft); text-decoration: none; border-bottom: 1px solid var(--human); }
+.redline-del { color: var(--muted); text-decoration: line-through; }
+.doc-viewer { width: 100%; min-height: 520px; border: 1px solid var(--line, #d9dde3); border-radius: 6px; }
