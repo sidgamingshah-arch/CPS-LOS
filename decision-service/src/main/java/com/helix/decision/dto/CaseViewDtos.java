@@ -52,7 +52,8 @@ public final class CaseViewDtos {
      * quoting {@code GET /origination/api/applications/{ref}/lifecycle}) and the workflow tracker
      * ({@code tracker}, quoting {@code GET /workflow/api/workflow/instances/{ref}}: the instance, its
      * {@code tracking} verdict — owner and stage SLA, computed by workflow-service — and its stages' evidence
-     * fields).</p>
+     * fields); then (Theme B1–B3, appended last, additively) the facility {@code assessment} of record, quoting
+     * {@code GET /risk/api/assessments/{ref}/of-record} (NONE until a named person confirms one).</p>
      *
      * @param notStatedSections the names of the sections that read NOT_STATED (empty when every read answered)
      */
@@ -66,6 +67,6 @@ public final class CaseViewDtos {
                            CaseSection structure, CaseSection validity, CaseSection scoringApproval,
                            CaseSection perfection, CaseSection cpGates, CaseSection round,
                            CaseSection counterparty, CaseSection capital, CaseSection lifecycle,
-                           CaseSection tracker, List<String> notStatedSections) {
+                           CaseSection tracker, CaseSection assessment, List<String> notStatedSections) {
     }
 }

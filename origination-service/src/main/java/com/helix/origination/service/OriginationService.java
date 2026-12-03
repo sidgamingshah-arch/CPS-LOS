@@ -2524,6 +2524,55 @@ public class OriginationService {
                 presentationCurrency, currencyConsistent, tmpl.templateKey(), annualisation);
     }
 
+    /**
+     * The spread of record as the facility assessment engine reads it ({@code GET /api/applications/{ref}/spread-of-record},
+     * roadmap Theme B1–B3). States facts only — confirmed or not, the confirmed version, how many cells carry the
+     * SIMULATED demo marker — and every period's values on the same annual footing {@link #creditInputs} hands
+     * the rating path (flows of a part-year period restated, stocks as reported). The consumer refuses what it
+     * must; this read refuses nothing and writes nothing.
+     */
+    @Transactional(readOnly = true)
+    public com.helix.origination.dto.Dtos.SpreadOfRecord spreadOfRecord(String reference) {
+        LoanApplication app = get(reference);
+        var tmpl = financialTemplates.resolve(app.getJurisdiction(), app.getSector(), app.getSegment());
+        List<com.helix.origination.dto.Dtos.SpreadOfRecordPeriod> out = new ArrayList<>();
+        for (FinancialPeriod p : periods.findByApplicationIdOrderByOrdinalAsc(app.getId())) {
+            Map<String, Double> values = new LinkedHashMap<>();
+            Map<String, Double> entered = new LinkedHashMap<>();
+            for (SpreadCell c : cells.findByPeriodId(p.getId())) {
+                values.put(c.getTaxonomyKey(), c.getValue());
+                if (!c.isDerived()) entered.put(c.getTaxonomyKey(), c.getValue());
+            }
+            out.add(new com.helix.origination.dto.Dtos.SpreadOfRecordPeriod(p.getLabel(), p.getOrdinal(),
+                    p.getCurrency(), p.getPeriodEnd(), p.getPeriodMonths(), p.getAnnualisationFactor(),
+                    annualise(values, entered, p, tmpl, reference)));
+        }
+        List<String> simulated = cells.findByApplicationId(app.getId()).stream()
+                .filter(c -> SourceMarkers.isSimulated(c.getSourceDocument()))
+                .map(SpreadCell::getTaxonomyKey).distinct().sorted().toList();
+        int simulatedCount = (int) cells.findByApplicationId(app.getId()).stream()
+                .filter(c -> SourceMarkers.isSimulated(c.getSourceDocument())).count();
+        List<SpreadVersion> versions = spreadVersions.findByApplicationIdOrderByVersionNoAsc(app.getId());
+        SpreadVersion latest = versions.isEmpty() ? null : versions.get(versions.size() - 1);
+        SpreadVersion confirmed = app.isSpreadConfirmed() && latest != null && latest.isConfirmed() ? latest : null;
+        List<com.helix.origination.dto.Dtos.SpreadOfRecordFacility> fac = facilities
+                .findByApplicationIdOrderByOrdinalAsc(app.getId()).stream()
+                .map(f -> new com.helix.origination.dto.Dtos.SpreadOfRecordFacility(f.getId(), f.getReference(),
+                        f.getOrdinal(), f.getFacilityType(), f.getAmount(), f.getCurrency(), f.getTenorMonths(),
+                        f.isPrimary(), f.getIndicativeRate(), f.getPurpose()))
+                .toList();
+        return new com.helix.origination.dto.Dtos.SpreadOfRecord(app.getReference(), app.getJurisdiction(),
+                app.getSegment(), app.getSector(), app.getCurrency(), app.getStatus(), app.isSpreadConfirmed(),
+                latest == null ? null : latest.getVersionNo(), latest == null ? null : latest.getCreatedBy(),
+                confirmed == null ? null : confirmed.getVersionNo(),
+                confirmed == null ? null : confirmed.getConfirmedBy(),
+                confirmed == null ? null : confirmed.getConfirmedAt(),
+                simulatedCount, simulated, out, fac,
+                "Periods newest first (ordinal 0 = latest); values are the annual footing the rating path reads "
+                        + "(a part-year period's flows restated by its annualisation factor, stocks as reported); "
+                        + "confirmedVersionNo is the spread version confirmed now, null when the spread is not confirmed");
+    }
+
     @Transactional(readOnly = true)
     public CreditInputs creditInputs(String reference) {
         LoanApplication app = get(reference);

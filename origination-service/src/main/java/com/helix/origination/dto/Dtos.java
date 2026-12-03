@@ -272,6 +272,33 @@ public final class Dtos {
                                Integer latestPeriodMonths, Double latestAnnualisationFactor) {
     }
 
+    /**
+     * The deal's SPREAD OF RECORD as the facility assessment engine reads it (roadmap Theme B1–B3): whether a
+     * spread is confirmed and which version that is, how many cells still carry the SIMULATED demo marker, every
+     * period's values on the annual footing the rating path reads, and the proposed facilities. A read, never a
+     * judgement: the consumer decides what it refuses. {@code confirmedVersionNo} is null unless the spread is
+     * confirmed now.
+     */
+    public record SpreadOfRecord(String applicationReference, String jurisdiction, String segment, String sector,
+                                 String currency, String status, boolean spreadConfirmed,
+                                 Integer latestVersionNo, String latestVersionCreatedBy, Integer confirmedVersionNo,
+                                 String confirmedBy, java.time.Instant confirmedAt,
+                                 int simulatedCellCount, List<String> simulatedLines,
+                                 List<SpreadOfRecordPeriod> periods, List<SpreadOfRecordFacility> facilities,
+                                 String basis) {
+    }
+
+    /** One period of the spread of record: its native currency and its annualised values (flows restated, stocks as reported). */
+    public record SpreadOfRecordPeriod(String label, int ordinal, String currency, String periodEnd,
+                                       Integer periodMonths, Double annualisationFactor, Map<String, Double> values) {
+    }
+
+    /** One proposed facility, with the fields a facility assessment reads. */
+    public record SpreadOfRecordFacility(Long id, String reference, int ordinal, String facilityType, double amount,
+                                         String currency, int tenorMonths, boolean primary, Double indicativeRate,
+                                         String purpose) {
+    }
+
     /** One proposed facility in the credit-inputs snapshot (ref/type/amount + linkage id). */
     public record CreditFacility(Long id, String reference, String facilityType, double amount,
                                  String currency, int tenorMonths, boolean primary) {

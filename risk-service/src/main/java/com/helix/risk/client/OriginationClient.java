@@ -172,6 +172,53 @@ public class OriginationClient {
         }
     }
 
+    /** origination-service's {@code SpreadOfRecord} (GET /api/applications/{ref}/spread-of-record). */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record SpreadOfRecordDto(String applicationReference, String jurisdiction, String segment, String sector,
+                                    String currency, String status, boolean spreadConfirmed,
+                                    Integer latestVersionNo, String latestVersionCreatedBy, Integer confirmedVersionNo,
+                                    String confirmedBy, String confirmedAt, int simulatedCellCount,
+                                    java.util.List<String> simulatedLines, java.util.List<PeriodDto> periods,
+                                    java.util.List<FacilityDto> facilities) {
+        @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+        public record PeriodDto(String label, int ordinal, String currency, String periodEnd, Integer periodMonths,
+                                Double annualisationFactor, java.util.Map<String, Double> values) {
+        }
+
+        @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+        public record FacilityDto(Long id, String reference, int ordinal, String facilityType, double amount,
+                                  String currency, int tenorMonths, boolean primary, Double indicativeRate,
+                                  String purpose) {
+        }
+    }
+
+    /**
+     * The deal's spread of record and proposed facilities, on the bounded client (the facility assessment engine
+     * reads it OUTSIDE any transaction). A 404 is the deal not existing; anything else is a 502 — never read as
+     * "no spread".
+     */
+    public SpreadOfRecordDto spreadOfRecord(String applicationReference) {
+        try {
+            SpreadOfRecordDto dto = boundedClient.get()
+                    .uri("/api/applications/{ref}/spread-of-record", applicationReference)
+                    .retrieve()
+                    .body(SpreadOfRecordDto.class);
+            if (dto == null) {
+                throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                        "origination-service returned no spread of record for " + applicationReference);
+            }
+            return dto;
+        } catch (ApiException e) {
+            throw e;
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            throw ApiException.notFound("No application " + applicationReference + " in origination-service");
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable for the spread of record of " + applicationReference + ": "
+                            + UpstreamErrors.reason(e));
+        }
+    }
+
     /**
      * {@link #creditInputs(String)} that returns {@code null} for a deal that does not exist,
      * while still THROWING on an outage. The consolidation path needs that distinction per member:

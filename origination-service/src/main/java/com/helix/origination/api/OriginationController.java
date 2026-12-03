@@ -235,6 +235,12 @@ public class OriginationController {
         return origination.creditInputs(reference);
     }
 
+    /** The spread of record + proposed facilities as risk-service's facility assessment engine reads them (read-only). */
+    @GetMapping("/{reference}/spread-of-record")
+    public com.helix.origination.dto.Dtos.SpreadOfRecord spreadOfRecord(@PathVariable String reference) {
+        return origination.spreadOfRecord(reference);
+    }
+
     // ---- proposed facilities (multi) ----
 
     @PostMapping("/{reference}/facilities")

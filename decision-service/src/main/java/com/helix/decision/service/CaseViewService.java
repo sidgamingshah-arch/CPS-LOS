@@ -133,7 +133,7 @@ public class CaseViewService {
         // serves rating, pricing and capital. CaseReadClient never throws, so every future resolves to a Read.
         CaseSection deal, proposal, spread, rating, pricing, limits, workItems, documents, analysis,
                 pricingExceptions, ratingReviews, structure, validity, scoringApproval, cpGates, counterparty, capital,
-                lifecycle, tracker;
+                lifecycle, tracker, assessment;
         CaseSection decision, cadSection, disbursement, covenantSection, merSection, proposalVersions,
                 commentarySection, scheduleSection, collectionsSection, perfection, round;
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -153,6 +153,7 @@ public class CaseViewService {
             Future<Read> tasksF = fetch(pool, Upstream.WORKFLOW, "/api/tasks/subject?ref={ref}", ref);
             Future<Read> lifecycleF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}/lifecycle", ref);
             Future<Read> trackerF = fetch(pool, Upstream.WORKFLOW, "/api/workflow/instances/{ref}", ref);
+            Future<Read> assessmentF = fetch(pool, Upstream.RISK, "/api/assessments/{ref}/of-record", ref);
 
             // Local reads (this service's own records), meanwhile. The decision history is read ONCE: it serves
             // the decision section, the covenant comparison and the committee round.
@@ -185,6 +186,7 @@ public class CaseViewService {
             Read tasksRead = await(tasksF, Upstream.WORKFLOW);
             Read lifecycleRead = await(lifecycleF, Upstream.ORIGINATION);
             Read trackerRead = await(trackerF, Upstream.WORKFLOW);
+            Read assessmentRead = await(assessmentF, Upstream.RISK);
 
             deal = section("deal", () -> deal(applicationRead, locksRead, r));
             proposal = section("proposal", () -> proposal(envelopeRead, r));
@@ -206,6 +208,7 @@ public class CaseViewService {
             counterparty = section("counterparty", () -> counterparty(applicationRead, r));
             lifecycle = section("lifecycle", () -> lifecycle(lifecycleRead, r));
             tracker = section("tracker", () -> tracker(trackerRead, ref, r));
+            assessment = section("assessment", () -> assessment(assessmentRead, r));
         }
 
         Map<String, CaseSection> all = new LinkedHashMap<>();
@@ -240,6 +243,8 @@ public class CaseViewService {
         // LIFECYCLE-PLAN §6.1: appended at the END, so the order of every earlier section is stable.
         all.put("lifecycle", lifecycle);
         all.put("tracker", tracker);
+        // Theme B1-B3: appended at the END, so the order of every earlier section is stable.
+        all.put("assessment", assessment);
         List<String> notStatedSections = all.entrySet().stream()
                 .filter(e -> NOT_STATED.equals(e.getValue().state())).map(Map.Entry::getKey).toList();
 
@@ -251,7 +256,7 @@ public class CaseViewService {
                 deal, proposal, spread, rating, pricing, decision, cadSection, limits, disbursement,
                 covenantSection, merSection, workItems, documents, analysis, proposalVersions, commentarySection,
                 pricingExceptions, scheduleSection, collectionsSection, ratingReviews, structure, validity,
-                scoringApproval, perfection, cpGates, round, counterparty, capital, lifecycle, tracker,
+                scoringApproval, perfection, cpGates, round, counterparty, capital, lifecycle, tracker, assessment,
                 notStatedSections);
     }
 
@@ -934,6 +939,28 @@ public class CaseViewService {
         List<String> notStated = new ArrayList<>();
         Map<String, Object> facts = quote(read.body(), notStated, "", "finalGrade", "approvalRequired",
                 "requiredAuthority", "approvalStatus", "confirmed");
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /**
+     * GET /risk/api/assessments/{ref}/of-record: the deal's facility ASSESSMENT of record (Theme B1–B3) — the latest
+     * version a named person confirmed — quoted: its version, pinned pack, the inputs it read, its totals in its one
+     * currency and who ran and confirmed it. risk-service's 404 means none is confirmed yet (NONE, never a 0).
+     */
+    private CaseSection assessment(Read read, String r) {
+        String src = src(Upstream.RISK, "/api/assessments/" + r + "/of-record");
+        if (read.notFound()) {
+            return new CaseSection(NONE, List.of(src), "risk-service answered the assessment-of-record read with "
+                    + read.reason(), null, List.of());
+        }
+        if (!read.ok()) {
+            return gap(Upstream.RISK, src, read, "the assessment-of-record read");
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(read.body(), notStated, "", "versionNo", "status", "packCode", "packVersion",
+                "packIllustrative", "packResolution", "currency", "moneyBasis", "totalAssessed", "totalRequested",
+                "assessedCount", "facilityCount", "complete", "spreadVersionNo", "projectionVersionNo", "runBy",
+                "confirmedBy", "confirmedAt", "resultSha256");
         return new CaseSection(OK, List.of(src), null, facts, notStated);
     }
 
