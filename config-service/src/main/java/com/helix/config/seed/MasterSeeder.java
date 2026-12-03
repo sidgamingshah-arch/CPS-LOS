@@ -758,6 +758,14 @@ public class MasterSeeder implements CommandLineRunner {
         seedModels();
         // ---- AUTOSCORING_MAP — which Auto-scoring parameter answers which standalone question ----
         seedAutoscoringMaps();
+        // ---- AICAM_MEMO_POLICY — the governed memo-drafting policy (Theme A4, decision-service AiCamMemoService) ----
+        // proceedWithGaps=false: a memo is never drafted around missing required documents on its own — the case is
+        // NEEDS_INFORMATION with one prompt per document. humanMayProceedWithGaps=true: a named person may proceed
+        // with a reason, recorded. A maker-checker edit changes either; an absent record reads as these values.
+        seedShipped("AICAM_MEMO_POLICY", "default", null,
+                map("proceedWithGaps", false, "humanMayProceedWithGaps", true,
+                        "description", "Whether AI CAM drafts around missing required documents (never on its own "
+                                + "by default) and whether a named person may choose to, with a reason"));
 
 
         // recordKey = actor name, payload.roles = the roles the actor holds. The
