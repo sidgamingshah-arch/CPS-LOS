@@ -22,10 +22,12 @@ export HELIX_NOTIFY_TEST_ENQUEUE_ENABLED="${HELIX_NOTIFY_TEST_ENQUEUE_ENABLED:-t
 # that needs a typed fixture status sets HELIX_ORIGINATION_STATUS_PATCH_MODE=ADMIN on its own JVM (it is
 # FENCED: origination refuses to start in ADMIN unless HELIX_SECURITY_MODE=none) — e.g. e2e_case_view L,
 # e2e_lifecycle_coherence M1. Never set ADMIN in compose or a real deployment.
-# Lifecycle (LIFECYCLE-PLAN §5.4 / §9, D-L2 OPEN owner call): on the test stack an unevidenced gated
-# stage behind a later re-fetched HUMAN act is retired SKIPPED/NOT_RECORDED (labelled "no completion
-# recorded"). The shipped default and compose are OFF (the cursor waits at the gap, GAP_BEHIND_ACT).
-export HELIX_WORKFLOW_EVIDENCE_CATCH_UP="${HELIX_WORKFLOW_EVIDENCE_CATCH_UP:-NOT_RECORDED}"   # test-stack only until D-L2 is decided
+# Lifecycle (LIFECYCLE-PLAN §5.4 / §9): on the test stack an unevidenced gated stage behind a later
+# re-fetched HUMAN act is retired SKIPPED/NOT_RECORDED (labelled "no completion recorded"). The shipped
+# default and compose are OFF (the cursor waits at the gap, GAP_BEHIND_ACT). D-L2 was decided 2026-12-03 as
+# option (d): PRICING / CREDIT_PROPOSAL now close on the price accepted / the proposal signed off, so this
+# mode only decides the gaps that remain (KYC, a deal whose suite records neither act).
+export HELIX_WORKFLOW_EVIDENCE_CATCH_UP="${HELIX_WORKFLOW_EVIDENCE_CATCH_UP:-NOT_RECORDED}"   # test-stack only
 
 declare -A SERVICES=(
   [config-service]=8081

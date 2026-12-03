@@ -45,8 +45,8 @@ decision migration. The ledger's Phase-1 slot V99.10 stays free and is still abo
    tracker really follows the deal.
 4. No new STALE stage rows appear, and legacy ones are reconciled away.
 5. The rework path works (Correction #3): REFER → RETURNED → edit → re-route → PENDING_APPROVAL.
-6. Every posture change sits behind a property. Where the owner has not decided (D-L2), the default keeps
-   today's behaviour.
+6. Every posture change sits behind a property. Where the owner has not decided, the default keeps today's
+   behaviour. (D-L2 was decided on 2026-12-03 as option (d) for PRICING and CREDIT_PROPOSAL; see §13 item 1.)
 7. No authoritative figure moves. Rating, pricing and capital are byte-identical across every lifecycle,
    evidence and reconcile call, and the e2e asserts this.
 
@@ -366,7 +366,8 @@ role's evidence, one read per role:
 | SPREAD_CONFIRM | the latest version, confirmed | `confirmedBy` / `confirmedAt` | HUMAN **and** confirmer ≠ maker (the `requireRoutedOwnerIsNotMaker` rule, re-checked on the evidence) |
 | RATING | risk `GET /api/risk/{ref}`: `rating.confirmed` (new `RiskEvidenceClient`) | `rating.confirmedBy` / `confirmedAt` | HUMAN (autonomy D, humanGate) |
 | CAPITAL_PROJECTION | the same risk read: `capital` non-null | none (`attributedToKind SYSTEM`, the engine's own computation) / `capital.createdAt` | always (autonomy "—", ungated: SYSTEM may close it) |
-| PRICING, CREDIT_PROPOSAL | **no fetcher** (no recorded human act; router attribution deliberately not used) | — | never by evidence (a gap) |
+| PRICING (D-L2 (d), 2026-12-03) | the same risk read: `pricing.acceptedBy` set on the **current** pricing row (`POST /api/risk/{ref}/pricing/accept`), evidence `PRICING_ACCEPTED` / `pricing:<id>` | `pricing.acceptedBy` / `acceptedAt` | HUMAN (closed only on a person's act, whatever the gate flags declare). A re-price is a new, unaccepted row: no evidence until it is accepted |
+| CREDIT_PROPOSAL (D-L2 (d), 2026-12-03) | decision `GET /api/decisions/{ref}/credit-proposal` (the **latest** version, `DecisionEvidenceClient.creditProposal`): `signedOffBy` set (`POST /api/decisions/{ref}/credit-proposal/sign-off`), evidence `CREDIT_PROPOSAL_SIGNED_OFF` / `proposal:<ref>:v<n>` | `signedOffBy` / `signedOffAt` | HUMAN **and** signer ≠ the version's `generatedBy` (the owner's SoD, re-checked on the evidence). A re-generate is a new, unsigned version |
 | MONITORING, ECL_PROVISIONING, RAROC_TRACKING | never evidence-closed | — | — |
 
 The steps, in order:
@@ -382,7 +383,7 @@ The steps, in order:
    - **`OFF` (property default):** the gap stays open. The cursor waits at the **first gap**, and that stage is entered with
      `slaDueAt = null` and `sla_basis = GAP_BEHIND_ACT`, so it has no clock and raises no false breach. The instance reports
      `followsEvidence=false, gapStageKey`. Stages after the gap that are evidenced still close.
-   - **`NOT_RECORDED` (run-all.sh only; owner call D-L2):** the gap is retired `SKIPPED` with basis `NOT_RECORDED`
+   - **`NOT_RECORDED` (run-all.sh only; D-L2 was decided as (d), which this mode does not implement):** the gap is retired `SKIPPED` with basis `NOT_RECORDED`
      ("passed without a recorded act"), on behalf of the act's attributed human, and the cursor moves to the act's stage.
      This claims that **no completion was recorded**. It never claims that the gate's check happened or was waived, and it is written only
      behind a re-fetched, later, human-attributed act.
@@ -390,11 +391,15 @@ The steps, in order:
 5. **Only the resulting cursor stage is entered**, so `fireStageEntryHook` runs once. A stage closed in the same
    catch-up never mints a throwaway row.
 
-**What OFF means on the compose stack (correction 4).** On today's packs, PRICING (autonomy D) has no recorded human act.
-With `OFF`, therefore, **no MID_CORP or SME deal reaches `followsEvidence`**, and the owner card and stage SLA appear only on deals whose
-pre-APPROVAL stages are all evidenced. Today that is none; the grafted fetchers narrow the gap to PRICING,
-CREDIT_PROPOSAL and an unverified KYC. Evidenced stages still close and their rows still close, so the
-STALE problem is fixed regardless. `docker-compose.yml` does **not** set `NOT_RECORDED` until D-L2 is decided.
+**What OFF means on the compose stack (correction 4).** Before D-L2 was decided, PRICING (autonomy D) had no recorded
+human act, so with `OFF` no MID_CORP or SME deal reached `followsEvidence`. Since D-L2 (d) (2026-12-03) PRICING and
+CREDIT_PROPOSAL have explicit human acts (the price of record accepted, the proposal signed off), so a deal whose KYC is
+verified, spread and rating confirmed, price accepted and proposal signed off follows the evidence under `OFF` too, and
+shows its owner card and stage SLA. A deal where any of those acts is missing still waits at its first gap
+(`GAP_BEHIND_ACT`): typically an unverified KYC (KYC_CDD is unchanged by the decision), an unaccepted price or an
+unsigned proposal. Evidenced stages still close and their rows still close, so the STALE problem is fixed regardless.
+`docker-compose.yml` keeps the shipped `OFF`; run-all.sh keeps `NOT_RECORDED` (test stack only), which still retires
+those remaining gaps for the suites whose deals record neither act.
 
 ### 5.5 Engine-owned stage rows close on every close path (graft 4)
 
@@ -650,7 +655,7 @@ A fresh-stack regression cannot see this failure class.
 | `helix.origination.lifecycle.callers` | `system.decision-service` | — | who may post lifecycle events | code contract |
 | `helix.decision.lifecycle-sync.enabled` | `true` | `true` | `false`: today's never-moving status and engine, and no WITHDRAWN guard on route/decide | P0-1a (adopted) |
 | `helix.workflow.evidence.enabled` | `true` | `true` | `false`: 409 `EVIDENCE_DISABLED`, giving today's engine | P0-1b (adopted) |
-| `helix.workflow.evidence.catch-up` (`HELIX_WORKFLOW_EVIDENCE_CATCH_UP`) | `OFF` | run-all: `NOT_RECORDED`; **compose: `OFF`** | `NOT_RECORDED`: a labelled SYSTEM retirement of unevidenced gated stages behind a later human act | **D-L2 (open)** |
+| `helix.workflow.evidence.catch-up` (`HELIX_WORKFLOW_EVIDENCE_CATCH_UP`) | `OFF` | run-all: `NOT_RECORDED`; **compose: `OFF`** | `NOT_RECORDED`: a labelled SYSTEM retirement of unevidenced gated stages behind a later human act | D-L2 decided 2026-12-03 as (d): PRICING / CREDIT_PROPOSAL gained their acts; the flag now decides only the gaps that remain (KYC, an unaccepted price, an unsigned proposal) |
 | `helix.gateway.refuse-service-principals` | not built (documented) | — | the gateway refuses external `system.*` / `engine.*` X-Actor | owner call at P0-2c |
 | `helix.workflow.evidence.exclusive` | not built | — | advance only where no evidence source exists | future (after `e2e_workflow` moves) |
 
@@ -772,8 +777,10 @@ its own service's unit. `run-all.sh`, `docker-compose.yml` and `run_regression.p
    measures the healthy path (59.9 s for the 100-obligor book at the integrated round, unchanged from before it).
 6. **New engine close paths (graft 4) change who closes STAGE rows.** That breaks `e2e_queue_truth`'s path asserts, which are rebased in U4.
    Assertion pins elsewhere may exist that grep did not find, and only the full regression proves there are none.
-7. **NOT_RECORDED** is a SYSTEM retirement of human-gated stages. It is confined to the test stack until D-L2. With OFF,
-   the compose stack shows no owner or stage SLA on any deal (§5.4). That is truthful, but it is not the P0-1b demo.
+7. **NOT_RECORDED** is a SYSTEM retirement of human-gated stages. It stays confined to the test stack (D-L2 was decided as
+   (d), which adds the missing acts rather than adopting (a)). With OFF, the compose stack shows an owner and stage SLA
+   only on deals whose pre-APPROVAL acts are all recorded — since D-L2 (d) that includes the price accepted and the
+   proposal signed off (§5.4).
 8. **Duplicate approval-queue items.** A single-signatory routed deal now carries a STAGE_APPROVAL row beside its DEC row. My Workspace keeps the
    engine row in its fold, and the owner verdict names the DEC row.
 9. **Re-routing a sanctioned deal** keeps the status APPROVED, while the engine re-enters APPROVAL. This is honest about the
@@ -785,12 +792,41 @@ its own service's unit. `run-all.sh`, `docker-compose.yml` and `run_regression.p
 
 ## 13. Owner questions (policy only)
 
-1. **D-L2: unevidenced stages behind a later human act.** PRICING always has no recorded human act;
-   CREDIT_PROPOSAL usually doesn't, and KYC_CDD doesn't when the counterparty is not VERIFIED. Which posture should apply?
+1. **D-L2: unevidenced stages behind a later human act — DECIDED 2026-12-03: option (d) for PRICING and
+   CREDIT_PROPOSAL; KYC_CDD unchanged.** PRICING had no recorded human act; CREDIT_PROPOSAL usually didn't, and KYC_CDD
+   doesn't when the counterparty is not VERIFIED. The options were:
    - (a) Retire them `SKIPPED/NOT_RECORDED`. This is a labelled SYSTEM retirement of human-gated / autonomy-D stages, behind a re-fetched human act. It is what the test stack runs.
    - (b) Move the cursor forward and leave them open as listed gaps. This extends the committee gate's existing FORWARD rule, retires nothing, and leaves STAGE rows behind the cursor.
    - (c) Keep OFF, the shipped default. No deal on the compose stack shows an owner or stage SLA.
    - (d) Add an explicit human "pricing accepted" act, as new scope.
+
+   **Built:**
+   - **Pricing accepted** (risk-service `POST /api/risk/{ref}/pricing/accept {pricingId?}`). A named HUMAN accepts the
+     current `PricingResult` of record. X-Actor is required (400); a SERVICE or AI_AGENT principal is 403; the role gate is
+     the new `ProtectedAction.PRICING_ACCEPT` (`pricing-accept`: RM, CREDIT_OFFICER; hard, fail-closed). It is 409 when there is
+     no pricing (`NO_PRICING_OF_RECORD`), when the stated `pricingId` was superseded by a re-price (`PRICING_SUPERSEDED`),
+     when the row is already accepted (`PRICING_ALREADY_ACCEPTED`), and while any concession on the deal is PENDING_L1 /
+     PENDING_L2 (`PRICING_EXCEPTION_PENDING`; a concession records no pricing row, so the guard is per deal). The acceptance
+     is on the pricing row (risk V109.18 `accepted_by` / `accepted_at`, a targeted UPDATE that rewrites no figure column);
+     a re-price is a new, unaccepted row. `audit.human("PRICING_ACCEPTED")`; `GET /api/risk/{ref}` serves
+     `pricing.accepted / acceptedBy / acceptedAt`.
+   - **Credit proposal signed off** (decision-service `POST /api/decisions/{ref}/credit-proposal/sign-off {version?}`). A
+     named HUMAN signs off the latest version. X-Actor is required; SERVICE / AI_AGENT are 403; the version's generator is
+     403 (maker ≠ checker). It is 409 with no proposal (`NO_CREDIT_PROPOSAL`), a superseded `version`
+     (`PROPOSAL_SUPERSEDED`), or a version already signed (`PROPOSAL_ALREADY_SIGNED_OFF`). Decision V99.7.52
+     (`signed_off_by` / `signed_off_at`, a targeted UPDATE); a re-generate is a new, unsigned version.
+     `audit.human("CREDIT_PROPOSAL_SIGNED_OFF")`; the proposal reads serve `signedOff / signedOffBy / signedOffAt`.
+   - **Workflow evidence.** Catch-up fetchers (§5.4), not new evidence-endpoint acts: like RATING and SPREAD_CONFIRM, the two
+     stages sit before APPROVAL, so the engine re-fetches them behind the next posted act (ROUTED / DECIDED) and the
+     reconcile, with the staleness rule unchanged (a sign-off older than a REFER's re-arm of CREDIT_PROPOSAL is
+     `STALE_EVIDENCE`; a fresh version signed off closes it). PRICING ← `PRICING_ACCEPTED` (`pricing:<id>`), CREDIT_PROPOSAL ←
+     `CREDIT_PROPOSAL_SIGNED_OFF` (`proposal:<ref>:v<n>`), attributedTo the human, completedBy the SYSTEM recorder. One
+     risk read still serves RATING, CAPITAL_PROJECTION and PRICING.
+   - **Screens.** Pricing Lab: *Accept price of record* (the role / pending-concession reason before the click, the
+     accepted state after). Credit Proposal: *Sign off proposal* (blocked for the generator, the signed state after).
+   - **Not changed:** routing is NOT gated on either act (that would be a new owner call); KYC_CDD; the catch-up defaults
+     (`OFF` shipped and compose, `NOT_RECORDED` on run-all.sh), which now decide only the gaps that remain.
+   - **Test:** `e2e_pricing_proposal_acts`.
 2. **Withdrawal authority — DECIDED 2026-12-02.** Only the deal's own RM withdraws: `helix.origination.withdraw.owner-only`
    is ON by default with no override role (RM_HEAD and CREDIT_OPS do not withdraw a deal they do not own). An absent or
    departed RM is handled by RM REASSIGN in counterparty-service, accepted by the receiving RM. The Workflow Tracker's

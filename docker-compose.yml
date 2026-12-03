@@ -194,7 +194,8 @@ services:
       # `depends_on`: decision-service already depends on THIS service (a cycle), and an unreachable
       # owner is a fail-closed 502, never a silent fallback.
       # HELIX_WORKFLOW_EVIDENCE_CATCH_UP is deliberately NOT set: compose takes the shipped default
-      # OFF until the owner decides D-L2 (run-all.sh's NOT_RECORDED is test-stack only).
+      # OFF (run-all.sh's NOT_RECORDED is test-stack only). D-L2 was decided as option (d): PRICING and
+      # CREDIT_PROPOSAL close on the price accepted / the proposal signed off, so OFF leaves only real gaps.
       DECISION_SERVICE_URL: http://decision-service:8085
       RISK_SERVICE_URL: http://risk-service:8084
       COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082

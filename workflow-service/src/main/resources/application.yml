@@ -89,9 +89,11 @@ helix:
     evidence:
       # P0-1b (adopted). false: POST /instances/{ref}/evidence is 409 EVIDENCE_DISABLED (today's engine).
       enabled: ${HELIX_WORKFLOW_EVIDENCE_ENABLED:true}
-      # D-L2 (OPEN owner call). OFF: an unevidenced stage behind a later act stays open, the cursor waits
-      # at the first gap with no SLA clock (GAP_BEHIND_ACT). NOT_RECORDED (run-all.sh only): the gap is
-      # retired SKIPPED/NOT_RECORDED behind a re-fetched HUMAN act, labelled as "no completion recorded".
+      # OFF: an unevidenced stage behind a later act stays open, the cursor waits at the first gap with no
+      # SLA clock (GAP_BEHIND_ACT). NOT_RECORDED (run-all.sh only): the gap is retired SKIPPED/NOT_RECORDED
+      # behind a re-fetched HUMAN act, labelled as "no completion recorded". D-L2 was decided 2026-12-03 as
+      # option (d): PRICING / CREDIT_PROPOSAL close on the price accepted / the proposal signed off, so this
+      # flag now decides only the gaps that remain (KYC_CDD unverified, an act not yet recorded).
       catch-up: ${HELIX_WORKFLOW_EVIDENCE_CATCH_UP:OFF}
       connect-timeout-ms: 3000
       read-timeout-ms: 5000

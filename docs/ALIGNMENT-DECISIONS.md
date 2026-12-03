@@ -220,12 +220,44 @@ How "answers only" and "built-ins → offline fallback" are carried out (risk `A
 
 The round ships a safe default for each and records the question; none is decided here.
 
-* **D-L2 — unevidenced stages behind a later human act (OPEN).** PRICING never has a recorded human act; CREDIT_PROPOSAL
-  usually does not; KYC_CDD does not when the counterparty is unverified. Options: (a) retire them `SKIPPED/NOT_RECORDED`,
-  a labelled SYSTEM retirement behind a re-fetched human act (what `run-all.sh` runs,
+* **D-L2 — unevidenced stages behind a later human act — DECIDED (owner, 2026-12-03) and BUILT: option (d) for PRICING
+  and CREDIT_PROPOSAL; KYC_CDD unchanged.** PRICING never had a recorded human act; CREDIT_PROPOSAL usually did not;
+  KYC_CDD does not when the counterparty is unverified. The options were: (a) retire them `SKIPPED/NOT_RECORDED`, a
+  labelled SYSTEM retirement behind a re-fetched human act (what `run-all.sh` runs,
   `HELIX_WORKFLOW_EVIDENCE_CATCH_UP=NOT_RECORDED`); (b) move the cursor and leave them open as listed gaps; (c) keep `OFF`,
   the shipped default (compose): the cursor waits at the first gap with `slaBasis GAP_BEHIND_ACT` and no deal shows an
-  owner or stage SLA; (d) add an explicit human "pricing accepted" act (new scope).
+  owner or stage SLA; (d) add explicit human acts (new scope). The owner chose (d): the two stages now close on evidence
+  of a named person's act, like SPREAD_CONFIRM and RATING.
+  - **Pricing accepted** — risk-service `POST /api/risk/{ref}/pricing/accept {pricingId?}`. A named HUMAN accepts the
+    current pricing of record.
+    - X-Actor required (400). Person-only: a SERVICE or AI_AGENT principal is 403 whatever roles it holds.
+    - Role gate `ProtectedAction.PRICING_ACCEPT` (`pricing-accept`): **RM and CREDIT_OFFICER** (the relationship manager
+      who carries the price to the client, or the credit officer over the deal). Hard and fail-closed; an ACTION_ROLE
+      record may remap it.
+    - 409 `NO_PRICING_OF_RECORD`, `PRICING_SUPERSEDED` (the stated pricingId was replaced by a re-price),
+      `PRICING_ALREADY_ACCEPTED`, `PRICING_EXCEPTION_PENDING` (any concession on the deal still PENDING_L1 / PENDING_L2 — a
+      concession records no pricing row, so the guard is per deal).
+    - Per row (risk V109.18 `accepted_by` / `accepted_at`): a re-price is a new, unaccepted row. The write is a targeted
+      UPDATE of those two columns, so no figure moves. `audit.human("PRICING_ACCEPTED")`.
+  - **Credit proposal signed off** — decision-service `POST /api/decisions/{ref}/credit-proposal/sign-off {version?}`. A
+    named HUMAN signs off the latest version.
+    - X-Actor required (400). Person-only (403). The version's generator is 403 (maker ≠ checker).
+    - 409 `NO_CREDIT_PROPOSAL`, `PROPOSAL_SUPERSEDED`, `PROPOSAL_ALREADY_SIGNED_OFF`.
+    - Per version (decision V99.7.52 `signed_off_by` / `signed_off_at`, a targeted UPDATE): a re-generate is unsigned; the
+      document never changes. `audit.human("CREDIT_PROPOSAL_SIGNED_OFF")`.
+  - **Workflow** — catch-up fetchers, re-fetched from the owners: PRICING ← `PRICING_ACCEPTED` (`pricing:<id>`),
+    CREDIT_PROPOSAL ← `CREDIT_PROPOSAL_SIGNED_OFF` (`proposal:<ref>:v<n>`). They are attributedTo the human, completedBy
+    the SYSTEM recorder, HUMAN-only, and CREDIT_PROPOSAL also requires signer ≠ generator. The staleness rule applies
+    unchanged: a sign-off older than a REFER's re-arm is `STALE_EVIDENCE`. They are not new evidence-endpoint acts: like
+    RATING / SPREAD_CONFIRM, they close behind the next posted act (ROUTED / DECIDED) or the reconcile.
+  - **Not changed:** routing is not gated on either act (a new owner call if wanted); KYC_CDD; the catch-up defaults
+    (`OFF` shipped and compose, `NOT_RECORDED` on run-all.sh), which now decide only the gaps that remain.
+  - Screens: Pricing Lab *Accept price of record*; Credit Proposal *Sign off proposal*. Test: `e2e_pricing_proposal_acts`.
+  - **Defaults chosen in the build, for the owner to confirm:**
+    - the pricing-accept role set (RM, CREDIT_OFFICER);
+    - no role gate on the proposal sign-off (person-only + SoD, as specified);
+    - the per-deal pending-concession guard;
+    - accepting a below-hurdle price is allowed (it is recorded as `belowHurdle` in the audit detail).
 * **Withdrawal authority — DECIDED (owner, 2026-12-02) and BUILT.** "The deal's own RM can withdraw, but there has to
   be a reassign feature in case the RM is unavailable or has left the organisation."
   - `helix.origination.withdraw.owner-only` is now **ON by default**. Only the owning RM withdraws: counterparty-service's

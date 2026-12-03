@@ -715,9 +715,10 @@ Still open from the minors list: **3** (owner call on which seeded identities to
 | U4 suites / launchers / docs | `e2e_lifecycle_coherence` (§A-P; registered before `e2e_lifecycle_rekyc`), `e2e_lifecycle_migration` (both migrations over populated rows, synthetic and a copied data dir), rebased `e2e_deal_edit` §5a / `e2e_queue_truth` §3-§4 / `e2e_case_view`; `run-all.sh` exports `NOT_RECORDED` (ADMIN retired, P0-2c), compose takes the defaults; the four drivers no longer type a status. | none |
 
 **Still open after this round (named, not hidden):**
-* **D-L2** (owner call): unevidenced gated stages behind a later human act — `OFF` (shipped default, compose) leaves the
-  cursor at the first gap with no clock (`GAP_BEHIND_ACT`), so no compose deal shows an owner or stage SLA; `NOT_RECORDED`
-  (run-all.sh only) retires them `SKIPPED/NOT_RECORDED`. See ALIGNMENT-DECISIONS.
+* **D-L2** — DECIDED 2026-12-03 as option (d) and built: PRICING and CREDIT_PROPOSAL close on a named person's act (the
+  price of record accepted; the proposal signed off), re-fetched by the catch-up (`e2e_pricing_proposal_acts`). KYC_CDD is
+  unchanged. `OFF` (shipped default, compose) still leaves a deal missing one of its acts at the first gap
+  (`GAP_BEHIND_ACT`); `NOT_RECORDED` (run-all.sh only) still retires such gaps. See ALIGNMENT-DECISIONS.
 * **The RM-owner withdrawal check** and **the reconcile role** (owner calls; ALIGNMENT-DECISIONS).
 * **ADMIN mode retirement (P0-2c, ~70 lines in 5 suites, LIFECYCLE-PLAN §7.3)** — until then the test stack keeps a fenced
   typed-status door over any status not on a `LIFECYCLE` basis (basis-only by design, plan §2.4 gate 2); it can never relabel a derived status, and never leaves WITHDRAWN.
@@ -771,7 +772,8 @@ verifier tried to break the fix.
 pre-existing table byte-identical) instead of demanding a populated touched table.
 
 **Still open (named):**
-* **Owner calls** (now one flag each, defaults = shipped): D-L2 catch-up mode, the reconcile role (owner-only withdrawal was
+* **Owner calls** (now one flag each, defaults = shipped): the catch-up mode for the gaps D-L2 (d) leaves (KYC, an unaccepted
+  price, an unsigned proposal — D-L2 itself was decided 2026-12-03), the reconcile role (owner-only withdrawal was
   decided 2026-12-02 and is ON by default; the process-level Workflow Tracker *Withdraw case* followed on 2026-12-03, ON by
   default too, so no withdrawal door is left outside the owner rule), keeps-stale across an invalidate; and minor 3 (which
   seeded identities to declare SERVICE — data, not code).

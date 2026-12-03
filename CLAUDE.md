@@ -269,7 +269,11 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   evidenceRef}` is likewise SERVICE-only and RE-FETCHED from the owner (attributedTo the human, completedBy the SYSTEM
   recorder); the engine closes its own `STAGE_<key>` rows whenever it closes a stage (`ENGINE_STAGE_CLOSED`, beside
   the domain mirror's `SYSTEM_MIRROR`), so assert "closed on behalf of X" by either path. Catch-up is `OFF` by default
-  (`GAP_BEHIND_ACT`), `NOT_RECORDED` on run-all.sh only (D-L2 open). Neither reconcile accepts a status or evidence.
+  (`GAP_BEHIND_ACT`), `NOT_RECORDED` on run-all.sh only. D-L2 is DECIDED (2026-12-03, option (d)): PRICING closes on the
+  price of record ACCEPTED by a named RM / credit officer (risk `POST /api/risk/{ref}/pricing/accept`, `pricing-accept`) and
+  CREDIT_PROPOSAL on the latest proposal SIGNED OFF by someone other than its generator (decision
+  `POST /api/decisions/{ref}/credit-proposal/sign-off`), both re-fetched by the catch-up like RATING (`e2e_pricing_proposal_acts`);
+  KYC_CDD is unchanged and routing is not gated on either act. Neither reconcile accepts a status or evidence.
 - **SQL reserved words bite**: column names matching SQLite keywords (`primary`, `limit`)
   fail at DDL time. Use `@Column(name = "is_primary")` / `dept_limit` — the codebase already
   has both fixes; copy the pattern when adding new columns.
