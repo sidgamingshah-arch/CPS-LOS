@@ -109,7 +109,7 @@
     ],
     [
       "role-scope.ts",
-      "RM:               { groups: [GROUP_ORIGINATE], items: [\"commentary\", \"workflowtracker\"], landing: \"home\" },",
+      "RM:               { groups: [GROUP_ORIGINATE], items: [\"commentary\", \"workflowtracker\", \"assessment\"], landing: \"home\" },",
       "Proposal Commentary stays with the RM as an item (it left the always-in-scope set)"
     ],
     [

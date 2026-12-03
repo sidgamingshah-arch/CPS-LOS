@@ -108,15 +108,15 @@ t("STAGE_ORDER equals case-stages STAGES order", JSON.stringify(R.STAGE_ORDER) =
 t("stage labels agree between the two pure files", S.STAGES.every((x) => R.STAGE_LABELS[x.key] === x.label));
 const regKeys = REG.map((s) => s.key);
 const nonHub = regKeys.filter((k) => !S.isHubKey(k));
-t("the registry parses 76 screens + 5 hubs", nonHub.length === 76 && regKeys.length === 81, `${nonHub.length} + ${regKeys.length - nonHub.length}`);
+t("the registry parses 77 screens + 5 hubs", nonHub.length === 77 && regKeys.length === 82, `${nonHub.length} + ${regKeys.length - nonHub.length}`);
 t("every registry key appears in the registry exactly once", new Set(regKeys).size === regKeys.length);
 t("JOURNEY names exactly the registry keys (each once)", JSON.stringify([...regKeys].sort()) === JSON.stringify(Object.keys(S.JOURNEY).sort()),
   `missing ${regKeys.filter((k) => !(k in S.JOURNEY))} · extra ${Object.keys(S.JOURNEY).filter((k) => !regKeys.includes(k))}`);
 const count = (p) => nonHub.filter((k) => S.JOURNEY[k] === p).length;
-t("places: request 6 · evidence 10 · review 8 · release 8 · monitoring 7 · mywork 3 · modules 32 · shell 2",
-  [count("request"), count("evidence"), count("review"), count("release"), count("monitoring"), count("mywork"), count("modules"), count("shell")].join(",") === "6,10,8,8,7,3,32,2",
+t("places: request 6 · evidence 11 · review 8 · release 8 · monitoring 7 · mywork 3 · modules 32 · shell 2",
+  [count("request"), count("evidence"), count("review"), count("release"), count("monitoring"), count("mywork"), count("modules"), count("shell")].join(",") === "6,11,8,8,7,3,32,2",
   ["request", "evidence", "review", "release", "monitoring", "mywork", "modules", "shell"].map(count).join(","));
-t("39 stage-mapped keys", S.stageMappedKeys().length === 39, String(S.stageMappedKeys().length));
+t("40 stage-mapped keys", S.stageMappedKeys().length === 40, String(S.stageMappedKeys().length));
 t("CASE_GROUP is the literal \"Case\" and every hub sits in it", S.CASE_GROUP === "Case" && S.STAGES.every((x) => META[x.hubKey]?.group === "Case"));
 t("every hub maps to its own stage, context deal, scope Overview", S.STAGES.every((x) => S.JOURNEY[x.hubKey] === x.key && META[x.hubKey].context === "deal" && META[x.hubKey].scopeGroup === RS.GROUP_OVERVIEW));
 t("every stage tab's place is its stage (Deal Workspace case-wide, last)", S.STAGES.every((x) => x.tabs.every((tb) => (S.CASE_WIDE.has(tb.key) ? true : S.JOURNEY[tb.key] === x.key)) && x.tabs[x.tabs.length - 1].key === "workspace"));

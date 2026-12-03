@@ -102,7 +102,9 @@ export const FALLBACK: RoleWorkspaceMap = {
   // always-in-scope Overview set: a portfolio or compliance identity no longer meets a lone "Proposal Commentary").
   // The Workflow Tracker is an item for both: the deal's owning RM is the only person who may withdraw its workflow
   // (owner decision 2026-12-03), and the RM head reassigns an absent owner, so both must be able to open it.
-  RM:               { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker"], landing: "home" },
+  // Facility Assessment (Theme B1-B3) is an item for the RM too: a read of the assessed limits against what the RM
+  // proposed (the analyst runs it; a credit officer confirms it).
+  RM:               { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "assessment"], landing: "home" },
   RM_HEAD:          { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker"], landing: "home" },
   ANALYST:          { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
   // Disbursement & CPs (owner default, reversible — docs/CASE-NAV-PLAN.md §14 Q2): CREDIT_OPS holds

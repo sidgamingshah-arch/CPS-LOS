@@ -2063,8 +2063,25 @@ export const projections = {
       "POST", undefined, actor),
 };
 
+// ---- facility assessments (Theme B1–B3, risk-service AssessmentController) ----
+export const assessments = {
+  /** The version chain, oldest first. */
+  history: (ref: string) => call<any[]>(`/risk/api/assessments/${encodeURIComponent(ref)}`, "GET"),
+  /** The active pack's method per facility and why, each method's parameters, and why a run would be refused now. */
+  preview: (ref: string) => call<any>(`/risk/api/assessments/${encodeURIComponent(ref)}/preview`, "GET"),
+  /** The assessment of record (the latest CONFIRMED version); 404 when none is confirmed. */
+  ofRecord: (ref: string) => call<any>(`/risk/api/assessments/${encodeURIComponent(ref)}/of-record`, "GET"),
+  /** Run the engine: the active ASSESSMENT_METHOD pack, or with rerunOf the pack that version was pinned to.
+   *  409 SIMULATED_SPREAD / SPREAD_NOT_CONFIRMED / PROJECTIONS_REQUIRED / ASSESSMENT_CURRENCY_MISMATCH. */
+  run: (ref: string, body: { facilities?: Record<string, Record<string, unknown>>; rerunOf?: number; note?: string }, actor: string) =>
+    call<any>(`/risk/api/assessments/${encodeURIComponent(ref)}/run`, "POST", body, actor),
+  /** Confirm the latest DRAFT as the assessment of record — a person holding assessment-confirm, not its runner. */
+  confirm: (ref: string, versionNo: number, actor: string) =>
+    call<any>(`/risk/api/assessments/${encodeURIComponent(ref)}/versions/${versionNo}/confirm`, "POST", undefined, actor),
+};
+
 // ---- code values (the generic dropdown source of truth) ----
-export type CodeValue = { code: string; label: string; score?: number; sortOrder?: number; isDefault?: boolean };
+export type CodeValue ={ code: string; label: string; score?: number; sortOrder?: number; isDefault?: boolean };
 export type CodeValueSet = { domain: string; label: string; values: CodeValue[] };
 export const codeValues = {
   get: (domain: string) => call<CodeValueSet>(`/config/api/code-values/${domain}`, "GET"),

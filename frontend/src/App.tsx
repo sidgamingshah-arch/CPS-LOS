@@ -87,6 +87,7 @@ import CompanyRating from "./pages/CompanyRating";
 import ModelBuilder from "./pages/ModelBuilder";
 import FormulaBuilder from "./pages/FormulaBuilder";
 import Projections from "./pages/Projections";
+import Assessment from "./pages/Assessment";
 import Committee from "./pages/Committee";
 import Coi from "./pages/Coi";
 import DrawingPower from "./pages/DrawingPower";
@@ -139,6 +140,7 @@ const ROUTES: Record<string, () => React.ReactElement> = {
   ratingquestionnaire: () => <RatingQuestionnaire />,
   ratingmodifiers: () => <RatingModifiers />,
   projections: () => <Projections />,
+  assessment: () => <Assessment />,
   risknotes: () => <RiskNotes />,
   pricinglab: () => <PricingLab />,
   raroccase: () => <RarocCase />,

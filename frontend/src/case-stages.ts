@@ -58,7 +58,7 @@ export const STAGES: readonly StageDef[] = [
     key: "evidence", n: 2, label: "Evidence & appraisal", hubKey: "stage-evidence",
     tabs: [
       P("spreading"), P("docintel"), P("risklab"), P("pricinglab"),
-      Sx("ratingquestionnaire"), Sx("ratingmodifiers"), Sx("projections"), Sx("risknotes"), Sx("bankingasr"),
+      Sx("ratingquestionnaire"), Sx("ratingmodifiers"), Sx("projections"), Sx("assessment"), Sx("risknotes"), Sx("bankingasr"),
       Sx("sourcefeeds", { carry: "cp" }),
       WS,
     ],
@@ -93,7 +93,7 @@ export const STAGES: readonly StageDef[] = [
 export const STAGE_KEYS: readonly StageKey[] = STAGES.map((s) => s.key);
 
 /**
- * The journey place of every registry key (75) and every hub (5). Binding (contract §12.1): a new
+ * The journey place of every registry key (76) and every hub (5). Binding (contract §12.1): a new
  * routed screen declares its place here, or lint `journey-place` fails.
  */
 export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
@@ -102,7 +102,8 @@ export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
   syndication: "request", syndicationim: "request", workspace: "request",
   // ---- 2 Evidence & appraisal
   spreading: "evidence", docintel: "evidence", risklab: "evidence", pricinglab: "evidence",
-  ratingquestionnaire: "evidence", ratingmodifiers: "evidence", projections: "evidence", risknotes: "evidence",
+  ratingquestionnaire: "evidence", ratingmodifiers: "evidence", projections: "evidence", assessment: "evidence",
+  risknotes: "evidence",
   bankingasr: "evidence", sourcefeeds: "evidence",
   // ---- 3 Review & sanction
   cockpit: "review", committee: "review", creditproposal: "review", commentary: "review",
