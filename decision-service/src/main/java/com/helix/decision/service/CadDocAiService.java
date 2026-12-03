@@ -430,7 +430,9 @@ public class CadDocAiService {
                 + "administration (capability=cad-doc-ai). Compare a CLAIMED signatory name against the on-file "
                 + "SPECIMEN name and give a one-sentence rationale for whether they plausibly denote the same person. "
                 + "You do NOT decide document compliance and you never invent a name. Reply with only the sentence.";
-        String user = "Claimed signatory: " + claimed + "\nSpecimen on file: " + specimen;
+        // C1: both names are document words — one plain, fence-neutral line each.
+        String user = "Claimed signatory: " + com.helix.common.llm.PromptFence.plain(claimed, 200)
+                + "\nSpecimen on file: " + com.helix.common.llm.PromptFence.plain(specimen, 200);
         LlmResult r = safeComplete(LlmRequest.of(CAP, system, user, v.getApplicationRef()));
         if (r.usable()) {
             findings.add("AI second opinion: " + clamp(r.text().strip(), 200));
@@ -458,7 +460,8 @@ public class CadDocAiService {
                 + "present in the document text and return ONLY a JSON object mapping the field key to the extracted "
                 + "value (omit a field entirely if it is not present). Never invent a value. Field keys: "
                 + String.join(", ", stillMissing) + ".";
-        String user = "Document text:\n" + text;
+        // C1: the title / property document is untrusted — fenced.
+        String user = "Document text:\n" + com.helix.common.llm.PromptFence.document("title / property document", text);
         LlmResult r = safeComplete(LlmRequest.of(CAP, system, user, v.getApplicationRef()));
         if (!r.usable()) {
             return;

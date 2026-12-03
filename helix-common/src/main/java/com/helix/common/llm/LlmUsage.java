@@ -57,6 +57,19 @@ public class LlmUsage {
     @Column(length = 200)
     private String error;
 
+    /**
+     * What the boundary made of the call (Theme C1–C3): {@code ANSWERED}, {@code ABSTAINED} (the model answered
+     * with the abstention protocol — a safe outcome, never a figure), {@code QUARANTINED} (the answer was
+     * withheld), {@code EGRESS_REFUSED} (the host is not approved; nothing was sent), {@code FAILED},
+     * {@code NOT_CONFIGURED}. Null on a row written before the column existed.
+     */
+    @Column(length = 24)
+    private String outcome;
+
+    /** {@link LlmSafety#ledgerFlags()}: injection signals in / out, abstention, egress; null when none. */
+    @Column(length = 200)
+    private String safetyFlags;
+
     @CreationTimestamp
     @Column(updatable = false)
     private Instant occurredAt;
@@ -87,6 +100,10 @@ public class LlmUsage {
     public void setLatencyMs(long latencyMs) { this.latencyMs = latencyMs; }
     public String getError() { return error; }
     public void setError(String error) { this.error = error; }
+    public String getOutcome() { return outcome; }
+    public void setOutcome(String outcome) { this.outcome = outcome; }
+    public String getSafetyFlags() { return safetyFlags; }
+    public void setSafetyFlags(String safetyFlags) { this.safetyFlags = safetyFlags; }
     public Instant getOccurredAt() { return occurredAt; }
     public void setOccurredAt(Instant occurredAt) { this.occurredAt = occurredAt; }
 }

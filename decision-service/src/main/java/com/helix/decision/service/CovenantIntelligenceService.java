@@ -3,9 +3,13 @@ package com.helix.decision.service;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.audit.AuditService;
+import com.helix.common.llm.Abstention;
 import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
 import com.helix.common.llm.LlmResult;
+import com.helix.common.llm.LlmSafety;
+import com.helix.common.llm.PromptFence;
+import com.helix.common.llm.PromptSafety;
 import com.helix.common.web.ApiException;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.CreditInputsDto;
@@ -93,6 +97,10 @@ public class CovenantIntelligenceService {
             .sorted((a, b) -> Integer.compare(b.text().length(), a.text().length()))
             .toList();
 
+    /** Words that name a financial measure a covenant tests (C3 policy abstention: a covenant-like clause). */
+    private static final Pattern COVENANT_MEASURE = Pattern.compile(
+            "\\b(?:ratio|cover|coverage|margin|loan[- ]to[- ]value|ltv|liquidity|covenant|maintain(?:ed)?)\\b");
+
     private static final Pattern NUMBER = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*(%|percent|per cent|x|times)?",
             Pattern.CASE_INSENSITIVE);
 
@@ -140,7 +148,8 @@ public class CovenantIntelligenceService {
         // confirmExtraction (that gate, and the authoritative covenant it materialises, are unchanged).
         // On provider 'none', unparseable output, or no mappable candidate we run the deterministic
         // parser, byte-identical to today.
-        LlmExtractResult llmResult = llmExtract(reference, text);
+        LlmSafety[] observed = new LlmSafety[1];
+        LlmExtractResult llmResult = llmExtract(reference, text, observed);
         boolean llmDrafted = llmResult != null;
         List<CovenantExtraction> candidates = new ArrayList<>();
         if (llmDrafted) {
@@ -148,21 +157,42 @@ public class CovenantIntelligenceService {
         } else {
             for (String chunk : splitClauses(text)) {
                 CovenantExtraction e = parseClause(reference, chunk);
+                if (e == null) {
+                    // C3 POLICY_BLOCK: a clause that reads as a financial covenant but names no metric in the
+                    // governed taxonomy is not guessed onto one — it is recorded as a stated abstention.
+                    e = policyAbstention(reference, chunk, null);
+                }
                 if (e != null) {
                     candidates.add(e);
                 }
             }
         }
+        // C3 CONFLICTING_EVIDENCE: the same metric stated with different tests is never two confirmable
+        // candidates (a reviewer would pick one by accident) — it is one stated abstention naming both.
+        candidates = resolveConflicts(reference, candidates);
+        LlmSafety safety = observed[0];
         List<CovenantExtraction> out = new ArrayList<>();
+        int abstained = 0;
         for (CovenantExtraction e : candidates) {
+            List<Abstention> own = new ArrayList<>();
+            Object a = e.getPromptSafety() == null ? null : e.getPromptSafety().get("abstention");
+            Abstention mine = Abstention.fromMap(a);
+            if (mine != null) own.add(mine);
+            e.setPromptSafety(LlmSafety.block(safety, own));
+            if ("ABSTAINED".equals(e.getStatus())) abstained++;
             out.add(extractions.save(e));
         }
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("candidates", out.size());
+        detail.put("abstained", abstained);
         detail.put("advisory", true);
         if (llmDrafted) {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmResult.model());
+        }
+        Map<String, Object> ps = LlmSafety.block(safety, List.of());
+        if (ps != null) {
+            detail.put("promptSafety", ps);
         }
         // ATTRIBUTION: AI only when llmExtract actually returned model-proposed candidates on THIS
         // run. On the shipped default (provider 'none') llmExtract returns null and every candidate
@@ -181,7 +211,7 @@ public class CovenantIntelligenceService {
      * caller keeps the deterministic parser (fail-soft, byte-identical default). Writes no live covenant
      * and no authoritative figure.
      */
-    private LlmExtractResult llmExtract(String reference, String text) {
+    private LlmExtractResult llmExtract(String reference, String text, LlmSafety[] observed) {
         String system = "You are an ADVISORY covenant-extraction assistant for wholesale-credit proposals "
                 + "(capability=covenant-extract). Read the credit-proposal free text and identify each financial "
                 + "covenant. Return ONLY a JSON object of the form {\"covenants\": [{\"metric\": ..., \"operator\": ..., "
@@ -189,8 +219,10 @@ public class CovenantIntelligenceService {
                 + "NET_LEVERAGE, INTEREST_COVERAGE, CURRENT_RATIO, GEARING, EBITDA_MARGIN, NET_WORTH; operator one of "
                 + ">=, <=, >, <, ==. Every value is a SUGGESTION a named human will confirm — quote figures from the "
                 + "text and never invent a threshold that is not present. Return ONLY a JSON object.";
-        String user = "Credit-proposal free text:\n" + (text == null ? "" : text);
+        // C1: the free text is untrusted — fenced as a document it cannot break out of.
+        String user = "Credit-proposal free text:\n" + PromptFence.document("credit-proposal free text", text);
         LlmResult r = safeComplete(LlmRequest.of("covenant-extract", system, user, reference));
+        observed[0] = r.configured() || r.error() != null ? r.safetyOrNone() : null;
         if (!r.usable()) {
             return null;
         }
@@ -200,20 +232,157 @@ public class CovenantIntelligenceService {
         }
         List<Map<String, Object>> items = jsonItems(obj, "covenants");
         List<CovenantExtraction> out = new ArrayList<>();
+        List<CovenantExtraction> unmapped = new ArrayList<>();
         for (Map<String, Object> it : items) {
-            CovenantExtraction e = fromLlmCandidate(reference, it, r.model());
+            CovenantExtraction e = fromLlmCandidate(reference, it, r.model(), text);
             if (e != null) {
                 out.add(e);
+            } else if (str(it.get("metric")) != null) {
+                // C3 POLICY_BLOCK: a metric the model named that is not in the governed taxonomy.
+                CovenantExtraction p = policyAbstention(reference, str(it.get("sourceText")), str(it.get("metric")));
+                if (p != null) {
+                    p.setExtractedBy("ai:covenant-extraction");
+                    unmapped.add(p);
+                }
             }
         }
         if (out.isEmpty()) {
             return null;   // nothing mappable → deterministic fallback
         }
+        out.addAll(unmapped);
         return new LlmExtractResult(out, r.model());
     }
 
+    /**
+     * C3 POLICY_BLOCK: a stated abstention for a clause that reads as a financial covenant (a comparator and a
+     * number) whose measure is not in the governed taxonomy — or a metric a model named that is not in it. It is
+     * an ABSTAINED row with no metric, operator or threshold: the confirm gate refuses it (409), so nothing is
+     * guessed onto a metric the bank never defined. Null when the clause does not read as a covenant at all.
+     */
+    private CovenantExtraction policyAbstention(String reference, String clause, String namedMetric) {
+        String chunk = clause == null ? "" : clause.trim();
+        if (namedMetric == null) {
+            String lower = chunk.toLowerCase();
+            // A comparator, a number, and a word that names a financial MEASURE (not just "shall draw up to …").
+            boolean covenantLike = detectOperator(lower) != null
+                    && NUMBER.matcher(chunk).find()
+                    && COVENANT_MEASURE.matcher(lower).find();
+            if (!covenantLike) {
+                return null;
+            }
+        }
+        String taxonomy = METRICS.stream().map(MetricDef::metric).collect(java.util.stream.Collectors.joining(", "));
+        String what = namedMetric == null ? "This clause reads as a financial covenant" : "The model named metric '"
+                + clampLabel(namedMetric) + "'";
+        Abstention a = Abstention.policy(what + ", but its measure is not in the governed covenant taxonomy ("
+                + taxonomy + ") — it is not extracted onto one; a human defines it on the covenant master",
+                chunk.isEmpty() ? List.of() : List.of(chunk.length() > 300 ? chunk.substring(0, 300) : chunk));
+        CovenantExtraction e = new CovenantExtraction();
+        e.setApplicationReference(reference);
+        e.setSourceText(chunk.isEmpty() ? "(no clause text)" : chunk);
+        e.setCovenantType(null);
+        e.setMetric(null);
+        e.setReportedLabel(namedMetric == null ? null : clampLabel(namedMetric));
+        e.setOperator(null);
+        e.setThreshold(null);
+        e.setTestFrequency(null);
+        e.setBreachSeverity(null);
+        e.setConfidence(0.0);
+        e.setSignals(List.of());
+        e.setGaps(List.of("ABSTAINED(" + a.kind() + "): " + a.reason()));
+        e.setStatus("ABSTAINED");
+        e.setExtractedBy("engine:covenant-extraction");
+        Map<String, Object> ps = new LinkedHashMap<>();
+        ps.put("abstention", a.toMap());
+        e.setPromptSafety(ps);
+        return e;
+    }
+
+    /**
+     * C3 CONFLICTING_EVIDENCE: candidates for the same metric whose tests differ (operator or threshold) are
+     * replaced by ONE ABSTAINED row that names every conflicting clause and carries no threshold — never two
+     * confirmable candidates a reviewer could pick between by accident. Other candidates pass unchanged.
+     */
+    private List<CovenantExtraction> resolveConflicts(String reference, List<CovenantExtraction> in) {
+        Map<String, List<CovenantExtraction>> byMetric = new LinkedHashMap<>();
+        for (CovenantExtraction e : in) {
+            if ("DRAFT".equals(e.getStatus()) && e.getMetric() != null) {
+                byMetric.computeIfAbsent(e.getMetric(), k -> new ArrayList<>()).add(e);
+            }
+        }
+        List<CovenantExtraction> out = new ArrayList<>();
+        java.util.Set<String> resolved = new java.util.HashSet<>();
+        for (CovenantExtraction e : in) {
+            List<CovenantExtraction> group = e.getMetric() == null || !"DRAFT".equals(e.getStatus())
+                    ? null : byMetric.get(e.getMetric());
+            if (group == null || group.size() < 2 || !conflicting(group)) {
+                out.add(e);
+                continue;
+            }
+            if (!resolved.add(e.getMetric())) {
+                continue;   // the group's abstention is already in `out`
+            }
+            List<String> stated = new ArrayList<>();
+            List<String> clauses = new ArrayList<>();
+            for (CovenantExtraction g : group) {
+                stated.add(g.getOperator() + " " + (g.getThreshold() == null ? "(no threshold)" : fmt(g.getThreshold())));
+                clauses.add(g.getSourceText());
+            }
+            Abstention a = Abstention.conflict(e.getMetric() + " is stated with conflicting tests ("
+                    + String.join(" vs ", stated) + ") — no threshold is suggested; a human decides which applies",
+                    clauses);
+            CovenantExtraction c = new CovenantExtraction();
+            c.setApplicationReference(reference);
+            c.setSourceText(String.join(" | ", clauses));
+            c.setCovenantType(e.getCovenantType());
+            c.setMetric(e.getMetric());
+            c.setReportedLabel(e.getReportedLabel());
+            c.setOperator(null);
+            c.setThreshold(null);
+            c.setTestFrequency(null);
+            c.setBreachSeverity(e.getBreachSeverity());
+            c.setConfidence(0.0);
+            c.setSignals(List.of("conflicting statements of " + e.getMetric() + ": " + String.join(" vs ", stated)));
+            c.setGaps(List.of("ABSTAINED(" + a.kind() + "): " + a.reason()));
+            c.setStatus("ABSTAINED");
+            c.setExtractedBy(e.getExtractedBy());
+            Map<String, Object> ps = new LinkedHashMap<>();
+            ps.put("abstention", a.toMap());
+            c.setPromptSafety(ps);
+            out.add(c);
+        }
+        return out;
+    }
+
+    private static boolean conflicting(List<CovenantExtraction> group) {
+        java.util.Set<String> tests = new java.util.HashSet<>();
+        for (CovenantExtraction g : group) {
+            tests.add(g.getOperator() + "|" + (g.getThreshold() == null ? "-" : fmt(g.getThreshold())));
+        }
+        return tests.size() > 1;
+    }
+
+    private static String fmt(Double d) {
+        return d == null ? "-" : java.math.BigDecimal.valueOf(d).stripTrailingZeros().toPlainString();
+    }
+
+    /**
+     * C3: is a threshold the model suggested actually stated in the text? A ratio as written (1.40x → 1.4) or a
+     * percentage as written (15% → 0.15) grounds it; a number the text never states is a GUESS.
+     */
+    private static boolean thresholdGrounded(Double threshold, String text) {
+        if (threshold == null) {
+            return true;
+        }
+        if (PromptSafety.numberGrounded(threshold, text)) {
+            return true;
+        }
+        java.math.BigDecimal pct = java.math.BigDecimal.valueOf(threshold).multiply(java.math.BigDecimal.valueOf(100));
+        return PromptSafety.numberGrounded(pct, text);
+    }
+
     /** Map one validated LLM candidate to a DRAFT extraction; returns null when the metric is unmappable. */
-    private CovenantExtraction fromLlmCandidate(String reference, Map<String, Object> it, String model) {
+    private CovenantExtraction fromLlmCandidate(String reference, Map<String, Object> it, String model, String text) {
         MetricDef def = resolveMetric(str(it.get("metric")));
         if (def == null) {
             return null;
@@ -231,9 +400,15 @@ public class CovenantIntelligenceService {
             signals.add("operator → '" + operator + "'");
         }
 
-        Double threshold = toNumber(it.get("threshold"));
+        Double threshold = PromptSafety.isNotProvided(it.get("threshold")) ? null : toNumber(it.get("threshold"));
         if (threshold == null) {
             gaps.add("no numeric threshold suggested");
+        } else if (!thresholdGrounded(threshold, text)) {
+            // C3: never a guess — a threshold the text does not state is withheld, and the reviewer must supply
+            // one at confirm (the gate refuses a null threshold).
+            gaps.add("ABSTAINED(" + Abstention.MISSING_INFORMATION + "): the model suggested a threshold of "
+                    + fmt(threshold) + ", which the text does not state — withheld; a human supplies the threshold");
+            threshold = null;
         } else {
             signals.add("suggested threshold " + threshold);
         }
@@ -503,7 +678,8 @@ public class CovenantIntelligenceService {
                 + "metric is one of DSCR, NET_LEVERAGE, INTEREST_COVERAGE, CURRENT_RATIO, GEARING, EBITDA_MARGIN, "
                 + "NET_WORTH; reportedStatus is one of COMPLIED, NOT_COMPLIED, UNKNOWN. Extract only what the borrower "
                 + "stated — never invent a value and never compute or judge compliance yourself. Return ONLY a JSON object.";
-        String user = "Compliance certificate text:\n" + (text == null ? "" : text);
+        // C1: the borrower's certificate is untrusted — fenced as a document it cannot break out of.
+        String user = "Compliance certificate text:\n" + PromptFence.document("borrower compliance certificate", text);
         LlmResult r = safeComplete(LlmRequest.of("covenant-certificate", system, user, subjectRef));
         if (!r.usable()) {
             return null;

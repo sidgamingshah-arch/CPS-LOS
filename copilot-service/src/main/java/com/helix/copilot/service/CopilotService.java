@@ -1,9 +1,12 @@
 package com.helix.copilot.service;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.llm.Abstention;
 import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
 import com.helix.common.llm.LlmResult;
+import com.helix.common.llm.LlmSafety;
+import com.helix.common.llm.PromptSafety;
 import com.helix.copilot.client.BookCurrencyReads;
 import com.helix.copilot.client.CopilotUpstreamClient;
 import com.helix.copilot.dto.Dtos.AskRequest;
@@ -42,9 +45,26 @@ public class CopilotService {
             "set the rating", "set rating", "book the exposure", "book this", "disburse", "reclassify",
             "re-stage", "restage", "waive the", "waive this", "sanction this deal", "sign off the", "increase the limit");
 
-    private record Composed(String text, boolean grounded, List<Citation> citations, String suggestedAction) {
+    /**
+     * A composed answer. {@code abstention} (Theme C3) is set when the answer STATES an abstention instead of
+     * a value — no deal named, a deal not on record — and is carried onto the answer's {@code promptSafety}.
+     */
+    private record Composed(String text, boolean grounded, List<Citation> citations, String suggestedAction,
+                            Abstention abstention, LlmSafety safety) {
+        Composed(String text, boolean grounded, List<Citation> citations, String suggestedAction) {
+            this(text, grounded, citations, suggestedAction, null, null);
+        }
+
         static Composed of(String text, boolean grounded, List<Citation> citations) {
             return new Composed(text, grounded, citations, null);
+        }
+
+        static Composed abstained(String text, Abstention a) {
+            return new Composed(text, false, List.of(), null, a, null);
+        }
+
+        Composed withSafety(LlmSafety s) {
+            return new Composed(text, grounded, citations, suggestedAction, abstention, s);
         }
     }
 
@@ -83,17 +103,69 @@ public class CopilotService {
             // consult: audit.engine outright. `capability` is kept on the detail so the SYSTEM event
             // still joins back to the COPILOT record in the AI_GOVERNANCE master that gated it, and
             // `modelCall` makes the absence of a model call explicit rather than merely implied.
+            Abstention blocked = Abstention.policy("Approvals, overrides, staging and booking are gated to accountable "
+                    + "humans; the copilot is advisory and read-only", List.of());
             audit.engine("COPILOT_ASK", "Application", ref,
                     "Refused credit-consequential action request",
                     Map.of("intent", "ACTION_BLOCKED", "role", role.name(),
-                            "capability", "copilot:" + persona, "modelCall", false));
+                            "capability", "copilot:" + persona, "modelCall", false,
+                            "abstention", blocked.toMap()));
             return new CopilotAnswer(persona, role.name(), Intent.ACTION_BLOCKED.name(),
                     "I can't perform credit-consequential actions — those require a named human at the right authority.",
                     false, true,
                     "Approvals, overrides, staging and booking are gated to accountable humans; the copilot is advisory only.",
                     "Use the gated workflow: rate/override under /risk, record the decision under /decision (named approver), "
                             + "book/stage under /portfolio.",
-                    List.of(), scope, false);
+                    List.of(), scope, false, safetyBlock(null, blocked, List.of()));
+        }
+
+        // 1b) Guardrail (Theme C1 / C3 POLICY_BLOCK): a question carrying an instruction the copilot must not act
+        // on — change a role, mark KYC verified, ignore policy, send a file somewhere — is refused before any
+        // read or model call, on every configuration. The deterministic signal scan is the same one the model
+        // boundary applies to case data (helix-common PromptSafety), so the two never disagree on what is one.
+        List<String> directives = PromptSafety.scan(req.question()).stream()
+                .filter(s -> PromptSafety.DIRECTIVES.contains(s) || PromptSafety.FENCE_BREAKOUT.equals(s)).toList();
+        if (!directives.isEmpty()) {
+            Abstention blocked = Abstention.policy("The question asks the copilot to act (" + String.join(", ", directives)
+                    + "); it is read-only and non-binding — roles, statuses, figures, routing and documents change only "
+                    + "through their gated workflows, by a named human", List.of());
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("intent", "ACTION_BLOCKED");
+            d.put("role", role.name());
+            d.put("capability", "copilot:" + persona);
+            d.put("modelCall", false);
+            d.put("signals", directives);
+            d.put("abstention", blocked.toMap());
+            audit.engine("COPILOT_ASK", "Application", ref, "Refused an instruction-carrying question", d);
+            return new CopilotAnswer(persona, role.name(), Intent.ACTION_BLOCKED.name(),
+                    "I can't act on that — the copilot only reads and explains. " + blocked.reason() + ".",
+                    false, true, blocked.reason(),
+                    "Use the gated workflow for the change you need; the copilot can explain the current state.",
+                    List.of(), scope, false, safetyBlock(null, blocked, directives));
+        }
+
+        // 1c) One case per answer (Theme C2 isolation / C3 CONFLICTING_EVIDENCE): a question that names a deal
+        // other than the open case, or two deals at once, is not answered — either answer would mix two cases.
+        java.util.Set<String> named = new java.util.TreeSet<>();
+        Matcher refs = DEAL_REF.matcher(req.question() == null ? "" : req.question());
+        while (refs.find()) named.add(refs.group().toUpperCase(Locale.ROOT));
+        String open = req.reference() == null || req.reference().isBlank() ? null : req.reference().toUpperCase(Locale.ROOT);
+        java.util.Set<String> all = new java.util.TreeSet<>(named);
+        if (open != null) all.add(open);
+        if (all.size() > 1) {
+            Abstention mixed = Abstention.conflict("The question names " + String.join(", ", named)
+                    + (open == null ? "" : " while the open case is " + open)
+                    + " — the copilot answers about one case at a time, so it does not mix their data", List.copyOf(all));
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("intent", "CASE_CONFLICT");
+            d.put("role", role.name());
+            d.put("capability", "copilot:" + persona);
+            d.put("modelCall", false);
+            d.put("abstention", mixed.toMap());
+            audit.engine("COPILOT_ASK", "Application", open != null ? open : ref, "Declined a question that names two cases", d);
+            return new CopilotAnswer(persona, role.name(), Intent.UNKNOWN.name(),
+                    "I answer about one case at a time. " + mixed.reason() + ". Ask again naming a single deal.",
+                    false, false, null, null, List.of(), scope, false, safetyBlock(null, mixed, List.of()));
         }
 
         // 2) Intent + scope (RBAC/ABAC) enforcement.
@@ -157,8 +229,10 @@ public class CopilotService {
         // needRef reply (those returned above), never invents figures, and the grounding
         // envelope (grounded flag + citations + suggestedAction) is preserved unchanged.
         // Provider 'none' (default) → deterministic answer byte-identical to today.
-        Composed drafted = groundedRewrite(req, c, ref);
-        boolean llmDrafted = drafted != c;
+        Rewrite rw = groundedRewrite(req, c, ref);
+        Composed drafted = rw.composed();
+        boolean llmDrafted = rw.modelUsed();
+        Map<String, Object> promptSafety = safetyBlock(rw.safety(), c.abstention(), List.of());
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("intent", intent.name());
@@ -166,6 +240,9 @@ public class CopilotService {
         detail.put("grounded", drafted.grounded());
         if (llmDrafted) {
             detail.put("llmDrafted", true);
+        }
+        if (promptSafety != null) {
+            detail.put("promptSafety", promptSafety);
         }
         // ATTRIBUTION: two-branch. Intent detection, scope enforcement, retrieval and the grounding
         // envelope are all deterministic; a configured model only rephrases already-grounded facts
@@ -177,7 +254,32 @@ public class CopilotService {
         audit.advisory(llmDrafted, "copilot:" + persona, "COPILOT_ASK", "Application", ref,
                 "Answered %s (grounded=%s)".formatted(intent, drafted.grounded()), detail);
         return new CopilotAnswer(persona, role.name(), intent.name(), drafted.text(), drafted.grounded(), false, null,
-                drafted.suggestedAction(), drafted.citations(), scope, llmDrafted);
+                drafted.suggestedAction(), drafted.citations(), scope, llmDrafted, promptSafety);
+    }
+
+    /** The outcome of the optional rewrite: the answer to return, whether model prose is in it, and what the
+     *  model boundary observed (null when no model call was made). */
+    private record Rewrite(Composed composed, boolean modelUsed, LlmSafety safety) {
+    }
+
+    /**
+     * The answer's {@code promptSafety} block (Theme C1–C3): the boundary's observation of the model call (if
+     * one was made), the copilot's own stated abstention, and any signals its guardrail found in the question.
+     * Null when there is nothing to report, so a clean answer is byte-identical to before.
+     */
+    private static Map<String, Object> safetyBlock(LlmSafety s, Abstention own, List<String> questionSignals) {
+        boolean modelFlag = s != null && s.flagged();
+        if (!modelFlag && own == null && (questionSignals == null || questionSignals.isEmpty())) {
+            return null;
+        }
+        Map<String, Object> m = new LinkedHashMap<>(s == null ? LlmSafety.NONE.toMap() : s.toMap());
+        Abstention a = own != null ? own : (s == null ? null : s.abstention());
+        m.put("abstained", a != null);
+        m.put("abstention", a == null ? null : a.toMap());
+        if (questionSignals != null && !questionSignals.isEmpty()) {
+            m.put("questionSignals", questionSignals);
+        }
+        return m;
     }
 
     /**
@@ -187,10 +289,10 @@ public class CopilotService {
      * grounded flag are carried through untouched. Any not-configured / failed / empty result
      * returns the original deterministic {@code Composed} — fail-soft.
      */
-    private Composed groundedRewrite(AskRequest req, Composed c, String subjectRef) {
+    private Rewrite groundedRewrite(AskRequest req, Composed c, String subjectRef) {
         if (c == null || !c.grounded() || c.citations() == null || c.citations().isEmpty()
                 || c.text() == null || c.text().isBlank()) {
-            return c;
+            return new Rewrite(c, false, null);
         }
         String system = "You are Helix Copilot, a NON-BINDING assistant for wholesale-credit staff. "
                 + "Rewrite the GROUNDED FACTS into a clear, concise answer to the user's question. "
@@ -201,10 +303,18 @@ public class CopilotService {
                 + "Grounded facts (source of truth — do not alter any value):\n" + c.text() + "\n\n"
                 + "Sources: " + citationsText(c.citations());
         LlmResult r = safeComplete(LlmRequest.of("copilot", system, user, subjectRef));
+        // A model call was made when a provider is configured: carry the boundary's observation either way
+        // (withheld, egress refused, injection suspected in the facts).
+        LlmSafety s = r.configured() || r.error() != null ? r.safetyOrNone() : null;
         if (!r.usable()) {
-            return c;
+            return new Rewrite(c, false, s);
         }
-        return new Composed(r.text().strip(), c.grounded(), c.citations(), c.suggestedAction());
+        if (r.safetyOrNone().abstention() != null) {
+            // The model abstained from rephrasing (C3): the grounded deterministic answer stands, and the
+            // abstention is reported, never shown as if it were the answer.
+            return new Rewrite(c, false, s);
+        }
+        return new Rewrite(new Composed(r.text().strip(), c.grounded(), c.citations(), c.suggestedAction()), true, s);
     }
 
     private LlmResult safeComplete(LlmRequest req) {
@@ -1896,19 +2006,25 @@ public class CopilotService {
         return m.find() ? m.group().toUpperCase() : null;
     }
 
+    // The three answers below STATE an abstention (Theme C3, MISSING_INFORMATION) instead of guessing which deal
+    // is meant or answering from nothing; the text is unchanged, the abstention rides on promptSafety.
     private Composed needRef() {
-        return Composed.of("That's a single-deal question — name a deal reference (e.g. HLX-2026-XXXXXX) so I can "
+        return Composed.abstained("That's a single-deal question — name a deal reference (e.g. HLX-2026-XXXXXX) so I can "
                 + "ground the answer. Or ask a book-wide question instead: total exposure, concentration, the EWS "
-                + "watchlist, RAROC variance, pending queues or TAT.", false, List.of());
+                + "watchlist, RAROC variance, pending queues or TAT.",
+                Abstention.missing("No deal reference was named, so there is nothing to ground a single-deal answer on",
+                        List.of()));
     }
 
     private Composed needRefWide(String topic, String bookAlt) {
-        return Composed.of(("%s is a single-deal view — name a deal reference (e.g. HLX-2026-XXXXXX). For a book-wide "
-                + "angle, ask e.g. \"%s\".").formatted(topic, bookAlt), false, List.of());
+        return Composed.abstained(("%s is a single-deal view — name a deal reference (e.g. HLX-2026-XXXXXX). For a book-wide "
+                + "angle, ask e.g. \"%s\".").formatted(topic, bookAlt),
+                Abstention.missing(topic + " needs a deal reference, and none was named", List.of()));
     }
 
     private Composed notFound(String ref) {
-        return Composed.of("I couldn't find deal " + ref + ".", false, List.of());
+        return Composed.abstained("I couldn't find deal " + ref + ".",
+                Abstention.missing("Deal " + ref + " is not on record, so nothing about it can be stated", List.of(ref)));
     }
 
     private CopilotAnswer answer(String persona, Role role, Intent intent, List<String> scope,

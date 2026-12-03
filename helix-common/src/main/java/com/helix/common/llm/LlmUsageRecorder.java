@@ -38,6 +38,8 @@ public class LlmUsageRecorder {
                 u.setConfigured(result.configured());
                 u.setSuccess(result.usable());
                 u.setError(trim(result.error()));
+                u.setOutcome(outcome(result));
+                u.setSafetyFlags(result.safetyOrNone().ledgerFlags());
                 LlmResult.TokenUsage t = result.usage();
                 if (t != null) {
                     u.setPromptTokens(t.promptTokens());
@@ -50,6 +52,16 @@ public class LlmUsageRecorder {
             log.warn("LLM usage logging failed (capability={}): {}",
                     request == null ? "?" : request.capability(), e.getMessage());
         }
+    }
+
+    /** The ledger's outcome for a result (see {@link LlmUsage#getOutcome()}). */
+    static String outcome(LlmResult r) {
+        LlmSafety s = r.safetyOrNone();
+        if (s.egressRefused()) return "EGRESS_REFUSED";
+        if (s.quarantined()) return "QUARANTINED";
+        if (r.usable()) return s.abstention() != null ? "ABSTAINED" : "ANSWERED";
+        if (!r.configured() && r.error() == null) return "NOT_CONFIGURED";
+        return "FAILED";
     }
 
     private static String trim(String s) {

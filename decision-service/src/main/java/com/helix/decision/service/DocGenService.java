@@ -392,7 +392,9 @@ public class DocGenService {
                 + "term exactly as given and never invent, add or remove an obligation or a figure. This is an "
                 + "advisory suggestion inside a DRAFT document that a named human must confirm. Reply with only the "
                 + "revised clause text.";
-        String user = "Clause title: " + (title == null ? "" : title) + "\nClause text to polish:\n" + text;
+        // C1: the analyst's clause is data to polish, never an instruction — fenced.
+        String user = "Clause title: " + com.helix.common.llm.PromptFence.plain(title == null ? "" : title, 200)
+                + "\nClause text to polish:\n" + com.helix.common.llm.PromptFence.document("clause text", text);
         return safeComplete(LlmRequest.of("docgen-clause", system, user, subjectRef));
     }
 

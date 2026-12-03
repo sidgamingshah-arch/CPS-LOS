@@ -3,9 +3,13 @@ package com.helix.origination.service;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.audit.AuditService;
+import com.helix.common.llm.Abstention;
 import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
 import com.helix.common.llm.LlmResult;
+import com.helix.common.llm.LlmSafety;
+import com.helix.common.llm.PromptFence;
+import com.helix.common.llm.PromptSafety;
 import com.helix.common.web.ApiException;
 import com.helix.origination.dto.DocIntelDtos.DocCheckFinding;
 import com.helix.origination.dto.DocIntelDtos.DocCheckResponse;
@@ -148,6 +152,8 @@ public class DocIntelligenceService {
         boolean aiEnabled = safeEnabled();
         String aiStatus;
         String aiNote;
+        LlmSafety modelSafety = lo == null || lo.result() == null ? null
+                : (lo.result().configured() || lo.result().error() != null ? lo.result().safetyOrNone() : null);
         if (!aiEnabled) {
             aiStatus = "DISABLED";
             aiNote = "LLM not configured";
@@ -157,10 +163,37 @@ public class DocIntelligenceService {
         } else if (!hasText) {
             aiStatus = "UNAVAILABLE";
             aiNote = "No source text — the model is not asked to draft from a file name";
+        } else if (modelSafety != null && modelSafety.quarantined()) {
+            // C1: the model's answer carried instruction-like content and was withheld at the boundary.
+            aiStatus = "WITHHELD";
+            aiNote = "Model answer withheld — it carried instruction-like content; the document's own reading is shown";
+        } else if (modelSafety != null && modelSafety.egressRefused()) {
+            // C2: the endpoint's host is not on the governed egress allow-list; nothing was sent.
+            aiStatus = "UNAVAILABLE";
+            aiNote = "LLM endpoint not on the egress allow-list — nothing was sent";
+        } else if (modelSafety != null && modelSafety.abstention() != null) {
+            // C3: the model abstained; it is reported, never read as a value.
+            aiStatus = "ABSTAINED";
+            aiNote = "The model abstained: " + modelSafety.abstention().statement();
         } else {
             aiStatus = "UNAVAILABLE";
             aiNote = aiUnavailableNote(lo.result());
         }
+        // C3: the platform's own abstentions on this run — fields the content parser found stated with
+        // conflicting values, and model values withheld as ungrounded — reported with the model's observation.
+        List<Abstention> own = new ArrayList<>();
+        for (Map.Entry<String, Object> en : fields.entrySet()) {
+            if (en.getValue() instanceof Map<?, ?> cell && Boolean.TRUE.equals(cell.get("abstained"))) {
+                Abstention a = Abstention.fromMap(cell.get("abstention"));
+                if (a != null && !own.contains(a)) own.add(a);
+            }
+        }
+        if (lo != null && lo.withheld() != null) {
+            for (Abstention a : lo.withheld()) {
+                if (!own.contains(a)) own.add(a);
+            }
+        }
+        Map<String, Object> promptSafety = LlmSafety.block(modelSafety, own);
 
         DocExtraction e = new DocExtraction();
         e.setDocumentId(docId);
@@ -171,6 +204,7 @@ public class DocIntelligenceService {
         e.setOverallConfidence(conf);
         e.setStatus("SUGGESTED");
         e.setFields(fields);
+        e.setPromptSafety(promptSafety);
         DocExtraction saved = extractions.save(e);
         // Advisory-only, not persisted (@Transient) — carried on the extract RESPONSE so the UI can
         // surface a degrade non-blockingly. Never affects the deterministic fields or the 200 response.
@@ -195,6 +229,9 @@ public class DocIntelligenceService {
         }
         if (llmDrafted) {
             detail.put("llmDrafted", true);
+        }
+        if (promptSafety != null) {
+            detail.put("promptSafety", promptSafety);
         }
         // ATTRIBUTION: llmDrafted above is this run's OWN observation — it is set from
         // lo.extraction() != null AFTER llmExtract returned, so a provider that is absent, errored or
@@ -230,25 +267,58 @@ public class DocIntelligenceService {
                 + "field -> value. This is a SUGGESTION only: a named human will review and confirm it, and "
                 + "it is NEVER written directly into any financial figure. Extract only what the text "
                 + "actually states; do not invent values. Return ONLY a JSON object.";
-        String user = "Document type: " + type + "\nFile name: " + fileName + "\nDetected language: " + lang
-                + "\nExpected fields (hint): " + deterministic.keySet();
+        // C1: the file name is the uploader's words (one plain line); the document's text is untrusted and is
+        // fenced so nothing in it can close the fence or pass for an instruction.
+        String user = "Document type: " + type + "\nFile name: " + PromptFence.plain(fileName, 200)
+                + "\nDetected language: " + lang + "\nExpected fields (hint): " + deterministic.keySet();
         // Ground the model in the document's REAL text so a configured external model actually reads
         // the document instead of guessing from the file name. Truncated to a sane slice.
+        String slice = null;
         if (extractedText != null && !extractedText.isBlank()) {
-            String slice = extractedText.length() > 6000 ? extractedText.substring(0, 6000) : extractedText;
-            user = user + "\n\nDocument text follows:\n" + slice;
+            slice = extractedText.length() > 6000 ? extractedText.substring(0, 6000) : extractedText;
+            user = user + "\n\nDocument text follows:\n" + PromptFence.document(PromptFence.plain(fileName, 120), slice);
         }
         LlmResult r = safeComplete(LlmRequest.of("doc-extract", system, user, subjectRef));
         if (!r.usable()) {
             // Carry the (non-usable) result back so the caller can distinguish DISABLED from UNAVAILABLE.
-            return new LlmExtractOutcome(null, r);
+            return new LlmExtractOutcome(null, r, List.of());
+        }
+        if (r.safetyOrNone().abstention() != null) {
+            // C3: the model abstained as a whole — no model field; the deterministic fields stand and the
+            // abstention is reported beside them, never read as a value.
+            return new LlmExtractOutcome(null, r, List.of());
         }
         Map<String, Object> parsed = parseJsonObject(r.text());
         Map<String, Object> out = new LinkedHashMap<>();
+        List<Abstention> withheld = new ArrayList<>();
+        String source = slice == null ? "" : slice;
         if (parsed != null && !parsed.isEmpty()) {
             for (Map.Entry<String, Object> en : parsed.entrySet()) {
                 Object v = en.getValue();
-                if (v instanceof Map) {
+                Object raw = v instanceof Map<?, ?> m ? m.get("value") : v;
+                // C3, never a value or a guess: a field the model says the text does not state, or a NUMBER the
+                // document's text does not state anywhere, is an abstention cell (value null). A reading the
+                // deterministic parser cited for the same key is kept instead, since it was read off the text.
+                Abstention a = null;
+                Object detCell = deterministic.get(en.getKey());
+                if (detCell instanceof Map<?, ?> dc && Boolean.TRUE.equals(dc.get("abstained"))) {
+                    // The text itself states this field with conflicting values: the model's pick of one is
+                    // a guess between sources, so the platform's abstention stands.
+                    out.put(en.getKey(), detCell);
+                    continue;
+                }
+                if (PromptSafety.isNotProvided(raw)) {
+                    a = Abstention.missing("The model states the document does not give " + en.getKey(), List.of(en.getKey()));
+                } else if (!PromptSafety.numberGrounded(raw, source)) {
+                    a = Abstention.missing("The model's value " + raw + " for " + en.getKey()
+                            + " is not stated in the document's text — withheld as a guess", List.of(en.getKey()));
+                }
+                if (a != null) {
+                    withheld.add(a);
+                    Object det = deterministic.get(en.getKey());
+                    out.put(en.getKey(), det instanceof Map<?, ?> dm && !Boolean.TRUE.equals(dm.get("synthetic"))
+                            && dm.get("value") != null ? det : abstentionCell(a));
+                } else if (v instanceof Map) {
                     out.put(en.getKey(), v);
                 } else {
                     out.put(en.getKey(), modelCell(v == null ? "" : v, conf));
@@ -257,7 +327,29 @@ public class DocIntelligenceService {
         } else {
             out.put("ai_extraction", modelCell(r.text().strip(), conf));
         }
-        return new LlmExtractOutcome(new LlmExtraction(out, r.model()), r);
+        // A platform abstention the model's answer did not mention stays on the record.
+        for (Map.Entry<String, Object> en : deterministic.entrySet()) {
+            if (!out.containsKey(en.getKey()) && en.getValue() instanceof Map<?, ?> dc
+                    && Boolean.TRUE.equals(dc.get("abstained"))) {
+                out.put(en.getKey(), en.getValue());
+            }
+        }
+        return new LlmExtractOutcome(new LlmExtraction(out, r.model()), r, withheld);
+    }
+
+    /**
+     * A field the extraction ABSTAINS on (Theme C3): no value, no confidence, no citation, the stated reason.
+     * Routing and the spread pre-fill read {@code value}, so an abstention cell can never seed a figure.
+     */
+    static Map<String, Object> abstentionCell(Abstention a) {
+        Map<String, Object> cell = new LinkedHashMap<>();
+        cell.put("value", null);
+        cell.put("confidence", null);
+        cell.put("sourcePage", null);
+        cell.put("sourceLine", null);
+        cell.put("abstained", true);
+        cell.put("abstention", a.toMap());
+        return cell;
     }
 
     /**
@@ -361,7 +453,7 @@ public class DocIntelligenceService {
      * {@link LlmResult}, so the caller can distinguish "not configured" (DISABLED) from "configured
      * but the call failed" (UNAVAILABLE) and surface a short reason.
      */
-    private record LlmExtractOutcome(LlmExtraction extraction, LlmResult result) {
+    private record LlmExtractOutcome(LlmExtraction extraction, LlmResult result, List<Abstention> withheld) {
     }
 
     // ---------------------------------------- advisory LLM hooks (normalise / translate / checks)
@@ -378,7 +470,8 @@ public class DocIntelligenceService {
                 + "figures, dates, names and defined terms verbatim and never invent facts. The rewrite is "
                 + "advisory and human-reviewed; it sets no figure or decision. Reply with only the rewritten "
                 + "text. capability=language-normalise";
-        String user = "Target register: " + target + "\nOriginal text:\n" + original
+        // C1: the user's text is untrusted data — fenced; only the system prompt instructs.
+        String user = "Target register: " + target + "\nOriginal text:\n" + PromptFence.document("text to rewrite", original)
                 + "\n\nDeterministic reference rewrite (improve the wording, keep the meaning):\n" + deterministic;
         return safeComplete(LlmRequest.of("language-normalise", system, user));
     }
@@ -390,7 +483,9 @@ public class DocIntelligenceService {
                 + "dates, names and account identifiers verbatim and never invent facts. The translation is "
                 + "advisory and human-reviewed; it sets no figure or decision. Reply with only the translated "
                 + "text. capability=translation";
-        String user = "Source language: " + src + "\nTarget language: " + tgt + "\nText:\n" + original;
+        // C1: the text to translate is untrusted data — fenced; only the system prompt instructs.
+        String user = "Source language: " + src + "\nTarget language: " + tgt + "\nText:\n"
+                + PromptFence.document("text to translate", original);
         return safeComplete(LlmRequest.of("translation", system, user));
     }
 
@@ -401,7 +496,7 @@ public class DocIntelligenceService {
                 + "given finding into one clear sentence for a reviewer. Do NOT change the finding's severity "
                 + "or code, and reuse any figures and type names verbatim; invent nothing. The explanation is "
                 + "advisory and sets no figure or decision. Reply with only the sentence. capability=doc-checks";
-        String user = "Document: " + nz(fileName) + "\nClassified type: " + nz(classifiedType)
+        String user = "Document: " + PromptFence.plain(nz(fileName), 200) + "\nClassified type: " + nz(classifiedType)
                 + "\nSeverity: " + level + "\nCode: " + code + "\nDeterministic finding: " + message;
         return safeComplete(LlmRequest.of("doc-checks", system, user, subjectRef));
     }
@@ -1307,22 +1402,52 @@ public class DocIntelligenceService {
         lineTail(fields, text, "borrower", "(?:name\\s+of\\s+borrower|borrower|obligor)", 0.85);
     }
 
-    /** Matches {@code <label> [:-] [currency] <number>}; stores the number (long when integral). */
+    /**
+     * Matches {@code <label> [:-] [currency] <number>}; stores the number (long when integral). The first
+     * match is the reading — unless the SAME label, as written, states a DIFFERENT value on another line of
+     * the text (Theme C3, CONFLICTING_EVIDENCE): then the field is an abstention cell naming both lines, never
+     * one of the two picked silently.
+     */
     private void money(Map<String, Object> fields, String text, String key, String labelRegex, double conf) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile(
-                "(?i)" + labelRegex + "\\s*[:\\-]?\\s*(?:(?:rs|inr|usd|\\$|₹|aed)\\.?\\s*)?([0-9][0-9,]*(?:\\.[0-9]+)?)")
+                "(?i)(" + labelRegex + ")\\s*[:\\-]?\\s*(?:(?:rs|inr|usd|\\$|₹|aed)\\.?\\s*)?([0-9][0-9,]*(?:\\.[0-9]+)?)")
                 .matcher(text);
-        if (m.find()) {
-            String cleaned = m.group(1).replace(",", "");
+        String firstLabel = null;
+        Object firstVal = null;
+        int firstLine = -1;
+        List<String> conflicting = new ArrayList<>();
+        while (m.find()) {
+            String cleaned = m.group(m.groupCount()).replace(",", "");
+            Object val;
             try {
                 double d = Double.parseDouble(cleaned);
-                Object val = (d == Math.floor(d) && !Double.isInfinite(d)
+                val = (d == Math.floor(d) && !Double.isInfinite(d)
                         && Math.abs(d) < 9.0e18) ? (Object) (long) d : (Object) d;
-                cited(fields, key, val, conf, lineOf(text, m.start()));
             } catch (NumberFormatException ignored) {
-                // not a parseable number — skip this field rather than invent one
+                continue;   // not a parseable number — skip it rather than invent one
+            }
+            int line = lineOf(text, m.start());
+            String label = m.group(1).toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ").trim();
+            if (firstLabel == null) {
+                firstLabel = label;
+                firstVal = val;
+                firstLine = line;
+            } else if (label.equals(firstLabel) && line != firstLine && !String.valueOf(val).equals(String.valueOf(firstVal))) {
+                conflicting.add("line " + line + ": " + m.group().trim());
             }
         }
+        if (firstLabel == null) {
+            return;
+        }
+        if (conflicting.isEmpty()) {
+            cited(fields, key, firstVal, conf, firstLine);
+            return;
+        }
+        List<String> sources = new ArrayList<>();
+        sources.add("line " + firstLine + ": " + firstLabel + " " + firstVal);
+        sources.addAll(conflicting);
+        fields.put(key, abstentionCell(Abstention.conflict(key + " is stated with different values under the same label '"
+                + firstLabel + "' (" + String.join("; ", sources) + ") — no value is taken; a reviewer decides", sources)));
     }
 
     /** Reporting period like {@code FY2025} / {@code FY 2024-25}. */

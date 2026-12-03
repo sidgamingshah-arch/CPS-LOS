@@ -13,7 +13,9 @@ import org.springframework.web.client.RestClient;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Real text extraction from an uploaded document's actual bytes. This is the honest counterpart
@@ -59,6 +61,20 @@ public class TextExtractionService {
     /** For the {@code tesseract} provider: the CLI binary name / path. */
     @Value("${helix.ocr.tesseract.cmd:tesseract}")
     private String tesseractCmd;
+
+    /**
+     * The governed egress allow-list (Theme C2): the {@code http} provider's host must be approved for the
+     * OCR channel (boot {@code helix.llm.egress.ocr-allowed-hosts} or an approved {@code LLM_EGRESS_ALLOWLIST}
+     * record) before a document's bytes leave.
+     */
+    private final com.helix.common.llm.LlmEgressPolicy egress;
+    private final com.helix.common.audit.AuditService audit;
+
+    public TextExtractionService(com.helix.common.llm.LlmEgressPolicy egress,
+                                 com.helix.common.audit.AuditService audit) {
+        this.egress = egress;
+        this.audit = audit;
+    }
 
     public ExtractedText extract(String fileName, String contentType, byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
@@ -172,6 +188,27 @@ public class TextExtractionService {
         if (ocrHttpUrl == null || ocrHttpUrl.isBlank()) {
             return new ExtractedText("", 0, "OCR_HTTP", true,
                     "helix.ocr.provider=http but helix.ocr.http.url is not set; no text extracted.");
+        }
+        // C2: no byte of the document leaves for a host the egress allow-list has not approved for OCR.
+        com.helix.common.llm.LlmEgressPolicy.Decision d = egress == null ? null
+                : egress.check(com.helix.common.llm.LlmEgressPolicy.Channel.OCR, ocrHttpUrl);
+        if (d != null && !d.allowed()) {
+            log.warn("HTTP OCR call refused: {}", d.reason());
+            try {
+                if (audit != null) {
+                    Map<String, Object> detail = new LinkedHashMap<>();
+                    detail.put("channel", "OCR");
+                    detail.put("host", d.host());
+                    detail.put("bytes", bytes.length);
+                    detail.put("bytesSent", 0);
+                    audit.engine("OCR_EGRESS_REFUSED", "AiSafety", d.host() == null ? "ocr" : d.host(),
+                            "Refused an OCR call: " + d.reason(), detail);
+                }
+            } catch (Exception e) {
+                log.warn("OCR egress audit failed: {}", e.getMessage());
+            }
+            return new ExtractedText("", 0, "OCR_HTTP", false,
+                    "OCR endpoint refused by the egress allow-list: " + d.reason() + "; no text extracted.");
         }
         try {
             String text = RestClient.create().post()

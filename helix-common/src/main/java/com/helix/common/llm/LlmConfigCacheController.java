@@ -17,14 +17,18 @@ import java.util.Map;
 public class LlmConfigCacheController {
 
     private final LlmConfigClient configClient;
+    private final LlmEgressPolicy egress;
 
-    public LlmConfigCacheController(LlmConfigClient configClient) {
+    public LlmConfigCacheController(LlmConfigClient configClient, LlmEgressPolicy egress) {
         this.configClient = configClient;
+        this.egress = egress;
     }
 
+    /** Drops the cached LLM_CONFIG overlay AND the cached LLM_EGRESS_ALLOWLIST approvals (Theme C2). */
     @PostMapping("/cache/invalidate")
     public Map<String, Object> invalidate() {
         configClient.invalidate();
+        egress.invalidate();
         return Map.of("invalidated", true);
     }
 }

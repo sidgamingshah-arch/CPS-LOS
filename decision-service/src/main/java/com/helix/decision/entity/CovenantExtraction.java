@@ -77,8 +77,22 @@ public class CovenantExtraction {
     @Column(length = 1000)
     private List<String> gaps;
 
+    /**
+     * DRAFT | CONFIRMED | REJECTED | ABSTAINED. ABSTAINED (Theme C3) is a stated abstention, never a
+     * candidate: the clause names a metric outside the governed taxonomy (POLICY_BLOCK), or the text states
+     * the same metric with conflicting thresholds (CONFLICTING_EVIDENCE). It carries no threshold, the reason
+     * is in {@link #gaps} and {@link #promptSafety}, and the confirm gate refuses it (409).
+     */
     @Column(nullable = false, length = 20)
-    private String status = "DRAFT";   // DRAFT | CONFIRMED | REJECTED
+    private String status = "DRAFT";
+
+    /**
+     * What the model boundary observed on the run that produced this candidate, plus the platform's own
+     * abstention (helix-common {@code LlmSafety.toMap()} / {@code Abstention.toMap()}). Null on older rows.
+     */
+    @Convert(converter = JsonAttributeConverters.MapConverter.class)
+    @Column(name = "prompt_safety", length = 2000)
+    private java.util.Map<String, Object> promptSafety;
 
     private boolean advisory = true;
 

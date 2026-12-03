@@ -220,8 +220,10 @@ public class ScreeningService {
                 + "never invent, estimate or alter any value. Do NOT state that the hit is cleared, confirmed, a "
                 + "true or a false positive: this rationale is decision-support only and a named human must "
                 + "disposition it.";
-        String user = "List/source: " + source
-                + "\nCandidate name: " + name
+        // C1: the source and the candidate name come from a vendor feed / a list — one plain, fence-neutral
+        // line each; the outer <case_data> fence (helix-common GovernedLlmClient) covers the rest.
+        String user = "List/source: " + com.helix.common.llm.PromptFence.plain(source, 120)
+                + "\nCandidate name: " + com.helix.common.llm.PromptFence.plain(name, 200)
                 + "\nMatch score (0..1 — do not change): " + String.format(Locale.UK, "%.2f", score)
                 + "\nSeverity (do not change): " + severity
                 + "\nMatched attributes: " + String.join(", ", attrs)

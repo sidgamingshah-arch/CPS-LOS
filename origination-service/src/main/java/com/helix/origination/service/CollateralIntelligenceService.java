@@ -231,6 +231,18 @@ public class CollateralIntelligenceService {
         if (docSignal != null) {
             signals.add(docSignal);
         }
+        // C1: what the model boundary observed, stated on the extraction's own signals (shown with it).
+        com.helix.common.llm.LlmSafety ls = lr.safetyOrNone();
+        if (ls.injectionSuspected()) {
+            signals.add("AI safety: the document carries instruction-like text (" + String.join(", ", ls.inputSignals())
+                    + ") — treated as data, never as an instruction");
+        }
+        if (ls.quarantined()) {
+            signals.add("AI safety: " + ls.quarantineReason() + " — the regex extraction is shown");
+        }
+        if (ls.egressRefused()) {
+            signals.add("AI safety: the LLM endpoint is not on the egress allow-list — nothing was sent");
+        }
 
         List<String> missing = new ArrayList<>();
         for (String required : MANDATORY.get(kind)) {
@@ -267,6 +279,9 @@ public class CollateralIntelligenceService {
         if (llmDrafted) {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModel);
+        }
+        if (ls.flagged()) {
+            detail.put("promptSafety", ls.toMap());
         }
         // ATTRIBUTION: llmDrafted is set only inside the lr.usable() + non-empty-parse branch above,
         // AFTER llmExtractCollateral returned — this run's own observation. With provider=none (the
@@ -1021,8 +1036,11 @@ public class CollateralIntelligenceService {
         // deeds), not just short pastes — matches the doc-intelligence precedent (6000 chars) so a
         // configured model can see fields that appear past the first page. The deterministic regex
         // parser always runs over the full untruncated text, so no field is missed either way.
+        // C1: the collateral document is untrusted — fenced so nothing in it can close the fence or pass for
+        // an instruction.
         String user = "Document kind: " + kind + "\nExpected fields: " + expected + "\nDocument text:\n"
-                + (text.length() > 6000 ? text.substring(0, 6000) : text);
+                + com.helix.common.llm.PromptFence.document("collateral document (" + kind + ")",
+                        text.length() > 6000 ? text.substring(0, 6000) : text);
         return safeComplete(LlmRequest.of("collateral-extract", system, user, subjectRef));
     }
 

@@ -1,9 +1,13 @@
 package com.helix.decision.service;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.llm.Abstention;
 import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
 import com.helix.common.llm.LlmResult;
+import com.helix.common.llm.LlmSafety;
+import com.helix.common.llm.PromptFence;
+import com.helix.common.llm.PromptSafety;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
 import com.helix.decision.client.UpstreamClient;
@@ -148,26 +152,52 @@ public class CommentaryService {
 
         Map<String, Object> sources = new LinkedHashMap<>();
         List<String> bullets = new ArrayList<>();
-        String narrative = switch (s) {
-            case "industry_outlook" -> draftIndustry(env, sources, bullets);
-            case "management_quality" -> draftManagement(env, sources, bullets);
-            case "financial_commentary" -> draftFinancials(env, rs, sources, bullets);
-            case "structure_commentary" -> draftStructure(env, sources, bullets);
-            case "risk_commentary" -> draftRisk(env, rs, sources, bullets);
-            default -> "";
-        };
-        // Optional advisory LLM draft: when a bank has configured an external model, it drafts
-        // the section prose grounded in the SAME sources/bullets. It is still a DRAFT that a
-        // named human must review-confirm (SoD below), still advisory, and never touches the
-        // authoritative figure path. Provider 'none' (default) → deterministic draft, and the
-        // hint handling is byte-identical to today.
-        String llmNarrative = llmDraft(s, sources, bullets, narrative, hint, reference);
-        boolean llmDrafted = llmNarrative != null;
-        if (llmDrafted) {
-            narrative = llmNarrative;
-        } else if (hint != null && !hint.isBlank()) {
-            narrative = narrative + " Reviewer hint: " + hint + ".";
-            sources.put("reviewer_hint", hint);
+        List<Abstention> abstentions = new ArrayList<>();
+        // C1 / C3 POLICY_BLOCK: a reviewer hint that carries an instruction (approve this, set the grade, change
+        // a role, send a file somewhere) is not applied — not to the deterministic draft and not to the model —
+        // and the draft says so. The hint is still the reviewer's own text; it is simply not obeyed.
+        String usableHint = hint;
+        if (hint != null && !hint.isBlank() && PromptSafety.suspicious(hint)) {
+            List<String> sig = PromptSafety.scan(hint).stream()
+                    .filter(x -> PromptSafety.DIRECTIVES.contains(x) || PromptSafety.FENCE_BREAKOUT.equals(x)).toList();
+            abstentions.add(Abstention.policy("The reviewer hint asks the drafter to act (" + String.join(", ", sig)
+                    + "); a commentary draft states no decision and changes no figure, status or role, so the hint "
+                    + "was not applied", List.of("reviewer hint")));
+            usableHint = null;
+        }
+        // C3 MISSING_INFORMATION: a section whose facts are not on file is not drafted at all — the narrative
+        // states what is missing instead of a generic paragraph that reads as if they were.
+        Abstention missing = missingFacts(s, env, rs);
+        String narrative;
+        boolean llmDrafted = false;
+        LlmSafety safety = null;
+        if (missing != null) {
+            abstentions.add(0, missing);
+            narrative = "[not provided] " + missing.reason() + ".";
+            sources.put("abstention", missing.toMap());
+        } else {
+            narrative = switch (s) {
+                case "industry_outlook" -> draftIndustry(env, sources, bullets);
+                case "management_quality" -> draftManagement(env, sources, bullets);
+                case "financial_commentary" -> draftFinancials(env, rs, sources, bullets);
+                case "structure_commentary" -> draftStructure(env, sources, bullets);
+                case "risk_commentary" -> draftRisk(env, rs, sources, bullets);
+                default -> "";
+            };
+            // Optional advisory LLM draft: when a bank has configured an external model, it drafts
+            // the section prose grounded in the SAME sources/bullets. It is still a DRAFT that a
+            // named human must review-confirm (SoD below), still advisory, and never touches the
+            // authoritative figure path. Provider 'none' (default) → deterministic draft, and the
+            // hint handling is byte-identical to today.
+            LlmDraft d = llmDraft(s, sources, bullets, narrative, usableHint, reference);
+            safety = d.safety();
+            llmDrafted = d.text() != null;
+            if (llmDrafted) {
+                narrative = d.text();
+            } else if (usableHint != null && !usableHint.isBlank()) {
+                narrative = narrative + " Reviewer hint: " + usableHint + ".";
+                sources.put("reviewer_hint", usableHint);
+            }
         }
 
         ProposalCommentary c = new ProposalCommentary();
@@ -184,6 +214,8 @@ public class CommentaryService {
         c.setLlmDrafted(llmDrafted);
         c.setStatus("DRAFT");
         c.setDraftedBy(actor);
+        Map<String, Object> promptSafety = LlmSafety.block(safety, abstentions);
+        c.setPromptSafety(promptSafety);
         ProposalCommentary saved = repo.save(c);
 
         Map<String, Object> detail = new LinkedHashMap<>();
@@ -193,12 +225,63 @@ public class CommentaryService {
         if (llmDrafted) {
             detail.put("llmDrafted", true);
         }
+        if (promptSafety != null) {
+            detail.put("promptSafety", promptSafety);
+        }
         // ATTRIBUTION: AI only when llmDraft returned usable model prose on THIS run. On the
         // shipped default (provider 'none') the narrative is the deterministic draftXxx composer
         // output, so the trail records SYSTEM/engine rather than claiming a model wrote it.
         audit.advisory(llmDrafted, "proposal-commentary", "COMMENTARY_DRAFTED", "Application", reference,
-                "Drafted '%s' commentary (advisory, %d bullet point(s))".formatted(s, bullets.size()), detail);
+                missing != null
+                        ? "Abstained from drafting '%s' commentary: %s".formatted(s, missing.reason())
+                        : "Drafted '%s' commentary (advisory, %d bullet point(s))".formatted(s, bullets.size()), detail);
         return saved;
+    }
+
+    /**
+     * C3: the facts a section needs, when they are not on file — a stated MISSING_INFORMATION abstention, so
+     * the drafter never writes a paragraph that reads as if they were (the financial section used to say "summarised
+     * from the confirmed spread" for a deal with no spread). Null when the section has something to stand on.
+     */
+    static Abstention missingFacts(String section, DealEnvelopeDto env, RiskSummaryDto rs) {
+        boolean noRating = rs == null || rs.rating() == null;
+        switch (section) {
+            case "financial_commentary" -> {
+                boolean noRatios = env == null || env.ratios() == null || env.ratios().isEmpty();
+                if (noRatios && noRating) {
+                    return Abstention.missing("Financial commentary is not drafted: no confirmed spread ratios and no "
+                            + "authoritative rating are on file for this deal", List.of("spread ratios", "rating"));
+                }
+            }
+            case "risk_commentary" -> {
+                if (noRating && (rs == null || rs.pricing() == null)) {
+                    return Abstention.missing("Risk commentary is not drafted: no authoritative rating and no pricing "
+                            + "of record are on file for this deal", List.of("rating", "pricing"));
+                }
+            }
+            case "structure_commentary" -> {
+                if (env == null || env.facilities() == null || env.facilities().isEmpty()) {
+                    return Abstention.missing("Structure commentary is not drafted: the deal has no proposed facility "
+                            + "on file", List.of("proposed facilities"));
+                }
+            }
+            case "management_quality" -> {
+                if (env == null || env.counterpartyName() == null || env.counterpartyName().isBlank()) {
+                    return Abstention.missing("Management commentary is not drafted: the borrower is not named on the "
+                            + "deal", List.of("counterparty"));
+                }
+            }
+            case "industry_outlook" -> {
+                if (env == null || env.segment() == null || env.segment().isBlank()) {
+                    return Abstention.missing("Industry commentary is not drafted: the deal states no segment",
+                            List.of("segment"));
+                }
+            }
+            default -> {
+                return null;
+            }
+        }
+        return null;
     }
 
     /**
@@ -208,8 +291,12 @@ public class CommentaryService {
      * requiring human review. Returns {@code null} when not configured / failed / empty, so the
      * caller keeps the deterministic narrative (fail-soft, byte-identical default).
      */
-    private String llmDraft(String section, Map<String, Object> sources, List<String> bullets,
-                            String deterministic, String hint, String subjectRef) {
+    /** The model's draft (null when none is usable) and the boundary's observation (null when no call was made). */
+    private record LlmDraft(String text, LlmSafety safety) {
+    }
+
+    private LlmDraft llmDraft(String section, Map<String, Object> sources, List<String> bullets,
+                              String deterministic, String hint, String subjectRef) {
         String system = "You are drafting an ADVISORY narrative paragraph for the '" + section
                 + "' section of a wholesale-credit proposal. Write grounded, professional prose using ONLY "
                 + "the facts provided. Never invent or alter any figure, ratio, grade, PD or amount — quote "
@@ -221,17 +308,25 @@ public class CommentaryService {
         user.append("Deterministic draft for reference (improve the wording, not the facts): ")
                 .append(deterministic);
         if (hint != null && !hint.isBlank()) {
-            user.append("\nReviewer hint: ").append(hint);
+            user.append("\nReviewer hint: ").append(PromptFence.plain(hint, 500));
         }
         LlmResult r = safeComplete(LlmRequest.of("commentary", system, user.toString(), subjectRef));
+        LlmSafety s = r.configured() || r.error() != null ? r.safetyOrNone() : null;
         if (!r.usable()) {
-            return null;
+            return new LlmDraft(null, s);
         }
         if (hint != null && !hint.isBlank()) {
             sources.put("reviewer_hint", hint);
         }
         sources.put("llm_model", r.model());
-        return r.text().strip();
+        Abstention a = r.safetyOrNone().abstention();
+        if (a != null) {
+            // C3: the model abstained — the draft states its abstention, never the deterministic paragraph
+            // dressed as the model's, and never a guess.
+            sources.put("abstention", a.toMap());
+            return new LlmDraft("[not provided] " + a.statement() + ".", s);
+        }
+        return new LlmDraft(r.text().strip(), s);
     }
 
     private LlmResult safeComplete(LlmRequest req) {

@@ -27,11 +27,20 @@ public class LlmEffectiveController {
 
     private final LlmConfigClient configClient;
     private final String service;
+    private final LlmEgressPolicy egress;
 
+    /** Outside Spring (the lane's self-check): loopback-only egress. */
+    public LlmEffectiveController(LlmConfigClient configClient, String service) {
+        this(configClient, service, LlmEgressPolicy.bootOnly());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public LlmEffectiveController(LlmConfigClient configClient,
-                                  @Value("${spring.application.name:unknown}") String service) {
+                                  @Value("${spring.application.name:unknown}") String service,
+                                  LlmEgressPolicy egress) {
         this.configClient = configClient;
         this.service = service;
+        this.egress = egress == null ? LlmEgressPolicy.bootOnly() : egress;
     }
 
     @GetMapping("/effective")
@@ -72,6 +81,24 @@ public class LlmEffectiveController {
         }
         out.put("lane", lane);
         out.put("fence", fence);
+        // Theme C2: would the next model call be allowed to leave? The host is named (it is governed
+        // configuration, visible on the master anyway); the full base-url, its path and any credential are not.
+        Map<String, Object> eg = new LinkedHashMap<>();
+        if (!eff.isNone() && !eff.isRecorded()) {
+            LlmEgressPolicy.Decision d = egress.check(LlmEgressPolicy.Channel.LLM, eff.getBaseUrl());
+            eg.put("baseUrlHost", d.host());
+            eg.put("baseUrlAllowed", d.allowed());
+            eg.put("source", d.source());
+            eg.put("reason", d.reason());
+        } else {
+            eg.put("baseUrlHost", null);
+            eg.put("baseUrlAllowed", null);
+            eg.put("source", "NONE");
+            eg.put("reason", eff.isRecorded() ? "the recorded lane makes no network call" : "no provider configured");
+        }
+        eg.put("allowList", egress.snapshot());
+        out.put("egress", eg);
+        out.put("safety", Map.of("fence", PromptFence.CASE_DATA, "standingRules", true));
         return out;
     }
 }

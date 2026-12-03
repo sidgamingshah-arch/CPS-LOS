@@ -245,7 +245,8 @@ public class GroupIdentificationService {
                 + "signals and score supplied. Reuse the similarity score and every signal value verbatim — never "
                 + "invent or change a value, and never add or drop a candidate. This is a suggestion only: a named "
                 + "human still tags the group.";
-        String user = "Candidate " + kind + ": " + label
+        // C1: the candidate's label is an entered name — one plain, fence-neutral line.
+        String user = "Candidate " + kind + ": " + com.helix.common.llm.PromptFence.plain(label, 200)
                 + "\nSimilarity score (0..1 — do not change): " + String.format(Locale.UK, "%.3f", score)
                 + "\nComputed signals (source of truth): " + String.join("; ", signals);
         LlmResult r = safeComplete(LlmRequest.of("group-identification", system, user, subjectRef));

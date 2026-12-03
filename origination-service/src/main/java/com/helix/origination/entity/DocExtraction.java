@@ -120,6 +120,17 @@ public class DocExtraction {
     @Column(name = "routed_ref", length = 120)
     private String routedRef;
 
+    /**
+     * What the model boundary observed on the run that produced this extraction (Theme C1–C3,
+     * helix-common {@code LlmSafety.toMap()}): injection suspected in the document, the model's answer
+     * withheld, an abstention, an egress refusal — plus the platform's own abstentions (fields withheld as
+     * ungrounded or conflicting). Shown beside the extraction; never a figure. Null on older rows and on a
+     * run with nothing to report.
+     */
+    @Convert(converter = JsonAttributeConverters.MapConverter.class)
+    @Column(name = "prompt_safety", length = 2000)
+    private Map<String, Object> promptSafety;
+
     @CreationTimestamp
     @Column(updatable = false)
     private Instant createdAt;

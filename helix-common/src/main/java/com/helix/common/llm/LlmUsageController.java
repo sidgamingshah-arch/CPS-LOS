@@ -47,11 +47,13 @@ public class LlmUsageController {
     public Map<String, Object> summary() {
         List<Map<String, Object>> caps = new ArrayList<>();
         long calls = 0, prompt = 0, completion = 0, total = 0, configured = 0;
+        long abstained = 0, quarantined = 0, egressRefused = 0, injection = 0;
         List<Object[]> rows = repo.aggregateByCapability();
         rows.sort((x, y) -> Long.compare(num(y[4]), num(x[4]))); // by totalTokens desc
         for (Object[] r : rows) {
             String cap = r[0] == null ? "(unknown)" : String.valueOf(r[0]);
             long c = num(r[1]), p = num(r[2]), cm = num(r[3]), t = num(r[4]), cfg = num(r[5]);
+            long ab = num(at(r, 6)), q = num(at(r, 7)), eg = num(at(r, 8)), inj = num(at(r, 9));
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("capability", cap);
             m.put("calls", c);
@@ -59,8 +61,14 @@ public class LlmUsageController {
             m.put("completionTokens", cm);
             m.put("totalTokens", t);
             m.put("configuredCalls", cfg);
+            // Theme C safety outcomes, counted apart from answers (an abstention is a safe outcome).
+            m.put("abstainedCalls", ab);
+            m.put("quarantinedCalls", q);
+            m.put("egressRefusedCalls", eg);
+            m.put("injectionFlaggedCalls", inj);
             caps.add(m);
             calls += c; prompt += p; completion += cm; total += t; configured += cfg;
+            abstained += ab; quarantined += q; egressRefused += eg; injection += inj;
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("calls", calls);
@@ -68,8 +76,16 @@ public class LlmUsageController {
         out.put("completionTokens", completion);
         out.put("totalTokens", total);
         out.put("configuredCalls", configured);
+        out.put("abstainedCalls", abstained);
+        out.put("quarantinedCalls", quarantined);
+        out.put("egressRefusedCalls", egressRefused);
+        out.put("injectionFlaggedCalls", injection);
         out.put("byCapability", caps);
         return out;
+    }
+
+    private static Object at(Object[] r, int i) {
+        return r.length > i ? r[i] : null;
     }
 
     private static long num(Object o) {

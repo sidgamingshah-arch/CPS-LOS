@@ -79,6 +79,14 @@ public class ProposalCommentary {
     @Column(nullable = false, length = 16)
     private String status;           // DRAFT | CONFIRMED | REJECTED
 
+    /**
+     * What the model boundary observed on the run that drafted this narrative, and any stated abstention
+     * (Theme C1–C3, helix-common {@code LlmSafety.toMap()}). Null on older rows and on a clean run.
+     */
+    @Convert(converter = JsonAttributeConverters.MapConverter.class)
+    @Column(name = "prompt_safety", length = 2000)
+    private Map<String, Object> promptSafety;
+
     private String draftedBy;
     private String reviewedBy;
     private Instant reviewedAt;

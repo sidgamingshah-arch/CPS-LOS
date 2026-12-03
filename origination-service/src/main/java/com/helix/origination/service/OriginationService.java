@@ -3616,8 +3616,10 @@ public class OriginationService {
                 + "This is an advisory suggestion for a human reviewer and never sets a figure, score or "
                 + "decision. Reply with ONLY the single type label from the allowed list, nothing else. "
                 + "capability=doc-classify";
-        String user = "File name: " + nz(fileName)
-                + (declaredType == null || declaredType.isBlank() ? "" : "\nDeclared type hint: " + declaredType)
+        // C1: the file name and the declared type are the uploader's words — one plain line each, fence-neutral.
+        String user = "File name: " + com.helix.common.llm.PromptFence.plain(nz(fileName), 200)
+                + (declaredType == null || declaredType.isBlank() ? ""
+                        : "\nDeclared type hint: " + com.helix.common.llm.PromptFence.plain(declaredType, 80))
                 + "\nDeterministic keyword guess: " + deterministic.name();
         return safeComplete(LlmRequest.of("doc-classify", system, user, subjectRef));
     }

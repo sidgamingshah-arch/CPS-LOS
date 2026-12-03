@@ -102,6 +102,35 @@ helix:
     capability-models: {}
 
     # -------------------------------------------------------------------------
+    # EGRESS ALLOW-LIST (Theme C2) — the hosts a model / OCR call may reach.
+    # -------------------------------------------------------------------------
+    # Enforced in code at the one boundary (GovernedLlmClient / HttpLlmClient for
+    # every model call, origination's OCR for helix.ocr.provider=http): a call to
+    # a host on neither this list nor an APPROVED LLM_EGRESS_ALLOWLIST master
+    # record (maker-checker, Master Data) is refused BEFORE any byte leaves,
+    # audited (LLM_EGRESS_REFUSED / OCR_EGRESS_REFUSED), and the advisory path
+    # falls back to its deterministic output. Exact host names, comma-separated,
+    # no wildcards. The default is loopback only: a deployment that points
+    # base-url at a provider must list that provider's host here, e.g.
+    #   HELIX_LLM_EGRESS_ALLOWED_HOSTS=api.openai.com
+    # An explicitly empty value lists nothing (master approvals only).
+    egress:
+      allowed-hosts: "${HELIX_LLM_EGRESS_ALLOWED_HOSTS:localhost,127.0.0.1,::1}"
+      ocr-allowed-hosts: "${HELIX_OCR_EGRESS_ALLOWED_HOSTS:localhost,127.0.0.1,::1}"
+
+    # -------------------------------------------------------------------------
+    # ANSWER SCREENING (Theme C1) — boot-only.
+    # -------------------------------------------------------------------------
+    # Every prompt is fenced (<case_data>, standing rules: data is not
+    # instructions; no actions; abstain, never guess; one case only). A model
+    # answer carrying an override / role-change / exfiltration directive, an
+    # echo of the case data's approval / figure / status directive, or a web
+    # address the data does not contain is WITHHELD and the capability falls
+    # back to its deterministic output. false = flag only (never recommended).
+    safety:
+      withhold-unsafe-answers: ${HELIX_LLM_WITHHOLD_UNSAFE_ANSWERS:true}
+
+    # -------------------------------------------------------------------------
     # RECORDED-PROVIDER LANE (TEST-ONLY — KNOWN-DEFECTS D5,
     # docs/SCOPE-D5-RECORDED-PROVIDER-LANE.md). Leave `enabled: false`.
     # -------------------------------------------------------------------------
