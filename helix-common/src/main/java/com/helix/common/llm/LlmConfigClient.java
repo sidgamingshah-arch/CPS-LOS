@@ -18,6 +18,12 @@ import java.util.Map;
  * an explicit cache invalidate) without a redeploy. Fail-soft: if config-service is unreachable, or
  * this service has no {@code helix.config-service.base-url} (e.g. config-service itself), the boot
  * config is used unchanged — the byte-identical {@code provider=none} default is always preserved.
+ *
+ * <p><b>{@code recorded} is boot-only</b> (KNOWN-DEFECTS D5). The master can never select it (a master
+ * {@code provider=recorded} is ignored), and when the BOOT config is {@code recorded} the master cannot
+ * move the provider away from it — which pins a recorded lane even if a suite saves the LLM_CONFIG
+ * screen mid-run (finding F1 of {@code docs/SCOPE-D5-RECORDED-PROVIDER-LANE.md}). The cassette settings
+ * are boot-only as well: the overlay always carries the boot {@link LlmProperties.Cassette}.</p>
  */
 @Component
 public class LlmConfigClient {
@@ -69,6 +75,16 @@ public class LlmConfigClient {
         return resolved;
     }
 
+    /** The boot {@code helix.llm.*} config, before any master overlay. */
+    public LlmProperties boot() {
+        return boot;
+    }
+
+    /** True when this service consults the LLM_CONFIG master at all (it has a config-service base-url). */
+    public boolean consultsMaster() {
+        return client != null;
+    }
+
     public void invalidate() {
         generation.incrementAndGet();
         cached = null;
@@ -98,7 +114,16 @@ public class LlmConfigClient {
     @SuppressWarnings("unchecked")
     private static LlmProperties overlay(LlmProperties boot, Map<String, Object> p) {
         LlmProperties e = new LlmProperties();
-        e.setProvider(str(p.get("provider"), boot.getProvider()));
+        String masterProvider = str(p.get("provider"), boot.getProvider());
+        if (boot.isRecorded()) {
+            e.setProvider(boot.getProvider());           // the lane is pinned: the master cannot move it
+        } else if (LlmProperties.RECORDED.equalsIgnoreCase(masterProvider == null ? "" : masterProvider.trim())) {
+            log.warn("LLM_CONFIG master names provider 'recorded', which is boot-only; keeping the boot provider");
+            e.setProvider(boot.getProvider());
+        } else {
+            e.setProvider(masterProvider);
+        }
+        e.setCassette(boot.getCassette());              // boot-only
         e.setBaseUrl(str(p.get("baseUrl"), boot.getBaseUrl()));
         // The master stores the api-key ENCRYPTED at rest (see LlmConfigController); decrypt it on
         // consumption. Legacy-tolerant: decrypt() returns a plaintext value verbatim, so a boot key

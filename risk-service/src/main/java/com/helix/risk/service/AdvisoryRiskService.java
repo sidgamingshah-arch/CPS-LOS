@@ -278,7 +278,13 @@ public class AdvisoryRiskService {
 
     private double addContribution(Map<String, Object> sink, String key, double delta, String note) {
         if (Math.abs(delta) > 1e-9) {
-            sink.put(key, Map.of("pdMultiplierDelta", round4(delta), "note", note));
+            // A fixed key order, not Map.of: Map.of's iteration order is salted per JVM, and this map is
+            // rendered into the macro-narrative PROMPT, so the model was sent a differently ordered prompt
+            // on every boot (found by the recorded-provider lane: a cassette could never match it).
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("pdMultiplierDelta", round4(delta));
+            row.put("note", note);
+            sink.put(key, row);
         }
         return delta;
     }

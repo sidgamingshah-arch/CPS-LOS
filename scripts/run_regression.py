@@ -27,6 +27,47 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GW = "http://localhost:8080"
+sys.path.insert(0, str(ROOT / "scripts"))
+import _llm_lane as llm_lane  # noqa: E402
+
+# ---- The recorded-provider lane (KNOWN-DEFECTS D5; docs/SCOPE-D5-RECORDED-PROVIDER-LANE.md §6) -------
+# `--lane recorded` re-runs this CURATED manifest against a stack booted on provider=recorded, after
+# probing that every LLM-hosting service is on the replay lane (refusing otherwise), then fails loudly
+# on any cassette miss and checks the usage ledger for liveness and coverage. `--lane record` runs the
+# same manifest against a stack booted on a provider with cassette mode=record, to produce the cassettes.
+# Tier A is self-contained (private stacks); Tier B runs on the lane's stack.
+LANE_SUITES = [
+    # Tier A
+    "e2e_llm_cassette", "e2e_llm",
+    # Tier B (scope §6). Their branch-dependent assertions (the 31 advisory event types and the
+    # provenance fields llmDrafted / generatedBy / extractedBy / assessedBy / summaryModel) still pin
+    # the none branch: converting them through scripts/_llm_lane.py is unit U3. Until then a Tier-B
+    # failure in this lane may be a pinned assertion rather than a figure moving — read its output.
+    "e2e_smoke", "e2e_doc_routing", "e2e_doc_spread", "e2e_cp_docautofill",
+    "e2e_collateral_journey", "e2e_collateral_upload", "e2e_collateral_inbound",
+    "e2e_cad_docai", "e2e_banking_asr", "e2e_risk_note", "e2e_rating_questionnaire", "e2e_annexures",
+    "e2e_rationale_precedent", "e2e_proposal_format", "e2e_proposal_sections", "e2e_copilot_broad",
+    "e2e_icr_country_review", "e2e_ubo_graph", "e2e_r10_c_spreading_depth", "e2e_monitoring",
+    # kept as controls (scope §6): e2e_ai_off makes model calls on a configured stack (F4)
+    "e2e_ai_off", "e2e_ai_governance",
+]
+LANE_TIER_A = ("e2e_llm_cassette", "e2e_llm")
+# Excluded: provider-configuration suites that write the LLM_CONFIG master (F1). The overlay pin keeps a
+# recorded boot on `recorded` even if they ran, but they assert the none branch by design.
+LANE_EXCLUDED = ("e2e_llm_tls", "e2e_llm_usage")
+# DECLARED coverage (never derived from the ledger): the request capabilities the Tier-B manifest is
+# expected to drive, by owning service, from the scope's §6 table. A capability with no replay hit after
+# the run is NOT COVERED and fails the lane. The proposal-* section capabilities are left out: whether a
+# suite reaches them depends on the deal's PROPOSAL_FORMAT (scope §2.2, unverified).
+LANE_CAPABILITIES = {
+    "origination": ["doc-extract", "doc-classify", "spreading-extract", "collateral-extract", "banking-asr-summary"],
+    "risk": ["rag-narrative", "macro-narrative", "pricing-narrative", "risk-note", "rating-explain"],
+    "decision": ["commentary", "cpt-draft", "group-insights", "covenant-extract", "covenant-certificate",
+                 "docgen-clause", "cad-doc-ai", "annexure"],
+    "counterparty": ["ubo-narrative"],
+    "portfolio": ["ews-narrative"],
+    "copilot": ["copilot"],
+}
 
 # Suite ordering deliberately follows the lifecycle: smoke first (it lays the
 # foundation), then domain suites, then governance / load.
@@ -94,7 +135,8 @@ SUITES = [
     ("e2e_notify_lifecycle_events", "Lifecycle events that CLAIMED to notify and did not (the engine was complete; five callers were not): OBLIGOR_APPROVED / OWNERSHIP_CLAIM / OWNERSHIP_CHANGE / CAD_DEVIATION_RAISED / CAD_LIMIT_RELEASE each stamped an audit line NAMING the EMAIL_TEMPLATE it would have used and enqueued NOTHING -- three templates were authored with no NOTIFICATION_ROUTE and no caller, CAD had neither. Now each produces a REAL routed row: recipients exactly as the NOTIFICATION_ROUTE master authorises, rendered from the authored template (not the engine fallback) with every placeholder substituted, deterministic vars carried verbatim, deduped, terminal transport state, and NOTIFICATION_ENQUEUED on the trail instead of the old NOTIFICATION_SENT claim. THE INVARIANTS -- the notification never causes the transition it reports (ownership of record moves on the ACCEPTANCE, not the claim; the CAD alert leaves the deviation PENDING_L1), SoD is unaffected (only the receiving RM may accept; the raiser still cannot approve), and no service anywhere still stamps NOTIFICATION_SENT -- the class is gone, not just five instances"),
     ("e2e_dms_crm",          "Product DMS + CRM (config-gated): filesystem DocumentStore upload->store(sha256+metadata)->byte-identical download + list, DOCUMENT_STORED/RETRIEVED audit; CRM write-back simulated (idempotent ExportBatch per case/as-of) + a live-mode POST to a mock endpoint; defaults touch no existing engine path; a private service's verify over MISSING bytes is 200 intact=false with no recomputed digest (never 404 / 500 — the doc-version read path)"),
     ("e2e_coedit",           "Product SharePoint/Excel-Online co-edit (config-gated): default provider=none returns the local artifact verbatim with NO external call; graph mode runs token->upload->webUrl (+ Excel workbook session) against a mock Graph server and returns the co-edit URL; a Graph 5xx degrades fail-soft to the local artifact"),
-    ("e2e_llm",              "Centralised LLM endpoint config (config-gated): default provider=none keeps copilot/doc-intel/commentary byte-identical deterministic with zero external calls; a configured (mock) model drafts the advisory text/extraction while the authoritative rating/pricing/spread stay byte-identical, doc-intel stays SUGGESTED behind human-confirm, commentary stays an advisory DRAFT under SoD, copilot stays grounded+non-binding; a model 5xx degrades fail-soft to the deterministic path; every advisory event's attribution is asserted per branch (configured -> AI/capability/modelCall true; none -> SYSTEM/engine/modelCall false, capability retained) and so is each advisory RESPONSE's own published llmDrafted, including the two persisted columns read back through their history endpoints and the CPT's generatedBy asserted as an equality against the artefact's own provenance bullet; the THIRD branch (provider configured but answering HTTP 500 or an empty reply) asserts, after proving the provider was called, every published llmDrafted FALSE (normalise/translate/doc-checks/optimiser/group-suggest, RAG + macro read back through their history endpoints) and the CPT engine:cpt-generator with CPT_GENERATED SYSTEM; doc-intel never sends a text-LESS document to a model on any branch (model doc-intel-synthetic, NO_SOURCE_TEXT, null confidences), and a text-bearing statement is model-drafted (AI) only on the usable branch"),
+    ("e2e_llm",              "Centralised LLM endpoint config (config-gated): default provider=none keeps copilot/doc-intel/commentary byte-identical deterministic with zero external calls; a configured (mock) model drafts the advisory text/extraction while the authoritative rating/pricing/spread stay byte-identical, doc-intel stays SUGGESTED behind human-confirm, commentary stays an advisory DRAFT under SoD, copilot stays grounded+non-binding; a model 5xx degrades fail-soft to the deterministic path; every advisory event's attribution is asserted per branch (configured -> AI/capability/modelCall true; none -> SYSTEM/engine/modelCall false, capability retained) and so is each advisory RESPONSE's own published llmDrafted, including the two persisted columns read back through their history endpoints and the CPT's generatedBy asserted as an equality against the artefact's own provenance bullet; the THIRD branch (provider configured but answering HTTP 500 or an empty reply) asserts, after proving the provider was called, every published llmDrafted FALSE (normalise/translate/doc-checks/optimiser/group-suggest, RAG + macro read back through their history endpoints) and the CPT engine:cpt-generator with CPT_GENERATED SYSTEM; doc-intel never sends a text-LESS document to a model on any branch (model doc-intel-synthetic, NO_SOURCE_TEXT, null confidences), and a text-bearing statement is model-drafted (AI) only on the usable branch; the CONFIGURED phase also RECORDS every usable answer into a cassette (origin MOCK, note mock:e2e_llm, no key / base-url in any file), and a third RECORDED profile (provider=recorded, no base-url, no key — KNOWN-DEFECTS D5) probes every service onto the replay lane, replays the same calls on a fresh stack and re-checks the invariant: the model branch runs (AI/capability, modelCall true, llmModel recorded:mock-llm-model, drafted text = a recorded answer read from the cassette, doc-classify = the recorded label), every deterministic output equals the provider=none baseline and the widened figure tuple (grade/PD/LGD/EAD/RWA/capital/rate/RAROC/EL/DSCR) is unchanged; the ledger proves liveness against a declared 22-capability manifest (calls == configuredCalls > 0 per service, every row provider=recorded, zero misses) and a never-recorded prompt MISSES (SYSTEM, configured=false, cassette-miss:, gap 0->1) — mechanism only, mock-sourced, does not close D5"),
+    ("e2e_llm_cassette",     "Recorded-provider lane client, stack-free (KNOWN-DEFECTS D5): every service jar embeds a helix-common carrying the cassette classes (the `clean` footgun); every \"<PFX>-\" + reference generator is in PromptNormaliser.PREFIXES; and a standalone Java check drives the REAL GovernedLlmClient — first-appearance reference tokens + dates/UUIDs normalised, EXACT vs SHAPE keys, record through a real HttpLlmClient into a cassette that never holds the key / base-url / provider model name, replay with no provider (usable, recorded:<label>, zero tokens, provider=recorded ledger row, references rebound to the current run), a miss fail-soft with _misses.jsonl, an ambiguous key refused, the SHAPE tier opt-in, the fence (recorded without cassette.enabled answers nothing), and the LLM_CONFIG master unable to select or move away from `recorded`"),
     ("e2e_field_policy",     "Config-driven dynamic screen behaviour (FIELD_POLICY): a new master drives per-field label/help overrides + conditional visibility (visibleWhen) / conditional-required (requiredWhen) via helix-common FieldPolicyService (TTL-cached, fail-open) + auto-exposed /api/field-policy/{formKey}; wired into the origination application-capture form — collateralValue required-when collateralType present is enforced server-side (400, cannot be bypassed by client hiding), unsecured create still 200, explicit collateralValue=0 stays present (no regression to e2e_smoke NONE/0), unknown form -> empty specs (fail-open)"),
     ("e2e_actor_identity",   "Actor identity canonicalisation across EVERY maker-checker gate: X-Actor is canonicalised at INGRESS by helix-common (invisible and exotic-space characters removed BEFORE NFKC, which is what stops an interior U+00A0 folding into a word break and reading as a different person), so the ~70 actor comparisons platform-wide cannot be walked past by sending one's own name with an invisible byte appended -- proved by attack on config-service's master maker-checker (U+00A0 / U+00AD / U+0085 / interior / salted all 403, a genuinely different human still approves) and proved to be the library's guarantee rather than one screen's by probing all nine services; the canonical form is also what is PERSISTED, so a refused act cannot leave a trail entry rendering as the real person's name"),
     ("e2e_source_ingest",    "Inbound source-system connectors (credit-bureau + inbound CRM): both ride the canonical ingestion contract (Envelope/Provenance/Connector/IngestionGuard) with PUSH (external POST) + PULL (Helix fetches out — simulated sample by default, live via env base-url, fail-soft); idempotent replay -> duplicate (not re-applied); every ingest is provenance-stamped; the ingested bureau score / CRM profile is advisory INPUT that never creates or mutates a Rating or any authoritative figure (counterparty byte-identical before vs after); simulated is the default (no external call, provenance vendor marks 'simulated')"),
@@ -211,7 +253,7 @@ def http_json(path):
         return {"_error": str(e)}
 
 
-def run_suite(name):
+def run_suite(name, env=None):
     script = ROOT / "scripts" / f"{name}.py"
     t0 = time.time()
     proc = subprocess.run(
@@ -219,7 +261,8 @@ def run_suite(name):
         capture_output=True,
         text=True,
         cwd=str(ROOT),
-        timeout=900,
+        timeout=900 if name != "e2e_llm" else 2400,
+        env=env,
     )
     elapsed = time.time() - t0
     out = (proc.stdout or "") + ("\n[stderr]\n" + proc.stderr if proc.stderr else "")
@@ -426,7 +469,138 @@ def fmt_md(report):
     return "\n".join(lines) + "\n"
 
 
+def _arg(name, default=None):
+    if name in sys.argv:
+        i = sys.argv.index(name)
+        return sys.argv[i + 1] if i + 1 < len(sys.argv) else default
+    return default
+
+
+def run_lane(mode, cassette_dir):
+    """The recorded-provider lane (scope §5.6 / §6 / §7). `mode` is `recorded` (replay; the lane proper)
+    or `record` (produce the cassettes against a provider). Exit 0 only when every check holds."""
+    started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    want = "REPLAY" if mode == "recorded" else "LIVE_RECORDING"
+    cassette_dir = os.path.abspath(cassette_dir)
+    print(f"[*] LLM lane '{mode}' started {started} — cassettes {cassette_dir}", flush=True)
+    os.makedirs(cassette_dir, exist_ok=True)
+
+    # 1. probe and refuse — never optional
+    eff = llm_lane.probe(GW)
+    refuse = llm_lane.refusals(eff, want, cassette_dir)
+    for s, e in eff.items():
+        print(f"    probe {s}: lane={e.get('lane')} provider={e.get('provider')} "
+              f"cassette.dir={(e.get('cassette') or {}).get('dir')} fence={e.get('fence')}", flush=True)
+    if refuse:
+        print("[!] REFUSING to run the lane — the stack is not booted for it:")
+        for r in refuse:
+            print(f"      - {r}")
+        if mode == "recorded":
+            print("    Boot it with: HELIX_LLM_PROVIDER=recorded HELIX_LLM_CASSETTE_ENABLED=true "
+                  f"HELIX_LLM_CASSETTE_MODE=replay HELIX_LLM_CASSETTE_DIR={cassette_dir} bash scripts/run-all.sh")
+        else:
+            print("    Boot it on a provider with HELIX_LLM_CASSETTE_ENABLED=true HELIX_LLM_CASSETTE_MODE=record "
+                  f"HELIX_LLM_CASSETTE_DIR={cassette_dir} (see docs/SCOPE-D5-RECORDED-PROVIDER-LANE.md, Status)")
+        sys.exit(2)
+
+    prov_before = llm_lane.provenance(cassette_dir)
+    if mode == "recorded":
+        for line in llm_lane.provenance_lines(prov_before):
+            print(f"    {line}", flush=True)
+        if prov_before["files"] == 0:
+            print("[!] REFUSING: the cassette directory is empty — run the record step first.")
+            sys.exit(2)
+
+    # 2. snapshot the ledger and the side logs, then run the curated manifest
+    before = llm_lane.ledger_snapshot(GW, LANE_CAPABILITIES)
+    offsets = llm_lane.side_log_offsets(cassette_dir)
+    env = dict(os.environ, HELIX_E2E_LANE="recorded" if mode == "recorded" else "none")
+    results = []
+    for name in LANE_SUITES:
+        print(f"[*] running {name} ...", flush=True)
+        r = run_suite(name, env=env)
+        r["tier"] = "A" if name in LANE_TIER_A else "B"
+        flag = "OK " if r["ok"] else "FAIL"
+        print(f"    [{flag}] {name}: {r['passed']} passed, {r['failed']} failed, {r['duration_sec']}s", flush=True)
+        results.append(r)
+
+    # 3. the lane's own verdict
+    checks = []
+    if mode == "recorded":
+        misses = llm_lane.new_misses(cassette_dir, offsets)
+        checks.append(("ZERO cassette misses during the lane", not misses,
+                       "; ".join(f"{m.get('capability')}:{str(m.get('key'))[:12]}" for m in misses[:20])
+                       + (f" (+{len(misses) - 20} more)" if len(misses) > 20 else "")))
+        checks.extend(llm_lane.ledger_verdict(GW, before, LANE_CAPABILITIES))
+        shape = llm_lane.new_shape_hits(cassette_dir, offsets)
+        shape_note = f"{len(shape)} SHAPE-tier hit(s) (figure drift absorbed by match=shape)"
+    else:
+        prov_after = llm_lane.provenance(cassette_dir)
+        have = {f[:-5] for f in os.listdir(cassette_dir) if f.endswith(".json")}
+        for s, caps in LANE_CAPABILITIES.items():
+            for c in caps:
+                checks.append((f"record: {s}/{c} has a cassette", c in have, "not recorded"))
+        key = os.environ.get("HELIX_LLM_API_KEY")
+        blob = "".join(open(os.path.join(cassette_dir, f), errors="ignore").read()
+                       for f in os.listdir(cassette_dir) if os.path.isfile(os.path.join(cassette_dir, f)))
+        checks.append(("record: the API key in this shell appears in no cassette file",
+                       not key or key not in blob, "KEY LEAKED"))
+        checks.append(("record: every cassette header declares an origin",
+                       "UNDECLARED" not in prov_after["origins"] and prov_after["files"] > 0, str(prov_after["origins"])))
+        shape_note = ""
+    for name, ok, detail in checks:
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"  {detail}"))
+
+    prov = llm_lane.provenance(cassette_dir)
+    suites_ok = all(r["ok"] for r in results)
+    lane_ok = all(ok for _, ok, _ in checks)
+    overall = suites_ok and lane_ok
+
+    # 4. report
+    out_dir = ROOT / "regression-reports"
+    out_dir.mkdir(exist_ok=True)
+    stamp = "lane-" + mode + "-" + started.replace(":", "").replace("-", "")[:15]
+    lines = [f"# LLM lane `{mode}` — {started}", "",
+             f"**Overall: {'PASS' if overall else 'FAIL'}** · lane checks {'PASS' if lane_ok else 'FAIL'} · "
+             f"suites {sum(r['ok'] for r in results)}/{len(results)} OK", "", "## Cassette provenance", ""]
+    lines += [f"- {l}" for l in llm_lane.provenance_lines(prov)]
+    if shape_note:
+        lines += [f"- {shape_note}"]
+    lines += ["", "## Probe", ""] + [f"- {s}: lane {e.get('lane')}, provider {e.get('provider')}" for s, e in eff.items()]
+    lines += ["", "## Lane checks", ""] + [f"- {'PASS' if ok else 'FAIL'} {n}" + ("" if ok else f" — {d}")
+                                           for n, ok, d in checks]
+    lines += ["", "## Suites", "", "| Tier | Suite | Result | Passed | Failed | Seconds |", "|---|---|---|---|---|---|"]
+    lines += [f"| {r['tier']} | {r['suite']} | {'OK' if r['ok'] else 'FAIL'} | {r['passed']} | {r['failed']} | "
+              f"{r['duration_sec']} |" for r in results]
+    lines += ["", "Tier-B branch-dependent assertions are not yet lane-aware (unit U3): a Tier-B FAIL may be a "
+              "none-pinned assertion rather than a figure moving. Read its tail below.", ""]
+    for r in results:
+        if not r["ok"]:
+            lines += [f"### {r['suite']}", "", "```", r["stdout_tail"], "```", ""]
+    (out_dir / f"{stamp}.md").write_text("\n".join(lines) + "\n")
+    (out_dir / f"{stamp}.json").write_text(json.dumps({"mode": mode, "started": started, "probe": eff,
+                                                       "provenance": prov, "checks": checks, "suites": results},
+                                                      indent=2, default=str))
+    print("")
+    for line in llm_lane.provenance_lines(prov):
+        print(f"[=] {line}")
+    print(f"[+] Lane report: regression-reports/{stamp}.md")
+    print(f"[+] Lane '{mode}': {'PASS' if overall else 'FAIL'} (lane checks {'PASS' if lane_ok else 'FAIL'}, "
+          f"suites {sum(r['ok'] for r in results)}/{len(results)} OK)")
+    sys.exit(0 if overall else 1)
+
+
 def main():
+    # --lane recorded|record [--cassette-dir DIR]: the recorded-provider lane (KNOWN-DEFECTS D5).
+    # `--lane none` (or no flag) is the ordinary full gate, unchanged.
+    lane = _arg("--lane", "none")
+    if lane not in ("none", "recorded", "record"):
+        print(f"--lane {lane!r}: expected none | recorded | record")
+        sys.exit(2)
+    if lane != "none":
+        run_lane(lane, _arg("--cassette-dir", str(ROOT / "cassettes" / "lane")))
+        return
+
     # --render-only <existing.json>: re-render the markdown from a saved JSON,
     # refreshing the reference-data + audit-trail snapshots from the live stack
     # without re-running the suites. Useful when the report template is fixed

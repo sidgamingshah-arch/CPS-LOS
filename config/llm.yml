@@ -40,6 +40,9 @@ helix:
     # none | openai | anthropic | azure-openai
     # Leave `none` for a deterministic offline demo; set a real provider to make
     # live calls for every fresh AI action.
+    # (`recorded` is a TEST-ONLY cassette replay for the regression lane, fenced
+    #  by `cassette.enabled` below and settable only here at boot — see the
+    #  cassette block at the end of this file. Never use it on a deployment.)
     provider: ${HELIX_LLM_PROVIDER:none}
 
     # Chat endpoint base URL for the chosen provider, e.g.
@@ -97,3 +100,29 @@ helix:
     #   doc-extract: <your-model-name>
     #   screening-rationale: <your-model-name>
     capability-models: {}
+
+    # -------------------------------------------------------------------------
+    # RECORDED-PROVIDER LANE (TEST-ONLY — KNOWN-DEFECTS D5,
+    # docs/SCOPE-D5-RECORDED-PROVIDER-LANE.md). Leave `enabled: false`.
+    # -------------------------------------------------------------------------
+    # A regression lane runs the MODEL branch of every advisory path offline by
+    # replaying recorded answers, so the advisory invariant ("no model output
+    # reaches a figure of record") is checked under a model-shaped provider.
+    #   replay: HELIX_LLM_PROVIDER=recorded + enabled + mode=replay + dir.
+    #           A replayed answer is stamped AI with model "recorded:<label>";
+    #           a miss falls back (SYSTEM) and is logged to <dir>/_misses.jsonl.
+    #   record: a REAL provider + enabled + mode=record + dir. Each usable
+    #           answer is also written to <dir>/<capability>.json — prompts and
+    #           answers only, never the key, a header, the base-url or the
+    #           provider's model name (the label below stands in for it).
+    # `recorded` without `enabled: true` answers nothing. Both `recorded` and
+    # this block are boot-only: the LLM_CONFIG master cannot set them.
+    cassette:
+      enabled: ${HELIX_LLM_CASSETTE_ENABLED:false}
+      dir: ${HELIX_LLM_CASSETTE_DIR:}
+      mode: ${HELIX_LLM_CASSETTE_MODE:replay}        # replay | record
+      match: ${HELIX_LLM_CASSETTE_MATCH:exact}       # exact | shape (numbers masked in the user prompt)
+      # Written into a NEW cassette's header by a recording run:
+      origin: ${HELIX_LLM_CASSETTE_ORIGIN:UNDECLARED} # REAL_PROVIDER | SYNTHETIC_REAL_SHAPED | MOCK
+      model-label: ${HELIX_LLM_CASSETTE_MODEL_LABEL:}
+      note: ${HELIX_LLM_CASSETTE_NOTE:}

@@ -1,7 +1,9 @@
 package com.helix.config.api;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.llm.LlmProperties;
 import com.helix.common.util.EncryptedStringConverter;
+import com.helix.common.web.ApiException;
 import com.helix.config.entity.MasterRecord;
 import com.helix.config.service.MasterDataService;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -85,6 +87,15 @@ public class LlmConfigController {
     @PutMapping("/config")
     public Map<String, Object> put(@RequestBody Map<String, Object> body,
                                    @RequestHeader(value = "X-Actor", defaultValue = "config.admin") String actor) {
+        // `recorded` is the TEST-ONLY cassette replay (KNOWN-DEFECTS D5). It is boot-only: selected by
+        // HELIX_LLM_PROVIDER with the HELIX_LLM_CASSETTE_ENABLED fence, never through this master — and
+        // LlmConfigClient ignores a master that names it, so this refusal is the visible half of that rule.
+        Object requested = body.get("provider");
+        if (requested != null && LlmProperties.RECORDED.equalsIgnoreCase(String.valueOf(requested).trim())) {
+            throw ApiException.badRequest("Provider 'recorded' is a test-only cassette replay and can only be set "
+                    + "at boot (HELIX_LLM_PROVIDER=recorded with HELIX_LLM_CASSETTE_ENABLED=true). "
+                    + "It cannot be selected in the LLM configuration.");
+        }
         Map<String, Object> existing = currentPayload();
         Map<String, Object> next = new LinkedHashMap<>(existing);
         for (String f : FIELDS) {
