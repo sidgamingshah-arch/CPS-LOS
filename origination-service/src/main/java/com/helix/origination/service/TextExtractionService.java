@@ -1,9 +1,6 @@
 package com.helix.origination.service;
 
 import com.helix.common.web.UpstreamErrors;
-import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.text.PDFTextStripper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -112,20 +109,19 @@ public class TextExtractionService {
     }
 
     private ExtractedText extractPdf(String fileName, String contentType, byte[] bytes) {
-        try (PDDocument doc = Loader.loadPDF(bytes)) {
-            int pages = doc.getNumberOfPages();
-            String text = new PDFTextStripper().getText(doc);
-            if (text != null && !text.isBlank()) {
-                return new ExtractedText(cap(text), pages, "PDFBOX", false, null);
-            }
-            // Blank strip => scanned / image-only PDF: fall through to the OCR provider.
-            ExtractedText ocr = runOcr(bytes, "Scanned/image PDF (no embedded text)");
-            return new ExtractedText(ocr.text(), pages, ocr.method(), ocr.ocrUsed(), ocr.note());
-        } catch (Exception e) {
-            log.warn("PDFBox extraction failed for {} ({}): {}", fileName, contentType, e.getMessage());
-            return new ExtractedText("", 0, "PDFBOX", false,
-                    "Could not parse the PDF (" + e.getMessage() + "); no text extracted.");
+        // The shared PDF text path (helix-common DocumentText): the same PDFBox strip the document integrity
+        // checks and the policy library read a document with.
+        com.helix.common.dms.DocumentText.Pdf pdf = com.helix.common.dms.DocumentText.pdf(bytes);
+        if (pdf.text() == null) {
+            log.warn("PDFBox extraction failed for {} ({}): {}", fileName, contentType, pdf.note());
+            return new ExtractedText("", 0, "PDFBOX", false, pdf.note());
         }
+        if (!pdf.text().isBlank()) {
+            return new ExtractedText(cap(pdf.text()), pdf.pageCount(), "PDFBOX", false, null);
+        }
+        // Blank strip => scanned / image-only PDF: fall through to the OCR provider.
+        ExtractedText ocr = runOcr(bytes, "Scanned/image PDF (no embedded text)");
+        return new ExtractedText(ocr.text(), pdf.pageCount(), ocr.method(), ocr.ocrUsed(), ocr.note());
     }
 
     /**
@@ -227,20 +223,9 @@ public class TextExtractionService {
         }
     }
 
-    /** Heuristic: treat a decode as textual when it has no NUL and is mostly printable. */
+    /** Heuristic: treat a decode as textual when it has no NUL and is mostly printable (the shared rule). */
     private static boolean looksTextual(String s) {
-        if (s.isEmpty() || s.indexOf('\0') >= 0) {
-            return false;
-        }
-        int printable = 0;
-        int len = Math.min(s.length(), 4096);
-        for (int i = 0; i < len; i++) {
-            char c = s.charAt(i);
-            if (c == '\n' || c == '\r' || c == '\t' || c >= 0x20) {
-                printable++;
-            }
-        }
-        return len > 0 && printable >= (int) (len * 0.85);
+        return com.helix.common.dms.DocumentText.looksTextual(s);
     }
 
     private static String cap(String s) {

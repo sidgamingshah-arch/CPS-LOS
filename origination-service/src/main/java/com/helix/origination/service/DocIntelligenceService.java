@@ -63,6 +63,10 @@ public class DocIntelligenceService {
     /** Cross-service link to counterparty-service for advisory borrower-profile prefill suggestions. */
     private final com.helix.origination.client.CounterpartyClient counterparties;
 
+    /** E1: a document the integrity gate quarantined or a person rejected is never read for an extraction. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.dms.integrity.DocumentIntegrityService integrity;
+
     public DocIntelligenceService(DocumentRepository documents, DocExtractionRepository extractions,
                                   LoanApplicationRepository applications, AuditService audit,
                                   com.helix.common.governance.AiGovernanceClient governance, LlmClient llm,
@@ -85,6 +89,10 @@ public class DocIntelligenceService {
     @Transactional
     public DocExtraction extract(Long docId, String actor) {
         Document doc = documents.findById(docId).orElseThrow(() -> ApiException.notFound("No document: " + docId));
+        if (integrity != null && doc.getStoredDocId() != null) {
+            String refused = integrity.refusalFor(doc.getStoredDocId());
+            if (refused != null) throw ApiException.conflict(refused + " — no extraction is drawn from it");
+        }
         LoanApplication app = applications.findById(doc.getApplicationId()).orElse(null);
         String ref = app == null ? "?" : app.getReference();
         // Gate: doc-intel is a governed AI capability. The jurisdiction-scoped check

@@ -33,7 +33,11 @@ public enum AiCapability {
     CAD_DOC_AI("cad-doc-ai",
             "CAD document verification — advisory signature-specimen match + title/property-document "
             + "field extraction and completeness check over a checklist item. Never auto-complies an "
-            + "item: it produces an advisory finding a named human confirms and then sets the status");
+            + "item: it produces an advisory finding a named human confirms and then sets the status"),
+    POLICY_ANSWER("policy-answer",
+            "Policy and circular library answers — retrieval over published, in-force documents only; the model drafts "
+            + "an answer in which every sentence cites a retrieved passage, else it abstains. Advisory; never changes a "
+            + "rule pack, a figure or a status");
 
     private final String key;
     private final String description;

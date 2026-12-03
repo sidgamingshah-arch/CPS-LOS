@@ -805,6 +805,15 @@ public class MasterSeeder implements CommandLineRunner {
         seedEvalAcceptance("abstention_rate", "Abstention (safe outcome)", "REPORT", null,
                 "Labelled fields and claims the output abstained on — reported apart as a safe outcome, never a pass "
                         + "or a fail");
+        // ---- DOCUMENT_VALIDITY_RULE — the document gap report's governed rules (E1, helix-common ValidityRules) ----
+        // One record per document kind (valuation report max age, insurance expiry, sanction-letter validity), seeded
+        // byte-identical to the built-in defaults every service falls back to (labelled BUILT_IN_DEFAULT) when this
+        // master cannot be read. A maker-checker edit changes the max age / validity days / labels the check reads.
+        for (Map.Entry<String, Map<String, Object>> rule
+                : com.helix.common.dms.integrity.ValidityRules.defaults().entrySet()) {
+            seedShipped(com.helix.common.dms.integrity.ValidityRules.MASTER_TYPE, rule.getKey(), null,
+                    new java.util.LinkedHashMap<>(rule.getValue()));
+        }
 
 
         // recordKey = actor name, payload.roles = the roles the actor holds. The

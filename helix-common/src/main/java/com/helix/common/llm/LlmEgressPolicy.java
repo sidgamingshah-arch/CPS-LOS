@@ -53,8 +53,11 @@ public class LlmEgressPolicy {
 
     private static final Logger log = LoggerFactory.getLogger(LlmEgressPolicy.class);
 
-    /** The channels a host is approved for. */
-    public enum Channel { LLM, OCR }
+    /**
+     * The channels a host is approved for: a model call, an OCR call, and (E1) a malware-scan call that sends a
+     * stored document's bytes to an HTTP scanner ({@code helix.dms.scan.provider=http}).
+     */
+    public enum Channel { LLM, OCR, SCAN }
 
     /** The master type that carries maker-checker approvals. */
     public static final String MASTER_TYPE = "LLM_EGRESS_ALLOWLIST";
@@ -86,25 +89,32 @@ public class LlmEgressPolicy {
     public LlmEgressPolicy(
             @Value("${helix.llm.egress.allowed-hosts:${HELIX_LLM_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String llmHosts,
             @Value("${helix.llm.egress.ocr-allowed-hosts:${HELIX_OCR_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String ocrHosts,
+            @Value("${helix.llm.egress.scan-allowed-hosts:${HELIX_SCAN_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String scanHosts,
             @Value("${helix.config-service.base-url:}") String configBaseUrl,
             @Value("${helix.llm.config-cache-ttl-ms:10000}") long ttlMs) {
         boot.put(Channel.LLM, hosts(llmHosts));
         boot.put(Channel.OCR, hosts(ocrHosts));
+        boot.put(Channel.SCAN, hosts(scanHosts));
         this.ttlMs = ttlMs;
         this.client = configBaseUrl == null || configBaseUrl.isBlank()
                 ? null : RestClient.builder().baseUrl(configBaseUrl.trim()).build();
-        log.info("LLM egress allow-list: LLM={} OCR={} masterConsulted={}", boot.get(Channel.LLM),
-                boot.get(Channel.OCR), client != null);
+        log.info("LLM egress allow-list: LLM={} OCR={} SCAN={} masterConsulted={}", boot.get(Channel.LLM),
+                boot.get(Channel.OCR), boot.get(Channel.SCAN), client != null);
+    }
+
+    /** The pre-E1 shape (tools compiled against it): the SCAN channel keeps the loopback default. */
+    public LlmEgressPolicy(String llmHosts, String ocrHosts, String configBaseUrl, long ttlMs) {
+        this(llmHosts, ocrHosts, LOOPBACK_DEFAULT, configBaseUrl, ttlMs);
     }
 
     /** A policy with the loopback boot lists and no master: what a client built outside Spring uses. */
     public static LlmEgressPolicy bootOnly() {
-        return new LlmEgressPolicy(LOOPBACK_DEFAULT, LOOPBACK_DEFAULT, "", 0L);
+        return new LlmEgressPolicy(LOOPBACK_DEFAULT, LOOPBACK_DEFAULT, LOOPBACK_DEFAULT, "", 0L);
     }
 
     /** A policy with the given boot lists and no master (tests, tools). */
     public static LlmEgressPolicy bootOnly(String llmHosts, String ocrHosts) {
-        return new LlmEgressPolicy(llmHosts, ocrHosts, "", 0L);
+        return new LlmEgressPolicy(llmHosts, ocrHosts, LOOPBACK_DEFAULT, "", 0L);
     }
 
     // ---------------------------------------------------------------- the check
@@ -142,7 +152,8 @@ public class LlmEgressPolicy {
         }
         return new Decision(false, channel, host, "NONE",
                 "host '" + host + "' is not on the governed " + channel + " egress allow-list (boot "
-                        + (channel == Channel.LLM ? "helix.llm.egress.allowed-hosts" : "helix.llm.egress.ocr-allowed-hosts")
+                        + (channel == Channel.LLM ? "helix.llm.egress.allowed-hosts"
+                                : channel == Channel.OCR ? "helix.llm.egress.ocr-allowed-hosts" : "helix.llm.egress.scan-allowed-hosts")
                         + " or an approved " + MASTER_TYPE + " record); nothing was sent");
     }
 

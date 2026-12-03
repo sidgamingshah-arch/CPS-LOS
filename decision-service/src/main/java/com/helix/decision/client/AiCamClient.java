@@ -201,6 +201,17 @@ public class AiCamClient {
                 .header("X-Actor", actor).retrieve().body(String.class));
     }
 
+    /**
+     * AI CAM's testable policy items (F1 link): the bank-wide policy plus each named country's, published versions
+     * only ({policy_items:[{code, requirement, guidance, category, severity, policy_name, source_key}], ...}).
+     */
+    public Map<String, Object> resolveChecklist(String countriesCsv, String actor) {
+        return call("read the published policy items", () -> http.get()
+                .uri(u -> u.path("/api/masters/resolve/checklist")
+                        .queryParam("country", countriesCsv == null ? "" : countriesCsv).build())
+                .header("X-Actor", actor).retrieve().body(String.class));
+    }
+
     /** A published code list's active entries ({key, entries:[{code,label}]}). */
     public Map<String, Object> publishedCodelist(String key, String actor) {
         return call("read code list " + key, () -> http.get().uri("/api/masters/published/codelist/{k}", key)

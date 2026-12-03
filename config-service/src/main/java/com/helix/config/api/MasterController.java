@@ -45,6 +45,8 @@ public class MasterController {
     private final com.helix.config.service.LlmEgressAllowlistValidator egressAllowlist;
     private final com.helix.config.service.RatingSystemMasterValidator ratingSystems;
     private final com.helix.config.service.AiMeasurementMasterValidator aiMeasurement;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.DocumentValidityRuleValidator validityRules;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
@@ -90,6 +92,9 @@ public class MasterController {
         ratingSystems.validate(masterType, recordKey, payload);
         // LLM_PRICE (C4: a governed price per provider + model label) and EVAL_ACCEPTANCE (C5: the harness thresholds).
         aiMeasurement.validate(masterType, recordKey, payload);
+        // DOCUMENT_VALIDITY_RULE decides when a valuation report is stale, an insurance policy expired or a sanction
+        // letter lapsed (E1 gap report): a basis, its day count and the labels its date is read beside are required.
+        if (validityRules != null) validityRules.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

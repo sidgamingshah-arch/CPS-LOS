@@ -48,6 +48,12 @@ spring:
         # Extract column metadata per-table so ddl-auto=update stays under the limit.
         hbm2ddl.jdbc_metadata_extraction_strategy: individually
     show-sql: false
+  # F1: a policy or circular PDF uploaded to the policy library (Spring's 1MB default is too small for a
+  # master direction). The text kept is capped in-service regardless.
+  servlet:
+    multipart:
+      max-file-size: 25MB
+      max-request-size: 30MB
 
 management:
   endpoints:

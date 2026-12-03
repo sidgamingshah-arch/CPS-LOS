@@ -485,8 +485,12 @@ public class OriginationService {
         StoredDocument stored = documentStore.store("Application", reference, fileName, contentType, bytes, actor);
 
         // 2) Extract the document's REAL text (fail-soft: any error -> empty text + a note).
-        TextExtractionService.ExtractedText extracted =
-                textExtraction.extract(fileName, contentType, bytes);
+        //    E1: a document the integrity gate quarantined (a matched malware signature, or unscanned under the
+        //    fail-closed setting) is not read for its content: no text, so doc-intel yields NO_SOURCE_TEXT for it.
+        String quarantined = documentStore.notServedBecause(stored.getId());
+        TextExtractionService.ExtractedText extracted = quarantined != null
+                ? new TextExtractionService.ExtractedText("", 0, "QUARANTINED", false, quarantined)
+                : textExtraction.extract(fileName, contentType, bytes);
 
         // 3) Classify from BOTH the filename AND the extracted content.
         DocumentClassifier.Classification c = classifier.classify(fileName, declaredType, extracted.text());

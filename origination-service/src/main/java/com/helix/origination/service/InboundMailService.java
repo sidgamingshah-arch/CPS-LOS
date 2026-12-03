@@ -323,8 +323,11 @@ public class InboundMailService {
                 // DOCUMENT_STORED under THIS human), real text extraction, then classification.
                 StoredDocument stored = documentStore.store("Application", reference, att.getFilename(),
                         att.getContentType(), bytes, actor);
-                TextExtractionService.ExtractedText extracted =
-                        textExtraction.extract(att.getFilename(), att.getContentType(), bytes);
+                // E1: a quarantined attachment is not read for its content (no text; NO_SOURCE_TEXT downstream).
+                String quarantined = documentStore.notServedBecause(stored.getId());
+                TextExtractionService.ExtractedText extracted = quarantined != null
+                        ? new TextExtractionService.ExtractedText("", 0, "QUARANTINED", false, quarantined)
+                        : textExtraction.extract(att.getFilename(), att.getContentType(), bytes);
                 DocumentClassifier.Classification c =
                         classifier.classify(att.getFilename(), declaredKind, extracted.text());
 

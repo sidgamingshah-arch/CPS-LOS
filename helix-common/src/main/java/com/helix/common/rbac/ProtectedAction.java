@@ -174,7 +174,31 @@ public enum ProtectedAction {
      * CHECKER, never the proposer (403). HARD gate, person-only. Authorising is the only act that puts an override
      * or a fallback grade on record; the flag it carries is shown wherever the rating of record is shown.
      */
-    EXTERNAL_RATING_AUTHORISE("external-rating-authorise", Set.of("CREDIT_OFFICER", "CREDIT_COMMITTEE", "CRO"));
+    EXTERNAL_RATING_AUTHORISE("external-rating-authorise", Set.of("CREDIT_OFFICER", "CREDIT_COMMITTEE", "CRO")),
+    /**
+     * Disposition a document-integrity finding (E1, helix-common {@code DocumentIntegrityService}): accept it with a
+     * reason, or reject the document. A control act over what the first line uploaded, so a SOFT gate
+     * ({@link ActorDirectory#requireRecognised}) narrowed to the control and credit-administration roles, behind a
+     * person-only check and the rule that the uploader never dispositions a finding on their own upload.
+     */
+    DOCUMENT_INTEGRITY_DISPOSITION("document-integrity-disposition",
+            Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "COMPLIANCE",
+                   "RISK_OFFICER", "ANALYST")),
+    /**
+     * Govern the policy and circular library (F1, decision-service {@code /api/policy-library}): upload a version
+     * for approval, publish or reject it (a DIFFERENT person than the uploader), withdraw a published one. HARD
+     * gate, a HUMAN principal only: what the bank's policy says is a credit-policy / credit-administration act.
+     */
+    POLICY_LIBRARY_GOVERN("policy-library-govern", Set.of("POLICY_APPROVER", "CREDIT_ADMIN")),
+    /**
+     * Ask the policy library a question (F1): cited answers drawn only from published, in-force documents. Every
+     * credit role; a SOFT gate ({@link ActorDirectory#requireRecognised}) keeps an identity recognised only outside
+     * credit out. Asking moves no figure, rule pack or status.
+     */
+    POLICY_LIBRARY_ASK("policy-library-ask",
+            Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
+                   "BOARD_COMMITTEE", "RISK_OFFICER", "POLICY_APPROVER", "CREDIT_ADMIN", "MODEL_RISK", "CAD_OPS",
+                   "CAD_HEAD", "COMPLIANCE", "PORTFOLIO"));
 
     private final String key;
     private final Set<String> allowedRoles;

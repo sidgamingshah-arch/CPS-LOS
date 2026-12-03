@@ -113,6 +113,10 @@ public class CollateralIntelligenceService {
      */
     private final org.springframework.transaction.support.TransactionTemplate tx;
 
+    /** E1: a document the integrity gate quarantined or a person rejected is never read for an extraction. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.dms.integrity.DocumentIntegrityService integrity;
+
     public CollateralIntelligenceService(CollateralExtractionRepository extractions,
                                          CollateralRevaluationRepository revaluations,
                                          CollateralRepository collaterals,
@@ -180,6 +184,10 @@ public class CollateralIntelligenceService {
             if (!app.getId().equals(doc.getApplicationId())) {
                 throw ApiException.badRequest(
                         "Document " + documentId + " does not belong to application " + reference);
+            }
+            if (integrity != null && doc.getStoredDocId() != null) {
+                String refused = integrity.refusalFor(doc.getStoredDocId());
+                if (refused != null) throw ApiException.conflict(refused + " — no extraction is drawn from it");
             }
             String extracted = doc.getExtractedText();
             if (extracted == null || extracted.isBlank()) {

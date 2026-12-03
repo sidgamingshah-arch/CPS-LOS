@@ -19,7 +19,8 @@ import java.util.regex.Pattern;
  *   <li>a host that is not ONE exact name: a scheme, a port, a path, a credential, a wildcard ({@code *.x.com}),
  *       whitespace or upper case — an approval names a host, never a pattern;</li>
  *   <li>a record key that differs from the host (one record per host, so a history reads per host);</li>
- *   <li>no channel, or a channel other than {@code LLM} / {@code OCR};</li>
+ *   <li>no channel, or a channel other than {@code LLM} / {@code OCR} / {@code SCAN} (E1: an HTTP malware
+ *       scanner that receives a stored document's bytes);</li>
  *   <li>no {@code purpose} (why this endpoint is approved — the checker approves a reason, not a string).</li>
  * </ul>
  * A no-op for every other master type.
@@ -58,12 +59,12 @@ public class LlmEgressAllowlistValidator {
         }
         Object ch = p.get("channels");
         if (!(ch instanceof Collection<?> channels) || channels.isEmpty()) {
-            throw bad(recordKey, "payload.channels is required: a list of LLM and / or OCR");
+            throw bad(recordKey, "payload.channels is required: a list of LLM, OCR and / or SCAN");
         }
         for (Object c : channels) {
             String s = c == null ? "" : String.valueOf(c).trim().toUpperCase(Locale.ROOT);
-            if (!List.of("LLM", "OCR").contains(s)) {
-                throw bad(recordKey, "channel '" + c + "' is not one of LLM, OCR");
+            if (!List.of("LLM", "OCR", "SCAN").contains(s)) {
+                throw bad(recordKey, "channel '" + c + "' is not one of LLM, OCR, SCAN");
             }
         }
         Object purpose = p.get("purpose");

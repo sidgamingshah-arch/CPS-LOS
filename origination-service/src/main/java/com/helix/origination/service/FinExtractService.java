@@ -130,6 +130,9 @@ public class FinExtractService {
     /** The identity directory: who is a person ({@link #requireHuman}). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ActorDirectory directory;
+    /** E1: the malware scan, run BEFORE the bytes leave for the module (the DMS scans them again when it stores them). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.dms.integrity.MalwareScanService malwareScan;
 
     public FinExtractService(FinExtractClient module, FinExtractRunRepository runs,
                              LoanApplicationRepository applications, SpreadVersionRepository spreadVersions,
@@ -205,6 +208,15 @@ public class FinExtractService {
         }
         String fileName = file.getOriginalFilename() == null || file.getOriginalFilename().isBlank()
                 ? "statement.pdf" : file.getOriginalFilename();
+
+        // E1: a file carrying a malware signature never leaves for the module (nor is it stored).
+        if (malwareScan != null) {
+            com.helix.common.dms.integrity.MalwareScanner.Result scan = malwareScan.scan(bytes, fileName);
+            if (scan.status() == com.helix.common.dms.integrity.MalwareScanner.Status.INFECTED) {
+                throw ApiException.conflict("DOCUMENT_QUARANTINED: '" + fileName + "' matched the malware signature "
+                        + scan.signature() + " (" + scan.provider() + "); it was not sent to FinExtract");
+            }
+        }
 
         // Module first, outside any transaction: SQLite has ONE connection, and an HTTP call made while
         // holding it would stall every other writer in this service for as long as the module takes.

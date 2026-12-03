@@ -102,6 +102,10 @@ public class MemoSourcesClient {
             return r.getBody() == null ? new byte[0] : r.getBody();
         } catch (HttpClientErrorException.NotFound nf) {
             throw ApiException.notFound("origination's document store holds no document " + storedDocId);
+        } catch (HttpClientErrorException.Conflict refused) {
+            // E1: a quarantined or rejected document is refused by origination's serve gate — a refusal, not an outage.
+            throw ApiException.conflict("origination-service did not serve stored document " + storedDocId + ": "
+                    + UpstreamErrors.reason("origination-service", refused));
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service could not serve stored document "
                     + storedDocId + ": " + UpstreamErrors.reason("origination-service", e));
