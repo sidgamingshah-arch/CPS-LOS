@@ -7,7 +7,7 @@
     "model" : "mock-llm-model",
     "recordedAt" : "2026-12-03T19:33:18.649571603Z",
     "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
-    "normaliser" : "pn-1"
+    "normaliser" : "pn-2"
   },
   "entries" : [ {
     "key" : "53004619f0497866b7e804bee36a36df1d368096f8a6081298cdf6e91f4c6883",

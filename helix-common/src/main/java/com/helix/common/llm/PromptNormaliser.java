@@ -39,12 +39,12 @@ import java.util.regex.Pattern;
 public final class PromptNormaliser {
 
     /** Bumped whenever the rules change: a change re-keys every cassette, so a header records the version. */
-    public static final String VERSION = "pn-1";
+    public static final String VERSION = "pn-2";
 
     /** Every {@code "<PFX>-" +} reference generator in the services (checked by e2e_llm_cassette). */
     public static final List<String> PREFIXES = List.of(
             "ACCOUNT", "AMD", "ASR", "CHG", "CMP", "COI", "COS", "CP", "CRM", "CRMREG", "CUSTOM", "DISB",
-            "DVC", "ESN", "EXE", "FAC", "FID", "FXP", "GRP", "HLX", "ICR", "IM", "IPN", "JG", "LMT", "NTG",
+            "DVC", "ESN", "EXE", "FAC", "FID", "FXP", "GRP", "HLX", "ICR", "IM", "IPN", "IRQ", "JG", "LMT", "NTG",
             "OWB", "RC", "REV", "RN", "RPMT", "SRM", "SUBJECT", "SYND", "TSK");
 
     private static final String UUID_RX =
