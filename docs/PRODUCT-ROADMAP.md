@@ -83,6 +83,21 @@ case, run and memo endpoints today, and uploads no documents.
 | B3 | **Term-loan and project engine** | DSCR, moratorium, DCCO / SCOD, balloon detection, repayment-schedule options, sensitivity / stress, and product caps on tenor, step-up and balloon | L | Next |
 | B4 | **Exposure-norm escalation** | Sector, unsecured, geography and large-exposure checks at proposal time; a breach forces escalation in the DoA route. Builds on limit-service's norms | S | Now |
 
+**Status of B1–B3 (2026-12-03): built, first round.** One deterministic engine in risk-service
+(`/risk/api/assessments/{ref}`), beside the projections it reads and the other figure engines, reading the spread of
+record and the facilities from origination's `GET /api/applications/{ref}/spread-of-record`. A governed
+`ASSESSMENT_METHOD` rule pack (dual-signed; schema in helix-common `AssessmentMethodSchema`, checked at draft, sign-off
+and run) selects the method per facility and holds every margin, band and cap; the seeded IN-RBI / AE-CBUAE packs are
+`illustrative: true`. Each run is an append-only version pinned to its pack; a credit officer other than the analyst
+confirms the assessment of record; the case view quotes it. Screen: **Facility Assessment** (Evidence stage). Suite:
+`e2e_assessment_engines`.
+
+| Item | Built | Still open (owner to confirm) |
+|---|---|---|
+| B1 | Turnover (Nayak), MPBF I / II (capped at actual NWC), cash budget (peak cumulative deficit), the bank's cash-flow formula hook (the pack's own steps), selection by segment / sector / product / amount band | Exposure band on the banking-system aggregate (today: the facility or the deal total); projected current assets for MPBF need a projection template that projects them |
+| B2 | Packing credit (cycle, capped by the order book), bill discounting (receivable cycle), vendor / dealer programmes (per-counterparty cap, anchor cap), LC (lead time + usance; cash margin reported), BG by type (contract's stated share or the pack's), SBLC (obligation + interest cover) | PACKING_CREDIT, VENDOR_FINANCE, DEALER_FINANCE and STANDBY_LC are not in the FACILITY_TYPE_REGISTRY canonical list yet |
+| B3 | Monthly schedule (equal / step-up / structured / balloon), DSCR per year, min and average, debt capacity (min- and average-constrained, project-cost cap), moratorium serviced or capitalised, DCCO / SCOD checks, balloon detection, product caps, stress (revenue, margin, rate) and schedule options side by side | DSCR is per facility (the projection's existing debt service plus this facility); a deal-level DSCR across several new term loans; years beyond the projection horizon are a stated breach, not assessed |
+
 ## Theme C — AI safety and trust (our differentiator; competitors talk about it, we can prove it)
 
 | # | Feature | What it does | Size | Horizon |
