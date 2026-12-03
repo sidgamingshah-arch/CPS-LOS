@@ -30,6 +30,15 @@ as the MAKER of the spread SPREAD_CONFIRM checks (origination's latest spread ve
 
 Fourth invariant (§13): block / unblock / send-back / withdraw carry the same WORKFLOW_ADVANCE gate,
 and a terminal (WITHDRAWN) lifecycle is neither sent back to life nor recorded on.
+
+Fifth invariant (§12, §13, §13b, §14 — owner decision 2026-12-03): the Workflow Tracker's process-level
+"Withdraw case" follows the deal withdrawal's owner rule (helix.workflow.withdraw.owner-only, default ON, no
+override role). Only the deal's owning RM — counterparty-service's RM of record for the application's
+counterparty — withdraws its workflow, and only as a named person: a SYSTEM / AI principal (by name or by a
+DECLARED kind) is 403, a WORKFLOW_ADVANCE holder who is not the owner is 403 naming the owner and the REASSIGN
+remedy, an RM head is 403 too (it reassigns instead), an instance with no deal of record is 404 (fail closed),
+and after an ACCEPTED reassignment the old owner is refused and the new owner withdraws. The workflow's end
+leaves the application's own status alone.
 """
 import json
 import sys
@@ -818,11 +827,13 @@ check("a system principal's recorded stage stays SYSTEM, carrying the principal 
       str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in rec_sys]))
 
 
-print("== 12. block / send-back / withdraw stamp the principal too, both directions ==")
+print("== 12. block / send-back stamp the principal too, both directions; withdraw refuses a system principal ==")
 # §6 blocks as a named human, where the old hard-coded audit.human(..) happened to be true. The
 # SYSTEM principal is the arm that was false: the transition row carried SYSTEM while the audit
 # trail recorded a HUMAN literally named "system" (and send-back hard-coded "HUMAN" on the row
-# itself). Both arms are asserted here so neither direction can be reverted unnoticed.
+# itself). Both arms are asserted here so neither direction can be reverted unnoticed. Withdraw used to
+# be a third such arm (200, stamped SYSTEM); since the owner decision of 2026-12-03 it is the owning RM's
+# act, so a system principal is refused it outright (end of this section).
 BREF = f"WF-BLOCK-{SUF}"
 materialise(BREF)
 st, adv = call("POST", f"/workflow/api/workflow/instances/{BREF}/advance",
@@ -866,16 +877,27 @@ check("the send-back stamp matches it (SYSTEM/engine, principal on the detail)",
       and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
               and e["detail"].get("principal") == "system.ops-sweep" for e in sbev),
       str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in sbev]))
+# Withdraw is the one path here a system principal no longer takes (owner decision 2026-12-03): ending a case's
+# workflow is its owning RM's act, a named person's. Nothing legitimate calls this endpoint as a service (a deal's
+# withdrawal reaches the engine as origination's APPLICATION_WITHDRAWN evidence), so a system.* X-Actor here can
+# only be a typed name stepping around the owner rule. The refusal is by KIND, before any owner read — this
+# instance has no deal of record at all, and the 403 still comes first.
 st, wd = call("POST", f"/workflow/api/workflow/instances/{BREF}/withdraw",
               {"note": "ops cancelled the deal"}, actor="system.ops-sweep")
-wd = must(st, wd, "withdraw as a system principal")
-check("the instance is WITHDRAWN", wd["status"] == "WITHDRAWN", f"{wd.get('status')}")
-wev = [e for e in wf_audit(BREF) if e["eventType"] == "WORKFLOW_WITHDRAWN"]
-check("a system principal's withdraw is stamped SYSTEM/engine, not as a human",
-      len(wev) >= 1
-      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
-              and e["detail"].get("principal") == "system.ops-sweep" for e in wev),
-      str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in wev]))
+check("a system principal cannot withdraw the case: 403 naming its SYSTEM kind and the named-person rule"
+      " (was: 200, stamped SYSTEM)", st == 403 and "SYSTEM" in str(wd) and "named person" in str(wd), f"{st} {wd}")
+# A named person holding workflow-advance passes the kind and role checks; the owner rule then asks origination
+# whose deal this is. It holds none, so no owner can be named and the withdrawal fails CLOSED.
+st, wd2 = call("POST", f"/workflow/api/workflow/instances/{BREF}/withdraw",
+               {"note": "end the orphan"}, actor="credit.ops")
+check("a WORKFLOW_ADVANCE holder cannot withdraw an instance with no deal of record: 404 naming the missing"
+      " application (no owner can be named, so the owner rule fails closed)",
+      st == 404 and "holds no application" in str(wd2) and "owner-only" in str(wd2), f"{st} {wd2}")
+bv = must(*call("GET", f"/workflow/api/workflow/instances/{BREF}"), "view the block-arm instance after the refusals")
+check("...both refusals wrote nothing: the instance is ACTIVE, no WITHDRAWN row, no WORKFLOW_WITHDRAWN line",
+      bv["instance"]["status"] == "ACTIVE" and not [t for t in bv["transitions"] if t["kind"] == "WITHDRAWN"]
+      and not [e for e in wf_audit(BREF) if e["eventType"] == "WORKFLOW_WITHDRAWN"],
+      f"{bv['instance'].get('status')} {[t.get('kind') for t in bv['transitions']]}")
 
 
 print("== 13. block / unblock / send-back / withdraw are WORKFLOW_ADVANCE acts — and a terminal lifecycle stays terminal ==")
@@ -885,9 +907,12 @@ print("== 13. block / unblock / send-back / withdraw are WORKFLOW_ADVANCE acts �
 # WITHDRAWN lifecycle back, which set it ACTIVE again at the target stage (a resurrection). They also
 # never asked the directory, so an outage changed nothing for them. §12 above pins the deliberate
 # boundary in the other direction: a system.* principal is governed by autonomy, not by a human role,
-# and still blocks / sends back / withdraws (200) — so these refusals are the ROLE gate, not dead routes.
-LREF = f"WF-LIFEGATE-{SUF}"
-materialise(LREF)
+# and still blocks / sends back (200) — so these refusals are the ROLE gate, not dead routes.
+# The instance is a REAL deal's (counterparty and application created by rm.user, so rm.user is the RM of
+# record): since the owner decision of 2026-12-03 a withdrawal also needs the deal's owning RM, and the role
+# refusals below must still come first — they are asked before the owner is read.
+LREF = new_application("LIFEGATE")
+materialise(LREF)   # idempotent: origination materialised it on application create
 must(*call("POST", f"/workflow/api/workflow/instances/{LREF}/advance",
            {"stageKey": "INTAKE", "note": "intake done"}, actor="rm.user"), "advance INTAKE on the lifecycle-gate instance")
 lk = stage_of(LREF, "KYC_CDD")
@@ -936,12 +961,28 @@ check("...nor the append-only audit trail",
       not [e for e in wf_audit(LREF) if e.get("actor") in refused_actors
            or (e.get("detail") or {}).get("principal") in refused_actors],
       str([(e.get("eventType"), e.get("actor")) for e in wf_audit(LREF)]))
-# BOTH DIRECTIONS: the same withdraw, by a principal the directory permits, ends the deal.
-st, lwd = call("POST", f"/workflow/api/workflow/instances/{LREF}/withdraw",
+# The role gate is necessary, no longer sufficient: credit.ops holds workflow-advance (it just blocked and
+# unblocked the stage) but is not the deal's owning RM, so the owner rule refuses it, naming the owner.
+st, err = call("POST", f"/workflow/api/workflow/instances/{LREF}/withdraw",
                {"note": "deal pulled"}, actor="credit.ops")
-lwd = must(st, lwd, "withdraw as a WORKFLOW_ADVANCE holder")
-check("a WORKFLOW_ADVANCE holder withdraws the deal the two refused principals could not (200, WITHDRAWN)",
+check("a WORKFLOW_ADVANCE holder who is not the deal's owning RM cannot withdraw it: 403 naming the owner"
+      " (rm.user) and the REASSIGN remedy (owner decision 2026-12-03)",
+      st == 403 and "'rm.user'" in str(err) and "REASSIGN" in str(err) and "owner-only" in str(err), f"{st} {err}")
+check("...and that refusal wrote nothing either (ACTIVE, no WITHDRAWN row)",
+      must(*call("GET", f"/workflow/api/workflow/instances/{LREF}"), "view after the non-owner refusal")
+      ["instance"]["status"] == "ACTIVE" and not transitions_of(LREF, "WITHDRAWN"))
+# BOTH DIRECTIONS: the same withdraw, by the deal's owning RM (who holds workflow-advance as an RM), ends it.
+st, lwd = call("POST", f"/workflow/api/workflow/instances/{LREF}/withdraw",
+               {"note": "deal pulled"}, actor="rm.user")
+lwd = must(st, lwd, "withdraw as the deal's owning RM")
+check("the deal's owning RM withdraws the case the refused principals could not (200, WITHDRAWN)",
       lwd["status"] == "WITHDRAWN", f"{lwd.get('status')}")
+lwev = [e for e in wf_audit(LREF) if e["eventType"] == "WORKFLOW_WITHDRAWN"]
+check("...stamped HUMAN under the owner's name, the trail naming how it was admitted (OWNER) and the owning RM",
+      len(lwev) == 1 and lwev[0]["actorType"] == "HUMAN" and lwev[0]["actor"] == "rm.user"
+      and (lwev[0].get("detail") or {}).get("withdrawAuthority") == "OWNER"
+      and (lwev[0].get("detail") or {}).get("owningRm") == "rm.user",
+      str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in lwev]))
 # THE RESURRECTION. A send-back on a terminal instance used to set it ACTIVE again at the target.
 # The actor is a WORKFLOW_ADVANCE holder, so only the instance-status guard can refuse this.
 st, err = call("POST", f"/workflow/api/workflow/instances/{LREF}/send-back",
@@ -961,6 +1002,96 @@ check("...the instance is still WITHDRAWN at KYC_CDD, KYC_CDD not completed, and
       and not [t for t in lv2["transitions"] if t["kind"] == "SENT_BACK"],
       f"{lv2['instance'].get('status')} {lv2['instance'].get('currentStageKey')} "
       f"{[t.get('kind') for t in lv2['transitions']]}")
+
+
+print("== 13b. Withdraw case is the owning RM's act — RM heads REASSIGN, they do not withdraw (owner decision 2026-12-03) ==")
+# The deal withdrawal (origination, decided 2026-12-02) and the tracker's process-level withdrawal now share one
+# rule: only counterparty-service's RM of record for the deal's counterparty withdraws. An absent or departed RM is
+# handled by an RM head REASSIGNING the counterparty (accepted by the receiving RM), never by widening who withdraws.
+# Identities are governed ACTOR_ROLE records (maker-checker by the seeded access admins), so each refusal below is
+# the OWNER rule, not a role 403 in disguise: every one of them holds workflow-advance.
+WD_OWNER, WD_NEW, WD_OTHER = f"rm.wdown{SUF}", f"rm.wdnew{SUF}", f"rm.wdoth{SUF}"
+for _key, _name in ((WD_OWNER, "Owning RM"), (WD_NEW, "Receiving RM"), (WD_OTHER, "Bystander RM")):
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": _key, "payload": {"displayName": f"{_name} (workflow withdraw) {SUF}", "roles": ["RM"]}},
+                   actor="config.admin")
+    rec = must(st, rec, f"submit the ACTOR_ROLE record {_key}")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+         f"approve the ACTOR_ROLE record {_key}")
+for _svc in ("workflow", "counterparty"):
+    must(*call("POST", f"/{_svc}/api/governance/rbac/cache/invalidate", actor="config.admin"),
+         f"invalidate the {_svc}-service ACTOR_ROLE cache")
+st, wcp = call("POST", "/counterparty/api/counterparties", {
+    "legalName": f"Workflow Withdraw {SUF} Ltd", "legalForm": "PRIVATE_LTD", "registrationNo": f"WFWD{SUF}",
+    "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
+    "listedEntity": False, "regulatedFi": False, "pep": False, "adverseMedia": False,
+    "highRiskJurisdiction": False, "complexOwnership": False, "rmId": WD_OWNER}, actor="rm.user")
+wcp = must(st, wcp, "counterparty owned by the seeded RM")
+st, wapp = call("POST", "/origination/api/applications", {
+    "counterpartyId": wcp["id"], "counterpartyRef": wcp["reference"], "counterpartyName": wcp["legalName"],
+    "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+    "requestedAmount": 80_000_000, "currency": "INR", "tenorMonths": 36, "purpose": "Capex",
+    "collateralType": "PROPERTY", "collateralValue": 100_000_000, "secured": True}, actor="rm.user")
+WDREF = must(st, wapp, "application on the seeded RM's counterparty")["reference"]
+materialise(WDREF)   # idempotent
+
+
+def wd_status():
+    return must(*call("GET", f"/workflow/api/workflow/instances/{WDREF}"), f"view {WDREF}")["instance"]["status"]
+
+
+def rm_of_record():
+    return must(*call("GET", f"/counterparty/api/counterparties/{wcp['id']}"), "read the counterparty").get("rmId")
+
+
+check("non-vacuity: the counterparty's RM of record is the seeded owner and the deal's workflow is ACTIVE",
+      rm_of_record() == WD_OWNER and wd_status() == "ACTIVE", f"{rm_of_record()} {wd_status()}")
+for who, why in ((WD_OTHER, "another RM (holds workflow-advance as RM)"),
+                 ("credit.ops", "an operations WORKFLOW_ADVANCE holder"),
+                 ("rm.head", "an RM head — the default grants no override; the head reassigns instead")):
+    st, err = call("POST", f"/workflow/api/workflow/instances/{WDREF}/withdraw", {"note": "end it"}, actor=who)
+    check(f"{who} cannot withdraw the case — {why} -> 403 naming the owner and the REASSIGN remedy",
+          st == 403 and f"'{WD_OWNER}'" in str(err) and "REASSIGN" in str(err), f"{st} {err}")
+st, err = call("POST", f"/workflow/api/workflow/instances/{WDREF}/withdraw", {"note": "agent ends it"}, actor=AI_AGENT)
+check("an AI agent cannot withdraw the case either -> 403 naming its AI kind (a named person's act)",
+      st == 403 and "AI" in str(err) and "named person" in str(err), f"{st} {err}")
+check("...no refusal moved anything: ACTIVE, no WITHDRAWN row",
+      wd_status() == "ACTIVE" and not transitions_of(WDREF, "WITHDRAWN"))
+# The owner is absent: the RM head REASSIGNS the counterparty (reason required) and the receiving RM accepts.
+INIT = "/counterparty/api/initiation"
+st, re1 = call("POST", f"{INIT}/counterparties/{wcp['id']}/ownership/request",
+               {"toRm": WD_NEW, "mode": "REASSIGN", "reason": "RM_LEFT_ORGANISATION", "note": "left on 3 Dec"},
+               actor="rm.head")
+re1 = must(st, re1, "RM head reassigns the absent owner's counterparty")
+st, err = call("POST", f"/workflow/api/workflow/instances/{WDREF}/withdraw", {"note": "too early"}, actor=WD_NEW)
+check("while the reassignment is PENDING the receiving RM is not yet the owner -> 403 naming the old owner",
+      st == 403 and f"'{WD_OWNER}'" in str(err), f"{st} {err}")
+must(*call("POST", f"{INIT}/ownership/{re1['id']}/decision?accept=true", actor=WD_NEW),
+     "the receiving RM accepts the reassignment")
+check("the RM of record moved to the receiving RM on the ACCEPTED transfer", rm_of_record() == WD_NEW, rm_of_record())
+st, err = call("POST", f"/workflow/api/workflow/instances/{WDREF}/withdraw", {"note": "my old deal"}, actor=WD_OWNER)
+check("the OLD owner can no longer withdraw the case -> 403 naming the NEW owner",
+      st == 403 and f"'{WD_NEW}'" in str(err), f"{st} {err}")
+check("...still ACTIVE", wd_status() == "ACTIVE")
+st, wdw = call("POST", f"/workflow/api/workflow/instances/{WDREF}/withdraw", {"note": "deal pulled"}, actor=WD_NEW)
+check("the NEW owner withdraws the case (200, WITHDRAWN)",
+      st == 200 and (wdw or {}).get("status") == "WITHDRAWN", f"{st} {wdw}")
+wdev = [e for e in wf_audit(WDREF) if e["eventType"] == "WORKFLOW_WITHDRAWN"]
+check("...one WORKFLOW_WITHDRAWN line, HUMAN, by the new owner, withdrawAuthority OWNER, owningRm the new owner",
+      len(wdev) == 1 and wdev[0]["actorType"] == "HUMAN" and wdev[0]["actor"] == WD_NEW
+      and (wdev[0].get("detail") or {}).get("withdrawAuthority") == "OWNER"
+      and (wdev[0].get("detail") or {}).get("owningRm") == WD_NEW,
+      str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in wdev]))
+wdtx = transitions_of(WDREF, "WITHDRAWN")
+check("...one WITHDRAWN transition row naming the new owner, HUMAN",
+      len(wdtx) == 1 and wdtx[0]["actor"] == WD_NEW and wdtx[0]["actorType"] == "HUMAN",
+      str([(t.get("actor"), t.get("actorType")) for t in wdtx]))
+st, wa = call("GET", f"/origination/api/applications/{WDREF}")
+check("the workflow's end leaves the application's own status alone (not WITHDRAWN: the deal's withdrawal is"
+      " origination's act)", st == 200 and wa.get("status") != "WITHDRAWN", f"{st} {(wa or {}).get('status')}")
+st, err = call("POST", f"/workflow/api/workflow/instances/{WDREF}/withdraw", {"note": "again"}, actor=WD_NEW)
+check("a second withdrawal by the owner is 409 (the instance is terminal) — asked before any owner read",
+      st == 409 and "WITHDRAWN" in str(err), f"{st} {err}")
 
 
 print("== 14. ONE principal kind platform-wide: a DECLARED principalKind decides the workflow actorType ==")
@@ -1025,6 +1156,14 @@ st, err = call("POST", f"/workflow/api/workflow/instances/{KREF}/advance",
                {"stageKey": kgated["stageKey"], "note": "feed tries the gate"}, actor=SVC_DECL)
 check(f"...and, being non-human, it still cannot satisfy the humanGate stage {kgated['stageKey']} (403)",
       st == 403, f"{st} {err}")
+# The owner-only withdrawal refuses a non-person by its KIND, not its name: this identity looks like a person
+# ("recon.feed…") and is refused because the directory DECLARES it a SERVICE.
+st, err = call("POST", f"/workflow/api/workflow/instances/{KREF}/withdraw", {"note": "feed ends it"}, actor=SVC_DECL)
+check("...nor withdraw the case: a DECLARED SERVICE identity is refused by kind (403 naming SYSTEM and the"
+      " named-person rule), the instance still ACTIVE",
+      st == 403 and "SYSTEM" in str(err) and "named person" in str(err)
+      and must(*call("GET", f"/workflow/api/workflow/instances/{KREF}"), "view the declared-kind instance")
+      ["instance"]["status"] == "ACTIVE", f"{st} {err}")
 
 K2REF = f"WF-KINDAI-{SUF}"
 materialise(K2REF)

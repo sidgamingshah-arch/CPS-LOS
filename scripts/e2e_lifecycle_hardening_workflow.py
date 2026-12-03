@@ -42,6 +42,17 @@ Open items 302-305 (unit WF):
   #305 the evidence request has a total deadline (helix.workflow.evidence.deadline-ms): a slow-but-answering owner
        that pushes it past the deadline is 502 EVIDENCE_DEADLINE with NOTHING written; under it the act applies.
 
+Owner decision 2026-12-03 (WD): the Workflow Tracker's process-level Withdraw case follows the deal withdrawal's
+owner rule. On the NR engine (defaults: helix.workflow.withdraw.owner-only ON, no override role) a SYSTEM principal is
+refused by kind; a WORKFLOW_ADVANCE holder who is not the stub counterparty's RM of record, and an RM head, are 403
+naming the owner and the REASSIGN remedy; counterparty-service or origination unreadable is 502 (fail closed); no deal
+of record, or an unknown counterparty, is 404; no RM of record is 403 ("an RM head assigns an owner first"); every
+refusal writes nothing; the owner's withdrawal lands while its counterparty read is SLOW without another deal's read
+waiting (the owner is read before the write transaction); the rule follows rmId as it stands at each withdrawal (old
+owner refused after a reassignment, new owner admitted). On the OFF engine (override-roles=RM_HEAD) a holder withdraws
+a deal it does not own without the owner being read (trail: OVERRIDE_ROLE). The #302r withdraw probe's stub deal names
+its withdrawer as the RM of record.
+
 Open items 406-407 (unit COMMON), on two more private engines with a long directory TTL (600 s) so that only an
 invalidate can make the directory re-read; the stub can take config-service's RBAC reads (ACTOR_ROLE, ACTION_ROLE,
 GOVERNANCE_POSTURE) DOWN after they were read once:
@@ -631,10 +642,12 @@ def main():
             raise SectionDone()
         boot("wf-nr", WF_JAR, wn, os.path.join(work, "wf-nr"),
              dict(up, HELIX_WORKFLOW_EVIDENCE_CATCH_UP="NOT_RECORDED"), quiet)
-        # The OFF engine carries a short evidence deadline (#305); its other acts answer well inside it.
+        # The OFF engine carries a short evidence deadline (#305); its other acts answer well inside it. It also
+        # carries an owner-only withdraw override role (WD); no other section withdraws on it.
         off = boot("wf-off", WF_JAR, wo, os.path.join(work, "wf-off"),
                    dict(up, HELIX_WORKFLOW_EVIDENCE_CATCH_UP="OFF"),
-                   quiet + [f"--helix.workflow.evidence.deadline-ms={DEADLINE_MS}"])
+                   quiet + [f"--helix.workflow.evidence.deadline-ms={DEADLINE_MS}",
+                            f"--helix.workflow.withdraw.override-roles={WD_OVERRIDE_ROLE}"])
         if not (wait_health(wn) and wait_health(wo)):
             print(f"== {SUITE}: a private workflow-service did not start (logs under {work}) ==")
             sys.exit(1)
@@ -644,9 +657,13 @@ def main():
         if ONLY == "302dir":          # a pre-fix comparison of the directory section alone
             run302dir(NRB)
             raise SectionDone()
+        if ONLY == "wd":              # the owner-only workflow withdraw alone (pre-fix comparison)
+            runwd(NRB, OFFB)
+            raise SectionDone()
         run(NRB, OFFB)
         run302(NRB)
         run302dir(NRB)
+        runwd(NRB, OFFB)
         run303(NRB, OFFB)
         run305(OFFB)
         # #304 needs an engine whose evidence path is switched OFF: the OFF engine is retired first (at most
@@ -1318,6 +1335,9 @@ def run302dir(NR):
     check("#302r a directory hang past the bound is a BOUNDED refusal (fail-closed), never an indefinite wait",
           st == 403 and secs < HUNG_ROLE and ("unavailable" in msg(b) or "workflow-advance" in msg(b)),
           f"{st} {secs:.2f}s {msg(b)[:200]}")
+    # The withdrawal is the deal's owning RM's act (owner decision 2026-12-03): the stub's application names a
+    # counterparty whose RM of record is the withdrawer, so this probe stays about the directory read.
+    stub(apps={a: app(a, counterpartyId=7302)}, cp={"7302": {"id": 7302, "rmId": "credit.officer"}})
     wd = lambda: call(NR, "POST", f"/api/workflow/instances/{a}/withdraw", {"note": "probe"}, actor="credit.officer")
     under_slow_upstream(NR, "withdraw (ACTOR_ROLE hangs)", wd, other, 200, slow_role=SLOW_ROLE)
     v = view(NR, a)
@@ -1355,6 +1375,132 @@ def run302dir(NR):
         stub(fail=[])
     check("#302r origination unreadable: the routed owner is refused 502 (fail closed), nothing advanced",
           st == 502 and stage_of(view(NR, mk), "SPREAD_CONFIRM").get("status") != "COMPLETE", f"{st} {msg(b)[:200]}")
+
+
+# ------------------------------------------------------------------ owner-only workflow withdraw (2026-12-03)
+SLOW_OWNER = 3              # seconds the stub holds the owner's counterparty read (the reader gives up at 5 s)
+WD_OVERRIDE_ROLE = "RM_HEAD"  # the OFF engine boots with helix.workflow.withdraw.override-roles=RM_HEAD
+
+
+def wd_call(base, ref, actor):
+    return call(base, "POST", f"/api/workflow/instances/{ref}/withdraw", {"note": "wd probe"}, actor=actor)
+
+
+def wd_untouched(base, ref):
+    """Nothing was written: ACTIVE, no WITHDRAWN transition row, no WORKFLOW_WITHDRAWN line."""
+    v = view(base, ref) or {}
+    return ((v.get("instance") or {}).get("status") == "ACTIVE"
+            and not [t for t in v.get("transitions") or [] if t.get("kind") == "WITHDRAWN"]
+            and count_events(base, ref, "WORKFLOW_WITHDRAWN") == 0)
+
+
+def wd_deal(base, ref, cp_id, rm="rm.user", hold_cp=True):
+    """A probe deal: the stub's application names counterparty `cp_id`, whose RM of record is `rm`."""
+    stub(apps={ref: app(ref, counterpartyId=cp_id)})
+    if hold_cp:
+        stub(cp={str(cp_id): {"id": cp_id, "rmId": rm, "kycStatus": "PENDING"}})
+    st, b = materialise(base, ref)
+    check(f"WD setup: {ref} materialises", st == 200, f"{st} {b}")
+
+
+def runwd(NR, OFF):
+    """The Workflow Tracker's process-level Withdraw case follows the deal withdrawal's owner rule (owner decision
+    2026-12-03): only the counterparty's RM of record, read from origination + counterparty-service OUTSIDE the
+    write transaction, fail closed. NR runs the defaults (owner-only ON, no override role); OFF boots with
+    helix.workflow.withdraw.override-roles=RM_HEAD."""
+    print("== WD the owner-only workflow withdraw: owner read before the transaction, fail closed ==")
+    other = f"HXWDO-{SUF}"
+    st, b = materialise(NR, other)
+    check("WD setup: another probe deal materialises", st == 200, f"{st} {b}")
+    d1 = f"HXWD1-{SUF}"
+    wd_deal(NR, d1, 7201)
+    st, b = wd_call(NR, d1, "system.ops-sweep")
+    check("WD a system principal is refused by kind (403 naming SYSTEM, a named person's act)",
+          st == 403 and "SYSTEM" in msg(b) and "named person" in msg(b), f"{st} {msg(b)[:240]}")
+    for who, why in (("credit.officer", "a WORKFLOW_ADVANCE holder who is not the owner"),
+                     ("rm.head", "an RM head (no override role at the default; it reassigns instead)")):
+        st, b = wd_call(NR, d1, who)
+        check(f"WD {why} is 403 naming the owner rm.user and the REASSIGN remedy",
+              st == 403 and "'rm.user'" in msg(b) and "REASSIGN" in msg(b), f"{st} {msg(b)[:240]}")
+    stub(fail=[r"^/api/counterparties/7201$"])
+    try:
+        st, b = wd_call(NR, d1, "rm.user")
+    finally:
+        stub(fail=[])
+    check("WD counterparty-service unreadable: the owner's own withdrawal is 502 naming it (fail closed)",
+          st == 502 and "counterparty-service" in msg(b) and "owner-only" in msg(b), f"{st} {msg(b)[:240]}")
+    stub(fail=[rf"^/api/applications/{d1}$"])
+    try:
+        st, b = wd_call(NR, d1, "rm.user")
+    finally:
+        stub(fail=[])
+    check("WD origination unreadable: 502 naming origination-service (fail closed)",
+          st == 502 and "origination-service" in msg(b) and "owner-only" in msg(b), f"{st} {msg(b)[:240]}")
+    check("WD every refusal so far wrote nothing (ACTIVE, no WITHDRAWN row, no WORKFLOW_WITHDRAWN line)",
+          wd_untouched(NR, d1), str((view(NR, d1) or {}).get("instance")))
+
+    d0 = f"HXWD0-{SUF}"                      # an instance whose deal origination does not hold
+    st, b = materialise(NR, d0)
+    check("WD setup: an instance with no deal of record materialises", st == 200, f"{st} {b}")
+    st, b = wd_call(NR, d0, "rm.user")
+    check("WD no deal of record: 404 naming the missing application (no owner can be named)",
+          st == 404 and "holds no application" in msg(b) and wd_untouched(NR, d0), f"{st} {msg(b)[:240]}")
+    d2 = f"HXWD2-{SUF}"
+    wd_deal(NR, d2, 7202, hold_cp=False)
+    st, b = wd_call(NR, d2, "rm.user")
+    check("WD a counterparty counterparty-service does not hold: 404 naming it",
+          st == 404 and "#7202" in msg(b) and wd_untouched(NR, d2), f"{st} {msg(b)[:240]}")
+    d3 = f"HXWD3-{SUF}"
+    wd_deal(NR, d3, 7203, rm=None)
+    st, b = wd_call(NR, d3, "rm.user")
+    check("WD a counterparty with no RM of record: 403 saying an RM head assigns an owner first",
+          st == 403 and "records no owning RM" in msg(b) and "RM head assigns" in msg(b) and wd_untouched(NR, d3),
+          f"{st} {msg(b)[:240]}")
+
+    # The owner's withdrawal while its counterparty read is SLOW (under the reader's bound): the read happens before
+    # the write transaction opens, so another deal's read is served meanwhile; the withdrawal then lands.
+    under_slow_upstream(NR, "owner withdraw (the owner's counterparty read slow)", lambda: wd_call(NR, d1, "rm.user"),
+                        other, 200, delay=[(r"^/api/counterparties/7201$", SLOW_OWNER)], lapse=False)
+    ev1 = [e for e in audit_of(NR, d1) if e.get("eventType") == "WORKFLOW_WITHDRAWN"]
+    check("WD the owner's withdrawal: one line, HUMAN rm.user, withdrawAuthority OWNER, owningRm rm.user",
+          len(ev1) == 1 and ev1[0].get("actorType") == "HUMAN" and ev1[0].get("actor") == "rm.user"
+          and (ev1[0].get("detail") or {}).get("withdrawAuthority") == "OWNER"
+          and (ev1[0].get("detail") or {}).get("owningRm") == "rm.user", str(ev1)[:400])
+    st, b = wd_call(NR, d1, "rm.user")
+    check("WD a second withdrawal is 409 (terminal), decided before any owner read", st == 409, f"{st} {msg(b)[:200]}")
+
+    # The rule follows the RM of record as it stands at each withdrawal (an accepted REASSIGN moves rmId), never a
+    # cached owner: the stub moves the counterparty to credit.officer, as counterparty-service does on acceptance.
+    d4 = f"HXWD4-{SUF}"
+    wd_deal(NR, d4, 7204)
+    st, b = wd_call(NR, d4, "credit.officer")
+    check("WD before the reassignment the receiving RM is refused, naming the old owner",
+          st == 403 and "'rm.user'" in msg(b), f"{st} {msg(b)[:200]}")
+    stub(cp={"7204": {"id": 7204, "rmId": "credit.officer", "kycStatus": "PENDING"}})
+    st, b = wd_call(NR, d4, "rm.user")
+    check("WD after the reassignment the OLD owner is refused, naming the new one",
+          st == 403 and "'credit.officer'" in msg(b) and wd_untouched(NR, d4), f"{st} {msg(b)[:200]}")
+    st, b = wd_call(NR, d4, "credit.officer")
+    check("WD ...and the NEW owner withdraws (200 WITHDRAWN)",
+          st == 200 and (b or {}).get("status") == "WITHDRAWN", f"{st} {msg(b)[:200]}")
+
+    # OFF boots with override-roles=RM_HEAD: a holder withdraws a deal it does not own WITHOUT the owner being read
+    # (the counterparty read is failing and the withdrawal still lands); a non-holder's refusal names the role.
+    d5 = f"HXWD5-{SUF}"
+    wd_deal(OFF, d5, 7205)
+    st, b = wd_call(OFF, d5, "credit.officer")
+    check(f"WD override engine: a non-owner without {WD_OVERRIDE_ROLE} is 403 naming the owner and the override role",
+          st == 403 and "'rm.user'" in msg(b) and WD_OVERRIDE_ROLE in msg(b), f"{st} {msg(b)[:240]}")
+    stub(fail=[r"^/api/counterparties/7205$"])
+    try:
+        st, b = wd_call(OFF, d5, "rm.head")
+    finally:
+        stub(fail=[])
+    ev5 = [e for e in audit_of(OFF, d5) if e.get("eventType") == "WORKFLOW_WITHDRAWN"]
+    check(f"WD override engine: an {WD_OVERRIDE_ROLE} holder withdraws a deal it does not own (200), admitted by the"
+          " role alone — the owner is not read (its counterparty read is failing) and the trail says OVERRIDE_ROLE",
+          st == 200 and len(ev5) == 1 and (ev5[0].get("detail") or {}).get("withdrawAuthority") == "OVERRIDE_ROLE"
+          and "owningRm" not in (ev5[0].get("detail") or {}), f"{st} {msg(b)[:200]} {ev5}"[:500])
 
 
 def cad_case(i, status, created, decision_id=None):

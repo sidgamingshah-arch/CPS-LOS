@@ -118,7 +118,8 @@ public class WorkflowEngine {
      * made while the single SQLite connection is held. The ACTOR_ROLE directory's answers about the request's
      * principal (its kind, its roles, the one re-read for an unknown one, the gated actions' roles) are read
      * there too and replayed inside ({@link DirectoryPin}); so is origination's spread-maker read when a
-     * routed owner may close SPREAD_CONFIRM. {@link #block}, {@link #unblock}, {@link #withdraw}
+     * routed owner may close SPREAD_CONFIRM, and the owning-RM read (origination, then counterparty-service)
+     * {@link #withdraw} makes. {@link #block}, {@link #unblock}, {@link #withdraw}
      * and the SLA sweep read no master; the master client refuses an unpinned read inside a transaction anyway.
      */
     private final WorkItemService workItems;
@@ -130,6 +131,13 @@ public class WorkflowEngine {
      * the human who made it. See {@link #requireRoutedOwnerIsNotMaker}.
      */
     private final SpreadMakerClient spreadMakers;
+
+    /**
+     * The owner-only rule of {@link #withdraw} (owner decision 2026-12-03): only the deal's owning RM — the
+     * counterparty's RM of record — ends its workflow. Reads origination and counterparty-service, so it is asked
+     * before the write transaction opens, never inside it.
+     */
+    private final WithdrawOwnerGuard withdrawOwner;
 
     /**
      * Per-item short transaction for the auto-movement sweep. Default REQUIRED propagation (NOT
@@ -154,10 +162,12 @@ public class WorkflowEngine {
                           @Autowired(required = false) ActorDirectory directory,
                           @Autowired(required = false) WorkItemService workItems,
                           SpreadMakerClient spreadMakers,
+                          WithdrawOwnerGuard withdrawOwner,
                           @Autowired(required = false) WorkflowMasterClient masters,
                           PlatformTransactionManager txManager,
                           @Value("${helix.workflow.auto-movement.enabled:true}") boolean autoMovementEnabled,
                           @Value("${helix.workflow.evidence.catch-up:OFF}") String evidenceCatchUpMode) {
+        this.withdrawOwner = withdrawOwner;
         this.instances = instances;
         this.stages = stages;
         this.transitions = transitions;
@@ -651,9 +661,10 @@ public class WorkflowEngine {
      * close no {@code humanGate} or {@code autonomy=D} stage by any path above, and the trail records
      * SYSTEM rather than that person's name. What such a principal CAN still do is close ordinary
      * stages, block / unblock a stage, convene an approval gate (which arms a committee, it does not
-     * decide one), send an ACTIVE lifecycle back (which RE-ARMS every stage after the target — a gate
-     * is reopened, never closed; a terminal instance is refused) and withdraw an instance (which ends
-     * it without completing any stage). On the shipped {@code helix.security.mode=none} profile
+     * decide one) and send an ACTIVE lifecycle back (which RE-ARMS every stage after the target — a gate
+     * is reopened, never closed; a terminal instance is refused). It can no longer WITHDRAW an instance:
+     * since the owner decision of 2026-12-03 {@link #withdraw} is the owning RM's act, a named person's,
+     * and refuses every non-HUMAN principal. On the shipped {@code helix.security.mode=none} profile
      * {@code X-Actor} is unauthenticated anyway (see {@link ActorTypeResolver}'s "Failure
      * directions"); this gate narrows who may act, it does not invent a credential for that header.</p>
      *
@@ -1607,29 +1618,71 @@ public class WorkflowEngine {
     }
 
     /**
-     * ADDITIVE, append-only: withdraw (cancel) an in-flight instance. Terminal; the
-     * transition history is preserved. Backward-compatible: existing packs never
-     * call this path.
+     * ADDITIVE, append-only: withdraw (cancel) an in-flight instance — the Workflow Tracker's process-level
+     * "Withdraw case". Terminal; the transition history is preserved, and the application's own status is not
+     * touched. (The DEAL's withdrawal is origination's PATCH, which reaches this engine as APPLICATION_WITHDRAWN
+     * evidence re-fetched from origination — {@link EvidenceService} — and never calls this method.)
      *
-     * <p>Role-gated by {@link ProtectedAction#WORKFLOW_ADVANCE} for a HUMAN principal. Ending a deal
-     * is at least as consequential as moving it one stage, and it used to need nothing but a non-blank
-     * X-Actor: a name the directory does not hold at all — refused an advance with a 403 naming
-     * workflow-advance — could withdraw the same deal with a 200, stamped HUMAN.</p>
+     * <p>Who may withdraw, checked in this order, and every check BEFORE anything is written:</p>
+     * <ol>
+     *   <li>a named actor (403);</li>
+     *   <li>a named PERSON: a SYSTEM or AI principal is 403 {@code forbiddenAutonomy}, as origination refuses one a deal
+     *       withdrawal. No service calls this endpoint, so a system principal here is only a name typed into
+     *       {@code X-Actor} (unauthenticated under {@code helix.security.mode=none}); exempting it would let anyone
+     *       step around the owner rule below by sending {@code X-Actor: system.anything}. This closes, for withdraw,
+     *       the system-principal residue {@link #requireMayAdvance} documents;</li>
+     *   <li>{@link ProtectedAction#WORKFLOW_ADVANCE}: ending a deal is at least as consequential as moving it one stage
+     *       (it once needed nothing but a non-blank X-Actor, so a name the directory does not hold could withdraw);</li>
+     *   <li>an ACTIVE instance (409);</li>
+     *   <li>the owner rule ({@link WithdrawOwnerGuard}: {@code helix.workflow.withdraw.owner-only}, default ON — owner
+     *       decision 2026-12-03): only the deal's owning RM, the counterparty's RM of record. An absent or departed RM
+     *       is handled by an RM head REASSIGNING the counterparty, never by widening who withdraws.</li>
+     * </ol>
+     *
+     * <p><b>No HTTP call inside the transaction.</b> Checks 1-4 run first, outside it (the principal's directory
+     * answers pinned, so they ask nothing twice); then the owner is read from origination and counterparty-service,
+     * still outside; only then does the one write transaction open, re-running 1-4 against the instance as it then
+     * stands (an evidence withdrawal in between is a 409, never a second WITHDRAWN).</p>
      */
     public WorkflowInstance withdraw(String applicationReference, String note, String actor) {
-        return actorTx(actor, () -> withdrawInTx(applicationReference, note, actor));
+        requireNamedWithdrawer(actor);
+        DirectoryPin.Pin pin = pinActor(actor);
+        java.util.function.Supplier<WorkflowInstance> body = () -> {
+            requireMayWithdraw(require(applicationReference), actor);
+            WithdrawOwnerGuard.Verdict verdict = withdrawOwner.require(applicationReference, actor);
+            return actorTx(actor, () -> withdrawInTx(applicationReference, note, actor, verdict));
+        };
+        return pin == null ? body.get() : DirectoryPin.pinned(pin, body);
     }
 
-    private WorkflowInstance withdrawInTx(String applicationReference, String note, String actor) {
+    private static void requireNamedWithdrawer(String actor) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to withdraw a workflow");
         }
-        WorkflowInstance wf = require(applicationReference);
+    }
+
+    /** Checks 2-4 of {@link #withdraw} (no write, no HTTP but the pinned directory); returns the derived actorType. */
+    private String requireMayWithdraw(WorkflowInstance wf, String actor) {
         String withdrawnByType = actorTypes.derive(actor);
+        if (!"HUMAN".equals(withdrawnByType)) {
+            throw ApiException.forbiddenAutonomy(("'%s' resolves as %s %s principal: withdrawing a case's workflow is "
+                    + "a named person's act%s — a deal's own withdrawal reaches the workflow as origination's "
+                    + "APPLICATION_WITHDRAWN evidence, never through this endpoint").formatted(actor,
+                    "AI".equals(withdrawnByType) ? "an" : "a", withdrawnByType,
+                    withdrawOwner.ownerOnly() ? ", its owning RM's (owner-only)" : ""));
+        }
         requireRole(withdrawnByType, actor, ProtectedAction.WORKFLOW_ADVANCE, wf.getCurrentStageKey());
         if (!"ACTIVE".equals(wf.getStatus())) {
             throw ApiException.conflict("Workflow is " + wf.getStatus() + " — only an ACTIVE instance can be withdrawn");
         }
+        return withdrawnByType;
+    }
+
+    private WorkflowInstance withdrawInTx(String applicationReference, String note, String actor,
+                                          WithdrawOwnerGuard.Verdict verdict) {
+        requireNamedWithdrawer(actor);
+        WorkflowInstance wf = require(applicationReference);
+        String withdrawnByType = requireMayWithdraw(wf, actor);
         Instant now = Instant.now();
         wf.setStatus("WITHDRAWN");
         wf.setCompletedAt(now);
@@ -1644,9 +1697,14 @@ public class WorkflowEngine {
         tx.setActorType(withdrawnByType);
         tx.setNote(note);
         transitions.save(tx);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("stageKey", wf.getCurrentStageKey() == null ? "" : wf.getCurrentStageKey());
+        // How the withdrawer was admitted (OWNER / OVERRIDE_ROLE / WORKFLOW_ADVANCE with owner-only off), and the
+        // owning RM read before the transaction — the trail names whose deal it was when it ended.
+        detail.put("withdrawAuthority", verdict.basis().name());
+        if (verdict.owner() != null) detail.put("owningRm", verdict.owner());
         stampActed(withdrawnByType, actor, "WORKFLOW_WITHDRAWN", applicationReference,
-                "Withdrew workflow at " + wf.getCurrentStageKey(),
-                Map.of("stageKey", wf.getCurrentStageKey() == null ? "" : wf.getCurrentStageKey()));
+                "Withdrew workflow at " + wf.getCurrentStageKey(), detail);
         return wf;
     }
 

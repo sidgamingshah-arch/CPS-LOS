@@ -765,15 +765,16 @@ verifier tried to break the fix.
 | 404 | the case view's `cad` section quotes each case's `decisionId` verbatim. | `e2e_case_view`, `e2e_lifecycle_outbox` |
 | 405 P0-2c | `run-all.sh` no longer exports `ADMIN`: the shared test stack runs the shipped `WITHDRAW_ONLY`; every §7.1(b) fixture reaches its status through real acts or a WITHDRAWN by a holder of `application-withdraw`; the ADMIN audit-kind and never-relabel proofs run on coherence's private ADMIN boots. | `e2e_lifecycle_coherence`, `e2e_cp_lifecycle`, `e2e_spread_versions`, `e2e_deal_edit`, `e2e_collateral_marketdata` |
 | 406 minor-5 residue | opt-in `helix.rbac.invalidate-keeps-stale` (default false = shipped). | `e2e_lifecycle_hardening_workflow` |
-| 407 owner calls | `helix.origination.withdraw.owner-only` — **decided 2026-12-02, now ON by default** with no override role (only the deal's own RM withdraws; an absent RM is handled by RM REASSIGN in counterparty-service); opt-in `helix.origination.lifecycle.reconcile-roles`, `helix.workflow.evidence.reconcile-roles` (defaults = shipped). | both hardening suites, `e2e_rm_reassignment` |
+| 407 owner calls | `helix.origination.withdraw.owner-only` — **decided 2026-12-02, now ON by default** with no override role (only the deal's own RM withdraws; an absent RM is handled by RM REASSIGN in counterparty-service); the Workflow Tracker's *Withdraw case* — **decided 2026-12-03**: `helix.workflow.withdraw.owner-only` ON by default, no override role, a named person only (a SERVICE caller is refused, not exempt); opt-in `helix.origination.lifecycle.reconcile-roles`, `helix.workflow.evidence.reconcile-roles` (defaults = shipped). | both hardening suites, `e2e_rm_reassignment`, `e2e_workflow` §12-§14 |
 
 `scripts/e2e_flyway_migration.py` now proves a CREATE-only migration honestly (new tables exist with their indexes, every
 pre-existing table byte-identical) instead of demanding a populated touched table.
 
 **Still open (named):**
 * **Owner calls** (now one flag each, defaults = shipped): D-L2 catch-up mode, the reconcile role (owner-only withdrawal was
-  decided 2026-12-02 and is ON by default; the process-level Workflow Tracker *Withdraw case* is the one door it does not cover),
-  keeps-stale across an invalidate; and minor 3 (which seeded identities to declare SERVICE — data, not code).
+  decided 2026-12-02 and is ON by default; the process-level Workflow Tracker *Withdraw case* followed on 2026-12-03, ON by
+  default too, so no withdrawal door is left outside the owner rule), keeps-stale across an invalidate; and minor 3 (which
+  seeded identities to declare SERVICE — data, not code).
 * **The browser CR-01 "contradiction" shape** has no producer on a fresh WITHDRAW_ONLY stack (no typed status exists any
   more); the pure rule stays covered by `case:selftest`, and `case_nav` says so with a NOTE.
 * **Outbox housekeeping:** rows are never pruned, and a receiver that does not answer is retried row by row (no circuit

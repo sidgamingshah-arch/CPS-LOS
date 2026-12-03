@@ -18,7 +18,10 @@ stage-entry case-management mirror fires), then proves:
   * send-back / withdraw both require a named actor (blank X-Actor -> 403) (fix #4);
   * a backwards send-back re-enters the stage and REOPENS a fresh mirror task
     (rework) rather than returning the stale COMPLETED one (fix #7);
-  * withdraw with a named actor terminates an ACTIVE instance;
+  * withdraw by the deal's owning RM terminates an ACTIVE instance, and a WORKFLOW_ADVANCE holder who
+    is not the owner is refused naming the owner (owner decision 2026-12-03). The withdrawn instances
+    are therefore REAL deals' (counterparty + application, the application's jurisdiction / segment
+    selecting the bespoke pack), since an instance with no deal of record has no owner (404);
   * MULTI-ACTOR APPROVAL GATES (the committee, as a stage): a gate is refused on a parallel-group
     stage, no single-actor path (advance / record / skip-past / the auto-movement sweep) can close
     an open one, only enum-approving outcomes count, SoD refuses the excluded proposer and a second
@@ -79,6 +82,28 @@ def view(ref):
     st, v = call("GET", f"/workflow/api/workflow/instances/{ref}")
     v = must(st, v, f"view {ref}")
     return {s["stageKey"]: s for s in v["stages"]}, v["instance"]
+
+
+def owned_deal(tag, jur, seg, rm="rm.user"):
+    """A REAL deal whose workflow comes from a bespoke pack: origination materialises it on application create from
+    the application's own jurisdiction / segment, and the explicit materialise below is idempotent. Its
+    counterparty's RM of record is `rm` — since the owner decision of 2026-12-03 only that RM withdraws the
+    workflow (an instance with no deal of record has no owner at all: 404). Returns (ref, the instance)."""
+    st, cp = call("POST", "/counterparty/api/counterparties", {
+        "legalName": f"Workflow Engine {tag} {SUF} Ltd", "legalForm": "PRIVATE_LTD", "registrationNo": f"WFENG{tag}{SUF}",
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
+        "listedEntity": False, "regulatedFi": False, "pep": False, "adverseMedia": False,
+        "highRiskJurisdiction": False, "complexOwnership": False, "rmId": rm}, actor="rm.user")
+    cp = must(st, cp, f"counterparty for {tag}")
+    st, app = call("POST", "/origination/api/applications", {
+        "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
+        "jurisdiction": jur, "segment": seg, "facilityType": "TERM_LOAN", "requestedAmount": 50_000_000,
+        "currency": "INR", "tenorMonths": 36, "purpose": "Capex", "collateralType": "PROPERTY",
+        "collateralValue": 60_000_000, "secured": True}, actor="rm.user")
+    ref = must(st, app, f"application for {tag}")["reference"]
+    st, inst = call("POST", "/workflow/api/workflow/instances",
+                    {"applicationReference": ref, "jurisdiction": jur, "segment": seg}, actor="rm.user")
+    return ref, must(st, inst, f"materialise {tag}")
 
 
 def stage_mirrors(ref, stage_key):
@@ -195,16 +220,18 @@ check("re-entry opened a NEW mirror task (rework), not the stale COMPLETED one",
       after == before + 1, f"before={before} after={after}")
 
 
-print("== 6. Withdraw requires a named actor (fix #4) ==")
-APP2 = f"ENG-APP2-{SUF}"
-st, _ = call("POST", "/workflow/api/workflow/instances",
-             {"applicationReference": APP2, "jurisdiction": JUR, "segment": SEG}, actor="rm.user")
-must(st, _, "materialise APP2")
+print("== 6. Withdraw requires a named actor (fix #4) — and the deal's owning RM (owner decision 2026-12-03) ==")
+APP2, mat2 = owned_deal("APP2", JUR, SEG)
+check("non-vacuity: APP2 is a real deal whose instance came from the bespoke pack",
+      mat2["status"] == "ACTIVE" and mat2["definitionCode"] == CODE, f"{mat2.get('status')} {mat2.get('definitionCode')}")
 st, err = call("POST", f"/workflow/api/workflow/instances/{APP2}/withdraw", {"note": "no actor"})
 check("withdraw with blank actor -> 403", st == 403, f"{st} {err}")
-st, wd = call("POST", f"/workflow/api/workflow/instances/{APP2}/withdraw", {"note": "abandon"}, actor="credit.officer")
-wd = must(st, wd, "withdraw with actor")
-check("withdraw with a named actor terminates the instance", wd["status"] == "WITHDRAWN", f"{wd.get('status')}")
+st, err = call("POST", f"/workflow/api/workflow/instances/{APP2}/withdraw", {"note": "abandon"}, actor="credit.officer")
+check("withdraw by a WORKFLOW_ADVANCE holder who is not the deal's owning RM -> 403 naming the owner (rm.user)",
+      st == 403 and "'rm.user'" in str(err) and "owner-only" in str(err), f"{st} {err}")
+st, wd = call("POST", f"/workflow/api/workflow/instances/{APP2}/withdraw", {"note": "abandon"}, actor="rm.user")
+wd = must(st, wd, "withdraw as the deal's owning RM")
+check("withdraw by the deal's owning RM terminates the instance", wd["status"] == "WITHDRAWN", f"{wd.get('status')}")
 
 
 # =====================================================================================
@@ -434,10 +461,11 @@ check("every recorded approval carries a SERVER-derived actorType (never a body 
       str([h.get("approverType") for h in hist]))
 
 print("== 7f. Block / unblock / send-back / withdraw act on a committee like any other stage ==")
-GAPP2 = f"GATE-APP2-{SUF}"
-st, _ = call("POST", "/workflow/api/workflow/instances",
-             {"applicationReference": GAPP2, "jurisdiction": JUR2, "segment": SEG2}, actor="rm.user")
-must(st, _, "materialise GAPP2")
+# A REAL deal (owned by rm.user): the withdrawal at the end of this block is the owning RM's act.
+GAPP2, gmat2 = owned_deal("GAPP2", JUR2, SEG2)
+check("non-vacuity: GAPP2 is a real deal whose instance came from the gate pack",
+      gmat2["status"] == "ACTIVE" and gmat2["definitionCode"] == CODE2,
+      f"{gmat2.get('status')} {gmat2.get('definitionCode')}")
 st, g2 = open_gate(GAPP2, "BOARD", 2, PROPOSER, CONVENER)
 g2 = must(st, g2, "open gate GAPP2")
 stamp_before = g2["entryStamp"]
@@ -477,9 +505,15 @@ g2c = must(st, g2c, "approve in the fresh round")
 check("the fresh round accepts an approval (1 of 2) and does not inherit the old one",
       g2c["approvals"] == 1 and g2c["satisfied"] is False, str(g2c.get("approvals")))
 
+# The convener routes the committee (it holds workflow-advance as CREDIT_OPS) but does not own the deal, so the
+# owner rule refuses its withdrawal — the open round is left exactly as it was — and the owning RM withdraws.
+st, err = call("POST", f"/workflow/api/workflow/instances/{GAPP2}/withdraw",
+               {"note": "deal pulled"}, actor=CONVENER)
+check("the committee's convener is not the deal's owning RM: its withdrawal is 403 naming the owner, and the round"
+      " still holds its vote", st == 403 and "'rm.user'" in str(err) and gate(GAPP2)["approvals"] == 1, f"{st} {err}")
 st, _ = call("POST", f"/workflow/api/workflow/instances/{GAPP2}/withdraw",
-             {"note": "deal pulled"}, actor=CONVENER)
-must(st, _, "withdraw the instance")
+             {"note": "deal pulled"}, actor="rm.user")
+must(st, _, "withdraw the instance as the deal's owning RM")
 st, err = approve(GAPP2, "BOARD", A3)
 check("a WITHDRAWN instance refuses approvals -> 409 (the committee dies with the deal)",
       st == 409, f"{st} {err}")

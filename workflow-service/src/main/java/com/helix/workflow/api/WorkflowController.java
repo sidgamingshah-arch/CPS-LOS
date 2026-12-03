@@ -157,6 +157,10 @@ public class WorkflowController {
         return engine.sendBack(applicationReference, body.toStageKey(), body.note(), actor);
     }
 
+    /**
+     * The Workflow Tracker's process-level "Withdraw case": ends the workflow (terminal) without touching the
+     * application's status. The owning RM's act (owner decision 2026-12-03) — see {@link WorkflowEngine#withdraw}.
+     */
     @PostMapping("/instances/{ref}/withdraw")
     public WorkflowInstance withdraw(@PathVariable("ref") String applicationReference,
                                      @RequestBody(required = false) WithdrawRequest body,

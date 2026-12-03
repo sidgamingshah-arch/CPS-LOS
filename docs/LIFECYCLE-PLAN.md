@@ -793,8 +793,10 @@ its own service's unit. `run-all.sh`, `docker-compose.yml` and `run_regression.p
    - (d) Add an explicit human "pricing accepted" act, as new scope.
 2. **Withdrawal authority — DECIDED 2026-12-02.** Only the deal's own RM withdraws: `helix.origination.withdraw.owner-only`
    is ON by default with no override role (RM_HEAD and CREDIT_OPS do not withdraw a deal they do not own). An absent or
-   departed RM is handled by RM REASSIGN in counterparty-service, accepted by the receiving RM. See
-   `ALIGNMENT-DECISIONS.md`, "Withdrawal authority".
+   departed RM is handled by RM REASSIGN in counterparty-service, accepted by the receiving RM. The Workflow Tracker's
+   process-level *Withdraw case* follows the same rule since 2026-12-03 (`helix.workflow.withdraw.owner-only`, ON; the
+   owner is read before the engine's write transaction; a SYSTEM principal is refused). See `ALIGNMENT-DECISIONS.md`,
+   "Withdrawal authority".
 3. **Reconcile role.** This extends the existing open owner call in KNOWN-DEFECTS. The two new reconciles accept no status or
    evidence and cannot be steered. Should they stay callable by any named X-Actor (as shipped), or be restricted to a SERVICE principal or a
    named ops role?

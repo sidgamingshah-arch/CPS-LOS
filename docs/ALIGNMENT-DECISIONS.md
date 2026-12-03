@@ -251,10 +251,30 @@ The round ships a safe default for each and records the question; none is decide
     - Deal Workspace shows **Withdraw deal…**, a gate that names the owner.
   - Tests: `e2e_rm_reassignment` (53 checks). `e2e_lifecycle_hardening_origination` #407 now proves the default ON (the
     flags boot sets nothing; an RM head is refused).
-  - **Still open, an owner call:** Workflow Tracker's **Withdraw case**
-    (`POST /workflow/api/workflow/instances/{ref}/withdraw`) ends the workflow process for any WORKFLOW_ADVANCE holder,
-    not only the owning RM. It leaves the application's own status alone, and `e2e_workflow` §13 asserts it as built.
-    Should it follow the owner rule, or be retired in favour of the deal withdrawal?
+  - **Workflow Tracker's Withdraw case — DECIDED (owner, 2026-12-03) and BUILT: it follows the owner rule.**
+    `POST /workflow/api/workflow/instances/{ref}/withdraw` used to end the workflow process for any WORKFLOW_ADVANCE
+    holder. It still ends the workflow only (the application's own status is untouched), but now:
+    - `helix.workflow.withdraw.owner-only` is **ON by default** and `helix.workflow.withdraw.override-roles` is
+      **empty**, as origination's. The owner is the same RM of record: origination's application → its `counterpartyId`
+      → counterparty-service's `rmId`.
+    - The checks, in order, all before anything is written: a named actor (403); a named **person** (403
+      `forbiddenAutonomy` for a SYSTEM / AI principal, by name or by declared kind); WORKFLOW_ADVANCE (403); an ACTIVE
+      instance (409); then the owner. The owner is read with no transaction open. origination or counterparty-service
+      unreadable is a fail-closed 502; no deal of record, or an unknown counterparty, is 404; no RM of record is 403
+      ("an RM head assigns an owner first"); anyone else, an RM head included, is 403 naming the owner and the
+      REASSIGN remedy.
+    - **A SERVICE caller is refused, not exempt.** No service calls this endpoint: origination's deal withdrawal
+      reaches the engine as `APPLICATION_WITHDRAWN` evidence. A system principal here could only be a name typed into
+      `X-Actor` (unauthenticated under `helix.security.mode=none`), and exempting it would let anyone step around the
+      owner rule.
+    - The trail's `WORKFLOW_WITHDRAWN` line records `withdrawAuthority` (`OWNER` / `OVERRIDE_ROLE` /
+      `WORKFLOW_ADVANCE` when owner-only is off) and `owningRm`.
+    - Screen: the Workflow Tracker's **Withdraw case** is a gate that names the owner before the click.
+    - Tests: `e2e_workflow` §12 / §13 / §13b / §14 (a system principal and a declared SERVICE are refused; a
+      non-owner, another RM and an RM head are 403 naming the owner; the owner withdraws; after an accepted REASSIGN
+      the old owner is refused and the new owner withdraws; no deal of record is 404). `e2e_lifecycle_hardening_workflow`
+      WD proves the 502s, the 404s, the no-owner 403 and the override role on private boots, and that the owner read
+      happens before the write transaction. `e2e_workflow_engine` and `e2e_decisioning` withdraw as the RM of record.
 * **Reconcile role (OPEN; extends the existing reconcile-role owner call).** `POST /origination/api/applications/lifecycle/
   reconcile` and `POST /workflow/api/workflow/evidence/reconcile` accept no status and no evidence (400
   `RECONCILE_DERIVES_STATUS` / `RECONCILE_DERIVES_EVIDENCE`) and cannot be steered; shipped, any named X-Actor may call them.

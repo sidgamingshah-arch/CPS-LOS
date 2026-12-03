@@ -91,6 +91,14 @@ public class DecisionEvidenceClient {
     }
 
     static JsonNode one(String upstream, String what, Call call) {
+        return one(upstream, what, " — no stage was changed", call);
+    }
+
+    /**
+     * {@link #one(String, String, Call)} with the caller's own refusal: a 404 is null; any other failure is a 502
+     * reading {@code "<upstream> could not answer <what>: <reason>"} followed by {@code consequence}.
+     */
+    static JsonNode one(String upstream, String what, String consequence, Call call) {
         try {
             return call.get();
         } catch (HttpClientErrorException.NotFound nf) {
@@ -98,7 +106,7 @@ public class DecisionEvidenceClient {
         } catch (Exception e) {
             log.warn("{} could not answer {} ({})", upstream, what, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY, upstream + " could not answer " + what + ": "
-                    + UpstreamErrors.reason(upstream, e) + " — no stage was changed");
+                    + UpstreamErrors.reason(upstream, e) + consequence);
         }
     }
 }

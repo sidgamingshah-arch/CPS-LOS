@@ -164,6 +164,15 @@ public class SpreadMakerClient {
                 () -> origination.get().uri("/api/applications/{ref}", reference).retrieve().body(JsonNode.class));
     }
 
+    /**
+     * {@link #application(String)} for a caller that refuses something other than a stage change when the read
+     * fails: the 502's message ends with {@code consequence} (the owner-only withdrawal's refusal).
+     */
+    public JsonNode application(String reference, String consequence) {
+        return DecisionEvidenceClient.one("origination-service", "application " + reference, consequence,
+                () -> origination.get().uri("/api/applications/{ref}", reference).retrieve().body(JsonNode.class));
+    }
+
     private static String text(JsonNode n) {
         if (n == null || n.isMissingNode() || n.isNull()) return null;
         String s = n.asText();

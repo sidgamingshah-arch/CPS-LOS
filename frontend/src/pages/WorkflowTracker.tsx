@@ -5,17 +5,18 @@
  * DECIDES gate (HumanBadge); `aiAllowed` is a PERMISSION ("an AI agent may advance this stage"),
  * not an observation that one did, so it renders as a neutral "AI PERMITTED · <autonomy>" badge —
  * never as an AI output. Every transition this screen issues is a named human's act: advance,
- * block / unblock, record a stage outcome, send back to an earlier stage, withdraw the case; ops
- * roles also run the book-wide SLA and auto-movement sweeps. The engine stays authoritative (role
- * gate WORKFLOW_ADVANCE, humanGate/autonomy guard, committee quorum); rating, capital and pricing
- * figures are never touched here.
+ * block / unblock, record a stage outcome, send back to an earlier stage, withdraw the case (the
+ * owning RM's act only — owner decision 2026-12-03); ops roles also run the book-wide SLA and
+ * auto-movement sweeps. The engine stays authoritative (role gate WORKFLOW_ADVANCE, the owner-only
+ * withdrawal, humanGate/autonomy guard, committee quorum); rating, capital and pricing figures are
+ * never touched here.
  *
  * Focus kind: stage:<stageKey> (scrolls to and marks that stage).
  */
 import { useEffect, useState } from "react";
-import { fmt, workflow, type WorkflowStage, type WorkflowView } from "../api";
+import { counterparty, fmt, origination, workflow, type WorkflowStage, type WorkflowView } from "../api";
 import { useApp } from "../app-context";
-import { isOpsRole } from "../authz";
+import { isOpsRole, sameActor } from "../authz";
 import { CommitteeGateChip } from "../governed";
 import {
   ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge, Fold, GateButton, HumanBadge,
@@ -42,6 +43,45 @@ function StagePosture({ s }: { s: WorkflowStage }) {
       <Badge kind="neutral">SLA {s.slaHours}h</Badge>
       {s.slaBreached && <StatusChip status="BREACHED" label="SLA BREACHED" />}
     </span>
+  );
+}
+
+/** Who owns the case: the deal's counterparty's RM of record, or why it cannot be named. */
+type CaseOwner = { held: "OK" | "NO_DEAL" | "NO_COUNTERPARTY"; rmId: string | null };
+
+/** A read where 404 is an answer ("not held"), resolved as null; every other failure still surfaces. */
+const orNull = <T,>(p: Promise<T>): Promise<T | null> =>
+  p.catch((e: any) => { if (e?.status === 404) return null; throw e; });
+
+/**
+ * Withdraw the case — the owning RM's act (owner decision 2026-12-03, the deal withdrawal's rule). The owner is read
+ * the way workflow-service reads it: origination's application → its counterpartyId → counterparty-service's
+ * rmId. When that RM is unavailable or has left, an RM head reassigns the counterparty (Counterparties → Reassign)
+ * and the new owner withdraws. The engine enforces the rule (403 naming the owner) whatever this button shows.
+ */
+function WithdrawCase({ reference, busy, onWithdraw }: { reference: string; busy: boolean; onWithdraw: () => void }) {
+  const { actor } = useApp();
+  const o = useAsync<CaseOwner>(async () => {
+    const app = await orNull(origination.get(reference));
+    if (!app) return { held: "NO_DEAL", rmId: null };
+    const cp = app.counterpartyId == null ? null : await orNull(counterparty.get(Number(app.counterpartyId)));
+    if (!cp) return { held: "NO_COUNTERPARTY", rmId: null };
+    const rm = String(cp.rmId ?? "").trim();
+    return { held: "OK", rmId: rm || null };
+  }, [reference]);
+  const owner = o.data?.rmId ?? null;
+  const reason = o.loading ? "Reading the owning RM…"
+    : o.error ? `The owning RM cannot be read (${o.error}), so the withdrawal would be refused`
+    : o.data?.held === "NO_DEAL" ? "Origination holds no deal for this case, so it has no owning RM and the withdrawal would be refused"
+    : o.data?.held === "NO_COUNTERPARTY" ? "The deal's counterparty cannot be found, so its owning RM cannot be read and the withdrawal would be refused"
+    : !owner ? "No owning RM is recorded: an RM head assigns one first"
+    : !sameActor(actor, owner) ? `Only the owning RM (${owner}) may withdraw this case`
+    : null;
+  return (
+    <GateButton kind="danger" busy={busy} allowed={!reason} reason={reason}
+      title={owner && !sameActor(actor, owner) ? `If ${owner} is unavailable or has left, an RM head reassigns the counterparty on Counterparties` : undefined}
+      consequence={<>This ends the case's workflow under your name. It is terminal; the deal's own status does not change.</>}
+      onClick={onWithdraw}>Withdraw case</GateButton>
   );
 }
 
@@ -187,7 +227,7 @@ function Lifecycle({ reference, focusStage }: { reference: string; focusStage?: 
                     reason="No pending stage outside the committee gate to record" onClick={record}>
                     Record stage outcome…
                   </GateButton>
-                  <Button kind="danger" busy={busy} onClick={withdraw}>Withdraw case</Button>
+                  <WithdrawCase reference={reference} busy={busy} onWithdraw={withdraw} />
                 </div>
               )}
               <StatGrid>

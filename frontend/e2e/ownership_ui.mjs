@@ -5,6 +5,8 @@
  *   1. rm.head on a borrower's profile: Reassign… (no Hand over…), the reason dialog, Reassign an RM's book… listing the
  *      RM's book with its count
  *   2. the receiving RM's "Ownership transfers awaiting you" shows the book batch; Accept all moves the RM of record
+ *   2b. Workflow Tracker: Withdraw case is blocked for rm.head (the gate names the new owner) and open for the new owner
+ *       (owner decision 2026-12-03; API proof in scripts/e2e_workflow.py §13b)
  *   3. Deal Workspace: Withdraw deal… is blocked for rm.head and credit.ops (both hold application-withdraw; the gate
  *      names the new owner) and open for the new owner, who withdraws through it
  * The departing RM is an identity this suite seeds; the receiving RM is rm.user (a sign-in persona), who receives only
@@ -80,6 +82,22 @@ const res = await api("POST", "/counterparty/api/initiation/ownership/reassign-b
   await page.waitForTimeout(2000);
   const own = await api("GET", `/counterparty/api/counterparties/${cp1.id}`);
   ok("accepting in the UI moves the RM of record", own.rmId === B, own.rmId);
+  await page.close();
+}
+// 2b. Workflow Tracker: Withdraw case follows the same owner rule (owner decision 2026-12-03). The gate is read only
+// (no click): section 3 withdraws the deal itself, which ends this workflow through origination's evidence.
+for (const [who, want] of [["rm.head", "blocked"], [B, "open"]]) {
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
+  await login(page, who); await signedIn(page, who);
+  await page.goto(`${BASE}/#/workflowtracker/${encodeURIComponent(app.reference)}`);
+  await page.waitForSelector('button:has-text("Withdraw case")', { timeout: 20000 });
+  await page.waitForTimeout(1200);
+  const btn = page.locator('button:has-text("Withdraw case")').first();
+  const disabled = await btn.isDisabled();
+  const reason = await page.locator(".gate-btn:has(button:has-text('Withdraw case')) .gate-reason").first().innerText().catch(() => "");
+  ok(`${who}: Workflow Tracker's Withdraw case is ${want}${reason ? ` (“${reason}”)` : ""}`,
+    want === "open" ? !disabled : disabled && reason.includes(B), reason);
+  await shot(page, `04b-tracker-withdraw-${who === B ? "owner" : who.replace(".", "-")}`, ".gate-btn:has(button:has-text('Withdraw case'))");
   await page.close();
 }
 // 3. Deal Workspace: the old owner is refused in words; the new owner sees Withdraw deal… enabled

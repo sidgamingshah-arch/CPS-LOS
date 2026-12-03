@@ -196,8 +196,13 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   RM head REASSIGNs the counterparty (or the RM's whole book) with a reason, the receiving RM accepts, and the new owner
   withdraws. `rmId` moves only on an ACCEPTED transfer, nobody decides a transfer they asked for, one pending transfer
   per counterparty (`e2e_rm_reassignment`). A suite that boots a private origination for another subject sets
-  owner-only false explicitly. Open owner call: Workflow Tracker's process-level *Withdraw case* is still a
-  WORKFLOW_ADVANCE act.
+  owner-only false explicitly. **The Workflow Tracker's *Withdraw case* follows the same rule** (owner decision
+  2026-12-03): `POST /workflow/api/workflow/instances/{ref}/withdraw` needs a named PERSON (a SYSTEM / AI principal,
+  by name or declared kind, is 403 — no service calls it; a deal withdrawal reaches the engine as APPLICATION_WITHDRAWN
+  evidence), WORKFLOW_ADVANCE, an ACTIVE instance, and then the owning RM (`helix.workflow.withdraw.owner-only` ON,
+  `helix.workflow.withdraw.override-roles` empty), read from origination + counterparty-service BEFORE the write
+  transaction (502 fail closed; no deal of record or unknown counterparty 404; no `rmId` 403). It ends the workflow
+  only, never the application's status. A test that withdraws a workflow does it on a REAL deal as its RM of record.
 - **Financials of record are locked past PRICING** (409 `FINANCIALS_LOCKED` on spread writes, overrides
   and doc-intel population once the deal is past PRICING or has a routed / decided credit decision), and
   **a spread holding any `SIMULATED` cell can never be confirmed** (409 `SIMULATED_SPREAD`, checked before

@@ -76,6 +76,16 @@ helix:
   counterparty-service:
     base-url: ${COUNTERPARTY_SERVICE_URL:http://localhost:8082}
   workflow:
+    # The Workflow Tracker's process-level "Withdraw case" (POST /instances/{ref}/withdraw) follows the deal
+    # withdrawal's owner rule (owner decision 2026-12-03, as origination's helix.origination.withdraw.*): only the
+    # deal's owning RM — counterparty-service's RM of record for the application's counterparty — ends its workflow,
+    # and only a named person (a SYSTEM / AI principal is refused). An absent or departed RM is handled by an RM head
+    # REASSIGNING the counterparty, never by widening who withdraws. The owner is read OUTSIDE the write transaction;
+    # an unreadable origination / counterparty-service is a 502 (fail closed).
+    withdraw:
+      owner-only: ${HELIX_WORKFLOW_WITHDRAW_OWNER_ONLY:true}
+      # Roles that may withdraw a workflow they do not own (comma-separated). Empty = the owner decision.
+      override-roles: ${HELIX_WORKFLOW_WITHDRAW_OVERRIDE_ROLES:}
     evidence:
       # P0-1b (adopted). false: POST /instances/{ref}/evidence is 409 EVIDENCE_DISABLED (today's engine).
       enabled: ${HELIX_WORKFLOW_EVIDENCE_ENABLED:true}

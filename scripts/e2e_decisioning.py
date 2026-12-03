@@ -1611,9 +1611,11 @@ try:
     st, g2b = gate_of(cref2)
     g2b = must(st, g2b, "gate after unblock")
     check("the resumed round holds the vote (1 of 2)", g2b["approvals"] == 1, str(g2b.get("approvals")))
+    # The workflow withdrawal is the deal's owning RM's act (owner decision 2026-12-03): rm.user created the
+    # counterparty, so it is the RM of record.
     st, _ = call("POST", f"/workflow/api/workflow/instances/{cref2}/withdraw",
-                 {"note": "deal pulled before the committee reconvened"}, actor="credit.ops")
-    must(st, _, "withdraw the committee's lifecycle")
+                 {"note": "deal pulled before the committee reconvened"}, actor="rm.user")
+    must(st, _, "withdraw the committee's lifecycle as the deal's owning RM")
     st, gone = call("POST", f"/decision/api/decisions/{cref2}/decide", body,
                     actor="credit.officer.bot")
     check("a WITHDRAWN lifecycle refuses the remaining vote -> 409 (the committee dies with the"
@@ -1902,7 +1904,8 @@ try:
     must(*engine_vote(wref, "cro"), "cro votes at the engine on wref")
     must(*engine_vote(wref, "credit.officer.bot"), "credit.officer.bot votes at the engine on wref")
     must(*call("POST", f"/workflow/api/workflow/instances/{wref}/withdraw",
-               {"note": "deal pulled after the committee met"}, actor="credit.ops"), "withdraw wref")
+               {"note": "deal pulled after the committee met"}, actor="rm.user"),
+         "withdraw wref as its owning RM (owner decision 2026-12-03)")
     wg = must(*gate_of(wref), "wref gate after the withdrawal")
     check("non-vacuity: the engine still reports wref's round SATISFIED, on a WITHDRAWN lifecycle",
           wg["satisfied"] is True and wg["instanceStatus"] == "WITHDRAWN",

@@ -247,6 +247,8 @@ is refused in words rather than faked.
 Only the deal's own RM may withdraw it. That is the borrower's **Owning RM** on **Counterparties**.
 - **Deal Workspace → Withdraw deal…** is open to the owning RM. Anyone else sees the gate naming the owner, and that
   includes an RM head.
+- **Workflow Tracker → Withdraw case** follows the same rule. It ends the case's workflow only; the deal's own status
+  does not change.
 - When the owning RM is unavailable or has left, sign in as `rm.head` and use one of two actions on **Counterparties**:
   - **Reassign…** on the borrower's profile moves one borrower. You pick a receiving RM and a reason; you cannot pick
     yourself.
