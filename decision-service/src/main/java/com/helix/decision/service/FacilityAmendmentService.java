@@ -64,6 +64,9 @@ public class FacilityAmendmentService {
     private final DoaExposure exposures;
     /** The same FX snapshot pin the credit decision's routing records (governed source, snapshot version). */
     private final RoutingFxPin fxPin;
+    /** The exposure-norm escalation (B4) an amount increase is routed through. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private ExposureNormEscalation normEscalation;
 
     public FacilityAmendmentService(FacilityAmendmentRepository repo, DisbursementRepository disbursements,
                                     DoaRouter doaRouter, UpstreamClient upstream, LimitClient limits,
@@ -172,10 +175,28 @@ public class FacilityAmendmentService {
                 : null;
         RiskSummaryDto risk = upstream.riskSummaryOrNull(applicationReference);
         String grade = risk == null || risk.rating() == null ? null : risk.rating().finalGrade();
+        DoaRouter.Routing base = doaRouter.route(routedExposure, grade, false, doaPack);
+        // THE EXPOSURE NORMS (B4) on the POST-amendment facilities, as the credit decision's routing evaluates them:
+        // an INCREASE is evaluated by limit-service (strict — unreachable 502, refused 409, nothing proposed) and a
+        // breach lifts the required authority to the one the norm names. A decrease or a tenor change adds no
+        // exposure, so it is not evaluated (exposureNorms NULL) and routes exactly as before.
+        boolean increase = amountChange && newAmount > facility.amount();
+        Map<String, Object> normsRecord = null;
+        List<String> normsBreached = List.of();
+        if (increase) {
+            String what = "cannot propose the amendment of " + facilityRef + " on " + applicationReference;
+            String counterpartyRef = upstream.applicationStrict(applicationReference).counterpartyRef();
+            Map<String, Object> section = normEscalation.evaluate(what, applicationReference, counterpartyRef,
+                    env.jurisdiction(), postAmendment.facilities(), env, List.of(), mc.currency());
+            normEscalation.requireSameFx(what, fxSnapshot, section);
+            ExposureNormEscalation.Outcome norms = normEscalation.apply(base, section, doaPack);
+            base = norms.routing();
+            normsRecord = norms.section();
+            normsBreached = norms.breached();
+        }
         // The committee-class invariant applies here too: a CREDIT_COMMITTEE / BOARD_COMMITTEE amendment
         // is a committee act (approve() refuses a single signature on it — see there).
-        DoaRouter.Routing routing = doaRouter.enforceCommitteeClass(
-                doaRouter.route(routedExposure, grade, false, doaPack), doaPack.payload());
+        DoaRouter.Routing routing = doaRouter.enforceCommitteeClass(base, doaPack.payload());
 
         String type = amountChange && tenorChange ? "MIXED"
                 : tenorChange ? "TENOR_EXTENSION"
@@ -191,6 +212,7 @@ public class FacilityAmendmentService {
         a.setProposedTenorMonths(tenorChange ? newTenorMonths : null);
         a.setRoutedExposure(Money.of(routedExposure));
         a.setFxSnapshot(fxSnapshot);
+        a.setExposureNorms(normsRecord);
         a.setCurrency(facility.currency() == null ? "INR" : facility.currency().toUpperCase());
         a.setReason(reason);
         a.setRequiredAuthority(routing.requiredAuthority());
@@ -211,6 +233,9 @@ public class FacilityAmendmentService {
         detail.put("facilities", postAmendment.facilities());
         detail.put("doaPackCode", doaPack.code());
         detail.put("doaPackVersion", doaPack.version());
+        detail.put("exposureNormsEvaluated", normsRecord != null);
+        detail.put("exposureNormsBreached", normsBreached);
+        if (normsRecord != null) detail.put("exposureNormEscalation", normsRecord.get("escalation"));
         audit.human(actor, "FACILITY_AMENDMENT_PROPOSED", "FacilityAmendment", String.valueOf(saved.getId()),
                 "%s on %s: amount %.2f -> %s, tenor %d -> %s; routed to %s on %.2f %s (post-amendment deal total)%s"
                         .formatted(

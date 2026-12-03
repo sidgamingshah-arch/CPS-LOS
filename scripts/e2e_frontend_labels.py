@@ -1573,10 +1573,20 @@ check("the outcome control takes the page's consequence; the Committee Room, Coc
 check("the first route opens a confirm, and route / re-route state what they record (a NEW pending decision, matrix currency, committee quorum)",
       '{ title: "Route for approval?", body: "Resolves the DoA authority from the deal total and the confirmed rating, and opens the credit decision.", confirmLabel: "Route for approval" }' in ws4k
       and "consequence={routing.consequence} nextOwner={routing.nextOwner}" in ws4k
-      and "const routing = routeConsequence(rating, d ?? null);" in ws4k
+      and "const routing = routeConsequence(rating, d ?? null," in ws4k
       and "a committee-class authority convenes a committee (quorum of at least 2) in which you, the router, may not vote" in gc4k
       and "the deal's latest decision becomes the new, pending one — CAD limit release reads the latest" in gc4k,
       "the first route still posts with no confirm, or the routing consequence is not stated")
+en4k = read("pages/ExposureNorms.tsx")
+check("B4: the route consequence states the exposure norms the read-only preview evaluated (a breach lifts the "
+      "authority), and the routing record shows the norms of record",
+      "decision.exposureNorms(reference)" in ws4k and "normsConsequence(normsA.data, normsA.error)" in ws4k
+      and "<ExposureNormsTable section={normsA.data.exposureNorms} id=\"ws-exposure-norms\" preview />" in ws4k
+      and "<ExposureNormsTable section={basis.exposureNorms} id=\"routing-exposure-norms\" />" in cm4k
+      and "a breach lifts the required authority to the one the norm names" in gc4k
+      and "the route escalates from ${authorityLabel(esc.baseAuthority" in en4k
+      and "the route refuses, recording nothing, while limit-service cannot evaluate them" in en4k,
+      "the routing gate or record no longer states the exposure norms")
 check("spread confirm and rating confirm state their consequence at the call site (Spreading, Workspace, Risk Lab)",
       "consequence={spreadConsequence.consequence} nextOwner={spreadConsequence.nextOwner}" in sp4k
       and "consequence={spreadConsequence.consequence} nextOwner={spreadConsequence.nextOwner}" in ws4k

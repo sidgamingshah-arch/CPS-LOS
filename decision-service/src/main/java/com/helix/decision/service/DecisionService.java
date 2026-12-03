@@ -81,6 +81,10 @@ public class DecisionService {
     @org.springframework.beans.factory.annotation.Autowired
     private LifecycleOutbox lifecycleOutbox;
 
+    /** The exposure-norm escalation (B4): limit-service evaluates the norms, a breach lifts the authority. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private ExposureNormEscalation normEscalation;
+
     /**
      * 409 {@code APPLICATION_WITHDRAWN} when origination's status of record is WITHDRAWN; 502 (or origination's
      * 404) when it cannot be read. Called outside any transaction. A no-op with the lifecycle sync switched off.
@@ -205,18 +209,7 @@ public class DecisionService {
         }
         refuseStaleRating(reference, risk.rating());
 
-        List<String> deviations = new ArrayList<>();
-        if (risk.pricing() != null && risk.pricing().belowHurdle()) {
-            deviations.add("Below RAROC hurdle (%.1f%% vs %.1f%%)".formatted(
-                    risk.pricing().raroc() * 100, risk.pricing().hurdleRaroc() * 100));
-        }
-        if (risk.rating().overridden()) {
-            deviations.add("Rating overridden (%s -> %s)".formatted(
-                    risk.rating().modelGrade(), risk.rating().finalGrade()));
-        }
-        if (risk.rating().escalated()) {
-            deviations.add("Rating override required escalation");
-        }
+        List<String> deviations = deviationsOf(risk);
 
         // The GOVERNED matrix, read strictly: no effective pack for the jurisdiction is a 409, an outage a
         // 502 — never the built-in fallback (which named no jurisdiction and carried IN-RBI's thresholds).
@@ -227,14 +220,27 @@ public class DecisionService {
         // unconvertible facility (409) leaves nothing.
         RoutedExposure exposure = routedExposure(reference, inputs, doaPack);
 
+        // THE EXPOSURE NORMS (B4), evaluated by limit-service on the facilities this routing counted, the deal's
+        // collateral and the obligor's other live decisions — STRICT, still before anything is written: limit-service
+        // unreachable is a 502, its refusal a 409, and nothing is routed. A breach does not refuse the deal; it lifts
+        // the required authority below.
+        String what = "cannot route " + reference;
+        Map<String, Object> normsSection = normEscalation.evaluate(what, reference, inputs.counterpartyRef(),
+                inputs.jurisdiction(), exposure.facilityLines(), exposure.envelope(), exposure.pipeline(),
+                exposure.matrixCurrency());
+        normEscalation.requireSameFx(what, exposure.basis().get("fxSnapshot"), normsSection);
+
         DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
                 !deviations.isEmpty(), doaPack);
+        // A breached norm lifts the authority to the one the norm names (no breach: `routed` itself, unchanged).
+        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack);
+        exposure.basis().put("exposureNorms", norms.section());
         // COMMITTEE-CLASS INVARIANT (P0-3a): a committee authority is decided by a committee, whatever
         // the pack's level flags declare. Credit-decision routing only — route() is unchanged for its
         // other callers.
-        DoaRouter.Routing routing = router.enforceCommitteeClass(routed, doaPack.payload());
-        boolean committeeClassEnforced = routing.committee() != routed.committee()
-                || routing.quorum() != routed.quorum();
+        DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
+        boolean committeeClassEnforced = routing.committee() != norms.routing().committee()
+                || routing.quorum() != norms.routing().quorum();
 
         CreditDecision decision = new CreditDecision();
         decision.setApplicationReference(reference);
@@ -289,7 +295,7 @@ public class DecisionService {
         }
         try {
             return txTemplate.execute(status -> persistRouted(reference, prior, exposure, decision, routing,
-                    deviations, committeeClassEnforced, inputs, doaPack));
+                    deviations, committeeClassEnforced, inputs, doaPack, norms));
         } catch (RuntimeException e) {
             if (decision.getApprovalGateStageKey() != null) {
                 recordUnboundGate(reference, decision.getApprovalGateStageKey(), actor, e);
@@ -326,9 +332,11 @@ public class DecisionService {
      */
     private CreditDecision persistRouted(String reference, PriorSnapshot prior, RoutedExposure exposure,
                                          CreditDecision decision, DoaRouter.Routing routing, List<String> deviations,
-                                         boolean committeeClassEnforced, CreditInputsDto inputs, RulePackDto doaPack) {
+                                         boolean committeeClassEnforced, CreditInputsDto inputs, RulePackDto doaPack,
+                                         ExposureNormEscalation.Outcome norms) {
         recheckRoutingInputs(reference, prior, exposure);
         CreditDecision saved = decisions.save(decision);
+        Object escalation = norms.section().get("escalation");
 
         Map<String, Object> routedDetail = new LinkedHashMap<>();
         routedDetail.put("requiredAuthority", routing.requiredAuthority());
@@ -351,6 +359,8 @@ public class DecisionService {
         routedDetail.put("obligorOtherLiveExposure", exposure.otherLiveExposure());
         routedDetail.put("doaPackCode", doaPack.code());
         routedDetail.put("doaPackVersion", doaPack.version());
+        routedDetail.put("exposureNormsBreached", norms.breached());
+        routedDetail.put("exposureNormEscalation", escalation);
         audit.engine("APPROVAL_ROUTED", "Application", reference,
                 "Routed to %s%s (%s) on %s %.2f %s%s%s".formatted(routing.requiredAuthority(),
                         routing.committeeLabel() == null ? "" : " · " + routing.committeeLabel(),
@@ -363,6 +373,17 @@ public class DecisionService {
                         routing.committee() ? " — COMMITTEE, quorum " + saved.getQuorumRequired()
                                 + (committeeClassEnforced ? " (committee-class authority)" : "") : ""),
                 routedDetail);
+        if (norms.lifted()) {
+            // The escalation on its own line of the trail (B4): which norms, and to which authority.
+            Map<String, Object> escDetail = new LinkedHashMap<>();
+            escDetail.put("decisionId", saved.getId());
+            escDetail.put("breached", norms.breached());
+            escDetail.put("escalation", escalation);
+            audit.engine("EXPOSURE_NORM_ESCALATED", "Application", reference,
+                    "Exposure norm%s breached (%s): the routing was escalated to %s".formatted(
+                            norms.breached().size() == 1 ? "" : "s", HumanText.list(norms.breached()),
+                            routing.requiredAuthority()), escDetail);
+        }
         // In THIS transaction: the ROUTED event and its evidence commit with the decision, or not at all.
         lifecycleOutbox.enqueueRouted(saved);
         return saved;
@@ -427,7 +448,88 @@ public class DecisionService {
      * share of it, the obligor's other live exposure, and the evidence of how it was formed.
      */
     record RoutedExposure(double amount, double dealExposure, double otherLiveExposure, String matrixCurrency,
-                          Map<String, Object> basis, Map<String, String> siblingState) {
+                          Map<String, Object> basis, Map<String, String> siblingState,
+                          UpstreamClient.DealEnvelopeDto envelope, List<Map<String, Object>> pipeline) {
+
+        /** The main-line facility lines the matrix was evaluated on (DoaExposure's evidence rows). */
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> facilityLines() {
+            Object f = basis.get("facilities");
+            return f instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
+        }
+    }
+
+    /** The deviations a routing escalates on (below hurdle, an overridden or escalated rating). */
+    private static List<String> deviationsOf(RiskSummaryDto risk) {
+        List<String> deviations = new ArrayList<>();
+        if (risk.pricing() != null && risk.pricing().belowHurdle()) {
+            deviations.add("Below RAROC hurdle (%.1f%% vs %.1f%%)".formatted(
+                    risk.pricing().raroc() * 100, risk.pricing().hurdleRaroc() * 100));
+        }
+        if (risk.rating() != null && risk.rating().overridden()) {
+            deviations.add("Rating overridden (%s -> %s)".formatted(
+                    risk.rating().modelGrade(), risk.rating().finalGrade()));
+        }
+        if (risk.rating() != null && risk.rating().escalated()) {
+            deviations.add("Rating override required escalation");
+        }
+        return deviations;
+    }
+
+    /**
+     * READ-ONLY PREVIEW of the exposure norms a route of {@code reference} would evaluate now (B4), for the screen
+     * that routes: the same facilities, collateral and obligor aggregate {@link #initiate} sends to limit-service, its
+     * evaluation quoted verbatim, and — when the deal is rated — the authority the DoA tier resolves and the one the
+     * norms lift it to. Writes nothing, takes no lock and checks none of the route's refusals (spread confirmed, the
+     * rating current, a live committee round); the route re-evaluates everything at the moment it routes. Strict
+     * like the route: limit-service unreachable is a 502, its refusal a 409.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> exposureNormsPreview(String reference) {
+        CreditInputsDto inputs = upstream.creditInputs(reference);
+        RulePackDto doaPack = upstream.doaMatrixStrict(inputs.jurisdiction());
+        RoutedExposure exposure = routedExposure(reference, inputs, doaPack);
+        String what = "cannot preview the exposure norms of " + reference;
+        Map<String, Object> section = normEscalation.evaluate(what, reference, inputs.counterpartyRef(),
+                inputs.jurisdiction(), exposure.facilityLines(), exposure.envelope(), exposure.pipeline(),
+                exposure.matrixCurrency());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("applicationReference", reference);
+        out.put("preview", true);
+        out.put("note", "A preview: nothing is recorded. Routing re-evaluates the norms when it routes, on the facts"
+                + " as they are then.");
+        out.put("routedExposure", exposure.amount());
+        out.put("matrixCurrency", exposure.matrixCurrency());
+        out.put("doaPackCode", doaPack.code());
+        out.put("doaPackVersion", doaPack.version());
+        RiskSummaryDto risk = upstream.riskSummaryOrNull(reference);
+        if (risk == null || risk.rating() == null) {
+            Map<String, Object> esc = normEscalation.breachSummary(section);
+            esc.put("baseAuthority", null);
+            esc.put("requiredAuthority", null);
+            esc.put("lifted", null);
+            esc.put("note", esc.get("requiredByNorms") == null
+                    ? "No exposure norm breached; the deal is not rated, so the DoA tier is not resolved"
+                    : "The deal is not rated, so the DoA tier is not resolved; the breach requires at least "
+                            + esc.get("requiredByNorms"));
+            section.put("source", com.helix.decision.client.ExposureNormClient.SOURCE);
+            section.put("escalation", esc);
+            out.put("exposureNorms", section);
+            out.put("committeeMode", null);
+            out.put("quorumRequired", null);
+            return out;
+        }
+        DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
+                !deviationsOf(risk).isEmpty(), doaPack);
+        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, section, doaPack);
+        DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
+        out.put("exposureNorms", norms.section());
+        out.put("routedOnGrade", risk.rating().finalGrade());
+        out.put("requiredAuthority", routing.requiredAuthority());
+        out.put("committeeMode", routing.committee());
+        out.put("quorumRequired", routing.committee() ? Math.max(1, routing.quorum()) : 1);
+        out.put("ruleApplied", routing.ruleApplied());
+        return out;
     }
 
     /**
@@ -506,7 +608,11 @@ public class DecisionService {
         basis.put("obligorAggregate", agg.evidence());
         basis.put("routedOn", agg.otherLiveExposure() > 0 ? ROUTED_ON_OBLIGOR : ROUTED_ON_DEAL);
         basis.put("routedExposure", routed);
-        return new RoutedExposure(routed, own.amount(), agg.otherLiveExposure(), matrixCcy, basis, agg.siblingState());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> pipeline = agg.evidence().get("members") instanceof List<?> m
+                ? (List<Map<String, Object>>) m : List.of();
+        return new RoutedExposure(routed, own.amount(), agg.otherLiveExposure(), matrixCcy, basis, agg.siblingState(),
+                env, pipeline);
     }
 
     /** The obligor's other live exposure in the matrix currency, and the evidence: every sibling, counted or not. */

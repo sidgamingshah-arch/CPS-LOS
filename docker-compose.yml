@@ -178,6 +178,10 @@ services:
       SERVER_PORT: "8088"
       CONFIG_SERVICE_URL: http://config-service:8081
       ORIGINATION_SERVICE_URL: http://origination-service:8083
+      # READ-ONLY: the obligor classification (sector / country / group) behind the exposure-norm evaluation
+      # (B4, POST /api/limits/norms/evaluate). Unset, the container resolves localhost and every evaluation is a
+      # 502 naming counterparty-service — routing then refuses, nothing is routed.
+      COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
     ports: ["8088:8088"]
     volumes: ["limit-data:/data"]
     depends_on: [config-service, origination-service]

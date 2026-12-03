@@ -1,0 +1,17 @@
+-- V99.7.70 — the exposure norms a facility amendment was routed on (B4: exposure-norm escalation), the amendment
+-- twin of a credit decision's routingBasis.exposureNorms (which lives inside the existing routing_basis clob and
+-- needs no column).
+--
+-- Version: assigned to this unit as V99.7.70. decision-service's highest migration on the integrated branch is
+-- V99.7.52 (V97 burns everything beneath it). Flyway runs with out-of-order=false and validate-on-migrate=true, so a
+-- version sorting below an applied one is a hard startup failure; V99.7.70 sorts strictly above every V99.7.x
+-- present, and the .70 tail keeps clear of the parallel V99.7.5x work.
+--
+-- Shape: one NULLABLE ADD COLUMN on the populated facility_amendments table. No NOT NULL, so no DDL default is
+-- needed, and no rebuild, so every existing column, both indexes (idx_amend_app_facility, idx_amend_status) and the
+-- rowid high-water mark are untouched.
+--
+-- NULL is the truthful value on every pre-existing row: those amendments were routed with no exposure-norm
+-- evaluation. Nothing here backfills them — an evaluation derived now from TODAY's book and pack would be invented
+-- evidence. A NULL on a new row means the amendment did not increase the exposure, so it was not evaluated.
+ALTER TABLE facility_amendments ADD COLUMN exposure_norms clob;

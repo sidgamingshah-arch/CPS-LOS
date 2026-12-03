@@ -26,6 +26,8 @@ public class LimitUpstreamClient {
     private final RestClient origination;
     private final RestClient config;
     private final RestClient decision;
+    /** READ-ONLY: the obligor classification (sector / country / group) behind the exposure-norm evaluation (B4). */
+    private final RestClient counterparty;
 
     /**
      * Both clients carry EXPLICIT connect and read timeouts.
@@ -42,8 +44,11 @@ public class LimitUpstreamClient {
     public LimitUpstreamClient(@Value("${helix.origination-service.base-url}") String originationUrl,
                                @Value("${helix.config-service.base-url}") String configUrl,
                                @Value("${helix.decision-service.base-url:http://localhost:8085}") String decisionUrl,
+                               @Value("${helix.counterparty-service.base-url:http://localhost:8082}") String counterpartyUrl,
                                @Value("${helix.limit.upstream.connect-timeout-ms:3000}") int connectTimeoutMs,
                                @Value("${helix.limit.upstream.read-timeout-ms:5000}") int readTimeoutMs) {
+        this.counterparty = RestClient.builder().baseUrl(counterpartyUrl)
+                .requestFactory(timeouts(connectTimeoutMs, readTimeoutMs)).build();
         this.origination = RestClient.builder().baseUrl(originationUrl)
                 .requestFactory(timeouts(connectTimeoutMs, readTimeoutMs)).build();
         this.config = RestClient.builder().baseUrl(configUrl)
@@ -312,6 +317,76 @@ public class LimitUpstreamClient {
         Object v = payload.get(key);
         if (v == null && payload.get("limits") instanceof Map<?, ?> limits) v = limits.get(key);
         return Boolean.TRUE.equals(v) || "true".equalsIgnoreCase(String.valueOf(v));
+    }
+
+    /** A governed rule pack as config-service answers it: code, version and payload. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record GovernedPack(String code, Integer version, Map<String, Object> payload) {
+    }
+
+    /**
+     * The jurisdiction's effective EXPOSURE_LIMITS pack, STRICT — for the exposure-norm evaluation behind
+     * credit-decision routing (B4), where a norm decides the authority a deal is routed to. Mirrors
+     * decision-service's {@code doaMatrixStrict}: config's 404 is a <b>409</b> {@code NO_GOVERNED_EXPOSURE_LIMITS}
+     * (no governed norms to evaluate against), anything else that is not an answer is a <b>502</b> naming
+     * config-service. Never the built-in figures {@link #exposureNorms} falls back to.
+     */
+    public GovernedPack exposureLimitsStrict(String jurisdiction) {
+        GovernedPack pack;
+        try {
+            pack = config.get().uri(uri -> uri.path("/api/rulepacks")
+                            .queryParam("jurisdiction", jurisdiction).queryParam("type", "EXPOSURE_LIMITS").build())
+                    .retrieve().body(GovernedPack.class);
+        } catch (HttpClientErrorException.NotFound nf) {
+            throw ApiException.conflict("NO_GOVERNED_EXPOSURE_LIMITS: no effective EXPOSURE_LIMITS rule pack for"
+                    + " jurisdiction '" + jurisdiction + "' — there are no governed exposure norms to evaluate the deal"
+                    + " against (author and dual-sign one in config-service)");
+        } catch (Exception e) {
+            log.warn("config-service unavailable for EXPOSURE_LIMITS/{} — failing closed ({})", jurisdiction,
+                    e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service unavailable for the EXPOSURE_LIMITS of '"
+                    + jurisdiction + "': " + UpstreamErrors.reason("config-service", e)
+                    + " — the exposure norms are not evaluated against built-in figures");
+        }
+        if (pack == null || pack.payload() == null) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service returned no EXPOSURE_LIMITS payload for '"
+                    + jurisdiction + "' — the exposure norms cannot be evaluated");
+        }
+        return pack;
+    }
+
+    /** One counterparty's exposure-norm classification as counterparty-service stores it (nullable fields). */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Classification(String reference, String sector, String country, Long groupId,
+                                 String groupReference) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ClassificationBatch(List<Classification> counterparties, List<String> missing) {
+    }
+
+    /**
+     * The sector / country / group of every named counterparty, from counterparty-service's read-only
+     * {@code POST /api/counterparties/classification} (one call, a projection). STRICT: any failure is a 502
+     * naming counterparty-service — an exposure norm is never evaluated on a book it could not classify.
+     */
+    public ClassificationBatch classification(java.util.Collection<String> references) {
+        ClassificationBatch out;
+        try {
+            out = counterparty.post().uri("/api/counterparties/classification")
+                    .body(Map.of("references", List.copyOf(references)))
+                    .retrieve().body(ClassificationBatch.class);
+        } catch (Exception e) {
+            log.warn("counterparty-service classification unavailable ({})", e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "counterparty-service unavailable for the obligor"
+                    + " classification (sector / country / group): " + UpstreamErrors.reason("counterparty-service", e)
+                    + " — the exposure norms cannot be evaluated on an unclassified book");
+        }
+        if (out == null || out.counterparties() == null) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "counterparty-service returned no classification"
+                    + " — the exposure norms cannot be evaluated on an unclassified book");
+        }
+        return out;
     }
 
     /** Exposure-norm percentages + capital base from the active rule pack (with fallback). */

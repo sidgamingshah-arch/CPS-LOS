@@ -75,6 +75,18 @@ public class FacilityAmendment {
     @Column(name = "fx_snapshot", length = 8000)
     private Map<String, Object> fxSnapshot;
 
+    /**
+     * THE EXPOSURE NORMS THE AMENDMENT WAS ROUTED ON (B4, decision V99.7.70) — the amendment twin of a credit
+     * decision's {@code routingBasis.exposureNorms}: limit-service's evaluation of the POST-amendment facilities
+     * (verbatim) and the escalation a breach caused. NULL when the amendment does not increase the exposure (a
+     * decrease or a tenor change is not evaluated) and on every amendment proposed before this column existed —
+     * never backfilled. NULL-preserving converter on purpose (see {@link CreditDecision#getRoutingBasis()}).
+     */
+    @Lob
+    @Convert(converter = CreditDecision.NullableJsonMapConverter.class)
+    @Column(name = "exposure_norms", length = 16000)
+    private Map<String, Object> exposureNorms;
+
     @Column(length = 400)
     private String reason;
 

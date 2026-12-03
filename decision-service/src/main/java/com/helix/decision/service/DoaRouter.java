@@ -82,6 +82,41 @@ public class DoaRouter {
     }
 
     /**
+     * LIFTS a resolved routing to a HIGHER authority (B4 exposure-norm escalation): the authority becomes
+     * {@code authority} and its committee flag, quorum, named tier and composition are those of the pack's level for
+     * that authority — derived exactly as {@link #route} derives them for a tier it resolves to (absent level → single
+     * approver, null label; a declared committee takes {@link #committeeQuorum}). {@code reason} is appended to the
+     * rule text. The caller checks the authority is known and outranks the base; {@link #enforceCommitteeClass} is
+     * applied after, as for any credit-decision routing.
+     */
+    @SuppressWarnings("unchecked")
+    public Routing liftTo(Routing base, String authority, String reason, RulePackDto doaPack) {
+        Map<String, Object> payload = doaPack == null || doaPack.payload() == null ? Map.of() : doaPack.payload();
+        Object rawLevels = payload.get("levels");
+        List<Map<String, Object>> levels = rawLevels instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
+        boolean committee = false;
+        int quorum = 1;
+        Map<String, Object> resolved = null;
+        for (Map<String, Object> level : levels) {
+            if (level != null && authority.equalsIgnoreCase(String.valueOf(level.get("authority")))) {
+                committee = boolVal(level.get("committee"));
+                quorum = committee ? committeeQuorum(level, payload) : 1;
+                resolved = level;
+                break;
+            }
+        }
+        return new Routing(authority, base.ruleApplied() + reason, committee, quorum,
+                resolved == null ? null : str(resolved.get("committee_label")),
+                resolved == null ? null : str(resolved.get("composition")));
+    }
+
+    /** The same routing with {@code note} appended to its rule text — nothing else changes. */
+    public Routing annotate(Routing base, String note) {
+        return new Routing(base.requiredAuthority(), base.ruleApplied() + note, base.committee(), base.quorum(),
+                base.committeeLabel(), base.composition());
+    }
+
+    /**
      * The amount half of a tier's rule text. A bounded tier keeps the {@code amount <= N} form every
      * reader already parses. The open-ended top tier is seeded as {@code Double.MAX_VALUE}; formatting
      * that with {@code %.0f} printed a 309-digit number into the decision, the audit trail and the

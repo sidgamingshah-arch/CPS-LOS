@@ -114,7 +114,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // case navigator (contract §5): a sanction is the decision's approving outcome of record
     "SANCTIONED",
     // lifecycle (LIFECYCLE-PLAN §6.2): a stage closed on the domain act's evidence
-    "EVIDENCED"],
+    "EVIDENCED",
+    // exposure norms (B4): the deal's exposure after it is within the norm's limit
+    "WITHIN"],
   warn: ["PENDING", "PENDING_APPROVAL", "PENDING_L1", "PENDING_L2", "PENDING_CONFIRMATION", "SUBMITTED", "REVIEWED",
     "PROPOSED", "IN_REVIEW", "AWAITING", "OPEN", "DUE", "DUE_SOON", "ESCALATED", "RE_KYC_DUE", "STAGE_2",
     "CONDITIONAL_APPROVE", "REFER", "DEFERRED", "WAIVED", "EXCEPTION_GRANTED", "PARTIAL", "PARTIALLY_SEARCHED",
@@ -123,7 +125,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "DEVIATION", "EXTENDED",
     // lifecycle (LIFECYCLE-PLAN §6.2): a deal returned for rework; a stage retired with no evidence recorded;
     // a stage SLA that is behind the deal's latest act (DECLINED is already bad)
-    "RETURNED", "NOT_RECORDED", "GAP_BEHIND_ACT"],
+    "RETURNED", "NOT_RECORDED", "GAP_BEHIND_ACT",
+    // exposure norms (B4): a norm whose classification (sector / country / group) could not be read — never WITHIN
+    "NOT_EVALUATED"],
   bad: ["REJECTED", "DECLINED", "DECLINE", "FAILED", "FAIL", "BREACH", "BREACHED", "OVERDUE", "EXPIRED", "BLOCKED",
     "FROZEN", "SHORTFALL", "BELOW_HURDLE", "CONFLICTED", "WRITTEN_OFF", "NPA", "STAGE_3", "SEVERE", "CRITICAL", "LOSS",
     "EXIT", "REMOVED", "INSECURE", "NOT_ELIGIBLE", "DOES_NOT_RECONCILE", "UNREACHABLE",

@@ -10,6 +10,8 @@
  *                      total in the DOA_MATRIX currency (limit-service FX); a committee-class authority is
  *                      convened in committee mode (quorum ≥ 2) with the router excluded from voting. The
  *                      previous decision stays on the record; `latest` (what CAD release reads) is the new one.
+ *                      limit-service evaluates the exposure norms (B4) as it routes; a breach lifts the required
+ *                      authority (the page passes the preview's sentence, ExposureNorms.normsConsequence).
  *   - decide           single signatory: decide() records the outcome at once. Committee: a vote is routed
  *                      into the engine's approval gate; only an APPROVING vote counts, and the decision is
  *                      recorded (decidedBy COMMITTEE, Approve — or Approve with conditions when any approving
@@ -68,10 +70,14 @@ export function ratingConfirmConsequence(rating: any, latest: any | null | undef
 
 /* ------------------------------------------------------------------ routing */
 
-/** The first route (`existing` null) or a re-route over `existing`. */
-export function routeConsequence(rating: any, existing: any | null): Consequence {
+/**
+ * The first route (`existing` null) or a re-route over `existing`. `norms` is the exposure-norm sentence the page
+ * built from the read-only preview (ExposureNorms.normsConsequence); without it the generic rule is stated.
+ */
+export function routeConsequence(rating: any, existing: any | null, norms?: string | null): Consequence {
   const g = rating?.finalGrade ? `grade ${rating.finalGrade}` : "the confirmed grade";
-  const base = `on the confirmed ${g} and the deal total in the DoA matrix currency (main-line facilities at limit-service FX) — the DoA matrix resolves the required authority, and a committee-class authority convenes a committee (quorum of at least 2) in which you, the router, may not vote`;
+  const normText = norms ?? "limit-service evaluates the exposure norms (sector, unsecured, geography, single-name and group) as it routes, and a breach lifts the required authority to the one the norm names";
+  const base = `on the confirmed ${g} and the deal total in the DoA matrix currency (main-line facilities at limit-service FX) — the DoA matrix resolves the required authority; ${normText}; a committee-class authority convenes a committee (quorum of at least 2) in which you, the router, may not vote`;
   if (!existing) {
     return {
       consequence: `a credit decision, pending approval, routed in your name ${base}; the financials of record lock once routed`,

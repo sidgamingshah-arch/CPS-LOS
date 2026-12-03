@@ -107,7 +107,7 @@ public class RulePackSeeder implements CommandLineRunner {
                 governedDoaMatrix(doaMatrix(50_000_000d, 250_000_000d, 1_000_000_000d), "INR"));
         pack("rbi_group_grade", "GROUP_GRADE", "IN-RBI", groupGrade());
         pack("rbi_kyc_md_tiers", "CDD_TIERS", "IN-RBI", cddTiers());
-        pack("rbi_large_exposure_framework", "EXPOSURE_LIMITS", "IN-RBI", exposureLimits(0.15, 0.25));
+        pack("rbi_large_exposure_framework", "EXPOSURE_LIMITS", "IN-RBI", exposureLimits(0.15, 0.25, "IN"));
         pack("rbi_concentration_limits", "CONCENTRATION_LIMITS", "IN-RBI", concentrationLimits(0.15, 0.25, 0.15));
         pack("rbi_pricing_v1", "PRICING", "IN-RBI", pricing(0.15, 0.075, 0.010));
         pack("workflow_mid_corp_rbi_v1", "WORKFLOW_DEFINITION", "IN-RBI",
@@ -133,7 +133,7 @@ public class RulePackSeeder implements CommandLineRunner {
                 governedDoaMatrix(doaMatrix(20_000_000d, 100_000_000d, 500_000_000d), "AED"));
         pack("cbuae_group_grade", "GROUP_GRADE", "AE-CBUAE", groupGrade());
         pack("cbuae_aml_tiers", "CDD_TIERS", "AE-CBUAE", cddTiers());
-        pack("cbuae_large_exposure", "EXPOSURE_LIMITS", "AE-CBUAE", exposureLimits(0.25, 0.25));
+        pack("cbuae_large_exposure", "EXPOSURE_LIMITS", "AE-CBUAE", exposureLimits(0.25, 0.25, "AE"));
         pack("cbuae_concentration_limits", "CONCENTRATION_LIMITS", "AE-CBUAE", concentrationLimits(0.25, 0.25, 0.18));
         pack("cbuae_pricing", "PRICING", "AE-CBUAE", pricing(0.135, 0.045, 0.011));
         pack("workflow_mid_corp_cbuae_v1", "WORKFLOW_DEFINITION", "AE-CBUAE",
@@ -559,13 +559,32 @@ public class RulePackSeeder implements CommandLineRunner {
         );
     }
 
-    private Map<String, Object> exposureLimits(double singleName, double group) {
+    /**
+     * The large-exposure framework. {@code capital_base} stands in for the bank's capital funds and
+     * {@code portfolio_base} (B4) for its total credit exposure as at the last reporting date — both governed
+     * figures in the jurisdiction's currency, never the live book. The B4 keys ({@code portfolio_base},
+     * {@code unsecured_pct_capital}, {@code home_country}, {@code breach_escalation}) drive the exposure-norm
+     * evaluation at routing time (limit-service {@code POST /api/limits/norms/evaluate}); an already-seeded pack
+     * that predates them reads limit-service's built-in defaults, which equal these values
+     * ({@code ExposureNormDefaults}, labelled BUILT_IN_DEFAULT). {@code breach_escalation} names the DoA
+     * authority a breach of each norm requires — credit-decision routing lifts the required authority to it.
+     */
+    private Map<String, Object> exposureLimits(double singleName, double group, String homeCountry) {
         return map(
                 "single_name_pct_capital", singleName,
                 "connected_group_pct_capital", group,
                 "sector_cap_pct_portfolio", 0.20,
                 "geography_cap_pct_portfolio", 0.30,
-                "capital_base", 50_000_000_000d
+                "capital_base", 50_000_000_000d,
+                "portfolio_base", 500_000_000_000d,
+                "unsecured_pct_capital", 0.05,
+                "home_country", homeCountry,
+                "breach_escalation", map(
+                        "SINGLE_NAME", "BOARD_COMMITTEE",
+                        "GROUP", "BOARD_COMMITTEE",
+                        "SECTOR", "CREDIT_COMMITTEE",
+                        "GEOGRAPHY", "CREDIT_COMMITTEE",
+                        "UNSECURED", "CREDIT_COMMITTEE")
         );
     }
 

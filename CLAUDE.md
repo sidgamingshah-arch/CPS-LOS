@@ -72,7 +72,7 @@ maker-checker; etc.). When you add a new module, add a section to keep this cont
 | decision-service | 8085 | `/decision` | DoA approval, **case view** `GET /api/case/{ref}` (one read-only, fail-soft aggregation of the case state's facts), **client planning template** `/api/cpt` (AI-drafted, RM-confirmed: client overview · exposure rollup · cross-sell whitespace · 3-scenario wallet sizing · industry headwinds/tailwinds · completeness nudges; deterministic figures quoted verbatim), covenants + **tracking workflow** (`/api/covenants/tracking`) + **covenant intelligence** `/api/covenants/intel` (AI extraction of covenant defs/thresholds from CP free text → human-confirm materialises a real covenant; compliance-certificate assessment with taxonomy-mismatch + deterministic-recompute disagreement detection), credit proposal, **CAD** `/api/cad` (checklist from master, 2-level waiver/deviation, limit-release trigger), **MER** `/api/mer` (deferred docs, renewals, reminders, escalation sweep, DMS feed), **document generation** `/api/docs` (DOC_TEMPLATE / TNC clauses + clause surgery + human-confirm lock), **AI narrative commentary** `/api/commentary` (grounded section drafters, advisory), **group decisioning** `/api/decisions/groups/{ref}` (advisory rollup insights + combined credit proposal across every member, member figures unchanged) |
 | portfolio-service | 8086 | `/portfolio` | ECL/IRAC, EWS, concentration, stress, **RAROC actual/projected tracking**, MIS incl. Customer-360 + Portfolio-360, **CAP** `/api/cap`, **downstream canonical export feeds** `/api/exports` (ERM / Finance-GL / CPR — idempotent ExportBatch per as-of day) |
 | copilot-service | 8087 | `/copilot` | Persona-scoped, grounded, non-binding conversational copilot (read-only fan-out) |
-| limit-service | 8088 | `/limits` | Multi-level limit tree (built from deal facilities/sublimits), fungibility roll-up, exposure norms, product-processor View/Validation/Utilisation APIs (UTILISE/RELEASE/RESERVE/REVERSAL, override, freeze), country + department limits, FI transaction workflow, **EOD batch** `/api/limits/eod` (FX refresh + sanctioned-amount revaluation + utilisation reconciliation, idempotent run history) |
+| limit-service | 8088 | `/limits` | Multi-level limit tree (built from deal facilities/sublimits), fungibility roll-up, exposure norms, product-processor View/Validation/Utilisation APIs (UTILISE/RELEASE/RESERVE/REVERSAL, override, freeze), **exposure-norm evaluation** `POST /api/limits/norms/evaluate` (B4: read-only, deterministic; routing escalates on a breach), country + department limits, FI transaction workflow, **EOD batch** `/api/limits/eod` (FX refresh + sanctioned-amount revaluation + utilisation reconciliation, idempotent run history) |
 | gateway-service | 8080 | — | Spring Cloud Gateway; strips first path segment |
 
 `helix-common/` is a shared library (not a service): canonical `Enums`, append-only `AuditEvent`,
@@ -182,6 +182,20 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   (decision V99.1; NULL on legacy rows, shown LEGACY_SINGLE_SIGNATORY).
   `DoaRouter` lifts every committee-class authority to committee mode with quorum = max(2, declared,
   committee_default_quorum) for credit decisions; other `route()` callers are unchanged (deferred P0-3b).
+- **An exposure-norm breach ESCALATES the route, it never refuses it** (B4). Before anything is written,
+  routing sends the facilities it counted, the deal's collateral and the obligor's other live decisions to
+  limit-service's read-only `POST /api/limits/norms/evaluate` — limit-service owns the rule and the figures:
+  SINGLE_NAME / GROUP (× `capital_base`), SECTOR / GEOGRAPHY (× `portfolio_base`; the pack's `home_country` is
+  NOT_APPLICABLE), UNSECURED (the deal less its effective collateral, × `capital_base`) over its book (each live
+  tree once, classified by counterparty-service's `POST /api/counterparties/classification`), in ONE currency with
+  a basis. The required authority becomes the higher of the DoA tier and each breached norm's `breach_escalation`
+  authority (`DoaRouter.liftTo`, then the committee rules), the rule text carries the note, `EXPOSURE_NORM_ESCALATED`
+  goes on the trail and `routingBasis.exposureNorms` records evaluation + escalation; no breach leaves the routing
+  byte-identical. STRICT like the DOA read: limit-service unreachable is 502 `EXPOSURE_NORMS_UNAVAILABLE`, its
+  refusal 409, nothing routed. An amount-increasing amendment is evaluated the same way (`exposure_norms`, decision
+  V99.7.70). The pre-B4 keys of EXPOSURE_LIMITS are required (absent = 409); the B4 keys fall back to
+  `ExposureNormDefaults` (= the seed, labelled BUILT_IN_DEFAULT). `GET /decision/api/decisions/{ref}/exposure-norms`
+  is the read-only preview the routing screen shows (`e2e_exposure_norm_escalation`).
 - **A DECLINE closes the application, and CAD refuses a closed case or a WITHDRAWN deal.** Routing refuses a deal
   whose decision of record is DECIDED / DECLINE (409 `APPLICATION_DECLINED`; a declined borrower returns as a new
   application, since workflow's DECLINED instance is terminal). Every decide, the single signature included, shares

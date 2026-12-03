@@ -10,6 +10,7 @@ import {
 import PrecedentsCard from "./PrecedentsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
 import { decideConsequence } from "./gate-consequence";
+import { ExposureNormsTable } from "./ExposureNorms";
 
 /**
  * Committee Room — quorum voting on a committee-routed decision (D9 / committee mode) and the
@@ -113,6 +114,9 @@ export function RoutingRecord({ d }: { d: any }) {
                 ]} />
             )}
           {basis.fxSource && <span className="small muted">FX rates cited from {basis.fxSource}.</span>}
+          {/* The exposure norms the route evaluated (B4) and the escalation a breach caused — quoted from the
+              decision's own routingBasis.exposureNorms. */}
+          <ExposureNormsTable section={basis.exposureNorms} id="routing-exposure-norms" />
         </>
       )}
     </div>

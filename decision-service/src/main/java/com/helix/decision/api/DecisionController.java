@@ -157,6 +157,16 @@ public class DecisionController {
         return decisions.doaLadder(jurisdiction);
     }
 
+    /**
+     * READ-ONLY preview of the exposure norms (B4) a route of the deal would evaluate now — limit-service's
+     * evaluation verbatim plus the authority the DoA tier resolves and the one a breach lifts it to. Writes nothing;
+     * the route re-evaluates when it routes. 502 when limit-service cannot be read, 409 when it refuses.
+     */
+    @GetMapping("/{reference}/exposure-norms")
+    public Map<String, Object> exposureNorms(@PathVariable String reference) {
+        return decisions.exposureNormsPreview(reference);
+    }
+
     /** Generate the sanction letter for an approved deal (DRAFT + advisory; human-confirm via /api/docs). */
     @PostMapping("/{reference}/sanction-letter")
     public GeneratedDocument sanctionLetter(@PathVariable String reference,

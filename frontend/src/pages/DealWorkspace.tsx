@@ -9,7 +9,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PolicyField, policyMissing, useFormPolicy } from "../policy-field";
-import { collateralRegistry, config, counterparty, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
+import { collateralRegistry, config, counterparty, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type ExposureNormsPreview, type WorkflowGateView, type WorkflowView } from "../api";
 import { canOpen, focusTarget, useApp } from "../app-context";
 import { useCaseFrame } from "../case-frame-context";
 import { authorityLabel, sameActor } from "../authz";
@@ -38,6 +38,7 @@ import InboundMailCard from "./InboundMailCard";
 import CollectionsCard from "./CollectionsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
 import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
+import { ExposureNormsTable, normsConsequence } from "./ExposureNorms";
 import { currentGrade, currentGradeStat } from "./rating-grades";
 import { PerFacilityTable, capitalTraceItems, ratioPct } from "./engine-trace";
 import { ProposalCitations } from "./proposal-citations";
@@ -1583,8 +1584,13 @@ function ApprovalCard({ reference, rating, pricing, dec, covs, onChange }: {
   const act = useAction();
   const d = dec.data;
   const routeReason = !pricing ? "Price the deal first" : !rating?.confirmed ? "Confirm the rating first" : null;
+  // The exposure norms (B4) a route would evaluate NOW — read-only, read only once the deal is routable; the route
+  // re-evaluates them when it routes. A breach lifts the required authority, which the consequence states first.
+  const normsA = useAsync<ExposureNormsPreview | null>(
+    () => (routeReason ? Promise.resolve(null) : decision.exposureNorms(reference)), [reference, routeReason, d?.id]);
   // DecisionService.initiate creates a NEW decision either way; the first route used to open no confirm.
-  const routing = routeConsequence(rating, d ?? null);
+  const routing = routeConsequence(rating, d ?? null,
+    routeReason || normsA.loading ? null : normsConsequence(normsA.data, normsA.error));
   return (
     <Card title="Approval workflow" sub="DoA routing on amount × rating × deviations; the decision is a named human act — AI never approves."
       right={<span className="row gap-6">
@@ -1598,6 +1604,15 @@ function ApprovalCard({ reference, rating, pricing, dec, covs, onChange }: {
         })}>{d ? "Re-route" : "Route for approval"}</GateButton>
       </span>}>
       <div className="row"><CommitteeGateChip reference={reference} /></div>
+      {!routeReason && (
+        normsA.error ? <DegradedNotice source="Exposure norms" error={normsA.error}>the route refuses while limit-service cannot evaluate them</DegradedNotice>
+          : normsA.data ? (
+            <Fold label="Show the exposure norms a route would evaluate now" count={(normsA.data.exposureNorms?.escalation?.breached ?? []).length || null}
+              defaultOpen={(normsA.data.exposureNorms?.escalation?.breached ?? []).length > 0}>
+              <ExposureNormsTable section={normsA.data.exposureNorms} id="ws-exposure-norms" preview />
+            </Fold>
+          ) : null
+      )}
       {dec.error && <Notice kind="err" title="Couldn't load the decision">{dec.error}</Notice>}
       {d && (
         <div className="stack mt-12">

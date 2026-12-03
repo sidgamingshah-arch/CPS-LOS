@@ -810,8 +810,44 @@ export type DoaLadder = {
   matrixCurrencyProblem?: string;
 };
 
+/**
+ * One exposure norm as limit-service evaluates it (B4, POST /limits/api/limits/norms/evaluate). Every figure is in the
+ * evaluation's own `currency`; a NOT_APPLICABLE / NOT_EVALUATED norm carries no figures, only its `reason`.
+ */
+export type ExposureNormRow = {
+  norm: string; status: "WITHIN" | "BREACH" | "NOT_APPLICABLE" | "NOT_EVALUATED" | string;
+  key?: string | number | null; limit?: number | null; limitRule?: string | null;
+  existingExposure?: number | null; pipelineExposure?: number | null; dealExposure?: number | null;
+  exposureAfter?: number | null; headroom?: number | null; breached: boolean;
+  breachAuthority?: string | null; breachAuthoritySource?: string | null; scope?: string | null; reason?: string | null;
+};
+/** limit-service's evaluation, quoted verbatim by decision-service. */
+export type ExposureNormEvaluation = {
+  source?: string; deterministic?: boolean; currency?: string | null; currencySource?: string | null;
+  basis?: string | null; fx?: { snapshotVersion?: number | null } | null;
+  pack?: { type?: string; code?: string; version?: number } | null;
+  norms: ExposureNormRow[]; breached: string[]; withinNorms: boolean; notEvaluated?: string[]; summary?: string;
+};
+/** What a breach did to the routing (decision-service's ExposureNormEscalation). */
+export type ExposureNormEscalation = {
+  breached: string[]; requiredByNorms?: string | null; baseAuthority?: string | null;
+  requiredAuthority?: string | null; lifted?: boolean | null; note?: string | null;
+};
+/** routingBasis.exposureNorms (recorded) or the preview's exposureNorms. */
+export type ExposureNormsSection = {
+  source?: string; evaluation?: ExposureNormEvaluation; escalation?: ExposureNormEscalation;
+  collateralCurrencyBasis?: string | null;
+};
+/** GET /decision/api/decisions/{ref}/exposure-norms — read-only; nothing is recorded. */
+export type ExposureNormsPreview = {
+  applicationReference: string; preview: true; note?: string; exposureNorms: ExposureNormsSection;
+  requiredAuthority?: string | null; committeeMode?: boolean | null; quorumRequired?: number | null;
+};
+
 export const decision = {
   route: (ref: string, actor: string) => call<any>(`/decision/api/decisions/${ref}/route`, "POST", undefined, actor),
+  /** Read-only preview of the exposure norms a route would evaluate now (B4). */
+  exposureNorms: (ref: string) => call<ExposureNormsPreview>(`/decision/api/decisions/${ref}/exposure-norms`, "GET"),
   decide: (ref: string, body: any, actor: string) =>
     call<any>(`/decision/api/decisions/${ref}/decide`, "POST", body, actor),
   latest: (ref: string) => call<any>(`/decision/api/decisions/${ref}`, "GET"),
@@ -3768,6 +3804,8 @@ export type RoutingBasis = {
   obligorAggregate?: ObligorAggregateBasis | null;
   /** DEAL_TOTAL | OBLIGOR_AGGREGATE */
   routedOn?: string | null; routedExposure?: number | null;
+  /** B4: the exposure-norm evaluation the route was formed on and the escalation a breach caused. */
+  exposureNorms?: ExposureNormsSection | null;
 };
 /** The fields of GET /decision/api/decisions/{ref} the case header reads. */
 export type CaseDecision = {

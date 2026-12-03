@@ -166,6 +166,16 @@ public class CounterpartyController {
         return counterparties.list();
     }
 
+    /**
+     * READ-ONLY exposure-norm classification of a batch of counterparties (B4): {@code {references: [..]}} →
+     * {@code {counterparties: [{reference, sector, country, groupId, groupReference}], missing: [..]}}. A POST only
+     * because a limit book's reference list does not fit a URL; it writes nothing and needs no X-Actor.
+     */
+    @PostMapping("/classification")
+    public Map<String, Object> classification(@RequestBody Map<String, List<String>> req) {
+        return counterparties.classification(req == null ? List.of() : req.get("references"));
+    }
+
     @GetMapping("/{id}")
     public Counterparty get(@PathVariable Long id) {
         return counterparties.get(id);

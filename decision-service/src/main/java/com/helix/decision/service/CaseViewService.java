@@ -461,7 +461,8 @@ public class CaseViewService {
      * and deviations lists and its COI-attestation flag quoted verbatim (this service's own entity) — and the
      * approving decision of record — the most recently DECIDED APPROVE / CONDITIONAL_APPROVE row by decidedAt
      * (rating-grades.tsx sanctionOf), which a later re-route or REFER does not lift. The routing basis is a
-     * summary of the keys it states — the obligor aggregate and the FX snapshot of record among them — leaving
+     * summary of the keys it states — the obligor aggregate, the FX snapshot of record and the exposure-norm
+     * evaluation with its escalation (B4, {@code exposureNorms}, stored on the decision) among them — leaving
      * out only its per-facility rows.
      */
     private CaseSection decision(DecisionFacts d, String r) {
@@ -488,7 +489,8 @@ public class CaseViewService {
             Map<String, Object> summary = new LinkedHashMap<>();
             for (String k : List.of("basis", "routedOn", "currency", "matrixCurrency", "dealCurrency",
                     "requestedAmount", "facilityCount", "fxSource", "dealExposure", "routedExposure",
-                    "matrixCurrencySource", "note", "dealExposureInDealCurrency", "obligorAggregate", "fxSnapshot")) {
+                    "matrixCurrencySource", "note", "dealExposureInDealCurrency", "obligorAggregate", "fxSnapshot",
+                    "exposureNorms")) {
                 if (basis.has(k)) {
                     summary.put(k, basis.get(k));
                 }

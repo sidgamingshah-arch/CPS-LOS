@@ -316,7 +316,7 @@ LATEST_FIELDS = ["id", "status", "outcome", "requiredAuthority", "decisionMode",
 # Every key of the routing basis except its per-facility rows (quoted only where the basis states the key).
 BASIS_SUMMARY = ["basis", "routedOn", "currency", "matrixCurrency", "dealCurrency", "requestedAmount",
                  "facilityCount", "fxSource", "dealExposure", "routedExposure", "matrixCurrencySource", "note",
-                 "dealExposureInDealCurrency", "obligorAggregate", "fxSnapshot"]
+                 "dealExposureInDealCurrency", "obligorAggregate", "fxSnapshot", "exposureNorms"]
 SANCTION_FIELDS = ["id", "status", "outcome", "requiredAuthority", "decisionMode", "finalGrade", "routedExposure",
                    "currency", "decidedBy", "decidedAt", "conditions"]
 
