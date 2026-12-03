@@ -331,6 +331,57 @@ public class PortfolioUpstreamClient {
         }
     }
 
+    /**
+     * An EWS_TRIGGER record that names an account-conduct metric (roadmap D2): a numeric metric fires on an amber /
+     * red threshold read WITH its operator ({@code ">=7"}), a CODE metric on an amber / red code list.
+     */
+    public record ConductTriggerDto(String key, boolean enabled, String metric, String amberOp, Double amber,
+                                    String redOp, Double red, List<String> amberCodes, List<String> redCodes,
+                                    String criticality) {
+        static final java.util.regex.Pattern T =
+                java.util.regex.Pattern.compile("^\\s*(>=|<=|>|<)?\\s*(-?\\d+(?:\\.\\d+)?)\\s*$");
+
+        static String op(Object v) {
+            if (v == null) return null;
+            java.util.regex.Matcher m = T.matcher(String.valueOf(v));
+            return m.matches() ? (m.group(1) == null ? ">=" : m.group(1)) : null;
+        }
+
+        static Double bound(Object v) {
+            if (v == null) return null;
+            if (v instanceof Number n) return n.doubleValue();
+            java.util.regex.Matcher m = T.matcher(String.valueOf(v));
+            return m.matches() ? Double.valueOf(m.group(2)) : null;
+        }
+
+        static List<String> codes(Object v) {
+            List<String> out = new java.util.ArrayList<>();
+            if (v instanceof List<?> l) for (Object o : l) out.add(String.valueOf(o));
+            return out;
+        }
+    }
+
+    /** EWS_TRIGGER records naming a {@code conductMetric}; empty on failure (no conduct signal is invented). */
+    @SuppressWarnings("unchecked")
+    public List<ConductTriggerDto> conductTriggers() {
+        List<ConductTriggerDto> out = new java.util.ArrayList<>();
+        for (Map<String, Object> r : getList("config", "/api/masters/{t}", "EWS_TRIGGER")) {
+            Object key = r.get("recordKey");
+            if (key == null || !(r.get("payload") instanceof Map<?, ?> raw)) continue;
+            Map<String, Object> p = (Map<String, Object>) raw;
+            Object metric = p.get("conductMetric");
+            if (metric == null || String.valueOf(metric).isBlank()) continue;
+            Map<String, Object> th = p.get("thresholds") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+            Map<String, Object> codes = p.get("codes") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+            out.add(new ConductTriggerDto(String.valueOf(key), !Boolean.FALSE.equals(p.get("enabled")),
+                    String.valueOf(metric), ConductTriggerDto.op(th.get("amber")), ConductTriggerDto.bound(th.get("amber")),
+                    ConductTriggerDto.op(th.get("red")), ConductTriggerDto.bound(th.get("red")),
+                    ConductTriggerDto.codes(codes.get("amber")), ConductTriggerDto.codes(codes.get("red")),
+                    p.get("criticality") == null ? null : String.valueOf(p.get("criticality"))));
+        }
+        return out;
+    }
+
     /** EWS_TRIGGER master keyed by triggerType; empty on failure so EwsService falls back to built-in thresholds. */
     @SuppressWarnings("unchecked")
     public Map<String, EwsTriggerDto> ewsTriggers() {

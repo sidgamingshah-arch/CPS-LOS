@@ -660,6 +660,22 @@ export const risk = {
   // tolerate a 404/500 while that endpoint is absent — see RiskLab's RatingTrail panel.
   ratingTrail: (ref: string) => call<any>(`/risk/api/risk/${ref}/rating/trail`, "GET"),
   // ---- [C1b] end
+  // ---- roadmap D1: the bank's own rating system (rating of record when the jurisdiction says EXTERNAL_OF_RECORD).
+  // Helix's own rating row, whatever the mode (the challenger when the bank system's grade is of record).
+  helixRating: (ref: string) => call<any>(`/risk/api/risk/${ref}/rating`, "GET"),
+  ratingOfRecord: (ref: string) => call<any>(`/risk/api/risk/${ref}/rating-of-record`, "GET"),
+  externalReadiness: (ref: string) => call<any>(`/risk/api/risk/${ref}/external-rating/readiness`, "GET"),
+  externalRequest: (ref: string, actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/external-rating/request`, "POST", undefined, actor),
+  externalRequests: (ref: string) => call<any[]>(`/risk/api/risk/${ref}/external-rating/requests`, "GET"),
+  proposeExternal: (ref: string, body: { kind: string; proposedGrade?: string; reasonCode: string; reason: string },
+                    actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/external-rating/authorisations`, "POST", body, actor),
+  decideExternal: (id: number, approve: boolean, note: string | undefined, actor: string) =>
+    call<any>(`/risk/api/risk/external-rating/authorisations/${id}/decision`, "POST", { approve, note }, actor),
+  externalMigration: (counterpartyRef?: string) =>
+    call<any>("/risk/api/risk/external-ratings/migration"
+      + (counterpartyRef ? `?counterpartyRef=${encodeURIComponent(counterpartyRef)}` : ""), "GET"),
 };
 
 // ---- independent risk note (risk-function opinion record; advisory, own lifecycle) ----
@@ -1217,6 +1233,9 @@ export const mis = {
   eclByStage: () => call<EclByStage>("/portfolio/api/mis/ecl-by-stage", "GET"),
   watchlist: () => call<any>("/portfolio/api/mis/watchlist", "GET"),
   customer360: (ref: string) => call<any>(`/portfolio/api/mis/customer360/${ref}`, "GET"),
+  // Roadmap D2: the obligor's core-banking account conduct (every account / period verbatim; stated:false when none).
+  accountConduct: (counterpartyRef: string) =>
+    call<any>(`/portfolio/api/portfolio/conduct/obligors/${encodeURIComponent(counterpartyRef)}`, "GET"),
   portfolio360: () => call<Portfolio360>("/portfolio/api/mis/portfolio360", "GET"),
 };
 

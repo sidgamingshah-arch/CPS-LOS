@@ -104,14 +104,15 @@ public class FiguresPackageService {
      * on its section ("not stated: ..."), never a 0 and never a failure of the whole package.
      */
     record Extras(String renewedFrom, JsonNode renewedEnvelope, String renewalNote, JsonNode raroc,
-                  String rarocNote) {
+                  String rarocNote, String counterpartyRef, JsonNode conduct, String conductNote) {
         static Extras none() {
             return new Extras(null, null, "the renewal source could not be read here", null,
-                    "portfolio-service's RAROC tracking could not be read here");
+                    "portfolio-service's RAROC tracking could not be read here", null, null,
+                    "portfolio-service's account-conduct read could not be read here");
         }
     }
 
-    private Extras extras(String ref) {
+    private Extras extras(String ref, JsonNode env) {
         if (sources == null) return Extras.none();
         String renewedFrom = null;
         JsonNode srcEnv = null;
@@ -141,7 +142,34 @@ public class FiguresPackageService {
         } catch (ApiException e) {
             rarocNote = "portfolio-service's RAROC tracking could not be read: " + e.getMessage();
         }
-        return new Extras(renewedFrom, srcEnv, renewalNote, raroc, rarocNote);
+        // Theme A5 / roadmap D2: the obligor's account conduct from the core-banking feed, quoted verbatim; nothing
+        // delivered (or unreadable) is a stated note, never zeros.
+        // The envelope names no counterparty reference; the application row does (origination's own record).
+        String cpRef = null;
+        JsonNode conduct = null;
+        String conductNote = null;
+        try {
+            JsonNode app = sources.application(ref);
+            JsonNode c = app == null ? null : app.get("counterpartyRef");
+            cpRef = c == null || c.isNull() || c.asText().isBlank() ? null : c.asText();
+        } catch (ApiException e) {
+            conductNote = "the application could not be read to name its counterparty: " + e.getMessage();
+        }
+        if (conductNote == null && cpRef == null) {
+            conductNote = "the deal names no counterparty, so no account conduct can be read for it";
+        } else if (conductNote == null) {
+            try {
+                conduct = sources.accountConduct(cpRef);
+                if (conduct == null || !conduct.path("stated").asBoolean(false)) {
+                    conductNote = conduct != null && conduct.hasNonNull("notStated") ? conduct.get("notStated").asText()
+                            : "portfolio-service holds no account conduct for " + cpRef;
+                    conduct = null;
+                }
+            } catch (ApiException e) {
+                conductNote = "portfolio-service's account conduct could not be read: " + e.getMessage();
+            }
+        }
+        return new Extras(renewedFrom, srcEnv, renewalNote, raroc, rarocNote, cpRef, conduct, conductNote);
     }
 
     public FiguresPackage assemble(String ref) {
@@ -175,7 +203,7 @@ public class FiguresPackageService {
                     .map(d -> (JsonNode) json.valueToTree(d)).orElse(null);
             return new Local(cov, dec);
         });
-        return build(ref, env, risk, latestSpread, local.covenants(), local.decision(), extras(ref));
+        return build(ref, env, risk, latestSpread, local.covenants(), local.decision(), extras(ref, env));
     }
 
     // ------------------------------------------------------------------ build
@@ -222,6 +250,15 @@ public class FiguresPackageService {
         JsonNode sb = rating.path("scoreBreakdown");
         addFig(figures, "rating.pdSource", "rating", "PD source", sb.get("pdSource"), "TEXT", null, riskEp, "/rating/scoreBreakdown/pdSource", ratingAsOf, true);
         addFig(figures, "rating.lgdSource", "rating", "LGD source", sb.get("lgdSource"), "TEXT", null, riskEp, "/rating/scoreBreakdown/lgdSource", ratingAsOf, true);
+        // Roadmap D1: present only when the bank's own rating system is of record (EXTERNAL_OF_RECORD) — the flag
+        // (EXTERNAL / EXTERNAL_OVERRIDE / FALLBACK_INTERNAL), the system's grade verbatim, and who authorised an
+        // override / fallback with its reason code. Helix's own rating rows carry none of these, so a memo in
+        // INTERNAL_OF_RECORD is unchanged.
+        addFig(figures, "rating.ofRecordFlag", "rating", "Rating of record", rating.get("ratingOfRecordFlag"), "TEXT", null, riskEp, "/rating/ratingOfRecordFlag", ratingAsOf, true);
+        addFig(figures, "rating.systemCode", "rating", "Rating system of record", sb.get("systemCode"), "TEXT", null, riskEp, "/rating/scoreBreakdown/systemCode", ratingAsOf, true);
+        addFig(figures, "rating.systemGrade", "rating", "Rating system's own grade", sb.get("systemGrade"), "TEXT", null, riskEp, "/rating/scoreBreakdown/systemGrade", ratingAsOf, true);
+        addFig(figures, "rating.authorisationReasonCode", "rating", "Override / fallback reason", sb.path("authorisation").get("reasonCode"), "TEXT", null, riskEp, "/rating/scoreBreakdown/authorisation/reasonCode", ratingAsOf, true);
+        addFig(figures, "rating.authorisedBy", "rating", "Override / fallback authorised by", sb.path("authorisation").get("decidedBy"), "TEXT", null, riskEp, "/rating/scoreBreakdown/authorisation/decidedBy", ratingAsOf, true);
 
         JsonNode cap = risk.path("capital");
         String capAsOf = text(cap.get("createdAt"));
@@ -363,7 +400,7 @@ public class FiguresPackageService {
         }
         List<Map<String, Object>> rarocRows = new ArrayList<>();
         if (extras.raroc() != null) {
-            String rEp = "/portfolio/api/exposures/" + ref + "/raroc";
+            String rEp = "/portfolio" + com.helix.decision.client.MemoSourcesClient.RAROC_PATH.replace("{r}", ref);
             for (int i = 0; i < extras.raroc().size(); i++) {
                 JsonNode r = extras.raroc().get(i);
                 Map<String, Object> row = new LinkedHashMap<>();
@@ -386,6 +423,22 @@ public class FiguresPackageService {
         tables.put("renewedFacilities", renewedFacilities);
         tables.put("spreadHistory", spreadHistory);
         tables.put("rarocTracking", rarocRows);
+        // Roadmap D2: each account's latest-period conduct values from the core-banking feed, cells verbatim.
+        List<Map<String, Object>> conductRows = new ArrayList<>();
+        if (extras.conduct() != null) {
+            String cEp = "/portfolio" + com.helix.decision.client.MemoSourcesClient.CONDUCT_PATH
+                    .replace("{r}", extras.counterpartyRef());
+            JsonNode latest = extras.conduct().path("latest");
+            for (int i = 0; i < latest.size(); i++) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("pointer", "/latest/" + i);
+                row.put("endpoint", cEp);
+                row.put("cells", cells(latest.get(i), "label", "code", "accountRef", "periodStart", "periodEnd",
+                        "value", "codeValue", "unit", "currency"));
+                conductRows.add(row);
+            }
+        }
+        tables.put("accountConduct", conductRows);
 
         Map<String, Object> spreadInfo = new LinkedHashMap<>();
         spreadInfo.put("versionNo", spread.get("versionNo"));
@@ -411,6 +464,7 @@ public class FiguresPackageService {
         }
         if (extras.renewalNote() != null) notStated.put("renewal", extras.renewalNote());
         if (extras.rarocNote() != null) notStated.put("actualRaroc", extras.rarocNote());
+        if (extras.conductNote() != null) notStated.put("accountConduct", extras.conductNote());
         body.put("renewedFrom", extras.renewedFrom());
         body.put("notStated", notStated);
 
@@ -440,11 +494,13 @@ public class FiguresPackageService {
         }
         String figuresSha = sha256(write(sorted(figKey)));
         String text = renderText(ref, env, figures, spread, facilities, collateral, covenantRows, prior, decision, ccy)
-                + renewalText(figures, obligorExposures, renewedFacilities, rarocRows, extras, notStated, ccy);
+                + renewalText(figures, obligorExposures, renewedFacilities, rarocRows, extras, notStated, ccy)
+                + conductText(conductRows, notStated);
         List<FigureSection> sections = figureSections(body, figures, facilities, collateral, covenantRows, prior,
                 spread, ccy);
         sections.addAll(themeASections(figures, obligorExposures, renewedFacilities, spreadHistory, rarocRows, extras,
                 notStated, spread, ccy, body));
+        sections.add(conductSection(conductRows, extras, notStated, spread, body));
         return new FiguresPackage(body, bodyNode, packageSha, figuresSha, text, sha256(text), sections);
     }
 
@@ -497,6 +553,49 @@ public class FiguresPackageService {
             sb.append("Actual RAROC: not stated — ").append(notStated.get("actualRaroc")).append(".\n");
         }
         return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ Theme A5 / roadmap D2: account conduct
+
+    /** What AI CAM reads about account conduct: each account's latest-period value, verbatim, or the stated gap. */
+    @SuppressWarnings("unchecked")
+    private static String conductText(List<Map<String, Object>> conductRows, Map<String, Object> notStated) {
+        StringBuilder sb = new StringBuilder();
+        for (Map<String, Object> r : conductRows) {
+            Map<String, Object> c = (Map<String, Object>) r.get("cells");
+            String value = cellText(c, "codeValue").isBlank() ? cellText(c, "value") : cellText(c, "codeValue");
+            sb.append("Account conduct ").append(cellText(c, "label")).append(" on account ")
+                    .append(cellText(c, "accountRef")).append(" for ").append(cellText(c, "periodStart")).append("..")
+                    .append(cellText(c, "periodEnd")).append(": ").append(value.isBlank() ? "not stated" : value)
+                    .append(' ').append(cellText(c, "unit"))
+                    .append(cellText(c, "currency").isBlank() ? "" : " " + cellText(c, "currency")).append(".\n");
+        }
+        if (conductRows.isEmpty() && notStated.get("accountConduct") != null) {
+            sb.append("Account conduct: not stated — ").append(notStated.get("accountConduct")).append(".\n");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * cps.account_conduct — replaces the template's account-conduct section (which CPS used to skip, "waiting for
+     * D2"): portfolio-service's core-banking conduct read, each account's latest-period value quoted verbatim with its
+     * governed unit; "not stated" with the reason when the core-banking system has delivered nothing.
+     */
+    private FigureSection conductSection(List<Map<String, Object>> conductRows, Extras extras,
+                                         Map<String, Object> notStated, JsonNode spread, Map<String, Object> body) {
+        FigureSection base = section("cps.account_conduct", "Account conduct (core-banking)", "p2_account_conduct", 0,
+                null, List.of(), conductRows.isEmpty() ? null : tableRows(conductRows, false),
+                spread.path("versionNo").asText(), "portfolio-service (the core-banking account-conduct feed)", body);
+        StringBuilder md = new StringBuilder(base.markdown());
+        if (conductRows.isEmpty()) {
+            md.append("_Not stated: ").append(notStated.getOrDefault("accountConduct",
+                    "no account conduct was read")).append("._\n\n");
+        } else {
+            md.append("_Each account's latest delivered period; a metric the core-banking system did not deliver is"
+                    + " absent, never 0. Units are the governed ACCOUNT_CONDUCT_METRIC definitions'._\n\n");
+        }
+        return new FigureSection(base.key(), base.title(), base.replacesModuleSection(), base.order(), base.part(),
+                base.rows(), base.table(), md.toString());
     }
 
     @SuppressWarnings("unchecked")

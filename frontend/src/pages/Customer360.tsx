@@ -3,7 +3,7 @@ import { mis, fmt } from "../api";
 import { CollectionsChip, RatingValidityChip } from "../governed";
 import {
   AsyncState, Card, type Col, DataTable, DeterministicBadge, GradeBadge, KeyValue, NavLink, PageHeader,
-  ProvenanceBadge, RequireDeal, useDeal, Stat, StatGrid, StatusChip, SubjectLink, useAsync,
+  ProvenanceBadge, RequireDeal, SourceBadge, useDeal, Stat, StatGrid, StatusChip, SubjectLink, useAsync,
 } from "../ui";
 
 /**
@@ -62,6 +62,51 @@ function kvFrom(map: Record<string, number> | undefined, keys: string[], f: (k: 
 }
 
 type Signal = { id: number; signalType: string; severity: string; score: number; proposedAction?: string; rationale?: string; status?: string };
+
+/** One governed conduct value as portfolio-service's conduct read states it (roadmap D2). */
+type ConductValue = {
+  code: string; label?: string; unit: string; value?: number | null; codeValue?: string | null; currency?: string | null;
+  accountRef: string; periodStart: string; periodEnd: string; periodLabel?: string | null; ingestionKey?: string;
+};
+
+/** The value in the unit the governed ACCOUNT_CONDUCT_METRIC declares — the source states it; nothing is inferred. */
+function conductValue(v: ConductValue): ReactNode {
+  if (v.unit === "CODE") return v.codeValue ? <StatusChip status={v.codeValue} label={v.codeValue} /> : "Not stated";
+  if (v.value == null) return "Not stated";
+  switch (v.unit) {
+    case "PERCENT": return `${fmt.num(v.value, 1)} %`;
+    case "DAYS": return `${fmt.num(v.value, 0)} days`;
+    case "AMOUNT": return v.currency ? fmt.money(v.value, v.currency) : `${fmt.num(v.value, 0)} (currency not stated)`;
+    default: return fmt.num(v.value, 0);
+  }
+}
+
+/**
+ * Account conduct — the obligor's core-banking conduct feed (roadmap D2), each account's latest delivered period
+ * quoted from portfolio-service. A metric the bank's system did not deliver is absent, never shown as 0; an obligor
+ * with no delivery says so in the read's own words.
+ */
+function AccountConductCard({ counterpartyRef }: { counterpartyRef: string }) {
+  const q = useAsync(() => mis.accountConduct(counterpartyRef), [counterpartyRef]);
+  const cols: Col<ConductValue>[] = [
+    { key: "label", header: "Metric", value: (v) => v.label ?? v.code },
+    { key: "accountRef", header: "Account", render: (v) => <span className="ref">{v.accountRef}</span>, value: (v) => v.accountRef },
+    { key: "period", header: "Period", value: (v) => v.periodLabel || `${v.periodStart} – ${v.periodEnd}` },
+    { key: "value", header: "Value", align: "right", render: conductValue, value: (v) => v.value ?? v.codeValue ?? "" },
+    { key: "unit", header: "Unit", value: (v) => v.unit },
+  ];
+  return (
+    <Card title="Account conduct" sub="Each account's latest period from the core-banking feed; definitions are the governed conduct metrics."
+      right={<SourceBadge source="core banking" asOf={q.data?.asOf ?? null} />}>
+      <AsyncState q={q} what="Account conduct">
+        {(c: any) => c.stated
+          ? <DataTable minimal id="c360-conduct" columns={cols} rows={(c.latest ?? []) as ConductValue[]}
+              rowKey={(v) => `${v.accountRef}:${v.code}`} />
+          : <div className="muted">Not stated — {String(c.notStated ?? "no account conduct has been delivered")}.</div>}
+      </AsyncState>
+    </Card>
+  );
+}
 
 function CustomerView({ c, reference, ccy, spreadConfirmed }: { c: any; reference: string; ccy?: string; spreadConfirmed: boolean }) {
   const profile = c.borrowerProfile || {};
@@ -209,6 +254,8 @@ function CustomerView({ c, reference, ccy, spreadConfirmed }: { c: any; referenc
           ]} />
         </Card>
       </div>
+
+      {cpRef && <AccountConductCard counterpartyRef={cpRef} />}
 
       <Card title="Industry outlook" sub="Benchmark values for the segment from the INDUSTRY_BENCHMARK master.">
         {Object.keys(bench).length === 0

@@ -43,12 +43,14 @@ public class MasterController {
     private final AutoscoringMapValidator autoscoringMaps;
     private final com.helix.config.service.NomenclatureValidator nomenclature;
     private final com.helix.config.service.LlmEgressAllowlistValidator egressAllowlist;
+    private final com.helix.config.service.RatingSystemMasterValidator ratingSystems;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
                             AutoscoringMapValidator autoscoringMaps,
                             com.helix.config.service.NomenclatureValidator nomenclature,
-                            com.helix.config.service.LlmEgressAllowlistValidator egressAllowlist) {
+                            com.helix.config.service.LlmEgressAllowlistValidator egressAllowlist,
+                            com.helix.config.service.RatingSystemMasterValidator ratingSystems) {
         this.masters = masters;
         this.formulas = formulas;
         this.models = models;
@@ -56,6 +58,7 @@ public class MasterController {
         this.autoscoringMaps = autoscoringMaps;
         this.nomenclature = nomenclature;
         this.egressAllowlist = egressAllowlist;
+        this.ratingSystems = ratingSystems;
     }
 
     /**
@@ -79,6 +82,9 @@ public class MasterController {
         // LLM_EGRESS_ALLOWLIST approves the hosts a model / OCR call may reach (Theme C2): one exact host per
         // record, a channel list and a purpose — never a pattern, a URL or a wildcard.
         egressAllowlist.validate(masterType, recordKey, payload);
+        // D1 / D2: the rating system of record, the system definition and its field map, the account-conduct
+        // metric definitions and the EWS triggers that name a conduct metric.
+        ratingSystems.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

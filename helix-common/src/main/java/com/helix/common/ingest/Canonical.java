@@ -212,6 +212,37 @@ public final class Canonical {
         }
     }
 
+    /**
+     * One grade from the bank's own internal rating system ({@link SourceSystem#INTERNAL_RATING_SYSTEM},
+     * roadmap D1). {@code systemGrade} is the system's OWN scale value, verbatim; {@code mappedGrade} is its
+     * master-ladder equivalent per the governed {@code INTERNAL_RATING_SYSTEM.gradeEquivalence}, or
+     * {@code null} (UNMAPPED) where none is authored — never a guessed neighbour. {@code pd} / {@code lgd} are
+     * the system's own figures when it publishes them, else {@code null} (CPS then states where its figure
+     * came from). {@code approvalStatus} / {@code approvedBy} are the SYSTEM's own approval of the grade
+     * (APPROVED / PROVISIONAL), carried as the system states them.
+     */
+    public record ExternalGrade(String systemCode, String applicationReference, String counterpartyRef,
+                                String requestId, String externalRef, String systemGrade, String mappedGrade,
+                                Double pd, Double lgd, String rationale, String approvalStatus,
+                                String approvedBy, Instant ratedAt, String modelVersion,
+                                Provenance provenance) {
+    }
+
+    /**
+     * One account's governed conduct metrics for one period from the core-banking system
+     * ({@link SourceSystem#CORE_BANKING}, roadmap D2): limit utilisation, overdrawals, cheque / ECS returns,
+     * LC / BG devolvement, SMA / NPA status, interest-servicing delays, credit summations. Every metric code is
+     * one the governed {@code ACCOUNT_CONDUCT_METRIC} master defines (its unit and period basis come from
+     * there, never from the feed); {@code currency} is the account's and applies to every AMOUNT metric.
+     */
+    public record AccountConduct(String counterpartyRef, String accountRef, String facilityRef, String currency,
+                                 LocalDate periodStart, LocalDate periodEnd, String periodLabel,
+                                 List<Metric> metrics, Provenance provenance) {
+        /** {@code value} for a numeric unit, {@code code} for a CODE unit (e.g. an SMA classification). */
+        public record Metric(String code, Double value, String codeValue, String unit) {
+        }
+    }
+
     /** Inbound CRM account/relationship profile (relationship-master back-fill for an obligor). */
     public record CrmProfile(String crmId, String accountName, String relationshipManager, String segment,
                              double relationshipValue, String primaryContactName, String primaryContactEmail,

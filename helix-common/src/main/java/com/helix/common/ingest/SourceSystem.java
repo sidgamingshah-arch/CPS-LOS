@@ -55,5 +55,21 @@ public enum SourceSystem {
      * (policy + model risk, neither the importer nor the revision's upstream authors), and an
      * answer only through a named human's adoption. Ingestion itself writes no figure of record.
      */
-    AUTOSCORING
+    AUTOSCORING,
+    /**
+     * The bank's OWN internal rating system of record (for example an "ICON"-style corporate rating system),
+     * reached through the generic adapter contract in risk-service (roadmap D1, docs/INTEGRATIONS.md
+     * "Internal rating system adapter"). Deliberately SEPARATE from {@link #RATING_AGENCY} (an external
+     * opinion) and from {@link #AUTOSCORING} (CPS's model workbench): this system's grade is the bank's own
+     * rating of record WHEN the jurisdiction's governed {@code RATING_SYSTEM_OF_RECORD} mode says
+     * EXTERNAL_OF_RECORD, and only a reference view beside Helix's rating otherwise.
+     *
+     * <p>CPS sends an outbound rating request mapped from its own records through the governed
+     * {@code INTERNAL_RATING_FIELD_MAP} (never re-keyed), and ingests the system's grade, PD (when the system
+     * publishes one) and rationale idempotently on {@code (INTERNAL_RATING_SYSTEM, idempotencyKey)}. The
+     * system's own scale value is carried VERBATIM; its mapping onto the master ladder is authored config
+     * ({@code INTERNAL_RATING_SYSTEM.gradeEquivalence}), and a value with no authored equivalence stays
+     * UNMAPPED and can never be a rating of record.</p>
+     */
+    INTERNAL_RATING_SYSTEM
 }

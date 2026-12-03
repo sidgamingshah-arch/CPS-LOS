@@ -154,7 +154,27 @@ public enum ProtectedAction {
      * the deal accepts it. HARD gate ({@link ActorDirectory#require}, fail-closed by default) behind a person-only
      * check (a SERVICE or AI_AGENT principal is refused whatever roles it holds). Accepting moves no figure.
      */
-    PRICING_ACCEPT("pricing-accept", Set.of("RM", "CREDIT_OFFICER"));
+    PRICING_ACCEPT("pricing-accept", Set.of("RM", "CREDIT_OFFICER")),
+    /**
+     * Send the deal to the bank's own rating system of record (roadmap D1, risk-service
+     * {@code POST /api/risk/{ref}/external-rating/request}): the outbound request is built from CPS's records of
+     * the deal through the governed field map, never re-keyed. HARD gate behind a person-only check; the request
+     * is refused (409) until the system's mandatory inputs are complete. Sending a request moves no figure.
+     */
+    EXTERNAL_RATING_REQUEST("external-rating-request", Set.of("RM", "ANALYST", "CREDIT_OFFICER")),
+    /**
+     * PROPOSE an override of the external grade of record, or a fallback to Helix's own confirmed rating when the
+     * system has insufficient data or is unavailable (roadmap D1). The MAKER of a maker-checker pair: a documented
+     * reason is required and nothing moves until a different person holding {@link #EXTERNAL_RATING_AUTHORISE}
+     * authorises it. HARD gate, person-only.
+     */
+    EXTERNAL_RATING_PROPOSE("external-rating-propose", Set.of("ANALYST", "CREDIT_OFFICER")),
+    /**
+     * AUTHORISE (or reject) a proposed override / fallback of the external grade of record (roadmap D1): the
+     * CHECKER, never the proposer (403). HARD gate, person-only. Authorising is the only act that puts an override
+     * or a fallback grade on record; the flag it carries is shown wherever the rating of record is shown.
+     */
+    EXTERNAL_RATING_AUTHORISE("external-rating-authorise", Set.of("CREDIT_OFFICER", "CREDIT_COMMITTEE", "CRO"));
 
     private final String key;
     private final Set<String> allowedRoles;

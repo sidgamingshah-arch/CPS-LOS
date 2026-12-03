@@ -374,8 +374,13 @@ public class CaseViewService {
             return gap(Upstream.RISK, src, read, "the risk summary read");
         }
         JsonNode rating = read.body().get("rating");
+        JsonNode ofRecord = read.body().get("ratingOfRecord");
         if (rating == null || rating.isNull()) {
-            return new CaseSection(NONE, List.of(src), "No rating computed (the risk summary's rating is null)",
+            // Roadmap D1: in EXTERNAL_OF_RECORD the summary's rating is null until the bank system's grade is on
+            // record; risk-service states why, and that reason is quoted verbatim.
+            String why = ofRecord != null && ofRecord.hasNonNull("noneReason")
+                    && "EXTERNAL".equals(ofRecord.path("lane").asText()) ? "; " + ofRecord.get("noneReason").asText() : "";
+            return new CaseSection(NONE, List.of(src), "No rating computed (the risk summary's rating is null)" + why,
                     null, List.of());
         }
         List<String> notStated = new ArrayList<>();
@@ -390,6 +395,10 @@ public class CaseViewService {
         // is not quoted.
         facts.putAll(quote(rating, notStated, "", "overriddenBy"));
         facts.put("scoreBreakdown", quote(rating.get("scoreBreakdown"), notStated, "scoreBreakdown.", "gradeSource"));
+        // Roadmap D1: which rating is of record and its flag (INTERNAL · EXTERNAL · EXTERNAL_OVERRIDE ·
+        // FALLBACK_INTERNAL), quoted from the same summary read — never derived here.
+        facts.put("ratingOfRecord", quote(ofRecord, notStated, "ratingOfRecord.", "mode", "modeBasis", "lane", "flag",
+                "systemCode"));
         return new CaseSection(OK, List.of(src), null, facts, notStated);
     }
 

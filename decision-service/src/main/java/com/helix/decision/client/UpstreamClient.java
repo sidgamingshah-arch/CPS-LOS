@@ -106,7 +106,21 @@ public class UpstreamClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record RiskSummaryDto(String applicationReference, RatingDto rating, CapitalDto capital, PricingDto pricing) {
+    public record RiskSummaryDto(String applicationReference, RatingDto rating, CapitalDto capital, PricingDto pricing,
+                                 Map<String, Object> ratingOfRecord) {
+        /**
+         * True when the rating of record is the bank's own rating system's grade (roadmap D1, EXTERNAL_OF_RECORD):
+         * risk-service states the lane; an absent block (an older risk-service) reads as Helix's own lane.
+         */
+        public boolean externalLane() {
+            return ratingOfRecord != null && "EXTERNAL".equals(String.valueOf(ratingOfRecord.get("lane")));
+        }
+
+        /** INTERNAL · EXTERNAL · EXTERNAL_OVERRIDE · FALLBACK_INTERNAL, as risk-service states it (null when absent). */
+        public String ratingFlag() {
+            return ratingOfRecord == null || ratingOfRecord.get("flag") == null ? null
+                    : String.valueOf(ratingOfRecord.get("flag"));
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

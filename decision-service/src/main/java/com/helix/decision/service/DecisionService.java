@@ -235,6 +235,11 @@ public class DecisionService {
         // A breached norm lifts the authority to the one the norm names (no breach: `routed` itself, unchanged).
         ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack);
         exposure.basis().put("exposureNorms", norms.section());
+        // Roadmap D1: routed on the bank system's grade of record. Recorded only in the EXTERNAL lane, so a route in
+        // INTERNAL_OF_RECORD keeps exactly the basis it always had.
+        if (risk.externalLane()) {
+            exposure.basis().put("ratingOfRecord", new java.util.LinkedHashMap<>(risk.ratingOfRecord()));
+        }
         // COMMITTEE-CLASS INVARIANT (P0-3a): a committee authority is decided by a committee, whatever
         // the pack's level flags declare. Credit-decision routing only — route() is unchanged for its
         // other callers.
@@ -473,6 +478,12 @@ public class DecisionService {
         if (risk.rating() != null && risk.rating().escalated()) {
             deviations.add("Rating override required escalation");
         }
+        // Roadmap D1: a FALLBACK from the bank's rating system of record to Helix's own grade departs from the system
+        // of record (an override of it already reads as the "overridden" deviation above).
+        if (risk.rating() != null && "FALLBACK_INTERNAL".equals(risk.ratingFlag())) {
+            deviations.add("Rating of record is a FALLBACK to Helix's own grade (" + risk.rating().finalGrade()
+                    + "): the bank's rating system did not rate the deal");
+        }
         return deviations;
     }
 
@@ -525,6 +536,9 @@ public class DecisionService {
         DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
         out.put("exposureNorms", norms.section());
         out.put("routedOnGrade", risk.rating().finalGrade());
+        if (risk.externalLane()) {
+            out.put("ratingOfRecord", risk.ratingOfRecord());   // roadmap D1: the bank system's grade of record
+        }
         out.put("requiredAuthority", routing.requiredAuthority());
         out.put("committeeMode", routing.committee());
         out.put("quorumRequired", routing.committee() ? Math.max(1, routing.quorum()) : 1);

@@ -50,11 +50,10 @@ public class AiCamSectionMap {
         fig("p2_cashflow_projections", "cps.projections_vs_actuals");
         DEFAULT.put("p2_banking_relationships", new Entry("NOT_IMPORTED", true, null, null,
                 "not drafted for CPS: CPS holds no record of the borrower's relationships with other banks"));
-        // Theme A5: account conduct is drafted only from data CPS holds, and CPS holds none until the
-        // core-banking conduct feed lands (roadmap D2); a model writing it would write it from nothing.
-        DEFAULT.put("p2_account_conduct", new Entry("NOT_IMPORTED", true, null, null,
-                "not drafted for CPS: account conduct waits for the core-banking conduct feed (roadmap D2); CPS "
-                        + "holds no account-conduct data today"));
+        // Theme A5 / roadmap D2: account conduct is CPS's render of portfolio-service's core-banking conduct read
+        // (each account's latest-period governed metrics, verbatim; "not stated" with the reason when the core-banking
+        // system has delivered nothing). No model drafts it.
+        fig("p2_account_conduct", "cps.account_conduct");
         for (String c : List.of("p1_proposal_request", "p1_relationship_strategy", "p1_credit_summary",
                 "p1_security_collateral_summary", "p1_material_exceptions", "p2_transaction_summary",
                 "p2_group_strategy", "p2_esg_assessment")) {

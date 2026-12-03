@@ -76,8 +76,22 @@ public class MemoSourcesClient {
 
     /** portfolio-service's projected-vs-actual RAROC tracking rows for the deal (empty array when none). */
     public JsonNode rarocTracking(String ref) {
+        // portfolio-service serves it under /api/portfolio (PortfolioController); the earlier /api/exposures path
+        // answered 404 for every deal, so the memo always read "no tracking" whatever portfolio held.
         return json(portfolio, "portfolio-service", "the RAROC tracking of " + ref,
-                "/api/exposures/{r}/raroc", ref);
+                RAROC_PATH, ref);
+    }
+
+    public static final String RAROC_PATH = "/api/portfolio/exposures/{r}/raroc";
+    public static final String CONDUCT_PATH = "/api/portfolio/conduct/obligors/{r}";
+
+    /**
+     * portfolio-service's core-banking account-conduct read for the obligor (roadmap D2): every account and period
+     * verbatim, {@code stated:false} with the reason when the core-banking system has delivered nothing.
+     */
+    public JsonNode accountConduct(String counterpartyRef) {
+        return json(portfolio, "portfolio-service", "the account conduct of " + counterpartyRef, CONDUCT_PATH,
+                counterpartyRef);
     }
 
     /** A stored document's bytes from origination's DMS, byte-identical to what was uploaded. */

@@ -440,7 +440,8 @@ else:
     check("figure sections carry CPS's reason", all((rs[c].get("skip_reason") or "").startswith("rendered by CPS")
                                                     for c in ("p1_glcms_facts", "p1_group_credit_appetite",
                                                               "p1_relationship_economics", "p1_financials_at_a_glance",
-                                                              "p2_risk_rating", "p2_cashflow_projections")))
+                                                              "p2_risk_rating", "p2_cashflow_projections",
+                                                              "p2_account_conduct")))
     drafted = [s for s in run["sections"] if s.get("kind") == "initial" and s.get("status") == "complete"]
     check("every drafted section carries the module's own model record",
           drafted and all("drafted_offline" in (s.get("cps") or {}) for s in drafted), [s["section_code"] for s in drafted][:5])
@@ -455,8 +456,8 @@ else:
     chips = [s["sourceChip"] for s in memo["sections"]]
     check("26 template sections plus 5 CPS-only (Theme A5: the proposed facilities moved beside cps.limits)",
           len(memo["sections"]) == 31, len(memo["sections"]))
-    check("6 CPS_FIGURES + 5 CPS-only, 14 narrative, 6 not imported (A5: projections rendered, conduct skipped)",
-          chips.count("CPS_FIGURES") == 11 and chips.count("AICAM_NARRATIVE") == 14 and chips.count("NOT_IMPORTED") == 6,
+    check("7 CPS_FIGURES + 5 CPS-only, 14 narrative, 5 not imported (A5: projections rendered; D2: conduct rendered)",
+          chips.count("CPS_FIGURES") == 12 and chips.count("AICAM_NARRATIVE") == 14 and chips.count("NOT_IMPORTED") == 5,
           (chips.count("CPS_FIGURES"), chips.count("AICAM_NARRATIVE"), chips.count("NOT_IMPORTED")))
     pk_secs = {s["key"]: s for s in pk["figureSections"]}
     bad = [s["sectionCode"] for s in memo["sections"] if s["sourceChip"] == "CPS_FIGURES"

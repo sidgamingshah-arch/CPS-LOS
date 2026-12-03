@@ -28,8 +28,8 @@ byte-identical).
      no redline, no export); a named person releases it with a reason (the releaser cannot approve) or rewrites it.
   A5 RENEWAL CONTENT. The figures package carries limits (existing / proposed / aggregate, from the decision of
      record), the renewed proposal's facilities, the spread history and RAROC projected vs actual (stated "not
-     stated" when absent, never 0); the limits and projections sections are CPS-rendered; account conduct is
-     skipped with the D2 reason.
+     stated" when absent, never 0); the limits, projections and account-conduct sections are CPS-rendered (account
+     conduct from the core-banking feed, roadmap D2).
   A6 EXPORT. AI CAM's Word and PDF export through decision-service: X-Actor required, held sections refuse it, the
      draft banner stays, the provenance line names the memo version and the template version, and the export is
      audited with the file's sha256.
@@ -543,7 +543,7 @@ check("AI CAM's run recorded the gaps it was told to proceed with", st == 200 an
 invariant(D1, BEFORE1, "the memo request, the document upload to AI CAM and the import")
 
 # ---------------------------------------------------------------------------------------------- A5 renewal content
-print("-- A5. limits and projections are CPS-rendered; account conduct waits for D2")
+print("-- A5. limits and projections are CPS-rendered; account conduct is CPS-rendered (D2)")
 secs = {s["sectionCode"]: s for s in memo["sections"]}
 lim = secs.get("p1_group_credit_appetite") or {}
 pva = secs.get("p2_cashflow_projections") or {}
@@ -553,15 +553,16 @@ check("the limits section is CPS's existing / proposed / aggregate render (cps.l
 check("projections vs actuals is CPS's render (cps.projections_vs_actuals)",
       pva.get("sourceChip") == "CPS_FIGURES"
       and (pva.get("figureSection") or {}).get("key") == "cps.projections_vs_actuals", pva)
-check("account conduct is not drafted, with the core-banking (D2) reason",
-      ac.get("sourceChip") == "NOT_IMPORTED" and "D2" in (ac.get("notImportedReason") or ""), ac)
+check("account conduct is CPS's render of the core-banking conduct read (cps.account_conduct, roadmap D2)",
+      ac.get("sourceChip") == "CPS_FIGURES"
+      and (ac.get("figureSection") or {}).get("key") == "cps.account_conduct", ac)
 check("the proposed facilities stay a CPS-only section", "cps.facilities" in secs
       and secs["cps.facilities"]["sourceChip"] == "CPS_FIGURES")
 rs = {s["section_code"]: s for s in run["sections"]}
 check("AI CAM skipped the CPS-rendered and not-imported sections with CPS's reasons",
       rs.get("p2_cashflow_projections", {}).get("status") == "skipped"
       and rs.get("p2_account_conduct", {}).get("status") == "skipped"
-      and "D2" in (rs.get("p2_account_conduct", {}).get("skip_reason") or ""),
+      and (rs.get("p2_account_conduct", {}).get("skip_reason") or "").startswith("rendered by CPS"),
       {c: rs.get(c, {}).get("status") for c in ("p2_cashflow_projections", "p2_account_conduct")})
 st, pk = call("GET", f"/decision/api/aicam/applications/{D1}/figures-package")
 pk = must(st, pk, "figures package D1")

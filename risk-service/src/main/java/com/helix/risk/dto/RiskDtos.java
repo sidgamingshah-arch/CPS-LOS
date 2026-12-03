@@ -31,8 +31,14 @@ public final class RiskDtos {
                                 boolean exceedsAlertThreshold) {
     }
 
-    public record RiskSummary(String applicationReference, Rating rating, CapitalResult capital,
-                              PricingResult pricing) {
+    /**
+     * The summary every other service reads ({@code GET /api/risk/{ref}}). {@code rating} is the RATING OF RECORD:
+     * in INTERNAL_OF_RECORD the Helix rating row itself (unchanged), in EXTERNAL_OF_RECORD the bank system's grade of
+     * record in the same field names (roadmap D1). {@code ratingOfRecord} states the lane, the flag (INTERNAL ·
+     * EXTERNAL · EXTERNAL_OVERRIDE · FALLBACK_INTERNAL), the governed mode and the other lane's grade.
+     */
+    public record RiskSummary(String applicationReference, Object rating, CapitalResult capital,
+                              PricingResult pricing, java.util.Map<String, Object> ratingOfRecord) {
     }
 
     /**

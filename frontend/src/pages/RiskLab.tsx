@@ -39,6 +39,7 @@ import { bandTone } from "./rating-bands";
 import { AUTHORITY_RANK, authorityLabel, meetsAuthority, sameActor } from "../authz";
 import { ratingConfirmBlock, ratingRefusalRule } from "./rating-sod";
 import { ratingConfirmConsequence } from "./gate-consequence";
+import { ExternalRatingCard } from "./ExternalRatingCard";
 
 const CAP_RAG = CAPABILITY_CONTROLS["risklab.rag"];
 const CAP_MACRO = CAPABILITY_CONTROLS["risklab.macro"];
@@ -198,14 +199,21 @@ export default function RiskLab() {
   const macro = useAction();
 
   const reloadAll = () => {
-    ratingAsync.reload(); ragAsync.reload(); macroAsync.reload(); modelAsync.reload();
+    ratingAsync.reload(); helixAsync.reload(); ragAsync.reload(); macroAsync.reload(); modelAsync.reload();
     approvalAsync.reload(); trailAsync.reload(); decisionHist.reload();
   };
 
   const ccy: string | undefined = deal?.currency ?? undefined;
   const dealTitle = ref ? [deal?.counterpartyName, ref].filter(Boolean).join(" · ") : "";
   const sum = ratingAsync.data;
-  const rating = sum?.rating ?? null;
+  // Roadmap D1: when the jurisdiction's governed mode is EXTERNAL_OF_RECORD the summary's rating is the bank rating
+  // system's grade of record; every Helix card on this tab (override, confirm, approval, calibration) works on Helix's
+  // own row — the challenger — read on its own.
+  const ofRecord = sum?.ratingOfRecord ?? null;
+  const externalLane = ofRecord?.lane === "EXTERNAL";
+  const helixAsync = useAsync(() => (ref && externalLane ? risk.helixRating(ref) : Promise.resolve(null)),
+    [ref, externalLane]);
+  const rating = externalLane ? (helixAsync.data ?? null) : (sum?.rating ?? null);
   const capital = sum?.capital ?? null;
   const pricing = sum?.pricing ?? null;
   const perFacilityCapital: any[] = capital?.trace?.perFacility ?? [];
@@ -328,8 +336,11 @@ export default function RiskLab() {
             {tab === "rating" && (
               <div role="tabpanel" id="tabpanel-rating" aria-labelledby="tab-rating" className="grid">
                 <ReRateBanner reference={r} />
-                <Card title={rating && !currentGrade(rating).ofRecord ? "Rating · proposed, pending approval" : "Rating of record"} sub={dealTitle}
-                  right={<DeterministicBadge label={rating && !currentGrade(rating).ofRecord ? "DETERMINISTIC · PENDING APPROVAL" : "OF RECORD"} />}>
+                <ExternalRatingCard refValue={r} ofRecord={ofRecord} onChanged={() => { ratingAsync.reload(); helixAsync.reload(); }} />
+                <Card title={externalLane ? "Helix rating · challenger"
+                  : rating && !currentGrade(rating).ofRecord ? "Rating · proposed, pending approval" : "Rating of record"} sub={dealTitle}
+                  right={<DeterministicBadge label={externalLane ? "CHALLENGER · NOT OF RECORD"
+                    : rating && !currentGrade(rating).ofRecord ? "DETERMINISTIC · PENDING APPROVAL" : "OF RECORD"} />}>
                   {ratingGate("the rating") ?? (
                     <>
                       {/* The three grades kept apart (rating-grades.tsx): the model result, the current

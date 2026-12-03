@@ -94,7 +94,7 @@ public class PricingExceptionService {
         governance.enforce(com.helix.common.governance.AiCapability.PRICING_EXCEPTION, in.jurisdiction());
         PricingResult pricing = pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElseThrow(() -> ApiException.notFound("No pricing for " + reference + " — price the deal first"));
-        Rating rating = risk.latestRating(reference);
+        Rating rating = risk.figuresOfRecord(reference);
         CapitalResult capital = risk.latestCapital(reference);
         RulePackDto pack = config.activePack(in.jurisdiction(), "PRICING");
 

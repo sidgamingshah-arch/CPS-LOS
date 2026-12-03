@@ -284,6 +284,9 @@ def exp_rating(ref):
     facts["pins"] = pick(r, PIN_FIELDS, "pins.", notes)
     facts.update(pick(r, ["overriddenBy"], "", notes))
     facts["scoreBreakdown"] = pick(r.get("scoreBreakdown"), ["gradeSource"], "scoreBreakdown.", notes)
+    # Roadmap D1: the lane / flag of the rating of record, quoted from the same summary read.
+    facts["ratingOfRecord"] = pick(s.get("ratingOfRecord"), ["mode", "modeBasis", "lane", "flag", "systemCode"],
+                                   "ratingOfRecord.", notes)
     return "OK", facts, None, notes
 
 

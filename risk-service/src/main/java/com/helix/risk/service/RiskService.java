@@ -143,6 +143,14 @@ public class RiskService {
 
     private static final Logger log = LoggerFactory.getLogger(RiskService.class);
 
+    /**
+     * The rating OF RECORD resolver (roadmap D1): the jurisdiction's governed mode decides at read time whether the
+     * Helix row (INTERNAL_OF_RECORD) or the bank system's grade (EXTERNAL_OF_RECORD) feeds capital and pricing. Absent
+     * in a slice without it, which keeps every path on the Helix row.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RatingOfRecordService ratingOfRecord;
+
     public RiskService(RatingEngine ratingEngine, CapitalEngine capitalEngine, PricingEngine pricingEngine,
                        FtpService ftpService, PeerPricingService peerPricing, ConfigClient config,
                        RiskMasterClient masters,
@@ -1005,7 +1013,7 @@ public class RiskService {
     @Transactional
     public CapitalResult computeCapital(String reference, String actor) {
         CreditInputsDto in = origination.creditInputs(reference);
-        Rating rating = latestRating(reference);
+        Rating rating = figuresOfRecord(reference);
         RulePackDto capPack = config.activePack(in.jurisdiction(), "CAPITAL_SA");
         RulePackDto ecraPack = config.activePack(in.jurisdiction(), "ECRA_MAPPING");
 
@@ -1051,7 +1059,8 @@ public class RiskService {
 
     @Transactional
     public PricingResult price(String reference, String actor) {
-        Rating rating = latestRating(reference);
+        RatingOfRecordService.OfRecord ofRecord = ratingOfRecord == null ? null : ratingOfRecord.resolve(reference);
+        Rating rating = figuresOfRecord(reference, ofRecord);
         CapitalResult capital = latestCapital(reference);
         CreditInputsDto in = origination.creditInputs(reference);
         RulePackDto pricingPack = config.activePack(in.jurisdiction(), "PRICING");
@@ -1080,6 +1089,15 @@ public class RiskService {
         aggregate.put("rwa", capital.getRwa());
         aggregate.put("belowHurdle", result.isBelowHurdle());
         detail.put("aggregate", aggregate);
+        if (ofRecord != null && ofRecord.externalLane()) {
+            // Roadmap D1: priced on the bank system's grade of record. Stated only in the EXTERNAL lane, so a price
+            // in INTERNAL_OF_RECORD keeps exactly the shape it always had.
+            Map<String, Object> basis = new LinkedHashMap<>(ratingOfRecord.block(ofRecord));
+            basis.put("pd", rating.getPd());
+            basis.put("lgd", rating.getLgd());
+            basis.put("ead", rating.getEad());
+            detail.put("ratingOfRecord", basis);
+        }
         result.setDetail(detail);
 
         PricingResult saved = pricingResults.save(result);
@@ -1184,6 +1202,28 @@ public class RiskService {
                 .orElseThrow(() -> ApiException.notFound("No rating for " + reference + " — rate the deal first"));
     }
 
+    /**
+     * The figures OF RECORD that capital, pricing, the optimiser and the concession flow compute on (roadmap D1). In
+     * INTERNAL_OF_RECORD this IS {@link #latestRating} — the same row, so every existing figure is byte-identical. In
+     * EXTERNAL_OF_RECORD it is a TRANSIENT rating carrying the bank system's grade / PD of record (or an authorised
+     * override / fallback of it) and its pinned LGD / EAD: read-only, never saved. Only Helix's own paths (override,
+     * confirm, modifiers, the trail) keep using {@link #latestRating}, where Helix's row is the challenger.
+     */
+    @Transactional(readOnly = true)
+    public Rating figuresOfRecord(String reference) {
+        return figuresOfRecord(reference, ratingOfRecord == null ? null : ratingOfRecord.resolve(reference));
+    }
+
+    private Rating figuresOfRecord(String reference, RatingOfRecordService.OfRecord o) {
+        if (o == null || !o.externalLane()) {
+            return latestRating(reference);
+        }
+        if (o.figures() == null) {
+            throw ApiException.notFound(o.noneReason());
+        }
+        return o.figures();
+    }
+
     @Transactional(readOnly = true)
     public CapitalResult latestCapital(String reference) {
         return capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
@@ -1192,10 +1232,15 @@ public class RiskService {
 
     @Transactional(readOnly = true)
     public RiskSummary summary(String reference) {
-        return new RiskSummary(reference,
-                ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null),
+        Rating helix = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
+        RatingOfRecordService.OfRecord o = ratingOfRecord == null ? null : ratingOfRecord.resolve(reference);
+        // INTERNAL_OF_RECORD: the Helix row itself, exactly as before. EXTERNAL_OF_RECORD: the bank system's grade of
+        // record (or its authorised override / fallback) in the same field names; null when none is on record.
+        Object ratingView = o == null || !o.externalLane() ? helix : ratingOfRecord.externalRatingView(o);
+        return new RiskSummary(reference, ratingView,
                 capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null),
-                pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null));
+                pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null),
+                o == null ? null : ratingOfRecord.block(o));
     }
 
     private String jurisdictionOf(String reference) {

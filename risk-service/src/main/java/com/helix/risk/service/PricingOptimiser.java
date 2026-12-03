@@ -60,7 +60,7 @@ public class PricingOptimiser {
         // upstream call allowed before the gate; nothing else runs when disabled.
         CreditInputsDto in = origination.creditInputs(reference);
         governance.enforce(com.helix.common.governance.AiCapability.PRICING_OPTIMISER, in.jurisdiction());
-        Rating rating = risk.latestRating(reference);
+        Rating rating = risk.figuresOfRecord(reference);
         CapitalResult capital = risk.latestCapital(reference);
         RulePackDto pack = config.activePack(in.jurisdiction(), "PRICING");
 
