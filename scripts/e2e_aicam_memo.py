@@ -11,7 +11,8 @@ than its last editor) approves. Only approved, still-fresh narrative reaches a c
   B. FIGURES PACKAGE (both branches): read-only and repeatable; every figure resolves byte-for-byte at its
      own endpoint + JSON pointer; displays follow the exact-decimal rule from an INDEPENDENT unit table (a
      template ratio CPS does not define, fin-mfg's ASSET_TURNOVER, is unit NUMBER — a plain number, no 'x');
-     eleven figure sections (Theme A5 added limits existing / proposed / aggregate and projections vs actuals),
+     twelve figure sections (Theme A5 added limits existing / proposed / aggregate and projections vs actuals; D2 added
+     account conduct),
      each row equal to its package figure; the text lists the value first.
   C. FIGURE-CHECK VECTORS (both branches): the deterministic number check, through the read-only API.
   OFFLINE (module down): a memo request is 502 naming the built-in drafter; nothing is persisted; the
@@ -295,9 +296,10 @@ for s in secs:
     for r in s["rows"] or []:
         if dumps(r["value"]) != dumps(byfig[r["figureKey"]]["value"]) or r["display"] not in s["markdown"]:
             bad.append((s["key"], r["figureKey"]))
-check("eleven figure sections (Theme A5: cps.limits, cps.projections_vs_actuals); every row equals its package "
-      "figure and is printed in the section",
-      len(secs) == 11 and {"cps.limits", "cps.projections_vs_actuals"} <= {s["key"] for s in secs} and not bad,
+check("twelve figure sections (Theme A5: cps.limits, cps.projections_vs_actuals; D2: cps.account_conduct); every "
+      "row equals its package figure and is printed in the section",
+      len(secs) == 12 and {"cps.limits", "cps.projections_vs_actuals", "cps.account_conduct"} <= {s["key"] for s in secs}
+      and not bad,
       (len(secs), bad[:5]))
 fig_lines = [ln for ln in pk["text"].splitlines() if re.search(r"\d", ln)][:12]
 for want in ("Revenue INR 6,840,000,000.", "EBITDA INR 1,340,000,000.", "Total debt INR 2,180,000,000.",
