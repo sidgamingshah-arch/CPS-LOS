@@ -172,15 +172,19 @@ public final class PdfForensics {
                     addedText.add(ev);
                 }
                 int firstText = firstIndex(TEXT_SHOW, cs);
+                int firstImage = firstIndex(DO_OP, cs);
+                int firstDraw = firstText < 0 ? firstImage : firstImage < 0 ? firstText : Math.min(firstText, firstImage);
+                int lastText = lastIndex(TEXT_SHOW, cs);
                 Matcher wf = WHITE_FILL.matcher(cs);
-                while (wf.find()) {
+                Matcher rf = RECT_FILL.matcher(cs);
+                int candidates = 0;
+                while (wf.find() && candidates++ < 200) {
                     int at = wf.start();
-                    Matcher rf = RECT_FILL.matcher(cs);
                     boolean filledRect = rf.find(at) && rf.start() - at < 200;
                     // over content this stream drew earlier — or, for a stream an incremental update added, over
                     // the original page it is drawn on top of
-                    boolean coversEarlier = firstIndexBefore(cs, at) || o.revision() > 0;
-                    boolean textAfter = TEXT_SHOW.matcher(cs).find(at) ;
+                    boolean coversEarlier = (firstDraw >= 0 && firstDraw < at) || o.revision() > 0;
+                    boolean textAfter = lastText > at;
                     if (filledRect && coversEarlier && textAfter) {
                         Map<String, Object> ev = new LinkedHashMap<>();
                         ev.put("object", o.num() + " " + o.gen() + " obj");
@@ -376,10 +380,11 @@ public final class PdfForensics {
         return m.find() ? m.start() : -1;
     }
 
-    /** Something (text or an image) is drawn before offset {@code at} in the stream. */
-    private static boolean firstIndexBefore(String cs, int at) {
-        String before = cs.substring(0, at);
-        return TEXT_SHOW.matcher(before).find() || DO_OP.matcher(before).find();
+    private static int lastIndex(Pattern p, String s) {
+        Matcher m = p.matcher(s);
+        int last = -1;
+        while (m.find()) last = m.start();
+        return last;
     }
 
     private static String unescape(String s) {
