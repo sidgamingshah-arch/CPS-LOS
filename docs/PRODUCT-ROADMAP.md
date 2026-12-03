@@ -185,6 +185,25 @@ windowed "last N days ending now", not cut at the period's end.
 | E2 | **Third-party report intelligence** | Compares legal / title reports, including title chains; tracks stock-audit and inspection observations to closure; extracts LIE / project-monitoring reports (cost, progress, overrun); cross-checks findings against financials and collateral | M | Later |
 | E3 | **Cross-lingual document AI** | Hindi and regional languages, side-by-side translation with confidence, complex tables from poor scans, cross-document Q&A with page trace | M | Later |
 
+**Status (2026-12-03): E1 BUILT** on the one document store every service shares (helix-common `dms/integrity`; suite
+`scripts/e2e_document_integrity.py`, its own private stack). Every stored document — deal and collateral documents
+(origination), counterparty documents, generated documents, portal and library uploads — is checked in the store's
+own transaction; findings are advisory, with evidence, and stamped `audit.engine`:
+
+| Check | Built | Honesty label |
+|---|---|---|
+| Malware scan | Pluggable `MalwareScanner` behind `helix.dms.scan.provider`: `builtin` (default — EICAR test file + executable headers), `command` (ClamAV-style, stdin), `http` (the bytes leave only for a host on the new `SCAN` egress channel); a bank's own bean replaces them. The built-in check always runs first. INFECTED quarantines (never served, never read for text, cannot be accepted — only rejected) | the built-in result is `NO_KNOWN_SIGNATURE`, labelled *not an antivirus engine*; a scan that could not run is `NOT_SCANNED`, never clean, and quarantines under `helix.dms.scan.fail-closed` (default true) until a person accepts the risk |
+| Tamper indicators (PDF) | From the file's own bytes, every revision: incremental updates with the objects each added / redefined, text drawn by an update, text typed over a white-out, a page image behind a visible or invisible text layer, modification before / long after creation, producer changed between revisions, an editing tool as producer, XMP vs Info, active content, encryption | indicators with evidence, never a verdict; none blocks a document by itself; tamper checks read PDFs only (NOT_APPLICABLE otherwise) |
+| CA-certificate verification | UDIN read only beside its label; year and membership number checked against the certificate; a `CertificateVerifier` seam (`helix.dms.udin.provider`) | `none` (default) = NOT VERIFIED, saying no provider is configured; `stub` = the contract stub, labelled as a test stand-in |
+| Validity / expiry gap report | Kind and governing date read beside the governed labels; `GET /api/documents/integrity/gaps?subjectRef=&asOf=` re-evaluates under the maker-checker `DOCUMENT_VALIDITY_RULE` master (valuation report 365 days, insurance expiry, sanction letter valid-until else 90 days from issue) | a date not stated is NOT ASSESSABLE, never valid; rules fall back to the seeded defaults labelled `BUILT_IN_DEFAULT` when config-service cannot be read |
+| Uploader watermark | `GET /api/documents/{id}/watermarked`: a controlled copy naming uploader, upload time, reference, document number, recipient and the original's sha256 | the stored original never changes (`/verify` intact); a non-PDF is 409, never the original in its place |
+| Disposition | A named person accepts a finding with a reason or rejects the document: X-Actor 400, reason 400, a non-person 403, the uploader 403, a soft role gate `document-integrity-disposition`; a rejected document is never served or extracted again | — |
+
+Screens: the status chip and findings panel on Deal Workspace documents, the counterparty's documents and a new Documents
+card on each Collateral Journey holding, each with its gap report. Still open: a real antivirus engine is the bank's to
+plug in; UDIN verification needs a provider contract with the issuing body; scanned-image tamper analysis (pixel-level)
+is not attempted.
+
 ## Theme F — Knowledge and intelligence
 
 | # | Feature | What it does | Size | Horizon |
@@ -193,6 +212,22 @@ windowed "last N days ending now", not cut at the period's end.
 | F2 | **Decision memory** | Search across past sanctions, renewals and closures; recurring deviation and condition analytics; related-entity discovery | M | Later |
 | F3 | **Company and industry intelligence** | A company profile from filings, charges, ratings, legal matters and news; value-chain concentration; project progress | L | Later |
 | F4 | **Book-level RM next-best-action** | Opportunity scoring across the RM's book, with explanation, human approval and conversion tracking. Extends the client planning template | M | Later |
+
+**Status (2026-12-03): F1 BUILT** in decision-service (`/api/policy-library`, V99.8.11; suite
+`scripts/e2e_policy_library.py`, its own private stack with a scripted provider and a contract stub of AI CAM's
+checklist).
+
+| Part | Built |
+|---|---|
+| Library | Versioned documents (issuer, number, effective dates, supersedes, applicability tags, the AI CAM policy-item codes it governs). A person holding `policy-library-govern` (POLICY_APPROVER / CREDIT_ADMIN) uploads; a DIFFERENT one publishes or rejects. Publishing marks the line's earlier versions — and every line it declares it supersedes — SUPERSEDED: kept, readable, in force until the day before. The file goes through the DMS, so E1 runs on it (a malware file never enters); text through the shared document text path, split into passages per page and section; a file with no text is listed NO_SOURCE_TEXT and never cited |
+| Retrieval | Deterministic, in-process BM25 (k1 1.2, b 0.75) over published, in-force passages as of a date, with a coverage gate (a passage must hold half the question's terms); no external index |
+| Answer | Through `GovernedLlmClient` (capability `policy-answer`): the question as one plain line, the passages each fenced with `PromptFence.document`. Every sentence must end with a marker naming a retrieved passage and every figure must appear in a passage it cites — otherwise the answer ABSTAINS (MISSING_INFORMATION) and the draft is not shown; the model's own ABSTAIN is kept; nothing in force answering = ABSTAINED with no model call; an instruction-carrying question = POLICY_BLOCK; a withheld answer (a passage's planted instruction echoed) shows the passages; `provider: none` or the capability off = the ranked passages with citations and no prose, labelled. `audit.advisory` POLICY_QUESTION_ANSWERED; nothing changes a rule pack, figure or status |
+| AI CAM link | `GET /api/policy-library/policy-items?country=`: each published AI CAM testable policy item and the library documents it cites (its requirement names the number, or the document declares the item) |
+| Screen | **Policy Library** (Overview; every credit role may ask, governors publish): Ask (citations open the document at the cited page), Documents (versions and statuses), Policy items |
+
+Still open: retrieval is lexical, so a question worded unlike the policy may abstain; the AI-safety screen withholds an
+answer that quotes approval language the passage itself carries ("approve the facility") — the passages are then
+shown; past-memo search is F2.
 
 ## Theme G — Platform and enterprise readiness
 
@@ -206,7 +241,7 @@ windowed "last N days ending now", not cut at the period's end.
 
 - **Now:** in-flight items; A1–A4 and A6; B4; C1–C3. The memo experience and provable safety are what users and buyers
   see first, and most of it builds on what exists.
-- **Next:** A5; B1–B3; C4–C5; D1–D2; E1; F1; G1. The deterministic engines and the integrations a bank needs for real
+- **Next:** A5; B1–B3; C4–C5; D1–D2; G1 (E1 and F1 built 2026-12-03). The deterministic engines and the integrations a bank needs for real
   cases; PostgreSQL before any large production deployment.
 - **Later:** D3; E2–E3; F2–F4; G2–G3. Breadth and differentiation once the core is production-grade.
 
