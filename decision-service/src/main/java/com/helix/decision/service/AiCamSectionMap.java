@@ -39,17 +39,25 @@ public class AiCamSectionMap {
 
     static {
         fig("p1_glcms_facts", "cps.key_facts");
-        fig("p1_group_credit_appetite", "cps.facilities");
+        // Theme A5: the limits section is CPS's existing vs proposed vs aggregate view (the obligor's other live
+        // exposure and the renewed proposal's facilities, from the decision of record and the facility views);
+        // the proposed facilities alone stay a CPS-only section.
+        fig("p1_group_credit_appetite", "cps.limits");
         fig("p1_relationship_economics", "cps.pricing");
         fig("p1_financials_at_a_glance", "cps.financials");
         fig("p2_risk_rating", "cps.rating");
-        DEFAULT.put("p2_cashflow_projections", new Entry("NOT_IMPORTED", true, null, null,
-                "not drafted for CPS: CPS renders projections from its own projection engine; not carried in this package version"));
+        // Theme A5: projections vs actuals, from the spread history and portfolio's projected-vs-actual RAROC.
+        fig("p2_cashflow_projections", "cps.projections_vs_actuals");
         DEFAULT.put("p2_banking_relationships", new Entry("NOT_IMPORTED", true, null, null,
-                "not drafted for CPS: a banking-relationships figure section CPS does not carry in this package version"));
+                "not drafted for CPS: CPS holds no record of the borrower's relationships with other banks"));
+        // Theme A5: account conduct is drafted only from data CPS holds, and CPS holds none until the
+        // core-banking conduct feed lands (roadmap D2); a model writing it would write it from nothing.
+        DEFAULT.put("p2_account_conduct", new Entry("NOT_IMPORTED", true, null, null,
+                "not drafted for CPS: account conduct waits for the core-banking conduct feed (roadmap D2); CPS "
+                        + "holds no account-conduct data today"));
         for (String c : List.of("p1_proposal_request", "p1_relationship_strategy", "p1_credit_summary",
                 "p1_security_collateral_summary", "p1_material_exceptions", "p2_transaction_summary",
-                "p2_group_strategy", "p2_account_conduct", "p2_esg_assessment")) {
+                "p2_group_strategy", "p2_esg_assessment")) {
             DEFAULT.put(c, new Entry("NARRATIVE", false, null, null, null));
         }
         DEFAULT.put("p2_ownership_management", new Entry("NARRATIVE", false, "management_quality", null, null));

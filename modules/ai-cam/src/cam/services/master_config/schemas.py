@@ -233,6 +233,12 @@ class TemplatePayload(BaseModel):
     # = serves every product in the segment. A transaction can only be generated
     # when a published template covers its segment + product combination.
     products: list[str] = []
+    # Request types this template serves (codes from the 'review_type' code list:
+    # renewal, concession, short_note, ...). Empty = a GENERAL template, serving
+    # every request type. Selection by request type
+    # (`GET /api/masters/resolve/template-select`) prefers a published template
+    # that names the case's request type and falls back to a general one.
+    review_types: list[str] = []
     template_instructions: str = ""
     # Part heading for the system-generated trailers (_deviations, _gaps), which
     # are appended after every configured section. Blank leaves them ungrouped.
@@ -765,6 +771,13 @@ def validate_payload(mtype: str, key: str, payload: dict, *,
                     errors.append(f"products: '{code}' is not in the 'product' code list")
         if len(set(parsed.products)) != len(parsed.products):
             errors.append("products: values must be unique")
+        review_codes = lists.get("review_type", set())
+        if review_codes:
+            for code in parsed.review_types:
+                if code not in review_codes:
+                    errors.append(f"review_types: '{code}' is not in the 'review_type' code list")
+        if len(set(parsed.review_types)) != len(parsed.review_types):
+            errors.append("review_types: values must be unique")
 
     elif mtype == "kpi_set":
         if key not in industry_codes:

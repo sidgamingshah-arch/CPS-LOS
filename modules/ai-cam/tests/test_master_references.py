@@ -149,8 +149,14 @@ def test_every_document_type_is_reachable_by_some_section():
 def test_the_single_template_serves_every_segment_and_product():
     """One template (ADR-0010). `any` on both dimensions and an empty products
     list is what makes a segment added through the code-list master generatable —
-    a template naming one segment leaves the others with nothing to run."""
-    assert len(TEMPLATES) == 1, [t["key"] for t in TEMPLATES]
+    a template naming one segment leaves the others with nothing to run.
+
+    ONE GENERAL template: the request-type formats beside it (CPS Theme A1, the
+    one-page short note) each name the request types they serve, so the general
+    format is still the only one that serves every request."""
+    general = [t for t in TEMPLATES if not t["payload"].get("review_types")]
+    assert len(general) == 1, [t["key"] for t in TEMPLATES]
+    assert general[0] is TEMPLATES[0]
     payload = TEMPLATES[0]["payload"]
     assert payload["segment"] == "any" and payload["relationship"] == "any"
     assert payload["products"] == []

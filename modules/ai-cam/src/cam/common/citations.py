@@ -435,3 +435,148 @@ def citation_summary(citations: list[dict]) -> dict:
             # to tell a credit committee.
             "external_only": sum(1 for c in citations or [] if c.get("in_external")),
             "ambiguous": sum(1 for c in citations or [] if c.get("ambiguous"))}
+
+
+# ------------------------------------------------------------------ anchors
+#
+# WHERE IN THE DOCUMENT a fact's quote sits (CPS Theme A2: sentence-level
+# traceability). A citation already names the fact it rests on, and the fact its
+# source label and its verbatim quote; what a reviewer could not do was open the
+# document AT that sentence. An anchor is found, never asserted: the quote is
+# located in the text the section was drafted from, the page is the page whose
+# span holds it (the document's own page map), and the paragraph the
+# blank-line-separated block of that page it falls in. A quote that cannot be
+# located gets no anchor, never a guessed page.
+
+# A quote shorter than this, once normalised, locates too loosely to name a page.
+MIN_ANCHOR_CHARS = 12
+_ELLIPSIS_RE = re.compile(r"\.\.\.|…")
+_PARA_BREAK_RE = re.compile(r"\n[ \t\r\f\v]*\n")
+_TRIM = " \t\r\n\"'“”‘’-|.;:,"
+
+
+def _normalised_with_map(text: str) -> tuple[str, list[int]]:
+    """`text` with every run of whitespace folded to one space and case folded,
+    and for each character kept the offset it came from in `text`."""
+    out: list[str] = []
+    where: list[int] = []
+    in_space = False
+    for i, ch in enumerate(text or ""):
+        if ch.isspace():
+            if not in_space and out:
+                out.append(" ")
+                where.append(i)
+            in_space = True
+            continue
+        in_space = False
+        for c in ch.casefold():
+            out.append(c)
+            where.append(i)
+    return "".join(out), where
+
+
+def _quote_core(quote: object) -> str:
+    """The longest piece of a quote (an elided quote is cut at each ellipsis),
+    normalised as `_normalised_with_map` normalises a document."""
+    pieces = [p.strip(_TRIM) for p in _ELLIPSIS_RE.split(str(quote or ""))]
+    best = max(pieces, key=len) if pieces else ""
+    return " ".join(best.split()).casefold()
+
+
+def _page_entries(page_map: list[dict], text_len: int) -> list[tuple[int, int, str]]:
+    """(char_start, page number, label) of every usable page-map entry, by offset."""
+    entries = []
+    for entry in page_map or []:
+        if not isinstance(entry, dict):
+            continue
+        n, start = entry.get("n"), entry.get("char_start")
+        if isinstance(n, int) and isinstance(start, int) and n >= 1 \
+                and 0 <= start < max(text_len, 1):
+            entries.append((start, n, str(entry.get("label") or "")))
+    return sorted(entries)
+
+
+def _locate(text: str, page_map: list[dict], start: int) -> tuple[int | None, str, int | None]:
+    """(page, page label, paragraph) of the character at `start`. The page is
+    None for a document without a page map; the paragraph None when the page
+    (or the document, without pages) has no paragraph breaks."""
+    entries = _page_entries(page_map, len(text))
+    page, label, page_start, page_end = None, "", 0, len(text)
+    for i, (s, n, lab) in enumerate(entries):
+        if s <= start:
+            page, label, page_start = n, lab, s
+            page_end = entries[i + 1][0] if i + 1 < len(entries) else len(text)
+        else:
+            break
+    paragraph = None
+    if _PARA_BREAK_RE.search(text[page_start:page_end]):
+        paragraph = 1 + len(_PARA_BREAK_RE.findall(text[page_start:start]))
+    return page, label, paragraph
+
+
+def anchor_facts(facts: list[dict], docs: list[dict]) -> list[dict]:
+    """Each fact with an `anchor` where its quote is found in one of `docs`.
+
+    `docs`: ``[{doc_id, label, filename, kind, text, page_map}]``, the documents
+    the section was drafted from, the CPS figures package among them (kind
+    ``cps``, which has no pages: a figure of record is anchored to the package,
+    never to a page). A fact whose source label names a document is looked for
+    there first. The anchor: ``{doc_id, label, filename, kind, page,
+    page_label, paragraph, char_start, char_end, basis}``. Facts are copied,
+    never mutated in place.
+    """
+    prepared = []
+    for doc in docs or []:
+        text = str(doc.get("text") or "")
+        if text.strip():
+            norm, where = _normalised_with_map(text)
+            prepared.append((doc, text, norm, where))
+    out: list[dict] = []
+    for fact in facts or []:
+        fact = dict(fact)
+        core = _quote_core(fact.get("quote"))
+        if len(core) >= MIN_ANCHOR_CHARS and prepared:
+            source = str(fact.get("source") or "")
+            ordered = sorted(prepared,
+                             key=lambda p: 0 if source and p[0].get("label") == source else 1)
+            for doc, text, norm, where in ordered:
+                at = norm.find(core)
+                if at < 0:
+                    continue
+                start = where[at]
+                end = where[min(at + len(core), len(where)) - 1] + 1
+                page, page_label, paragraph = _locate(text, doc.get("page_map") or [], start)
+                fact["anchor"] = {
+                    "doc_id": doc.get("doc_id") or "", "label": doc.get("label") or "",
+                    "filename": doc.get("filename") or "",
+                    "kind": doc.get("kind") or "document",
+                    "page": page, "page_label": page_label, "paragraph": paragraph,
+                    "char_start": start, "char_end": end, "basis": "quote_located"}
+                break
+        out.append(fact)
+    return out
+
+
+def anchor_citations(citations: list[dict], facts: list[dict]) -> list[dict]:
+    """Each citation with the `anchors` of the facts it rests on (deduplicated,
+    in fact order). A citation with no anchored fact carries an empty list,
+    which reads as "no page located", never as "no evidence"."""
+    out = []
+    for c in citations or []:
+        c = dict(c)
+        anchors, seen = [], set()
+        for i in c.get("fact_indexes") or []:
+            if not isinstance(i, int) or not 0 <= i < len(facts or []):
+                continue
+            a = (facts[i] or {}).get("anchor")
+            if not a:
+                continue
+            key = (a.get("doc_id"), a.get("page"), a.get("paragraph"), a.get("char_start"))
+            if key in seen:
+                continue
+            seen.add(key)
+            anchors.append({**a, "fact_index": i,
+                            "quote": str(facts[i].get("quote") or "")[:200]})
+        c["anchors"] = anchors
+        out.append(c)
+    return out

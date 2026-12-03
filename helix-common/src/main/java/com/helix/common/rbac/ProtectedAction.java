@@ -94,6 +94,14 @@ public enum ProtectedAction {
      */
     CPT_REVIEW("cpt-review", Set.of("RM", "RM_HEAD", "CREDIT_OFFICER")),
     /**
+     * Govern the credit-memo formats AI CAM drafts with (Theme A1, decision-service Memo templates): draft,
+     * submit, approve, reject, retire and roll back a memo template, section prompt or reference code list.
+     * HARD gate ({@link ActorDirectory#require}, fail-closed) and a HUMAN principal only; the module's own
+     * maker-checker (approver != author) applies on top. A credit-policy or credit-administration act, never
+     * a first-line one: who writes the format the memo is drafted in is not who drafts the memo.
+     */
+    MEMO_TEMPLATE_GOVERN("memo-template-govern", Set.of("POLICY_APPROVER", "CREDIT_ADMIN")),
+    /**
      * The POLICY key of the two dual-control signatures on a rule-pack version (REVIEW-ASSESSMENT
      * (i)#13). A pack activates only once a POLICY_APPROVER and a MODEL_RISK approver have both
      * signed, and neither may be its author/importer. Enforced in config-service by

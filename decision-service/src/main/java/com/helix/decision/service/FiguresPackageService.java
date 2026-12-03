@@ -84,6 +84,9 @@ public class FiguresPackageService {
     private final CreditDecisionRepository decisions;
     private final ObjectMapper json;
     private final TransactionTemplate readTx;
+    /** Theme A5's extra reads (renewal source, RAROC tracking); absent in a slice without the client. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.decision.client.MemoSourcesClient sources;
 
     public FiguresPackageService(UpstreamClient upstream, CovenantRepository covenants,
                                  CreditDecisionRepository decisions, ObjectMapper json,
@@ -94,6 +97,51 @@ public class FiguresPackageService {
         this.json = json;
         this.readTx = new TransactionTemplate(txm);
         this.readTx.setReadOnly(true);
+    }
+
+    /**
+     * Theme A5's renewal / projection sources, each read fail-soft: a source that cannot be read is a stated note
+     * on its section ("not stated: ..."), never a 0 and never a failure of the whole package.
+     */
+    record Extras(String renewedFrom, JsonNode renewedEnvelope, String renewalNote, JsonNode raroc,
+                  String rarocNote) {
+        static Extras none() {
+            return new Extras(null, null, "the renewal source could not be read here", null,
+                    "portfolio-service's RAROC tracking could not be read here");
+        }
+    }
+
+    private Extras extras(String ref) {
+        if (sources == null) return Extras.none();
+        String renewedFrom = null;
+        JsonNode srcEnv = null;
+        String renewalNote = null;
+        try {
+            JsonNode st = sources.structure(ref);
+            JsonNode copied = st == null ? null : st.path("structure").get("copiedFromReference");
+            renewedFrom = copied == null || copied.isNull() || copied.asText().isBlank() ? null : copied.asText();
+            if (renewedFrom == null) {
+                renewalNote = "this deal is not copied from a prior proposal in CPS, so CPS holds no renewed limits for it";
+            } else {
+                srcEnv = sources.envelope(renewedFrom);
+                if (srcEnv == null) renewalNote = "origination holds no envelope for the renewed proposal " + renewedFrom;
+            }
+        } catch (ApiException e) {
+            renewalNote = "the deal structure could not be read: " + e.getMessage();
+        }
+        JsonNode raroc = null;
+        String rarocNote = null;
+        try {
+            raroc = sources.rarocTracking(ref);
+            if (raroc == null || !raroc.isArray() || raroc.isEmpty()) {
+                raroc = null;
+                rarocNote = "portfolio-service records no projected-vs-actual RAROC tracking for this deal (it is "
+                        + "not booked, or no snapshot was taken)";
+            }
+        } catch (ApiException e) {
+            rarocNote = "portfolio-service's RAROC tracking could not be read: " + e.getMessage();
+        }
+        return new Extras(renewedFrom, srcEnv, renewalNote, raroc, rarocNote);
     }
 
     public FiguresPackage assemble(String ref) {
@@ -127,13 +175,13 @@ public class FiguresPackageService {
                     .map(d -> (JsonNode) json.valueToTree(d)).orElse(null);
             return new Local(cov, dec);
         });
-        return build(ref, env, risk, latestSpread, local.covenants(), local.decision());
+        return build(ref, env, risk, latestSpread, local.covenants(), local.decision(), extras(ref));
     }
 
     // ------------------------------------------------------------------ build
 
     private FiguresPackage build(String ref, JsonNode env, JsonNode risk, JsonNode spread, JsonNode cov,
-                                 JsonNode decision) {
+                                 JsonNode decision, Extras extras) {
         String ccy = env.path("currency").asText("");
         String envEp = "/origination/api/applications/" + ref + "/envelope";
         String riskEp = "/risk/api/risk/" + ref;
@@ -206,6 +254,18 @@ public class FiguresPackageService {
             addFig(figures, "routing.committeeLabel", "routing", "Committee", decision.get("committeeLabel"), "TEXT", null, decEp, "/committeeLabel", decAsOf, false);
             addFig(figures, "routing.conditions", "routing", "Conditions", decision.get("conditions"), "TEXT", null, decEp, "/conditions", decAsOf, true);
             addFig(figures, "routing.deviations", "routing", "Deviations", decision.get("deviations"), "TEXT", null, decEp, "/deviations", decAsOf, true);
+            // Theme A5: existing vs proposed vs aggregate, as the decision of record formed them at routing
+            // (main-line facilities at their current amounts, the obligor's other live decisions, in the DoA
+            // matrix currency at limit-service's governed FX). Absent on a legacy decision with no basis.
+            JsonNode rb = decision.path("routingBasis");
+            String rbCcy = rb.path("currency").asText(ccy);
+            addFig(figures, "limits.dealExposure", "limits", "This deal's exposure (proposed)", rb.get("dealExposure"),
+                    "AMOUNT", rbCcy, decEp, "/routingBasis/dealExposure", decAsOf, true);
+            addFig(figures, "limits.otherLiveExposure", "limits", "Obligor's other live exposure (existing)",
+                    rb.path("obligorAggregate").get("otherLiveExposure"), "AMOUNT", rbCcy, decEp,
+                    "/routingBasis/obligorAggregate/otherLiveExposure", decAsOf, true);
+            addFig(figures, "limits.routedExposure", "limits", "Aggregate exposure routed for authority",
+                    decision.get("routedExposure"), "AMOUNT", rbCcy, decEp, "/routedExposure", decAsOf, true);
         }
 
         // ---- tables (cells copied verbatim) ----
@@ -262,11 +322,70 @@ public class FiguresPackageService {
             row.put("values", p.path("values").deepCopy());
             prior.add(row);
         }
+        // ---- Theme A5: renewal and projection tables (cells copied verbatim) ----
+        List<Map<String, Object>> obligorExposures = new ArrayList<>();
+        if (decision != null) {
+            JsonNode members = decision.path("routingBasis").path("obligorAggregate").path("members");
+            for (int i = 0; i < members.size(); i++) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("pointer", "/routingBasis/obligorAggregate/members/" + i);
+                row.put("endpoint", decEp);
+                row.put("cells", cells(members.get(i), "applicationReference", "exposure", "decisionStatus", "outcome"));
+                obligorExposures.add(row);
+            }
+        }
+        List<Map<String, Object>> renewedFacilities = new ArrayList<>();
+        if (extras.renewedEnvelope() != null) {
+            String srcEp = "/origination/api/applications/" + extras.renewedFrom() + "/envelope";
+            JsonNode sf = extras.renewedEnvelope().path("facilities");
+            for (int i = 0; i < sf.size(); i++) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("pointer", "/facilities/" + i);
+                row.put("endpoint", srcEp);
+                row.put("cells", cells(sf.get(i), "reference", "facilityType", "amount", "currency", "tenorMonths"));
+                renewedFacilities.add(row);
+            }
+        }
+        List<Map<String, Object>> spreadHistory = new ArrayList<>();
+        for (int i = 0; i < periods.size(); i++) {
+            JsonNode p = periods.get(i);
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("pointer", "/periodFinancials/" + i);
+            row.put("endpoint", envEp);
+            Map<String, Object> c = new LinkedHashMap<>();
+            c.put("label", p.path("label").deepCopy());
+            JsonNode vals = p.path("values");
+            for (String k : List.of("REVENUE", "EBITDA", "TOTAL_DEBT", "PAT", "CFO")) {
+                if (vals.hasNonNull(k)) c.put(k, vals.get(k).deepCopy());
+            }
+            row.put("cells", c);
+            spreadHistory.add(row);
+        }
+        List<Map<String, Object>> rarocRows = new ArrayList<>();
+        if (extras.raroc() != null) {
+            String rEp = "/portfolio/api/exposures/" + ref + "/raroc";
+            for (int i = 0; i < extras.raroc().size(); i++) {
+                JsonNode r = extras.raroc().get(i);
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("pointer", "/" + i);
+                row.put("endpoint", rEp);
+                // An ORIGINATION row is the projection: it carries no actual, so its actual fields are left out
+                // rather than shown as the 0 the row stores before any actual is computed.
+                row.put("cells", r.path("origination").asBoolean(false)
+                        ? cells(r, "periodLabel", "origination", "projectedRaroc")
+                        : cells(r, "periodLabel", "origination", "projectedRaroc", "actualRaroc", "variance"));
+                rarocRows.add(row);
+            }
+        }
         Map<String, Object> tables = new LinkedHashMap<>();
         tables.put("facilities", facilities);
         tables.put("collateral", collateral);
         tables.put("covenants", covenantRows);
         tables.put("priorPeriods", prior);
+        tables.put("obligorExposures", obligorExposures);
+        tables.put("renewedFacilities", renewedFacilities);
+        tables.put("spreadHistory", spreadHistory);
+        tables.put("rarocTracking", rarocRows);
 
         Map<String, Object> spreadInfo = new LinkedHashMap<>();
         spreadInfo.put("versionNo", spread.get("versionNo"));
@@ -284,6 +403,16 @@ public class FiguresPackageService {
         body.put("spread", spreadInfo);
         body.put("figures", figures);
         body.put("tables", tables);
+        // Theme A5: what CPS does NOT hold, stated, so a drafter and a reader never take an absence for a zero.
+        Map<String, Object> notStated = new LinkedHashMap<>();
+        if (decision == null || decision.path("routingBasis").isMissingNode() || decision.path("routingBasis").isNull()) {
+            notStated.put("limits", "the deal is not routed, so CPS has not formed the obligor aggregate "
+                    + "(existing and aggregate exposure)");
+        }
+        if (extras.renewalNote() != null) notStated.put("renewal", extras.renewalNote());
+        if (extras.rarocNote() != null) notStated.put("actualRaroc", extras.rarocNote());
+        body.put("renewedFrom", extras.renewedFrom());
+        body.put("notStated", notStated);
 
         JsonNode bodyNode = sorted(json.valueToTree(body));
         String packageSha = sha256(write(bodyNode));
@@ -310,10 +439,127 @@ public class FiguresPackageService {
             }
         }
         String figuresSha = sha256(write(sorted(figKey)));
-        String text = renderText(ref, env, figures, spread, facilities, collateral, covenantRows, prior, decision, ccy);
+        String text = renderText(ref, env, figures, spread, facilities, collateral, covenantRows, prior, decision, ccy)
+                + renewalText(figures, obligorExposures, renewedFacilities, rarocRows, extras, notStated, ccy);
         List<FigureSection> sections = figureSections(body, figures, facilities, collateral, covenantRows, prior,
                 spread, ccy);
+        sections.addAll(themeASections(figures, obligorExposures, renewedFacilities, spreadHistory, rarocRows, extras,
+                notStated, spread, ccy, body));
         return new FiguresPackage(body, bodyNode, packageSha, figuresSha, text, sha256(text), sections);
+    }
+
+    // ------------------------------------------------------------------ Theme A5: renewal content
+
+    /** What AI CAM reads about limits, the renewed proposal and RAROC projected vs actual: value first, verbatim. */
+    @SuppressWarnings("unchecked")
+    private String renewalText(List<Map<String, Object>> figures, List<Map<String, Object>> obligorExposures,
+                               List<Map<String, Object>> renewedFacilities, List<Map<String, Object>> rarocRows,
+                               Extras extras, Map<String, Object> notStated, String ccy) {
+        Map<String, Map<String, Object>> byKey = new LinkedHashMap<>();
+        figures.forEach(f -> byKey.put((String) f.get("key"), f));
+        StringBuilder sb = new StringBuilder();
+        if (byKey.containsKey("limits.routedExposure")) {
+            sb.append("Limits of record: this deal ").append(disp(byKey, "limits.dealExposure"))
+                    .append("; the obligor's other live exposure ").append(disp(byKey, "limits.otherLiveExposure"))
+                    .append(" (").append(obligorExposures.size()).append(" other live deal(s)); aggregate exposure ")
+                    .append(disp(byKey, "limits.routedExposure")).append(".\n");
+            for (Map<String, Object> r : obligorExposures) {
+                Map<String, Object> c = (Map<String, Object>) r.get("cells");
+                sb.append("Existing exposure ").append(cellText(c, "applicationReference")).append(": ")
+                        .append(display((JsonNode) c.get("exposure"), "AMOUNT",
+                                String.valueOf(byKey.get("limits.routedExposure").get("currency"))))
+                        .append(", decision ").append(cellText(c, "decisionStatus"))
+                        .append(cellText(c, "outcome").isBlank() ? "" : " " + cellText(c, "outcome")).append(".\n");
+            }
+        } else if (notStated.get("limits") != null) {
+            sb.append("Existing and aggregate limits: not stated — ").append(notStated.get("limits")).append(".\n");
+        }
+        if (extras.renewedFrom() != null) {
+            sb.append("This deal renews proposal ").append(extras.renewedFrom()).append(".\n");
+            for (Map<String, Object> r : renewedFacilities) {
+                Map<String, Object> c = (Map<String, Object>) r.get("cells");
+                sb.append("Renewed facility ").append(cellText(c, "reference")).append(": ")
+                        .append(cellText(c, "facilityType")).append(' ')
+                        .append(display((JsonNode) c.get("amount"), "AMOUNT", cellText(c, "currency")))
+                        .append(", tenor ").append(cellText(c, "tenorMonths")).append(" months.\n");
+            }
+        }
+        for (Map<String, Object> r : rarocRows) {
+            Map<String, Object> c = (Map<String, Object>) r.get("cells");
+            sb.append("RAROC tracking ").append(cellText(c, "periodLabel")).append(": projected ")
+                    .append(display((JsonNode) c.get("projectedRaroc"), "FRACTION", null));
+            if (c.containsKey("actualRaroc")) {
+                sb.append(", actual ").append(display((JsonNode) c.get("actualRaroc"), "FRACTION", null));
+            }
+            sb.append(".\n");
+        }
+        if (rarocRows.isEmpty() && notStated.get("actualRaroc") != null) {
+            sb.append("Actual RAROC: not stated — ").append(notStated.get("actualRaroc")).append(".\n");
+        }
+        return sb.toString();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<FigureSection> themeASections(List<Map<String, Object>> figures,
+                                               List<Map<String, Object>> obligorExposures,
+                                               List<Map<String, Object>> renewedFacilities,
+                                               List<Map<String, Object>> spreadHistory,
+                                               List<Map<String, Object>> rarocRows, Extras extras,
+                                               Map<String, Object> notStated, JsonNode spread, String ccy,
+                                               Map<String, Object> body) {
+        String sv = spread.path("versionNo").asText();
+        List<FigureSection> out = new ArrayList<>();
+        // cps.limits: existing vs proposed vs aggregate (replaces the template's group credit appetite)
+        List<String> limitKeys = new ArrayList<>(List.of("deal.totalProposedAmount"));
+        limitKeys.addAll(prefix(figures, "limits."));
+        FigureSection base = section("cps.limits", "Limits — existing, proposed and aggregate",
+                "p1_group_credit_appetite", 0, null, rows(figures, limitKeys),
+                obligorExposures.isEmpty() ? null : tableRows(obligorExposures, false), sv,
+                "origination-service and decision-service", body);
+        StringBuilder md = new StringBuilder(base.markdown());
+        if (!renewedFacilities.isEmpty()) {
+            md.append("**Renewed proposal ").append(extras.renewedFrom()).append(" — its facilities (existing limits)**\n\n");
+            md.append(tableMarkdown(renewedFacilities));
+        }
+        for (String k : List.of("limits", "renewal")) {
+            if (notStated.get(k) != null) md.append("_Not stated: ").append(notStated.get(k)).append("._\n\n");
+        }
+        out.add(new FigureSection(base.key(), base.title(), base.replacesModuleSection(), base.order(), base.part(),
+                base.rows(), base.table(), md.toString()));
+        // cps.projections_vs_actuals: the spread history (actuals by period) and RAROC projected vs actual
+        FigureSection pv = section("cps.projections_vs_actuals", "Projections vs actuals", "p2_cashflow_projections",
+                0, null, rows(figures, List.of("pricing.raroc", "pricing.hurdleRaroc")),
+                spreadHistory.isEmpty() ? null : tableRows(spreadHistory, false), sv,
+                "origination-service, risk-service and portfolio-service", body);
+        StringBuilder md2 = new StringBuilder(pv.markdown());
+        if (!rarocRows.isEmpty()) {
+            md2.append("**RAROC projected at origination vs actual (portfolio-service)**\n\n");
+            md2.append(tableMarkdown(rarocRows));
+            md2.append("_An ORIGINATION row is the projection and carries no actual._\n\n");
+        } else if (notStated.get("actualRaroc") != null) {
+            md2.append("_Actual RAROC not stated: ").append(notStated.get("actualRaroc")).append("._\n\n");
+        }
+        if (spreadHistory.isEmpty()) md2.append("_Spread history not stated: the confirmed spread carries no periods._\n\n");
+        out.add(new FigureSection(pv.key(), pv.title(), pv.replacesModuleSection(), pv.order(), pv.part(), pv.rows(),
+                pv.table(), md2.toString()));
+        return out;
+    }
+
+    /** A verbatim table: the union of the rows' columns, a missing cell read as "not stated", never 0. */
+    @SuppressWarnings("unchecked")
+    private static String tableMarkdown(List<Map<String, Object>> table) {
+        java.util.LinkedHashSet<String> cols = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> r : table) cols.addAll(((Map<String, Object>) r.get("cells")).keySet());
+        StringBuilder md = new StringBuilder();
+        md.append("| ").append(String.join(" | ", cols)).append(" | Source |\n|").append("---|".repeat(cols.size() + 1))
+                .append('\n');
+        for (Map<String, Object> r : table) {
+            Map<String, Object> c = (Map<String, Object>) r.get("cells");
+            md.append("| ");
+            for (String col : cols) md.append(c.containsKey(col) ? cellText(c, col) : "not stated").append(" | ");
+            md.append('`').append(r.get("endpoint")).append(r.get("pointer")).append("` |\n");
+        }
+        return md.append('\n').toString();
     }
 
     // ------------------------------------------------------------------ text (what AI CAM reads)
@@ -442,7 +688,9 @@ public class FiguresPackageService {
                 null, rows(figures, Set.of("deal.totalProposedAmount", "deal.tenorMonths", "deal.totalCollateralCover",
                         "rating.finalGrade", "pricing.raroc", "pricing.hurdleRaroc", "pricing.belowHurdle")),
                 null, sv, "origination-service and risk-service", body));
-        out.add(section("cps.facilities", "Facilities proposed", "p1_group_credit_appetite", 0, null, List.of(),
+        // Theme A5: the template's limits section is now cps.limits (existing vs proposed vs aggregate); the
+        // proposed facilities and their sublimits stay CPS's own section.
+        out.add(section("cps.facilities", "Facilities proposed", null, 990, CPS_PART, List.of(),
                 tableRows(facilities, true), sv, "origination-service", body));
         out.add(section("cps.pricing", "Pricing and RAROC", "p1_relationship_economics", 0, null,
                 rows(figures, prefix(figures, "pricing.")), null, sv, "risk-service", body));

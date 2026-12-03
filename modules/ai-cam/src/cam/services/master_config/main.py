@@ -901,6 +901,82 @@ def resolve_template(key: str, industry: str = "", products: str = "",
         }
 
 
+@app.get("/api/masters/resolve/template-select")
+def select_template(review_type: str = "", segment: str = "", product: str = "",
+                    default: str = "",
+                    principal: Principal = Depends(require("masters:read"))):
+    """WHICH published template drafts a memo for this request type (CPS Theme A1).
+
+    A template that names the request type in its `review_types` wins; among
+    several, the lowest key (stable, and visible in `considered`). With none, the
+    GENERAL template (no `review_types`) named by `default` when it is published
+    and serves the segment and product, else the lowest-keyed general template.
+    A request type no published template names is not an error: the general
+    format is drafted with the request type as its conditional guidance, and
+    `basis` says so. `considered` lists every published template looked at and
+    why it was or was not taken, so the choice is explicable.
+
+    A read: it writes nothing and emits no audit event. 409 when no published
+    template serves the segment and product at all.
+    """
+    rt, seg, prod, dflt = (review_type or "").strip(), (segment or "").strip(), \
+        (product or "").strip(), (default or "").strip()
+    with SessionLocal() as db:
+        if rt and rt not in _codelist_codes(db, "review_type"):
+            raise ApiError.validation(f"review_type '{rt}' is not in the 'review_type' code list")
+        specific, general, considered = [], [], []
+        for item in db.scalars(select(MasterItem).where(MasterItem.mtype == "template")
+                               .order_by(MasterItem.key)).all():
+            v = eng.published_version(db, item)
+            if not v:
+                continue
+            payload = v.payload or {}
+            types = list(payload.get("review_types") or [])
+            row = {"key": item.key, "version": v.version_no,
+                   "name": payload.get("name", item.key), "review_types": types}
+            tseg = payload.get("segment", "")
+            products = list(payload.get("products") or [])
+            if seg and tseg not in (seg, ANY):
+                considered.append({**row, "taken": False, "why": f"serves segment '{tseg}'"})
+                continue
+            if prod and products and prod not in products:
+                considered.append({**row, "taken": False, "why": "does not serve the product"})
+                continue
+            if types and rt in types:
+                specific.append(row)
+            elif not types:
+                general.append(row)
+            else:
+                considered.append({**row, "taken": False,
+                                   "why": "names other request types: " + ", ".join(types)})
+        chosen, basis = None, ""
+        if rt and specific:
+            chosen, basis = specific[0], "REQUEST_TYPE"
+        elif general:
+            named = [g for g in general if g["key"] == dflt]
+            chosen = named[0] if named else general[0]
+            basis = ("GENERAL_DEFAULT" if named else "GENERAL") if not rt \
+                else ("GENERAL_FALLBACK_DEFAULT" if named else "GENERAL_FALLBACK")
+        for row in specific + general:
+            considered.append({**row, "taken": chosen is not None and row["key"] == chosen["key"],
+                               "why": ("names the request type" if row in specific
+                                       else "general template")})
+        if chosen is None:
+            raise ApiError(409, "not_published",
+                           "no published template serves this segment and product"
+                           + (f" for request type '{rt}'" if rt else ""))
+        labels: dict = {}
+        item = eng.get_item(db, "codelist", "review_type")
+        pv = eng.published_version(db, item) if item else None
+        if pv:
+            labels = {e.get("code"): e.get("label", "") for e in
+                      (pv.payload or {}).get("entries", [])}
+        return {"review_type": rt, "review_type_label": labels.get(rt, "") if rt else "",
+                "key": chosen["key"], "version": chosen["version"], "name": chosen["name"],
+                "review_types": chosen["review_types"], "basis": basis,
+                "considered": sorted(considered, key=lambda r: r["key"])}
+
+
 def _published_kpi_set(db, code: str):
     item = eng.get_item(db, "kpi_set", code) if code else None
     return eng.published_version(db, item) if item else None
@@ -1081,6 +1157,8 @@ def published_templates(segment: str | None = None, product: str | None = None,
                         "segment": template_segment,
                         "relationship": payload.get("relationship", ""),
                         "products": products, "version": v.version_no,
+                        # CPS Theme A1: the request types it serves; empty = general
+                        "review_types": list(payload.get("review_types") or []),
                         "serves_all_products": not products,
                         "serves_all_segments": template_segment == ANY})
         return out

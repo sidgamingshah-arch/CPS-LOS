@@ -53,26 +53,44 @@ for _s in _SECTIONS:
     SECTIONS.append(_entry)
 
 # ----------------------------------------------------------------- the format
-# ONE template. The bank runs a single CREDIT APPLICATION - FULL REVIEW document,
-# so `any` on both dimensions is the truthful configuration: three copies of the
-# same sections differing only in a name and a required-documents list was
-# dimensioning for its own sake, and it meant a segment added through the code
-# list master had no template and could not generate.
-TEMPLATES: list[dict] = [{
-    "key": _TEMPLATE["key"],
-    "payload": {
-        "name": _TEMPLATE["name"],
-        "segment": _TEMPLATE["segment"],
-        "relationship": _TEMPLATE["relationship"],
-        # this one format serves every product in the segment
-        "products": list(_TEMPLATE.get("products") or []),
-        "template_instructions": _TEMPLATE["template_instructions"],
-        "generated_sections_part": _TEMPLATE["generated_sections_part"],
-        "sections": [dict(row) for row in _TEMPLATE["sections"]],
-        # linked from the bank's document list, never typed here
-        "required_doc_types": list(CRITICAL_DOCTYPES),
-    },
-}]
+# ONE GENERAL template. The bank runs a single CREDIT APPLICATION - FULL REVIEW
+# document, so `any` on both dimensions is the truthful configuration: three
+# copies of the same sections differing only in a name and a required-documents
+# list was dimensioning for its own sake, and it meant a segment added through
+# the code list master had no template and could not generate.
+#
+# Beside it, REQUEST-TYPE templates (CPS Theme A1): seed/templates/<key>.json,
+# each naming the `review_types` it serves; the one-page short note ships as the
+# first. A template with no `review_types` is general. Selection by request type
+# (master-config `GET /api/masters/resolve/template-select`) prefers a published
+# template that names the case's request type and falls back to the general one,
+# so a request type with no format of its own is still drafted.
+def _template_entry(spec: dict) -> dict:
+    return {
+        "key": spec["key"],
+        "payload": {
+            "name": spec["name"],
+            "segment": spec["segment"],
+            "relationship": spec["relationship"],
+            # an empty list serves every product in the segment
+            "products": list(spec.get("products") or []),
+            # an empty list serves every request type (the general format)
+            "review_types": list(spec.get("review_types") or []),
+            "template_instructions": spec["template_instructions"],
+            "generated_sections_part": spec.get("generated_sections_part", ""),
+            "sections": [dict(row) for row in spec["sections"]],
+            # linked from the bank's document list, never typed here
+            "required_doc_types": list(CRITICAL_DOCTYPES),
+        },
+    }
+
+
+_EXTRA_TEMPLATES = ([_json(f"templates/{path.name}")
+                     for path in sorted((SEED / "templates").glob("*.json"))]
+                    if (SEED / "templates").is_dir() else [])
+
+TEMPLATES: list[dict] = [_template_entry(_TEMPLATE)] + [
+    _template_entry(spec) for spec in _EXTRA_TEMPLATES]
 
 # back-compat single-template handle used by the loader and the seeders
 TEMPLATE = TEMPLATES[0]
@@ -152,6 +170,29 @@ def _check() -> None:
                 if set(row.get("depends_on") or []) - known}
     if bad_deps:
         raise SeedError(f"sections depend on sections the template does not carry: {bad_deps}")
+
+    # ---- every request-type template: the same holes are refused for it too
+    for tpl in TEMPLATES[1:]:
+        rows_t = tpl["payload"]["sections"]
+        codes_t = [row["section_code"] for row in rows_t]
+        no_prompt = [c for c in codes_t if c not in prompt_codes]
+        if no_prompt:
+            raise SeedError(f"templates/{tpl['key']}.json orders sections with no prompt "
+                            f"master: {no_prompt}")
+        orders_t = [row["order"] for row in rows_t]
+        if orders_t != sorted(orders_t) or len(set(orders_t)) != len(orders_t):
+            raise SeedError(f"templates/{tpl['key']}.json section orders are not a strict "
+                            f"sequence: {orders_t}")
+        dangling_t = {row["section_code"]: sorted(set(row.get("depends_on") or []) - set(codes_t))
+                      for row in rows_t if set(row.get("depends_on") or []) - set(codes_t)}
+        if dangling_t:
+            raise SeedError(f"templates/{tpl['key']}.json: sections depend on sections the "
+                            f"template does not carry: {dangling_t}")
+        if not tpl["payload"]["review_types"]:
+            raise SeedError(f"templates/{tpl['key']}.json names no review_types: a second "
+                            f"general template would make selection ambiguous")
+    if TEMPLATE["payload"]["review_types"]:
+        raise SeedError("template.json is the general format and must not name review_types")
 
     # ---- the per-section checks. `validate_payload` catches a contract that is
     # internally incoherent; these are the three ways a coherent one can still be

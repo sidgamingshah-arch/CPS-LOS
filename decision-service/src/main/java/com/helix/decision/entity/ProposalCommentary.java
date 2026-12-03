@@ -130,4 +130,25 @@ public class ProposalCommentary {
     private String editedBy;
 
     private Instant editedAt;
+
+    // ---- Theme A (V99.7.80). NULL on a row imported before this release.
+
+    /**
+     * A4: the checks an AI CAM narrative failed at import (JSON list of {check, detail}). Present while the row is
+     * HELD, kept after a release or rewrite so the record says what was overridden.
+     */
+    @Column(length = 8000)
+    private String holdReasons;
+
+    @Column(length = 120)
+    private String releasedBy;
+
+    private Instant releasedAt;
+
+    @Column(length = 2000)
+    private String releaseReason;
+
+    /** A3: the reason the last editor gave (every version's reason is on its version row). */
+    @Column(length = 2000)
+    private String editReason;
 }

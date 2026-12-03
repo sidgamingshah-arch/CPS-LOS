@@ -16,6 +16,8 @@ import org.springframework.web.client.RestClientResponseException;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -105,6 +107,233 @@ public class AiCamClient {
     public Map<String, Object> cam(String id, String actor) {
         return call("read memo " + id, () -> http.get().uri("/api/cams/{id}", id)
                 .header("X-Actor", actor).retrieve().body(String.class));
+    }
+
+    // ------------------------------------------------------------------ Theme A (memo studio and beyond)
+
+    /** The embedded-mode role header the module maps CPS roles through (modules/ai-cam common/embedded.py). */
+    public static final String ROLES_HEADER = "X-CPS-Roles";
+    /**
+     * The module role a CPS person is given for a memo-format change: AI CAM's masters maker-checker. Sent ONLY
+     * after decision-service's own gate (MEMO_TEMPLATE_GOVERN, a HUMAN principal) has admitted the actor; the
+     * module's own approver != author rule applies on top.
+     */
+    public static final String ROLE_FORMAT_ADMIN = "BUSINESS_ADMIN";
+    /**
+     * The module role for a person acting on a memo CPS asked for (edit, evidence, export): the module own-scopes
+     * analysts to the cases they created, so a reviewer of the requester's memo is a reviewer there too. Sent
+     * only after decision-service's own gate admitted the act.
+     */
+    public static final String ROLE_MEMO_REVIEWER = "REVIEWER";
+
+    /** The refusal of a run for missing required documents, with the module's list of them (Theme A4). */
+    public static final class MissingDocuments extends RuntimeException {
+        private final List<String> missing;
+        private final List<String> unreadable;
+
+        public MissingDocuments(String message, List<String> missing, List<String> unreadable) {
+            super(message);
+            this.missing = missing;
+            this.unreadable = unreadable;
+        }
+
+        public List<String> missing() {
+            return missing;
+        }
+
+        public List<String> unreadable() {
+            return unreadable;
+        }
+    }
+
+    /**
+     * Start a run, telling a refusal for missing required documents apart from every other refusal: that one
+     * becomes {@link MissingDocuments} carrying the module's own list, so CPS can ask for each document rather
+     * than guess (and never proceeds on its own).
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> startRunOrMissing(Map<String, Object> body, String actor) {
+        try {
+            String raw = http.post().uri("/api/runs").header("X-Actor", actor)
+                    .contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(String.class);
+            return raw == null || raw.isBlank() ? Map.of()
+                    : json.readValue(raw, new TypeReference<Map<String, Object>>() { });
+        } catch (RestClientResponseException e) {
+            MissingDocuments missing = e.getStatusCode().value() == 409 ? missingDocuments(e) : null;
+            if (missing != null) throw missing;
+            return call("start the memo run", () -> { throw e; });
+        } catch (Exception e) {
+            throw unreachable("start the memo run", e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private MissingDocuments missingDocuments(RestClientResponseException e) {
+        try {
+            Map<String, Object> env = json.readValue(e.getResponseBodyAsString(),
+                    new TypeReference<Map<String, Object>>() { });
+            Map<String, Object> err = env.get("error") instanceof Map<?, ?> m ? (Map<String, Object>) m : env;
+            Map<String, Object> details = err.get("details") instanceof Map<?, ?> d ? (Map<String, Object>) d : Map.of();
+            String message = String.valueOf(err.getOrDefault("message", ""));
+            return message.contains("required documents are missing")
+                    ? new MissingDocuments(message, strings(details.get("missing")), strings(details.get("unreadable")))
+                    : null;
+        } catch (Exception ignored) {
+            return null;   // not the module's envelope: the ordinary refusal applies
+        }
+    }
+
+    private static List<String> strings(Object o) {
+        List<String> out = new ArrayList<>();
+        if (o instanceof List<?> l) for (Object x : l) if (x != null) out.add(String.valueOf(x));
+        return out;
+    }
+
+    /** Which published template drafts a memo of this request type (the module's own selection, with its basis). */
+    public Map<String, Object> selectTemplate(String reviewType, String segment, String product, String defaultKey,
+                                              String actor) {
+        return call("select the memo template", () -> http.get()
+                .uri(u -> u.path("/api/masters/resolve/template-select")
+                        .queryParam("review_type", reviewType == null ? "" : reviewType)
+                        .queryParam("segment", segment == null ? "" : segment)
+                        .queryParam("product", product == null ? "" : product)
+                        .queryParam("default", defaultKey == null ? "" : defaultKey).build())
+                .header("X-Actor", actor).retrieve().body(String.class));
+    }
+
+    /** A published code list's active entries ({key, entries:[{code,label}]}). */
+    public Map<String, Object> publishedCodelist(String key, String actor) {
+        return call("read code list " + key, () -> http.get().uri("/api/masters/published/codelist/{k}", key)
+                .header("X-Actor", actor).retrieve().body(String.class));
+    }
+
+    /** The published document types ([{code, name, ...}]). */
+    public List<Object> publishedDoctypes(String actor) {
+        Object o = callAny("read the document types", () -> http.get().uri("/api/masters/published/doctypes")
+                .header("X-Actor", actor).retrieve().body(String.class));
+        return o instanceof List<?> l ? new ArrayList<>(l) : List.of();
+    }
+
+    /**
+     * A masters read for the memo studio. {@code governs}: the actor passed MEMO_TEMPLATE_GOVERN, so the module is
+     * told they administer formats (a maker or checker sees drafts in review); otherwise the module's default
+     * (analyst) role applies and only published versions are visible.
+     */
+    public Object studioRead(String path, Map<String, String> query, String actor, boolean governs) {
+        return callAny("read " + path, () -> {
+            var req = http.get().uri(u -> {
+                var b = u.path(path);
+                if (query != null) query.forEach((k, v) -> { if (v != null) b.queryParam(k, v); });
+                return b.build();
+            }).header("X-Actor", actor);
+            if (governs) req = req.header(ROLES_HEADER, ROLE_FORMAT_ADMIN);
+            return req.retrieve().body(String.class);
+        });
+    }
+
+    /** A masters write for the memo studio, as the named person in the format-admin role (after CPS's gate). */
+    public Object studioWrite(String path, Object body, String actor) {
+        return callAny("change " + path, () -> http.post().uri(path).header("X-Actor", actor)
+                .header(ROLES_HEADER, ROLE_FORMAT_ADMIN).contentType(MediaType.APPLICATION_JSON)
+                .body(body == null ? Map.of() : body).retrieve().body(String.class));
+    }
+
+    /** Upload one of the deal's documents to the module case (origin "repository": CPS's own file). */
+    public Map<String, Object> uploadDocument(String caseId, String filename, String contentType, byte[] content,
+                                              String actor) {
+        org.springframework.util.LinkedMultiValueMap<String, Object> parts = new org.springframework.util.LinkedMultiValueMap<>();
+        org.springframework.http.HttpHeaders fileHeaders = new org.springframework.http.HttpHeaders();
+        fileHeaders.setContentDisposition(org.springframework.http.ContentDisposition.formData()
+                .name("file").filename(filename).build());
+        MediaType type;
+        try {
+            type = contentType == null || contentType.isBlank() ? MediaType.APPLICATION_OCTET_STREAM
+                    : MediaType.parseMediaType(contentType);
+        } catch (Exception e) {
+            type = MediaType.APPLICATION_OCTET_STREAM;
+        }
+        fileHeaders.setContentType(type);
+        parts.add("file", new org.springframework.http.HttpEntity<>(content, fileHeaders));
+        parts.add("origin", "repository");
+        return call("upload document " + filename, () -> http.post().uri("/api/cases/{id}/documents", caseId)
+                .header("X-Actor", actor).contentType(MediaType.MULTIPART_FORM_DATA)
+                .body(parts).retrieve().body(String.class));
+    }
+
+    /** Tag a module document with the document type its sections read. */
+    public Map<String, Object> tagDocument(String documentId, String doctype, String actor) {
+        return call("tag document " + documentId, () -> http.post().uri("/api/documents/{id}/tags", documentId)
+                .header("X-Actor", actor).contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("doctype_code", doctype)).retrieve().body(String.class));
+    }
+
+    /** The evidence behind one drafted section: citations with their page / paragraph anchors. */
+    public Map<String, Object> evidence(String runId, String sectionCode, String actor) {
+        return call("read the evidence of " + sectionCode, () -> http.get()
+                .uri("/api/runs/{id}/sections/{code}/evidence", runId, sectionCode)
+                .header("X-Actor", actor).header(ROLES_HEADER, ROLE_MEMO_REVIEWER).retrieve().body(String.class));
+    }
+
+    /** The memo as the module holds it, read as a reviewer of it (after CPS's own gate). */
+    public Map<String, Object> camAsReviewer(String camId, String actor) {
+        return call("read memo " + camId, () -> http.get().uri("/api/cams/{id}", camId)
+                .header("X-Actor", actor).header(ROLES_HEADER, ROLE_MEMO_REVIEWER).retrieve().body(String.class));
+    }
+
+    /**
+     * Write a person's edit to the module as a MANUAL section version with its reason (Theme A3). The module
+     * appends a version (a reasoned edit never joins an editing session), so its own history keeps the AI draft.
+     */
+    public Map<String, Object> editSection(String camId, String sectionId, String content, int baseVersionNo,
+                                           String versionName, String reason, String actor) {
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("content", content);
+        body.put("base_version_no", baseVersionNo);
+        body.put("version_name", versionName);
+        body.put("reason", reason);
+        body.put("client_id", "cps-decision-service");
+        return call("write the edit of section " + sectionId, () -> http.put()
+                .uri("/api/cams/{cam}/sections/{sid}", camId, sectionId)
+                .header("X-Actor", actor).header(ROLES_HEADER, ROLE_MEMO_REVIEWER)
+                .contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(String.class));
+    }
+
+    /** The module's Word or PDF export of the memo (its draft banner and provenance line included), as bytes. */
+    public byte[] export(String camId, String format, String actor) {
+        try {
+            byte[] b = http.get().uri("/api/cams/{id}/export." + ("pdf".equals(format) ? "pdf" : "docx"), camId)
+                    .header("X-Actor", actor).header(ROLES_HEADER, ROLE_MEMO_REVIEWER)
+                    .retrieve().body(byte[].class);
+            return b == null ? new byte[0] : b;
+        } catch (RestClientResponseException e) {
+            int code = e.getStatusCode().value();
+            HttpStatus status = code >= 500 || code == 401 || code == 403 ? HttpStatus.BAD_GATEWAY : HttpStatus.valueOf(code);
+            throw new ApiException(status, "AI CAM refused to export memo " + camId + " "
+                    + UpstreamErrors.refusal("AI CAM", e).suffix());
+        } catch (Exception e) {
+            throw unreachable("export memo " + camId, e);
+        }
+    }
+
+    private Object callAny(String what, Supplier<String> request) {
+        String raw;
+        try {
+            raw = request.get();
+        } catch (RestClientResponseException e) {
+            int code = e.getStatusCode().value();
+            HttpStatus status = code >= 500 || code == 401 || code == 403
+                    ? HttpStatus.BAD_GATEWAY : HttpStatus.valueOf(code);
+            String prefix = code == 401 || code == 403 ? "AI CAM refused CPS's identity to " : "AI CAM refused to ";
+            throw new ApiException(status, prefix + what + " " + UpstreamErrors.refusal("AI CAM", e).suffix());
+        } catch (Exception e) {
+            throw unreachable(what, e);
+        }
+        try {
+            return raw == null || raw.isBlank() ? Map.of() : json.readValue(raw, Object.class);
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "AI CAM returned an unreadable answer to '"
+                    + what + "': " + UpstreamErrors.reason("AI CAM", e));
+        }
     }
 
     /** Best-effort cancel; returns whether the module accepted it. Never throws. */

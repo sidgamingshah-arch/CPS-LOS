@@ -20,4 +20,8 @@ import java.util.Map;
 public class AiCamProperties {
     private Map<String, String> segmentMap = new LinkedHashMap<>();
     private Map<String, String> productMap = new LinkedHashMap<>();
+    /** Theme A1: CPS industry / sub-industry / sector code -> AI CAM industry code (unmapped = sent empty). */
+    private Map<String, String> industryMap = new LinkedHashMap<>();
+    /** Theme A2: origination document class -> AI CAM document type the module case is tagged with. */
+    private Map<String, String> doctypeMap = new LinkedHashMap<>();
 }

@@ -78,6 +78,31 @@ helix:
       TERM_LOAN: term_loan
       WORKING_CAPITAL: working_capital
       REVOLVING_CREDIT: rcf
+    # Theme A1: the counterparty's CPS industry (sub-industry, industry, then sector — the first with a mapping)
+    # -> AI CAM's industry taxonomy code. Only equivalents are mapped; a CPS code with no entry is sent EMPTY
+    # with a stated warning, never the nearest guess.
+    industry-map:
+      MANUFACTURING: manufacturing
+      REAL_ESTATE: real_estate
+      SERVICES: services
+      TRADING: trading
+      METALS_MINING: metals_mining
+      HOSPITALITY: hospitality
+      TELECOM: telecom
+      CHEMICALS: chemicals
+      TEXTILES: textiles
+      FINANCIAL_SERVICES: fi
+    # Theme A2: origination's document classification -> the AI CAM document type the module case is tagged with,
+    # so the sections that read that type are drafted from the deal's own pages. A class with no entry is sent
+    # untagged (the module's own tagger decides) and the memo says so.
+    doctype-map:
+      FINANCIAL_STATEMENT: annual_report
+      FACILITY_DOC: offer_letter
+      VALUATION_REPORT: valuation_report
+      INSURANCE_POLICY: insurance_report
+      BUREAU_REPORT: cbrb_report
+  portfolio-service:
+    base-url: ${PORTFOLIO_SERVICE_URL:http://localhost:8086}
   config-service:
     base-url: ${CONFIG_SERVICE_URL:http://localhost:8081}
   counterparty-service:

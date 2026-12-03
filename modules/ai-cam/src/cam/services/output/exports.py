@@ -134,7 +134,16 @@ def _meta_line(cam: dict) -> str:
     if cam.get("finalised_by"):
         at = (cam.get("finalised_at") or "")[:10]
         signed = f" · Signed by: {cam['finalised_by']}" + (f" on {at}" if at else "")
-    return (f"Template: {cam.get('template_key', '')} · Status: {cam.get('status', '')}{signed} · "
+    # WHICH TEXT and WHICH FORMAT (CPS Theme A6): the memo's own version, so two
+    # exports of one memo can be told apart by the page alone, and the version of
+    # the template it was drafted under. A memo from before either was recorded
+    # says so, never a guessed number.
+    tv = cam.get("template_version")
+    template = f"{cam.get('template_key', '')} v{tv}" if isinstance(tv, int) \
+        else f"{cam.get('template_key', '')} [template version not recorded]"
+    mv = cam.get("memo_version")
+    memo = f" · Memo version: v{mv}" if isinstance(mv, int) else ""
+    return (f"Template: {template}{memo} · Status: {cam.get('status', '')}{signed} · "
             f"Generated: {iso(utcnow())} · Run: {cam.get('run_id', '')} · "
             f"Drafted by: {model}")
 

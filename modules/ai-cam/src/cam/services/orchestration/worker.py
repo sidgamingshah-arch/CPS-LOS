@@ -21,6 +21,7 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import defer
 
 from cam.common import audit, external_queries, limits, mail, structure
+from cam.common import citations as cite_mod
 from cam.common import grounding as G
 from cam.common import peers as peer_rules
 from cam.common.correlation import set_correlation_id
@@ -1711,6 +1712,10 @@ class _Grounding:
     budget: int
     query: G.Query
     meta: dict = field(default_factory=dict)
+    # CPS Theme A2: the documents this section was drafted from, with their text
+    # and page maps, for locating each fact's quote (citations.anchor_facts).
+    # The worker's own record: popped with the plan, never sent to genai.
+    anchor_docs: list[dict] = field(default_factory=list)
 
 
 def _reading_note(it: "G.Item", ip: "G.ItemPlan") -> dict:
@@ -2107,10 +2112,18 @@ def _grounding_for(run, job, *, allow_wait: bool, section: dict, prompt_payload:
 
     rac_text = next((G.item_text(it, ip) for it, ip in zip(items, plan.items)
                      if it.kind == "rac"), "")
+    anchor_docs = [{"doc_id": it.key, "label": it.label,
+                    "filename": (refs.get(it.key) or {}).get("filename", "") or "",
+                    "kind": "document", "text": it.text or "",
+                    "page_map": list(it.page_map or [])}
+                   for it in doc_items if (it.text or "").strip()]
+    if cps.get("text"):
+        anchor_docs.insert(0, {"doc_id": "", "label": _cps_label(cps), "filename": "",
+                               "kind": "cps", "text": cps["text"], "page_map": []})
     return _Grounding(docs=docs, rac_text=rac_text, facts=plan.facts,
                       facts_left_out=plan.facts_left_out, source_numbers=sorted(numbers),
                       sources=sources, records=records, grounding_empty=grounding_empty,
-                      needs=needs, budget=budget, query=query,
+                      needs=needs, budget=budget, query=query, anchor_docs=anchor_docs,
                       meta={"budget_chars": budget, "max_facts": max_facts,
                             "facts_from_reading": len(plan.facts),
                             **({"files_offered": len(files)} if files else {}),
@@ -2274,12 +2287,14 @@ def _section_payload(run: Run, job: SectionJob, *, allow_wait: bool = False,
         "grounding_query": {"weights": dict(plan.query.weights),
                             "words": list(plan.query.words)},
         "needs": plan.needs,
+        "anchor_docs": plan.anchor_docs,
     }
 
 
 # The plan's record in a section payload: the worker's, never sent to genai.
 _PLAN_KEYS = ("grounding_empty", "sources", "rac_text", "reading_facts", "facts_left_out",
-              "grounding_records", "grounding_meta", "grounding_query", "needs")
+              "grounding_records", "grounding_meta", "grounding_query", "needs",
+              "anchor_docs")
 
 
 def _pop_plan(base: dict) -> dict:
@@ -2840,6 +2855,11 @@ def _run_agent_pipeline(run: Run, job: SectionJob, trace: list[dict] | None = No
         # model, read from the drafting call that produced it
         jg = {**jg, "cps": {"drafted_offline": bool(generated.get("offline")),
                             "model": generated.get("model", "")}}
+
+    # CPS Theme A2: each fact located in the document it was taken from, so a
+    # citation can open that document at the page (and paragraph) its quote is
+    # on. Deterministic, and a fact whose quote is not found stays unanchored.
+    facts = cite_mod.anchor_facts(facts, plan.get("anchor_docs") or [])
 
     return {"content": content, "facts": facts, "checks": checks, "trace": trace,
             # The contract this section was drafted under, RETURNED rather than
@@ -5191,6 +5211,10 @@ def _maybe_finalize(run_id: str) -> None:
                 # what wrote it, so an export can name its model without asking
                 # this service — a memo is read and signed long after the run
                 "model_identity": run.model_identity or "",
+                # the template version the run resolved, printed on every export
+                # (CPS Theme A6)
+                **({"template_version": (run.master_versions or {}).get("template")}
+                   if isinstance((run.master_versions or {}).get("template"), int) else {}),
                 # the deal's own facts, so the assistant that later edits this memo
                 # resolves the bank's standing rules against what drafted it
                 "placeholders": run_placeholders(run, run.resolution or {}),

@@ -41,7 +41,7 @@ from cam.common.retention import install_periodic_sweep
 
 from . import (analytics, auditcheck, findings, promptdemand, resolver, retention, trail,
                worker)
-from cam.common.citations import citation_summary
+from cam.common.citations import anchor_citations, citation_summary
 
 from .models import Base, Notification, Run, SectionJob
 
@@ -1113,8 +1113,13 @@ def create_run(body: RunCreate, request: Request,
     # the way into the memo's gap trailer.
     unreadable = _unreadable_tags(documents, scans=scans)
     if missing and not body.proceed_with_gaps:
+        # The refusal NAMES what is missing (CPS Theme A4), so a caller can ask for
+        # each document rather than guess: `missing` the required types not on the
+        # case, `unreadable` those present on a file nothing could be read from.
         raise ApiError(409, "conflict",
-                       "required documents are missing; set proceed_with_gaps to continue",)
+                       "required documents are missing; set proceed_with_gaps to continue",
+                       {"missing": sorted(c for c in missing if c not in unreadable),
+                        "unreadable": sorted(c for c in missing if c in unreadable)})
     gaps = [{"doctype_code": code,
              "kind": "unreadable" if code in unreadable else "missing",
              "reason": (f"present but unreadable — no text could be extracted from "
@@ -2017,7 +2022,11 @@ def section_evidence(run_id: str, section_code: str,
                 # before it was pinned — a caller must report "not assessed" for
                 # those rather than an unearned pass over an empty contract.
                 "structure_contract": job.structure_contract or {},
-                "citations": job.citations or [],
+                # each citation with the ANCHORS of the facts it rests on: the
+                # document, page and paragraph its quote was located at when the
+                # block was drafted (CPS Theme A2). Empty for a figure whose facts
+                # were not located, and for blocks drafted before anchoring.
+                "citations": anchor_citations(job.citations or [], job.facts or []),
                 "summary": citation_summary(job.citations or []),
                 "untraceable": job.untraceable or [],
                 "input_documents": job.input_docs or [],

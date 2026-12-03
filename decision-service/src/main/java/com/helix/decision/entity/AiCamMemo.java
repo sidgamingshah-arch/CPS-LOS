@@ -125,4 +125,52 @@ public class AiCamMemo {
     private String closedBy;
 
     private Instant closedAt;
+
+    // ---- Theme A (V99.7.80). NULL on a memo requested before this release.
+
+    /** The request type sent to AI CAM (its review_type code), or null when none was known. */
+    @Column(length = 40)
+    private String requestType;
+
+    /** STATED (a named person chose it) | DERIVED_* (from origination data) | NOT_DERIVABLE. */
+    @Column(length = 40)
+    private String requestTypeBasis;
+
+    /** etb | ntb as sent, or null when CPS did not know it. */
+    @Column(length = 20)
+    private String relationship;
+
+    /** The AI CAM industry code sent, or null when the CPS industry had no mapping. */
+    @Column(length = 64)
+    private String industryCode;
+
+    /** How request type, relationship and industry were derived: the facts read and what each said (JSON). */
+    @Lob
+    @Column(length = 20000)
+    private String derivation;
+
+    private Integer templateVersion;
+
+    /** REQUEST_TYPE | GENERAL_* (AI CAM's own selection basis) | STATED (a template key was named). */
+    @Column(length = 40)
+    private String templateBasis;
+
+    /** The deal's documents sent to the module case (JSON list), each with its module document id. */
+    @Lob
+    @Column(length = 40000)
+    private String documentsJson;
+
+    /** Whether the run was started with disclosed gaps — false by default (governed). */
+    private Boolean proceedWithGaps;
+
+    @Column(length = 120)
+    private String gapsAcknowledgedBy;
+
+    @Column(length = 2000)
+    private String gapsReason;
+
+    /** The missing-information prompts (JSON): documents the module required, facts written [not provided]. */
+    @Lob
+    @Column(length = 40000)
+    private String missingInformation;
 }

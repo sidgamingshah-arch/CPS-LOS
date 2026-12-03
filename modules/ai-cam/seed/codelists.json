@@ -392,7 +392,7 @@
   },
   {
     "name": "review_type",
-    "description": "Nature of the credit application (drives the format's conditional guidance)",
+    "description": "Nature of the credit application (drives the format's conditional guidance and, where a published template names it, which template drafts the memo)",
     "entries": [
       {
         "code": "ntb",
@@ -413,6 +413,22 @@
       {
         "code": "ad_hoc",
         "label": "Ad-hoc / one-off"
+      },
+      {
+        "code": "renewal",
+        "label": "Renewal — existing limits renewed on the same terms"
+      },
+      {
+        "code": "renewal_with_enhancement",
+        "label": "Renewal with enhancement — renewal plus new money or changed terms"
+      },
+      {
+        "code": "concession",
+        "label": "Concession — pricing or terms concession on an existing facility"
+      },
+      {
+        "code": "short_note",
+        "label": "Short note — one-page credit note"
       }
     ]
   },

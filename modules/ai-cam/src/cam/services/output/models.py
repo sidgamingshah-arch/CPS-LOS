@@ -62,11 +62,17 @@ class Cam(Base):
     # (D-15) without asking orchestration. NULL on a memo drafted without one,
     # or before the column existed. Never in `to_dict`: no memo response grows.
     knowledge_block: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # WHICH VERSION of the template drafted it (CPS Theme A6), handed over with
+    # the memo so the export's provenance line can print it without asking
+    # orchestration. NULL on a memo created before the column existed, and the
+    # export then says the version was not recorded rather than inventing one.
+    template_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     def to_dict(self) -> dict:
         return {
             "id": self.id, "case_id": self.case_id, "run_id": self.run_id,
             "title": self.title, "template_key": self.template_key, "status": self.status,
+            "template_version": self.template_version,
             "model_identity": self.model_identity or "",
             "created_by": self.created_by, "created_at": iso(self.created_at),
             "finalised_by": self.finalised_by, "finalised_at": iso(self.finalised_at),
@@ -171,6 +177,12 @@ class SectionVersion(Base):
     # hop per save would be absurd — and on a generated one, whose verdicts live
     # on the run's job where the pipeline recorded them.
     verification: Mapped[dict] = mapped_column(JSON, default=dict)
+    # WHY a person wrote this version (CPS Theme A3): the reason a caller gives
+    # with a manual edit. CPS requires one on every edit it makes on a person's
+    # behalf, so the redline it shows can say why each change was made. Empty on
+    # a generated version and on an edit made without a reason (the module's own
+    # editor does not ask for one).
+    reason: Mapped[str] = mapped_column(Text, default="")
 
     def to_dict(self) -> dict:
         """Contract ``SectionVersion`` meta shape (no content)."""
@@ -182,6 +194,7 @@ class SectionVersion(Base):
             # typed over an editing session — the drawer reads the pair as a span
             "updated_at": iso(self.updated_at or self.created_at),
             "verification": self.verification or {},
+            "reason": self.reason or "",
         }
 
 

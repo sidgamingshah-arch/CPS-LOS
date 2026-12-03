@@ -86,8 +86,10 @@ def startup() -> None:
                                     "model_identity": "VARCHAR(128)",
                                     "supersedes": "VARCHAR(36)",
                                     "placeholders": "TEXT",
-                                    "knowledge_block": "TEXT"})
+                                    "knowledge_block": "TEXT",
+                                    "template_version": "INTEGER"})
     ensure_columns(engine, "section_versions", {"updated_at": "TIMESTAMP",
+                                                "reason": "TEXT",
                                                 "created_by_client": "VARCHAR(64)",
                                                 "verification": "TEXT"})
     ensure_columns(engine, "suggestions", {
@@ -600,6 +602,9 @@ class CamCreate(BaseModel):
     # the knowledge-base block the run froze (ADR-0048), so the memo's chat
     # sends the same one. No length limit (D-15); empty when there was none.
     knowledge_block: str = ""
+    # the version of the template the run resolved (CPS Theme A6), printed on
+    # every export. Optional: an older orchestration build sends none.
+    template_version: int | None = None
 
 
 class SectionEdit(BaseModel):
@@ -609,6 +614,11 @@ class SectionEdit(BaseModel):
     # WHICH TAB is saving. Optional, so a caller written before this keeps
     # working; an editing session then extends on the author alone, as it did.
     client_id: str = ""
+    # WHY the person made this edit (CPS Theme A3). Optional here, so the
+    # module's own editor is unchanged; CPS sends one on every edit. An edit
+    # with a reason always APPENDS a version (it never joins an editing session),
+    # so each reason stays attached to exactly the text it explains.
+    reason: str = Field(default="", max_length=2000)
 
 
 class RegenerationInput(BaseModel):
@@ -738,6 +748,13 @@ def _cam_json(db, cam: Cam) -> dict:
         head = _head_version(db, section)
         out["sections"].append(
             section.to_dict(content=head.content if head else "", head=head))
+    # THE MEMO'S VERSION (CPS Theme A6): 1 as drafted, and one more for every
+    # version any section gained after its first, an edit, a restore or a
+    # regeneration alike. Derived from the version rows, never stored, so it
+    # cannot disagree with the history it counts; two exports carrying the same
+    # number carry the same text.
+    out["memo_version"] = 1 + sum(max(0, int(s.get("current_version_no") or 1) - 1)
+                                  for s in out["sections"])
     return out
 
 
@@ -826,7 +843,8 @@ def create_cam(body: CamCreate, principal: Principal = Depends(require_service))
                   model_identity=body.model_identity,
                   supersedes=superseded.id if superseded else None,
                   placeholders=dict(body.placeholders or {}),
-                  knowledge_block=body.knowledge_block or None)
+                  knowledge_block=body.knowledge_block or None,
+                  template_version=body.template_version)
         db.add(cam)
         db.flush()  # populate cam.id before wiring sections
         for spec in body.sections:
@@ -1531,7 +1549,9 @@ def edit_section(cam_id: str, section_id: str, body: SectionEdit,
                 f"!= current v{section.current_version_no})")
 
         head = _head_version(db, section)
-        if _session_is_open(head, principal.username, body.version_name, body.client_id):
+        reason = (body.reason or "").strip()
+        if not reason and _session_is_open(head, principal.username, body.version_name,
+                                           body.client_id):
             # Inside an editing session: extend it rather than mint a version per
             # keystroke-save. The session's own span grows; nothing before it is
             # touched.
@@ -1543,13 +1563,15 @@ def edit_section(cam_id: str, section_id: str, body: SectionEdit,
             version = _append_version(db, section, content=body.content, source="manual",
                                       created_by=principal.username, name=body.version_name,
                                       created_by_client=body.client_id)
+            version.reason = reason
         db.commit()
         audit.emit(settings, action="cam.section_edited", entity_type="cam_section",
                    entity_id=section.id, principal=principal, case_id=cam.case_id,
                    run_id=cam.run_id, cam_id=cam.id,
                    detail={"section_code": section.section_code,
                            "version_no": version.version_no,
-                           "named": body.version_name is not None})
+                           "named": body.version_name is not None,
+                           **({"reason": reason} if reason else {})})
         return {**version.to_dict(), "content": version.content}
 
 

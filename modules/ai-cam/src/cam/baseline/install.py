@@ -237,6 +237,59 @@ def _install_one(db: Session, mtype: str, key: str, payload: dict, validate) -> 
     return True
 
 
+def _upgrade_codelist(db: Session, key: str, payload: dict, validate) -> bool:
+    """Add a later release's NEW entries to a shipped code list nobody has edited.
+
+    The one exception to "installed once, never again", and a narrow one. A code
+    list the bank still runs on exactly as shipped — its in-force version is a
+    baseline version (`provenance.baseline`) and is the latest version of the
+    item — gains the entries this release adds, as a further baseline version.
+    Nothing is removed, relabelled or reordered: every entry already published
+    is kept as it stands, and the new ones are appended after it. A list the
+    bank has made its own (any later version, a draft in review, a retirement)
+    is left alone forever, exactly as before; there an administrator adds the
+    codes through maker-checker if the bank wants them.
+
+    Why at all: without it a request type added by a release (CPS Theme A1:
+    renewal, concession, short note) never reaches an install that came up on
+    an earlier release, and a format naming it could not be published there.
+    Returns True when a version was added.
+    """
+    item = eng.get_item(db, "codelist", key)
+    if item is None:
+        return False
+    versions = eng.versions_of(db, item)
+    if not versions:
+        return False
+    latest = max(versions, key=lambda v: v.version_no)
+    if latest.status != "published" or not (latest.provenance or {}).get("baseline") \
+            or latest.retire_requested_by:
+        return False
+    published = list((latest.payload or {}).get("entries") or [])
+    have = {e.get("code") for e in published}
+    added = [e for e in payload.get("entries") or [] if e.get("code") not in have]
+    if not added:
+        return False
+    order = max([int(e.get("order") or 0) for e in published] or [0])
+    entries = [dict(e) for e in published]
+    for e in added:
+        order += 1
+        entries.append({**e, "order": order})
+    new_payload = {**(latest.payload or {}), "entries": entries}
+    now = utcnow()
+    latest.status = "retired"
+    db.add(MasterVersion(
+        id=new_id(), item_id=item.id, version_no=latest.version_no + 1, status="published",
+        payload=validate(db, "codelist", key, new_payload),
+        change_note=(CHANGE_NOTE + " Added by a later release: "
+                     + ", ".join(e["code"] for e in added) + "."),
+        created_by=BASELINE_PRINCIPAL, created_at=now, approved_at=now, effective_from=now,
+        provenance={"baseline": {"installed_at": now.isoformat(), "source": "product",
+                                 "upgraded_from": latest.version_no,
+                                 "added": [e["code"] for e in added]}}))
+    return True
+
+
 def _audit_install(settings, tally: dict[str, int]) -> None:
     """One event, not 167.
 
@@ -279,6 +332,7 @@ def install_baseline(session_factory, validate, settings=None) -> dict[str, int]
     logs nothing, so a restart is silent.
     """
     tally = {"installed": 0, "existing": 0, "failed": 0}
+    upgraded = 0
     for mtype, key, payload in baseline_masters():
         # One transaction per master: a payload that fails validation is skipped
         # with its key named, and the rest still install. All-or-nothing would
@@ -290,15 +344,24 @@ def install_baseline(session_factory, validate, settings=None) -> dict[str, int]
                     tally["installed"] += 1
                 else:
                     tally["existing"] += 1
+                    if mtype == "codelist" and _upgrade_codelist(db, key, payload, validate):
+                        db.commit()
+                        upgraded += 1
+                        log.info("product baseline: code list '%s' gained this release's "
+                                 "new entries (it was still as shipped)", key)
         except Exception as exc:
             tally["failed"] += 1
             log.warning("baseline master not installed: %s '%s' (%s: %s)",
                         mtype, key, type(exc).__name__, exc)
+    if upgraded:
+        # only on a start that upgraded something, so an ordinary restart's
+        # tally is unchanged
+        tally["upgraded"] = upgraded
     if tally["installed"]:
         log.info("product baseline installed: %(installed)d master(s) created, "
                  "%(existing)d already present, %(failed)d failed", tally)
     elif tally["failed"]:
         log.warning("product baseline: %(failed)d master(s) failed to install", tally)
-    if settings is not None and (tally["installed"] or tally["failed"]):
+    if settings is not None and (tally["installed"] or tally["failed"] or upgraded):
         _audit_install(settings, tally)
     return tally
