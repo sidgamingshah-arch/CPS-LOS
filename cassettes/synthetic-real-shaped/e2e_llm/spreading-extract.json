@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "spreading-extract",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:15.742979177Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "425bcc2f1cee77fd0a46f5b3a865a7d278933a55d1b492e3d4ff2b436b0f4b7c",
+    "shapeKey" : "b1394f9a1184a8e0b7fe3026fe6f7a5e8d8e3c984cb58e1ddfebe2e4c674ebb6",
+    "system" : "You are an ADVISORY financial-spreading assistant. From the described source financial lines, suggest the candidate canonical line items and their values as a flat JSON object of lineKey -> value. This is a SUGGESTION only: the analyst-entered spread and every deterministic ratio remain authoritative and are never replaced by your output. Reuse the supplied figures verbatim and never invent values. Return ONLY a JSON object. capability=spreading-extract",
+    "user" : "Application: <HLX#1>\nPeriod: FY2024\nCurrency: INR\nSource lines:\nREVENUE=5.0E9\nCOGS=3.2E9\nOPERATING_EXPENSES=9.0E8\nDEPRECIATION=2.0E8\nINTEREST_EXPENSE=1.5E8\nTAX=1.2E8\nTOTAL_ASSETS=6.0E9\nCURRENT_ASSETS=2.5E9\nCASH=6.0E8\nCURRENT_LIABILITIES=1.5E9\nSHORT_TERM_DEBT=5.0E8\nLONG_TERM_DEBT=1.2E9\nCURRENT_PORTION_LTD=2.0E8\nNET_WORTH=2.8E9\nCFO=7.0E8\n",
+    "text" : "Here is the extracted data as JSON:\n\n```json\n{\n  \"REVENUE\": 5000000000,\n  \"COGS\": 3200000000,\n  \"mock_llm_candidate\": \"MOCKLLM spreading-extract candidate line\"\n}\n```",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:15.742979177Z"
+  } ]
+}

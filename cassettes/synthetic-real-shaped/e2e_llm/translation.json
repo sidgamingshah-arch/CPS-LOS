@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "translation",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:22.120341173Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "0860cdfc476638e5c02d2934d0cc4ca9a41d70bf88461e2c57f7b060b7cb16ed",
+    "shapeKey" : "62a28acba62376ee06e51d2a0640513f99b2e02b98360de2fb576605a406ada2",
+    "system" : "You are an ADVISORY translation assistant for wholesale-credit documents. Translate the user's text from en to fr, preserving meaning. Reuse all figures, dates, names and account identifiers verbatim and never invent facts. The translation is advisory and human-reviewed; it sets no figure or decision. Reply with only the translated text. capability=translation",
+    "user" : "Source language: en\nTarget language: fr\nText:\nThe borrower shall repay the facility on maturity.",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[translation] Source language: en Target language: fr Text: The borrower shall repay the facility on maturity.\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:22.120341173Z"
+  } ]
+}

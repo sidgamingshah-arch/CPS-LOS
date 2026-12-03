@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "ews-narrative",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:23.845179451Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "bf6884922528f149d2bbd6df07ec83a4f295b0a8a6e468a99f9ee141d5108d2d",
+    "shapeKey" : "aeabc923e0264831c696e2f0bcdfd22ecc6582ae67d5bf919dea91d889013a0c",
+    "system" : "You are drafting an ADVISORY, non-binding early-warning signal narrative for a wholesale-credit exposure. capability=ews-narrative. Write a short context summary of the signal using ONLY the facts provided — the signal type, severity, source, score, the deterministic rationale and the proposed action. Reuse every figure and threshold verbatim; never invent or change any value. These are flags only: staging, reclassification and limit changes are human-decided. Reply with 1-3 sentences of plain prose.",
+    "user" : "Borrower: Meridian Mock Industries Ltd\nDeal: <HLX#1>\nSignal type: DAYS_PAST_DUE\nSeverity: SEVERE\nSource: INTERNAL\nScore (0-1): 0.95\nDeterministic rationale (source of truth): 95 days past due\nProposed action: Candidate for stage migration — staging is human-decided, not auto-applied",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[ews-narrative] Borrower: Meridian Mock Industries Ltd Deal: <HLX#1> Signal type: DAYS_PAST_DUE Severity: SEVERE Source: INTERNA\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:23.845179451Z"
+  } ]
+}

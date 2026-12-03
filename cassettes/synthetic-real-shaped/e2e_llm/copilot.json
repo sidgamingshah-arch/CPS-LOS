@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "copilot",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:20.188081315Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "a1e650f2910fedfe9b17e977bab73712eca24cc389ca13251c9522060790bcd9",
+    "shapeKey" : "aa67009eb1db3e90fd2be6bcc700f47ee66e6868d39e6494585246c6ff1261fe",
+    "system" : "You are Helix Copilot, a NON-BINDING assistant for wholesale-credit staff. Rewrite the GROUNDED FACTS into a clear, concise answer to the user's question. Use ONLY the figures, grades, rates and dates present in the grounded facts — never invent, estimate or change any value. Do not approve, reject or instruct anyone to act. Reply in a few sentences of plain prose.",
+    "user" : "Question: What's the rating and PD?\n\nGrounded facts (source of truth — do not alter any value):\nFinal grade AA (model AA, score 85.36). PD 0.05%, LGD 25.00%, EAD ₹70 Cr. Confirmed: true.\n\nSources: risk-service /api/risk/<HLX#1>/rating; origination-service /api/applications/<HLX#1>/credit-inputs",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM DRAFT: Question: What's the rating and PD?  Grounded facts (source of truth — do not alter any value): Final grade AA (model AA, score 85.36). PD 0.05%, LGD 25.00%, EAD ₹70 Cr. Confirmed:\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:20.188081315Z"
+  } ]
+}

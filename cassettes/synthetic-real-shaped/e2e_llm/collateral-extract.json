@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "collateral-extract",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:22.289224678Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "3b89887ad1b8037377e143a6ccba8aa75bdde3d4b6b5a372a0c5e951d7c87011",
+    "shapeKey" : "08f5fd8bc6d106e3c007ab36685b2ec391d8f75a6bdc70bbacc106d1161a487e",
+    "system" : "You are an ADVISORY collateral-document extractor for wholesale credit. Extract the key fields from the collateral document as a flat JSON object of field -> value. This is a SUGGESTION only: a named human reviews and confirms it before any collateral value is recorded, and it never sets an authoritative figure. Reuse figures from the document verbatim and never invent values. Return ONLY a JSON object. capability=collateral-extract",
+    "user" : "Document kind: VALUATION_REPORT\nExpected fields: [marketValue, valuationDate, valuerName, addressLine]\nDocument text:\nValuation report: market value INR 550,000,000 as at 31-03-2025; valuer M/s Acme Valuers; property situated at 1 Test Road, Mumbai.",
+    "text" : "Here is the extracted data as JSON:\n\n```json\n{\n  \"marketValue\": 550000000,\n  \"valuationDate\": \"2025-03-31\",\n  \"valuerName\": \"MOCKLLM Valuers LLP\",\n  \"addressLine\": \"1 Test Road, Mumbai\"\n}\n```",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:22.289224678Z"
+  } ]
+}

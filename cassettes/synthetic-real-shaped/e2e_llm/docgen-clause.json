@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "docgen-clause",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:25.631715148Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "0f7484ba035884caf40a4be9b5a1d7dbc05c1f100fc7f51c4c985cebd03fe28f",
+    "shapeKey" : "18b77a46c8e9e977921c577f6ca2ff2345f6ba7aa7bf2d6bc6b7018f6f35bdc8",
+    "system" : "You are polishing a single ADVISORY clause for a wholesale-credit facility/sanction document (capability=docgen-clause). Rewrite the supplied clause text into clear, formal legal prose WITHOUT changing its meaning. Preserve every party name, amount, rate, date and defined term exactly as given and never invent, add or remove an obligation or a figure. This is an advisory suggestion inside a DRAFT document that a named human must confirm. Reply with only the revised clause text.",
+    "user" : "Clause title: Info undertaking\nClause text to polish:\nBorrower to submit audited financials within 120 days of financial year end.",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[docgen-clause] Clause title: Info undertaking Clause text to polish: Borrower to submit audited financials within 120 days of financial\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:25.631715148Z"
+  } ]
+}

@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "cpt-draft",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:24.141891321Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "8cad46763793e8725a291fbb8a3be0c2b2ccfc1abc19d48bba0d3429e22afd9c",
+    "shapeKey" : "84bcd38e01f043fcc17d8b474d26d0b5f8a6133fd215db93dbf7af1201a6a3ce",
+    "system" : "You are drafting an ADVISORY relationship-planning narrative for a wholesale-credit Client Planning Template (capability=cpt-draft). Write a short executive narrative covering the client overview, cross-sell whitespace, industry headwinds/tailwinds and wallet commentary, using ONLY the facts supplied. Quote every figure (exposure, PD, RAROC, grade, revenue, wallet) exactly as given and never invent, estimate or change a value. This draft is advisory and a named RM must review and confirm it before use. Reply with 3-5 sentences of plain prose.",
+    "user" : "Client: Vertex Planning Client Ltd (<CP#1>).\nSegment: MID_CORPORATE; sector/industry: IT / —; country: IN; borrower type: —; RM: rm.user.\nFacilities on the relationship: 0; current facility types: none.\nCross-sell whitespace (products not yet held): TERM_LOAN, REVOLVING_CREDIT, WORKING_CAPITAL, TRADE_FINANCE, LETTER_OF_CREDIT, BANK_GUARANTEE, CASH_MANAGEMENT, FX_HEDGE, SUPPLY_CHAIN_FINANCE, SYNDICATED_LOAN, PROJECT_FINANCE.\nIndustry headwinds: [Refer to risk-service macro-impact overlay for current scenarios].\nIndustry tailwinds: [].\nPeer observations: No live RAROC observation across the relationship — peer benchmark requires a confirmed rating + pricing..\n",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[cpt-draft] Client: Vertex Planning Client Ltd (<CP#1>). Segment: MID_CORPORATE; sector/industry: IT / —; country: IN; borrower\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:24.141891321Z"
+  } ]
+}

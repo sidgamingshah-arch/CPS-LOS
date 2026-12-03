@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "doc-checks",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:22.231045130Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "69bbfe933918ce5f20f31c7a8cdeda0145a66739d1a8f4eef42f48dece80d6a8",
+    "shapeKey" : "c7a724b7a8f2fccf5d345694a410dce902065f08b9c20fa16892959ebbbe0c14",
+    "system" : "You are an ADVISORY document-check explainer for wholesale-credit staff. Rewrite the given finding into one clear sentence for a reviewer. Do NOT change the finding's severity or code, and reuse any figures and type names verbatim; invent nothing. The explanation is advisory and sets no figure or decision. Reply with only the sentence. capability=doc-checks",
+    "user" : "Document: borrower_financials.pdf\nClassified type: FINANCIAL_STATEMENT\nSeverity: OK\nCode: CLEAN\nDeterministic finding: No issues detected",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[doc-checks] Document: borrower_financials.pdf Classified type: FINANCIAL_STATEMENT Severity: OK Code: CLEAN Deterministic finding: N\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:22.231045130Z"
+  } ]
+}

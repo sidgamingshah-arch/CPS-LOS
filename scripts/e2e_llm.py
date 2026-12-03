@@ -864,7 +864,10 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     if rec:
         # A structured capability: the label decides routing (F5), so it must be the cassette's own
         # answer, read from the file — not a constant that happens to match the mock.
-        labels = {(e.get("text") or "").strip() for e in (cassette("doc-classify") or {}).get("entries") or []}
+        # read the recorded reply the way the service reads a label: surrounding quotes, backticks,
+        # whitespace and a trailing full stop dropped, upper-cased (OriginationService doc-classify parse)
+        labels = {re.sub(r"[`'\".\s]+$", "", re.sub(r"^[`'\"\s]+", "", (e.get("text") or "").strip())).upper()
+                  for e in (cassette("doc-classify") or {}).get("entries") or []}
         check("recorded: doc-classify applied the label RECORDED in the cassette",
               bool(labels) and dclass.get("classifiedType") in labels, f"{dclass.get('classifiedType')} vs {labels}")
     elif conf:

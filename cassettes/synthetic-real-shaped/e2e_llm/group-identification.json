@@ -1,0 +1,39 @@
+{
+  "schema" : 1,
+  "capability" : "group-identification",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:21.406598098Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "f256403589d797876e64a80b9dc3a3213685bf4d38545675405af5313fcfb500",
+    "shapeKey" : "6e4ec0156be255f5186656ac36399954e54b076307f88b7881d411d0df762aaa",
+    "system" : "You are drafting an ADVISORY one-sentence rationale for a suggested borrower-group link in a wholesale-credit onboarding workflow. capability=group-identification. In ONE plain-prose sentence, summarise WHY this sibling counterparty is a candidate, using ONLY the similarity signals and score supplied. Reuse the similarity score and every signal value verbatim — never invent or change a value, and never add or drop a candidate. This is a suggestion only: a named human still tags the group.",
+    "user" : "Candidate sibling counterparty: Helix Alpha Holdings Ltd (<CP#1>)\nSimilarity score (0..1 — do not change): 1.000\nComputed signals (source of truth): name-token overlap=1.0; registration-prefix=U2710; shared country=IN; shared sector=STEEL; shared RM=rm.user",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[group-identification] Candidate sibling counterparty: Helix Alpha Holdings Ltd (<CP#1>) Similarity score (0..1 — do not change): 1.000 Co\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:21.406598098Z"
+  }, {
+    "key" : "b2b7ac42781ee0d92ac99b18457f574489f3a8990a49fcec55a83caa12564128",
+    "shapeKey" : "3229b28ef6d6ebfb0ee8377a28a6a53c4b3ae811407ac4031f6c94fa38b51102",
+    "system" : "You are drafting an ADVISORY one-sentence rationale for a suggested borrower-group link in a wholesale-credit onboarding workflow. capability=group-identification. In ONE plain-prose sentence, summarise WHY this sibling counterparty is a candidate, using ONLY the similarity signals and score supplied. Reuse the similarity score and every signal value verbatim — never invent or change a value, and never add or drop a candidate. This is a suggestion only: a named human still tags the group.",
+    "user" : "Candidate sibling counterparty: Helix Alpha Steel Ltd (<CP#1>)\nSimilarity score (0..1 — do not change): 0.817\nComputed signals (source of truth): name-token overlap=0.67; registration-prefix=U2710; shared country=IN; shared sector=STEEL; shared RM=rm.user",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[group-identification] Candidate sibling counterparty: Helix Alpha Steel Ltd (<CP#1>) Similarity score (0..1 — do not change): 0.817 Compu\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:21.429301686Z"
+  } ]
+}

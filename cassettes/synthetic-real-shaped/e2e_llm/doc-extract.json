@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "doc-extract",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:18.394048381Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "fd56c7bb9ca0dbb3d492bd3a4dc0b13ab25e3f2adc34f38e9a11c37fc047a4e0",
+    "shapeKey" : "ef61525e819b93d4f6f64c298b49f4da6be0198a1c2980e6301e6cffbcd8c158",
+    "system" : "You are an ADVISORY document-intelligence extractor for wholesale-credit documents. Extract the key fields from the document as a flat JSON object of field -> value. This is a SUGGESTION only: a named human will review and confirm it, and it is NEVER written directly into any financial figure. Extract only what the text actually states; do not invent values. Return ONLY a JSON object.",
+    "user" : "Document type: FINANCIAL_STATEMENT\nFile name: Meridian_FY2025_statement.txt\nDetected language: en\nExpected fields (hint): [revenue, net_worth, reporting_period]\n\nDocument text follows:\nAudited Financial Statements FY2025\nRevenue from operations: INR 5,000,000,000\nNet worth: INR 2,800,000,000\n",
+    "text" : "Here is the extracted data as JSON:\n\n```json\n{\n  \"mock_llm_field\": \"EXTRACTED-BY-MOCK-LLM\",\n  \"borrower\": \"Meridian Mock Industries Ltd\",\n  \"reporting_period\": \"FY2025\"\n}\n```",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:18.394048381Z"
+  } ]
+}

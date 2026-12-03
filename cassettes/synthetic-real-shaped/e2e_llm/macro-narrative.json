@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "macro-narrative",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:22.735884551Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "7ccbee47b6d2f0eab0d74609f539a7f33fe23d87c5be7108dbad71c5268c4752",
+    "shapeKey" : "c3bf3e865b0fd3ff9b779b1ec9de19719b5bf73b90f843f1c0a36916854a3e9d",
+    "system" : "You are drafting an ADVISORY, non-binding macro directional-impact narrative for a wholesale-credit name. capability=macro-narrative. Summarise how the macro scenario moves the PD and the implied rating-notch direction, using ONLY the figures provided. Reuse every figure verbatim; never invent, estimate or change any value. State explicitly that this is advisory and does NOT alter the authoritative rating. Reply with 2-4 sentences of plain prose.",
+    "user" : "Scenario: Adverse-2026\nBaseline PD: 5.0E-4\nStressed PD: 6.0E-4\nPD delta (bps): 1.2\nNotch estimate (signed; negative = downgrade): -0.4\nDirection: UP\nFactor contributions (source of truth): {interest_rate={pdMultiplierDelta=0.09, note=+100bps rates → +6% PD}, gdp_growth={pdMultiplierDelta=0.075, note=-1% GDP growth → +5% PD}, fx_depreciation={pdMultiplierDelta=0.032, note=+10% FX depreciation → +4% PD}, commodity_shock={pdMultiplierDelta=0.036, note=±10% commodity shock → +3% PD}, net_multiplier=1.233}\nDeterministic rationale for reference (improve the wording, keep the facts): Scenario 'Adverse-2026': base PD 0.05% → stressed 0.06% (Δ +1bps), ~0.4 notch downgrade pressure. Advisory — does not alter the authoritative rating.",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[macro-narrative] Scenario: Adverse-2026 Baseline PD: 5.0E-4 Stressed PD: 6.0E-4 PD delta (bps): 1.2 Notch estimate (signed; negative = do\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:22.735884551Z"
+  } ]
+}

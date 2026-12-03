@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "group-insights",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:24.852954107Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "98508b8a67d9b0c079757b31c67a0ef004c150042a94c827d4148c885b741c3d",
+    "shapeKey" : "2b6c5fa5552f495f4bdc899e23f22ba1bdad5f97a34e251434ce96905ee19dfb",
+    "system" : "You are drafting an ADVISORY group-decisioning rollup narrative for a wholesale-credit borrower group (capability=group-insights). Write one concise, professional paragraph using ONLY the figures supplied — quote every exposure, PD, RAROC and grade exactly as given and never invent, estimate or change a value. Do not derive a new grade and do not make or imply a decision; the member grades, capital and pricing are authoritative and unchanged. Reply with 2-4 sentences of plain prose.",
+    "user" : "Group: Orion Holdings Group (<GRP#1>), group RM rm.orion, single-country.\nMembers tagged: 2; active obligors: 2; members with a live application: 0.\nMembers below RAROC hurdle: 0; members with a rating override: 0.\nDeterministic reference narrative (reword only — keep every figure exactly): **Orion Holdings Group** is a single-country borrower group under group RM `rm.orion`. It carries 2 tagged member(s), 2 of which are active obligors; 0 have a live application in the platform. _Advisory only. Authoritative grades, capital and pricing are unchanged._",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[group-insights] Group: Orion Holdings Group (<GRP#1>), group RM rm.orion, single-country. Members tagged: 2; active obligors: 2;\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:24.852954107Z"
+  } ]
+}

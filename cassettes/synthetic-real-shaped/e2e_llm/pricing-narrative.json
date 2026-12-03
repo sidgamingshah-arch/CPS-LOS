@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "pricing-narrative",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:22.903724683Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "318d45e8238744af839da14161c515d53b4fa2298adb629cb6aad67537f40634",
+    "shapeKey" : "1e2c0b34ec8461c6a47ac7e7ad827ada9dfde43a9adc6ab33e9f5a492f834d0d",
+    "system" : "You are drafting an ADVISORY, non-binding pricing recommendation rationale for a wholesale-credit deal. capability=pricing-narrative. Explain the recommended goal-seek path using ONLY the figures provided — the target and hurdle RAROC, the baseline rate and RAROC, and the recommended scenario's rate, fee, LGD and RAROC. Reuse every figure verbatim; never invent, estimate or change any value. State that the pricing of record is preserved and this is advisory only — a named human decides the price. Reply with 2-4 sentences of plain prose.",
+    "user" : "Deal: <HLX#1>\nTarget RAROC: 0.18\nHurdle RAROC: 0.15\nBaseline rate: 0.086008\nBaseline RAROC: 0.18\nRecommended scenario: baseline\nRecommended rate: 0.086008\nRecommended fee (bps): 0.0\nRecommended LGD after collateral: 0.25\nRecommended RAROC: 0.18\nMeets target: true",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[pricing-narrative] Deal: <HLX#1> Target RAROC: 0.18 Hurdle RAROC: 0.15 Baseline rate: 0.086008 Baseline RAROC: 0.18 Recommended sce\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:22.903724683Z"
+  } ]
+}

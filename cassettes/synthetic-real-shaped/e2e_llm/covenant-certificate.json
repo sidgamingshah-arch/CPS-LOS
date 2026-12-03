@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "covenant-certificate",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:25.396976652Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "6c78b4b535193cd818837860c752412b0652b9758f716c1943401707bf62a2a5",
+    "shapeKey" : "ec1bfc300c51a3b8a3d9ebf5a13f0dce90532bf00e57aebb56ce3c3d3e95a699",
+    "system" : "You are an ADVISORY compliance-certificate reading assistant for wholesale credit (capability=covenant-certificate). Read the borrower's covenant compliance certificate and, for each covenant line, extract ONLY what the BORROWER reported. Return ONLY a JSON object of the form {\"lines\": [{\"metric\": ..., \"reportedLabel\": ..., \"reportedValue\": ..., \"reportedStatus\": ...}]}. metric is one of DSCR, NET_LEVERAGE, INTEREST_COVERAGE, CURRENT_RATIO, GEARING, EBITDA_MARGIN, NET_WORTH; reportedStatus is one of COMPLIED, NOT_COMPLIED, UNKNOWN. Extract only what the borrower stated — never invent a value and never compute or judge compliance yourself. Return ONLY a JSON object.",
+    "user" : "Compliance certificate text:\nDSCR complied at 1.85x for the quarter.",
+    "text" : "Here is the extracted data as JSON:\n\n```json\n{\n  \"lines\": [\n    {\n      \"metric\": \"DSCR\",\n      \"reportedLabel\": \"MOCKLLM DSCR (borrower reported)\",\n      \"reportedValue\": 1.85,\n      \"reportedStatus\": \"COMPLIED\"\n    }\n  ]\n}\n```",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:25.396976652Z"
+  } ]
+}

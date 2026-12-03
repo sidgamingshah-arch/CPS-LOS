@@ -41,7 +41,10 @@ contract — that a no-model run stamps SYSTEM. Nothing proved that `advisory(tr
 when a model genuinely answers, so a regression that stamped SYSTEM *even on a real model call*
 would have passed all 137 suites. `scripts/e2e_llm.py` is the only suite in the repo that runs with
 a provider CONFIGURED; all seventeen of its advisory events are now opted into its attribution
-contract, which asserts both branches (configured → `actorType` AI, actor = the capability,
+contract (correction, 2026-12-03: seventeen of its twenty `aud()` events were; `UBO_RESOLVED`,
+`SPREAD_GENERATED` and `COLLATERAL_REVALUED` asserted llm keys only, and `DOC_EXTRACTED`,
+`COMMENTARY_DRAFTED` and `COPILOT_ASK` had no attribution check. The D5 mechanism unit opted all six
+in), which asserts both branches (configured → `actorType` AI, actor = the capability,
 `modelCall` true; `none` → SYSTEM/`engine`, `modelCall` false, capability retained).
 
 Three further gaps closed with it, each found by a refutation lens rather than by the gate:
@@ -195,13 +198,68 @@ figure invariants there, not to build the observability from scratch.
 
 What it needs: a CI lane setting `HELIX_LLM_PROVIDER` to a recorded-cassette client, the cassettes
 themselves, and the existing advisory-invariant assertions re-run under it. The assertions do not
-need rewriting; they need a second configuration to run in.
+need rewriting; they need a second configuration to run in. (Correction, from the scope
+`docs/SCOPE-D5-RECORDED-PROVIDER-LANE.md` §3: that last sentence is false. Shared-stack suites pin
+the none branch directly — `llmDrafted is False`, SYSTEM / `engine` on the 31 advisory event types,
+`generatedBy` / `extractedBy` / `assessedBy` / `summaryModel` — so those assertions must become
+lane-aware, strict per lane. And `e2e_llm` drives 22 request capabilities, not seventeen.)
 
 **Still open at `4b66b6a`.** One thing has moved: `0203208` added the third branch, configured but
 failing, to `e2e_llm` for every published `llmDrafted` flag and CPT `generatedBy`. That suite still
 runs against a mock provider. No recorded-provider lane exists. `scripts/` has no cassette client,
 and no suite in `scripts/run_regression.py` sets a recorded provider. So the 146-suite gates below
 still exercise only the `provider: none` fallback of every advisory path.
+
+**Mechanism landed, 2026-12-03 (still OPEN).** The recorded provider and its lane are built
+(`docs/SCOPE-D5-RECORDED-PROVIDER-LANE.md`, Status block, has the detail and the commands):
+
+* **helix-common `llm/`.** `provider=recorded` replays from `<dir>/<capability>.json` cassettes
+  (`CassetteLlmClient`), dispatched inside `GovernedLlmClient` so the usage ledger and the overlay stay
+  in the path. A real provider with `helix.llm.cassette.mode=record` is wrapped in a
+  `RecordingLlmClient` that writes each usable answer and returns it unchanged. Fenced:
+  `recorded` without `helix.llm.cassette.enabled=true` answers nothing. Boot-only: the LLM_CONFIG
+  master can neither select `recorded` (the overlay ignores it; the admin PUT is 400) nor move a
+  `recorded` boot off it. A replay hit is `ok(text, "recorded:<label>", 0 tokens)`, so the caller
+  takes its model branch and stamps **AI / capability, `modelCall: true`** — a replayed model call is
+  a model call — and the ledger row reads `provider=recorded`. A miss is
+  `failed("cassette-miss:<cap>:<key12>")`: fallback, SYSTEM, `configured=false`, the normalised prompt
+  in `_misses.jsonl`. No schema change. `GET /<svc>/api/governance/llm/effective` reports each
+  service's live lane (read-only, no secrets).
+* **Proven, Tier A.** `e2e_llm`'s CONFIGURED phase now records its 22 capabilities' cassettes, and a
+  third boot with `provider=recorded`, no base-url and no key replays them: every advisory path
+  takes the model branch, every deterministic output equals the provider=none baseline, the widened
+  figure tuple (grade / PD / LGD / EAD / RWA / capital / rate / RAROC / EL / DSCR — F6) is unchanged,
+  the trail says AI with `recorded:mock-llm-model`, the ledger shows every call a hit against a
+  declared manifest, and a never-recorded prompt misses (the negative control flips).
+  `e2e_llm_cassette` (new, stack-free) checks the client itself and the deployed jars.
+* **Found by it — F7.** The macro-narrative prompt embedded `Map.of(...)` contributions, whose
+  order is salted per JVM: the model was sent a differently ordered prompt on every boot. Fixed at
+  the source in risk-service (`AdvisoryRiskService.addContribution`).
+* **Found by it — F3 reproduced.** Replaying SYNTHETIC real-shaped answers (`HELIX_E2E_LLM_SHAPE=real`,
+  a findings run, not a gate): `SPREAD_GENERATED` is stamped AI with `llmDrafted` / `modelCall` true
+  although the model's fenced JSON was discarded, and `collateral-extract` discards a fenced answer
+  (honestly stamped SYSTEM). No figure moved under any shape. Not fixed: owner decision 6 of the scope.
+* **Commits.** `3f7f721` (the provider, the lane, the Tier-A proof, F7), `fdc90dc` (the lane runner's
+  own guard check). The committed `cassettes/synthetic-real-shaped/e2e_llm/` set is
+  `origin: SYNTHETIC_REAL_SHAPED`; no real-provider cassette exists.
+
+**Why it is still open.** Every cassette so far is MOCK-sourced (`origin: MOCK`, note
+`mock:e2e_llm`), so the lane proves the MECHANISM, not what a real model's output does (scope §8, §12).
+What remains:
+
+1. **The Tier-B lane run** (`run_regression.py --lane record`, then `--lane recorded`; the integrator
+   runs it on a stack booted for it). Not yet run.
+2. **U3**: the Tier-B suites' branch-dependent assertions made lane-aware through
+   `scripts/_llm_lane.py`, until which a Tier-B failure in the lane may be a pinned assertion.
+3. **U4, a real recording — D5a.** Needs the owner's choice of provider type, consent to send the
+   suites' synthetic data to it, an API key for its host (`api.openai.com`, `api.anthropic.com`, or
+   `<resource>.openai.azure.com`, or the bank's own OpenAI-compatible gateway) supplied through the
+   environment's credential store, never a file, and that host on the network allowlist. Record with
+   `HELIX_LLM_CASSETTE_ORIGIN=REAL_PROVIDER`, `HELIX_LLM_TEMPERATURE=0` and a model LABEL of the
+   owner's choosing (the recorder never writes the provider's model identifier). No agent can do this
+   without the owner's key. `scripts/llm_synthetic_provider.py --shape real` is the offline
+   stand-in: its cassettes say `SYNTHETIC_REAL_SHAPED` and can never close D5a.
+4. **U5, hostile cassettes — D5b.**
 
 ## D6 — the CLAUDE.md recipe for checking a deployed `helix-common` silently returns nothing
 

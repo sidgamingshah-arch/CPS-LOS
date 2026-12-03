@@ -130,6 +130,18 @@ recorded-provider lane exists.
    - Add a regression lane that re-runs the advisory-invariant suites under it.
 
    Until that lane is green, pointing four products at one boundary only widens a surface that nothing exercises.
+
+   **Status (2026-12-03): the mechanism is BUILT; the lane is not yet green, so step 2 does not start.**
+   - Built: the `recorded` provider in `GovernedLlmClient` (replay from cassettes, a record mode against a real
+     provider, fenced and boot-only), `GET /api/governance/llm/effective`, `scripts/_llm_lane.py`, and
+     `run_regression.py --lane record|recorded` (probe-and-refuse, ledger liveness against a declared manifest,
+     misses fail loudly, provenance first in the report).
+   - Proven on Tier A only: `e2e_llm` replays its 22 capabilities with no provider and the invariant and attribution
+     hold. The cassettes are mock-sourced, so this proves the mechanism, not real-model behaviour.
+   - Left before step 2: the Tier-B lane run, its lane-aware assertions (U3) and a real-provider recording (U4,
+     the owner's key). Detail: `docs/SCOPE-D5-RECORDED-PROVIDER-LANE.md`, Status; `docs/KNOWN-DEFECTS.md` D5.
+   - For step 2: `llm-service` routes through `GovernedLlmClient`, so the same `recorded` provider and cassette
+     format cover the modules' calls with no second mechanism.
 2. **The boundary.** A small Helix service, `llm-service`, on a free port outside 8091-8093 and 8101-8110 (8090 is
    free).
    - It serves an OpenAI-compatible `POST /v1/chat/completions` and `POST /v1/embeddings`.

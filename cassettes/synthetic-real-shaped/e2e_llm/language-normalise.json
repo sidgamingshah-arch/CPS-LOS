@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "language-normalise",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:22.069812671Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "fe68d1e2efa15b1c747602b988129d7f373f835dbd5aa1aa02e20cf8d3e49571",
+    "shapeKey" : "6bab14df876d2071c0c051ac240271d6a94784f27d89fd13d5efac989bda3bb1",
+    "system" : "You are an ADVISORY language-normalisation assistant for wholesale-credit staff. Rewrite the user's text into formal legal contract register, preserving its meaning. Reuse any figures, dates, names and defined terms verbatim and never invent facts. The rewrite is advisory and human-reviewed; it sets no figure or decision. Reply with only the rewritten text. capability=language-normalise",
+    "user" : "Target register: LEGAL\nOriginal text:\nwe will pay the amount of INR 5,000,000 on the due date\n\nDeterministic reference rewrite (improve the wording, keep the meaning):\nWe will pay the amount of INR 5,000,000 on the due date.",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[language-normalise] Target register: LEGAL Original text: we will pay the amount of INR 5,000,000 on the due date  Deterministic reference r\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:22.069812671Z"
+  } ]
+}

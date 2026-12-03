@@ -1,0 +1,65 @@
+{
+  "schema" : 1,
+  "capability" : "screening-rationale",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:21.041875181Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "319b28673b404a8fa310cbede9cc2519968473cb4c63f1d2991d926dda31ef5d",
+    "shapeKey" : "19677dd6484b4e17ed2adcb290f11b1d95c5c6a9a35f5ba04f9c9c21358c79eb",
+    "system" : "You are drafting an ADVISORY rationale narrative for one sanctions/PEP/adverse-media screening match in a wholesale-credit KYC workflow. capability=screening-rationale. In 2-3 sentences of plain prose, explain WHY the candidate is a potential match, citing ONLY the match facts supplied. Reuse the match score, severity, list source and matched attributes verbatim — never invent, estimate or alter any value. Do NOT state that the hit is cleared, confirmed, a true or a false positive: this rationale is decision-support only and a named human must disposition it.",
+    "user" : "List/source: PEP\nCandidate name: Zenith Screening Test Ltd\nMatch score (0..1 — do not change): 0.92\nSeverity (do not change): HIGH\nMatched attributes: name, role:director, jurisdiction:IN\nDisposition status: OPEN (awaiting named-human disposition)\nDeterministic rationale for reference (improve the wording, not the facts): Potential PEP match on \"Zenith Screening Test Ltd\" (match score 0.92). Matched attributes: name, role:director, jurisdiction:IN. This rationale cites only the matched fields and does not itself clear or confirm the hit; a named human must disposition it.",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[screening-rationale] List/source: PEP Candidate name: Zenith Screening Test Ltd Match score (0..1 — do not change): 0.92 Severity (do not cha\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:21.041875181Z"
+  }, {
+    "key" : "06b79a3480c501bd96eb66c38a2be0420d0b726fcdfb8498c392767b66506641",
+    "shapeKey" : "40c9ef8406389665e85f444664b6acf639a587d6eef09e70baf3c844a1de1cd4",
+    "system" : "You are drafting an ADVISORY rationale narrative for one sanctions/PEP/adverse-media screening match in a wholesale-credit KYC workflow. capability=screening-rationale. In 2-3 sentences of plain prose, explain WHY the candidate is a potential match, citing ONLY the match facts supplied. Reuse the match score, severity, list source and matched attributes verbatim — never invent, estimate or alter any value. Do NOT state that the hit is cleared, confirmed, a true or a false positive: this rationale is decision-support only and a named human must disposition it.",
+    "user" : "List/source: ADVERSE_MEDIA\nCandidate name: Zenith Screening Test Ltd\nMatch score (0..1 — do not change): 0.74\nSeverity (do not change): MEDIUM\nMatched attributes: name, topic:regulatory-investigation\nDisposition status: OPEN (awaiting named-human disposition)\nDeterministic rationale for reference (improve the wording, not the facts): Potential ADVERSE_MEDIA match on \"Zenith Screening Test Ltd\" (match score 0.74). Matched attributes: name, topic:regulatory-investigation. This rationale cites only the matched fields and does not itself clear or confirm the hit; a named human must disposition it.",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[screening-rationale] List/source: ADVERSE_MEDIA Candidate name: Zenith Screening Test Ltd Match score (0..1 — do not change): 0.74 Severity (\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:21.075976109Z"
+  }, {
+    "key" : "4de445058cf2e0112c8f58e4e01b9958af2267f820a3e58d03f2ce6da613e2d3",
+    "shapeKey" : "4e9cfdf49da029b5004e21b72a5aaafc195180dab53427ed8278cdc52c324081",
+    "system" : "You are drafting an ADVISORY rationale narrative for one sanctions/PEP/adverse-media screening match in a wholesale-credit KYC workflow. capability=screening-rationale. In 2-3 sentences of plain prose, explain WHY the candidate is a potential match, citing ONLY the match facts supplied. Reuse the match score, severity, list source and matched attributes verbatim — never invent, estimate or alter any value. Do NOT state that the hit is cleared, confirmed, a true or a false positive: this rationale is decision-support only and a named human must disposition it.",
+    "user" : "List/source: OFAC\nCandidate name: Zenith Screening Test Ltd\nMatch score (0..1 — do not change): 0.68\nSeverity (do not change): HIGH\nMatched attributes: name, country:IN\nDisposition status: OPEN (awaiting named-human disposition)\nDeterministic rationale for reference (improve the wording, not the facts): Potential OFAC match on \"Zenith Screening Test Ltd\" (match score 0.68). Matched attributes: name, country:IN. This rationale cites only the matched fields and does not itself clear or confirm the hit; a named human must disposition it.",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[screening-rationale] List/source: OFAC Candidate name: Zenith Screening Test Ltd Match score (0..1 — do not change): 0.68 Severity (do not ch\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:21.097129105Z"
+  }, {
+    "key" : "da2d9afe210eeea17061e90046c8bfb6d6f3b6188f6e6e5bf6759717f2d135e5",
+    "shapeKey" : "abef8c39e36b026160af810384888040793031cd44036f6defb4de68c0d59af0",
+    "system" : "You are drafting an ADVISORY rationale narrative for one sanctions/PEP/adverse-media screening match in a wholesale-credit KYC workflow. capability=screening-rationale. In 2-3 sentences of plain prose, explain WHY the candidate is a potential match, citing ONLY the match facts supplied. Reuse the match score, severity, list source and matched attributes verbatim — never invent, estimate or alter any value. Do NOT state that the hit is cleared, confirmed, a true or a false positive: this rationale is decision-support only and a named human must disposition it.",
+    "user" : "List/source: WORLDCHECK\nCandidate name: Zenith Screening Test Ltd\nMatch score (0..1 — do not change): 0.41\nSeverity (do not change): LOW\nMatched attributes: name:partial, no-secondary-identifier\nDisposition status: OPEN (awaiting named-human disposition)\nDeterministic rationale for reference (improve the wording, not the facts): Potential WORLDCHECK match on \"Zenith Screening Test Ltd\" (match score 0.41). Matched attributes: name:partial, no-secondary-identifier. This rationale cites only the matched fields and does not itself clear or confirm the hit; a named human must disposition it.",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[screening-rationale] List/source: WORLDCHECK Candidate name: Zenith Screening Test Ltd Match score (0..1 — do not change): 0.41 Severity (do \n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:21.112108766Z"
+  } ]
+}

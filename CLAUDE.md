@@ -226,6 +226,18 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
 - **The CAD checklist resolves by product × security** (CHECKLIST_MASTER keyed per facility product and
   the securities attached), reported as basis `PRODUCT_SECURITY` / `MIXED` / `LEGACY` / `WILDCARD` (no security fell back to the legacy list, but some facility matched only a wildcard record). The seeded lists are
   illustrative (`illustrative:true`) until the bank's CAD policy supplies the real ones.
+- **`provider: recorded` is a TEST-ONLY cassette replay, fenced and boot-only** (KNOWN-DEFECTS D5,
+  `docs/SCOPE-D5-RECORDED-PROVIDER-LANE.md`). `GovernedLlmClient` answers from `<dir>/<capability>.json` only with
+  `HELIX_LLM_CASSETTE_ENABLED=true` (plus `_MODE=replay` and `_DIR`); a real provider with `_MODE=record` also writes
+  each usable answer there. The LLM_CONFIG master can neither select `recorded` (PUT 400) nor move a `recorded` boot
+  off it. A replay hit is a model call: AI / capability, `modelCall: true`, `llmModel` `recorded:<label>`, ledger
+  `provider=recorded`; a miss falls back (SYSTEM) and lands in `_misses.jsonl`. The cassette keys bind through
+  `config/llm.yml` placeholders (relaxed binding would read `..._MODEL_LABEL` as `model.label`), so a private boot
+  must load that file (`HELIX_LLM_CONFIG`). A cassette never holds the key, a header, the base-url or the
+  provider's model identifier (a `model-label` stands in). `GET /<svc>/api/governance/llm/effective` reports a
+  service's live lane. A NEW `"<PFX>-" +` reference generator must be added to `PromptNormaliser.PREFIXES`
+  (`e2e_llm_cassette` fails otherwise), and a prompt must be byte-reproducible run to run: never render a
+  `Map.of` / `Set.of` into one, since its order is salted per JVM (F7).
 - **Ports 8091-8093 and 8101-8110 belong to the built-in modules** (FinExtract, AI CAM and its ten
   services, Auto-scoring). A suite that boots a private service must bind an OS-assigned free port
   (see `_free_port()` in `e2e_customer_portal.py`), never a fixed one in that range.

@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "doc-classify",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:21.824099033Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "73fc73e058b5204b2218f4e9b36f5ff56ef352c4a141ad3cd75d926eedf3fb1e",
+    "shapeKey" : "654e31cf1ae1b72a629802589f2a576866055372bf2e0d8b72b16280ca536e62",
+    "system" : "You are an ADVISORY document classifier for wholesale-credit intake. Classify the described document into EXACTLY ONE of these allowed types: FINANCIAL_STATEMENT, MOA_AOA, FACILITY_DOC, SECURITY_DOC, BUREAU_REPORT, BANK_STATEMENT, TAX_GST, KYC_ID, CONSTITUTION, UBO, VALUATION_REPORT, TITLE_DEED, INSURANCE_POLICY, VEHICLE_RC, BOND_CERT, PG_DEED, OTHER. This is an advisory suggestion for a human reviewer and never sets a figure, score or decision. Reply with ONLY the single type label from the allowed list, nothing else. capability=doc-classify",
+    "user" : "File name: zzz_unclassified_9.dat\nDeterministic keyword guess: OTHER",
+    "text" : "FACILITY_DOC.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:21.824099033Z"
+  } ]
+}

@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "ubo-narrative",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:21.636071736Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "0bfc4be830bdab3c46452c53da461442ca65640befe1be6b543d3ae264461b5c",
+    "shapeKey" : "aef937e01c8bb7c4fca7e30a47c5577a156c66a4e7d8966800dc1f3a04020521",
+    "system" : "You are drafting an ADVISORY, plain-prose explanation that accompanies a resolved beneficial-ownership (UBO) graph in a wholesale-credit KYC workflow. capability=ubo-narrative. In 2-3 sentences, summarise the resolution outcome using ONLY the facts supplied. Reuse the node count, UBO count, threshold and every ownership percentage verbatim — never invent or change a value, and never re-decide who is a UBO. The ownership maths and UBO flags are authoritative and fixed; this narrative is explanatory only and a named human reviews the graph.",
+    "user" : "Nodes resolved: 3\nUBOs at/above threshold: 2\nUBO threshold: 10%\nCircular ownership detected: false\nPer-UBO effective ownership (nodeKey=pct — do not change): P1=60.0%, P2=40.0%\nDeterministic summary for reference (improve the wording, not the facts): Resolved 3 nodes; 2 UBO(s) >= 10%",
+    "text" : "Certainly. Here is an advisory draft:\n\nMOCKLLM[ubo-narrative] Nodes resolved: 3 UBOs at/above threshold: 2 UBO threshold: 10% Circular ownership detected: false Per-UBO effective own\n\nThis draft is advisory and non-binding.",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:21.636071736Z"
+  } ]
+}

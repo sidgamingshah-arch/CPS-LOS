@@ -1,9 +1,77 @@
 # D5 — Recorded-provider lane: scope
 
-**Status:** scoping only. Nothing is built. Base commit `70f432e` on `claude/amazing-mayer-kaCZy`.
+**Status (2026-12-03): U1 BUILT and verified; U2's lane plumbing BUILT, not yet run on a stack; U3-U5 open. D5 stays OPEN.**
+Scoped at `70f432e`; built on `e2e2a03` (`claude/amazing-mayer-kaCZy`).
 **Closes (when complete):** `docs/KNOWN-DEFECTS.md` D5. **Depends on:** D1 (CLOSED), which made `actorType` / `modelCall` follow the branch that ran. Without that, this lane could not tell a replay from the fallback.
 
-> Everything below comes from reading the code. No stack was started, no suite was run and nothing was compiled. Any runtime consequence stated here is an inference, and each is marked as unverified where it matters.
+### What is built (against §5)
+
+| § | Built | Where |
+|---|---|---|
+| 5.1 | Dispatch inside `GovernedLlmClient`, not a bean swap: `provider=recorded` → `CassetteLlmClient`; a real provider with `cassette.mode=record` → `HttpLlmClient` wrapped in `RecordingLlmClient`. The ledger row is written on every path. | helix-common `llm/` |
+| 5.2 | `helix.llm.cassette.{enabled=false, dir, mode=replay\|record, match=exact\|shape, origin, model-label, note}`, bound through `config/llm.yml` placeholders (`HELIX_LLM_CASSETTE_*`). The fence: `recorded` without `enabled=true` (or with `mode=record`, or no `dir`) is `failed(<reason>)`. Boot-only: the overlay ignores a master `provider=recorded` and pins a `recorded` boot whatever the master says; `PUT /config/api/governance/llm/config` with `provider: recorded` is 400. `run-all.sh` sets none of it. `scripts/_llm_lane.py` reads `HELIX_E2E_LANE`. | `LlmProperties.Cassette`, `LlmConfigClient.overlay`, config-service `LlmConfigController` |
+| 5.3 | One `<capability>.json` per capability; header `{schema, capability, source:{origin, provider, model, recordedAt, note, normaliser}}`; entries `{key, shapeKey, system, user, text, model, usage, ambiguous?, variants?, recordedAt}`. `system`/`user` normalised; `text` stored with the prompt's references as tokens, rebound to the current run on replay. The provider's own model identifier is never written: `model` is the operator's `model-label`. A recorder refuses to append to a cassette whose header names another source. | `CassetteStore`, `RecordingLlmClient` |
+| 5.4 | `PromptNormaliser` (`pn-1`): one position-ordered pass tokenises UUIDs and the 35 governed reference prefixes (`<HLX#1>`, `<CP#2>`, a composite `GRP-CP-…` is one token), then instants and dates; numbers intact. EXACT key = sha256(cap ∥ sys ∥ user); SHAPE key masks the user prompt's numbers, never the system prompt's. Tiers EXACT → SHAPE (opt-in); no CAPABILITY tier. Same key, different answer → `ambiguous`, refused on replay; the same raw prompt re-sampled in one session keeps the first answer. | `PromptNormaliser` |
+| 5.5 | Hit → `LlmResult.ok(text, "recorded:"+label, TokenUsage.NONE)`: callers take the model branch and stamp AI / capability / `modelCall: true`; the ledger reads `provider=recorded`. No call site changed. | `CassetteLlmClient` |
+| 5.6 | Miss → `failed("cassette-miss:<cap>:<key12>")`, fallback SYSTEM, `configured=false`, the normalised prompt appended to `<dir>/_misses.jsonl`; SHAPE hits to `_shape_hits.jsonl`. Lane side: probe-and-refuse on `GET /<svc>/api/governance/llm/effective` (new, read-only, no secrets; `lane` = NONE / LIVE / LIVE_RECORDING / REPLAY / REPLAY_FENCED), ledger liveness against a DECLARED manifest, misses fail loudly. | `LlmEffectiveController`, `scripts/_llm_lane.py`, `run_regression.py --lane` |
+| 5.7 | No schema change. | — |
+
+### What was verified (2026-12-03, private boots only)
+- `mvn -o -DskipTests clean package` green; `scripts/e2e_llm_cassette.py` checks every service jar embeds the new classes.
+- `scripts/e2e_llm_cassette.py` (stack-free, in the gate after `e2e_llm`): the prefix list covers every `"<PFX>-" +` generator (it found `ACCOUNT-` and `SUBJECT-`, now governed), and `scripts/llm_cassette/LlmCassetteSelfCheck.java` drives the REAL `GovernedLlmClient` against an in-process provider and master: normaliser and keys, record (the key reached the provider as a header and appears in no cassette), replay, miss, ambiguity, SHAPE, fence, overlay pin, effective endpoint.
+- `scripts/e2e_llm.py` (Tier A, its own ports): the CONFIGURED phase records 22 capabilities' cassettes (origin `MOCK`, note `mock:e2e_llm`); a third RECORDED boot (no base-url, no key) probes, replays, re-checks every `inv()` against the none baseline and the widened figure tuple, checks attribution AI / `recorded:mock-llm-model`, ledger liveness, zero misses, and the negative control flips. Its first run found F7 (below); after the fix, **608 passed, 0 failed** on two separate runs (fresh JVM salts).
+- `scripts/e2e_llm_cassette.py`: **15 passed, 0 failed** (the Java check 48/0 including the committed set's integrity; the lane-runner guard check `scripts/llm_cassette/lane_runner_check.py` 13/0 against a fake gateway).
+- Not run here (they need the shared stack, which this unit did not touch): `e2e_llm_usage`, `e2e_llm_tls`, `e2e_smoke` on the default lane, and the full `run_regression`. The none branch is covered by `e2e_llm`'s DEFAULT profile, which passed.
+
+### Running the lane (U2, by the integrator; it boots nothing itself)
+```bash
+# 1. record (no real key exists here: use the synthetic provider and label it honestly;
+#    --shape mock first — U3's gate is the lane green on a mock-sourced cassette — then --shape real
+#    with ORIGIN=SYNTHETIC_REAL_SHAPED into another empty directory)
+python3 scripts/llm_synthetic_provider.py --port 18991 --shape mock &
+HELIX_DATA_DIR=$(mktemp -d) HELIX_LLM_PROVIDER=openai HELIX_LLM_BASE_URL=http://127.0.0.1:18991 HELIX_LLM_API_KEY=unused \
+  HELIX_LLM_CASSETTE_ENABLED=true HELIX_LLM_CASSETTE_MODE=record HELIX_LLM_CASSETTE_DIR=$PWD/cassettes/lane \
+  HELIX_LLM_CASSETTE_ORIGIN=MOCK HELIX_LLM_CASSETTE_MODEL_LABEL=synthetic-mock \
+  HELIX_LLM_CASSETTE_NOTE='mock:llm_synthetic_provider --shape mock' bash scripts/run-all.sh
+python3 scripts/run_regression.py --lane record --cassette-dir cassettes/lane
+bash scripts/stop-all.sh
+# 2. replay — the lane proper
+HELIX_DATA_DIR=$(mktemp -d) HELIX_LLM_PROVIDER=recorded HELIX_LLM_CASSETTE_ENABLED=true HELIX_LLM_CASSETTE_MODE=replay \
+  HELIX_LLM_CASSETTE_MATCH=shape HELIX_LLM_CASSETTE_DIR=$PWD/cassettes/lane bash scripts/run-all.sh
+python3 scripts/run_regression.py --lane recorded --cassette-dir cassettes/lane
+```
+`--lane recorded` refuses (exit 2) unless all six LLM-hosting services report `REPLAY` on that directory, runs `LANE_SUITES` (Tier A + the §6 Tier-B list, `e2e_llm_tls` / `e2e_llm_usage` excluded) with `HELIX_E2E_LANE=recorded`, then fails on any new `_misses.jsonl` line, on any service whose new calls are not all hits, and on any capability in `LANE_CAPABILITIES` with no replay. The report (`regression-reports/lane-*.md`) leads with the cassette provenance; anything but an all-`REAL_PROVIDER` set is printed **MECHANISM ONLY**.
+
+**Not yet true of that lane:** the Tier-B suites' branch-dependent assertions still pin the none branch (U3), so until they are converted through `_llm_lane.py` a Tier-B failure there may be a pinned assertion rather than a figure moving; and `LANE_CAPABILITIES` is declared from §6, not yet confirmed by a run.
+
+### The cassettes, and what is honest about them
+- **Tier A, at runtime:** `e2e_llm`'s CONFIGURED phase records 22 files into a temp directory, headed
+  `origin: MOCK`, note `mock:e2e_llm`, provider type `openai`, label `mock-llm-model`; the RECORDED phase replays
+  them. Nothing is committed for this.
+- **Committed sample:** `cassettes/synthetic-real-shaped/e2e_llm/` — 22 files, 26 entries, recorded by
+  `HELIX_E2E_LLM_SHAPE=real HELIX_E2E_LLM_CASSETTE_DIR=<empty dir> python3 scripts/e2e_llm.py`. Headed
+  `origin: SYNTHETIC_REAL_SHAPED`, and the note says what makes it real-shaped (lead-in line and closing caveat on
+  prose, JSON in a ```json fence after a lead-in sentence, a label with a trailing full stop) and that no model
+  produced any of it. `e2e_llm_cassette` checks every committed set: a known origin, a note, normaliser `pn-1`,
+  every key recomputes from its stored prompts, and no key, auth header or provider endpoint in any file.
+- **No real-provider cassette exists.** None can be made here (no key). D5a needs one (U4).
+
+### Found by the built lane
+- **F3, reproduced (real-shaped findings run, not a gate).** `HELIX_E2E_LLM_SHAPE=real python3 scripts/e2e_llm.py`
+  fails exactly where the scope predicted, on the synthetic real shapes (8 assertions, all F3):
+  - `SPREAD_GENERATED` is stamped **AI / financial-spreading, `llmDrafted` and `modelCall` true** although the
+    fenced JSON was discarded (no `aiCandidateLines`): the trail claims a model contribution that did not survive.
+  - `collateral-extract` discards a fenced JSON answer (origination's `parseJsonObject` needs a bare `{`, contrary to
+    its javadoc) and falls back to the regex fields, stamped SYSTEM. The attribution is honest; the model's answer
+    simply never survives that shape (§8 item 3: a feature dead under a fenced reply).
+  - Survived the same shapes: doc-extract, covenant-extract and covenant-certificate (fenced JSON parsed),
+    doc-classify (trailing full stop stripped), every prose capability (the lead-in and caveat are kept verbatim
+    in the drafted text).
+  - Every `inv()` and the widened figure tuple held: no figure moved under any shape.
+  Owner decision 6 (the "used" semantics) is still open; nothing here changes F3's code.
+- **F7 — a prompt that was never reproducible.** `AdvisoryRiskService.addContribution` built each macro factor as `Map.of(...)`, whose iteration order is salted per JVM, and the map is rendered into the macro-narrative user prompt. So the model was sent a differently ordered prompt on every boot, and no cassette could ever match it. Fixed at the source (a fixed key order, values unchanged). Any other salted-order prompt will show the same way: a miss whose `_misses.jsonl` prompt differs from the cassette's only in order.
+
+> The sections below are the original scope (read from the code at `70f432e`; no stack was started then). Where the built lane differs, the Status block above is current.
 
 ---
 

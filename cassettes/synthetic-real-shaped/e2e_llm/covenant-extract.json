@@ -1,0 +1,26 @@
+{
+  "schema" : 1,
+  "capability" : "covenant-extract",
+  "source" : {
+    "origin" : "SYNTHETIC_REAL_SHAPED",
+    "provider" : "openai",
+    "model" : "mock-llm-model",
+    "recordedAt" : "2026-12-03T18:17:25.171874465Z",
+    "note" : "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+    "normaliser" : "pn-1"
+  },
+  "entries" : [ {
+    "key" : "1975ba816972fe1aae853e7cdeddf52d9cd425d9e4c16720f4da69a4069090a7",
+    "shapeKey" : "424bf410a28f46fb8e50a02f1c568eadee3ff1d51598bc05f8ff4456274d86d9",
+    "system" : "You are an ADVISORY covenant-extraction assistant for wholesale-credit proposals (capability=covenant-extract). Read the credit-proposal free text and identify each financial covenant. Return ONLY a JSON object of the form {\"covenants\": [{\"metric\": ..., \"operator\": ..., \"threshold\": ..., \"testFrequency\": ..., \"sourceText\": ...}]}. metric MUST be one of DSCR, NET_LEVERAGE, INTEREST_COVERAGE, CURRENT_RATIO, GEARING, EBITDA_MARGIN, NET_WORTH; operator one of >=, <=, >, <, ==. Every value is a SUGGESTION a named human will confirm — quote figures from the text and never invent a threshold that is not present. Return ONLY a JSON object.",
+    "user" : "Credit-proposal free text:\nThe borrower shall maintain a DSCR of at least 1.40x, tested quarterly.",
+    "text" : "Here is the extracted data as JSON:\n\n```json\n{\n  \"covenants\": [\n    {\n      \"metric\": \"DSCR\",\n      \"operator\": \">=\",\n      \"threshold\": 1.4,\n      \"testFrequency\": \"QUARTERLY\",\n      \"sourceText\": \"MOCKLLM DSCR shall be at least 1.40x, tested quarterly\"\n    }\n  ]\n}\n```",
+    "model" : "mock-llm-model",
+    "usage" : {
+      "promptTokens" : 11,
+      "completionTokens" : 7,
+      "totalTokens" : 18
+    },
+    "recordedAt" : "2026-12-03T18:17:25.171874465Z"
+  } ]
+}
