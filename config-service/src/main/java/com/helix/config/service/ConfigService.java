@@ -210,6 +210,19 @@ public class ConfigService {
             extra.put("matrixCurrency", DoaMatrixValidator.declaredCurrency(payload));
             extra.put("fxQuotableVerified", fxQuotable != null);
         }
+        if (com.helix.common.assessment.AssessmentMethodSchema.isAssessmentMethod(type)) {
+            // Theme B1-B3: the facility assessment engine computes limits under this pack, so a draft that
+            // the engine could not read (an unknown method, a margin above its requirement, a formula naming
+            // a line that would read as 0) is refused here, listing every problem.
+            List<String> problems = com.helix.common.assessment.AssessmentMethodSchema.problems(payload);
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("ASSESSMENT_METHOD draft refused — %d problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+            extra.put("assessmentMethodValidated", true);
+            Object ill = payload == null ? null : payload.get("illustrative");
+            extra.put("illustrative", Boolean.TRUE.equals(ill));
+        }
         return doCreateDraft(jurisdiction, type, code, payload, effectiveFrom, author, rationale, extra, null);
     }
 
@@ -530,6 +543,14 @@ public class ConfigService {
             if (!problems.isEmpty()) {
                 out.add(new Refusal(409, "DOA_MATRIX sign-off refused — the draft does not pass DoaMatrixValidator — "
                         + "%d problem(s): %s".formatted(problems.size(), String.join("; ", problems))));
+            }
+        }
+        if (com.helix.common.assessment.AssessmentMethodSchema.isAssessmentMethod(pack.getType())) {
+            List<String> problems = com.helix.common.assessment.AssessmentMethodSchema.problems(pack.getPayload());
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "ASSESSMENT_METHOD sign-off refused — the draft does not pass the "
+                        + "assessment-method schema — %d problem(s): %s".formatted(problems.size(),
+                        String.join("; ", problems))));
             }
         }
         boolean activating = c == Control.POLICY ? pack.getModelRiskSignedOffBy() != null

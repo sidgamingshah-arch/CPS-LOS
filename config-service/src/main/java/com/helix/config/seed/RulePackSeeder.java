@@ -114,6 +114,10 @@ public class RulePackSeeder implements CommandLineRunner {
                 workflowMidCorporate("MID_CORPORATE", true));
         pack("workflow_sme_rbi_v1", "WORKFLOW_DEFINITION", "IN-RBI",
                 workflowSme("SME"));
+        // Theme B1-B3: the facility assessment methods (ILLUSTRATIVE — the bank's credit policy supplies the
+        // real bands, margins and caps; the numbers below only make the engine runnable out of the box).
+        pack("rbi_assessment_methods_illustrative", "ASSESSMENT_METHOD", "IN-RBI",
+                assessmentMethods("INR", 50_000_000d, 20_000_000d));
     }
 
     // --------------------------------------------------------------- AE-CBUAE
@@ -138,6 +142,8 @@ public class RulePackSeeder implements CommandLineRunner {
         pack("cbuae_pricing", "PRICING", "AE-CBUAE", pricing(0.135, 0.045, 0.011));
         pack("workflow_mid_corp_cbuae_v1", "WORKFLOW_DEFINITION", "AE-CBUAE",
                 workflowMidCorporate("MID_CORPORATE", false));
+        pack("cbuae_assessment_methods_illustrative", "ASSESSMENT_METHOD", "AE-CBUAE",
+                assessmentMethods("AED", 20_000_000d, 8_000_000d));
     }
 
     /**
@@ -849,6 +855,99 @@ public class RulePackSeeder implements CommandLineRunner {
         } catch (RuntimeException e) {
             log.error("Could not seed shipped draft {} ({}/{}) — leaving it absent", code, jurisdiction, type, e);
         }
+    }
+
+    /**
+     * The ASSESSMENT_METHOD pack (roadmap Theme B1-B3), validated by helix-common {@code AssessmentMethodSchema}.
+     * {@code illustrative: true}: every band, margin and cap here is a placeholder shaped like common Indian /
+     * GCC practice (Nayak 25% of turnover less a 5% margin; Tandon MPBF II with 25% of current assets as margin;
+     * packing credit on the pre-shipment cycle; LC on purchases over lead time + usance; DSCR >= 1.20) — NOT the
+     * bank's policy. Selection is first match wins: seasonal sectors on a cash budget, working capital up to the
+     * band on the turnover method and from the band up on MPBF II, then one rule per trade, non-fund and term
+     * product.
+     */
+    static Map<String, Object> assessmentMethods(String currency, double wcBand, double vendorCap) {
+        List<String> wc = List.of("CASH_CREDIT", "WORKING_CAPITAL", "OVERDRAFT", "REVOLVING_CREDIT");
+        String policy = "Illustrative assessment policy (" + currency + ") — replace with the bank's credit policy";
+        return map(
+                "illustrative", true,
+                "currency", currency,
+                "policyRef", policy,
+                "extraLines", List.of("INVENTORY", "BOOK_DEBTORS", "TRADE_CREDITORS"),
+                "absentMeansZero", List.of("SHORT_TERM_DEBT", "LONG_TERM_DEBT", "CURRENT_PORTION_LTD"),
+                "definitions", map(
+                        "TCA", "CURRENT_ASSETS",
+                        "OCL", "CURRENT_LIABILITIES - SHORT_TERM_DEBT",
+                        "NWC", "CURRENT_ASSETS - CURRENT_LIABILITIES",
+                        "TURNOVER", "REVENUE"),
+                "selection", List.of(
+                        map("id", "WC_SEASONAL", "facilityTypes", wc, "sectors", List.of("SUGAR", "TEA", "AGRI_PROCESSING"),
+                                "method", "CASH_BUDGET", "policyRef", "Illustrative M07-02: seasonal industries on a cash budget"),
+                        map("id", "WC_UP_TO_BAND", "facilityTypes", wc, "maxAmount", wcBand, "amountBasis", "FACILITY",
+                                "method", "TURNOVER", "policyRef", "Illustrative M07-01: fund-based WC below the band, turnover method"),
+                        map("id", "WC_FROM_BAND", "facilityTypes", wc, "minAmount", wcBand, "amountBasis", "FACILITY",
+                                "method", "MPBF_II", "policyRef", "Illustrative M07-02: fund-based WC from the band up, MPBF method II"),
+                        map("id", "PACKING_CREDIT", "facilityTypes", List.of("PACKING_CREDIT"),
+                                "method", "PACKING_CREDIT", "policyRef", "Illustrative trade policy: pre-shipment credit"),
+                        map("id", "BILL_DISCOUNTING", "facilityTypes", List.of("BILL_DISCOUNTING"),
+                                "method", "BILL_DISCOUNTING", "policyRef", "Illustrative trade policy: receivables discounting"),
+                        map("id", "VENDOR_DEALER", "facilityTypes", List.of("VENDOR_FINANCE", "DEALER_FINANCE"),
+                                "method", "VENDOR_DEALER", "policyRef", "Illustrative SCF policy: vendor / dealer programmes"),
+                        map("id", "LC", "facilityTypes", List.of("LETTER_OF_CREDIT", "LC"),
+                                "method", "LC", "policyRef", "Illustrative non-fund policy: LC on the purchase cycle"),
+                        map("id", "BG", "facilityTypes", List.of("BANK_GUARANTEE", "BG", "GUARANTEE"),
+                                "method", "BG", "policyRef", "Illustrative non-fund policy: BG on contract values"),
+                        map("id", "SBLC", "facilityTypes", List.of("STANDBY_LC", "SBLC"),
+                                "method", "SBLC", "policyRef", "Illustrative non-fund policy: SBLC on the backed obligation"),
+                        map("id", "TERM", "facilityTypes", List.of("TERM_LOAN", "PROJECT_LOAN", "PROJECT_FINANCE"),
+                                "method", "TERM_LOAN", "policyRef", "Illustrative term-lending policy: DSCR-based")),
+                "methods", map(
+                        "TURNOVER", map("turnoverBasis", "PROJECTION_Y1", "requirementOfTurnover", 0.25,
+                                "marginOfTurnover", 0.05, "deductActualNwc", true,
+                                "policyRef", "Illustrative: 25% of projected turnover, 5% borrower margin (Nayak)"),
+                        "MPBF_I", map("basis", "LATEST_ACTUAL", "marginOnWcg", 0.25, "capAtActualNwc", true,
+                                "policyRef", "Illustrative: MPBF method I, 25% of the working-capital gap as margin"),
+                        "MPBF_II", map("basis", "LATEST_ACTUAL", "marginOnCurrentAssets", 0.25, "capAtActualNwc", true,
+                                "policyRef", "Illustrative: MPBF method II, 25% of current assets as margin"),
+                        "CASH_BUDGET", map("margin", 0.0, "minimumPeriods", 4,
+                                "policyRef", "Illustrative: the peak cumulative deficit of a cash budget of 4+ periods"),
+                        "BANK_CASH_FLOW", map("variables", map("CYCLE_DAYS", 90),
+                                "steps", List.of(
+                                        map("key", "CASH_COSTS", "label", "Cash operating costs", "formula", "COGS + OPERATING_EXPENSES"),
+                                        map("key", "CYCLE_NEED", "label", "Operating-cycle need", "formula", "CASH_COSTS * CYCLE_DAYS / 365")),
+                                "limitFormula", "MAX(0, CYCLE_NEED - NWC)",
+                                "policyRef", "Illustrative bank-specific hook: operating-cycle cash need less NWC"),
+                        "PACKING_CREDIT", map("margin", 0.10, "maxCycleDays", 180,
+                                "policyRef", "Illustrative: export turnover over the pre-shipment cycle, 10% margin, capped by the order book"),
+                        "BILL_DISCOUNTING", map("margin", 0.10, "maxUsanceDays", 90,
+                                "policyRef", "Illustrative: credit sales over the receivable cycle (max 90 days), 10% margin"),
+                        "VENDOR_DEALER", map("margin", 0.0, "maxCreditDays", 90, "perCounterpartyCap", vendorCap,
+                                "programmeCapOfAnchorTurnover", 0.25,
+                                "policyRef", "Illustrative: per-counterparty offtake over the credit period, capped"),
+                        "LC", map("cashMargin", 0.15, "maxUsanceDays", 180,
+                                "policyRef", "Illustrative: purchases over lead time + usance, 15% cash margin"),
+                        "BG", map("bgPctByType", map("PERFORMANCE", 0.10, "FINANCIAL", 1.0, "ADVANCE_PAYMENT", 1.0, "BID", 0.02),
+                                "cashMarginByType", map("PERFORMANCE", 0.10, "FINANCIAL", 0.25, "ADVANCE_PAYMENT", 0.10, "BID", 0.0),
+                                "policyRef", "Illustrative: guarantee value by type of the contract value, cash margin by type"),
+                        "SBLC", map("interestCover", 0.10, "cashMargin", 0.10,
+                                "policyRef", "Illustrative: the backed obligation plus 10% interest cover"),
+                        "TERM_LOAN", map("cfadsFormula", "CFO", "existingDebtServiceFormula", "DEBT_SERVICE",
+                                "revenueLine", "REVENUE", "ebitdaLine", "EBITDA",
+                                "minDscr", 1.20, "minAverageDscr", 1.30, "interestDuringMoratorium", "SERVICED",
+                                "balloonDetectionMultiple", 1.5, "maxDebtShareOfProjectCost", 0.75,
+                                "maxMoratoriumAfterDccoMonths", 6, "maxDccoDeferralMonths", 24,
+                                "productCaps", map(
+                                        "TERM_LOAN", map("maxTenorMonths", 120, "maxMoratoriumMonths", 24,
+                                                "maxStepUp", 0.15, "maxBalloonShare", 0.25),
+                                        "PROJECT_LOAN", map("maxTenorMonths", 240, "maxMoratoriumMonths", 36,
+                                                "maxStepUp", 0.20, "maxBalloonShare", 0.30)),
+                                "stressScenarios", List.of(
+                                        map("code", "REVENUE_MINUS_10", "label", "Revenue -10%", "revenueShock", -0.10),
+                                        map("code", "MARGIN_MINUS_2PP", "label", "EBITDA margin -2 pp", "ebitdaMarginShock", -0.02),
+                                        map("code", "RATE_PLUS_100BP", "label", "Rate +100 bp", "rateShock", 0.01),
+                                        map("code", "COMBINED", "label", "Revenue -10%, rate +100 bp",
+                                                "revenueShock", -0.10, "rateShock", 0.01)),
+                                "policyRef", "Illustrative: min DSCR 1.20, average 1.30, caps per product")));
     }
 
     private static Map<String, Object> map(Object... kv) {

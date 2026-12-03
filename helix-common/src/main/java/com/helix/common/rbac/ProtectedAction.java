@@ -139,6 +139,15 @@ public enum ProtectedAction {
      */
     APPLICATION_WITHDRAW("application-withdraw", Set.of("RM", "RM_HEAD", "CREDIT_OPS")),
     /**
+     * Confirm a facility ASSESSMENT as the deal's assessment of record (risk-service
+     * {@code POST /api/assessments/{id}/confirm}; roadmap Theme B1–B3). The assessed limits are a
+     * deterministic engine run under a pinned ASSESSMENT_METHOD pack; confirming records the credit
+     * officer's acceptance of those workings and moves no figure. HARD gate ({@link ActorDirectory#require},
+     * fail-closed by default) behind a person-only check, and the confirmer may not be the analyst who ran
+     * the assessment (maker != checker, 403 {@code forbiddenAutonomy}).
+     */
+    ASSESSMENT_CONFIRM("assessment-confirm", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
+    /**
      * Accept the deal's PRICE OF RECORD (risk-service {@code POST /api/risk/{ref}/pricing/accept}; owner decision
      * D-L2 (d), 2026-12-03). The price is a deterministic engine run, so the PRICING stage had no human act to close
      * on; this is that act. The relationship manager, who carries the price to the client, or the credit officer over
