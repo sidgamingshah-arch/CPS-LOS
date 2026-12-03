@@ -58,7 +58,7 @@ case, run and memo endpoints today, and uploads no documents.
 | A4 | A "write [not provided], never estimate" rule, gaps trailer, completeness check, block on contradicting totals | A quarantine status for failed checks. Helix sends `proceed_with_gaps: true` |
 | A5 | Renewal content already exists in the prompts: limits, projections vs actuals, conduct, terms | Helix skips those sections and sends the review type empty — enable them |
 | A6 | Word / PDF export with draft banner, provenance line and fill-in of the bank's own Word template | Memo and template version numbers in the export; Helix using AI CAM's export |
-| C1 / C3 / C4 | Documents are fenced and treated as data; `[not provided]` and not-assessable verdicts; per-run tokens and latency, plus analytics for untraced figures and refused suggestions | An adversarial test pack, scripted abstention, cost, confidence and refusal metrics |
+| C1 / C3 / C4 | Documents are fenced and treated as data; `[not provided]` and not-assessable verdicts; per-run tokens and latency, plus analytics for untraced figures and refused suggestions | ~~An adversarial test pack, scripted abstention~~ built on the Helix side 2026-12-03 (the same fence design, ported; see Theme C status); cost, confidence and refusal metrics (C4) |
 | F1 / F2 | Testable policy items (compliant / deviation / not assessable); approved sector-knowledge guides; peer figures from signed memos | Cited Q&A over policies; search across past memos |
 
 **Theme A status (2026-12-03): A1–A4 and A6 built; A5 built where CPS holds the data.** Suite `scripts/e2e_memo_studio.py`
@@ -92,6 +92,35 @@ case, run and memo endpoints today, and uploads no documents.
 | C3 | **Controlled abstention** | Missing, contradictory or adverse evidence produces a stated abstention, not a guess. It is scripted and asserted | S | Now |
 | C4 | **AI telemetry dashboard** | Usage, latency, tokens and cost, confidence distribution, and refusal / override / hallucination rates, per capability. Extends the LLM Usage screen | M | Next |
 | C5 | **Evaluation harness** | Runs a bank's golden dataset and reports measured acceptance numbers: extraction accuracy, citation correctness, unsupported-claim rate, numeric consistency, policy and authority outcomes at threshold edges, fairness per segment. Turns "trust us" into a report | L | Next |
+
+**Status (2026-12-03): C1–C3 BUILT** (helix-common `llm/` + the services; suites below, each on its own private
+stack). What is in place:
+
+- **C1** — every model call passes the ONE boundary (`GovernedLlmClient`), which now sends the request **fenced**:
+  standing rules on every system prompt (data is not instructions, no actions, abstain never guess, one case only)
+  and the user prompt in `<case_data>` with fence tags neutralised (AI CAM's tag rule, ported); call sites fence
+  document text in `<document>` (`PromptFence.document`). Every answer is **screened**: an override / role-change /
+  exfiltration directive, an echo of a planted approval / figure / status directive, or a new web address is
+  **withheld** and the capability shows its deterministic output (ledger `QUARANTINED`, `AI_SAFETY_FLAGGED`). The
+  injection is flagged on the output (`promptSafety`, UI `SafetyFlags`). Copilot refuses instruction-carrying
+  questions; a directive in a reviewer hint is not applied. Suite: `e2e_prompt_injection` (+ stack-free
+  `e2e_ai_safety_boundary`).
+- **C2** — a governed **egress allow-list** at the same boundary and on origination's OCR `http` provider: boot
+  `helix.llm.egress.allowed-hosts` / `ocr-allowed-hosts` (loopback default) plus the maker-checker
+  `LLM_EGRESS_ALLOWLIST` master (one exact host, channel LLM / OCR, a purpose). An unlisted host is refused before any
+  byte leaves (`EGRESS_REFUSED`, audited), redirects are not followed. **Case isolation** proven for copilot,
+  commentary, the credit proposal, the case view and the extractions, live and under the recorded provider
+  (`e2e_case_isolation`); a copilot question naming another case is not answered.
+- **C3** — **controlled abstention** across doc-intel, covenant extraction, commentary and copilot: a model value the
+  source does not state is an abstention cell / a withheld threshold; one label with two values, one metric with two
+  tests, a measure outside the taxonomy, missing facts and decision-seeking hints are stated abstentions
+  (MISSING_INFORMATION / CONFLICTING_EVIDENCE / POLICY_BLOCK), never confirmable; the model's own `ABSTAIN(…)` is
+  recorded. The ledger counts abstentions apart from answers (`abstainedCalls`, shown on LLM Usage). Suite:
+  `e2e_ai_abstention`.
+
+Still to do: the AI CAM module keeps its own fence (unchanged); collateral-extract model values are fenced and screened
+but not yet grounded field by field; abstention telemetry by kind and the confidence / refusal metrics are C4; no
+real-provider recording exists to prove the screen against a real model's phrasing (D5a).
 
 ## Theme D — Integrations and data
 

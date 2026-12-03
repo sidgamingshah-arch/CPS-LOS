@@ -56,6 +56,14 @@ python3 scripts/run_regression.py --lane recorded --cassette-dir cassettes/lane
   every key recomputes from its stored prompts, and no key, auth header or provider endpoint in any file.
 - **No real-provider cassette exists.** None can be made here (no key). D5a needs one (U4).
 
+### Theme C1 changed every governed prompt (2026-12-03)
+`GovernedLlmClient` now sends `PromptFence.govern(request)`: the standing rules appended to the system prompt and the
+user prompt wrapped in `<case_data>` (`docs/PRODUCT-ROADMAP.md` Theme C). The cassette keys on the request AS SENT, so
+record and replay stay consistent, but **a cassette recorded before C1 misses on every entry** and must be
+re-recorded. The committed `cassettes/synthetic-real-shaped/e2e_llm/` set was re-recorded on the C1 build (the same
+eight F3 assertions fail on the real shapes, 600/8; `e2e_llm` on the mock shape 608/0). The lane's own replay of the
+answer is also screened: an answer the boundary withholds (`QUARANTINED`) is not usable on replay either.
+
 ### Found by the built lane
 - **F3, reproduced (real-shaped findings run, not a gate).** `HELIX_E2E_LLM_SHAPE=real python3 scripts/e2e_llm.py`
   fails exactly where the scope predicted, on the synthetic real shapes (8 assertions, all F3):

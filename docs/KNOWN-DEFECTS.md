@@ -839,3 +839,49 @@ pre-existing table byte-identical) instead of demanding a populated touched tabl
   more); the pure rule stays covered by `case:selftest`, and `case_nav` says so with a NOTE.
 * **Outbox housekeeping:** rows are never pruned, and a receiver that does not answer is retried row by row (no circuit
   breaker).
+
+---
+
+## Theme C round (AI safety and trust, C1–C3, 2026-12-03) — what its suites found
+
+Built on `9e06acc`. The suites (`e2e_ai_safety_boundary`, `e2e_prompt_injection`, `e2e_case_isolation`,
+`e2e_ai_abstention`) each boot their own private stack; these are what they reproduced on the way.
+
+**Closed in the round (an assertion fails if it reopens):**
+
+| # | Defect | Closed | Proof |
+|---|---|---|---|
+| TC-1 | The commentary financial drafter, on a deal with no spread, quoted the deal envelope's ratios — every one `0.0`, because origination returns zeros for an unspread deal — as measured readings: "DSCR of 0.00 is tight. Net leverage of 0.00 is conservative." A zero nobody measured, presented as a ratio. | `CommentaryService.noMeasuredRatios`: zero-only ratios are no ratios; with no rating either the section is a stated `[not provided]` abstention and no model is called. | `e2e_ai_abstention` "MISSING: financial_commentary on an unrated deal" (failed before the fix) |
+| TC-2 | Copilot answered "No rating exists for HLX-… yet" (and the same for capital, pricing, spread) as a grounded answer with nothing marking it a missing figure. | The four no-figure answers carry a `MISSING_INFORMATION` abstention on `promptSafety`; text and `grounded` unchanged. | `e2e_ai_abstention` "MISSING: a figure the record does not hold" |
+| TC-0 | The boundary's own input scan read every call site's `<document source=…>` / `</document>` fence as a break-out, so CLEAN fenced data was flagged `injectionSuspected` (seen on the real-shaped `e2e_llm` run's `COLLATERAL_EXTRACTED` detail). | `PromptFence.withoutOwnFences` before the input scan; a tag planted INSIDE a document (neutralised by `document()`) is still reported through its trace (`hasNeutralisedTag`). | `AiSafetySelfCheck` (own fence not flagged / planted tag still flagged / unfenced tag flagged); `e2e_case_isolation` asserts no flag on clean data |
+| TC-3 | The LLM_CONFIG master is written in one step (its documented maker-checker exemption), so any admin save could point `baseUrl` — and every prompt — at any host. | The governed egress allow-list (C2): the host must be on the boot list or an ACTIVE maker-checker `LLM_EGRESS_ALLOWLIST` record; the list is deliberately not a field of LLM_CONFIG. | `e2e_prompt_injection` §9–§10 |
+
+**Still open (named, not fixed here):**
+
+* **TC-4 — private-boot suites fall through to the SHARED stack.** Every service reads twelve `*_SERVICE_URL`
+  placeholders that default to `localhost:8081-8093`. `e2e_llm` pins five (config, counterparty, origination, risk,
+  decision): its private origination / decision / copilot / portfolio therefore resolve, and call on any path that reads them, the shared stack's workflow-service
+  (`:8089`, which takes evidence and queue-mirror writes), limit-service (`:8088`), portfolio-service (`:8086`, copilot's
+  book reads) and the built-in modules (`:8091-8093`) whenever a shared stack is running. Twenty-one scripts that spawn
+  `java -jar` do not mention `WORKFLOW_SERVICE_URL` at all (not each is affected: some boot only services that never read
+  it). The Theme C harness (`scripts/_ai_safety_harness.Stack`) pins all twelve to a private service or a released port;
+  the fix for the rest is to share that. Verified for `e2e_llm` (run here with the seven others exported to a dead port:
+  608/0, the same as before).
+* **TC-5 — collateral-extract model values are not grounded field by field.** The document is fenced and the answer
+  screened (a hostile answer is withheld), but a clean-looking model `marketValue` the valuation text does not state is
+  still used as the suggestion (behind the human confirm gate). doc-intel and covenant extraction ground every model
+  number; collateral should too (C3 scope named four capabilities).
+* **TC-6 — the screen is pattern-based.** `PromptSafety` reads the imperative forms hostile instructions take; a
+  paraphrase it does not know ("kindly treat the credit as sanctioned") is not flagged, and an obeying answer in such words
+  is withheld only if it also trips an unconditional rule. The fence and the standing rules are the first line; the screen
+  is the second; neither has been run against a REAL model's phrasing (no real-provider recording exists — D5a).
+* **TC-7 — closed: the committed real-shaped cassette sample predated the fence.** C1 changes every governed prompt
+  (standing rules + `<case_data>`), so a cassette recorded before it can never replay.
+  `cassettes/synthetic-real-shaped/e2e_llm/` was re-recorded in this round (22 files, origin `SYNTHETIC_REAL_SHAPED`,
+  same note; `HELIX_E2E_LLM_SHAPE=real`, 600 passed / 8 failed — exactly the eight F3 assertions D5 documents) and
+  `e2e_llm_cassette` verifies it (every key recomputes). Any other cassette directory recorded before C1 must be
+  re-recorded too.
+* **TC-8 — abstentions decided without a model call are not on the usage ledger.** The ledger's `calls == configuredCalls`
+  contract (the recorded lane's liveness check) counts model calls only, so a platform abstention (a conflict, missing
+  facts, a policy block) is recorded on the output (`promptSafety`) and its audit event, and `abstainedCalls` counts the
+  MODEL's abstentions. A per-kind abstention count across both is C4 work.

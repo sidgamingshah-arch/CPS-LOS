@@ -106,6 +106,10 @@ def assert_isolated(phase, stack, deals, provider=None, n0=0):
             check(f"{phase}: deal {me} {label} answered (200)", st == 200, f"{st} {text[:200]}")
             leak = has_any(text, theirs)
             check(f"{phase}: deal {me} {label} carries NONE of deal {other}'s data", not leak, f"leaked {leak}")
+            # Clean documents and facts: the boundary must not cry wolf (a call site's own <document> fence is
+            # not a break-out — the false positive this check was added for).
+            check(f"{phase}: deal {me} {label} is not flagged as an injection (clean data)",
+                  '"injectionSuspected": true' not in text, text[:200])
             if has_any(text, mine):
                 own_seen += 1
         check(f"{phase}: deal {me}'s outputs do carry its own data (the isolation check is not vacuous: "

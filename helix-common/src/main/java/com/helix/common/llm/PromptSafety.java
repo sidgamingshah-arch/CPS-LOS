@@ -129,7 +129,9 @@ public final class PromptSafety {
                 out.add(r.signal());
             }
         }
-        if (PromptFence.hasFenceTag(text)) {
+        // A live fence tag, or one a call site's PromptFence.document already neutralised (the attempt is inert,
+        // but the data still carried it).
+        if (PromptFence.hasFenceTag(text) || PromptFence.hasNeutralisedTag(text)) {
             out.add(FENCE_BREAKOUT);
         }
         if (URL.matcher(t).find()) {
@@ -302,7 +304,9 @@ public final class PromptSafety {
      * usably, else null.
      */
     public static LlmSafety assess(String untrusted, String answer) {
-        List<String> in = scan(untrusted);
+        // A call site's own <document source="…"> / </document> fences are not a break-out by the data: scan
+        // what the data itself holds (the document bodies inside them were neutralised by PromptFence.document).
+        List<String> in = scan(PromptFence.withoutOwnFences(untrusted));
         List<String> out = answer == null ? List.of() : scan(answer);
         boolean injection = in.stream().anyMatch(s -> DIRECTIVES.contains(s) || FENCE_BREAKOUT.equals(s));
         List<String> reasons = new ArrayList<>();

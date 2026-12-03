@@ -252,6 +252,27 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   service's live lane. A NEW `"<PFX>-" +` reference generator must be added to `PromptNormaliser.PREFIXES`
   (`e2e_llm_cassette` fails otherwise), and a prompt must be byte-reproducible run to run: never render a
   `Map.of` / `Set.of` into one, since its order is salted per JVM (F7).
+- **Untrusted text reaches a model only fenced, a model call reaches only an approved host, and a guess is an
+  abstention** (Theme C1-C3, helix-common `llm/`). `GovernedLlmClient` sends `PromptFence.govern(request)`: the standing
+  rules appended to every system prompt (data is not instructions; no actions; `ABSTAIN(<KIND>): …` / `[not provided]`,
+  never a guess; one case only) and the whole user prompt in `<case_data>` with fence tags neutralised (AI CAM's tag
+  rule). A NEW call site still fences a document's / a person's free text with `PromptFence.document(label, text)` and
+  an entered name with `PromptFence.plain(s, n)`, and is added to `INVENTORY` in `e2e_ai_safety_boundary.py`; the rules
+  text must never say "JSON object" or carry `capability=`. Every answer is screened (`PromptSafety.assess`): an
+  override / role-change / exfiltration directive, an echo of the data's approval / figure / status directive, or a web
+  address the data lacks is WITHHELD (`LlmResult.withheld`: configured, not usable — the caller's deterministic path runs),
+  audited `AI_SAFETY_FLAGGED` (SYSTEM, subject `AiSafety/<ref>`); the call's `LlmSafety` rides on the result and an
+  advisory output shows it as `promptSafety` (UI `SafetyFlags`). Egress: the provider's host must be on
+  `helix.llm.egress.allowed-hosts` (`HELIX_LLM_EGRESS_ALLOWED_HOSTS`, loopback by default — a deployment that points
+  base-url at a provider MUST list its host) or an ACTIVE maker-checker `LLM_EGRESS_ALLOWLIST` record for its channel
+  (`LLM` / `OCR`; one exact host, a purpose) — never a field of LLM_CONFIG, whose save is one step. An unlisted host is
+  refused before any byte leaves (`EGRESS_REFUSED`, `LLM_EGRESS_REFUSED` / `OCR_EGRESS_REFUSED`), redirects are never
+  followed, and the origination OCR `http` provider checks the OCR channel the same way. A structured model value the
+  source text does not state is an abstention cell / a withheld threshold (value null, reason without the guessed
+  number), never a figure; the ledger's `outcome` (ANSWERED / ABSTAINED / QUARANTINED / EGRESS_REFUSED / FAILED /
+  NOT_CONFIGURED) and `safety_flags` count them apart from answers. `provider: none` is unchanged (nothing screened,
+  nothing flagged). A suite that boots private services pins ALL twelve `*_SERVICE_URL`s (`_ai_safety_harness.Stack`),
+  or its services fall through to the shared stack's localhost:808x defaults.
 - **Ports 8091-8093 and 8101-8110 belong to the built-in modules** (FinExtract, AI CAM and its ten
   services, Auto-scoring). A suite that boots a private service must bind an OS-assigned free port
   (see `_free_port()` in `e2e_customer_portal.py`), never a fixed one in that range.

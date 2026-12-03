@@ -127,6 +127,30 @@ public final class PromptFence {
         return text.indexOf('<') < 0 ? text : BOTH_FENCES.matcher(text).replaceAll("&lt;");
     }
 
+    /** Exactly the markup {@link #document} emits (its label is one plain line with no quote or angle bracket). */
+    private static final Pattern OWN_FENCE = Pattern.compile("<document source=\"[^\"<>\\n]*\">\\n|\\n</document>");
+
+    /**
+     * {@code text} without the fences {@link #document} put there, so a scan for a break-out attempt reads only
+     * what the DATA holds: a call site's own {@code <document source="…">} / {@code </document>} is not a
+     * break-out (the body inside it was already neutralised, so no tag from the document survives in that form).
+     */
+    public static String withoutOwnFences(String text) {
+        return text == null || text.indexOf('<') < 0 ? text : OWN_FENCE.matcher(text).replaceAll("\n");
+    }
+
+    /** A tag {@link #neutralise} already disarmed: its {@code <} is now {@code &lt;}. */
+    private static final Pattern NEUTRALISED = Pattern.compile("&lt;(?=" + GAP + "/?" + GAP
+            + "(?:" + DOCUMENT + "|" + CASE_DATA + "))", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * True when {@code text} holds a fence tag that was NEUTRALISED on the way in — the trace a break-out attempt
+     * leaves inside a fenced document once it is inert, so a scan can still report the attempt.
+     */
+    public static boolean hasNeutralisedTag(String text) {
+        return text != null && text.contains("&lt;") && NEUTRALISED.matcher(text).find();
+    }
+
     /** True when {@code text} holds a tag that opens or closes either fence (a break-out attempt or an echo). */
     public static boolean hasFenceTag(String text) {
         return text != null && text.indexOf('<') >= 0 && BOTH_FENCES.matcher(text).find();
