@@ -71,7 +71,10 @@ public class ExternalRatingConnector {
                     w.add(systemCode + " is not declared to publish a PD (publishesPd false): the PD it sent ("
                             + raw.pd() + ") is ignored");
                 }
-                if (raw.approvalStatus() != null && !"APPROVED".equalsIgnoreCase(raw.approvalStatus().trim())) {
+                if (raw.approvalStatus() == null || raw.approvalStatus().isBlank()) {
+                    w.add("the system states no approval status for the grade: it is recorded NOT_STATED and does not"
+                            + " count as a confirmed rating");
+                } else if (!"APPROVED".equalsIgnoreCase(raw.approvalStatus().trim())) {
                     w.add("the system states the grade " + raw.approvalStatus().trim().toUpperCase()
                             + ", not APPROVED: it does not count as a confirmed rating");
                 }
@@ -89,7 +92,7 @@ public class ExternalRatingConnector {
                 return new Canonical.ExternalGrade(systemCode, raw.applicationReference(), raw.counterpartyRef(),
                         raw.requestId(), raw.externalRef().trim(), g, mapped == null ? null : String.valueOf(mapped),
                         publishesPd ? raw.pd() : null, raw.lgd(), raw.rationale(),
-                        raw.approvalStatus() == null ? null : raw.approvalStatus().trim().toUpperCase(),
+                        blank(raw.approvalStatus()) ? null : raw.approvalStatus().trim().toUpperCase(),
                         raw.approvedBy(), ratedAt, raw.modelVersion(), provenance);
             }
         };

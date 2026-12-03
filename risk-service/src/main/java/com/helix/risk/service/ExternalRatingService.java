@@ -620,7 +620,7 @@ public class ExternalRatingService {
             e.setLgdPackVersion(lgdPack.version());
             e.setEad(ead);
             e.setRationale(g.rationale());
-            e.setApprovalStatus(g.approvalStatus() == null ? "APPROVED" : g.approvalStatus());
+            e.setApprovalStatus(g.approvalStatus() == null ? "NOT_STATED" : g.approvalStatus());   // never assumed APPROVED
             e.setApprovedBy(g.approvedBy());
             e.setRatedAt(g.ratedAt() == null ? Instant.now() : g.ratedAt());
             e.setModelVersion(g.modelVersion());

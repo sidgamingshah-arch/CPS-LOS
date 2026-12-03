@@ -215,7 +215,7 @@ LGD if supplied, else Helix's grade-independent LGD_MAP figure for the deal (pin
   the challenger (`ratingOfRecord.other`). Capital, pricing, the optimiser and the concession flow compute on it when next
   run (pricing `detail.ratingOfRecord` states it); routing routes on it (`routingBasis.ratingOfRecord`, the preview's
   `ratingOfRecord`); a fallback adds a routing deviation. With no grade on record the summary's `rating` is null and
-  capital / pricing are 404 naming why. Confirmation = the system's own `approvalStatus: APPROVED`.
+  capital / pricing are 404 naming why. Confirmation = the system's own `approvalStatus: APPROVED` (an absent status is recorded `NOT_STATED` and is not confirmed — routing refuses it).
 - Switching back restores Helix's lane exactly (nothing was rewritten). The switch rewrites no stored figure.
 
 **Override / fallback** (maker-checker): `POST /risk/api/risk/{ref}/external-rating/authorisations`
