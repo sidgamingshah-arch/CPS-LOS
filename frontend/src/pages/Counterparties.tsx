@@ -14,6 +14,7 @@ import { sameActor, sodReason } from "../authz";
 import CounterpartyExternalRatings from "./CounterpartyExternalRatings";
 import CounterpartyLifecycle from "./CounterpartyLifecycle";
 import { isRmRole, sizeLabel, useOnboardingJurisdictions, useRmDirectory } from "./onboarding-shared";
+import { GapReportCard, IntegrityCell, useIntegrity } from "./doc-integrity";
 
 // The declared ownership graph the UBO editor edits. Shape mirrors the backend resolve contract:
 // a flat node list + directed parent→child ownership edges. The graph is whatever a human declares
@@ -1109,6 +1110,8 @@ function ProfileSuggestions({ reference, onAccept }: { reference: string; onAcce
 function DocumentsSection({ reference }: { reference: string }) {
   const { actor, notify } = useApp();
   const docsAsync = useAsync<any[]>(() => documents.listForSubject("COUNTERPARTY", reference), [reference]);
+  // E1: each stored document's integrity report from counterparty-service's DMS (the same shared store).
+  const checks = useIntegrity("counterparty", reference, "COUNTERPARTY");
   const [files, setFiles] = useState<File[]>([]);
   const [status, setStatus] = useState<Record<string, MultiFileStatus>>({});
   const [busy, setBusy] = useState(false);
@@ -1130,6 +1133,7 @@ function DocumentsSection({ reference }: { reference: string }) {
     setBusy(false);
     notify(`${ok} document${ok === 1 ? "" : "s"} stored${failed ? `, ${failed} failed` : ""}`, ok === 0 ? "err" : "ok");
     docsAsync.reload();
+    checks.reload();
   };
   const cols: Col<any>[] = [
     { key: "filename", header: "Name" },
@@ -1137,6 +1141,9 @@ function DocumentsSection({ reference }: { reference: string }) {
     { key: "sizeBytes", header: "Size", align: "right", value: (d) => d.sizeBytes ?? 0, render: (d) => sizeLabel(d.sizeBytes) },
     { key: "createdAt", header: "Stored", nowrap: true, value: (d) => d.createdAt ?? "", render: (d) => fmt.dateTime(d.createdAt) },
     { key: "uploadedBy", header: "By", render: (d) => d.uploadedBy || "—" },
+    { key: "integrity", header: "Integrity", sortable: false, csv: false,
+      render: (d) => <IntegrityCell svc="counterparty" storedId={d.id} report={checks.data?.[Number(d.id)]}
+        onChanged={() => { checks.reload(); docsAsync.reload(); }} /> },
   ];
 
   return (
@@ -1163,6 +1170,7 @@ function DocumentsSection({ reference }: { reference: string }) {
             initialSort={{ key: "createdAt", dir: "desc" }} />}
         </AsyncState>
       </div>
+      {rows.length > 0 && <div className="mt-12"><GapReportCard svc="counterparty" subjectRef={reference} subjectType="COUNTERPARTY" /></div>}
     </Card>
   );
 }

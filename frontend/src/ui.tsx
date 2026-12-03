@@ -116,7 +116,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // lifecycle (LIFECYCLE-PLAN §6.2): a stage closed on the domain act's evidence
     "EVIDENCED",
     // exposure norms (B4): the deal's exposure after it is within the norm's limit
-    "WITHIN"],
+    "WITHIN",
+    // document integrity (E1): no finding of any kind; a real antivirus engine's clean scan; a published library version (F1)
+    "NO_FINDINGS", "CLEAN", "PUBLISHED"],
   warn: ["PENDING", "PENDING_APPROVAL", "PENDING_L1", "PENDING_L2", "PENDING_CONFIRMATION", "SUBMITTED", "REVIEWED",
     "PROPOSED", "IN_REVIEW", "AWAITING", "OPEN", "DUE", "DUE_SOON", "ESCALATED", "RE_KYC_DUE", "STAGE_2",
     "CONDITIONAL_APPROVE", "REFER", "DEFERRED", "WAIVED", "EXCEPTION_GRANTED", "PARTIAL", "PARTIALLY_SEARCHED",
@@ -127,18 +129,28 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // a stage SLA that is behind the deal's latest act (DECLINED is already bad)
     "RETURNED", "NOT_RECORDED", "GAP_BEHIND_ACT",
     // exposure norms (B4): a norm whose classification (sector / country / group) could not be read — never WITHIN
-    "NOT_EVALUATED"],
+    "NOT_EVALUATED",
+    // document integrity (E1): a finding awaits a person; a file no scanner could scan (never clean);
+    // policy library (F1): an answer that abstained
+    "FINDINGS_OPEN", "NOT_SCANNED", "ABSTAINED"],
   bad: ["REJECTED", "DECLINED", "DECLINE", "FAILED", "FAIL", "BREACH", "BREACHED", "OVERDUE", "EXPIRED", "BLOCKED",
     "FROZEN", "SHORTFALL", "BELOW_HURDLE", "CONFLICTED", "WRITTEN_OFF", "NPA", "STAGE_3", "SEVERE", "CRITICAL", "LOSS",
     "EXIT", "REMOVED", "INSECURE", "NOT_ELIGIBLE", "DOES_NOT_RECONCILE", "UNREACHABLE",
-    "NON_COMPLIED", "NOT_COMPLIED"],
+    "NON_COMPLIED", "NOT_COMPLIED",
+    // document integrity (E1): a matched malware signature / a quarantined or rejected document — never served
+    "INFECTED", "QUARANTINED", "DOCUMENT_REJECTED"],
   info: ["DRAFT", "NEW", "RUNNING", "DRAFTING", "READY", "PRICED", "RECORDED", "IN_PROGRESS", "SCHEDULED", "SUGGESTED",
     "EXTRACTED", "PREVIEW", "UNLOCKED", "MEDIUM", "MINOR", "INFO", "INTAKE", "SPREADING", "RATING", "CAPITAL",
-    "PRICING", "RESTRUCTURED", "ACKNOWLEDGED", "SOLO", "CHECKLIST", "PLANNED"],
+    "PRICING", "RESTRUCTURED", "ACKNOWLEDGED", "SOLO", "CHECKLIST", "PLANNED",
+    // document integrity (E1): informational findings only; the built-in check matched nothing (not "clean");
+    // policy library (F1): the ranked passages without drafted prose
+    "NOTES_ONLY", "NOTED", "NO_KNOWN_SIGNATURE", "PASSAGES_ONLY"],
   neutral: ["WITHDRAWN", "SUPERSEDED", "CANCELLED", "CLOSED", "ARCHIVED", "SKIPPED", "NOT_APPLICABLE", "NOT_CONFIGURED",
     "NOT_IMPORTED", "UNCHANGED", "DISMISSED", "OPTIONAL", "DISABLED", "UNKNOWN", "NONE", "DEFAULT", "LOW", "REVERSED",
     // case navigator (contract §5): nothing recorded yet / a read failed / a release posture, never a failure
-    "NOT_STARTED", "NOT_STATED", "NOT_REQUIRED"],
+    "NOT_STARTED", "NOT_STATED", "NOT_REQUIRED",
+    // document integrity (E1): stored before the checks existed — not scanned, never read as clean
+    "NOT_CHECKED"],
 };
 const TONE_OF: Record<string, Tone> = {};
 for (const [tone, list] of Object.entries(TONE_TABLE)) for (const s of list) TONE_OF[s] = tone as Tone;

@@ -108,13 +108,13 @@ t("STAGE_ORDER equals case-stages STAGES order", JSON.stringify(R.STAGE_ORDER) =
 t("stage labels agree between the two pure files", S.STAGES.every((x) => R.STAGE_LABELS[x.key] === x.label));
 const regKeys = REG.map((s) => s.key);
 const nonHub = regKeys.filter((k) => !S.isHubKey(k));
-t("the registry parses 77 screens + 5 hubs", nonHub.length === 77 && regKeys.length === 82, `${nonHub.length} + ${regKeys.length - nonHub.length}`);
+t("the registry parses 78 screens + 5 hubs", nonHub.length === 78 && regKeys.length === 83, `${nonHub.length} + ${regKeys.length - nonHub.length}`);
 t("every registry key appears in the registry exactly once", new Set(regKeys).size === regKeys.length);
 t("JOURNEY names exactly the registry keys (each once)", JSON.stringify([...regKeys].sort()) === JSON.stringify(Object.keys(S.JOURNEY).sort()),
   `missing ${regKeys.filter((k) => !(k in S.JOURNEY))} · extra ${Object.keys(S.JOURNEY).filter((k) => !regKeys.includes(k))}`);
 const count = (p) => nonHub.filter((k) => S.JOURNEY[k] === p).length;
-t("places: request 6 · evidence 11 · review 8 · release 8 · monitoring 7 · mywork 3 · modules 32 · shell 2",
-  [count("request"), count("evidence"), count("review"), count("release"), count("monitoring"), count("mywork"), count("modules"), count("shell")].join(",") === "6,11,8,8,7,3,32,2",
+t("places: request 6 · evidence 11 · review 8 · release 8 · monitoring 7 · mywork 3 · modules 33 · shell 2",
+  [count("request"), count("evidence"), count("review"), count("release"), count("monitoring"), count("mywork"), count("modules"), count("shell")].join(",") === "6,11,8,8,7,3,33,2",
   ["request", "evidence", "review", "release", "monitoring", "mywork", "modules", "shell"].map(count).join(","));
 t("40 stage-mapped keys", S.stageMappedKeys().length === 40, String(S.stageMappedKeys().length));
 t("CASE_GROUP is the literal \"Case\" and every hub sits in it", S.CASE_GROUP === "Case" && S.STAGES.every((x) => META[x.hubKey]?.group === "Case"));
@@ -524,7 +524,7 @@ t("an explicit choice wins over the role default", nm("rm.user", ["RM"], {}, "mo
     eq(q(["COMPLIANCE"]).slice(0, 4), ["counterparties", "audit", "governance", "dashboard"]));
   t("compliance holds Counterparties in scope (screening dispositions and the KYC sign-off are its acts)",
     (RS.FALLBACK.COMPLIANCE.items ?? []).includes("counterparties"));
-  t("quick access · rule-pack sign-off roles (no lane) get Rule Packs", eq(q(["POLICY_APPROVER"]), ["rulepacks", "memotemplates"]) && eq(q(["CREDIT_ADMIN"]), ["memotemplates"]) && eq(q(["MODEL_RISK"]), ["rulepacks", "calibrationpreview"]));
+  t("quick access · rule-pack sign-off roles (no lane) get Rule Packs", eq(q(["POLICY_APPROVER"]), ["rulepacks", "memotemplates", "policylibrary"]) && eq(q(["CREDIT_ADMIN"]), ["memotemplates", "policylibrary"]) && eq(q(["MODEL_RISK"]), ["rulepacks", "calibrationpreview"]));
   t("quick access · a multi-role identity leads with its most senior role's work, not a minor desk it also holds",
     eq(q(["LIE", "TREASURY_OPS", "RM", "CREDIT_OFFICER"]).slice(0, 3), ["deals", "notings", "counterparties"]));
   t("quick access · the CRO: credit decisions first, then book oversight", eq(q(["CRO"]).slice(0, 4), ["deals", "notings", "dashboard", "exposures"]));

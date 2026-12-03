@@ -370,8 +370,8 @@ const LANE_QUICK: Record<Persona, readonly string[]> = {
  * treasury ops keeps the country / FI limits.
  */
 const ROLE_QUICK: Record<string, readonly string[]> = {
-  POLICY_APPROVER: ["rulepacks", "memotemplates"],
-  CREDIT_ADMIN: ["memotemplates"],
+  POLICY_APPROVER: ["rulepacks", "memotemplates", "policylibrary"],
+  CREDIT_ADMIN: ["memotemplates", "policylibrary"],
   MODEL_RISK: ["rulepacks", "calibrationpreview"],
   ACCESS_ADMIN: ["masters"],
   COMPLIANCE: ["counterparties", "audit", "governance"],

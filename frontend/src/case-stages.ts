@@ -117,7 +117,7 @@ export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
   // ---- the deal worker's own work (never framed)
   home: "mywork", deals: "mywork", casework: "mywork",
   // ---- All modules only (book, analytics, configuration, administration; never framed)
-  dashboard: "modules", copilot: "modules", groups: "modules", cpt: "modules", ipnotes: "modules",
+  dashboard: "modules", copilot: "modules", policylibrary: "modules", groups: "modules", cpt: "modules", ipnotes: "modules",
   scf: "modules", raroccase: "modules", icrcountry: "modules", exposures: "modules", globalcashflow: "modules",
   mis: "modules", reportbuilder: "modules", ratingtransitions: "modules", companyrating: "modules",
   rarocrollup: "modules", exports: "modules", workflowtracker: "modules", tatreports: "modules",

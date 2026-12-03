@@ -50,6 +50,7 @@ import {
   ChargePostureStrip, HoldingRegistry, MarketDataControls, PriorChargeCell, RegistryIdCell, RegistrySearchCell,
   RevaluationTable, postureIndex, useConnectorMode, type Revaluation,
 } from "./ChargeRegistry";
+import { GapReportCard, IntegrityCell, useIntegrity } from "./doc-integrity";
 
 /* ------------------------------------------------------------------ constants & helpers */
 
@@ -1132,6 +1133,8 @@ function CollateralIntelBlock({ reference, deal, cols, revals, onChange }: {
 function DocumentsCard({ reference, q }: { reference: string; q: AsyncResult<any[]> }) {
   const { actor } = useApp();
   const act = useAction();
+  // E1: each stored file's integrity report (malware scan, tamper indicators, UDIN, validity), from origination's DMS.
+  const checks = useIntegrity("origination", reference, "Application");
   const [files, setFiles] = useState<File[]>([]);
   const [status, setStatus] = useState<Record<string, MultiFileStatus>>({});
   const [declared, setDeclared] = useState("");
@@ -1145,12 +1148,15 @@ function DocumentsCard({ reference, q }: { reference: string; q: AsyncResult<any
     const failed = res.filter((r) => r.status === "rejected");
     if (failed.length === res.length) throw (failed[0] as PromiseRejectedResult).reason;
     return { ok: res.length - failed.length, total: res.length };
-  }, { success: (r) => `Uploaded ${r.ok} of ${r.total}`, reload: () => { q.reload(); setFiles([]); } });
+  }, { success: (r) => `Uploaded ${r.ok} of ${r.total}`, reload: () => { q.reload(); checks.reload(); setFiles([]); } });
   const cols: Col<any>[] = [
     { key: "fileName", header: "File" },
     { key: "classifiedType", header: "Classified", render: (d) => <span className="mono">{d.classifiedType}</span> },
     { key: "classificationConfidence", header: "Confidence", align: "right", render: (d) => fmt.pct(d.classificationConfidence, 0), value: (d) => d.classificationConfidence },
     { key: "needsReview", header: "Routing", render: (d) => (d.needsReview ? <StatusChip status="IN_REVIEW" label="REVIEW QUEUE" /> : <StatusChip status="CLEARED" label="AUTO-ROUTED" />) },
+    { key: "integrity", header: "Integrity", sortable: false, csv: false,
+      render: (d) => <IntegrityCell svc="origination" storedId={d.storedDocId} report={checks.data?.[Number(d.storedDocId)]}
+        onChanged={() => { checks.reload(); q.reload(); }} /> },
     { key: "open", header: "", sortable: false, filterable: false, csv: false, render: (d) => <NavLink to="docintel" deal={reference} opts={{ focus: `doc:${d.id}` }}>Open</NavLink> },
   ];
   return (
@@ -1169,6 +1175,9 @@ function DocumentsCard({ reference, q }: { reference: string; q: AsyncResult<any
           initialPageSize={10} empty={<span className="muted">No documents on this deal yet.</span>} />
       </div>
       {act.refusal && <RefusalNotice message={act.refusal} />}
+      {(q.data ?? []).some((d) => d.storedDocId != null) && (
+        <div className="mt-8"><GapReportCard svc="origination" subjectRef={reference} subjectType="Application" /></div>
+      )}
     </Card>
   );
 }

@@ -19,16 +19,17 @@
  * Every write runs through useAction with typed dialogs and the verified actor.
  */
 import { useEffect, useMemo, useState } from "react";
-import { collateralJourney, config, origination, fmt } from "../api";
+import { collateralJourney, config, integrity, origination, fmt } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import { useCodes } from "../code-values";
 import {
   AsyncState, Badge, Button, Card, CodeSelect, DataTable, DatePicker, DegradedNotice, DeterministicBadge, Field,
-  GateButton, HumanBadge, KeyValue, Modal, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireCounterparty,
+  GateButton, HumanBadge, KeyValue, Modal, MultiFileInput, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireCounterparty,
   Select, Stat, StatGrid, StatusChip, SubjectLink, Unchanged, useAction, useAsync, useCounterparty, useDeals,
-  useFocus, type AsyncResult, type Col, type SelectOption,
+  useFocus, type AsyncResult, type Col, type MultiFileStatus, type SelectOption,
 } from "../ui";
+import { GapReportCard, IntegrityCell, useIntegrity } from "./doc-integrity";
 import { HoldingRegistry, MarketDataControls, RevaluationTable, type Revaluation } from "./ChargeRegistry";
 
 /* ------------------------------------------------------------------ vocabularies & helpers */
@@ -251,9 +252,64 @@ function HoldingSections({ h, revals, onChange }: { h: Holding; revals: AsyncRes
         <HoldingRegistry collateralId={Number(h.id)} registryAssetId={row?.registryAssetId ?? null} registryIdStated={stated}
           currency={ccy} marketValue={h.marketValue} haircut={h.haircut} onChange={reload} />
       </Card>
+      <HoldingDocumentsCard h={h} />
       <ClimateCard h={h} onChange={reload} />
       {h.cashMargin && <MarginDetailCard h={h} onChange={reload} />}
     </>
+  );
+}
+
+/**
+ * The holding's own documents (E1): valuation reports, insurance policies, title papers — stored on origination's
+ * DMS against the holding (subject Collateral / COLLATERAL-<id>). Every stored file is scanned and checked; the chip
+ * is its integrity status and the gap report reads the valuation age and insurance expiry under the governed rules.
+ */
+function HoldingDocumentsCard({ h }: { h: Holding }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const subjectRef = `COLLATERAL-${h.id}`;
+  const docs = useAsync<any[]>(() => integrity.list("origination", "Collateral", subjectRef), [subjectRef]);
+  const checks = useIntegrity("origination", subjectRef, "Collateral");
+  const [files, setFiles] = useState<File[]>([]);
+  const [status, setStatus] = useState<Record<string, MultiFileStatus>>({});
+  const reload = () => { docs.reload(); checks.reload(); };
+  const upload = () => act.run(async () => {
+    const batch = files;
+    setStatus(Object.fromEntries(batch.map((f): [string, MultiFileStatus] => [f.name, "pending"])));
+    const res = await Promise.allSettled(batch.map(async (f) => {
+      try { const d = await integrity.store("origination", "Collateral", subjectRef, f, actor); setStatus((p) => ({ ...p, [f.name]: "done" })); return d; }
+      catch (e) { setStatus((p) => ({ ...p, [f.name]: "error" })); throw e; }
+    }));
+    const failed = res.filter((r) => r.status === "rejected");
+    if (failed.length === res.length) throw (failed[0] as PromiseRejectedResult).reason;
+    return { ok: res.length - failed.length, total: res.length };
+  }, { success: (r) => `Stored ${r.ok} of ${r.total}`, reload: () => { reload(); setFiles([]); } });
+  const cols: Col<any>[] = [
+    { key: "filename", header: "Document" },
+    { key: "uploadedBy", header: "Uploaded by", render: (d) => d.uploadedBy || "—" },
+    { key: "createdAt", header: "Stored", nowrap: true, value: (d) => d.createdAt ?? "", render: (d) => fmt.dateTime(d.createdAt) },
+    { key: "integrity", header: "Integrity", sortable: false, csv: false,
+      render: (d) => <IntegrityCell svc="origination" storedId={d.id} report={checks.data?.[Number(d.id)]} onChanged={reload} /> },
+  ];
+  const rows = docs.data ?? [];
+  return (
+    <Card title={`Documents · holding #${h.id}`}
+      sub="Valuation reports, insurance policies and title papers for this holding. Each file is scanned and checked when stored; a finding is dispositioned by someone other than the uploader."
+      right={<HumanBadge label="SoD · DISPOSER ≠ UPLOADER" />}>
+      <div className="row">
+        <MultiFileInput files={files} status={status} onChange={(f) => { setFiles(f); setStatus({}); }} disabled={act.busy}
+          ariaLabel="Choose holding documents to store" />
+        <Button busy={act.busy} disabled={files.length === 0} onClick={upload}>Store</Button>
+      </div>
+      <div className="mt-8">
+        <DataTable id={`cj-documents-${h.id}`} columns={cols} rows={rows} rowKey={(d) => String(d.id)} loading={docs.loading}
+          error={docs.error} minimal={rows.length <= 10}
+          empty={<span className="muted">No documents stored against this holding yet.</span>} />
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+      {rows.length > 0 && <div className="mt-8"><GapReportCard svc="origination" subjectRef={subjectRef} subjectType="Collateral"
+        title="Valuation age and insurance expiry" /></div>}
+    </Card>
   );
 }
 

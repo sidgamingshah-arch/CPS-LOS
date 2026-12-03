@@ -586,6 +586,88 @@ export const documents = {
   },
 };
 
+// ---- E1 document integrity (helix-common /api/documents/*/integrity, on every service's own DMS) ----
+// `svc` is the gateway prefix of the service whose store holds the document ("origination" for deal and
+// collateral documents, "counterparty" for counterparty documents). Findings are ADVISORY; a named person who
+// is not the uploader dispositions one (ACCEPT with a reason, or REJECT_DOCUMENT). A quarantined / rejected
+// document is not served. The watermarked copy is a blob URL the caller revokes.
+export type IntegritySvc = "origination" | "counterparty" | "decision";
+export const integrity = {
+  forSubject: (svc: IntegritySvc, subjectRef: string, subjectType?: string) => {
+    const q = new URLSearchParams({ subjectRef });
+    if (subjectType) q.set("subjectType", subjectType);
+    return call<any[]>(`/${svc}/api/documents/integrity?${q.toString()}`, "GET");
+  },
+  byIds: (svc: IntegritySvc, ids: number[]) =>
+    ids.length === 0 ? Promise.resolve([] as any[])
+      : call<any[]>(`/${svc}/api/documents/integrity?ids=${ids.join(",")}`, "GET"),
+  report: (svc: IntegritySvc, storedId: number) => call<any>(`/${svc}/api/documents/${storedId}/integrity`, "GET"),
+  gaps: (svc: IntegritySvc, subjectRef: string, subjectType?: string, asOf?: string) => {
+    const q = new URLSearchParams({ subjectRef });
+    if (subjectType) q.set("subjectType", subjectType);
+    if (asOf) q.set("asOf", asOf);
+    return call<any>(`/${svc}/api/documents/integrity/gaps?${q.toString()}`, "GET");
+  },
+  providers: (svc: IntegritySvc) => call<any>(`/${svc}/api/documents/integrity/providers`, "GET"),
+  disposition: (svc: IntegritySvc, findingId: number, decision: "ACCEPT" | "REJECT_DOCUMENT", reason: string, actor: string) =>
+    call<any>(`/${svc}/api/documents/integrity/findings/${findingId}/disposition`, "POST", { decision, reason }, actor),
+  /** A blob URL of the stored document (`watermarked`: the controlled copy of a PDF). The caller revokes it. */
+  fileUrl: async (svc: IntegritySvc, storedId: number, actor: string, watermarked: boolean): Promise<string> => {
+    const headers: Record<string, string> = {};
+    if (actor) headers["X-Actor"] = actor;
+    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    const res = await fetch(`${GATEWAY}/${svc}/api/documents/${storedId}${watermarked ? "/watermarked" : ""}`, { headers });
+    if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()));
+    return URL.createObjectURL(await res.blob());
+  },
+  /** Store one file on a service's DMS against a subject (collateral documents: origination, subject Collateral). */
+  store: (svc: IntegritySvc, subjectType: string, subjectRef: string, file: File, actor: string) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    form.append("subjectType", subjectType);
+    form.append("subjectRef", subjectRef);
+    return postForm<any>(`/${svc}/api/documents/multipart`, form, actor);
+  },
+  list: (svc: IntegritySvc, subjectType: string, subjectRef: string) =>
+    call<any[]>(`/${svc}/api/documents?${new URLSearchParams({ subjectType, subjectRef }).toString()}`, "GET"),
+};
+
+// ---- F1 policy and circular library (decision-service /api/policy-library) ----
+// Versioned policies and circulars, published by a second governor (policy-library-govern). Questions are
+// answered ONLY from published, in-force documents: DRAFTED (every sentence cites a retrieved passage),
+// PASSAGES_ONLY (no model / capability off / answer withheld) or ABSTAINED. Advisory; nothing moves a figure.
+export const policyLibrary = {
+  status: (actor: string) => call<any>("/decision/api/policy-library/status", "GET", undefined, actor),
+  list: (asOf?: string) => call<any[]>(`/decision/api/policy-library/documents${asOf ? `?asOf=${asOf}` : ""}`, "GET"),
+  get: (id: number) => call<any>(`/decision/api/policy-library/documents/${id}`, "GET"),
+  passages: (id: number) => call<any[]>(`/decision/api/policy-library/documents/${id}/passages`, "GET"),
+  upload: (meta: Record<string, string>, file: File, actor: string) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    for (const [k, v] of Object.entries(meta)) if (v) form.append(k, v);
+    return postForm<any>("/decision/api/policy-library/documents", form, actor);
+  },
+  publish: (id: number, note: string, actor: string) =>
+    call<any>(`/decision/api/policy-library/documents/${id}/publish`, "POST", { note }, actor),
+  reject: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/policy-library/documents/${id}/reject`, "POST", { reason }, actor),
+  ask: (question: string, asOf: string | undefined, actor: string) =>
+    call<any>("/decision/api/policy-library/ask", "POST", { question, asOf: asOf || undefined }, actor),
+  answers: (askedBy?: string) =>
+    call<any[]>(`/decision/api/policy-library/answers${askedBy ? `?askedBy=${encodeURIComponent(askedBy)}` : ""}`, "GET"),
+  policyItems: (country: string, actor: string) =>
+    call<any>(`/decision/api/policy-library/policy-items?country=${encodeURIComponent(country)}`, "GET", undefined, actor),
+  /** The version's file as a blob URL (an <iframe> cannot send X-Actor). The caller revokes it. */
+  fileUrl: async (id: number, actor: string): Promise<string> => {
+    const headers: Record<string, string> = {};
+    if (actor) headers["X-Actor"] = actor;
+    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    const res = await fetch(`${GATEWAY}/decision/api/policy-library/documents/${id}/file`, { headers });
+    if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()));
+    return URL.createObjectURL(await res.blob());
+  },
+};
+
 // ---- inbound source-system auto data fetch (credit bureau + CRM) ----
 // Simulated PULLs by default (no external system needed). Every pulled record carries
 // provenance (source / vendor / retrieved-at) and is flagged advisory — an INPUT that
