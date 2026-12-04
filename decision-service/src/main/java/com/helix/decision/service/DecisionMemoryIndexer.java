@@ -897,9 +897,12 @@ public class DecisionMemoryIndexer {
                         label = type + " · instrument " + instrument;
                         basis = "instrument reference";
                     } else {
+                        // With no registry asset id or instrument reference, a collateral is matched only when BOTH its
+                        // description and its location are stated: a description alone ("Primary collateral · PROPERTY",
+                        // written for every application) would relate every deal to every other.
                         String desc = MemoryText.nameKey(MemoryText.text(c, "description"));
                         String loc = MemoryText.nameKey(MemoryText.text(c, "location"));
-                        if (desc == null) continue;
+                        if (desc == null || loc == null) continue;
                         k = "collateral:" + String.valueOf(type).toUpperCase(Locale.ROOT) + "|" + desc + "|" + (loc == null ? "" : loc);
                         label = type + " · " + MemoryText.text(c, "description")
                                 + (MemoryText.text(c, "location") == null ? "" : " · " + MemoryText.text(c, "location"));

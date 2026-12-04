@@ -484,7 +484,7 @@ public class DecisionMemoryService {
                 + "graph and the borrower profile, names compared without case, punctuation or corporate suffixes); the "
                 + "same guarantor (a deal-structure guarantor by reference or name, or a guarantee collateral's owner); "
                 + "the same collateral (registry asset id, else instrument reference, else type, description and location "
-                + "as recorded). Deterministic matching, no similarity score.");
+                + "as recorded — both stated). Deterministic matching, no similarity score.");
         out.put("matched", found.size());
         out.put("related", found);
         out.put("statement", STATEMENT);
