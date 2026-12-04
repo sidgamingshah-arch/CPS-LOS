@@ -68,6 +68,14 @@ services:
       # Lifecycle tracker (declared in this service's application.yml). Best-effort mirror, so
       # still no `depends_on`.
       WORKFLOW_SERVICE_URL: http://workflow-service:8089
+      # G3: the data-protection hub reads every service's /api/data-protection (inventory, dry run, subject export,
+      # erasure assessment) and asks each to execute an approved sweep / erasure. A service it cannot reach is
+      # NOT_STATED in the sweep and the export, never zero — so still no `depends_on`.
+      RISK_SERVICE_URL: http://risk-service:8084
+      DECISION_SERVICE_URL: http://decision-service:8085
+      PORTFOLIO_SERVICE_URL: http://portfolio-service:8086
+      COPILOT_SERVICE_URL: http://copilot-service:8087
+      LIMIT_SERVICE_URL: http://limit-service:8088
     ports: ["8082:8082"]
     volumes: ["counterparty-data:/data"]
 

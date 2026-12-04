@@ -135,9 +135,41 @@ public final class PolicyRetrieval {
         return new ArrayList<>(new LinkedHashSet<>(terms(question)));
     }
 
+    /** The question's distinct terms under {@code tokenizer}, in order. */
+    public static List<String> queryTerms(String question, java.util.function.Function<String, List<String>> tokenizer) {
+        return new ArrayList<>(new LinkedHashSet<>(tokenizer.apply(question)));
+    }
+
+    /**
+     * Terms in ANY script (E3 cross-lingual retrieval): letters (with their combining marks) and digits of every
+     * script, lower-cased; a Latin word gets the same stop list and plural strip as {@link #terms}; digits written in an
+     * Indic or Arabic-Indic numeral read as ASCII. A Latin-only text tokenises exactly as {@link #terms} does.
+     */
+    public static List<String> unicodeTerms(String text) {
+        List<String> out = new ArrayList<>();
+        if (text == null) return out;
+        String t = com.helix.common.lang.LanguageDetector.asciiDigits(text).toLowerCase(Locale.ROOT);
+        for (String raw : t.split("[^\\p{L}\\p{M}\\p{Nd}%]+")) {
+            if (raw.isEmpty()) continue;
+            boolean latin = raw.chars().allMatch(ch -> ch < 0x0250);
+            if (latin) {
+                out.addAll(terms(raw));
+            } else if (raw.codePointCount(0, raw.length()) >= 2) {
+                out.add(raw);
+            }
+        }
+        return out;
+    }
+
     /** BM25 over {@code docs}; only passages over the coverage gate, best first, at most {@code k}. */
     public static List<Hit> rank(String question, List<Doc> docs, int k) {
-        List<String> q = queryTerms(question);
+        return rank(question, docs, k, PolicyRetrieval::terms);
+    }
+
+    /** {@link #rank(String, List, int)} under another tokenizer: the same BM25 and the same coverage gate. */
+    public static List<Hit> rank(String question, List<Doc> docs, int k,
+                                 java.util.function.Function<String, List<String>> tokenizer) {
+        List<String> q = queryTerms(question, tokenizer);
         if (q.isEmpty() || docs.isEmpty()) return List.of();
         int n = docs.size();
         Map<Long, Map<String, Integer>> tf = new HashMap<>();
@@ -145,7 +177,7 @@ public final class PolicyRetrieval {
         Map<String, Integer> df = new HashMap<>();
         long total = 0;
         for (Doc d : docs) {
-            List<String> ts = terms(d.text());
+            List<String> ts = tokenizer.apply(d.text());
             Map<String, Integer> f = new HashMap<>();
             for (String t : ts) f.merge(t, 1, Integer::sum);
             tf.put(d.id(), f);
@@ -249,7 +281,12 @@ public final class PolicyRetrieval {
                 .replaceAll("\\s{2,}", " ").strip();
     }
 
-    private static final Pattern NUMBER = Pattern.compile("(?<![A-Za-z])\\d+(?:[.,]\\d+)*");
+    /**
+     * A figure starts a number: never inside a word or another number. The earlier {@code (?<![A-Za-z])} let a match
+     * begin one digit into "FY2025" (it read "025"), a figure no passage states — so a correctly cited sentence naming
+     * a fiscal year abstained (found by E3's table answers).
+     */
+    private static final Pattern NUMBER = Pattern.compile("(?<![A-Za-z0-9.,])\\d+(?:[.,]\\d+)*");
 
     /** The figures a sentence states (its markers excluded), as written. */
     public static List<String> figures(String sentence) {

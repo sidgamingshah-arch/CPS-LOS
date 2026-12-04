@@ -1,6 +1,7 @@
 package com.helix.origination.dto;
 
 import java.util.List;
+import java.util.Map;
 
 public final class DocIntelDtos {
 
@@ -33,10 +34,17 @@ public final class DocIntelDtos {
     }
 
     /** {@code llmDrafted}: see {@link NormaliseResponse}. False whenever source == target, which
-     *  returns the text verbatim without attempting a call at all. */
+     *  returns the text verbatim without attempting a call at all.
+     *
+     *  <p>E3: {@code confidence} is the DETECTION confidence of the source language (deterministic, from the input
+     *  only, so it is the same on every provider lane); {@code translationConfidence} is the deterministic confidence
+     *  of the translation itself (null when there is none). With no model {@code translated} is NULL and
+     *  {@code status} is NOT_TRANSLATED — the original only, never a fabricated translation. {@code label} is
+     *  "machine translation — verify" on a translated answer; {@code glossary} lists each governed term's outcome.</p> */
     public record TranslateResponse(String sourceLanguage, String targetLanguage, String original,
                                     String translated, double confidence, boolean advisory,
-                                    boolean llmDrafted) {
+                                    boolean llmDrafted, String status, String label, Double translationConfidence,
+                                    List<Map<String, Object>> glossary, Map<String, Object> detection) {
     }
 
     public record DocCheckFinding(String level, String code, String message) {

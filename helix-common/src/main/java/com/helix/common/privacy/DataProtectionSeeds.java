@@ -1,0 +1,90 @@
+package com.helix.common.privacy;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The shipped data-protection records (G3): processing purposes and retention rules for the categories the services
+ * declare. ILLUSTRATIVE — the retention periods and obligations shown are placeholders the bank's legal / compliance
+ * function replaces (an owner decision); they are labelled so on every record. Seeded absent-only by config-service.
+ */
+public final class DataProtectionSeeds {
+
+    /** The data categories the shipped catalogs declare (counterparty-service and origination-service). */
+    public static final String COUNTERPARTY_IDENTIFIERS = "COUNTERPARTY_IDENTIFIERS";
+    public static final String BENEFICIAL_OWNERS = "BENEFICIAL_OWNERS";
+    public static final String DEAL_DOCUMENTS = "DEAL_DOCUMENTS";
+    public static final String DOCUMENT_TRANSLATIONS = "DOCUMENT_TRANSLATIONS";
+
+    private DataProtectionSeeds() {
+    }
+
+    public static Map<String, Map<String, Object>> purposes() {
+        Map<String, Map<String, Object>> out = new LinkedHashMap<>();
+        out.put("CREDIT_APPRAISAL", purpose("Credit appraisal and sanction",
+                "Assessing a borrower's request: identity, ownership, financials and documents read to appraise, rate, "
+                        + "price and decide the credit", List.of(COUNTERPARTY_IDENTIFIERS, BENEFICIAL_OWNERS,
+                        DEAL_DOCUMENTS, DOCUMENT_TRANSLATIONS), "CONSENT", true));
+        out.put("KYC_AML", purpose("KYC / AML due diligence",
+                "Customer due diligence, beneficial-ownership identification and screening the bank is required by law "
+                        + "to perform", List.of(COUNTERPARTY_IDENTIFIERS, BENEFICIAL_OWNERS), "LEGAL_OBLIGATION", false));
+        out.put("LOAN_MONITORING", purpose("Loan monitoring and servicing",
+                "Monitoring a sanctioned facility: covenants, conduct, renewals and documents during the relationship",
+                List.of(COUNTERPARTY_IDENTIFIERS, DEAL_DOCUMENTS), "CONSENT", true));
+        out.put("REGULATORY_REPORTING", purpose("Regulatory reporting",
+                "Returns and reports to the regulator and credit information companies the bank is required to file",
+                List.of(COUNTERPARTY_IDENTIFIERS), "LEGAL_OBLIGATION", false));
+        return out;
+    }
+
+    public static Map<String, Map<String, Object>> retentionRules() {
+        Map<String, Map<String, Object>> out = new LinkedHashMap<>();
+        String kycBasis = "Prevention of Money-laundering Act 2002 s.12 and the RBI KYC Master Direction: identification "
+                + "records are kept for at least five years after the business relationship ends (illustrative reading)";
+        out.put(COUNTERPARTY_IDENTIFIERS, rule(COUNTERPARTY_IDENTIFIERS, "Counterparty identifiers (PAN, GSTIN, TAN, ...)",
+                3650, "the relationship ends (the counterparty is CLOSED, DROPPED or DISCARDED; its last activity date)",
+                "ANONYMISE", kycBasis, 1825));
+        out.put(BENEFICIAL_OWNERS, rule(BENEFICIAL_OWNERS, "Beneficial owners who are persons",
+                3650, "the relationship ends (the counterparty's last activity date)", "ANONYMISE", kycBasis, 1825));
+        out.put(DEAL_DOCUMENTS, rule(DEAL_DOCUMENTS, "Deal documents and their extracted text",
+                2920, "the document is uploaded, for an application that is DECLINED or WITHDRAWN", "ARCHIVE",
+                "The bank's credit-file record-keeping policy (illustrative): credit files are kept for eight years", 2920));
+        out.put(DOCUMENT_TRANSLATIONS, rule(DOCUMENT_TRANSLATIONS, "Machine translations of deal documents",
+                365, "the translation is made, for an application that is DECLINED or WITHDRAWN", "ANONYMISE", null, null));
+        return out;
+    }
+
+    private static Map<String, Object> purpose(String label, String description, List<String> cats, String basis,
+                                               boolean consentRequired) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("label", label);
+        p.put("description", description);
+        p.put("dataCategories", new ArrayList<>(cats));
+        p.put("lawfulBasis", basis);
+        p.put("consentRequired", consentRequired);
+        p.put("illustrative", true);
+        p.put("active", true);
+        return p;
+    }
+
+    private static Map<String, Object> rule(String cat, String label, int days, String clock, String action, String basis,
+                                            Integer minDays) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("dataCategory", cat);
+        p.put("label", label);
+        p.put("retainForDays", days);
+        p.put("clockStartsAt", clock);
+        p.put("action", action);
+        if (basis != null) {
+            Map<String, Object> ob = new LinkedHashMap<>();
+            ob.put("basis", basis);
+            ob.put("minimumRetentionDays", minDays);
+            p.put("obligation", ob);
+        }
+        p.put("illustrative", true);
+        p.put("active", true);
+        return p;
+    }
+}

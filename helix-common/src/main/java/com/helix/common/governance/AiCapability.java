@@ -50,7 +50,16 @@ public enum AiCapability {
     REPORT_INTEL("report-intel",
             "Third-party report intelligence — findings from valuation, legal / title, stock-audit, inspection, LIE and "
             + "other lenders' sanction reports, each anchored to its page and quote; a model finding is kept only when "
-            + "its quote is on the cited page. Advisory; a named human confirms, and no figure of record moves");
+            + "its quote is on the cited page. Advisory; a named human confirms, and no figure of record moves"),
+    DOC_TRANSLATION("doc-translation",
+            "Cross-lingual document translation (E3) — a deal document translated page by page and block by block "
+            + "beside its original, the governed TRANSLATION_GLOSSARY applied before and after, figures checked "
+            + "verbatim, a deterministic confidence and a 'machine translation — verify' label; a named person "
+            + "verifies it. With no model the original only is shown, never a fabricated translation. Advisory"),
+    DOCUMENT_QA("document-qa",
+            "Cross-document questions over one deal's documents (E3) — retrieval over every page and table of the "
+            + "deal's documents (and their machine translations), the model drafts from the fenced passages, every "
+            + "sentence cited to a document, page and block, else it abstains. Advisory; never changes a figure");
 
     private final String key;
     private final String description;

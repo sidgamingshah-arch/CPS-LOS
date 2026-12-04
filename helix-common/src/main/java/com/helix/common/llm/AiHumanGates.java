@@ -77,7 +77,11 @@ public final class AiHumanGates {
             new Gate("report-extract", "Application", "findingId",
                     Set.of("THIRD_PARTY_FINDING_CONFIRMED"), Set.of("THIRD_PARTY_FINDING_REJECTED"), Set.of(), null,
                     "Third-party report findings (E2): each confirmed or rejected by a person other than the analyst "
-                            + "(no edit gate)"));
+                            + "(no edit gate)"),
+            new Gate("doc-translation", "DocumentTranslation", null,
+                    Set.of("TRANSLATION_VERIFIED"), Set.of("TRANSLATION_REJECTED"), Set.of(), null,
+                    "Document translation (E3): a person other than the requester verifies it against the original "
+                            + "side by side, or rejects it (no edit gate)"));
 
     public static Gate forCapability(String capability) {
         for (Gate g : GATES) {

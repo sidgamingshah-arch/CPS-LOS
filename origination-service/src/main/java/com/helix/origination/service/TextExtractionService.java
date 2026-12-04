@@ -59,6 +59,10 @@ public class TextExtractionService {
     @Value("${helix.ocr.tesseract.cmd:tesseract}")
     private String tesseractCmd;
 
+    /** E3: keep the spacing between a scanned table's cells (tesseract preserve_interword_spaces). */
+    @Value("${helix.ocr.tesseract.preserve-layout:false}")
+    private boolean tesseractPreserveLayout;
+
     /**
      * The governed egress allow-list (Theme C2): the {@code http} provider's host must be approved for the
      * OCR channel (boot {@code helix.llm.egress.ocr-allowed-hosts} or an approved {@code LLM_EGRESS_ALLOWLIST}
@@ -153,7 +157,12 @@ public class TextExtractionService {
             Files.write(in.toPath(), bytes);
             outBase = File.createTempFile("helix-ocr-out-", "");
             // tesseract writes <outBase>.txt
-            ProcessBuilder pb = new ProcessBuilder(tesseractCmd, in.getAbsolutePath(), outBase.getAbsolutePath());
+            // E3: preserve-layout keeps the runs of spaces between table cells (preserve_interword_spaces), so the page
+            // view can read a scanned table's columns; off by default (the shipped output is unchanged).
+            java.util.List<String> cmd = new java.util.ArrayList<>(java.util.List.of(tesseractCmd, in.getAbsolutePath(),
+                    outBase.getAbsolutePath()));
+            if (tesseractPreserveLayout) cmd.addAll(java.util.List.of("-c", "preserve_interword_spaces=1"));
+            ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(true);
             Process p = pb.start();
             boolean done = p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS);
@@ -214,6 +223,16 @@ public class TextExtractionService {
                     .retrieve()
                     .body(String.class);
             String out = text == null ? "" : text;
+            // E3: an OCR answer that states its own structure ({"pages":[{"text", "tables":[{"rows":[[…]]}]}]}) is kept
+            // as text with its tables as tab-separated cells and its pages on form feeds, so the page view reads the
+            // rows and columns the OCR layer gave — never re-flowed into a sentence, never invented.
+            com.helix.common.dms.DocumentLayout.Layout ocrLayout = out.strip().startsWith("{")
+                    ? com.helix.common.dms.DocumentLayout.fromOcrJson(out.strip()) : null;
+            if (ocrLayout != null) {
+                String structured = ocrText(ocrLayout);
+                return new ExtractedText(cap(structured), ocrLayout.pages().size(), "OCR_HTTP", true,
+                        structured.isBlank() ? "OCR provider returned no text." : null);
+            }
             return new ExtractedText(cap(out), out.isBlank() ? 0 : 1, "OCR_HTTP", true,
                     out.isBlank() ? "OCR provider returned no text." : null);
         } catch (Exception e) {
@@ -221,6 +240,28 @@ public class TextExtractionService {
             return new ExtractedText("", 0, "OCR_HTTP", true,
                     "OCR provider call failed (" + UpstreamErrors.reason("OCR provider", e) + "); no text extracted.");
         }
+    }
+
+    /** An OCR layout as text: each page's paragraphs, then each table row as tab-separated cells; pages on form feeds. */
+    static String ocrText(com.helix.common.dms.DocumentLayout.Layout layout) {
+        StringBuilder b = new StringBuilder();
+        for (com.helix.common.dms.DocumentLayout.Page p : layout.pages()) {
+            if (b.length() > 0) b.append("\n\f\n");
+            boolean first = true;
+            for (com.helix.common.dms.DocumentLayout.Block blk : p.blocks()) {
+                if (!first) b.append("\n\n");
+                first = false;
+                if (blk.isTable()) {
+                    for (int i = 0; i < blk.rows().size(); i++) {
+                        if (i > 0) b.append('\n');
+                        b.append(String.join("\t", blk.rows().get(i)));
+                    }
+                } else {
+                    b.append(blk.text());
+                }
+            }
+        }
+        return b.toString();
     }
 
     /** Heuristic: treat a decode as textual when it has no NUL and is mostly printable (the shared rule). */

@@ -67,6 +67,11 @@ public class DocIntelligenceService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.common.dms.integrity.DocumentIntegrityService integrity;
 
+    /** E3: the governed TRANSLATION_GLOSSARY read (strict, with the labelled built-in fallback) for the snippet translator. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Lazy
+    private CrossLingualService crossLingual;
+
     public DocIntelligenceService(DocumentRepository documents, DocExtractionRepository extractions,
                                   LoanApplicationRepository applications, AuditService audit,
                                   com.helix.common.governance.AiGovernanceClient governance, LlmClient llm,
@@ -236,6 +241,9 @@ public class DocIntelligenceService {
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("documentId", docId);
         detail.put("language", lang);
+        // E3: the deterministic detection over the document's own text, beside the file-name hint above (which the
+        // extraction prompt keeps, so a recorded cassette still matches).
+        if (hasText) detail.put("languageDetected", com.helix.common.lang.LanguageDetector.detect(docText).toMap());
         detail.put("fields", fields.size());
         detail.put("advisory", true);
         detail.put("contentDerived", contentDerived);
@@ -500,16 +508,26 @@ public class DocIntelligenceService {
     }
 
     /** Advisory LLM translation — only invoked when the source and target languages differ. */
-    private LlmResult llmTranslate(String original, String src, String tgt) {
+    private LlmResult llmTranslate(String original, String src, String tgt,
+                                   List<com.helix.common.lang.TranslationGlossary.Term> glossary) {
         String system = "You are an ADVISORY translation assistant for wholesale-credit documents. Translate "
                 + "the user's text from " + src + " to " + tgt + ", preserving meaning. Reuse all figures, "
                 + "dates, names and account identifiers verbatim and never invent facts. The translation is "
                 + "advisory and human-reviewed; it sets no figure or decision. Reply with only the translated "
                 + "text. capability=translation";
-        // C1: the text to translate is untrusted data — fenced; only the system prompt instructs.
-        String user = "Source language: " + src + "\nTarget language: " + tgt + "\nText:\n"
-                + PromptFence.document("text to translate", original);
-        return safeComplete(LlmRequest.of("translation", system, user));
+        // C1: the text to translate is untrusted data — fenced; only the system prompt instructs. E3: the governed
+        // glossary's required renderings follow the text ONLY when the text holds one of its terms, so a prompt with no
+        // glossary term is byte-identical to before (the recorded lane's cassettes still match).
+        StringBuilder user = new StringBuilder("Source language: " + src + "\nTarget language: " + tgt + "\nText:\n"
+                + PromptFence.document("text to translate", original));
+        if (glossary != null && !glossary.isEmpty()) {
+            user.append("\n\nGlossary (required renderings):\n");
+            for (com.helix.common.lang.TranslationGlossary.Term t : glossary) {
+                user.append("- ").append(PromptFence.plain(t.source(), 120)).append(" → ")
+                        .append(PromptFence.plain(t.target(), 120)).append('\n');
+            }
+        }
+        return safeComplete(LlmRequest.of("translation", system, user.toString()));
     }
 
     /** Advisory LLM redraft of one document-check finding's explanation MESSAGE (severity/code fixed). */
@@ -1072,29 +1090,68 @@ public class DocIntelligenceService {
     @Transactional
     public TranslateResponse translate(String text, String targetLanguage, String actor) {
         if (text == null || text.isBlank()) throw ApiException.badRequest("text required");
-        String src = detectLanguageFromText(text);
+        // E3: the deterministic detector (script ranges + a small stop-word model) names the source; its confidence is
+        // the response's `confidence` — from the input only, so it is the same on every provider lane.
+        com.helix.common.lang.LanguageDetector.Detection det = com.helix.common.lang.LanguageDetector.detect(text);
         String tgt = targetLanguage == null ? "en" : targetLanguage.toLowerCase();
-        String translated = src.equals(tgt)
-                ? text
-                : "[" + tgt + "] " + glossaryTranslate(text, tgt);
-        double conf = src.equals(tgt) ? 1.0 : 0.78;
-        // Optional advisory LLM translation, only when the languages differ. The confidence stays
-        // deterministic; the model only drafts the translated TEXT (advisory). Provider 'none'
-        // (default) or an unusable reply → the deterministic glossary passthrough, byte-identical.
+        String src = det.determined() ? det.language() : tgt;
+        double conf = det.determined() ? det.confidence() : 1.0;
+        List<com.helix.common.lang.TranslationGlossary.Term> terms = List.of();
+        String glossarySource = "NONE";
+        if (!src.equals(tgt) && crossLingual != null) {
+            CrossLingualService.GlossaryRead g = crossLingual.glossary(src, tgt);
+            terms = com.helix.common.lang.TranslationGlossary.termsIn(text, g.terms());
+            glossarySource = g.source();
+        }
+        // Same language (or figures only): the text is returned as it is, no call is attempted. Otherwise the advisory
+        // model translation, and with provider 'none' (default) or an unusable reply the ORIGINAL ONLY — translated is
+        // null and the status says so; a translation is never fabricated.
+        String translated;
+        String status;
+        String label;
+        Double translationConfidence = null;
+        List<Map<String, Object>> glossary = new ArrayList<>();
         boolean llmDrafted = false;
         String llmModel = null;
-        if (!src.equals(tgt)) {
-            LlmResult r = llmTranslate(text, src, tgt);
-            if (r.usable()) {
-                translated = r.text().strip();
+        if (src.equals(tgt)) {
+            translated = text;
+            status = det.determined() ? "SAME_LANGUAGE" : "NO_LANGUAGE";
+            label = det.determined() ? "Already in " + com.helix.common.lang.LanguageDetector.nameOf(tgt)
+                    : "Figures or codes only: nothing to translate";
+        } else {
+            LlmResult r = llmTranslate(text, src, tgt, terms);
+            if (r.usable() && r.safetyOrNone().abstention() == null) {
+                com.helix.common.dms.DocumentLayout.Block b = new com.helix.common.dms.DocumentLayout.Block("p1.b1", 1, 1,
+                        "PARAGRAPH", text, null, "TEXT");
+                Map<String, Object> fin = CrossLingualService.finishTranslation(b, det, r.text().strip(), terms);
+                translated = String.valueOf(fin.get("translated"));
+                translationConfidence = ((Number) fin.get("confidence")).doubleValue();
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> applied = (List<Map<String, Object>>) fin.get("glossary");
+                glossary.addAll(applied);
+                status = "TRANSLATED";
+                label = CrossLingualService.MT_LABEL;
                 llmDrafted = true;
                 llmModel = r.model();
+                llm.reportConfidence("translation", translationConfidence);
+            } else {
+                translated = null;
+                boolean withheld = r.safetyOrNone().quarantined();
+                status = withheld ? "WITHHELD" : r.safetyOrNone().abstention() != null ? "ABSTAINED" : "NOT_TRANSLATED";
+                label = "Original only — not translated: " + (withheld ? "the model's answer was withheld by the AI-safety screen"
+                        : r.safetyOrNone().abstention() != null ? "the model abstained"
+                        : r.configured() || r.error() != null ? "the model did not answer" : "no model is configured (provider none)");
+                for (com.helix.common.lang.TranslationGlossary.Term t : terms) {
+                    glossary.add(new com.helix.common.lang.TranslationGlossary.Applied(t.source(), t.target(), "FOUND").toMap());
+                }
             }
         }
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("source", src);
         detail.put("target", tgt);
         detail.put("advisory", true);
+        detail.put("status", status);
+        detail.put("glossarySource", glossarySource);
         if (llmDrafted) {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModel);
@@ -1103,8 +1160,9 @@ public class DocIntelligenceService {
         // it is additionally false whenever src.equals(tgt) — that path never even attempts a call and
         // returns the text verbatim, so it could not have been a model act.
         audit.advisory(llmDrafted, "translation", "TEXT_TRANSLATED", "Text", "n/a",
-                "Translated %s→%s (advisory, %.2f)".formatted(src, tgt, conf), detail);
-        return new TranslateResponse(src, tgt, text, translated, conf, true, llmDrafted);
+                "Translated %s→%s (advisory, %s, detection %.2f)".formatted(src, tgt, status, conf), detail);
+        return new TranslateResponse(src, tgt, text, translated, conf, true, llmDrafted, status, label,
+                translationConfidence, glossary, det.toMap());
     }
 
     // --------------------------------------------------- document checks
@@ -1536,19 +1594,6 @@ public class DocIntelligenceService {
         if (f.contains("_hi") || f.contains("hindi")) return "hi";
         if (f.contains("_fr")) return "fr";
         return "en";
-    }
-
-    private String detectLanguageFromText(String text) {
-        for (char c : text.toCharArray()) {
-            if (c >= 0x0600 && c <= 0x06FF) return "ar";    // Arabic block
-            if (c >= 0x0900 && c <= 0x097F) return "hi";    // Devanagari block
-        }
-        return "en";
-    }
-
-    private String glossaryTranslate(String text, String tgt) {
-        // Boundary stand-in: a real engine would call the translation provider here.
-        return text;
     }
 
     private String toLegal(String text, List<String> notes) {

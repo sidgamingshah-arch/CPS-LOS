@@ -51,6 +51,8 @@ public class MasterController {
     private com.helix.config.service.OpportunityScoringValidator opportunityScoring;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.ExternalDataMasterValidator externalData;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.DataProtectionMasterValidator dataProtection;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
@@ -107,6 +109,10 @@ public class MasterController {
         // exact host the DATA egress channel must also approve), EXTERNAL_DATA_ROUTING (the governed fallback order of
         // a domain's providers) and REPORT_INTEL_POLICY (third-party report variance thresholds).
         if (externalData != null) externalData.validate(masterType, recordKey, payload);
+        // G3 / E3: PROCESSING_PURPOSE, CONSENT_RECORD (an ACTIVE purpose, evidence, withdrawal after consent),
+        // RETENTION_RULE (never acting before its own legal obligation ends), LEGAL_HOLD, PII_MASKING_POLICY and the
+        // TRANSLATION_GLOSSARY language pairs.
+        if (dataProtection != null) dataProtection.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

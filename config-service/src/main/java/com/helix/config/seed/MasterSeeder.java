@@ -821,6 +821,25 @@ public class MasterSeeder implements CommandLineRunner {
         seedShipped(com.helix.common.policy.OpportunityScoringPolicy.MASTER_TYPE,
                 com.helix.common.policy.OpportunityScoringPolicy.RECORD_KEY, null,
                 com.helix.common.policy.OpportunityScoringPolicy.defaults());
+        // ---- E3: TRANSLATION_GLOSSARY — the governed financial terms per language pair, applied before and after every
+        // machine translation (helix-common TranslationGlossary; origination falls back to the same defaults, labelled
+        // BUILT_IN_DEFAULT). ILLUSTRATIVE until a qualified translator and credit policy review them. Changes are
+        // maker-checker; nothing a model answers is ever written back into the glossary.
+        for (Map.Entry<String, Map<String, Object>> g : com.helix.common.lang.TranslationGlossary.defaults().entrySet()) {
+            seedShipped(com.helix.common.lang.TranslationGlossary.MASTER_TYPE, g.getKey(), null,
+                    new java.util.LinkedHashMap<>(g.getValue()));
+        }
+        // ---- G3 (DPDP Act 2023): processing purposes, retention rules per data category, the list-masking policy.
+        // CONSENT_RECORD and LEGAL_HOLD are captured by people (maker-checker), never seeded. ILLUSTRATIVE periods and
+        // obligations: the bank's legal / compliance function replaces them.
+        for (Map.Entry<String, Map<String, Object>> p : com.helix.common.privacy.DataProtectionSeeds.purposes().entrySet()) {
+            seedShipped(com.helix.common.privacy.DataProtection.PURPOSE, p.getKey(), null, new java.util.LinkedHashMap<>(p.getValue()));
+        }
+        for (Map.Entry<String, Map<String, Object>> r : com.helix.common.privacy.DataProtectionSeeds.retentionRules().entrySet()) {
+            seedShipped(com.helix.common.privacy.DataProtection.RETENTION, r.getKey(), null, new java.util.LinkedHashMap<>(r.getValue()));
+        }
+        seedShipped(com.helix.common.privacy.PiiMaskingPolicy.MASTER_TYPE, com.helix.common.privacy.PiiMaskingPolicy.RECORD_KEY,
+                null, com.helix.common.privacy.PiiMaskingPolicy.defaults());
 
 
         // recordKey = actor name, payload.roles = the roles the actor holds. The
@@ -847,6 +866,10 @@ public class MasterSeeder implements CommandLineRunner {
         seedActor("collections.head", "Collections Head", "COLLECTIONS_HEAD", "COLLECTIONS_OPS",
                 "CREDIT_OFFICER");
         seedActor("legal.counsel", "Legal Counsel", "LEGAL");
+        // G3: the data-protection officer (maker of data-subject requests and retention sweeps) and a second DPO who
+        // approves execution (maker != checker).
+        seedActor("dpo.officer", "Data Protection Officer", "DATA_PROTECTION_OFFICER");
+        seedActor("dpo.checker", "Data Protection Officer (checker)", "DATA_PROTECTION_OFFICER");
         // Rule-pack sign-off (REVIEW-ASSESSMENT (i)#13): each control is a ProtectedAction —
         // RULEPACK_SIGNOFF_POLICY needs POLICY_APPROVER, RULEPACK_SIGNOFF_MODEL_RISK needs MODEL_RISK —
         // resolved in-process by RulePackSignoffAuthority. The two demo personas:
@@ -1547,7 +1570,9 @@ public class MasterSeeder implements CommandLineRunner {
                 v("BUREAU_REPORT", "Bureau report"),
                 v("OTHER", "Other"));
         codes("TRANSLATION_LANGUAGE", "Translation languages",
-                v("en", "English"), v("ar", "Arabic"), v("hi", "Hindi"), v("fr", "French"));
+                v("en", "English"), v("ar", "Arabic"), v("hi", "Hindi"), v("fr", "French"), v("mr", "Marathi"),
+                v("bn", "Bengali"), v("gu", "Gujarati"), v("pa", "Punjabi"), v("ta", "Tamil"), v("te", "Telugu"),
+                v("kn", "Kannada"), v("ml", "Malayalam"), v("or", "Odia"), v("ur", "Urdu"));
         // RAG / qualitative sector outlook for Risk Lab macro card.
         codes("SECTOR_OUTLOOK", "Macro sector outlook",
                 v("IMPROVING", "Improving"),

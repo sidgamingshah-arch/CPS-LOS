@@ -271,7 +271,37 @@ public enum ProtectedAction {
      * observation tracker, never the person who recorded the response. HARD gate, person-only.
      */
     REPORT_OBSERVATION_CLOSE("report-observation-close",
-            Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CAD_OPS", "CAD_HEAD", "CREDIT_HEAD", "RISK_OFFICER", "PORTFOLIO"));
+            Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CAD_OPS", "CAD_HEAD", "CREDIT_HEAD", "RISK_OFFICER", "PORTFOLIO")),
+    /**
+     * Verify (or reject) a machine translation of a deal document (E3, origination {@code /api/doc-intel}): a named
+     * person compares it with the original side by side and records the outcome. Never the person who requested the
+     * translation (403). A SOFT gate ({@link ActorDirectory#requireRecognised}) narrowed to the roles that read deal
+     * documents; person-only. Verifying moves no figure: the original stays the document of record.
+     */
+    TRANSLATION_VERIFY("translation-verify",
+            Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CAD_OPS", "CAD_HEAD",
+                   "CREDIT_ADMIN", "COMPLIANCE", "LEGAL")),
+    /**
+     * Ask a question across one deal's documents (E3, decision-service {@code /api/deal-documents/{ref}/ask}): cited
+     * answers from the deal's own pages and tables, or an abstention. Every credit role; a SOFT gate keeps an identity
+     * recognised only outside credit out. Asking moves no figure or status.
+     */
+    DOCUMENT_QA("document-qa-ask",
+            Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
+                   "BOARD_COMMITTEE", "RISK_OFFICER", "CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "COMPLIANCE", "LEGAL",
+                   "PORTFOLIO")),
+    /**
+     * Run data protection (G3, counterparty-service {@code /api/privacy}): register and handle a data-subject request,
+     * export a person's data across services, request a retention sweep (a dry run), propose an erasure. The MAKER of
+     * every data-protection act. HARD gate, a HUMAN principal only.
+     */
+    DATA_PROTECTION_MANAGE("data-protection-manage", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE")),
+    /**
+     * Approve the EXECUTION of a retention sweep or an erasure (G3): the CHECKER, never the person who requested it
+     * (403). HARD gate, a HUMAN principal only. Execution archives or anonymises only what the governed RETENTION_RULE
+     * and the absence of a LEGAL_HOLD allow, never an audit trail and never a figure of record.
+     */
+    DATA_PROTECTION_APPROVE("data-protection-approve", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE", "CRO"));
 
     private final String key;
     private final Set<String> allowedRoles;
