@@ -49,6 +49,7 @@ public class MasterController {
     private com.helix.config.service.DocumentValidityRuleValidator validityRules;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.OpportunityScoringValidator opportunityScoring;
+    private com.helix.config.service.ExternalDataMasterValidator externalData;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
@@ -101,6 +102,10 @@ public class MasterController {
         // summing to 100, thresholds in range, a conduct / EWS penalty with its severities, ordered bands, a plain
         // true / false value-chain lead switch.
         if (opportunityScoring != null) opportunityScoring.validate(masterType, recordKey, payload);
+        // D3 / E2: EXTERNAL_DATA_PROVIDER (domain, licence, coverage, quota, unit cost, refresh policy, approved, the
+        // exact host the DATA egress channel must also approve), EXTERNAL_DATA_ROUTING (the governed fallback order of
+        // a domain's providers) and REPORT_INTEL_POLICY (third-party report variance thresholds).
+        if (externalData != null) externalData.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

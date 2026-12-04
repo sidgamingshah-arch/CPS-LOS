@@ -942,6 +942,7 @@ public class MasterSeeder implements CommandLineRunner {
         seedPeerPricing();
         seedBorrowerProfilePolicies();
         seedLlmConfig();
+        seedExternalDataHub();
 
         if (failures > 0) {
             // Per-record failures are contained (the service still boots) but must not be quiet:
@@ -963,6 +964,53 @@ public class MasterSeeder implements CommandLineRunner {
      * skips the overlay entirely while the payload is empty. The dedicated masked controller still
      * surfaces sensible field defaults for the screen; the api-key never leaves the server.
      */
+    /**
+     * D3 / E2. One {@code EXTERNAL_DATA_PROVIDER} per data domain, each a CONTRACT STUB that is NOT approved and NOT
+     * connected (blank base URL): no real provider is reachable or licensed from this repository, so nothing shipped
+     * can be called until the bank enters its licensed provider (endpoint, host, licence, coverage, quota, unit cost)
+     * and a second person approves it — and the host is also on the DATA egress allow-list. The refresh policies
+     * and quotas are illustrative. Each domain's fallback order ({@code EXTERNAL_DATA_ROUTING}) names its stub;
+     * {@code REPORT_INTEL_POLICY} holds the third-party report variance thresholds (illustrative).
+     */
+    private void seedExternalDataHub() {
+        Map<String, Integer> refresh = new java.util.LinkedHashMap<>();
+        refresh.put("MCA", 90);
+        refresh.put("CIBIL", 30);
+        refresh.put("CRILC", 30);
+        refresh.put("GSTN", 30);
+        refresh.put("AA", 30);
+        refresh.put("LITIGATION", 30);
+        refresh.put("RATING", 90);
+        refresh.put("NEWS", 7);
+        for (com.helix.common.ingest.ExternalData.Domain d : com.helix.common.ingest.ExternalData.Domain.values()) {
+            String code = "STUB_" + d.name();
+            Map<String, Object> p = new java.util.LinkedHashMap<>();
+            p.put("providerName", "Contract stub — " + d.label() + " (not a licensed provider)");
+            p.put("domain", d.name());
+            p.put("baseUrl", "");
+            p.put("host", "");
+            p.put("path", d.defaultPath());
+            p.put("licenceReference", "");
+            p.put("coverage", "");
+            p.put("quota", map("calls", 100, "period", "MONTH"));
+            p.put("unitCost", 0.0);
+            p.put("currency", "INR");
+            p.put("refreshDays", refresh.getOrDefault(d.name(), 30));
+            p.put("approved", false);
+            p.put("timeoutMs", 5000);
+            p.put("contractVersion", "1");
+            p.put("illustrative", true);
+            p.put("note", "Shipped placeholder for the " + d.label() + " contract (docs/INTEGRATIONS.md §2d). Not "
+                    + "connected and not approved: enter the bank's licensed provider and have a second person approve it.");
+            seedShipped(com.helix.common.ingest.ExternalData.PROVIDER_MASTER, code, null, p);
+            seedShipped(com.helix.common.ingest.ExternalData.ROUTING_MASTER, d.name(), null,
+                    map("order", new java.util.ArrayList<>(List.of(code)), "illustrative", true));
+        }
+        seedShipped("REPORT_INTEL_POLICY", "DEFAULT", null, map(
+                "valuationVariancePct", 15.0, "collateralVariancePct", 10.0, "stockVariancePct", 10.0,
+                "revenueVariancePct", 20.0, "projectCostVariancePct", 10.0, "illustrative", true));
+    }
+
     private void seedLlmConfig() {
         seedShipped("LLM_CONFIG", "DEFAULT", null, map());
     }

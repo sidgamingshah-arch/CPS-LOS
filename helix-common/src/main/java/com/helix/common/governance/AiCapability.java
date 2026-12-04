@@ -46,7 +46,11 @@ public enum AiCapability {
     COMPANY_INTEL("company-intel",
             "Company and industry intelligence narrative — drafted only from the facts Helix holds (counterparty "
             + "master, ownership, screening, ratings, book concentration, EWS, value chain, project milestones), each "
-            + "fenced and every sentence cited, else it abstains. Advisory; never changes a figure or a status");
+            + "fenced and every sentence cited, else it abstains. Advisory; never changes a figure or a status"),
+    REPORT_INTEL("report-intel",
+            "Third-party report intelligence — findings from valuation, legal / title, stock-audit, inspection, LIE and "
+            + "other lenders' sanction reports, each anchored to its page and quote; a model finding is kept only when "
+            + "its quote is on the cited page. Advisory; a named human confirms, and no figure of record moves");
 
     private final String key;
     private final String description;

@@ -237,7 +237,41 @@ public enum ProtectedAction {
      * the RM who proposed the lead (403). HARD gate, person-only. An approved lead is permission for a named RM to
      * approach; the platform contacts no one.
      */
-    VALUE_CHAIN_LEAD_APPROVE("value-chain-lead-approve", Set.of("RM_HEAD"));
+    VALUE_CHAIN_LEAD_APPROVE("value-chain-lead-approve", Set.of("RM_HEAD")),
+    /**
+     * Fetch a counterparty's data from an external provider through the connector hub (D3, counterparty-service
+     * {@code /api/external-data}; origination-service for GSTN returns and Account Aggregator statements): MCA,
+     * bureau, CRILC, litigation, ratings, news. A call costs money against a licensed quota and sends the subject's
+     * identifiers out of the bank, so a HARD gate behind a person-only check. Fetching moves no figure of record.
+     */
+    EXTERNAL_DATA_FETCH("external-data-fetch",
+            Set.of("RM", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "COMPLIANCE", "PORTFOLIO")),
+    /**
+     * Grant a provider extra calls past its governed quota for the current period (D3): a named person, with a
+     * reason, takes responsibility for the spend. HARD gate, person-only.
+     */
+    EXTERNAL_DATA_QUOTA_OVERRIDE("external-data-quota-override", Set.of("CREDIT_ADMIN", "CREDIT_HEAD", "CRO")),
+    /**
+     * Run third-party report intelligence over a stored report (E2, origination-service
+     * {@code /api/applications/{ref}/third-party-reports}) and record a response to an observation. A first-line
+     * act, so a SOFT gate ({@link ActorDirectory#requireRecognised}) behind a person-only check; extraction is
+     * advisory and moves no figure of record.
+     */
+    THIRD_PARTY_REPORT_ANALYSE("third-party-report-analyse",
+            Set.of("RM", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CAD_OPS", "LIE", "PORTFOLIO", "LEGAL")),
+    /**
+     * Confirm (or reject) an extracted third-party report finding (E2) — the only act that puts an other lender's
+     * exposure into the deal's multiple-banking record. HARD gate, person-only, and never the person who ran the
+     * extraction.
+     */
+    THIRD_PARTY_FINDING_CONFIRM("third-party-finding-confirm",
+            Set.of("ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CAD_OPS")),
+    /**
+     * Close (or send back) a stock-audit / inspection observation after its response (E2): the CHECKER of the
+     * observation tracker, never the person who recorded the response. HARD gate, person-only.
+     */
+    REPORT_OBSERVATION_CLOSE("report-observation-close",
+            Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CAD_OPS", "CAD_HEAD", "CREDIT_HEAD", "RISK_OFFICER", "PORTFOLIO"));
 
     private final String key;
     private final Set<String> allowedRoles;

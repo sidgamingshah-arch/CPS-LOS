@@ -71,5 +71,17 @@ public enum SourceSystem {
      * ({@code INTERNAL_RATING_SYSTEM.gradeEquivalence}), and a value with no authored equivalence stays
      * UNMAPPED and can never be a rating of record.</p>
      */
-    INTERNAL_RATING_SYSTEM
+    INTERNAL_RATING_SYSTEM,
+    /**
+     * An Account Aggregator (India's consent-based financial-information sharing): a borrower's bank statement held
+     * at ANOTHER bank, delivered only under the customer's consent (roadmap D3, {@link ExternalData.Domain#AA}).
+     * Deliberately SEPARATE from {@link #CORE_BANKING}, which is the bank's OWN account conduct.
+     */
+    ACCOUNT_AGGREGATOR,
+    /**
+     * A litigation-search provider (court records, tribunals, DRT / NCLT): the cases a counterparty is party to
+     * (roadmap D3, {@link ExternalData.Domain#LITIGATION}). Advisory; a case never changes a KYC, rating or limit
+     * state by itself.
+     */
+    LITIGATION_REGISTRY
 }
