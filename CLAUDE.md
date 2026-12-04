@@ -184,7 +184,7 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     a `V2.12`). Renumbering later is safe **only** while the migration has not been applied anywhere.
   - **Every migration has a PostgreSQL TWIN** (G1). Each data service also carries
     `db/migration-postgres/`: one generated `V<b>__postgres_baseline.sql` (the END SHAPE of SQLite V1..b, rendered by
-    `scripts/pg_twin_baseline.py` — never hand-edited, never regenerated over another b; the SQLite-only rebuilds need
+    `scripts/pg_twin_baseline.py` — never hand-edited, never re-cut once a PostgreSQL deployment applied it (`--at=<v>` re-cuts an unapplied one); the rebuilds need
     no twin), then one twin per later SQLite migration with the IDENTICAL version and description, in PostgreSQL's
     dialect (`text` for varchar / clob, `bigint`, `double precision`, `timestamptz`, boolean `false` / `true`, index
     columns `NULLS FIRST`). The numbering rule above applies to the PAIR: `ls` both lines, take a version strictly

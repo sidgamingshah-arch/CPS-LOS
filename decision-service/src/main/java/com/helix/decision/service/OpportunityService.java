@@ -49,6 +49,14 @@ import java.util.Set;
 @Service
 public class OpportunityService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     static final String STATEMENT = "Advisory: a deterministic score on the governed OPPORTUNITY_SCORING policy. It moves "
             + "no figure, limit or status, and the platform never contacts anyone — a named RM decides and records what they did.";
     static final String BOOK_OVERSIGHT_ROLE = "RM_HEAD";
@@ -798,6 +806,16 @@ public class OpportunityService {
         String ev = evidence;
         String name = stated;
         return tx.execute(st -> {
+            // G1: the duplicate check above runs before this transaction; repeated here under the source's lock so two
+            // concurrent proposals of one lead cannot both be written (on either store). The same 409.
+            keyedLock.lock("value-chain-lead", src);
+            for (ValueChainLead dup : leads.findBySourceCounterpartyRefInOrderByIdDesc(List.of(src))) {
+                if (!ValueChainLead.REJECTED.equals(dup.getStatus()) && relation.equals(dup.getRelation())
+                        && want.equals(MemoryText.nameKey(dup.getLeadName()))) {
+                    throw ApiException.conflict("Lead '" + dup.getLeadName() + "' from " + src + " is already "
+                            + dup.getStatus() + " (#" + dup.getId() + ")");
+                }
+            }
             ValueChainLead l = new ValueChainLead();
             l.setSourceCounterpartyRef(src);
             l.setSourceCounterpartyName(MemoryText.text(cp, "legalName"));

@@ -4,6 +4,8 @@ Generate a service's PostgreSQL baseline migration from its FULLY-MIGRATED SQLit
 
   python3 scripts/pg_twin_baseline.py [service ...]        # write the baselines (default: every data service)
   python3 scripts/pg_twin_baseline.py --check [service ...] # exit 1 if a committed baseline differs from a fresh one
+  python3 scripts/pg_twin_baseline.py --at=<v> <service>    # RE-CUT an UNAPPLIED baseline at SQLite version v (pre-
+                                                            # release only: e.g. a rebase brought SQLite migrations in)
 
 The baseline is <service>/src/main/resources/db/migration-postgres/V<b>__postgres_baseline.sql where b is the SQLite
 line's highest version: it creates the END SHAPE of SQLite V1..b. The SQLite line is applied to a scratch in-memory
@@ -178,11 +180,20 @@ def target(svc, tip):
 
 def main(argv):
     check = "--check" in argv
+    at = next((a.split("=", 1)[1] for a in argv if a.startswith("--at=")), None)
     svcs = [a for a in argv if not a.startswith("--")] or ml.DATA_SERVICES
     bad = 0
     for svc in svcs:
         existing = [m for m in ml.migrations(ml.postgres_dir(svc)) if m[1] == ml.BASELINE_DESC]
-        if existing:
+        if at:
+            # --at=<v>: cut a NEW baseline at SQLite version v (only while no PostgreSQL database has applied the old
+            # one — the previous baseline file is removed; every SQLite migration above v then needs its twin).
+            for v, _d, f in existing:
+                os.remove(os.path.join(ml.postgres_dir(svc), f))
+                print(f"{svc:13s} removed the unapplied baseline V{v}")
+            tip, text = render_upto(svc, at)
+            tip = at
+        elif existing:
             # A committed baseline is pinned at ITS version: regenerate the SQLite line only up to it.
             tip = existing[0][0]
             _, text = render_upto(svc, tip)

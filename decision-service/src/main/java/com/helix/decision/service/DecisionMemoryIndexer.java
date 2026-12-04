@@ -66,6 +66,14 @@ import java.util.stream.Collectors;
 @Service
 public class DecisionMemoryIndexer {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(DecisionMemoryIndexer.class);
     static final int PASSAGE_CHARS = 700;
     static final long THROTTLE_MS = 15_000;
@@ -414,6 +422,9 @@ public class DecisionMemoryIndexer {
 
     private void save(String ek, Built b, DecisionMemoryEntry old) {
         tx.executeWithoutResult(st -> {
+            // G1: an entry is upserted by its key (idx_dm_entry_key is unique); two index runs on PostgreSQL wait for
+            // each other here instead of the second tripping the index. No-op on SQLite.
+            keyedLock.lock("decision-memory-entry", ek);
             DecisionMemoryEntry e = b.entry();
             if (old != null) {
                 e.setId(old.getId());

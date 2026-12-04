@@ -40,6 +40,14 @@ import java.util.Optional;
 @Service
 public class FinancialDataService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public static final String CURRENT = "CURRENT";
     public static final String SUPERSEDED = "SUPERSEDED";
 
@@ -127,6 +135,8 @@ public class FinancialDataService {
         out.put("providerCode", providerCode);
         out.put("fallbackUsed", answer.get("fallbackUsed"));
         out.put("state", "STATED");
+        // G1: one CURRENT record per (counterparty, domain), serialised on PostgreSQL (no-op on SQLite).
+        keyedLock.lock("financial-data-current", counterpartyRef + "|" + domain.name());
         Optional<IngestionRecord> prior = guard.priorIngestion(domain.source(), key);
         if (prior.isPresent()) {
             FinancialDataRecord existing = records.findByIdempotencyKey(key).stream().findFirst().orElse(null);

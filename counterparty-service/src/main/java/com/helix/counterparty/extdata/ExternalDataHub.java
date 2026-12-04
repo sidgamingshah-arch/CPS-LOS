@@ -78,6 +78,14 @@ import java.util.stream.Collectors;
 @Service
 public class ExternalDataHub {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(ExternalDataHub.class);
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() { };
 
@@ -437,6 +445,9 @@ public class ExternalDataHub {
             out.put("contractVersion", p.contractVersion());
             return out;
         }
+        // G1: one CURRENT record per (counterparty, domain) — supersede-then-insert below — serialised on PostgreSQL
+        // as the single SQLite connection serialised it (this runs inside one transaction). No-op on SQLite.
+        keyedLock.lock("external-data-current", cp.getReference() + "|" + domain.name());
         Optional<IngestionRecord> prior = guard.priorIngestion(domain.source(), key);
         if (prior.isPresent()) {
             ExternalDataRecord existing = records.findByIdempotencyKey(key).stream().findFirst().orElse(null);

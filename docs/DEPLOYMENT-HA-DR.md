@@ -120,11 +120,16 @@ answer **409**, never 500 (`GlobalExceptionHandler`, matched on SQLSTATE only, s
 | CAD complete / limit release once per case | `CadService` | `KeyedLock` per case before the in-transaction re-check | — |
 | a reference names one record | `References` (random), artifact / escrow / GCF / execution / perfection / annexure / query refs | random 6-8 characters; the declared uniques made physical (G1 indexes); counterparty / deal references were unique already | — |
 | one limit per country / country × department | `CountryAndFiService` upsert | ledger lock + `idx_country` / `idx_dept` | — |
-| seeders insert once | config seeders, counterparty backfill | `StartupSerialiser`: the runners of a service run on one instance at a time | — |
+| seeders insert once | config seeders, counterparty backfill | `StartupSerialiser`: the runners of a service run on one instance at a time | two config instances booted at once seed once [9] |
+| one CURRENT external-data record per (counterparty, domain); a provider answer lands once | D3 `ExternalDataHub` (counterparty), `FinancialDataService` (origination) | `KeyedLock` on (counterparty, domain) before the supersede-then-insert, + the ingest key lock | — |
+| a decision-memory entry is upserted by its key | F2 `DecisionMemoryIndexer` | `KeyedLock` per entry key (`idx_dm_entry_key` was unique already: the loser waits instead of a 409) | — |
+| a value-chain lead is proposed once per (source, relation, name) | F4 `OpportunityService` | the duplicate check repeated inside the write transaction under a per-source `KeyedLock` (it ran before the transaction: a race on SQLite too, now closed on both) | — |
 | a conditional sign-off / acceptance | `markAccepted`, `markSignedOff` | already atomic (`UPDATE … WHERE … IS NULL`): safe as is | — |
 | the audit append | `AuditService` | insert-only, identity ids, no chain: safe as is | — |
 
-The G1 indexes are migrations `V*.95` / decision `V99.8.20` `g1_concurrency_guarantees` on BOTH lines. On a SQLite
+The G1 indexes are migrations `V<major>.100` (decision `V99.8.100`) `g1_concurrency_guarantees` on BOTH lines — the
+`.100` slot sorts above every `.99` / `.9x` of the same line, so a later migration of those services takes `.101` or
+the next major. On a SQLite
 database that already holds a duplicate, the surplus rows are KEPT: a key is suffixed `#G1DUP<id>`, a surplus PENDING
 transfer is SUPERSEDED by `system.g1-migration`, each recorded in `g1_unique_quarantine` — proved over a populated V1
 database [8].
@@ -132,9 +137,12 @@ database [8].
 **Not guarded yet (residual, owner decision §9):** a human gate that reads a PENDING record and writes its decision
 without a row lock — CAD deviation L1/L2, pricing-exception L1/L2, covenant actions, MER verify / waive, rating
 override approval, document confirm-lock, commentary review, CAP close, collections / noting / monitoring-artifact
-transitions. Two DIFFERENT eligible people deciding the same record in the same instant could both pass on
+transitions, F3 company-narrative review, F4 value-chain lead decisions and opportunity actions. Two DIFFERENT eligible people deciding the same record in the same instant could both pass on
 PostgreSQL (both 200, two audit events, the last write stands); SoD still holds for each. The fix per gate is a
 `KeyedLock` on the record or a conditional `UPDATE … WHERE status = 'PENDING'` (the `markAccepted` pattern).
+D3's per-provider call quota is read before the provider call and counted when the call is recorded after it, outside
+one transaction: N calls in flight at the limit can overshoot it by up to N − 1 — on SQLite as well (not a
+single-writer invariant); a strict quota would reserve the call row under a per-provider lock before calling out.
 
 ## 5. Topology
 

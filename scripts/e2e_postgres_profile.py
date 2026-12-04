@@ -701,7 +701,8 @@ try:
     quar = con.execute("select table_name, row_id from g1_unique_quarantine order by table_name, row_id").fetchall()
     ver = con.execute("select version from flyway_schema_history where success = 1 order by installed_rank desc limit 1").fetchone()[0]
     check(f"a V1 database populated with duplicates upgrades to V{ver}: every row kept (4 transfers, 4 notifications)",
-          len(own) == 4 and len(nts) == 4 and ver == "109.95", f"{own} {nts} {ver}")
+          len(own) == 4 and len(nts) == 4 and ver == ML.migrations(ML.sqlite_dir("counterparty"))[-1][0],
+          f"{own} {nts} {ver}")
     check("only the SURPLUS rows moved: the earliest PENDING per counterparty stays PENDING, later ones SUPERSEDED by "
           "system.g1-migration; later duplicate keys suffixed '#G1DUP<id>'",
           own == [(1, "PENDING", None), (2, "SUPERSEDED", "system.g1-migration"), (3, "PENDING", None),
