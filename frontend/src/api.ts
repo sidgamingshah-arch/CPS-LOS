@@ -1119,6 +1119,50 @@ export const docIntel = {
   normalise: (body: any, actor: string) => call<any>("/origination/api/doc-intel/normalise-language", "POST", body, actor),
   translate: (body: any, actor: string) => call<any>("/origination/api/doc-intel/translate", "POST", body, actor),
   checks: (docId: number) => call<any>(`/origination/api/doc-intel/documents/${docId}/checks`, "GET"),
+  // E3 — cross-lingual document AI: pages with layout + language, side-by-side translations and their human gate
+  pages: (docId: number) => call<any>(`/origination/api/doc-intel/documents/${docId}/pages`, "GET"),
+  translateDocument: (docId: number, body: { targetLanguage: string; pages?: number[] }, actor: string) =>
+    call<any>(`/origination/api/doc-intel/documents/${docId}/translations`, "POST", body, actor),
+  translations: (docId: number) => call<any[]>(`/origination/api/doc-intel/documents/${docId}/translations`, "GET"),
+  verifyTranslation: (id: number, note: string, actor: string) =>
+    call<any>(`/origination/api/doc-intel/translations/${id}/verify`, "POST", { note }, actor),
+  rejectTranslation: (id: number, note: string, actor: string) =>
+    call<any>(`/origination/api/doc-intel/translations/${id}/reject`, "POST", { note }, actor),
+  languages: (target = "en") => call<any>(`/origination/api/doc-intel/languages?target=${encodeURIComponent(target)}`, "GET"),
+};
+
+/** E3 — questions across one deal's documents, cited to document / page / block or abstained (decision-service). */
+export const dealDocuments = {
+  ask: (ref: string, question: string, actor: string) =>
+    call<any>(`/decision/api/deal-documents/${encodeURIComponent(ref)}/ask`, "POST", { question }, actor),
+  answers: (ref: string) => call<any[]>(`/decision/api/deal-documents/${encodeURIComponent(ref)}/answers`, "GET"),
+};
+
+/** G3 — the data-protection hub (counterparty-service /api/privacy) over every service's /api/data-protection. */
+export const privacy = {
+  overview: () => call<any>("/counterparty/api/privacy/overview", "GET"),
+  masking: (actor: string) => call<any>(`/counterparty/api/privacy/masking?actor=${encodeURIComponent(actor)}`, "GET"),
+  consents: (subjectRef?: string) =>
+    call<any[]>(`/counterparty/api/privacy/consents${subjectRef ? `?subjectRef=${encodeURIComponent(subjectRef)}` : ""}`, "GET"),
+  sweeps: () => call<any[]>("/counterparty/api/privacy/sweeps", "GET"),
+  requestSweep: (body: { asOf?: string; note?: string; subjectRef?: string }, actor: string) =>
+    call<any>("/counterparty/api/privacy/sweeps", "POST", body, actor),
+  approveSweep: (id: number, note: string, actor: string) =>
+    call<any>(`/counterparty/api/privacy/sweeps/${id}/approve`, "POST", { note }, actor),
+  rejectSweep: (id: number, note: string, actor: string) =>
+    call<any>(`/counterparty/api/privacy/sweeps/${id}/reject`, "POST", { note }, actor),
+  requests: () => call<any[]>("/counterparty/api/privacy/requests", "GET"),
+  register: (body: any, actor: string) => call<any>("/counterparty/api/privacy/requests", "POST", body, actor),
+  assign: (id: number, handler: string, actor: string) =>
+    call<any>(`/counterparty/api/privacy/requests/${id}/assign`, "POST", { handler }, actor),
+  exportData: (id: number, actor: string) => call<any>(`/counterparty/api/privacy/requests/${id}/export`, "GET", undefined, actor),
+  erasureAssessment: (id: number) => call<any>(`/counterparty/api/privacy/requests/${id}/erasure-assessment`, "GET"),
+  proposeErasure: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/privacy/requests/${id}/erasure`, "POST", undefined, actor),
+  approveErasure: (id: number, note: string, actor: string) =>
+    call<any>(`/counterparty/api/privacy/requests/${id}/erasure/approve`, "POST", { note }, actor),
+  complete: (id: number, outcome: string, note: string, actor: string) =>
+    call<any>(`/counterparty/api/privacy/requests/${id}/complete`, "POST", { outcome, note }, actor),
 };
 
 // ---- decision ----
@@ -2135,6 +2179,8 @@ export const groups = {
 // ---- master data (generic, maker-checker) ----
 export const masters = {
   list: (type: string) => call<any[]>(`/config/api/masters/${type}`, "GET"),
+  /** The ACTIVE record of one key (404 when there is none). */
+  active: (type: string, key: string) => call<any>(`/config/api/masters/${type}/${encodeURIComponent(key)}`, "GET"),
   submit: (type: string, body: any, actor: string) => call<any>(`/config/api/masters/${type}`, "POST", body, actor),
   pending: () => call<any[]>("/config/api/masters/queue/pending", "GET"),
   // The checker's note travels as ?comment= (MasterController takes it on both decisions and puts

@@ -374,6 +374,9 @@ export const SCREENS: ScreenMeta[] = [
   S("notifications", "Notifications", "Administration", GROUP_CONFIG, "config",
     "Outbound notification outbox rendered from EMAIL_TEMPLATE masters.",
     "Outbound notification outbox: EMAIL_TEMPLATE-rendered, system-sent and idempotent."),
+  S("dataprotection", "Data Protection", "Administration", GROUP_CONFIG, "config",
+    "Processing purposes, consents, retention rules, legal holds, retention sweeps and data-subject requests (DPDP Act 2023).",
+    "Data protection (G3): processing purposes, consent records, retention rules and legal holds are governed masters (maker-checker). A retention sweep is a dry run per service and category until a second person approves it; each service re-checks every row and never touches an audit trail. Data-subject requests are registered with a due date and a named handler; an access request is exported read-only across the services, an erasure is refused with the reason under a retention obligation or a legal hold and executed only on a second person's approval. Identifiers in lists are masked by the governed PII_MASKING_POLICY. Nothing here changes a figure of record."),
   S("audit", "Audit Trail", "Administration", GROUP_CONFIG, "config",
     "The immutable, examiner-ready trail of every act, stamped AI, HUMAN or SYSTEM.",
     "Immutable, examiner-ready trail. Every write carries the verified actor and an actor type of AI, HUMAN or SYSTEM."),
@@ -518,6 +521,8 @@ export function subjectTypeLabel(code: string | null | undefined): string {
 export const CAPABILITY_CONTROLS = {
   "docintel.extract": "doc-intel",
   "docintel.language": "doc-intel",
+  "docintel.translate": "doc-translation",
+  "docintel.qa": "document-qa",
   "collateral.extract": "collateral-intel",
   "risklab.rag": "rag-overlay",
   "risklab.macro": "macro-impact",

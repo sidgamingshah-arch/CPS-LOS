@@ -121,7 +121,9 @@ export const FALLBACK: RoleWorkspaceMap = {
   // The backend also blocks a COMPLIANCE actor from originating (ProtectedAction.ORIGINATE).
   // Counterparties (owner default, reversible — docs/NAV-REDESIGN.md §2.2): screening dispositions and the CDD / KYC
   // sign-off are compliance's own acts (creator ≠ signer is enforced server-side), so the screen they live on is in scope.
-  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications", "counterparties"], landing: "home" },
+  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications", "counterparties", "dataprotection"], landing: "home" },
+  // G3: the data-protection officer runs the purposes / consents / retention / data-subject register, and reads the trail.
+  DATA_PROTECTION_OFFICER: { groups: [], items: ["dataprotection", "audit", "counterparties"], landing: "home" },
   // Ops roles own limit setup / disbursement / drawing power → the Limits section; monitoring roles
   // own the Portfolio & Monitoring section. Roles that do both get both (the split is structural).
   PORTFOLIO:        { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], landing: "dashboard" },
@@ -374,6 +376,7 @@ const ROLE_QUICK: Record<string, readonly string[]> = {
   CREDIT_ADMIN: ["memotemplates", "policylibrary"],
   MODEL_RISK: ["rulepacks", "calibrationpreview"],
   ACCESS_ADMIN: ["masters"],
+  DATA_PROTECTION_OFFICER: ["dataprotection", "audit"],
   COMPLIANCE: ["counterparties", "audit", "governance"],
   LIE: ["monitoringartifacts", "escrow"],
   LOAN_OPS: ["disbursement", "drawingpower"],

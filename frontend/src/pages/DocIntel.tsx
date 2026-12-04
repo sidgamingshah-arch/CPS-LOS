@@ -29,6 +29,7 @@ import {
   StatusChip, ValueView, humanizeKey, plainText, useAction, useAiCapability, useAsync, useFocus,
   type AsyncResult, type Col, type MultiFileStatus, type SelectOption,
 } from "../ui";
+import { DealDocumentsQaCard, TranslationCard } from "./doc-translation";
 
 /** One extracted field. confidence / sourcePage are null when nothing was measured or cited (a
  *  synthetic placeholder, or a line parsed from text that records no page); sourceLine is the 1-based
@@ -94,10 +95,18 @@ type TranslateResponse = {
   sourceLanguage: string;
   targetLanguage: string;
   original: string;
-  translated: string;
+  /** E3: null when nothing was translated (no model, withheld, abstained) — the original only, never a stand-in. */
+  translated: string | null;
+  /** The DETECTION confidence of the source language (deterministic, from the input only). */
   confidence: number;
   advisory: boolean;
   llmDrafted: boolean;
+  /** TRANSLATED | SAME_LANGUAGE | NO_LANGUAGE | NOT_TRANSLATED | WITHHELD | ABSTAINED. */
+  status?: string;
+  label?: string;
+  /** The deterministic confidence of the translation itself; null when there is none. */
+  translationConfidence?: number | null;
+  glossary?: { source: string; target: string; outcome: string }[];
 };
 type CheckFinding = { level: "OK" | "INFO" | "WARN" | "ERROR"; code: string; message: string };
 type DocCheckResponse = {
@@ -218,6 +227,8 @@ function DocIntelBody({ reference, deal, selected, onSelect }: {
         onSelect={(id) => onSelect(id)} />
       {doc && <ExtractionCard key={doc.id} reference={reference} deal={deal} doc={doc} onDocChange={docs.reload} />}
       {doc && <ChecksCard key={`checks-${doc.id}`} doc={doc} />}
+      {doc && <TranslationCard key={`translation-${doc.id}`} doc={doc} />}
+      <DealDocumentsQaCard reference={reference} />
     </>
   );
 }
@@ -615,7 +626,7 @@ function LanguageToolsCard() {
               // False whenever source == target: that path returns the text verbatim and never
               // attempts a call, so it could not have been a model act.
               <ProvenanceBadge modelDrafted={transResult.llmDrafted}
-                aiLabel="AI-TRANSLATED · ADVISORY" engineLabel="ADVISORY · GLOSSARY" />
+                aiLabel="AI-TRANSLATED · ADVISORY" engineLabel="ORIGINAL ONLY · NOT TRANSLATED" />
             )}
           </h4>
           <Field label="Text to translate">
@@ -626,8 +637,17 @@ function LanguageToolsCard() {
           </Field>
           <div className="row"><Button busy={act.busy} disabled={!transText.trim()} onClick={translate}>Translate</Button></div>
           {transResult && (
-            <Panel title={`${transResult.sourceLanguage} → ${transResult.targetLanguage} · ${fmt.pct(transResult.confidence, 0)} confidence`}>
-              <pre className="trace">{transResult.translated}</pre>
+            <Panel title={`${transResult.sourceLanguage} → ${transResult.targetLanguage} · language detected at ${fmt.pct(transResult.confidence, 0)}`}
+              right={<StatusChip status={transResult.status ?? (transResult.translated == null ? "NOT_TRANSLATED" : "TRANSLATED")} />}>
+              {transResult.translated != null
+                ? <pre className="trace">{transResult.translated}</pre>
+                : <Notice kind="info" title="Original only — not translated">{transResult.label ?? "No translation was made; read the original."}</Notice>}
+              {transResult.translated != null && transResult.label && <div className="small muted mt-8">{transResult.label}
+                {transResult.translationConfidence != null ? ` · translation confidence ${fmt.pct(transResult.translationConfidence, 0)}` : ""}</div>}
+              {(transResult.glossary ?? []).length > 0 && (
+                <div className="small mt-8">Glossary: {(transResult.glossary ?? []).map((g, i) => (
+                  <span key={i} className="muted">{i ? " · " : ""}{g.source} → {g.target} ({humanizeKey(g.outcome)})</span>))}</div>
+              )}
             </Panel>
           )}
         </div>

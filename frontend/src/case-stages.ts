@@ -125,6 +125,7 @@ export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
   rulepacks: "modules", calibrationpreview: "modules", masters: "modules", memotemplates: "modules", borrowerprofilepolicy: "modules",
   modelbuilder: "modules", formulabuilder: "modules", approvalrules: "modules", governance: "modules",
   llmconfig: "modules", llmusage: "modules", integrationhub: "modules", dataconnectors: "modules", notifications: "modules", audit: "modules",
+  dataprotection: "modules",
   // ---- the shell (external portal, NotFound: never framed)
   portal: "shell", notfound: "shell",
   // ---- the five stage hubs

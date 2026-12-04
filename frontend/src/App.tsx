@@ -53,6 +53,7 @@ import Limits from "./pages/Limits";
 import Masters from "./pages/Masters";
 import MemoTemplates from "./pages/MemoTemplates";
 import PolicyLibrary from "./pages/PolicyLibrary";
+import DataProtection from "./pages/DataProtection";
 import DecisionMemory from "./pages/DecisionMemory";
 import CompanyIntel from "./pages/CompanyIntel";
 import Opportunities from "./pages/Opportunities";
@@ -190,6 +191,7 @@ const ROUTES: Record<string, () => React.ReactElement> = {
   masters: () => <Masters />,
   memotemplates: () => <MemoTemplates />,
   policylibrary: () => <PolicyLibrary />,
+  dataprotection: () => <DataProtection />,
   decisionmemory: () => <DecisionMemory />,
   companyintel: () => <CompanyIntel />,
   opportunities: () => <Opportunities />,

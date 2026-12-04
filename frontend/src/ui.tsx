@@ -1,13 +1,14 @@
 import React, {
-  forwardRef, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  forwardRef, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
 } from "react";
 import { useCodes } from "./code-values";
 import { term, termNode, useNomenclature } from "./nomenclature";
 import {
-  useApp, canOpen, cannotOpenReason, buildHash, routeFor, type NavOpts,
+  AppContext, useApp, canOpen, cannotOpenReason, buildHash, routeFor, type NavOpts,
 } from "./app-context";
 import { screenMeta, isSyndicatedDeal, SANCTIONED_LABEL, SYNDICATED_LABEL } from "./screens";
-import { counterparty as counterpartyApi, fmt, origination, syndication } from "./api";
+import { counterparty as counterpartyApi, fmt, masters as mastersApi, origination, syndication } from "./api";
+import { isUnmasked, loadPiiPolicy, maskValue, piiRuleFor, usePiiPolicy } from "./pii";
 import {
   INCREMENTAL_NOT_STATED, caseRating, existingExposure, invalidateCaseHeader, proposedExposure, useCaseHeader, validityText,
   type CaseFigure,
@@ -122,7 +123,10 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // knowledge features (F2-F4): a section whose owning read answered
     "READ",
     // external data (D3): a landed record within its refresh policy, a stated answer; report intelligence (E2): a check that agrees
-    "FRESH", "STATED", "FOUND", "LANDED", "CONSISTENT", "GOVERNED"],
+    "FRESH", "STATED", "FOUND", "LANDED", "CONSISTENT", "GOVERNED",
+    // cross-lingual (E3): a block already in the target language; data protection (G3): consent on record, a sweep or
+    // erasure executed, a request fulfilled, a row that may be erased
+    "SAME_LANGUAGE", "GIVEN", "EXECUTED", "FULFILLED", "ERASABLE", "ERASURE_EXECUTED"],
   warn: ["PENDING", "PENDING_APPROVAL", "PENDING_L1", "PENDING_L2", "PENDING_CONFIRMATION", "SUBMITTED", "REVIEWED",
     "PROPOSED", "IN_REVIEW", "AWAITING", "OPEN", "DUE", "DUE_SOON", "ESCALATED", "RE_KYC_DUE", "STAGE_2",
     "CONDITIONAL_APPROVE", "REFER", "DEFERRED", "WAIVED", "EXCEPTION_GRANTED", "PARTIAL", "PARTIALLY_SEARCHED",
@@ -138,7 +142,11 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // policy library (F1): an answer that abstained
     "FINDINGS_OPEN", "NOT_SCANNED", "ABSTAINED",
     // external data (D3): a provider not approved / not listed / licence lapsed; E2: a flagged check, a response awaiting closure
-    "NOT_APPROVED", "NOT_LISTED", "LICENCE_EXPIRED", "FLAG", "RESPONDED"],
+    "NOT_APPROVED", "NOT_LISTED", "LICENCE_EXPIRED", "FLAG", "RESPONDED",
+    // E3: a machine translation nobody has verified yet, an original shown without a translation; G3: a sweep previewed
+    // (dry run), an erasure proposed, a request partly fulfilled, a row kept under a retention obligation or a hold
+    "UNVERIFIED", "NOT_TRANSLATED", "PREVIEWED", "ERASURE_PROPOSED", "PARTIALLY_FULFILLED", "REFUSED_OBLIGATION",
+    "REFUSED_LEGAL_HOLD", "REFUSED_PURPOSE_ACTIVE", "BLOCKED_BY_HOLD", "NOT_YET_DUE"],
   bad: ["REJECTED", "DECLINED", "DECLINE", "FAILED", "FAIL", "BREACH", "BREACHED", "OVERDUE", "EXPIRED", "BLOCKED",
     "FROZEN", "SHORTFALL", "BELOW_HURDLE", "CONFLICTED", "WRITTEN_OFF", "NPA", "STAGE_3", "SEVERE", "CRITICAL", "LOSS",
     "EXIT", "REMOVED", "INSECURE", "NOT_ELIGIBLE", "DOES_NOT_RECONCILE", "UNREACHABLE",
@@ -147,7 +155,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "INFECTED", "QUARANTINED", "DOCUMENT_REJECTED",
     // external data (D3): a call refused or failed, a quota spent, an answer quarantined or unusable
     "UNAVAILABLE", "EGRESS_REFUSED", "QUOTA_EXHAUSTED", "EXHAUSTED", "EVIDENCE_QUARANTINED", "INVALID_RESPONSE",
-    "SOURCE_UNAVAILABLE", "REJECTED_BY_PROVIDER"],
+    "SOURCE_UNAVAILABLE", "REJECTED_BY_PROVIDER",
+    // E3: a translation the AI-safety screen withheld; G3: a request refused
+    "WITHHELD", "REFUSED"],
   info: ["DRAFT", "NEW", "RUNNING", "DRAFTING", "READY", "PRICED", "RECORDED", "IN_PROGRESS", "SCHEDULED", "SUGGESTED",
     "EXTRACTED", "PREVIEW", "UNLOCKED", "MEDIUM", "MINOR", "INFO", "INTAKE", "SPREADING", "RATING", "CAPITAL",
     "PRICING", "RESTRUCTURED", "ACKNOWLEDGED", "SOLO", "CHECKLIST", "PLANNED",
@@ -158,7 +168,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // opportunity a named RM took up (not yet converted)
     "DRAFTED", "FACTS_ONLY", "TAKEN",
     // external data (D3): a stated absence, a replayed provider record, a record served without a call
-    "NO_RECORD", "DUPLICATE", "SERVED_FROM_RECORD", "RETRIEVED"],
+    "NO_RECORD", "DUPLICATE", "SERVED_FROM_RECORD", "RETRIEVED",
+    // E3: a machine translation (advisory, to be verified); G3: a request being worked, a sweep executing
+    "TRANSLATED", "EXECUTING"],
   neutral: ["WITHDRAWN", "SUPERSEDED", "CANCELLED", "CLOSED", "ARCHIVED", "SKIPPED", "NOT_APPLICABLE", "NOT_CONFIGURED",
     "NOT_IMPORTED", "UNCHANGED", "DISMISSED", "OPTIONAL", "DISABLED", "UNKNOWN", "NONE", "DEFAULT", "LOW", "REVERSED",
     // case navigator (contract §5): nothing recorded yet / a read failed / a release posture, never a failure
@@ -166,7 +178,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // document integrity (E1): stored before the checks existed — not scanned, never read as clean
     "NOT_CHECKED",
     // external data (D3): no governed fallback order; E2: figures in different currencies, a file with no text
-    "NOT_GOVERNED", "NOT_COMPARABLE", "NO_SOURCE_TEXT"],
+    "NOT_GOVERNED", "NOT_COMPARABLE", "NO_SOURCE_TEXT",
+    // E3: a block that is figures only (no language); G3: nothing due, a category with no rule
+    "NO_LANGUAGE", "NOTHING_DUE", "NO_RULE", "NOT_ASSESSED"],
 };
 const TONE_OF: Record<string, Tone> = {};
 for (const [tone, list] of Object.entries(TONE_TABLE)) for (const s of list) TONE_OF[s] = tone as Tone;
@@ -731,9 +745,22 @@ function DataTableInner<T>({
 }: DataTableProps<T>) {
   // Every header (screen, sort / filter labels, CSV) in the bank's own names (Master Data → Nomenclature).
   const nomenclatureVersion = useNomenclature();
-  const columns = useMemo(() => columnsIn.map((c) => ({ ...c, header: term(c.header) })),
+  // G3: a column keyed by a field the governed PII_MASKING_POLICY names (PAN, Aadhaar …) shows — and filters / exports —
+  // the masked value for a reader without one of the policy's unmasked roles. Display only; nothing stored changes.
+  const { roles: viewerRoles } = useContext(AppContext);
+  const pii = usePiiPolicy();
+  useEffect(() => { void loadPiiPolicy(() => mastersApi.active("PII_MASKING_POLICY", "DEFAULT")); }, []);
+  const columns = useMemo(() => columnsIn.map((c) => {
+    const base = { ...c, header: term(c.header) };
+    const rule = piiRuleFor(pii.policy, c.key);
+    if (!rule || isUnmasked(pii.policy, viewerRoles)) return base;
+    const raw = (row: T) => (c.value ? c.value(row) : (row as any)?.[c.key]);
+    const masked = (row: T) => maskValue(raw(row), rule, pii.policy.maskChar);
+    return { ...base, render: (row: T) => <span className="mono" data-pii-masked={rule.kind}>{masked(row)}</span>, value: masked,
+      title: `${c.title ? c.title + " · " : ""}${rule.label ?? rule.kind} masked (PII_MASKING_POLICY)` };
+  }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [columnsIn, nomenclatureVersion]);
+    [columnsIn, nomenclatureVersion, pii.version, viewerRoles]);
   const colsKey = `helix.dt.${id}.cols`;
   const sizeKey = `helix.dt.${id}.size`;
   const viewsKey = `helix.dt.${id}.views`;
