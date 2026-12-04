@@ -184,7 +184,7 @@ windowed "last N days ending now", not cut at the period's end.
 |---|---|---|---|---|
 | E1 | **Document integrity** | Tamper indicators (edited or overlaid text), uploader watermark, malware scan, CA-certificate verification (UDIN), and a gap report for expired valuations and insurance | M | Next |
 | E2 | **Third-party report intelligence** | Compares legal / title reports, including title chains; tracks stock-audit and inspection observations to closure; extracts LIE / project-monitoring reports (cost, progress, overrun); cross-checks findings against financials and collateral | M | Later |
-| E3 | **Cross-lingual document AI** | Hindi and regional languages, side-by-side translation with confidence, complex tables from poor scans, cross-document Q&A with page trace | M | Later |
+| E3 | **Cross-lingual document AI** | Hindi and regional languages, side-by-side translation with confidence, complex tables from poor scans, cross-document Q&A with page trace | M | Built 2026-12-04 |
 
 **Status (2026-12-03): E1 BUILT** on the one document store every service shares (helix-common `dms/integrity`; suite
 `scripts/e2e_document_integrity.py`, its own private stack). Every stored document — deal and collateral documents
@@ -221,6 +221,23 @@ Still open: the parser reads labelled lines and listed sections — a free-form 
 only where the quote holds a figure the parser can read); scanned reports need OCR first; the multiple-banking record
 is not yet read by the credit proposal's existing-facilities table, routing or exposure norms; CRILC / CIBIL exposures
 are not yet triangulated against confirmed other-lender facilities.
+
+**Status (2026-12-04): E3 BUILT** (origination-service `/api/doc-intel`, decision-service `/api/deal-documents`; suite
+`scripts/e2e_cross_lingual.py`, its own private stack with a scripted provider and an OCR contract stub). ADVISORY
+throughout — the original is the document of record and nothing moves a figure:
+
+| Part | Built |
+|---|---|
+| Language detection | helix-common `LanguageDetector`, deterministic: Unicode script ranges (Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam, Arabic, Latin) and a small stop-word model splitting the languages that share a script (Hindi / Marathi / Nepali, Arabic / Urdu, English / French); per page and per block, with every script's share, `mixed`, and a confidence (script share × stop-word margin). A figures-only block is `und` at 0, never a guess |
+| Layout / tables | helix-common `DocumentLayout`: a PDF line rebuilt from its words' positions (a gap wider than 2.2 glyph widths is a cell boundary, a vertical gap a paragraph), consecutive lines with the same cell count a TABLE (rows × cells, `PDF_LAYOUT`); an OCR answer that states its own tables (`{pages:[{text, tables:[{rows}]}]}`) kept as given (`OCR_LAYOUT`, stored tab-separated); text tables by tab / pipe / runs of spaces; `helix.ocr.tesseract.preserve-layout` keeps a scan's column spacing. A scan the layer could not segment stays a paragraph — structure is never invented |
+| Translation | block by block beside the original (`POST /api/doc-intel/documents/{id}/translations`), each block fenced through `GovernedLlmClient` (capability `doc-translation`, gated by the AI capability control); the governed `TRANSLATION_GLOSSARY` (maker-checker, one record per language pair, illustrative seed hi / mr / ar ↔ en) applied BEFORE (required renderings in the prompt) and AFTER (a source term left untranslated is replaced, POST; one still absent is UNSATISFIED); a DETERMINISTIC confidence (detection × glossary × figures preserved × length × table shape, with its basis, reported to the ledger), every figure of the original checked (FIGURE_NOT_PRESERVED), table shape checked; "Machine translation — verify" label. provider `none` / capability off / withheld answer = **original only, not translated** — the snippet translator's old `"[en] <original>"` stand-in is gone |
+| Human gate | verify / reject by a named person other than the requester (soft gate `translation-verify`, person-only); `TRANSLATION_VERIFIED` is on `AiHumanGates` (C4 telemetry) |
+| Cross-document Q&A | decision-service `POST /api/deal-documents/{ref}/ask`: retrieval over every block of the deal's servable documents and their latest un-rejected translations (F1's BM25 + coverage gate under a tokenizer for every script), passages fenced, F1's `CitedAnswerCheck` (every sentence cites a passage, every figure is in a cited passage — original or translation), else ABSTAINED; citations name document, page, block, language and whether the text is a machine translation; provider none = PASSAGES_ONLY; a quarantined or textless document is listed as not searched. Found on the way: F1's figure extractor read "025" out of "FY2025", so a correctly cited sentence naming a fiscal year abstained — fixed for every cited-answer feature |
+| No learning | nothing a model answers or a reviewer accepts is written back into the glossary or any model; the glossary changes only through a maker-checker master edit |
+
+Owner decisions: (1) the glossary content per language pair (the seed is illustrative, for a qualified translator and
+credit policy to replace); (2) which languages to support beyond the detector's fifteen; (3) whether a verified
+translation may be quoted in a credit memo (today it is shown on Document Intelligence and searched by Q&A only).
 
 ## Theme F — Knowledge and intelligence
 
@@ -268,8 +285,8 @@ leads are allowed at all (OFF as shipped).
 | # | Feature | What it does | Size | Horizon |
 |---|---|---|---|---|
 | G1 | **PostgreSQL and HA / DR** | A production database profile beside SQLite. Large banks require 99.9% availability, RPO ≤ 15 min and RTO ≤ 4 h, and a single-writer file database cannot give that. This touches every service | L | Built 2026-12-04 |
-| G2 | **On-prem / air-gapped kit** | No outbound calls by default, a local open-weight model behind the one LLM boundary, GPU sizing guidance, SBOM and AI-BOM | M–L | Later |
-| G3 | **Data-protection features** | Purpose limitation, consent records and retention rules (DPDP Act 2023), as governed masters | M | Later |
+| G2 | **On-prem / air-gapped kit** | No outbound calls by default, a local open-weight model behind the one LLM boundary, GPU sizing guidance, SBOM and AI-BOM | M–L | Built 2026-12-04 |
+| G3 | **Data-protection features** | Purpose limitation, consent records and retention rules (DPDP Act 2023), as governed masters | M | Built 2026-12-04 |
 
 **Status (2026-12-04): G1 BUILT** — every data service runs on PostgreSQL 16 with `HELIX_DB=postgres`; SQLite stays the
 default (`docs/DEPLOYMENT-HA-DR.md`; suite `scripts/e2e_postgres_profile.py`, its own private PostgreSQL cluster,
@@ -286,13 +303,26 @@ Still open (owner decisions in `docs/DEPLOYMENT-HA-DR.md` §9): limit-service's 
 instance until it is persisted); a set of human gates without a per-record lock (listed in §4); synchronous vs
 asynchronous replication; a SQLite → PostgreSQL data-copy tool; per-service database roles.
 
+**Status (2026-12-04): G2 and G3 BUILT.**
+
+| Item | Built |
+|---|---|
+| G2 air-gapped kit | `docs/DEPLOYMENT-AIR-GAPPED.md`: every outbound path with its default (all off / loopback) and its air-gapped setting; a local open-weight model as an OpenAI-compatible server on an internal host behind the one boundary (`HELIX_LLM_BASE_URL` + the host on `HELIX_LLM_EGRESS_ALLOWED_HOSTS`; modules pointed at it); GPU sizing from stated assumptions (weights, KV cache, context per capability, concurrency from the volume plan and the ledger), no vendor claims; offline build (Maven offline repository with the plugins, npm cache, Python wheelhouse, `docker save` tarballs). `scripts/build_sbom.py` → `sbom/helix-maven.cdx.json` (CycloneDX plugin managed in the root pom, never bound to a phase), `sbom/helix-frontend.cdx.json` (from package-lock.json, offline) and `sbom/helix-ai-bom.json` (`scripts/ai_bom.py`: model LABELS only, every capability and its human gate, every prompt site with its content hash, the normaliser version, AI CAM templates, cassette provenance). `scripts/airgap_check.py`: egress lists, model host, OCR / scan, connectors, notifications, co-edit, the three modules' outbound fetchers, telemetry (env, reactor, frontend, actuator), and with `--stack` every service's effective lane plus the governed allow-list / provider records; exit 1 on a FAIL. Suite `scripts/e2e_airgap_check.py` (stack-free) |
+| G3 data protection | Governed masters (maker-checker, helix-common `DataProtection` / `PiiMaskingPolicy`): `PROCESSING_PURPOSE` (per data category, lawful basis — named so because `CODE_VALUE/PURPOSE` is the facility-purpose list), `CONSENT_RECORD` (who, purpose — an ACTIVE purpose —, given-at, withdrawn-at as a new version, evidence), `RETENTION_RULE` (retain-for, archive / anonymise / delete, the legal obligation it can never act inside), `LEGAL_HOLD` (subject or category), `PII_MASKING_POLICY`. Every service carries helix-common `/api/data-protection` over the categories it declares in code (counterparty identifiers and contact persons, beneficial owners, deal documents' text, machine translations): inventory, a subject's rows, the retention dry run, the erasure assessment, and an executor only the hub may call, re-checking every row; an append-only act log `dp_actions` in every service (the archive register). counterparty-service's hub `/api/privacy`: sweeps (dry run, optionally scoped to one counterparty; a forecast as of a future date cannot execute; approved by a person ≠ the requester), the data-subject request register (access / correction / erasure, due date, named handler; a read-only export across services; an erasure refused per row with the reason under an obligation, a hold or a live purpose, proposed by the handler and executed on a second person's approval; FULFILLED refused while rows are kept). PII masking in every DataTable column the policy names (UI). Screen **Data Protection**. Suite `scripts/e2e_data_protection.py` (through the gateway, scoped to its own counterparties) |
+
+Owner decisions: (1) the retention periods and obligations per category (the seeded ones are illustrative readings of
+PMLA s.12 / the RBI KYC Master Direction and a credit-file policy); (2) the data-subject request due period (30 days
+here, `helix.data-protection.dsr-due-days`) against the DPDP Rules as notified; (3) which roles see identifiers in full
+(`PII_MASKING_POLICY.unmaskedRoles`); (4) whether ARCHIVE should move rows to a separate archive store (today the act log
+is the archive register and the row stays in place); (5) the model to serve on-prem and its GPU budget.
+
 ## Suggested sequencing
 
 - **Now:** in-flight items; A1–A4 and A6; B4; C1–C3. The memo experience and provable safety are what users and buyers
   see first, and most of it builds on what exists.
 - **Next:** A5; B1–B3; C4–C5; D1–D2 (E1 and F1 built 2026-12-03, G1 built 2026-12-04). The deterministic engines and the integrations a bank needs for real
   cases; PostgreSQL before any large production deployment.
-- **Later:** E3; G2–G3 (D3, E2 and F2–F4 built 2026-12-04). Breadth and differentiation once the core is production-grade.
+- **Later:** remaining breadth (D3, E2, E3, F2–F4, G2 and G3 built 2026-12-04). Differentiation once the core is production-grade.
 
 ## Decisions to make
 
