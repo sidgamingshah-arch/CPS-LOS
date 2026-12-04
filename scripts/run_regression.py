@@ -312,6 +312,8 @@ def run_suite(name, env=None):
         "failed": failed,
         "tally_source": tally_source,
         "stdout_tail": "\n".join(out.splitlines()[-50:]),
+        # Every FAIL line, wherever it fell: the tail alone loses a failure printed early in a long suite.
+        "fail_lines": [l for l in out.splitlines() if FAIL_LINE.search(l)][:60],
         "ok": proc.returncode == 0 and failed == 0 and passed > 0,
     }
 
@@ -483,6 +485,10 @@ def fmt_md(report):
     for r in report["suites"]:
         lines.append(f"<details><summary><code>{r['suite']}</code> — {r['passed']} passed, {r['failed']} failed, {r['duration_sec']}s</summary>\n")
         lines.append("```")
+        if r.get("fail_lines"):
+            lines.append("-- every FAIL line --")
+            lines.extend(r["fail_lines"])
+            lines.append("-- last 50 lines --")
         lines.append(r["stdout_tail"])
         lines.append("```\n</details>\n")
 
