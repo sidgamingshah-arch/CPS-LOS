@@ -37,7 +37,16 @@ public enum AiCapability {
     POLICY_ANSWER("policy-answer",
             "Policy and circular library answers — retrieval over published, in-force documents only; the model drafts "
             + "an answer in which every sentence cites a retrieved passage, else it abstains. Advisory; never changes a "
-            + "rule pack, a figure or a status");
+            + "rule pack, a figure or a status"),
+    DECISION_MEMORY_ANSWER("decision-memory-answer",
+            "Decision memory answers and analytics narrative — retrieval over the decisions the reader's scope may "
+            + "read; the model drafts from the retrieved passages (decisions, proposal versions, conditions, "
+            + "deviations, covenants) or the deterministic counts, every sentence cited, else it abstains. Advisory; "
+            + "never changes a decision, a figure or a status"),
+    COMPANY_INTEL("company-intel",
+            "Company and industry intelligence narrative — drafted only from the facts Helix holds (counterparty "
+            + "master, ownership, screening, ratings, book concentration, EWS, value chain, project milestones), each "
+            + "fenced and every sentence cited, else it abstains. Advisory; never changes a figure or a status");
 
     private final String key;
     private final String description;

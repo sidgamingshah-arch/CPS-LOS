@@ -198,7 +198,46 @@ public enum ProtectedAction {
     POLICY_LIBRARY_ASK("policy-library-ask",
             Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
                    "BOARD_COMMITTEE", "RISK_OFFICER", "POLICY_APPROVER", "CREDIT_ADMIN", "MODEL_RISK", "CAD_OPS",
-                   "CAD_HEAD", "COMPLIANCE", "PORTFOLIO"));
+                   "CAD_HEAD", "COMPLIANCE", "PORTFOLIO")),
+    /**
+     * Read the decision memory BANK-WIDE (F2, decision-service {@code /api/decision-memory}): past decisions,
+     * amendments and closures of every counterparty, their proposals, conditions, deviations, covenants and memo
+     * narratives of record. The credit, risk, policy and book-oversight roles, whose work spans the whole book. A
+     * read scope, not an act: it moves no figure. An ACTION_ROLE override may narrow or widen it as data.
+     */
+    DECISION_MEMORY_BANKWIDE("decision-memory-bankwide",
+            Set.of("RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
+                   "BOARD_COMMITTEE", "RISK_OFFICER", "POLICY_APPROVER", "CREDIT_ADMIN", "MODEL_RISK", "PORTFOLIO")),
+    /**
+     * Read the decision memory for one's OWN BOOK only (F2): the decisions of counterparties the reader is the RM of
+     * record for (counterparty-service {@code rmId}, read at search time, so a reassignment moves the scope at once)
+     * and the decisions the reader routed or decided. An identity holding neither this nor
+     * {@link #DECISION_MEMORY_BANKWIDE} finds nothing.
+     */
+    DECISION_MEMORY_OWN_BOOK("decision-memory-own-book", Set.of("RM")),
+    /**
+     * Read company and industry intelligence (F3, decision-service {@code /api/company-intel}) and review its
+     * advisory narratives: every credit, risk, compliance and book role. A SOFT gate
+     * ({@link ActorDirectory#requireRecognised}) keeps an identity recognised only outside credit out; the review
+     * is person-only and never by the person who requested the draft.
+     */
+    COMPANY_INTEL("company-intel",
+            Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
+                   "BOARD_COMMITTEE", "RISK_OFFICER", "POLICY_APPROVER", "CREDIT_ADMIN", "MODEL_RISK", "COMPLIANCE",
+                   "PORTFOLIO")),
+    /**
+     * Act on a book opportunity (F4, decision-service {@code /api/opportunities}): record it TAKEN or DISMISSED with a
+     * reason, or link the application it converted into. HARD gate, a HUMAN principal only, and only by the
+     * counterparty's RM of record or an RM head. Acting records what a person decided; the platform contacts no one.
+     */
+    OPPORTUNITY_ACT("opportunity-act", Set.of("RM", "RM_HEAD")),
+    /**
+     * Approve (or reject) a supplier / customer LEAD drawn from a counterparty's value-chain data (F4), when the
+     * governed OPPORTUNITY_SCORING policy allows value-chain leads at all. The CHECKER of a maker-checker pair: never
+     * the RM who proposed the lead (403). HARD gate, person-only. An approved lead is permission for a named RM to
+     * approach; the platform contacts no one.
+     */
+    VALUE_CHAIN_LEAD_APPROVE("value-chain-lead-approve", Set.of("RM_HEAD"));
 
     private final String key;
     private final Set<String> allowedRoles;

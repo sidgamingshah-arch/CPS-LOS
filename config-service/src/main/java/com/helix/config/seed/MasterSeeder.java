@@ -814,6 +814,13 @@ public class MasterSeeder implements CommandLineRunner {
             seedShipped(com.helix.common.dms.integrity.ValidityRules.MASTER_TYPE, rule.getKey(), null,
                     new java.util.LinkedHashMap<>(rule.getValue()));
         }
+        // ---- OPPORTUNITY_SCORING — the RM book's next-best-action scoring policy (F4, helix-common
+        // OpportunityScoringPolicy): factor weights and thresholds, score bands, and whether supplier / customer leads
+        // from value-chain data may be proposed at all (OFF as shipped). Seeded byte-identical to the built-in default
+        // decision-service falls back to (labelled BUILT_IN_DEFAULT) when this master cannot be read.
+        seedShipped(com.helix.common.policy.OpportunityScoringPolicy.MASTER_TYPE,
+                com.helix.common.policy.OpportunityScoringPolicy.RECORD_KEY, null,
+                com.helix.common.policy.OpportunityScoringPolicy.defaults());
 
 
         // recordKey = actor name, payload.roles = the roles the actor holds. The

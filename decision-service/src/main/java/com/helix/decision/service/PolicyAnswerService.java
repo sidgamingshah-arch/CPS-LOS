@@ -179,45 +179,23 @@ public class PolicyAnswerService {
         }
 
         // ---- enforce: every sentence cites a retrieved passage, every figure is in a passage it cites
-        List<String> sentences = PolicyRetrieval.sentences(r.text());
+        CitedAnswerCheck.Outcome verdict = CitedAnswerCheck.check(r.text(), got.size(),
+                m -> got.get(m - 1).passage().getText());
+        String failure = verdict.failure();
         List<Map<String, Object>> drafted = new ArrayList<>();
-        String failure = sentences.isEmpty() ? "the model returned no sentence" : null;
-        for (String s : sentences) {
-            if (failure != null) break;
-            List<Integer> marks = PolicyRetrieval.markers(s);
-            String plainText = PolicyRetrieval.withoutMarkers(s);
-            if (plainText.isBlank()) continue;
-            if (marks.isEmpty()) {
-                failure = "a sentence carries no citation (\"" + cut(plainText, 120) + "\")";
-                break;
-            }
+        for (CitedAnswerCheck.Sentence s : verdict.sentences()) {
             List<Map<String, Object>> cites = new ArrayList<>();
-            StringBuilder citedText = new StringBuilder();
-            for (int m : marks) {
-                if (m < 1 || m > got.size()) {
-                    failure = "a sentence cites [P" + m + "], which is not a retrieved passage (\"" + cut(plainText, 120) + "\")";
-                    break;
-                }
+            for (int m : s.markers()) {
                 Retrieved rp = got.get(m - 1);
-                citedText.append(rp.passage().getText()).append('\n');
                 Map<String, Object> c = citation(rp);
-                c.put("quote", PolicyRetrieval.bestQuote(rp.passage().getText(), s));
+                c.put("quote", PolicyRetrieval.bestQuote(rp.passage().getText(), s.drafted()));
                 cites.add(c);
             }
-            if (failure != null) break;
-            for (String fig : PolicyRetrieval.figures(s)) {
-                if (!PolicyRetrieval.statesFigure(citedText.toString(), fig)) {
-                    failure = "the figure " + fig + " is not in the passage the sentence cites (\"" + cut(plainText, 120) + "\")";
-                    break;
-                }
-            }
-            if (failure != null) break;
             Map<String, Object> sv = new LinkedHashMap<>();
-            sv.put("text", plainText);
+            sv.put("text", s.text());
             sv.put("citations", cites);
             drafted.add(sv);
         }
-        if (failure == null && drafted.isEmpty()) failure = "the model returned no citable sentence";
         if (failure != null) {
             Abstention a = Abstention.missing("The drafted answer is not shown: " + failure
                     + ". Every sentence must cite a retrieved passage that states it", List.of("drafted answer"));

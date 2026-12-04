@@ -218,6 +218,26 @@ public class AiCamClient {
                 .header("X-Actor", actor).retrieve().body(String.class));
     }
 
+    /**
+     * F3: AI CAM's published industries ({@code [{sector_code, sector_name, industry_code, industry_name}]}), read as
+     * the named person in the module's default (analyst) role, which holds {@code masters:read}. 502 when unreachable.
+     */
+    public List<Object> publishedIndustries(String actor) {
+        Object o = callAny("read the published industries", () -> http.get().uri("/api/masters/published/industries")
+                .header("X-Actor", actor).retrieve().body(String.class));
+        return o instanceof List<?> l ? new ArrayList<>(l) : List.of();
+    }
+
+    /**
+     * F3: one sector-knowledge guide of AI CAM's knowledge base ({@code GET /api/knowledge/guides/{id}}: content
+     * {overview, sections{code: text}}, sections_meta, version_no — 0 when nothing has been accepted into it). Read
+     * as the named person in the default (analyst) role, which holds {@code knowledge:read}. 502 when unreachable.
+     */
+    public Map<String, Object> knowledgeGuide(String guideId, String actor) {
+        return call("read knowledge guide " + guideId, () -> http.get().uri("/api/knowledge/guides/{id}", guideId)
+                .header("X-Actor", actor).retrieve().body(String.class));
+    }
+
     /** The published document types ([{code, name, ...}]). */
     public List<Object> publishedDoctypes(String actor) {
         Object o = callAny("read the document types", () -> http.get().uri("/api/masters/published/doctypes")
