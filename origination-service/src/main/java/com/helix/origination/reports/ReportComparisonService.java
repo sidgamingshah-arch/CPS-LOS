@@ -88,7 +88,9 @@ public class ReportComparisonService {
         LoanApplication app = applications.findByReference(ref).orElseThrow(() -> ApiException.notFound("No application: " + ref));
         Map<String, Object> policy = policy();
         List<Rep> reps = new ArrayList<>();
-        for (ThirdPartyReport r : reports.findByApplicationRefOrderByIdDesc(ref)) {
+        List<ThirdPartyReport> ordered = new ArrayList<>(reports.findByApplicationRefOrderByIdDesc(ref));
+        java.util.Collections.reverse(ordered);   // oldest first: "report A" is compared against later ones
+        for (ThirdPartyReport r : ordered) {
             if (!"EXTRACTED".equals(r.getStatus())) continue;
             if (collateralFilter != null && !collateralFilter.equals(r.getCollateralId())) continue;
             List<ReportFinding> live = findings.findByReportIdOrderByIdAsc(r.getId()).stream()
@@ -108,7 +110,8 @@ public class ReportComparisonService {
             Collateral c = e.getKey() == null ? null : collateral.get(e.getKey());
             Map<String, Object> t = titleGroup(e.getKey(), c, e.getValue(), app);
             if (t != null) title.add(t);
-            Map<String, Object> v = valuationGroup(e.getKey(), c, e.getValue(), policy);
+            Map<String, Object> v = valuationGroup(e.getKey(), c, e.getValue(), policy,
+                    app.getCurrency() == null || app.getCurrency().isBlank() ? null : app.getCurrency().trim().toUpperCase(java.util.Locale.ROOT));
             if (v != null) valuation.add(v);
         }
 
@@ -290,7 +293,8 @@ public class ReportComparisonService {
 
     // ============================================================================================ valuation
 
-    private Map<String, Object> valuationGroup(Long collateralId, Collateral c, List<Rep> reps, Map<String, Object> policy) {
+    private Map<String, Object> valuationGroup(Long collateralId, Collateral c, List<Rep> reps, Map<String, Object> policy,
+                                               String dealCurrency) {
         List<Rep> val = reps.stream().filter(r -> "VALUATION".equals(r.report().getReportKind())).toList();
         if (val.isEmpty()) return null;
         double spreadLimit = num(policy, "valuationVariancePct");
@@ -335,19 +339,26 @@ public class ReportComparisonService {
         }
         Map<String, Object> record = null;
         if (c != null) {
-            record = mapOf("collateralId", c.getId(), "marketValue", c.getMarketValue(), "currency", c.getCurrency(),
+            // A deal collateral that states no currency is in the deal's currency (the envelope's own convention for
+            // a facility); an obligor-level holding that states none is NOT_STATED and is never compared.
+            String recCcy = c.getCurrency() != null && !c.getCurrency().isBlank() ? c.getCurrency().trim().toUpperCase(java.util.Locale.ROOT)
+                    : (c.getApplicationId() != null && dealCurrency != null ? dealCurrency : null);
+            String ccyBasis = c.getCurrency() != null && !c.getCurrency().isBlank() ? "STATED"
+                    : recCcy != null ? "DEAL_CURRENCY" : "NOT_STATED";
+            record = mapOf("collateralId", c.getId(), "marketValue", c.getMarketValue(), "currency", recCcy,
+                    "currencyBasis", ccyBasis,
                     "valuationDate", c.getValuationDate() == null ? null : c.getValuationDate().toString(),
                     "valuationSource", c.getValuationSource(),
                     "read", "GET /origination/api/applications/{ref}/collaterals (collateral of record #" + c.getId() + ")");
             for (Rep r : val) {
                 ReportFinding mv = r.first("marketValue");
                 if (mv == null || mv.getValueNumber() == null) continue;
-                if (c.getCurrency() == null || mv.getCurrency() == null || !c.getCurrency().equalsIgnoreCase(mv.getCurrency())) {
+                if (recCcy == null || mv.getCurrency() == null || !recCcy.equalsIgnoreCase(mv.getCurrency())) {
                     checks.add(check("VALUE_NOT_COMPARABLE_WITH_RECORD", "INFO", "NOT_COMPARABLE",
                             "the report's value is in " + (mv.getCurrency() == null ? "a currency it does not state" : mv.getCurrency())
-                                    + ", the collateral of record in " + c.getCurrency(),
+                                    + ", the collateral of record in " + (recCcy == null ? "a currency it does not state" : recCcy),
                             side(r, mv), recordSide("collateral of record #" + c.getId() + " market value", c.getMarketValue(),
-                                    c.getCurrency(), String.valueOf(record.get("read")))));
+                                    recCcy, String.valueOf(record.get("read")))));
                     continue;
                 }
                 double base = c.getMarketValue();
@@ -359,7 +370,7 @@ public class ReportComparisonService {
                                 + " the collateral of record (threshold " + recordLimit + "%) — never applied here; a change "
                                 + "goes through the revaluation's human apply gate",
                         side(r, mv), recordSide("collateral of record #" + c.getId() + " market value", c.getMarketValue(),
-                                c.getCurrency(), String.valueOf(record.get("read"))), pct));
+                                recCcy, String.valueOf(record.get("read"))), pct));
             }
         }
         return mapOf("collateralId", collateralId, "collateral", c == null ? null : collateralLabel(c), "valuers", valuers,

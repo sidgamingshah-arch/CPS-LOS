@@ -416,6 +416,7 @@ public class ReportIntelligenceService {
                 continue;   // the parser already read it from the same line (the parser's statement stands)
             }
             ReportTextParser.Draft re = reparse(kind, key, quote, page);
+            if (re == null && !MULTI.contains(key)) re = ReportTextParser.fromQuote(kind, key, quote, value, page);
             if (re == null) {
                 dropped.add(key + ": the quoted line does not state it");
                 continue;
@@ -521,7 +522,8 @@ public class ReportIntelligenceService {
                     "%s confirmed the %s finding '%s' (report #%d, page %s)".formatted(who, f.getLabel(),
                             ReportTextParser.cut(f.getValueText(), 120), r.getId(), f.getPage()),
                     mapOf("findingId", f.getId(), "reportId", r.getId(), "fieldKey", f.getFieldKey(), "source", f.getSource(),
-                            "recordRef", recordRef, "figureOfRecordMoved", false));
+                            "modelDrafted", "MODEL".equals(f.getSource()), "recordRef", recordRef,
+                            "figureOfRecordMoved", false));
             return findingView(f);
         });
     }
@@ -541,7 +543,8 @@ public class ReportIntelligenceService {
             findings.save(f);
             audit.human(who, "THIRD_PARTY_FINDING_REJECTED", "Application", f.getApplicationRef(),
                     "%s rejected the %s finding (report #%d): %s".formatted(who, f.getLabel(), r.getId(), f.getReviewNote()),
-                    mapOf("findingId", f.getId(), "reportId", r.getId(), "fieldKey", f.getFieldKey()));
+                    mapOf("findingId", f.getId(), "reportId", r.getId(), "fieldKey", f.getFieldKey(),
+                            "source", f.getSource(), "modelDrafted", "MODEL".equals(f.getSource())));
             return findingView(f);
         });
     }

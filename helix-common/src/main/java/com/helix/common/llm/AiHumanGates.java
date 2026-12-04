@@ -73,7 +73,11 @@ public final class AiHumanGates {
                     "Collateral extraction: confirmed (with or without edited values) into a collateral, or rejected"),
             new Gate("covenant-certificate", "Application", "assessmentId",
                     Set.of("CERTIFICATE_ASSESSMENT_CONFIRMED"), Set.of("CERTIFICATE_ASSESSMENT_REJECTED"), Set.of(), null,
-                    "Compliance-certificate assessment: confirmed or rejected (no edit gate)"));
+                    "Compliance-certificate assessment: confirmed or rejected (no edit gate)"),
+            new Gate("report-extract", "Application", "findingId",
+                    Set.of("THIRD_PARTY_FINDING_CONFIRMED"), Set.of("THIRD_PARTY_FINDING_REJECTED"), Set.of(), null,
+                    "Third-party report findings (E2): each confirmed or rejected by a person other than the analyst "
+                            + "(no edit gate)"));
 
     public static Gate forCapability(String capability) {
         for (Gate g : GATES) {

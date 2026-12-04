@@ -109,6 +109,56 @@ public final class ReportTextParser {
         return out;
     }
 
+    /**
+     * A single-valued field read from a quote a MODEL pointed at, when the quote is not a labelled line the parser
+     * reads by itself ("the fair market value is assessed at INR 44 crore"). The value still comes from the quote:
+     * a money / percent / months field is the figure the parser reads in it, a date the date in it, a text field the
+     * model's value only when the quote contains it verbatim. Null when the quote does not state it.
+     */
+    public static Draft fromQuote(String kind, String key, String quote, String claimed, int page) {
+        Spec sp = null;
+        for (Spec s : FIELDS.getOrDefault(kind, List.of())) if (s.fieldKey().equals(key)) sp = s;
+        if (sp == null || quote == null || quote.isBlank()) return null;
+        Map<String, Object> detail = new LinkedHashMap<>();
+        Double num = null;
+        String ccy = null;
+        String valueText;
+        switch (sp.unit()) {
+            case "MONEY" -> {
+                Money m = money(quote);
+                if (m == null) return null;
+                num = m.amount();
+                ccy = m.currency();
+                valueText = claimed == null || claimed.isBlank() ? quote : claimed;
+            }
+            case "PERCENT" -> {
+                num = percent(quote);
+                if (num == null) return null;
+                valueText = num + "%";
+            }
+            case "MONTHS" -> {
+                num = months(quote);
+                if (num == null) return null;
+                valueText = num + " months";
+            }
+            case "DATE" -> {
+                LocalDate d = date(quote);
+                if (d == null) return null;
+                detail.put("date", d.toString());
+                valueText = d.toString();
+            }
+            default -> {
+                if (claimed == null || claimed.isBlank()
+                        || !quote.toLowerCase(Locale.ROOT).contains(claimed.strip().toLowerCase(Locale.ROOT))) {
+                    return null;
+                }
+                valueText = claimed.strip();
+            }
+        }
+        return new Draft(sp.category(), sp.fieldKey(), sp.label(), cut(valueText, 1000), num, ccy, sp.unit(), detail, page,
+                cut(quote, 1000), "MODEL");
+    }
+
     // ---------------------------------------------------------------- kind inference
 
     public static String inferKind(String fileName, String text) {
@@ -306,7 +356,8 @@ public final class ReportTextParser {
             + "free of encumbrances.*|not encumbered.*)\\.?$");
     private static final Pattern ENC_TYPE = Pattern.compile("(?i)(equitable mortgage|registered mortgage|mortgage|hypothecation|"
             + "charge|lien|attachment|lis pendens|lease|easement)");
-    private static final Pattern HOLDER = Pattern.compile("(?i)(?:in favour of|favouring|in favor of|held by|with)\\s+([^,;()]+)");
+    private static final Pattern HOLDER = Pattern.compile("(?i)(?:in favour of|favouring|in favor of|held by|with)\\s+"
+            + "(.+?)(?=\\s+for\\s|\\s+to the extent|\\s+securing|,|;|\\(|\\.$|$)");
 
     private static Draft encumbrance(String t, int page, String quote) {
         if (NIL.matcher(t.strip()).matches()) {

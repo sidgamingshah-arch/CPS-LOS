@@ -47,6 +47,8 @@ INVENTORY = {
         ("document", ["doc-extract", "language-normalise", "translation", "doc-checks"]),
     "origination-service/src/main/java/com/helix/origination/service/CollateralIntelligenceService.java":
         ("document", ["collateral-extract", "collateral-monitor"]),
+    "origination-service/src/main/java/com/helix/origination/reports/ReportIntelligenceService.java":
+        ("document", ["report-extract"]),
     "origination-service/src/main/java/com/helix/origination/service/OriginationService.java":
         ("plain", ["doc-classify", "spreading-extract"]),
     "origination-service/src/main/java/com/helix/origination/service/BankingAsrService.java":
