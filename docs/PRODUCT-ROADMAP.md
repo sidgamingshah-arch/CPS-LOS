@@ -229,6 +229,22 @@ Still open: retrieval is lexical, so a question worded unlike the policy may abs
 answer that quotes approval language the passage itself carries ("approve the facility") — the passages are then
 shown; past-memo search is F2.
 
+**Status (2026-12-04): F2, F3 and F4 BUILT** in decision-service (V99.8.40; suites `scripts/e2e_decision_memory.py`,
+`scripts/e2e_company_intelligence.py`, `scripts/e2e_rm_opportunities.py` — through the gateway, or `--private` on their own
+stack with a scripted provider). The F1 retrieval (BM25 + coverage gate) and citation rule (now `CitedAnswerCheck`, shared by
+all three) are reused, not duplicated.
+
+| # | Built | Still open |
+|---|---|---|
+| F2 | **Decision memory** `/api/decision-memory`: a derived index of every DECIDED decision (sanction / decline / referral, RENEWAL when the structure is copied from a prior deal), decided facility amendment and relationship closure, with the credit-proposal VERSION of record, conditions and CPs, routing and CAD deviations, covenants and CONFIRMED memo narratives as cited passages. Search with filters (kind, outcome, segment, sector, grade, authority, request type, dates, an amount band in ONE stated currency) and BM25 ranking; related-entity discovery (same group, promoter / UBO / key person, guarantor, collateral); precedents for a live case (the existing deterministic precedent retrieval, split approved / declined, each with its recorded reasons); deterministic analytics (outcomes by authority / segment / period, recurring conditions and deviations, proposal-to-decision, turnaround) and an advisory narrative over them; cited questions that abstain when nothing matches. Scope from RBAC: `decision-memory-bankwide` (credit, risk, policy, book roles) or `decision-memory-own-book` (RM: counterparties they are RM of record for, read live, plus what they routed / decided / voted on); stated on screen; nothing withheld is counted | Lexical retrieval only (a question worded unlike the record may abstain); the index refreshes on read (throttled) — a nightly rebuild is not scheduled; AI CAM's own memo history is not indexed (CPS's memo narratives of record are) |
+| F3 | **Company intelligence** `/api/company-intel/{cpRef}`: counterparty master, borrower profile, UBO graph, group and its exposure, screening hits and news, external ratings, bureau, value chain (the profile's key customers / suppliers — share NOT_STATED — and supply-chain programmes with each spoke's share of the limit), project-finance milestones (certified share per currency, days certified late / overdue). **Industry view** `/industry/{sector}`: the book's concentration line, EWS on the sector's booked exposures, the book's peer cohort, AI CAM's accepted sector guide (through decision-service's AI CAM client). Every section READ with its source or NOT_STATED with the reason. An AI-drafted, fenced, cited narrative (`company-intel`), reviewed by someone other than its requester | Filings, charges and litigation registers (D3 connectors) are NOT_STATED; AI CAM's signed-memo peer figures are served only to AI CAM's own services, so NOT_STATED (owner decision below); LIE report physical progress and cost-to-complete are not held |
+| F4 | **My book opportunities** `/api/opportunities`: each obligor of the RM's book scored on the governed `OPPORTUNITY_SCORING` master (renewal due from the limit expiry, utilisation headroom per root limit in its own currency, cross-sell whitespace and wallet share from the client planning template, less an open-EWS penalty), every factor with weight, signal, contribution, facts and source; TAKEN / DISMISSED with a reason and the server's score snapshot; conversions verified against origination; conversion summary; value-chain leads only when the policy enables them, approved by an RM head other than the proposer. My Workspace card for RMs. Never contacts anyone | Conversion is linked by a person, not detected; the scoring weights are illustrative until the bank sets them |
+
+Owner decisions: (1) give CPS a service identity on AI CAM (or a person-readable peer route) so F3 can show AI CAM's
+signed-memo peer figures; (2) confirm the two decision-memory scopes (which roles read bank-wide; whether an RM head should
+read only their team once a team structure exists); (3) set the OPPORTUNITY_SCORING weights and decide whether value-chain
+leads are allowed at all (OFF as shipped).
+
 ## Theme G — Platform and enterprise readiness
 
 | # | Feature | What it does | Size | Horizon |
@@ -243,7 +259,7 @@ shown; past-memo search is F2.
   see first, and most of it builds on what exists.
 - **Next:** A5; B1–B3; C4–C5; D1–D2; G1 (E1 and F1 built 2026-12-03). The deterministic engines and the integrations a bank needs for real
   cases; PostgreSQL before any large production deployment.
-- **Later:** D3; E2–E3; F2–F4; G2–G3. Breadth and differentiation once the core is production-grade.
+- **Later:** D3; E2–E3; G2–G3 (F2–F4 built 2026-12-04). Breadth and differentiation once the core is production-grade.
 
 ## Decisions to make
 
