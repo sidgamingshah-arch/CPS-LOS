@@ -726,6 +726,68 @@ export const opportunities = {
     call<any>(`/decision/api/opportunities/leads/${id}/decision`, "POST", { approve, note }, actor),
 };
 
+// ---- D3: the external data connector hub (counterparty-service; GSTN / AA land in origination-service) ----
+// Every provider is a governed EXTERNAL_DATA_PROVIDER record (maker-checker; Master Data) whose host must also be
+// on the DATA egress allow-list. A domain that could not be read is NOT_STATED, never an empty "clean" list.
+export const externalData = {
+  domains: () => call<any[]>("/counterparty/api/external-data/domains", "GET"),
+  providers: () => call<any[]>("/counterparty/api/external-data/providers", "GET"),
+  routing: () => call<any[]>("/counterparty/api/external-data/routing", "GET"),
+  usage: () => call<any>("/counterparty/api/external-data/usage", "GET"),
+  freshness: (asOf?: string) => call<any>(`/counterparty/api/external-data/freshness${asOf ? `?asOf=${asOf}` : ""}`, "GET"),
+  calls: (q: { providerCode?: string; counterpartyRef?: string } = {}) => {
+    const p = new URLSearchParams();
+    if (q.providerCode) p.set("providerCode", q.providerCode);
+    if (q.counterpartyRef) p.set("counterpartyRef", q.counterpartyRef);
+    const s = p.toString();
+    return call<any[]>(`/counterparty/api/external-data/calls${s ? `?${s}` : ""}`, "GET");
+  },
+  overrides: () => call<any[]>("/counterparty/api/external-data/quota/overrides", "GET"),
+  grantOverride: (providerCode: string, extraCalls: number, reason: string, actor: string) =>
+    call<any>("/counterparty/api/external-data/quota/overrides", "POST", { providerCode, extraCalls, reason }, actor),
+  counterparty: (id: number, asOf?: string) =>
+    call<any>(`/counterparty/api/external-data/counterparties/${id}${asOf ? `?asOf=${asOf}` : ""}`, "GET"),
+  history: (id: number, domain?: string) =>
+    call<any[]>(`/counterparty/api/external-data/counterparties/${id}/history${domain ? `?domain=${domain}` : ""}`, "GET"),
+  /** Counterparty-owned domains (MCA, CIBIL, CRILC, LITIGATION, RATING, NEWS). */
+  fetch: (id: number, domain: string, body: { force?: boolean; providerCode?: string }, actor: string) =>
+    call<any>(`/counterparty/api/external-data/counterparties/${id}/${domain}/fetch`, "POST", body, actor),
+  /** GSTN / AA land beside the spread, in origination-service (AA needs the customer's consent handle). */
+  fetchFinancial: (cpRef: string, domain: string, body: { force?: boolean; consentHandle?: string; applicationRef?: string },
+    actor: string) =>
+    call<any>(`/origination/api/external-data/counterparties/${encodeURIComponent(cpRef)}/${domain}/fetch`, "POST", body, actor),
+};
+
+// ---- E2: third-party report intelligence (origination-service) ----
+// Findings carry their page and verbatim quote; a model finding is kept only when its quote is on its page. A
+// person other than the analyst confirms or rejects; only a confirmed other-lender facility creates a record row.
+export const thirdPartyReports = {
+  list: (ref: string) => call<any[]>(`/origination/api/applications/${ref}/third-party-reports`, "GET"),
+  candidates: (ref: string) => call<any>(`/origination/api/applications/${ref}/third-party-reports/candidates`, "GET"),
+  analyse: (ref: string, body: { documentId?: number; storedDocumentId?: number; reportKind?: string; collateralId?: number;
+    reanalyse?: boolean }, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/third-party-reports`, "POST", body, actor),
+  get: (id: number) => call<any>(`/origination/api/third-party-reports/${id}`, "GET"),
+  comparisons: (ref: string, collateralId?: number) =>
+    call<any>(`/origination/api/applications/${ref}/third-party-reports/comparisons${collateralId ? `?collateralId=${collateralId}` : ""}`, "GET"),
+  observations: (ref: string, collateralId?: number) =>
+    call<any[]>(`/origination/api/applications/${ref}/third-party-reports/observations${collateralId ? `?collateralId=${collateralId}` : ""}`, "GET"),
+  raise: (ref: string, body: { observation: string; severity: string; collateralId?: number }, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/third-party-reports/observations`, "POST", body, actor),
+  exposures: (ref: string) => call<any[]>(`/origination/api/applications/${ref}/other-lender-exposures`, "GET"),
+  forCollateral: (collateralId: number) => call<any>(`/origination/api/third-party-reports/by-collateral/${collateralId}`, "GET"),
+  confirm: (findingId: number, note: string, actor: string) =>
+    call<any>(`/origination/api/third-party-reports/findings/${findingId}/confirm`, "POST", { note }, actor),
+  reject: (findingId: number, reason: string, actor: string) =>
+    call<any>(`/origination/api/third-party-reports/findings/${findingId}/reject`, "POST", { reason }, actor),
+  respond: (id: number, response: string, actor: string) =>
+    call<any>(`/origination/api/third-party-reports/observations/${id}/respond`, "POST", { response }, actor),
+  close: (id: number, note: string, actor: string) =>
+    call<any>(`/origination/api/third-party-reports/observations/${id}/close`, "POST", { note }, actor),
+  sendBack: (id: number, note: string, actor: string) =>
+    call<any>(`/origination/api/third-party-reports/observations/${id}/send-back`, "POST", { note }, actor),
+};
+
 // ---- inbound source-system auto data fetch (credit bureau + CRM) ----
 // Simulated PULLs by default (no external system needed). Every pulled record carries
 // provenance (source / vendor / retrieved-at) and is flagged advisory — an INPUT that

@@ -35,6 +35,7 @@ import { lifecycleNeeded } from "../case-rules";
 import CopilotPanel from "../CopilotPanel";
 import { CalibrationChip } from "./CalibrationPreview";
 import InboundMailCard from "./InboundMailCard";
+import { ThirdPartyReportsSummary } from "./ThirdPartyReports";
 import CollectionsCard from "./CollectionsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
 import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
@@ -94,6 +95,7 @@ const WS_SECTIONS: { id: string; label: string }[] = [
   { id: "ws-facilities", label: "Facilities" },
   { id: "ws-collateral", label: "Collateral" },
   { id: "ws-documents", label: "Documents" },
+  { id: "ws-third-party", label: "Third-party reports" },
   { id: "ws-spreading", label: "Spreading" },
   { id: "ws-rating", label: "Rating" },
   { id: "ws-capital", label: "Capital" },
@@ -110,6 +112,7 @@ const WS_SECTIONS: { id: string; label: string }[] = [
  */
 const FOCUS_SECTION: Record<string, string> = {
   modules: "ws-lifecycle", facilities: "ws-facilities", collateral: "ws-collateral", documents: "ws-documents", spreading: "ws-spreading",
+  thirdparty: "ws-third-party",
   rating: "ws-rating", capital: "ws-capital", pricing: "ws-pricing", approval: "ws-approval",
   covenants: "ws-covenants", proposal: "ws-proposal", booking: "ws-booking", monitor: "ws-booking",
   collections: "ws-collections",
@@ -326,6 +329,10 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
           <DocumentsCard reference={reference} q={docs} />
           <InboundMailCard reference={reference} onAccepted={docs.reload} focusMailId={focusIdFor("documents")} focusSeq={focusSeq} />
         </div>
+      </section>
+
+      <section id="ws-third-party" className="ws-anchor">
+        <ThirdPartyReportsSummary reference={reference} />
       </section>
 
       <section id="ws-spreading" className="ws-anchor">

@@ -418,6 +418,12 @@ def run(stack, provider, stub):
           json.dumps(rec_flags)[:400])
     check("...the -10% valuers are within the 10% threshold (VALUE_MATCHES_RECORD)",
           any(c["code"] == "VALUE_MATCHES_RECORD" and c["variancePct"] == -10.0 for c in vchk), [c["code"] for c in vchk])
+    _, byc = H.call(orig, "GET", f"/api/third-party-reports/by-collateral/{cid}")
+    check("the Collateral Journey's read for the holding: its five valuation / title reports and the same comparisons",
+          len([r for r in (byc or {}).get("reports") or [] if r.get("status") != "SUPERSEDED"]) == 5
+          and (byc or {}).get("applicationRefs") == [ref]
+          and code_of(next((g for g in ((byc or {}).get("comparisons") or [{}])[0].get("valuation") or []), {}).get("checks"),
+                      "VALUATION_VARIANCE") is not None, json.dumps(byc)[:300])
 
     print("\n-- 4. triangulation against the records of record --")
     # D3: GSTN and Account Aggregator data through the hub (the contract stub, a governed approved provider)

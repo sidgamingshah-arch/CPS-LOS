@@ -9,4 +9,6 @@ public interface ThirdPartyReportRepository extends JpaRepository<ThirdPartyRepo
     List<ThirdPartyReport> findByApplicationRefOrderByIdDesc(String applicationRef);
 
     List<ThirdPartyReport> findByStoredDocIdAndStatusNot(Long storedDocId, String status);
+
+    List<ThirdPartyReport> findByCollateralIdOrderByIdDesc(Long collateralId);
 }

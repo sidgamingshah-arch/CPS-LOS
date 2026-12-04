@@ -120,7 +120,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // document integrity (E1): no finding of any kind; a real antivirus engine's clean scan; a published library version (F1)
     "NO_FINDINGS", "CLEAN", "PUBLISHED",
     // knowledge features (F2-F4): a section whose owning read answered
-    "READ"],
+    "READ",
+    // external data (D3): a landed record within its refresh policy, a stated answer; report intelligence (E2): a check that agrees
+    "FRESH", "STATED", "FOUND", "LANDED", "CONSISTENT", "GOVERNED"],
   warn: ["PENDING", "PENDING_APPROVAL", "PENDING_L1", "PENDING_L2", "PENDING_CONFIRMATION", "SUBMITTED", "REVIEWED",
     "PROPOSED", "IN_REVIEW", "AWAITING", "OPEN", "DUE", "DUE_SOON", "ESCALATED", "RE_KYC_DUE", "STAGE_2",
     "CONDITIONAL_APPROVE", "REFER", "DEFERRED", "WAIVED", "EXCEPTION_GRANTED", "PARTIAL", "PARTIALLY_SEARCHED",
@@ -134,13 +136,18 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "NOT_EVALUATED",
     // document integrity (E1): a finding awaits a person; a file no scanner could scan (never clean);
     // policy library (F1): an answer that abstained
-    "FINDINGS_OPEN", "NOT_SCANNED", "ABSTAINED"],
+    "FINDINGS_OPEN", "NOT_SCANNED", "ABSTAINED",
+    // external data (D3): a provider not approved / not listed / licence lapsed; E2: a flagged check, a response awaiting closure
+    "NOT_APPROVED", "NOT_LISTED", "LICENCE_EXPIRED", "FLAG", "RESPONDED"],
   bad: ["REJECTED", "DECLINED", "DECLINE", "FAILED", "FAIL", "BREACH", "BREACHED", "OVERDUE", "EXPIRED", "BLOCKED",
     "FROZEN", "SHORTFALL", "BELOW_HURDLE", "CONFLICTED", "WRITTEN_OFF", "NPA", "STAGE_3", "SEVERE", "CRITICAL", "LOSS",
     "EXIT", "REMOVED", "INSECURE", "NOT_ELIGIBLE", "DOES_NOT_RECONCILE", "UNREACHABLE",
     "NON_COMPLIED", "NOT_COMPLIED",
     // document integrity (E1): a matched malware signature / a quarantined or rejected document — never served
-    "INFECTED", "QUARANTINED", "DOCUMENT_REJECTED"],
+    "INFECTED", "QUARANTINED", "DOCUMENT_REJECTED",
+    // external data (D3): a call refused or failed, a quota spent, an answer quarantined or unusable
+    "UNAVAILABLE", "EGRESS_REFUSED", "QUOTA_EXHAUSTED", "EXHAUSTED", "EVIDENCE_QUARANTINED", "INVALID_RESPONSE",
+    "SOURCE_UNAVAILABLE", "REJECTED_BY_PROVIDER"],
   info: ["DRAFT", "NEW", "RUNNING", "DRAFTING", "READY", "PRICED", "RECORDED", "IN_PROGRESS", "SCHEDULED", "SUGGESTED",
     "EXTRACTED", "PREVIEW", "UNLOCKED", "MEDIUM", "MINOR", "INFO", "INTAKE", "SPREADING", "RATING", "CAPITAL",
     "PRICING", "RESTRUCTURED", "ACKNOWLEDGED", "SOLO", "CHECKLIST", "PLANNED",
@@ -149,13 +156,17 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "NOTES_ONLY", "NOTED", "NO_KNOWN_SIGNATURE", "PASSAGES_ONLY",
     // knowledge features (F2-F4): a drafted answer / narrative (advisory), the facts with no drafted prose, an
     // opportunity a named RM took up (not yet converted)
-    "DRAFTED", "FACTS_ONLY", "TAKEN"],
+    "DRAFTED", "FACTS_ONLY", "TAKEN",
+    // external data (D3): a stated absence, a replayed provider record, a record served without a call
+    "NO_RECORD", "DUPLICATE", "SERVED_FROM_RECORD", "RETRIEVED"],
   neutral: ["WITHDRAWN", "SUPERSEDED", "CANCELLED", "CLOSED", "ARCHIVED", "SKIPPED", "NOT_APPLICABLE", "NOT_CONFIGURED",
     "NOT_IMPORTED", "UNCHANGED", "DISMISSED", "OPTIONAL", "DISABLED", "UNKNOWN", "NONE", "DEFAULT", "LOW", "REVERSED",
     // case navigator (contract §5): nothing recorded yet / a read failed / a release posture, never a failure
     "NOT_STARTED", "NOT_STATED", "NOT_REQUIRED",
     // document integrity (E1): stored before the checks existed — not scanned, never read as clean
-    "NOT_CHECKED"],
+    "NOT_CHECKED",
+    // external data (D3): no governed fallback order; E2: figures in different currencies, a file with no text
+    "NOT_GOVERNED", "NOT_COMPARABLE", "NO_SOURCE_TEXT"],
 };
 const TONE_OF: Record<string, Tone> = {};
 for (const [tone, list] of Object.entries(TONE_TABLE)) for (const s of list) TONE_OF[s] = tone as Tone;

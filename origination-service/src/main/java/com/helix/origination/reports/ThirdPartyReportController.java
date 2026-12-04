@@ -64,6 +64,18 @@ public class ThirdPartyReportController {
         return intel.exposures(ref);
     }
 
+    @GetMapping("/api/third-party-reports/by-collateral/{collateralId}")
+    public Map<String, Object> forCollateral(@PathVariable Long collateralId) {
+        Map<String, Object> out = new java.util.LinkedHashMap<>(intel.forCollateral(collateralId));
+        List<Map<String, Object>> cmp = new java.util.ArrayList<>();
+        Object refs = out.get("applicationRefs");
+        if (refs instanceof List<?> l) {
+            for (Object ref : l) cmp.add(comparisons.compare(String.valueOf(ref), collateralId));
+        }
+        out.put("comparisons", cmp);
+        return out;
+    }
+
     @GetMapping("/api/third-party-reports/{id}")
     public Map<String, Object> get(@PathVariable Long id) {
         return intel.get(id);

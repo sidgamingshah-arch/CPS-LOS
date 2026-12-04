@@ -59,7 +59,7 @@ export const STAGES: readonly StageDef[] = [
     tabs: [
       P("spreading"), P("docintel"), P("risklab"), P("pricinglab"),
       Sx("ratingquestionnaire"), Sx("ratingmodifiers"), Sx("projections"), Sx("assessment"), Sx("risknotes"), Sx("bankingasr"),
-      Sx("sourcefeeds", { carry: "cp" }),
+      Sx("sourcefeeds", { carry: "cp" }), Sx("thirdpartyreports"),
       WS,
     ],
   },
@@ -104,7 +104,7 @@ export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
   spreading: "evidence", docintel: "evidence", risklab: "evidence", pricinglab: "evidence",
   ratingquestionnaire: "evidence", ratingmodifiers: "evidence", projections: "evidence", assessment: "evidence",
   risknotes: "evidence",
-  bankingasr: "evidence", sourcefeeds: "evidence",
+  bankingasr: "evidence", sourcefeeds: "evidence", thirdpartyreports: "evidence",
   // ---- 3 Review & sanction
   cockpit: "review", committee: "review", creditproposal: "review", commentary: "review",
   coi: "review", annexures: "review", doccompare: "review", notings: "review",
@@ -124,7 +124,7 @@ export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
   rarocrollup: "modules", exports: "modules", workflowtracker: "modules", tatreports: "modules",
   rulepacks: "modules", calibrationpreview: "modules", masters: "modules", memotemplates: "modules", borrowerprofilepolicy: "modules",
   modelbuilder: "modules", formulabuilder: "modules", approvalrules: "modules", governance: "modules",
-  llmconfig: "modules", llmusage: "modules", integrationhub: "modules", notifications: "modules", audit: "modules",
+  llmconfig: "modules", llmusage: "modules", integrationhub: "modules", dataconnectors: "modules", notifications: "modules", audit: "modules",
   // ---- the shell (external portal, NotFound: never framed)
   portal: "shell", notfound: "shell",
   // ---- the five stage hubs

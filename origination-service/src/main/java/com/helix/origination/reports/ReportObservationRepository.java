@@ -7,4 +7,6 @@ import java.util.List;
 public interface ReportObservationRepository extends JpaRepository<ReportObservation, Long> {
 
     List<ReportObservation> findByApplicationRefOrderByIdAsc(String applicationRef);
+
+    List<ReportObservation> findByCollateralIdOrderByIdAsc(Long collateralId);
 }

@@ -56,6 +56,8 @@ import PolicyLibrary from "./pages/PolicyLibrary";
 import DecisionMemory from "./pages/DecisionMemory";
 import CompanyIntel from "./pages/CompanyIntel";
 import Opportunities from "./pages/Opportunities";
+import DataConnectors from "./pages/DataConnectors";
+import ThirdPartyReports from "./pages/ThirdPartyReports";
 import BorrowerProfilePolicy from "./pages/BorrowerProfilePolicy";
 import LlmConfig from "./pages/LlmConfig";
 import LlmUsage from "./pages/LlmUsage";
@@ -191,6 +193,8 @@ const ROUTES: Record<string, () => React.ReactElement> = {
   decisionmemory: () => <DecisionMemory />,
   companyintel: () => <CompanyIntel />,
   opportunities: () => <Opportunities />,
+  dataconnectors: () => <DataConnectors />,
+  thirdpartyreports: () => <ThirdPartyReports />,
   borrowerprofilepolicy: () => <BorrowerProfilePolicy />,
   modelbuilder: () => <ModelBuilder />,
   formulabuilder: () => <FormulaBuilder />,

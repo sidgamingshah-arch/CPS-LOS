@@ -686,6 +686,21 @@ public class ReportIntelligenceService {
                 .map(ReportIntelligenceService::observationView).toList();
     }
 
+    /** A collateral holding's reports (every deal it serves) and its observations — the Collateral Journey's read. */
+    public Map<String, Object> forCollateral(Long collateralId) {
+        Collateral c = collaterals.findById(collateralId).orElseThrow(() -> ApiException.notFound("No collateral " + collateralId));
+        List<Map<String, Object>> rs = new ArrayList<>();
+        List<String> refs = new ArrayList<>();
+        for (ThirdPartyReport r : reports.findByCollateralIdOrderByIdDesc(collateralId)) {
+            rs.add(reportView(r, findings.findByReportIdOrderByIdAsc(r.getId())));
+            if (!"SUPERSEDED".equals(r.getStatus()) && !refs.contains(r.getApplicationRef())) refs.add(r.getApplicationRef());
+        }
+        List<Map<String, Object>> obs = observations.findByCollateralIdOrderByIdAsc(collateralId).stream()
+                .map(ReportIntelligenceService::observationView).toList();
+        return mapOf("collateralId", c.getId(), "collateralType", c.getCollateralType(), "reports", rs,
+                "applicationRefs", refs, "observations", obs, "advisory", true);
+    }
+
     public List<Map<String, Object>> exposures(String ref) {
         return exposures.findByApplicationRefOrderByIdAsc(ref).stream().map(ReportIntelligenceService::exposureView).toList();
     }

@@ -12,6 +12,7 @@ import {
 import { useCodes } from "../code-values";
 import { sameActor, sodReason } from "../authz";
 import CounterpartyExternalRatings from "./CounterpartyExternalRatings";
+import ExternalDataPanel from "./ExternalDataPanel";
 import CounterpartyLifecycle from "./CounterpartyLifecycle";
 import { isRmRole, sizeLabel, useOnboardingJurisdictions, useRmDirectory } from "./onboarding-shared";
 import { GapReportCard, IntegrityCell, useIntegrity } from "./doc-integrity";
@@ -1179,7 +1180,7 @@ function DocumentsSection({ reference }: { reference: string }) {
 const TAB_FOCUS: Record<string, string> = {
   kyc: "kyc", cdd: "kyc", profile: "profile", borrower: "profile", suggestions: "suggestions",
   screening: "screening", ubo: "ubo", "external-ratings": "external-ratings", lifecycle: "lifecycle",
-  fetch: "fetch", documents: "documents",
+  fetch: "fetch", documents: "documents", "external-data": "external-data",
 };
 
 function Detail({ id, onChange }: { id: number; onChange: () => void }) {
@@ -1759,6 +1760,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                   { key: "lifecycle", label: "Lifecycle" },
                   { key: "fetch", label: "Data fetch" },
                   { key: "documents", label: "Documents" },
+                  { key: "external-data", label: "External data" },
                 ]} />
               </div>
               {unknownTab && <div className="mt-8"><Notice kind="warn">Section “{unknownTab}” not found — showing {humanize(tab)}.</Notice></div>}
@@ -2276,6 +2278,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
               {tab === "lifecycle" && <CounterpartyLifecycle id={id} c={c} onChange={reloadCore} />}
               {tab === "fetch" && <AutoFetch id={id} />}
               {tab === "documents" && <DocumentsSection reference={c.reference} />}
+              {tab === "external-data" && <ExternalDataPanel cpId={id} cpRef={c.reference} />}
             </div>
           </>
         );

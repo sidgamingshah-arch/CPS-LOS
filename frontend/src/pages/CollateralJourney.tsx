@@ -30,6 +30,7 @@ import {
   useFocus, type AsyncResult, type Col, type MultiFileStatus, type SelectOption,
 } from "../ui";
 import { GapReportCard, IntegrityCell, useIntegrity } from "./doc-integrity";
+import { HoldingReportsCard } from "./ThirdPartyReports";
 import { HoldingRegistry, MarketDataControls, RevaluationTable, type Revaluation } from "./ChargeRegistry";
 
 /* ------------------------------------------------------------------ vocabularies & helpers */
@@ -253,6 +254,7 @@ function HoldingSections({ h, revals, onChange }: { h: Holding; revals: AsyncRes
           currency={ccy} marketValue={h.marketValue} haircut={h.haircut} onChange={reload} />
       </Card>
       <HoldingDocumentsCard h={h} />
+      <HoldingReportsCard holdingId={Number(h.id)} dealRef={deal ?? (h.allocations ?? [])[0]?.applicationReference ?? null} />
       <ClimateCard h={h} onChange={reload} />
       {h.cashMargin && <MarginDetailCard h={h} onChange={reload} />}
     </>
