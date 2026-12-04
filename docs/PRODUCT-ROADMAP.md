@@ -267,20 +267,36 @@ leads are allowed at all (OFF as shipped).
 
 | # | Feature | What it does | Size | Horizon |
 |---|---|---|---|---|
-| G1 | **PostgreSQL and HA / DR** | A production database profile beside SQLite. Large banks require 99.9% availability, RPO ≤ 15 min and RTO ≤ 4 h, and a single-writer file database cannot give that. This touches every service | L | Next |
+| G1 | **PostgreSQL and HA / DR** | A production database profile beside SQLite. Large banks require 99.9% availability, RPO ≤ 15 min and RTO ≤ 4 h, and a single-writer file database cannot give that. This touches every service | L | Built 2026-12-04 |
 | G2 | **On-prem / air-gapped kit** | No outbound calls by default, a local open-weight model behind the one LLM boundary, GPU sizing guidance, SBOM and AI-BOM | M–L | Later |
 | G3 | **Data-protection features** | Purpose limitation, consent records and retention rules (DPDP Act 2023), as governed masters | M | Later |
+
+**Status (2026-12-04): G1 BUILT** — every data service runs on PostgreSQL 16 with `HELIX_DB=postgres`; SQLite stays the
+default (`docs/DEPLOYMENT-HA-DR.md`; suite `scripts/e2e_postgres_profile.py`, its own private PostgreSQL cluster,
+e2e_smoke in full on it).
+
+| Part | Built |
+|---|---|
+| Profile | `HELIX_DB=postgres` (anything but sqlite / postgres refuses to boot); one database, one schema per service (`limits` for limit-service); URL / user / password from the environment, a multi-host URL for failover, governed pool default 10; `HelixPostgreSQLDialect` keeps SQLite's behaviour (`@Lob` text, NULL sorted smallest); C collation |
+| Twin migration lines | `db/migration-postgres`: a generated baseline holding the end shape of the SQLite line + a twin per later migration (same version and description); `check_migration_parity.py` (static), `MigrationParity` (a postgres node refuses to boot on a one-line-only migration), the live schema-equivalence check table by table and entity by entity |
+| Concurrency | the invariants SQLite's single writer serialised, each with a database guarantee: `KeyedLock` (transaction advisory lock) on ingests, ownership transfers, exports, notifications, outbox rows, the limit ledger, version lines, booking, workflow instances, CAD case acts; `ClusterLock` for routes / decides across instances, the sweeps and startup seeding; nine services' G1 migrations make the entities' declared uniques physical (+ one PENDING ownership transfer per counterparty), legacy duplicates kept and recorded |
+| HA / DR | `docker-compose.postgres.yml` (primary + streaming replica, WAL archiving every ≤ 60 s, health checks); runbooks for backup, point-in-time restore and failover; the suite drills a crash + promotion (the same service writes again through the multi-host URL) and a point-in-time restore |
+
+Still open (owner decisions in `docs/DEPLOYMENT-HA-DR.md` §9): limit-service's FX table is in memory (one limit-service
+instance until it is persisted); a set of human gates without a per-record lock (listed in §4); synchronous vs
+asynchronous replication; a SQLite → PostgreSQL data-copy tool; per-service database roles.
 
 ## Suggested sequencing
 
 - **Now:** in-flight items; A1–A4 and A6; B4; C1–C3. The memo experience and provable safety are what users and buyers
   see first, and most of it builds on what exists.
-- **Next:** A5; B1–B3; C4–C5; D1–D2; G1 (E1 and F1 built 2026-12-03). The deterministic engines and the integrations a bank needs for real
+- **Next:** A5; B1–B3; C4–C5; D1–D2 (E1 and F1 built 2026-12-03, G1 built 2026-12-04). The deterministic engines and the integrations a bank needs for real
   cases; PostgreSQL before any large production deployment.
 - **Later:** E3; G2–G3 (D3, E2 and F2–F4 built 2026-12-04). Breadth and differentiation once the core is production-grade.
 
 ## Decisions to make
 
 1. **Horizon fit:** confirm the Now list, or move items.
-2. **PostgreSQL (G1):** commit now or wait for the first production customer? It shapes every migration from here on.
+2. **PostgreSQL (G1):** built as a profile beside SQLite (2026-12-04); every migration from here on is a SQLite +
+   PostgreSQL pair. Open: the owner decisions in `docs/DEPLOYMENT-HA-DR.md` §9.
 3. **Packaging:** which themes are core and which are add-on modules (for example D3 connectors and F3 intelligence)?

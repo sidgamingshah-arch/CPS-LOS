@@ -102,12 +102,17 @@ public class DatabaseInfoController {
     private static EntityColumns describe(EntityPersister p) {
         List<EntityColumn> cols = new ArrayList<>();
         String table = p instanceof org.hibernate.persister.entity.AbstractEntityPersister a ? a.getTableName() : null;
-        p.forEachSelectable((i, s) -> {
+        org.hibernate.metamodel.mapping.SelectableConsumer add = (i, s) -> {
             if (s.isFormula()) return;
+            if (cols.stream().anyMatch(c -> c.column().equals(s.getSelectionExpression())
+                    && c.table().equals(s.getContainingTableExpression()))) return;
             int code = s.getJdbcMapping().getJdbcType().getDefaultSqlTypeCode();
             cols.add(new EntityColumn(s.getContainingTableExpression(), s.getSelectionExpression(), family(code), code,
                     s.isNullable()));
-        });
+        };
+        // The identifier first (forEachSelectable walks the attributes), then every mapped attribute column.
+        p.getIdentifierMapping().forEachSelectable(add);
+        p.forEachSelectable(add);
         return new EntityColumns(p.getEntityName(), table, cols);
     }
 

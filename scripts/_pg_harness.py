@@ -85,7 +85,7 @@ class PgCluster:
     def jdbc_url(self):
         return f"jdbc:postgresql://127.0.0.1:{self.port}/{self.database}"
 
-    def start(self):
+    def start(self, extra_conf=""):
         self.dir = tempfile.mkdtemp(prefix=f"helix-pg-{self.label}-")
         if self.run_as:
             pw = pwd.getpwnam(self.run_as)
@@ -98,7 +98,7 @@ class PgCluster:
         extra = ("\n# helix G1 private test cluster\nlisten_addresses = '127.0.0.1'\nmax_connections = 300\n"
                  "shared_buffers = 64MB\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\n"
                  "wal_level = replica\nmax_wal_senders = 4\n")
-        self._append(conf, extra)
+        self._append(conf, extra + extra_conf)
         self.run("pg_ctl", "-D", self.data, "-l", os.path.join(self.dir, "postgres.log"), "-w", "-t", "60",
                  "-o", f"-p {self.port} -k {self.dir}", "start")
         self.psql("postgres", f"CREATE DATABASE {self.database} TEMPLATE template0 ENCODING 'UTF8' "
@@ -128,6 +128,51 @@ class PgCluster:
     def rows(self, sql, db=None):
         out = self.psql(db or self.database, sql)
         return [line.split("|") for line in out.splitlines() if line.strip()]
+
+    # ------------------------------------------------------------ HA / DR drills
+
+    def mkdir(self, name):
+        """A directory inside this cluster's temp dir, owned by the server's user (e.g. a WAL archive)."""
+        path = os.path.join(self.dir, name)
+        os.makedirs(path, exist_ok=True)
+        if self.run_as:
+            pw = pwd.getpwnam(self.run_as)
+            os.chown(path, pw.pw_uid, pw.pw_gid)
+        return path
+
+    @classmethod
+    def clone_of(cls, primary, label, standby=True, extra_conf="", recovery=False):
+        """A new cluster from a pg_basebackup of `primary`: a streaming hot standby (standby=True: -R writes
+        standby.signal + primary_conninfo), or a restore that replays archived WAL (recovery=True: recovery.signal,
+        with the restore_command / recovery_target_* the caller puts in extra_conf)."""
+        c = cls(label=label, database=primary.database, user=primary.user)
+        c.dir = tempfile.mkdtemp(prefix=f"helix-pg-{label}-")
+        if c.run_as:
+            pw = pwd.getpwnam(c.run_as)
+            os.chown(c.dir, pw.pw_uid, pw.pw_gid)
+        c.basebackup_from(primary, c.data, standby=standby)
+        c.port = free_port()
+        conf = os.path.join(c.data, "postgresql.conf")
+        c._append(conf, f"\n# helix G1 {label}\nport = {c.port}\n" + extra_conf)
+        if recovery:
+            c._append(os.path.join(c.data, "recovery.signal"), "")
+        c.run("pg_ctl", "-D", c.data, "-l", os.path.join(c.dir, "postgres.log"), "-w", "-t", "120",
+              "-o", f"-p {c.port} -k {c.dir}", "start")
+        return c
+
+    def basebackup_from(self, primary, target, standby=False):
+        args = ["pg_basebackup", "-h", "127.0.0.1", "-p", str(primary.port), "-U", primary.user, "-D", target,
+                "-X", "stream", "-c", "fast"]
+        if standby:
+            args.append("-R")
+        self.run(*args, timeout=300)
+
+    def promote(self):
+        self.run("pg_ctl", "-D", self.data, "-w", "-t", "60", "promote")
+
+    def crash(self):
+        """Stop as a power loss would (immediate: no checkpoint, connections cut)."""
+        self.run("pg_ctl", "-D", self.data, "-m", "immediate", "-w", "-t", "60", "stop", check=False)
 
     def stop(self):
         if self.dir and os.path.exists(self.data):

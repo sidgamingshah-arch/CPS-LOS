@@ -27,6 +27,8 @@ mvn -DskipTests package                 # build all jars (~10 modules under one 
 bash scripts/run-all.sh                 # start every service; health-gated on 8080-8088
 python3 scripts/e2e_smoke.py            # full lifecycle, 318 assertions through the gateway
 python3 scripts/e2e_100_obligors.py     # 100-obligor distributed book stress test (~60s)
+python3 scripts/e2e_postgres_profile.py # G1: private PostgreSQL 16 cluster + stack, concurrency, HA / DR drills (~20 min)
+python3 scripts/check_migration_parity.py   # G1: every SQLite migration has its PostgreSQL twin (static, seconds)
 bash scripts/stop-all.sh                # stop
 cd frontend && npm install && npm run dev   # UI on :5173, talks to gateway :8080
 docker compose up --build               # full stack (UI :5173, gateway :8080)
@@ -116,10 +118,30 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
 
 ## Conventions and footguns
 
-- **SQLite per service** in `$HELIX_DATA_DIR` (default `./data`), dialect
+- **SQLite by default, a PostgreSQL profile beside it** (G1, `docs/DEPLOYMENT-HA-DR.md`). By default each service
+  runs on its SQLite file in `$HELIX_DATA_DIR` (default `./data`), dialect
   `org.hibernate.community.dialect.SQLiteDialect`, **Hikari pool size 1** (SQLite is
   single-writer). The audit `AuditService` therefore **joins the caller's transaction** —
-  do NOT use `@Transactional(REQUIRES_NEW)`, it deadlocks the one-connection pool.
+  do NOT use `@Transactional(REQUIRES_NEW)`, it deadlocks the one-connection pool. `HELIX_DB=postgres` (helix-common
+  `DatabaseProfileEnvironmentPostProcessor`; any value but `sqlite` / `postgres` refuses to boot) activates the
+  `postgres` profile: each service's `application-postgres.yml` imports helix-common `helix-db-postgres.yml` (URL / user
+  / password from `HELIX_DB_URL` / `HELIX_DB_USER` / `HELIX_DB_PASSWORD`, a multi-host URL for failover, pool
+  `HELIX_DB_POOL_SIZE` default 10, `HelixPostgreSQLDialect` — `@Lob` strings as text, NULL sorted smallest as on SQLite),
+  ONE database `helix` (C collation) with ONE schema per service (limit-service's is `limits`: LIMIT is reserved).
+  `GET /<svc>/api/schema/database` names the store; `/api/schema/entity-columns` lists every mapped column.
+  `scripts/run-all.sh` stays on SQLite; `docker-compose.postgres.yml` is the primary + streaming-replica reference.
+- **A check-then-act is serialised by the single SQLite writer; on PostgreSQL it needs a database guarantee** (G1).
+  With pool 1, "read whether X exists, refuse or insert it" inside one transaction could never interleave; with a pool
+  of 10 and two instances it does. A NEW invariant of that shape takes helix-common `KeyedLock.lock(namespace, key)` as
+  the FIRST statement of its transaction (`pg_advisory_xact_lock`: the second request waits, then reads the first —
+  the answer SQLite gave; a no-op on SQLite) and, where it is a uniqueness, a unique index on BOTH migration lines. A
+  critical section that is not one transaction (it calls other services between its read and its write) or a
+  scheduled sweep uses `ClusterLock` (the in-JVM lock plus a session advisory lock: `acquire`, or `runIfFree` for a
+  scheduler, one instance per tick) — never a bare `synchronized` / `ReentrantLock`, which holds for one JVM only.
+  Lock BEFORE the first read of the entity it protects (a later read returns the already-managed, stale instance).
+  PostgreSQL's refusal of a loser (23505 / 40001 / 40P01 / 55P03) answers 409. The audit of every invariant, the
+  scheduled-job table and what is not HA yet (limit-service's in-memory FX table: ONE instance; per-instance caches;
+  the filesystem DMS) are in `docs/DEPLOYMENT-HA-DR.md` §4, §7, §8; `scripts/e2e_postgres_profile.py` proves them.
 - **Flyway owns the schema; Hibernate runs `ddl-auto: none` and issues NO DDL.** Migrations live
   in `<service>/src/main/resources/db/migration/` as `V<n>__<name>.sql`, with `V1__baseline_schema.sql`
   generated from the pre-Flyway entity-derived schema. **Changing an entity is only half a change —
@@ -160,6 +182,16 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     floor is permanently 97 — every future decision-service migration must be numbered above it, or
     it is rejected on any deployment that has applied V97 (its `V2.10`/`V2.11` can never be joined by
     a `V2.12`). Renumbering later is safe **only** while the migration has not been applied anywhere.
+  - **Every migration has a PostgreSQL TWIN** (G1). Each data service also carries
+    `db/migration-postgres/`: one generated `V<b>__postgres_baseline.sql` (the END SHAPE of SQLite V1..b, rendered by
+    `scripts/pg_twin_baseline.py` — never hand-edited, never regenerated over another b; the SQLite-only rebuilds need
+    no twin), then one twin per later SQLite migration with the IDENTICAL version and description, in PostgreSQL's
+    dialect (`text` for varchar / clob, `bigint`, `double precision`, `timestamptz`, boolean `false` / `true`, index
+    columns `NULLS FIRST`). The numbering rule above applies to the PAIR: `ls` both lines, take a version strictly
+    above the highest. `python3 scripts/check_migration_parity.py` fails a migration on one line only (and a baseline
+    that no longer equals a fresh render); a postgres-profile service REFUSES to boot on one (`MigrationParity`,
+    MIGRATION_PARITY); `e2e_postgres_profile` compares both live schemas table by table and entity by entity. A
+    branch that adds a SQLite migration without its twin is caught at the merge by those checks.
   - Migration safety is asserted by two standalone harnesses, one per shape:
     `scripts/e2e_flyway_migration.py` covers **ADD COLUMN** (a NOT NULL-with-default migration
     applies over live rows, and a NOT NULL-without-default migration **aborts startup** rather than

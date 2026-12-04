@@ -22,13 +22,15 @@ import os
 import re
 import sqlite3
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# HELIX_PARITY_ROOT points the static checks at another tree (the suite plants a one-line-only migration in a copy).
+ROOT = os.environ.get("HELIX_PARITY_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 DATA_SERVICES = ["config", "counterparty", "origination", "risk", "decision", "portfolio", "copilot", "limit",
                  "workflow"]
 
-# One Postgres schema per service (docs/DEPLOYMENT-HA-DR.md §2): the service's short name.
-SCHEMA = {s: s for s in DATA_SERVICES}
+# One Postgres schema per service (docs/DEPLOYMENT-HA-DR.md §2): the service's short name — except limit-service,
+# whose schema is `limits` (LIMIT is a reserved word in PostgreSQL).
+SCHEMA = {s: ("limits" if s == "limit" else s) for s in DATA_SERVICES}
 
 MIGRATION_RE = re.compile(r"^V([0-9]+(?:[._][0-9]+)*)__(.+)\.sql$")
 BASELINE_DESC = "postgres_baseline"

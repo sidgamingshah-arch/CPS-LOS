@@ -91,9 +91,14 @@ implementation encodes the contract structurally:
 
 ## 5. Key design decisions
 
-- **SQLite-per-service.** Honours the brief and keeps services independent with zero infra.
-  Hikari pool size is 1 (SQLite is single-writer); audit writes **join the caller's
-  transaction** rather than opening a new one (which would deadlock on a one-connection pool).
+- **SQLite-per-service by default, PostgreSQL in production (G1).** SQLite honours the brief and keeps services
+  independent with zero infra: Hikari pool size is 1 (SQLite is single-writer); audit writes **join the caller's
+  transaction** rather than opening a new one (which would deadlock on a one-connection pool). `HELIX_DB=postgres`
+  runs every service on PostgreSQL 16 with the same behaviour — one database, one schema per service, a governed
+  pool (10), two Flyway lines kept in parity (a generated baseline + a twin per migration, checked statically, at
+  boot and live), the concurrency invariants SQLite's single writer serialised held by database advisory locks
+  (`KeyedLock` / `ClusterLock`) and unique indexes, a streaming standby with a multi-host URL for failover and WAL
+  archiving for point-in-time recovery (RPO ≤ 15 min, RTO ≤ 4 h). See `docs/DEPLOYMENT-HA-DR.md`.
 - **JSON-as-TEXT.** SQLite lacks a JSON type, so maps/lists (traces, breakdowns, reasons) are
   persisted via `AttributeConverter`s in `helix-common`.
 - **Rule packs as data, fetched at runtime.** Engines read packs through a client with a

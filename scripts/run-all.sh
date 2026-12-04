@@ -28,6 +28,21 @@ export HELIX_NOTIFY_TEST_ENQUEUE_ENABLED="${HELIX_NOTIFY_TEST_ENQUEUE_ENABLED:-t
 # option (d): PRICING / CREDIT_PROPOSAL now close on the price accepted / the proposal signed off, so this
 # mode only decides the gaps that remain (KYC, a deal whose suite records neither act).
 export HELIX_WORKFLOW_EVIDENCE_CATCH_UP="${HELIX_WORKFLOW_EVIDENCE_CATCH_UP:-NOT_RECORDED}"   # test-stack only
+# Store (G1, docs/DEPLOYMENT-HA-DR.md): SQLite files under HELIX_DATA_DIR unless asked. Opt in with
+#   HELIX_DB=postgres HELIX_DB_URL=jdbc:postgresql://host:5432/helix HELIX_DB_USER=... HELIX_DB_PASSWORD=... \
+#     bash scripts/run-all.sh
+# This script starts NO database: it points every data service at the PostgreSQL cluster you name (one schema per
+# service, each created by that service's Flyway). Any HELIX_DB other than sqlite / postgres refuses to start.
+case "${HELIX_DB:-sqlite}" in
+  sqlite|"") echo "store: SQLite files under $HELIX_DATA_DIR" ;;
+  postgres|postgresql)
+    : "${HELIX_DB_URL:?HELIX_DB=postgres needs HELIX_DB_URL (jdbc:postgresql://host:5432/helix)}"
+    export HELIX_DB HELIX_DB_URL
+    [ -n "${HELIX_DB_USER:-}" ] && export HELIX_DB_USER
+    [ -n "${HELIX_DB_PASSWORD:-}" ] && export HELIX_DB_PASSWORD
+    echo "store: PostgreSQL at $HELIX_DB_URL (one schema per service)" ;;
+  *) echo "HELIX_DB='$HELIX_DB' is not a store this platform runs on (sqlite | postgres)" >&2; exit 1 ;;
+esac
 
 declare -A SERVICES=(
   [config-service]=8081

@@ -39,6 +39,14 @@ import java.util.Map;
 @Service
 public class CadService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final List<String> RESOLVED = List.of("COMPLIED", "WAIVED");
 
     private final CadCaseRepository cases;
@@ -895,6 +903,7 @@ public class CadService {
     }
 
     private CadCaseView completeInTx(Long caseId, String actor) {
+        keyedLock.lock("cad-case", caseId);   // G1: complete / release of one case never interleave
         CadCase c = getCase(caseId);
         refuseClosedCase(c, "completed");
         refuseLabelledFallback(c, "complete");
@@ -1072,6 +1081,9 @@ public class CadService {
     /** The CAD side of {@link #limitRelease}, in one short transaction once limit-service has answered. */
     private CadCaseView recordLimitRelease(Long caseId, LimitReleaseRequest req, String actor,
                                            LimitReleaseOutcome released) {
+        // G1: the re-check below is what makes a concurrent second release a 409; on PostgreSQL it needs the case
+        // serialised (the single SQLite connection did that). No-op on SQLite.
+        keyedLock.lock("cad-case", caseId);
         CadCase c = getCase(caseId);
         if (!"COMPLETED".equals(c.getStatus())) {
             throw ApiException.conflict("CAD case #" + caseId + " is " + c.getStatus() + " — it moved while its"
