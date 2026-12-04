@@ -1095,7 +1095,11 @@ else:
         A = Stub("autoscoring", pa)
         RK = Stub("risk", pr)
         STUBS.extend([A, RK])
-        env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=TMP,
+        # The copy simulates a database from BEFORE V2 (its history row and columns removed above), but it still holds
+        # every LATER config migration (V2.13, V2.15, V2.85, ...). Re-applying V2 under them is out of order, which the
+        # shipped posture refuses (out-of-order false, validate-on-migrate true) — correctly, for a real deployment.
+        # This private fixture boot alone allows it, so V2 is applied over the live rows as the section intends.
+        env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=TMP, SPRING_FLYWAY_OUT_OF_ORDER="true",
                    AUTOSCORING_SERVICE_URL=f"http://127.0.0.1:{pa}", RISK_SERVICE_URL=f"http://127.0.0.1:{pr}")
         log = open(os.path.join(TMP, "out.log"), "w")
         PROC = subprocess.Popen(["java", "-jar", str(JAR)], env=env, cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT)
