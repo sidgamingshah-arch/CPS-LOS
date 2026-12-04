@@ -64,7 +64,18 @@ public class DecisionService {
      * holding the connection: reads and every other service's callbacks proceed while a route waits on its
      * upstream reads or a vote waits on the workflow engine. Fair, and bounded ({@link #ROUTE_LOCK_WAIT_SECONDS}).
      */
-    private final java.util.concurrent.locks.ReentrantLock routeLock = new java.util.concurrent.locks.ReentrantLock(true);
+    private final String routeLock = "decision.credit-route";
+    /**
+     * G1: {@link #routeLock} is a {@link com.helix.common.db.ClusterLock}. On SQLite it is the fair in-JVM lock this
+     * service always used; on PostgreSQL it ALSO holds a session advisory lock in the database for the route / decide,
+     * so a second decision-service instance waits for it too (two instances never interleave a route and a decide).
+     */
+    private com.helix.common.db.ClusterLock clusterLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setClusterLock(com.helix.common.db.ClusterLock clusterLock) {
+        this.clusterLock = clusterLock;
+    }
     static final long ROUTE_LOCK_WAIT_SECONDS = 120;
     /**
      * The lifecycle kill switch (LIFECYCLE-PLAN §9, shared with {@link LifecycleNotifier}): false drops the
@@ -150,22 +161,22 @@ public class DecisionService {
      * stamped {@code COMMITTEE_GATE_UNBOUND} on the trail, naming the stage, rather than passing silently.</p>
      */
     public CreditDecision initiate(String reference, String actor) {
-        boolean locked;
+        com.helix.common.db.ClusterLock.Held held;
         try {
-            locked = routeLock.tryLock(ROUTE_LOCK_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+            held = clusterLock.acquire(routeLock, java.time.Duration.ofSeconds(ROUTE_LOCK_WAIT_SECONDS));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw ApiException.conflict("ROUTING_BUSY: the route of " + reference + " was interrupted while waiting"
                     + " for another credit-decision route to finish; nothing was routed — route again");
         }
-        if (!locked) {
+        if (held == null) {
             throw ApiException.conflict("ROUTING_BUSY: another credit-decision route has been in progress for over "
                     + ROUTE_LOCK_WAIT_SECONDS + "s; " + reference + " was not routed — route again");
         }
         try {
             return routeUnlocked(reference, actor);
         } finally {
-            routeLock.unlock();
+            held.close();
         }
     }
 
@@ -860,15 +871,15 @@ public class DecisionService {
         // AFTER the gate had been armed and the earlier round voided, leaving the lifecycle on a gate that
         // belongs to no decision. Holding the lock here means nothing in this service can move a decision while
         // a route is between its read and its write.
-        boolean locked;
+        com.helix.common.db.ClusterLock.Held held;
         try {
-            locked = routeLock.tryLock(ROUTE_LOCK_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+            held = clusterLock.acquire(routeLock, java.time.Duration.ofSeconds(ROUTE_LOCK_WAIT_SECONDS));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw ApiException.conflict("DECISION_BUSY: the decision on " + reference + " was interrupted while"
                     + " waiting for another credit-decision route or vote to finish; nothing was recorded — decide again");
         }
-        if (!locked) {
+        if (held == null) {
             throw ApiException.conflict("DECISION_BUSY: another credit-decision route or vote has been in progress for"
                     + " over " + ROUTE_LOCK_WAIT_SECONDS + "s; nothing was recorded on " + reference + " — decide again");
         }
@@ -889,7 +900,7 @@ public class DecisionService {
             }
             return castCommitteeVote(reference, a.decision(), req, a.outcome(), a.qualifyingRole(), actor);
         } finally {
-            routeLock.unlock();
+            held.close();
         }
     }
 

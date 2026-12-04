@@ -42,6 +42,14 @@ import java.util.Set;
 @Service
 public class ClientPlanningTemplateService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     /** Helix's product catalogue surface used for cross-sell signal. */
     private static final List<String> PRODUCT_CATALOGUE = List.of(
             "TERM_LOAN", "REVOLVING_CREDIT", "WORKING_CAPITAL", "TRADE_FINANCE",
@@ -73,6 +81,7 @@ public class ClientPlanningTemplateService {
     @Transactional
     public ClientPlanningTemplate generate(String counterpartyReference,
                                            Double trendOverride, String actor) {
+        keyedLock.lock("client-planning-template", counterpartyReference);   // G1: the CPT version line
         CounterpartyDto cp = upstream.counterpartyByReference(counterpartyReference);
         // CPT works on the counterparty, not a specific deal. The country acts as a
         // reasonable jurisdiction proxy for per-jurisdiction governance overrides;

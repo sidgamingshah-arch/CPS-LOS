@@ -22,14 +22,24 @@ import java.util.Optional;
 public class IngestionGuard {
 
     private final IngestionRecordRepository repository;
+    private final com.helix.common.db.KeyedLock keyedLock;
 
-    public IngestionGuard(IngestionRecordRepository repository) {
+    public IngestionGuard(IngestionRecordRepository repository, com.helix.common.db.KeyedLock keyedLock) {
         this.repository = repository;
+        this.keyedLock = keyedLock;
     }
 
-    /** Returns a prior ingestion for this (source, key) if the payload was already applied. */
+    /**
+     * Returns a prior ingestion for this (source, key) if the payload was already applied.
+     *
+     * <p>On PostgreSQL (G1) it first takes the (source, key) lock in the caller's transaction, so a concurrent
+     * delivery of the same key WAITS for the first one to commit and then reads it — answering with the same
+     * {@link Ingestion.Result#duplicate} the single SQLite writer produced, instead of tripping the unique index. A
+     * no-op on SQLite.</p>
+     */
     @Transactional(readOnly = true)
     public Optional<IngestionRecord> priorIngestion(SourceSystem source, String idempotencyKey) {
+        keyedLock.lock("ingest", source.name() + "\u0000" + idempotencyKey);
         return repository.findBySourceAndIdempotencyKey(source.name(), idempotencyKey);
     }
 

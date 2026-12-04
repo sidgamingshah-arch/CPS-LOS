@@ -28,6 +28,14 @@ import java.util.Map;
 @Service
 public class MasterDataService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final String PENDING = "PENDING_APPROVAL";
     private static final String ACTIVE = "ACTIVE";
     private static final String REJECTED = "REJECTED";
@@ -79,6 +87,7 @@ public class MasterDataService {
     @Transactional
     public MasterRecord submit(String masterType, String recordKey, String jurisdiction,
                                Map<String, Object> payload, String maker, String rationale) {
+        keyedLock.lock("master-records", "all");   // G1: version line + one ACTIVE per line are check-then-act
         // Identity first: a named maker always, and a governed one for the governance-control types.
         requireMaker(masterType, recordKey, maker);
         // Normalise blank → null so a record's stored jurisdiction matches the scope it
@@ -128,6 +137,7 @@ public class MasterDataService {
     /** Checker approves: supersedes the prior ACTIVE record for the same key. SoD enforced. */
     @Transactional
     public MasterRecord approve(Long id, String checker, String comment) {
+        keyedLock.lock("master-records", "all");   // G1: version line + one ACTIVE per line are check-then-act
         requireNamedChecker(checker, "approve");
         MasterRecord m = get(id);
         if (!PENDING.equals(m.getStatus())) {
@@ -163,6 +173,7 @@ public class MasterDataService {
 
     @Transactional
     public MasterRecord reject(Long id, String checker, String comment) {
+        keyedLock.lock("master-records", "all");   // G1: version line + one ACTIVE per line are check-then-act
         requireNamedChecker(checker, "reject");
         MasterRecord m = get(id);
         if (!PENDING.equals(m.getStatus())) {

@@ -32,6 +32,14 @@ import java.util.TreeMap;
 @Service
 public class ConfigService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private final JurisdictionProfileRepository profiles;
     private final RulePackRepository rulePacks;
     private final AuditService audit;
@@ -233,6 +241,7 @@ public class ConfigService {
     private RulePack doCreateDraft(String jurisdiction, String type, String code, Map<String, Object> payload,
                                    LocalDate effectiveFrom, String author, String rationale,
                                    Map<String, Object> extraDetail, String summary) {
+        keyedLock.lock("rule-packs", "all");   // G1: version line + activation are check-then-act
         int nextVersion = rulePacks.findByJurisdictionAndTypeOrderByVersionDesc(jurisdiction, type)
                 .stream().mapToInt(RulePack::getVersion).max().orElse(0) + 1;
         int head = headVersion(jurisdiction, type);
@@ -296,6 +305,7 @@ public class ConfigService {
      */
     @Transactional
     public PersistOutcome persistImportedPdDraft(ImportCommand cmd) {
+        keyedLock.lock("rule-packs", "all");   // G1: version line + activation are check-then-act
         Canonical.PdCalibration src = cmd.src();
         String type = PdCalibrationValidator.TYPE;
         int head = headVersion(cmd.jurisdiction(), type);
@@ -629,6 +639,7 @@ public class ConfigService {
     @Transactional
     public RulePack signOff(Long id, String control, String actor, Canonical.PdCalibration refetched,
                             java.util.Set<String> fxQuotable) {
+        keyedLock.lock("rule-packs", "all");   // G1: version line + activation are check-then-act
         RulePack pack = getPack(id);
         Control c = Control.parse(control);
         List<Refusal> refusals = signoffRefusals(pack, c, actor, refetched, true, fxQuotable);
@@ -750,6 +761,7 @@ public class ConfigService {
     /** Records the acknowledgement (the preview itself was read by the caller OUTSIDE this transaction). */
     @Transactional
     public RulePack recordPreviewAck(Long id, String actor, String previewSha256) {
+        keyedLock.lock("rule-packs", "all");   // G1: version line + activation are check-then-act
         RulePack pack = getPack(id);
         List<Refusal> refusals = previewAckRefusals(pack, actor);
         if (!refusals.isEmpty()) throw refusals.get(0).toException();

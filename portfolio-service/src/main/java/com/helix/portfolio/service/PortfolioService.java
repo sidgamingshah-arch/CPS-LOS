@@ -38,6 +38,14 @@ import java.util.TreeMap;
 @Service
 public class PortfolioService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(PortfolioService.class);
 
     private final ExposureRecordRepository exposures;
@@ -77,6 +85,7 @@ public class PortfolioService {
         if (risk.rating() == null) {
             throw ApiException.conflict("Cannot book exposure: no rating exists for " + reference);
         }
+        keyedLock.lock("exposure-booking", reference);   // G1: one exposure row per deal (unique index backstop)
         ExposureRecord e = exposures.findByApplicationReference(reference).orElseGet(ExposureRecord::new);
         e.setApplicationReference(reference);
         e.setCounterpartyRef(inputs.counterpartyRef());

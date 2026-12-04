@@ -48,6 +48,23 @@ public class RelationshipService {
     private final AuditService audit;
     private final NotificationService notifications;
     private final ActorDirectory directory;
+    /**
+     * G1: serialises every ownership transfer (request, decide, book reassignment, batch decide) in the database on
+     * PostgreSQL, as SQLite's single connection did — "one PENDING transfer per counterparty" and "rmId moves only on
+     * an ACCEPTED transfer" are check-then-act. A no-op on SQLite. The partial unique index
+     * uq_ownership_one_pending is the database backstop.
+     */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
+    private void lockOwnership() {
+        if (keyedLock != null) keyedLock.lock("counterparty-ownership", "all");
+    }
+
     /** {@code helix.counterparty.ownership.reassign-roles} (default RM_HEAD): who may reassign ownership and decide
      *  a claim in place of the owning RM. */
     private final Set<String> reassignRoles;
@@ -115,6 +132,7 @@ public class RelationshipService {
     /** Assign, claim or reassign one counterparty — pending until the person the mode names accepts it. */
     @Transactional
     public OwnershipAssignment requestOwnership(Long counterpartyId, AssignOwnershipRequest req, String rawActor) {
+        lockOwnership();
         String actor = requireActor(rawActor);
         String mode = mode(req.mode());
         Counterparty cp = cp(counterpartyId);
@@ -166,6 +184,7 @@ public class RelationshipService {
     /** Accept or reject one pending transfer. Who may decide depends on the mode (see the section comment). */
     @Transactional
     public OwnershipAssignment decideOwnership(Long assignmentId, boolean accept, String rawActor) {
+        lockOwnership();
         String actor = requireActor(rawActor);
         OwnershipAssignment a = assignments.findById(assignmentId)
                 .orElseThrow(() -> ApiException.notFound("No assignment: " + assignmentId));
@@ -190,6 +209,7 @@ public class RelationshipService {
      */
     @Transactional
     public BookReassignResult reassignBook(ReassignBookRequest req, String rawActor) {
+        lockOwnership();
         String actor = requireActor(rawActor);
         String fromRm = req.fromRm() == null ? "" : req.fromRm().strip();
         String toRm = req.toRm() == null ? "" : req.toRm().strip();
@@ -257,6 +277,7 @@ public class RelationshipService {
     /** The receiving RM accepts or rejects every still-pending transfer of a book reassignment at once. */
     @Transactional
     public BatchDecisionResult decideBatch(String batchRef, boolean accept, String rawActor) {
+        lockOwnership();
         String actor = requireActor(rawActor);
         List<OwnershipAssignment> pending = assignments.findByBatchRefOrderByIdAsc(batchRef).stream()
                 .filter(a -> PENDING.equals(a.getStatus()) && MODE_REASSIGN.equals(a.getMode())).toList();
@@ -393,7 +414,9 @@ public class RelationshipService {
         p.setStatus(SUPERSEDED);
         p.setDecidedAt(Instant.now());
         p.setDecidedBy(actor);
-        assignments.save(p);
+        // Flushed now, not at commit: the replacing PENDING transfer is inserted next (an IDENTITY insert runs at
+        // once), and the partial unique index uq_ownership_one_pending must already see this one SUPERSEDED.
+        assignments.saveAndFlush(p);
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("assignmentId", p.getId());
         detail.put("mode", p.getMode());

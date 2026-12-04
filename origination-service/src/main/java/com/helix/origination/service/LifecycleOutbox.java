@@ -73,7 +73,37 @@ public class LifecycleOutbox {
     private final long backoffBaseMs;
     private final long backoffMaxMs;
     private final long firstAttemptGuardMs;
-    private final Object sweepLock = new Object();
+    /**
+     * G1: the sweep runs on ONE instance at a time across the cluster (on PostgreSQL a session advisory lock, released
+     * if the holder dies; on SQLite the in-JVM lock this replaced, unchanged), and each row's read-check-write is
+     * serialised per row in the database ({@link #lockRow}), so two instances never both claim or mark one row.
+     */
+    private com.helix.common.db.ClusterLock clusterLock;
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setConcurrencyGuards(com.helix.common.db.ClusterLock clusterLock, com.helix.common.db.KeyedLock keyedLock) {
+        this.clusterLock = clusterLock;
+        this.keyedLock = keyedLock;
+    }
+
+    private com.helix.common.db.ClusterLock.Held sweepMutex() {
+        try {
+            com.helix.common.db.ClusterLock.Held h = clusterLock.acquire("origination.lifecycle-outbox.sweep",
+                    java.time.Duration.ofMinutes(10));
+            if (h == null) throw new IllegalStateException("another lifecycle outbox sweep has run for over 10 minutes");
+            return h;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted waiting for the lifecycle outbox sweep", e);
+        }
+    }
+
+    /** Inside a short transaction: serialise this row's read-check-write with every other instance (PostgreSQL). */
+    private void lockRow(Long id) {
+        if (keyedLock != null) keyedLock.lock("origination.lifecycle-outbox.row", id);
+    }
+
 
     /** A row the withdrawal wrote: its id and its target, so a failed first attempt still names its token. */
     public record Queued(Long id, String target) {
@@ -221,6 +251,7 @@ public class LifecycleOutbox {
         Post p = post(r);
         Instant now = Instant.now();
         LifecycleOutboxRow after = tx.execute(s -> {
+            lockRow(id);
             LifecycleOutboxRow cur = rows.findById(id).orElse(null);
             if (cur == null || !"PENDING".equals(cur.getStatus())) return cur;   // another attempt settled it
             cur.setAttempts(cur.getAttempts() + 1);
@@ -351,7 +382,7 @@ public class LifecycleOutbox {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("the lifecycle outbox sweep posts outside any transaction");
         }
-        synchronized (sweepLock) {
+        try (com.helix.common.db.ClusterLock.Held held = sweepMutex()) {
             Instant now = Instant.now();
             List<Long> due = tx.execute(s -> rows.findByStatusAndNextAttemptAtLessThanEqualOrderByIdAsc("PENDING", now)
                     .stream().map(LifecycleOutboxRow::getId).toList());

@@ -46,6 +46,14 @@ import java.util.TreeSet;
 @Service
 public class EodService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final double TOLERANCE = 0.01;
 
     private final LimitNodeRepository nodes;
@@ -229,6 +237,7 @@ public class EodService {
 
     @Transactional
     public EodBatchRun runEod(String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         LocalDate today = LocalDate.now();
         EodBatchRun run = new EodBatchRun();
         run.setRunDate(today);

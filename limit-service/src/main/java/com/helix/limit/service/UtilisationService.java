@@ -38,6 +38,14 @@ import java.util.Map;
 @Service
 public class UtilisationService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private final LimitNodeRepository nodes;
     private final UtilisationRepository ledger;
     private final LimitService limits;
@@ -148,6 +156,7 @@ public class UtilisationService {
 
     @Transactional
     public UtilisationResponse apply(UtilisationRequest req, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         List<ActionResult> results = new ArrayList<>();
         boolean allOk = true;
         for (UtilisationAction a : req.actions()) {

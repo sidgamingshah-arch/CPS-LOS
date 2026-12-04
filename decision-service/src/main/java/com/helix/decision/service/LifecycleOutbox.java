@@ -93,7 +93,37 @@ public class LifecycleOutbox {
      */
     private final long firstAttemptGuardMs;
     private final Set<String> sweepRoles;
-    private final Object sweepLock = new Object();
+    /**
+     * G1: the sweep runs on ONE instance at a time across the cluster (on PostgreSQL a session advisory lock, released
+     * if the holder dies; on SQLite the in-JVM lock this replaced, unchanged), and each row's read-check-write is
+     * serialised per row in the database ({@link #lockRow}), so two instances never both claim or mark one row.
+     */
+    private com.helix.common.db.ClusterLock clusterLock;
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setConcurrencyGuards(com.helix.common.db.ClusterLock clusterLock, com.helix.common.db.KeyedLock keyedLock) {
+        this.clusterLock = clusterLock;
+        this.keyedLock = keyedLock;
+    }
+
+    private com.helix.common.db.ClusterLock.Held sweepMutex() {
+        try {
+            com.helix.common.db.ClusterLock.Held h = clusterLock.acquire("decision.lifecycle-outbox.sweep",
+                    java.time.Duration.ofMinutes(10));
+            if (h == null) throw new IllegalStateException("another lifecycle outbox sweep has run for over 10 minutes");
+            return h;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted waiting for the lifecycle outbox sweep", e);
+        }
+    }
+
+    /** Inside a short transaction: serialise this row's read-check-write with every other instance (PostgreSQL). */
+    private void lockRow(Long id) {
+        if (keyedLock != null) keyedLock.lock("decision.lifecycle-outbox.row", id);
+    }
+
 
     public LifecycleOutbox(LifecycleOutboxRepository rows, AuditService audit, PlatformTransactionManager txm,
                            ApplicationLifecycleClient origination, ObjectProvider<WorkflowClient> workflow,
@@ -293,6 +323,7 @@ public class LifecycleOutbox {
      * PENDING row (its attempt start recorded, its next attempt pushed past the post's bounded worst case).
      */
     private Claimed claimAct(String ref, String act, String evidenceRef, Instant now) {
+        if (keyedLock != null) keyedLock.lock("decision.lifecycle-outbox.act", ref + "|" + act + "|" + evidenceRef);
         List<LifecycleOutboxRow> all = rows.findByApplicationRefAndActAndEvidenceRefOrderByIdAsc(ref, act, evidenceRef);
         LifecycleOutboxRow o = null;
         LifecycleOutboxRow w = null;
@@ -398,6 +429,7 @@ public class LifecycleOutbox {
         LifecycleOutboxRow after;
         try {
             after = tx.execute(s -> {
+                lockRow(id);
                 LifecycleOutboxRow cur = rows.findById(id).orElse(null);
                 if (cur == null || !"PENDING".equals(cur.getStatus())) return cur;   // another attempt settled it
                 boolean firstEver = cur.getAttempts() == 0;
@@ -546,7 +578,7 @@ public class LifecycleOutbox {
             off.put("note", "lifecycle sync is switched off (helix.decision.lifecycle-sync.enabled=false): nothing is posted");
             return off;
         }
-        synchronized (sweepLock) {
+        try (com.helix.common.db.ClusterLock.Held held = sweepMutex()) {
             Instant now = Instant.now();
             List<long[]> due = tx.execute(s -> rows.findByStatusAndNextAttemptAtLessThanEqualOrderByIdAsc("PENDING", now)
                     .stream().map(r -> new long[]{r.getId(), ORIGINATION.equals(r.getTarget()) ? 0 : 1}).toList());
@@ -565,6 +597,7 @@ public class LifecycleOutbox {
                 try {
                     Instant at = Instant.now();
                     claimed = tx.execute(s -> {
+                        lockRow(id);
                         LifecycleOutboxRow cur = rows.findById(id).orElse(null);
                         if (cur == null || !"PENDING".equals(cur.getStatus()) || cur.getNextAttemptAt() == null
                                 || cur.getNextAttemptAt().isAfter(at)) {

@@ -82,6 +82,14 @@ import java.util.Optional;
 @Service
 public class WorkflowEngine {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(WorkflowEngine.class);
 
     private final WorkflowInstanceRepository instances;
@@ -290,6 +298,9 @@ public class WorkflowEngine {
      */
     WorkflowInstance materialiseWith(String applicationReference, String jurisdiction, String segment,
                                      String actor, WorkflowDefinitionDto def) {
+        // G1: one instance per deal. On PostgreSQL a concurrent materialisation waits here and then finds the first
+        // one (the unique application_reference index is the backstop); a no-op on SQLite.
+        if (keyedLock != null) keyedLock.lock("workflow-instance", applicationReference);
         return instances.findByApplicationReference(applicationReference).orElseGet(() -> {
             WorkflowInstance wf = new WorkflowInstance();
             wf.setApplicationReference(applicationReference);
@@ -1847,12 +1858,22 @@ public class WorkflowEngine {
 
     // =============================================================== SLA sweep
 
+    /** G1: the cross-instance mutex of the two scheduled sweeps below (see {@link com.helix.common.db.ClusterLock}). */
+    private com.helix.common.db.ClusterLock clusterLock;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setClusterLock(com.helix.common.db.ClusterLock clusterLock) {
+        this.clusterLock = clusterLock;
+    }
+
     /** Scheduled sweep — flags stages past their slaDueAt and rolls up to the instance. */
     @Scheduled(cron = "${helix.workflow.sla-sweep-cron:0 */5 * * * *}")
     @Transactional
     public void slaSweep() {
         try {
-            slaSweepNow();
+            // G1: one instance sweeps per tick on PostgreSQL (the others skip it); in-JVM try-lock on SQLite.
+            if (clusterLock == null) slaSweepNow();
+            else clusterLock.runIfFree("workflow.sla-sweep", this::slaSweepNow);
         } catch (Exception e) {
             // Never let the sweep crash the scheduler.
         }
@@ -1900,7 +1921,8 @@ public class WorkflowEngine {
     public void autoMovementSweep() {
         if (!autoMovementEnabled) return;
         try {
-            autoMovementSweepNow();
+            if (clusterLock == null) autoMovementSweepNow();
+            else clusterLock.runIfFree("workflow.auto-movement-sweep", this::autoMovementSweepNow);
         } catch (Exception e) {
             // Never let the sweep crash the scheduler.
         }

@@ -64,6 +64,14 @@ import java.util.Set;
 @Service
 public class DocumentVersionService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(DocumentVersionService.class);
 
     /** Statuses that make the current version a confirm-LOCKED one. */
@@ -127,6 +135,7 @@ public class DocumentVersionService {
         String canonical = docGen.canonicalTemplateKey(templateKey);
         if (canonical == null) throw ApiException.notFound("No DOC_TEMPLATE_MASTER: " + templateKey);
         String chainRef = chainRef(reference, canonical);
+        keyedLock.lock("document-version", chainRef);   // G1: one current version per chain, next = current + 1
 
         DocumentVersion current = versions.findByChainRefAndCurrentTrue(chainRef).orElse(null);
         GeneratedDocument lockedSource = current == null ? null : sourceOf(current);

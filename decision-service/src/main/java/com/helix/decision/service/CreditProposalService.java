@@ -54,6 +54,14 @@ import java.util.Set;
 @Service
 public class CreditProposalService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private final CreditProposalRepository proposals;
     private final CovenantRepository covenants;
     private final CreditDecisionRepository decisions;
@@ -131,6 +139,7 @@ public class CreditProposalService {
      */
     @Transactional
     public CreditProposal generate(String reference, String format, String actor, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
+        keyedLock.lock("credit-proposal", reference);   // G1: the version line of a deal's proposals
         DealEnvelopeDto env = upstream.envelope(reference);
         RiskSummaryDto rs = upstream.riskSummary(reference);
         if (rs == null || rs.rating() == null) {
@@ -429,6 +438,7 @@ public class CreditProposalService {
      */
     @Transactional
     public CreditProposal generateForGroup(String groupReference, String actor) {
+        keyedLock.lock("credit-proposal", "group:" + groupReference);
         // The insights service already fetches group + exposure + per-member envelope/risk
         // and stamps GROUP_INSIGHTS_GENERATED itself. Re-fetching them here doubles
         // the cross-service round-trips AND double-stamps the audit trail, so we read

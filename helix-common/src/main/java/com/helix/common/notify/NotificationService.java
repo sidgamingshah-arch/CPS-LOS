@@ -63,6 +63,12 @@ public class NotificationService {
     private final AuditService audit;
     private final NotificationTransport transport;
     private final ObjectProvider<NotificationTemplateResolver> resolver;
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
 
     public NotificationService(NotificationRepository repo, AuditService audit,
                                NotificationTransport transport,
@@ -197,6 +203,9 @@ public class NotificationService {
                                          Integer reminderEveryHours, Integer maxReminders,
                                          boolean applyRouteReminderPolicy, ApprovalAction approval) {
         String idem = cmd.eventType() + "|" + safe(cmd.subjectRef()) + "|" + safe(cmd.dedupeKey());
+        // G1: on PostgreSQL a concurrent enqueue of the same key waits here and then reads the first one; a no-op on
+        // SQLite, where the single connection already serialised it. uq_notify_idem is the database backstop.
+        if (keyedLock != null) keyedLock.lock("notification", idem);
         Notification existing = repo.findByIdempotencyKey(idem).orElse(null);
         if (existing != null) return existing;   // idempotent — never duplicate
 

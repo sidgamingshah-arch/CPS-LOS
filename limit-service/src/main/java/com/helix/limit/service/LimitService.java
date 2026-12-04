@@ -40,6 +40,14 @@ import java.util.UUID;
 @Service
 public class LimitService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(LimitService.class);
 
     private static final int MAX_LEVEL = 4;        // 5 levels: 0..4
@@ -176,6 +184,7 @@ public class LimitService {
 
     @Transactional
     public LimitNode createRoot(CreateRootRequest req, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         LimitNode n = new LimitNode();
         n.setReference(ref());
         n.setCif(req.cif());
@@ -206,6 +215,7 @@ public class LimitService {
 
     @Transactional
     public LimitNode addChild(Long parentId, AddChildRequest req, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         LimitNode parent = get(parentId);
         int level = parent.getLevel() + 1;
         if (level > MAX_LEVEL) {
@@ -293,6 +303,7 @@ public class LimitService {
      */
     @Transactional
     public TreeView buildFromDeal(String applicationRef, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         CreditInputsDto ci = upstream.creditInputs(applicationRef);
         List<FacilityDto> facilities = upstream.facilities(applicationRef);
         if (facilities.isEmpty()) {
@@ -445,6 +456,7 @@ public class LimitService {
      */
     @Transactional
     public ApplicationStatusResult releaseApplication(String applicationRef, String reason, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         if (com.helix.common.actor.ActorIdentity.isAbsent(actor)) {
             throw ApiException.badRequest("X-Actor is required to release limits — a release is a named human's act");
         }
@@ -676,6 +688,7 @@ public class LimitService {
     @Transactional
     public LimitNode resyncFacility(String applicationRef, String facilityRef, Double newAmount,
                                     Integer newTenorMonths, String amendmentRef, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         LimitNode node = nodeByFacility(applicationRef, facilityRef);
         BigDecimal oldAmount = node.getSanctionedAmount();
         BigDecimal delta = newAmount == null ? Money.ZERO : Money.sub(Money.of(newAmount), oldAmount);
@@ -756,6 +769,7 @@ public class LimitService {
      */
     @Transactional
     public RevolvingReresolution reresolveRevolving(String applicationRef, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         List<LimitNode> all = nodesByApplication(applicationRef);
         // UNSCOPED master rows only, for the same reason as addChild: the tree persists a COUNTRY,
         // not the jurisdiction the build resolved against, so there is nothing here that can be
@@ -875,6 +889,7 @@ public class LimitService {
 
     @Transactional
     public LimitNode setStatus(Long id, String status, String reason, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         LimitNode n = get(id);
         if (STATUS_ACTIVE.equals(status) && n.awaitingRelease()) {
             // An unfreeze is not a release. A SANCTIONED node becomes ACTIVE only through the
@@ -895,6 +910,7 @@ public class LimitService {
 
     @Transactional
     public LimitNode extend(Long id, LocalDate expiry, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         LimitNode n = get(id);
         n.setExpiryDate(expiry);
         audit.human(actor, "LIMIT_EXTENDED", "Limit", n.getReference(),
@@ -913,6 +929,7 @@ public class LimitService {
     @Transactional
     public ApplicationStatusResult setApplicationStatus(String applicationRef, String targetStatus,
                                                         String reason, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         String target = targetStatus == null ? "" : targetStatus.toUpperCase();
         if (!target.equals("FROZEN") && !target.equals("ACTIVE")) {
             throw ApiException.badRequest("Application status must be FROZEN or ACTIVE, got " + targetStatus);

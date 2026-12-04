@@ -64,6 +64,14 @@ import java.util.regex.Pattern;
 @Service
 public class AiCamMemoService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public static final String SOURCE_AICAM = "AICAM";
     public static final String SOURCE_FALLBACK = "BUILT_IN_FALLBACK";
     private static final Pattern TABLE_SEP = Pattern.compile("^\\|?\\s*:?-{3,}.*");
@@ -1052,6 +1060,7 @@ public class AiCamMemoService {
         Integer moduleVersion = pushToModule(memo0, pre, narrative, whyF, actor);
         // 2. then CPS's record, in one short write
         return tx.execute(st -> {
+            if (keyedLock != null) keyedLock.lock("aicam-narrative", id);   // G1: the MANUAL version line
             ProposalCommentary c = loadEditable(id);
             checkGate(c, actor, false);
             AiCamMemo memo = memos.findById(c.getMemoId()).orElseThrow(() -> ApiException.notFound("memo"));

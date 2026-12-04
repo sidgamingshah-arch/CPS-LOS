@@ -29,6 +29,14 @@ import java.util.UUID;
 @Service
 public class CountryAndFiService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private final CountryLimitRepository countries;
     private final DepartmentLimitRepository departments;
     private final FiTransactionRepository fiTx;
@@ -53,6 +61,7 @@ public class CountryAndFiService {
 
     @Transactional
     public CountryLimit upsertCountry(String country, double limit, String currency, String externalRating, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         CountryLimit c = countries.findByCountry(country).orElseGet(CountryLimit::new);
         c.setCountry(country);
         c.setOverallLimit(limit);
@@ -68,6 +77,7 @@ public class CountryAndFiService {
     @Transactional
     public DepartmentLimit upsertDepartment(String country, String department, double limit, String currency,
                                             double cashCollateral, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         countries.findByCountry(country).orElseThrow(() -> ApiException.notFound("No country limit: " + country));
         double sumDept = departments.findByCountryOrderByDepartmentAsc(country).stream()
                 .filter(d -> !d.getDepartment().equalsIgnoreCase(department))
@@ -118,6 +128,7 @@ public class CountryAndFiService {
     public FiTransaction submitFi(String cif, String country, String department, String lineId, String facilityType,
                                   double amount, String currency, String productProcessor, String bookingUnit,
                                   String transactionRef, double cashMargin, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         // The line must belong to the CIF; capture line for base-currency norms.
         LimitNode n = nodes.findByReference(lineId)
                 .orElseThrow(() -> ApiException.notFound("Unknown line: " + lineId));
@@ -155,6 +166,7 @@ public class CountryAndFiService {
 
     @Transactional
     public FiTransaction decideFi(Long id, boolean approve, Double approvedRate, String comment, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         FiTransaction tx = fiTx.findById(id).orElseThrow(() -> ApiException.notFound("No FI tx: " + id));
         if (!"PENDING_APPROVAL".equals(tx.getStatus())) {
             throw ApiException.conflict("FI tx already decided");
