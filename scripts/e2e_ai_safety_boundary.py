@@ -65,6 +65,9 @@ INVENTORY = {
     "decision-service/src/main/java/com/helix/decision/service/GroupInsightsService.java": ("facts", ["group-insights"]),
     "decision-service/src/main/java/com/helix/decision/service/RationaleSynthesisService.java": ("facts", ["COMMENTARY"]),
     "decision-service/src/main/java/com/helix/decision/service/PolicyAnswerService.java": ("document", ["policy-answer"]),
+    "decision-service/src/main/java/com/helix/decision/service/DecisionMemoryAnswerService.java":
+        ("document", ["decision-memory-answer"]),
+    "decision-service/src/main/java/com/helix/decision/service/CompanyIntelService.java": ("document", ["company-intel"]),
     "counterparty-service/src/main/java/com/helix/counterparty/service/ScreeningService.java":
         ("plain", ["screening-rationale"]),
     "counterparty-service/src/main/java/com/helix/counterparty/service/GroupIdentificationService.java":
