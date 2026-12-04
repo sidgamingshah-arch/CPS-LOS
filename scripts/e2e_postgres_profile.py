@@ -45,7 +45,8 @@ SKIPS the rest with a NOTE (exit 0).
      a point-in-time restore from the base backup + the archive holds what preceded the target and not what followed
 
 Run:  python3 scripts/e2e_postgres_profile.py     (needs: mvn -DskipTests clean package; PostgreSQL 16 binaries)
-Env:  HELIX_PG_BIN (dir holding initdb / pg_ctl), HELIX_PG_RUN_AS (when root; default postgres), HELIX_G1_SMOKE=0.
+Env:  HELIX_PG_BIN (the dir holding initdb / pg_ctl; when set the only one consulted — /nonexistent shows the skip),
+      HELIX_PG_RUN_AS (when root; default postgres), HELIX_G1_SMOKE=0 (skip section 3). Takes ~20-25 min.
 """
 import concurrent.futures as cf
 import json

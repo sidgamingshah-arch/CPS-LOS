@@ -27,7 +27,10 @@ def find_bin():
     """The directory holding initdb / pg_ctl / psql for PostgreSQL 16 (or newer), else None."""
     cands = []
     if os.environ.get("HELIX_PG_BIN"):
-        cands.append(os.environ["HELIX_PG_BIN"])
+        # An explicit directory is the ONLY one consulted (HELIX_PG_BIN=/nonexistent exercises the skip path).
+        d = os.environ["HELIX_PG_BIN"]
+        ok = os.path.exists(os.path.join(d, "initdb")) and os.path.exists(os.path.join(d, "pg_ctl"))
+        return d if ok else None
     cands += sorted(glob.glob("/usr/lib/postgresql/*/bin"), reverse=True)
     cands += ["/usr/local/pgsql/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
     for d in cands:
