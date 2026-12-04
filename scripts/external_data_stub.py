@@ -96,7 +96,8 @@ def sample(domain, subject, mode):
     today = date.today()
     if domain == "mca":
         return {"company": {"cin": subject.get("cin") or subject.get("registrationNo") or "U27100MH2009PTC000001",
-                            "legalName": name, "status": "ACTIVE", "dateOfIncorporation": "2009-04-01",
+                            "legalName": (name + " Industries") if adverse else name, "status": "ACTIVE",
+                            "dateOfIncorporation": "2009-04-01",
                             "registeredAddress": "Plot 12, MIDC Taloja, Navi Mumbai 410208",
                             "authorisedCapital": 500000000, "paidUpCapital": 320000000, "currency": "INR",
                             "lastAgmDate": "2025-09-28", "lastBalanceSheetDate": "2025-03-31",
@@ -251,6 +252,10 @@ class Stub:
                        "asOf": date.today().isoformat(), "status": "NO_RECORD" if mode == "no_record" else "FOUND"}
                 if mode != "no_record":
                     out["data"] = sample(domain, subject, mode)
+                if mode == "eicar":
+                    # the test string's raw bytes (JSON would escape its backslash): what a scanner must catch
+                    text = json.dumps(out).replace(EICAR.replace("\\", "\\\\"), EICAR)
+                    return self._send(200, raw=text.encode())
                 return self._send(200, out)
 
         self.srv = ThreadingHTTPServer((host, port), Handler)

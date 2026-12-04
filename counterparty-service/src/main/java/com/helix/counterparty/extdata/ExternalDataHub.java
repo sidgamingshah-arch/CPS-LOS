@@ -317,10 +317,16 @@ public class ExternalDataHub {
                 attempts.add(a.view());
                 return notStated(chain, cp, domain, "REJECTED_BY_PROVIDER", a.row.getMessage(), attempts);
             }
-            // ---- a 200: metered whatever it carries
+            // ---- a 200: metered whatever it carries, and its exact bytes kept as evidence (E1 scans them) BEFORE
+            // anything reads them — a quarantined answer is never parsed, mapped or landed
             a.row.setMetered(true);
             a.row.setUnitCost(p.unitCost());
             a.row.setCurrency(p.currency());
+            String quarantined = tx.execute(s -> storeEvidence(a, p, cp, domain, ans.body()));
+            if (quarantined != null) {
+                attempts.add(a.view());
+                return notStated(chain, cp, domain, "EVIDENCE_QUARANTINED", a.row.getMessage(), attempts);
+            }
             Map<String, Object> raw;
             Landing landing;
             ExternalData.DomainConnector connector = land ? CounterpartyDomainConnectors.forDomain(domain) : null;
@@ -349,15 +355,12 @@ public class ExternalDataHub {
             final Map<String, Object> rawFinal = raw;
             final Landing landingFinal = landing;
             final int attemptNo = n;
-            Map<String, Object> out = tx.execute(s -> landOrHandOver(a, p, cp, domain, rawFinal, landingFinal, ans.body(),
-                    land, attemptNo > 1));
+            Map<String, Object> out = tx.execute(s -> landOrHandOver(a, p, cp, domain, rawFinal, landingFinal, land,
+                    attemptNo > 1));
             attempts.add(a.view());
-            if (out != null) {
-                out.put("attempts", attempts);
-                out.put("chainUid", chain);
-                return out;
-            }
-            return notStated(chain, cp, domain, "EVIDENCE_QUARANTINED", a.row.getMessage(), attempts);
+            out.put("attempts", attempts);
+            out.put("chainUid", chain);
+            return out;
         }
         // ---- nothing answered
         if (!anyReached) {
@@ -374,25 +377,30 @@ public class ExternalDataHub {
         return notStated(chain, cp, domain, "SOURCE_UNAVAILABLE", reason, attempts);
     }
 
-    /** Store the evidence, then land (counterparty domains) or hand the answer over (origination domains). */
-    private Map<String, Object> landOrHandOver(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Domain domain,
-                                               Map<String, Object> raw, Landing landing, byte[] bytes, boolean land,
-                                               boolean fallback) {
+    /**
+     * Keep the provider's exact answer as evidence in the DMS (E1 scans and checks it in the same transaction). Returns
+     * why it is quarantined (the attempt is then recorded EVIDENCE_QUARANTINED and nothing of it is read), else null.
+     */
+    private String storeEvidence(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Domain domain, byte[] bytes) {
         StoredDocument ev = dms.store("ExternalData", cp.getReference(),
                 "external-data-" + domain.name().toLowerCase(Locale.ROOT) + "-" + p.code().toLowerCase(Locale.ROOT) + "-"
                         + a.row.getCallUid().substring(0, 8) + ".json", "application/json", bytes, a.row.getRequestedBy());
         a.row.setEvidenceStoredDocId(ev.getId());
         String quarantined = dms.notServedBecause(ev.getId());
-        if (quarantined != null) {
-            a.row.setOutcome("EVIDENCE_QUARANTINED");
-            a.row.setMessage(cut("the provider's answer was stored as evidence and quarantined by the document integrity "
-                    + "check (" + quarantined + "); nothing of it lands", 1000));
-            save(a);
-            audit.engine("EXTERNAL_DATA_EVIDENCE_QUARANTINED", "Counterparty", cp.getReference(), a.row.getMessage(),
-                    ExternalData.Fields.compact("domain", domain.name(), "providerCode", p.code(),
-                            "evidenceStoredDocumentId", ev.getId(), "callUid", a.row.getCallUid()));
-            return null;
-        }
+        if (quarantined == null) return null;
+        a.row.setOutcome("EVIDENCE_QUARANTINED");
+        a.row.setMessage(cut("the provider's answer was stored as evidence and quarantined by the document integrity "
+                + "check (" + quarantined + "); nothing of it was read or lands", 1000));
+        save(a);
+        audit.engine("EXTERNAL_DATA_EVIDENCE_QUARANTINED", "Counterparty", cp.getReference(), a.row.getMessage(),
+                ExternalData.Fields.compact("domain", domain.name(), "providerCode", p.code(),
+                        "evidenceStoredDocumentId", ev.getId(), "callUid", a.row.getCallUid()));
+        return quarantined;
+    }
+
+    /** Land (counterparty domains) or hand the answer over (origination domains); the evidence is already stored. */
+    private Map<String, Object> landOrHandOver(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Domain domain,
+                                               Map<String, Object> raw, Landing landing, boolean land, boolean fallback) {
         String providerRef = raw.get("providerReference") == null ? null : String.valueOf(raw.get("providerReference"));
         String key = ExternalData.idempotencyKey(domain, p.code(), providerRef, a.row.getResponseSha256());
         a.row.setIdempotencyKey(key);
