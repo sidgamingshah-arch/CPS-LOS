@@ -1,0 +1,61 @@
+# The PostgreSQL profile every data service shares (G1, docs/DEPLOYMENT-HA-DR.md).
+#
+# Imported by each service's own application-postgres.yml, which names only the service's SCHEMA. Activated by
+# HELIX_DB=postgres (com.helix.common.db.DatabaseProfileEnvironmentPostProcessor); with HELIX_DB unset every service
+# runs on its SQLite file exactly as before.
+#
+# Nothing secret is committed: the URL, user and password come from the environment (a secret store / the
+# orchestrator injects them). One DATABASE, one SCHEMA per service: each service owns its schema (its Flyway history
+# lives there, its role needs rights on that schema only) and no service reads another's — the same ownership the
+# SQLite file per service gave, inside one cluster that is replicated, backed up and failed over as a unit.
+helix:
+  db:
+    vendor: postgres
+spring:
+  datasource:
+    # A multi-host URL fails over: HELIX_DB_URL=jdbc:postgresql://pg-a:5432,pg-b:5432/helix?targetServerType=primary
+    # (the driver tries each host and connects only to the one that accepts writes). The defaults below are a
+    # local single node.
+    url: ${HELIX_DB_URL:jdbc:postgresql://localhost:5432/helix?targetServerType=primary}
+    username: ${HELIX_DB_USER:helix}
+    password: ${HELIX_DB_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      # GOVERNED DEFAULT: 10 connections per service instance (9 services x 2 instances = 180 connections at the
+      # default; size max_connections accordingly). SQLite stays at 1 — its single writer is the reason the
+      # concurrency guarantees in com.helix.common.db exist.
+      maximum-pool-size: ${HELIX_DB_POOL_SIZE:10}
+      minimum-idle: ${HELIX_DB_POOL_MIN_IDLE:2}
+      schema: ${helix.db.schema}
+      pool-name: ${spring.application.name}-pg
+      # Fail over fast: a dead primary's connections are evicted and replaced from the multi-host URL.
+      connection-timeout: ${HELIX_DB_CONNECTION_TIMEOUT_MS:10000}
+      validation-timeout: 3000
+      keepalive-time: 60000
+      max-lifetime: 1800000
+      # A service that cannot reach the database refuses to start (no SQLite fallback, ever).
+      initialization-fail-timeout: ${HELIX_DB_INIT_FAIL_TIMEOUT_MS:60000}
+      data-source-properties:
+        ApplicationName: ${spring.application.name}
+        tcpKeepAlive: true
+        connectTimeout: ${HELIX_DB_CONNECT_TIMEOUT_S:5}
+        socketTimeout: ${HELIX_DB_SOCKET_TIMEOUT_S:120}
+        loginTimeout: 10
+        hostRecheckSeconds: 10
+        reWriteBatchedInserts: true
+  flyway:
+    # The Postgres twin line (scripts/check_migration_parity.py): a baseline holding the END SHAPE of the SQLite
+    # line, then one twin per later SQLite migration, same version. No pre-Flyway Postgres database exists, so a
+    # non-empty schema without a history table is refused rather than baselined.
+    locations: classpath:db/migration-postgres
+    default-schema: ${helix.db.schema}
+    schemas: ${helix.db.schema}
+    create-schemas: true
+    baseline-on-migrate: false
+    validate-on-migrate: true
+  jpa:
+    properties:
+      hibernate:
+        dialect: com.helix.common.db.HelixPostgreSQLDialect
+        jdbc:
+          time_zone: UTC

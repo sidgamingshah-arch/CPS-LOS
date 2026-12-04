@@ -73,11 +73,17 @@ public class IngestionGuaranteeCheck {
     /** Probes taken so far; only ever advanced while holding this object's monitor. */
     private int attempts;
 
+    /** SQLite (PRAGMA) or PostgreSQL (pg_catalog) — the same verdict from each store's own catalogue (G1). */
+    private final boolean postgres;
+
     public IngestionGuaranteeCheck(ObjectProvider<JdbcTemplate> jdbc,
-                                   @Value("${spring.application.name:unknown}") String serviceName) {
+                                   @Value("${spring.application.name:unknown}") String serviceName,
+                                   @Value("${spring.datasource.url:}") String datasourceUrl) {
         // ObjectProvider, not a hard JdbcTemplate dependency: helix-common loads into anything that
         // scans com.helix, and a service with no datasource must still start (it reports SKIPPED).
         this.jdbc = jdbc;
+        this.postgres = com.helix.common.db.DatabaseVendor.classify(datasourceUrl)
+                == com.helix.common.db.DatabaseVendor.Kind.POSTGRES;
         this.serviceName = serviceName == null || serviceName.isBlank() ? "unknown" : serviceName;
     }
 
@@ -140,6 +146,9 @@ public class IngestionGuaranteeCheck {
             return IngestionGuarantee.skipped(serviceName,
                     "No datasource in this context — there is no ingest table to enforce anything on.", at);
         }
+        if (postgres) {
+            return probePostgres(db, at);
+        }
         List<Map<String, Object>> tables = db.queryForList(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
                 IngestionGuarantee.TABLE);
@@ -166,6 +175,45 @@ public class IngestionGuaranteeCheck {
             }
             inspected++;
             List<String> columns = indexColumns(db, name);
+            if (coversKeyPair(columns)) {
+                return IngestionGuarantee.enforced(serviceName, name, columns, inspected, at);
+            }
+        }
+        return IngestionGuarantee.notEnforced(serviceName, inspected, at);
+    }
+
+    /**
+     * The same probe against PostgreSQL's catalogue, in the service's own schema ({@code current_schema()}): a
+     * unique, non-partial index whose columns are exactly the key pair. An expression column reads "?".
+     */
+    private IngestionGuarantee probePostgres(JdbcTemplate db, String at) {
+        Integer present = db.queryForObject("SELECT count(*) FROM pg_class t JOIN pg_namespace n ON n.oid = t.relnamespace"
+                + " WHERE t.relname = ? AND n.nspname = current_schema() AND t.relkind = 'r'", Integer.class,
+                IngestionGuarantee.TABLE);
+        if (present == null || present == 0) {
+            return IngestionGuarantee.unknown(serviceName,
+                    "table " + IngestionGuarantee.TABLE + " is not present in this database", at);
+        }
+        List<Map<String, Object>> indexes = db.queryForList(
+                "SELECT i.relname AS name, ix.indisunique AS uniq, (ix.indpred IS NOT NULL) AS partial,"
+                        + " array_to_string(ARRAY(SELECT coalesce(a.attname::text, '?') FROM unnest(ix.indkey::int2[])"
+                        + "   WITH ORDINALITY AS k(attnum, ord) LEFT JOIN pg_attribute a ON a.attrelid = ix.indrelid"
+                        + "   AND a.attnum = k.attnum ORDER BY k.ord), ',') AS cols"
+                        + " FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid"
+                        + " JOIN pg_namespace n ON n.oid = t.relnamespace"
+                        + " WHERE t.relname = ? AND n.nspname = current_schema() ORDER BY i.relname",
+                IngestionGuarantee.TABLE);
+        int inspected = 0;
+        for (Map<String, Object> idx : indexes) {
+            if (!truthy(idx.get("uniq")) || truthy(idx.get("partial"))) {
+                continue;
+            }
+            String name = str(idx.get("name"));
+            if (name == null) {
+                continue;
+            }
+            inspected++;
+            List<String> columns = List.of(String.valueOf(idx.get("cols")).split(","));
             if (coversKeyPair(columns)) {
                 return IngestionGuarantee.enforced(serviceName, name, columns, inspected, at);
             }
