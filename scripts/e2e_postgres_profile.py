@@ -775,10 +775,12 @@ try:
 
     def started(f):
         try:
-            return "Started ConfigServiceApplication" in open(os.path.join(ha.log_dir, f), errors="replace").read()
+            # SchemaSelfCheck reports on ApplicationReadyEvent, after every startup runner (seeder) has finished.
+            return "schema self-check [config-service]" in open(os.path.join(ha.log_dir, f), errors="replace").read()
         except OSError:
             return False
-    # /actuator/health is UP before the startup runners finish; the seeding is over once each logs "Started".
+    # /actuator/health is UP (and "Started" is logged) BEFORE the startup runners run; the seeding is over once
+    # each instance's ready-time schema self-check has reported.
     both = both and PG.wait_until(lambda: started("config.log") and started("config-twin.log"), timeout=300)
     dup = primary.rows("select 'rule_packs', code, version::text from config.rule_packs group by code, version "
                        "having count(*) > 1 union all select 'master_records', master_type || '/' || record_key || '/' "
