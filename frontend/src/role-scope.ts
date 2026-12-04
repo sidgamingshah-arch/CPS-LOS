@@ -356,7 +356,7 @@ export function isDemoSuperUser(actor: string): boolean {
  * a scope: it adds nothing the role scope does not already allow.
  */
 const LANE_QUICK: Record<Persona, readonly string[]> = {
-  RELATIONSHIP: ["deals", "counterparties"],
+  RELATIONSHIP: ["deals", "counterparties", "opportunities"],
   CREDIT: ["deals", "notings"],
   RISK: ["deals"],
   CAD: ["deals", "cad", "limits"],

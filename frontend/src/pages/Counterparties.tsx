@@ -1740,6 +1740,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                 <NavLink kind="chip" to="deals" withoutDeal opts={{ filter: `counterparty:${c.reference}`, focus: "create" }}>+ New deal for this counterparty</NavLink>
                 {cpDeals[0] && <NavLink kind="chip" to="customer360" deal={cpDeals.find((d: any) => d.reference === activeRef)?.reference ?? cpDeals[0].reference}>Customer-360</NavLink>}
                 <NavLink kind="chip" to="cpt" opts={{ cp: c.reference }}>Client Planning</NavLink>
+                <NavLink kind="chip" to="companyintel" opts={{ cp: c.reference }}>Company Intelligence</NavLink>
                 {group && <NavLink kind="chip" to="groups" opts={{ focus: `group:${group.reference}` }}>Group {group.name}</NavLink>}
                 <NavLink kind="chip" to="ipnotes" opts={{ cp: c.reference }}>In-Principle Notes</NavLink>
                 <NavLink kind="chip" to="sourcefeeds" opts={{ cp: c.reference }}>Source Feeds</NavLink>

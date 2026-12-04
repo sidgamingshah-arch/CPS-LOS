@@ -118,7 +118,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // exposure norms (B4): the deal's exposure after it is within the norm's limit
     "WITHIN",
     // document integrity (E1): no finding of any kind; a real antivirus engine's clean scan; a published library version (F1)
-    "NO_FINDINGS", "CLEAN", "PUBLISHED"],
+    "NO_FINDINGS", "CLEAN", "PUBLISHED",
+    // knowledge features (F2-F4): a section whose owning read answered
+    "READ"],
   warn: ["PENDING", "PENDING_APPROVAL", "PENDING_L1", "PENDING_L2", "PENDING_CONFIRMATION", "SUBMITTED", "REVIEWED",
     "PROPOSED", "IN_REVIEW", "AWAITING", "OPEN", "DUE", "DUE_SOON", "ESCALATED", "RE_KYC_DUE", "STAGE_2",
     "CONDITIONAL_APPROVE", "REFER", "DEFERRED", "WAIVED", "EXCEPTION_GRANTED", "PARTIAL", "PARTIALLY_SEARCHED",
@@ -144,7 +146,10 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "PRICING", "RESTRUCTURED", "ACKNOWLEDGED", "SOLO", "CHECKLIST", "PLANNED",
     // document integrity (E1): informational findings only; the built-in check matched nothing (not "clean");
     // policy library (F1): the ranked passages without drafted prose
-    "NOTES_ONLY", "NOTED", "NO_KNOWN_SIGNATURE", "PASSAGES_ONLY"],
+    "NOTES_ONLY", "NOTED", "NO_KNOWN_SIGNATURE", "PASSAGES_ONLY",
+    // knowledge features (F2-F4): a drafted answer / narrative (advisory), the facts with no drafted prose, an
+    // opportunity a named RM took up (not yet converted)
+    "DRAFTED", "FACTS_ONLY", "TAKEN"],
   neutral: ["WITHDRAWN", "SUPERSEDED", "CANCELLED", "CLOSED", "ARCHIVED", "SKIPPED", "NOT_APPLICABLE", "NOT_CONFIGURED",
     "NOT_IMPORTED", "UNCHANGED", "DISMISSED", "OPTIONAL", "DISABLED", "UNKNOWN", "NONE", "DEFAULT", "LOW", "REVERSED",
     // case navigator (contract §5): nothing recorded yet / a read failed / a release posture, never a failure

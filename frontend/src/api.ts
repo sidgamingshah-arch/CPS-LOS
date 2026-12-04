@@ -668,6 +668,64 @@ export const policyLibrary = {
   },
 };
 
+// ---- decision memory (F2): search, precedents, related entities, analytics, cited questions — within the reader's scope ----
+export type MemoryFilters = {
+  q?: string; kind?: string; outcome?: string; segment?: string; sector?: string; grade?: string; authority?: string;
+  requestType?: string; counterpartyRef?: string; from?: string; to?: string; minAmount?: string; maxAmount?: string;
+  currency?: string; limit?: number;
+};
+const memoryQuery = (f: Record<string, unknown>) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(f)) if (v !== undefined && v !== null && String(v).trim() !== "") p.set(k, String(v).trim());
+  const s = p.toString();
+  return s ? `?${s}` : "";
+};
+export const decisionMemory = {
+  status: (actor: string) => call<any>("/decision/api/decision-memory/status", "GET", undefined, actor),
+  reindex: (full: boolean, actor: string) => call<any>(`/decision/api/decision-memory/index?full=${full}`, "POST", undefined, actor),
+  search: (f: MemoryFilters, actor: string) => call<any>(`/decision/api/decision-memory/search${memoryQuery(f)}`, "GET", undefined, actor),
+  entry: (key: string, actor: string) => call<any>(`/decision/api/decision-memory/entries/${encodeURIComponent(key)}`, "GET", undefined, actor),
+  related: (counterpartyRef: string, actor: string) =>
+    call<any>(`/decision/api/decision-memory/related${memoryQuery({ counterpartyRef })}`, "GET", undefined, actor),
+  precedents: (ref: string, actor: string) => call<any>(`/decision/api/decision-memory/precedents/${encodeURIComponent(ref)}`, "GET", undefined, actor),
+  analytics: (f: { from?: string; to?: string; period?: string; segment?: string; authority?: string }, actor: string) =>
+    call<any>(`/decision/api/decision-memory/analytics${memoryQuery(f)}`, "GET", undefined, actor),
+  narrative: (f: { from?: string; to?: string; period?: string; segment?: string; authority?: string }, actor: string) =>
+    call<any>("/decision/api/decision-memory/analytics/narrative", "POST", f, actor),
+  ask: (question: string, f: MemoryFilters, actor: string) =>
+    call<any>("/decision/api/decision-memory/ask", "POST", { ...f, question, q: undefined, limit: undefined }, actor),
+  answers: (actor: string) => call<any[]>("/decision/api/decision-memory/answers", "GET", undefined, actor),
+};
+
+// ---- company and industry intelligence (F3): assembled from what Helix holds; NOT STATED where it holds nothing ----
+export const companyIntel = {
+  profile: (cpRef: string, actor: string) => call<any>(`/decision/api/company-intel/${encodeURIComponent(cpRef)}`, "GET", undefined, actor),
+  industry: (sector: string, jurisdiction: string | undefined, segment: string | undefined, actor: string) =>
+    call<any>(`/decision/api/company-intel/industry/${encodeURIComponent(sector)}${memoryQuery({ jurisdiction, segment })}`, "GET", undefined, actor),
+  narrative: (cpRef: string, includeIndustry: boolean, actor: string) =>
+    call<any>(`/decision/api/company-intel/${encodeURIComponent(cpRef)}/narrative?includeIndustry=${includeIndustry}`, "POST", undefined, actor),
+  narratives: (cpRef: string, actor: string) =>
+    call<any[]>(`/decision/api/company-intel/${encodeURIComponent(cpRef)}/narratives`, "GET", undefined, actor),
+  review: (id: number, decision: "CONFIRM" | "REJECT", note: string, actor: string) =>
+    call<any>(`/decision/api/company-intel/narratives/${id}/review`, "POST", { decision, note }, actor),
+};
+
+// ---- book-level RM next-best-action (F4): deterministic, governed scoring; never contacts anyone ----
+export const opportunities = {
+  policy: () => call<any>("/decision/api/opportunities/policy", "GET"),
+  book: (rm: string | undefined, actor: string) => call<any>(`/decision/api/opportunities/book${memoryQuery({ rm })}`, "GET", undefined, actor),
+  act: (body: { counterpartyRef: string; opportunityType: string; action: "TAKEN" | "DISMISSED"; reason: string }, actor: string) =>
+    call<any>("/decision/api/opportunities/actions", "POST", body, actor),
+  actions: (rm: string | undefined, actor: string) => call<any[]>(`/decision/api/opportunities/actions${memoryQuery({ rm })}`, "GET", undefined, actor),
+  convert: (id: number, applicationReference: string, note: string, actor: string) =>
+    call<any>(`/decision/api/opportunities/actions/${id}/convert`, "POST", { applicationReference, note }, actor),
+  leads: (rm: string | undefined, actor: string) => call<any>(`/decision/api/opportunities/leads${memoryQuery({ rm })}`, "GET", undefined, actor),
+  proposeLead: (body: { sourceCounterpartyRef: string; leadName: string; relation: string; note?: string }, actor: string) =>
+    call<any>("/decision/api/opportunities/leads", "POST", body, actor),
+  decideLead: (id: number, approve: boolean, note: string, actor: string) =>
+    call<any>(`/decision/api/opportunities/leads/${id}/decision`, "POST", { approve, note }, actor),
+};
+
 // ---- inbound source-system auto data fetch (credit bureau + CRM) ----
 // Simulated PULLs by default (no external system needed). Every pulled record carries
 // provenance (source / vendor / retrieved-at) and is flagged advisory — an INPUT that

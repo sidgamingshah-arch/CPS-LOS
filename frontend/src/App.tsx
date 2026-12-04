@@ -53,6 +53,9 @@ import Limits from "./pages/Limits";
 import Masters from "./pages/Masters";
 import MemoTemplates from "./pages/MemoTemplates";
 import PolicyLibrary from "./pages/PolicyLibrary";
+import DecisionMemory from "./pages/DecisionMemory";
+import CompanyIntel from "./pages/CompanyIntel";
+import Opportunities from "./pages/Opportunities";
 import BorrowerProfilePolicy from "./pages/BorrowerProfilePolicy";
 import LlmConfig from "./pages/LlmConfig";
 import LlmUsage from "./pages/LlmUsage";
@@ -185,6 +188,9 @@ const ROUTES: Record<string, () => React.ReactElement> = {
   masters: () => <Masters />,
   memotemplates: () => <MemoTemplates />,
   policylibrary: () => <PolicyLibrary />,
+  decisionmemory: () => <DecisionMemory />,
+  companyintel: () => <CompanyIntel />,
+  opportunities: () => <Opportunities />,
   borrowerprofilepolicy: () => <BorrowerProfilePolicy />,
   modelbuilder: () => <ModelBuilder />,
   formulabuilder: () => <FormulaBuilder />,

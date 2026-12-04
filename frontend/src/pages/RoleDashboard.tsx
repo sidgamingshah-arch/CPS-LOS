@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   tasks, queries, counterparty, origination, ipNotes, notings, optimiser, cad, perfection, mer, portfolio,
-  masters, inboundMail, collections, ratingReview, counterpartyLifecycle, fmt,
+  masters, inboundMail, collections, ratingReview, counterpartyLifecycle, fmt, opportunities,
 } from "../api";
 import { canOpen, normaliseType, routeForMaster, useApp } from "../app-context";
 import { authorityLabel, meetsAuthority, sameActor } from "../authz";
@@ -188,6 +188,8 @@ export default function RoleDashboard() {
   const deals = useAsync(() => when(isRel || isRisk || isCredit, () => origination.list()), dep);
   const cps = useAsync(() => when(isRel, () => counterparty.list()), dep);
   const notes = useAsync(() => when(isRel, () => ipNotes.list()), dep);
+  // F4: the RM's book scored on the governed OPPORTUNITY_SCORING policy (deterministic, advisory; contacts no one)
+  const opps = useAsync(() => when(isRel, () => opportunities.book(undefined, actor).then((b: any) => (b?.obligors ?? []) as any[])), dep);
   const pendNotings = useAsync(() => when(isCredit, () => notings.list({ status: "PENDING_APPROVAL" })), dep);
   const pendPricing = useAsync(() => when(isCredit, () => optimiser.pendingExceptions()), dep);
   const cadCases = useAsync(() => when(isCredit || isCad, () => cad.inbox()), dep);
@@ -342,6 +344,13 @@ export default function RoleDashboard() {
           q={cps} select={myCps} what="your counterparties" cols={cpCols} rowKey={(c) => String(c.id ?? c.reference)}
           empty={{ title: "No counterparties assigned to you", sub: "Counterparties you own as RM appear here." }}
           viewAll={<NavLink to="counterparties" kind="chip">View all counterparties →</NavLink>} />) },
+      { key: "opportunities", group: "rel", empty: emptyOf(opps), node: (
+        <QueueCard id="home-opportunities" title="My book opportunities"
+          sub="Obligors I own as RM of record, scored on the governed OPPORTUNITY_SCORING policy, highest first. Advisory: nothing is sent to anyone; I decide."
+          right={<DeterministicBadge label="SCORE · GOVERNED POLICY" />}
+          q={opps} what="your book opportunities" cols={oppCols} rowKey={(o) => String(o.counterpartyRef)}
+          empty={{ title: "No obligor in your book", sub: "ACTIVE obligors you own as RM of record are scored here." }}
+          viewAll={<NavLink to="opportunities" kind="chip">Explain every score →</NavLink>} />) },
       { key: "ipnotes", group: "rel", empty: emptyOf(notes), node: (
         <QueueCard id="home-ipnotes" title="In-principle notes" sub="Sponsorship notes that precede a full application."
           q={notes} what="in-principle notes" cols={ipNoteCols} rowKey={(n) => String(n.ipNoteRef ?? n.id)}
@@ -981,6 +990,15 @@ const writeOffCols: Col<any>[] = [
   { key: "writeOffAmount", header: "Write-off", align: "right", nowrap: true, render: (c) => money(c.writeOffAmount, c.currency), value: (c) => c.writeOffAmount ?? 0 },
   { key: "writeOffProposedBy", header: "Proposed by", render: (c) => ref(c.writeOffProposedBy), value: (c) => c.writeOffProposedBy ?? "" },
   { key: "writeOffAuthority", header: "Required authority", render: (c) => authorityLabel(c.writeOffAuthority ?? c.requiredAuthority) || "—", value: (c) => c.writeOffAuthority ?? "" },
+];
+
+/** F4 book opportunities: the score is the governed policy's, the band its own scale (not a risk status). */
+const oppCols: Col<any>[] = [
+  { key: "counterpartyName", header: "Obligor", render: (o) => <SubjectLink type="Counterparty" id={o.counterpartyRef} label={o.counterpartyName || o.counterpartyRef} />, value: (o) => o.counterpartyName ?? "" },
+  { key: "score", header: "Score", align: "right", value: (o) => Number(o.score ?? 0) },
+  // the opportunity band is the policy's own scale, not a risk status: never warning-toned
+  { key: "band", header: "Band", render: (o) => <StatusChip status={o.band} tone={o.band === "HIGH" ? "ok" : o.band === "MEDIUM" ? "info" : "neutral"} />, value: (o) => o.band ?? "" },
+  { key: "suggestedActions", header: "Suggested", render: (o) => <span className="small">{(o.suggestedActions ?? [])[0] ?? "—"}</span>, value: (o) => (o.suggestedActions ?? [])[0] ?? "" },
 ];
 
 const cpCols: Col<any>[] = [
