@@ -49,6 +49,7 @@ public class MasterController {
     private com.helix.config.service.DocumentValidityRuleValidator validityRules;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.OpportunityScoringValidator opportunityScoring;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.ExternalDataMasterValidator externalData;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
