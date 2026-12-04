@@ -42,6 +42,7 @@ Ingestion.Result         { accepted, duplicate, source, idempotencyKey, canonica
 | `MARKET_DATA` | `MarketDataPoint` | instrument, asOf, value, unit |
 | `CORE_BANKING` | `AccountConduct` (D2) | counterpartyRef, accountRef, facilityRef, currency, periodStart / periodEnd / periodLabel, metrics[] { code (a governed `ACCOUNT_CONDUCT_METRIC`), value \| codeValue, unit } |
 | `INTERNAL_RATING_SYSTEM` | `ExternalGrade` (D1) | systemCode, applicationReference, requestId, externalRef, systemGrade (verbatim), mappedGrade (authored equivalence, null = UNMAPPED), pd / lgd (when the system publishes them), rationale, approvalStatus / approvedBy (the system's own), ratedAt, modelVersion |
+| hub domains (D3) | `ExternalData.Landing` | domain, status (FOUND / NO_RECORD), providerReference, asOf, data (the domain's canonical fields, values verbatim, money with its currency), summary, warnings — plus `HubProvenance` {provider, licence, fetchedAt, evidenceSha256, evidence document, callUid}. Sources `ACCOUNT_AGGREGATOR` and `LITIGATION_REGISTRY` are new; see §2d |
 | `AUTOSCORING` | `PdCalibration` | modelCode, revisionId, revision, revisionHash, calibrationHash, status (published), superseded / supersededBy / latestCalibrationHash, publishesPd, grades[] { grade, pd, minScore }, entityTypes, createdBy, publishedBy |
 
 Each carries a `Provenance`. These are the **expected data structures** source data is
@@ -232,6 +233,98 @@ supersedes it. The flag shows on Risk Lab, the case view's rating section and th
 grade per obligor (notches on the master ladder, positive = downgrade, and on the system's own scale; NOT_COMPARABLE
 against an UNMAPPED grade).
 
+### 2d. The external data connector hub → counterparty / origination (roadmap D3)
+
+ONE hub calls every external data provider a bank licenses: counterparty-service `/api/external-data`. **No real
+provider is reachable or licensed from this repository.** `scripts/external_data_stub.py` is a multi-domain
+**contract stub** (127.0.0.1, an OS-assigned port; a "provider" is a path prefix on it with its own mode) that
+`e2e_connector_hub` and `e2e_report_intelligence` drive. The shipped registry records are placeholders (`STUB_<DOMAIN>`),
+**not approved and not connected**; nothing shipped can be called.
+
+| Domain | Data | Canonical source | Lands in | Any one identifier the request needs |
+|---|---|---|---|---|
+| `MCA` | company master (CIN, status, capital, filings, directors) and charges | `CORPORATE_REGISTRY` | counterparty | `cin` / `registrationNo` |
+| `CIBIL` | commercial bureau report (rank, score, facilities with DPD / classification) | `CREDIT_BUREAU` | counterparty | `pan` / `cin` |
+| `CRILC` | large-credit repository (exposures per lender, SMA status, wilful / non-cooperative) | `CREDIT_BUREAU` | counterparty | `pan` / `cin` |
+| `LITIGATION` | cases (court, role, status, amount claimed) | `LITIGATION_REGISTRY` (new) | counterparty | `legalName` |
+| `RATING` | external ratings (agency, instrument, rating, outlook, action) | `RATING_AGENCY` | counterparty | `legalName` |
+| `NEWS` | news / adverse media (headline, publisher, sentiment) | `NEWS_MEDIA` | counterparty | `legalName` |
+| `GSTN` | GST returns per period (GSTR-3B turnover, filed / due dates) | `GST_TAX` | **origination** | `gstin` |
+| `AA` | Account Aggregator bank statement (another bank's account, under consent) | `ACCOUNT_AGGREGATOR` (new) | **origination** | `consentHandle` |
+
+**Why GSTN and AA land in origination-service, not portfolio-service.** Both are underwriting inputs read against the
+borrower's financials at appraisal — GST turnover and the other bank's credits against the spread's revenue — and
+origination owns the spread, its provenance and the E2 triangulation that quotes both sides. portfolio-service keeps
+the bank's OWN account conduct (core banking, §2b); an AA statement is the borrower's account at another bank. The
+hub still makes the call (registry, approval, quota, egress, metering, evidence) and hands the answer to origination
+(`POST /counterparty/api/external-data/retrieve`, the person's X-Actor passed through), which maps it with the SAME
+shared connector (`helix-common` `FinancialDataConnectors`) and lands it through its own `IngestionGuard`.
+
+**Governed configuration (Master Data, maker-checker; `ExternalDataMasterValidator` at submit and at approval):**
+
+| Master | Key | Holds |
+|---|---|---|
+| `EXTERNAL_DATA_PROVIDER` | provider code | `providerName`, `domain`, `baseUrl` (blank = not connected), `host` (ONE exact name = the baseUrl's host), `path` (default `/v1/<domain>`), `licenceReference`, `licenceValidUntil?`, `coverage`, `quota {calls, period: DAY\|MONTH}`, `unitCost`, `currency`, `refreshDays` (the refresh policy), `approved` (stated true / false), `timeoutMs`, `contractVersion`. Approved needs an endpoint, a licence, coverage and an unexpired licence |
+| `EXTERNAL_DATA_ROUTING` | domain | `order: [providerCode…]` — the fallback order (each an active provider of that domain, no repeats) |
+| `LLM_EGRESS_ALLOWLIST` | host | the new `DATA` channel: a provider's host must ALSO be approved here (or on the boot list `helix.llm.egress.data-allowed-hosts` / `HELIX_DATA_EGRESS_ALLOWED_HOSTS`, loopback by default) — two keys |
+
+**Before any byte leaves** (`ExternalDataHub`): a named person holding `external-data-fetch` (X-Actor 400, a SYSTEM /
+SERVICE / AI principal 403); a subject identifier the domain needs (409 `EXTERNAL_DATA_SUBJECT_INCOMPLETE`); the
+registry read fresh and strictly (config-service unreachable = 502 `EXTERNAL_DATA_REGISTRY_UNAVAILABLE`). Each
+provider in the governed order is then refused — logged on the call log and audited (`EXTERNAL_DATA_PROVIDER_REFUSED`,
+`DATA_EGRESS_REFUSED` on `AiSafety/<host>`) — and the next one tried, when it is not listed, not approved, not
+connected, its licence has expired, its endpoint's host is not its approved host, or that host is not on the `DATA`
+egress channel. A chain refused throughout is 409 naming each refusal. **Quota**: metered calls this period ≥ quota +
+granted extra calls is 409 `EXTERNAL_DATA_QUOTA_EXHAUSTED` and the chain stops (never a silent switch to another
+provider); `POST /api/external-data/quota/overrides {providerCode, extraCalls, reason}` by a person holding
+`external-data-quota-override` (CREDIT_ADMIN / CREDIT_HEAD / CRO; reason ≥ 15 characters) grants extra calls for the
+provider's current period, audited HUMAN.
+
+**The request** (`POST {baseUrl}{path}`, `Content-Type: application/json`, `X-Request-Id`, no redirects followed, the
+provider's own timeout; the sha256 of the exact bytes is on the call log):
+
+```jsonc
+{ "contract": "helix.external-data.request/1", "requestId": "<uuid>", "domain": "MCA", "providerCode": "MCA_X",
+  "licenceReference": "LIC-…", "requestedAt": "2026-12-04T10:00:00Z",
+  "subject": { "cpsReference": "CP-…", "legalName": "…", "registrationNo": "…", "cin": "…", "pan": "…",
+               "gstin": "…", "consentHandle": "…", "country": "IN" } }       // only the identifiers CPS holds
+```
+
+**The answer** (200; anything else is not a record):
+
+```jsonc
+{ "contract": "helix.external-data.response/1", "domain": "MCA", "requestId": "<uuid>",
+  "status": "FOUND",                         // or NO_RECORD: a stated absence (e.g. no litigation) — a fact, not "not asked"
+  "providerReference": "MCA-…-v1",           // the provider's own record id: the idempotency key's last part
+  "asOf": "2026-12-01",
+  "data": { /* the domain's shape — see scripts/external_data_stub.py `sample()` for each */ } }
+```
+
+- A 5xx, a timeout, a refused connection or a 200 the domain's connector cannot use (not JSON, another contract, a
+  required field missing, a negative amount, an amount without its currency) is UNAVAILABLE / INVALID_RESPONSE and the
+  **next provider in the governed order** is tried (`EXTERNAL_DATA_FALLBACK_USED`). A 4xx is the provider refusing the
+  request: the chain stops (REJECTED_BY_PROVIDER). Every provider unavailable is SOURCE_UNAVAILABLE: the domain reads
+  **NOT_STATED** with the reason — never an empty list that reads as clean.
+- **Metering**: a call is metered when the provider answered 200; the call row keeps the unit cost and currency in
+  force then. `GET /api/external-data/usage` states cost per currency, and one total only as `SINGLE_CURRENCY` (two
+  currencies are `FX_UNAVAILABLE`, null, with a warning — never added).
+- **Evidence**: every 200 answer's exact bytes are stored in the DMS (`ExternalData` / the counterparty reference) BEFORE
+  they are read, so E1 scans them; a QUARANTINED answer is EVIDENCE_QUARANTINED and nothing of it lands.
+- **Landing**: one connector per domain on Envelope → Connector → IngestionGuard, idempotent on
+  `(source, XDATA/<domain>/<provider>/<providerReference>)` — a re-fetch of the same provider record is a DUPLICATE
+  (metered, not re-applied); a new record SUPERSEDES the current one (kept). Each record keeps provider, licence,
+  fetched-at / by, the evidence sha256 and stored document id, the call uid, the refresh policy it landed under, the
+  canonical data, a summary and the warnings (a provider fact that differs from the counterparty master is flagged,
+  never applied). Nothing writes the counterparty master or a figure of record.
+- **Freshness**: `GET /api/external-data/freshness?asOf=` — every current record (both services) FRESH within its
+  provider's `refreshDays`, STALE after. A fetch within the policy is SERVED_FROM_RECORD with no call (ask with `force`).
+
+Reads: `/api/external-data/providers` (each provider with its egress decision, what blocks a call and this period's
+usage), `/routing`, `/usage`, `/freshness`, `/calls`, `/records/{id}`, `/counterparties/{id}` (the panel: every
+domain STATED / NOT_STATED, both services), `/counterparties/{id}/history`; origination
+`/origination/api/external-data/counterparties/{ref}`, `/freshness`, `/records/{id}`. Screens: **Data connectors**
+(Administration) and the counterparty's **External data** tab.
+
 ### Wired adapter: Auto-scoring PD calibration → config-service
 
 Auto-scoring (`modules/autoscoring`, :8093) is the bank's own rating-model workbench: it AUTHORS and
@@ -276,8 +369,6 @@ live, and only as a dual-signed RATING_PD_MAP. risk-service stays the only engin
 
 ## Contract-only sources (schemas defined, adapters not yet wired)
 
-`CREDIT_BUREAU`, `CORPORATE_REGISTRY`, `GST_TAX` and `MARKET_DATA` have canonical schemas and
-the `Connector` contract in `helix-common`, ready to wire. A bureau adapter would enrich the
-counterparty; a registry adapter would populate identity + the declared UBO structure; market
-data would feed SA-CCR/CVA. None require core changes — each is a new `Connector` + a thin
-ingestion service following the two reference adapters above.
+`MARKET_DATA` has a canonical schema and the `Connector` contract in `helix-common`, ready to wire (it would feed
+SA-CCR / CVA). `CREDIT_BUREAU`, `CORPORATE_REGISTRY` and `GST_TAX` are now reached through the external data hub
+(§2d) against a contract stub; a real provider is the bank's to license, enter in the registry and approve.

@@ -168,14 +168,15 @@ windowed "last N days ending now", not cut at the period's end.
 |---|---|---|---|---|
 | D1 | **Internal-rating-system adapter** | A generic contract for a bank's own rating system of record (for example ICON at UBI): complete-data gating, schema mapping, ingesting the grade and rationale, override flags, request / response log. Helix's scorecard becomes the challenger view | M | Next |
 | D2 | **Core-banking account-conduct feed** | Utilisation, overdrawals, cheque / ECS returns, LC / BG devolvement, SMA history, account turnover. It feeds memos (A5), early warnings and projection vs actual | M | Next |
+| D3 | **External data connector hub** | MCA, bureau (CIBIL / CRILC), GSTN, Account Aggregator, litigation, ratings and news, under a provider registry: licence, quota, cost, refresh monitoring, fallback, evidence retention. Approved providers only | L | Later |
 
-**Theme D status (2026-12-03): D1 and D2 built** (contracts in `docs/INTEGRATIONS.md` §2b / §2c).
+**Theme D status (2026-12-04): D1, D2 and D3 built** (contracts in `docs/INTEGRATIONS.md` §2b / §2c / §2d).
 
 | # | Built | Still open |
 |---|---|---|
 | D1 | Generic adapter in risk-service on the canonical ingest contract (`SourceSystem.INTERNAL_RATING_SYSTEM`): governed masters `RATING_SYSTEM_OF_RECORD` (per-jurisdiction mode INTERNAL_OF_RECORD / EXTERNAL_OF_RECORD — the switch is a maker-checker master edit), `INTERNAL_RATING_SYSTEM` (endpoint, scale, authored grade equivalence, PD policy, reason codes) and `INTERNAL_RATING_FIELD_MAP` (mandatory-field gating from CPS's records, no re-entry); the mapped outbound request with its request / response log (who, when, payload / response sha256); idempotent ingestion (sync answer or inbound push), UNMAPPED never of record, PD pinned; the EXTERNAL lane drives capital, pricing and routing with Helix as challenger, switching back restores; maker ≠ checker override / fallback flagged EXTERNAL_OVERRIDE / FALLBACK_INTERNAL on Risk Lab, the case view and the memo figures; grade migration per obligor. Contract stub `scripts/internal_rating_stub.py`; suite `scripts/e2e_external_rating_adapter.py` | A real bank system (the stub is the contract); who may make / check the mode switch (today any two named people, as for every generic master); whether a request should be raised automatically at a stage |
 | D2 | The core-banking adapter extended to account conduct: fifteen governed `ACCOUNT_CONDUCT_METRIC` definitions; canonical Envelope → Connector → IngestionGuard ingestion (ungoverned code 400, restatement kept); the per-obligor read; `EWS_TRIGGER` records naming a conduct metric raise conduct signals; the memo's account-conduct section (A5) and the Customer-360 Account conduct card. Suite `scripts/e2e_account_conduct.py` | Projection vs actual on conduct (credit summations against projected turnover); the credit proposal's own banking-conduct section still reads the borrower master only |
-| D3 | **External data connector hub** | MCA, bureau (CIBIL / CRILC), GSTN, Account Aggregator, litigation, ratings and news, under a provider registry: licence, quota, cost, refresh monitoring, fallback, evidence retention. Approved providers only | L | Later |
+| D3 | ONE hub (counterparty-service `/api/external-data`) under the governed registry `EXTERNAL_DATA_PROVIDER` (domain, licence, coverage, quota per DAY / MONTH, unit cost + currency, refresh policy, approved, the exact host) and fallback order `EXTERNAL_DATA_ROUTING`, both maker-checker; a provider is called only when APPROVED and its host is on the new `DATA` egress channel — every refusal before any byte leaves is logged and audited; metering per provider and period, 409 past quota unless a person holding `external-data-quota-override` grants more with a reason, cost per currency (one total only in one currency); governed fallback on an unavailable / unusable answer, NOT_STATED when no source answered; every 200 answer's bytes kept as DMS evidence (E1-scanned; a quarantined answer never lands); one connector per domain on Envelope → Connector → IngestionGuard (MCA, CIBIL, CRILC, litigation, ratings, news in counterparty-service; GSTN and AA in origination-service beside the spread, read by E2's triangulation), provenance on every record, refresh monitoring. Screens: **Data connectors**, the counterparty's **External data** tab. Contract stub `scripts/external_data_stub.py`; suite `scripts/e2e_connector_hub.py` | Every real provider: the bank's licences, endpoints, credentials (a network secret injected outside the application) and coverage; who may approve a provider (today any two named people, as for every generic master); real quotas, unit costs and refresh policies (the shipped ones are illustrative); AA consent capture (today the consent handle is typed); whether a stale record should trigger an automatic refresh; CRILC / CIBIL figures feeding E2's other-lender triangulation |
 
 ## Theme E — Documents
 
@@ -203,6 +204,23 @@ Screens: the status chip and findings panel on Deal Workspace documents, the cou
 card on each Collateral Journey holding, each with its gap report. Still open: a real antivirus engine is the bank's to
 plug in; UDIN verification needs a provider contract with the issuing body; scanned-image tamper analysis (pixel-level)
 is not attempted.
+
+**Status (2026-12-04): E2 BUILT** in origination-service (`/api/applications/{ref}/third-party-reports`,
+`/api/third-party-reports/**`, V106.97; suite `scripts/e2e_report_intelligence.py`, its own private stack with a
+scripted model and the D3 contract stub). ADVISORY throughout:
+
+| Part | Built |
+|---|---|
+| Findings | On the reports Helix already stores (a deal document, or a holding's DMS document): valuation, legal / title search, stock audit, inspection, LIE / project monitoring, another lender's sanction letter. The file is read page by page through the shared document text path (E1: a quarantined or rejected file is never read; a file with no text is NO_SOURCE_TEXT). A deterministic parser reads labelled lines and listed sections; every finding keeps its page and the verbatim line. With a model configured (capability `report-intel`, request `report-extract`, every page fenced with `PromptFence.document`) the model only LOCATES findings: kept when its field belongs to the kind, its page exists, its quote is on that page and its figure is the one the parser reads from the quote — never overriding a figure the parser read. Provider none / the capability off = the parser alone. `audit.advisory` THIRD_PARTY_REPORT_ANALYSED |
+| Comparisons | Per collateral: the chain of title (from → to, deed, date, document number) and the encumbrances ACROSS legal / title reports, the owner against the valuer's, the collateral of record's and the borrower; market values across valuers and against the collateral of record (variance over the governed threshold flagged, NEVER applied). Thresholds in the maker-checker `REPORT_INTEL_POLICY` master (illustrative seed) |
+| Triangulation | Audited vs book stock, audited stock vs the spread's current assets; other lenders' sanctioned limits vs the spread's total debt; LIE revised vs original cost, stated cost / time overruns, financial vs physical progress, delayed milestones; GSTN turnover and annualised AA credits (D3) vs the spread's revenue. Every check quotes both sides (report, page, quote / the record and its read); different currencies are NOT_COMPARABLE |
+| Human gates | A finding is confirmed / rejected by a person holding `third-party-finding-confirm` who did not run the analysis (403), once (409); only a confirmed other-lender facility creates a row of the deal's multiple-banking record (`other_lender_exposures`, quoting its page). The observation tracker: OPEN → RESPONDED → CLOSED by a different person holding `report-observation-close` (403 for the responder), or sent back to OPEN with a note. The finding gate is in `AiHumanGates.GATES` (modelDrafted on its events) |
+| Screens | **Third-party reports** (deal; Evidence & appraisal): Reports, Comparisons, Observations, Multiple banking; a summary on the Deal Workspace; a card on each Collateral Journey holding |
+
+Still open: the parser reads labelled lines and listed sections — a free-form report reads through the model only (and
+only where the quote holds a figure the parser can read); scanned reports need OCR first; the multiple-banking record
+is not yet read by the credit proposal's existing-facilities table, routing or exposure norms; CRILC / CIBIL exposures
+are not yet triangulated against confirmed other-lender facilities.
 
 ## Theme F — Knowledge and intelligence
 
@@ -259,7 +277,7 @@ leads are allowed at all (OFF as shipped).
   see first, and most of it builds on what exists.
 - **Next:** A5; B1–B3; C4–C5; D1–D2; G1 (E1 and F1 built 2026-12-03). The deterministic engines and the integrations a bank needs for real
   cases; PostgreSQL before any large production deployment.
-- **Later:** D3; E2–E3; G2–G3 (F2–F4 built 2026-12-04). Breadth and differentiation once the core is production-grade.
+- **Later:** E3; G2–G3 (D3, E2 and F2–F4 built 2026-12-04). Breadth and differentiation once the core is production-grade.
 
 ## Decisions to make
 
