@@ -24,6 +24,14 @@ public class CorrectiveActionService {
     private final CorrectiveActionRepository capRepo;
     private final AuditService audit;
 
+    /** G1: the database lock behind the CAP close's check-then-act on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public CorrectiveActionService(CorrectiveActionRepository capRepo, AuditService audit) {
         this.capRepo = capRepo;
         this.audit = audit;
@@ -74,6 +82,9 @@ public class CorrectiveActionService {
 
     @Transactional
     public CorrectiveAction close(Long id, String comment, String actor) {
+        // G1: two closers on the same CAP serialise — the second waits, then reads COMPLETED and is refused 409
+        // "CAP already closed", as it would have been in turn. FIRST statement, before the read.
+        keyedLock.lock("cap-close", id);
         CorrectiveAction c = get(id);
         if (actor.equalsIgnoreCase(c.getOwner())) {
             throw ApiException.forbiddenAutonomy("Closer must differ from the owner (segregation of duties)");

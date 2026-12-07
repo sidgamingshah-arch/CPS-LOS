@@ -151,6 +151,14 @@ public class RiskService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private RatingOfRecordService ratingOfRecord;
 
+    /** G1: the database lock behind the rating confirm / approval's check-then-act on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public RiskService(RatingEngine ratingEngine, CapitalEngine capitalEngine, PricingEngine pricingEngine,
                        FtpService ftpService, PeerPricingService peerPricing, ConfigClient config,
                        RiskMasterClient masters,
@@ -576,6 +584,9 @@ public class RiskService {
 
     @Transactional
     public Rating confirmRating(String reference, String actor) {
+        // G1: two approvers confirming the same deal's rating at once serialise on the deal — the second waits and
+        // then reads the first one's confirm, as it would have in turn. FIRST statement, before the read.
+        keyedLock.lock("rating-confirm", reference);
         Rating rating = latestRating(reference);
         // G1: confirm is authoritative (it unlocks DoA routing). The required authority is now
         // resolved from the configurable SCORING_APPROVAL_POLICY (persisted on the rating when it

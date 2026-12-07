@@ -57,6 +57,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -522,6 +523,42 @@ try:
     n = pg.rows(f"select count(*) from copilot.notifications where dedupe_key = '{nk}'")[0][0]
     check("10 parallel enqueues of one notification key: one row, every caller the same row",
           n == "1" and len(nids) == 1, f"{[(s, msg(b)) for s, b in res][:3]} n={n}")
+    # 4g2 human approval gate: two DIFFERENT eligible approvers decide one PENDING_L1 concession at the same instant.
+    # Without the row lock both read PENDING_L1, both got 200, two decision events were written and the last write
+    # stood; with KeyedLock the second waits, reads APPROVED and gets the existing "already APPROVED" 409.
+    cref = H.make_deal(stack, cpo["legalName"], "G1 concession decision race", 40_000_000, cp=cpo)
+    st, rsc = call(U("risk"), "GET", f"/api/risk/{cref}")
+    crate = ((rsc or {}).get("pricing") or {}).get("recommendedRate") or 0
+    st, pex = call(U("risk"), "POST", f"/api/risk/{cref}/pricing/exception",
+                   {"proposedRate": round(crate - 0.003, 6), "reason": "G1 concession decision race"}, actor="rm.user")
+    pex = pex or {}
+    check(f"a single-level concession #{pex.get('id')} is PENDING_L1 ({pex.get('requiredAuthority')} tier)",
+          st == 200 and pex.get("status") == "PENDING_L1" and pex.get("requiredLevels") == 1,
+          f"{st} {msg(pex)} levels={pex.get('requiredLevels')}")
+    approvers = ["cro", "credit.committee"]   # both hold a committee-class tier, neither is the proposer
+    start = threading.Barrier(2)
+
+    def decide_concession(i):
+        start.wait(timeout=60)
+        return call(U("risk"), "POST", f"/api/risk/pricing/exception/{pex.get('id')}/decision",
+                    {"approve": True, "comment": f"G1 race {approvers[i]}"}, actor=approvers[i])
+
+    res = parallel(2, decide_concession)
+    won = [approvers[i] for i, (s, _) in enumerate(res) if s == 200]
+    lost = [b for s, b in res if s == 409]
+    ev = pg.rows("select actor from risk.audit_events where event_type in ('PRICING_EXCEPTION_APPROVED', "
+                 f"'PRICING_EXCEPTION_L1_APPROVED', 'PRICING_EXCEPTION_REJECTED') and ((subject_type = 'Application' "
+                 f"and subject_id = '{cref}') or (subject_type = 'PricingException' and subject_id = '{pex.get('id')}'))")
+    rowc = pg.rows(f"select status, approverl1 from risk.pricing_exceptions where id = {pex.get('id') or 0}")
+    check(f"2 approvers deciding one concession at once: exactly one 200 ({won}) and one 409, never a 5xx",
+          len(won) == 1 and len(lost) == 1, f"{[(s, msg(b)) for s, b in res]}")
+    check("the loser got the SQLite-identical refusal 'Pricing exception already APPROVED' (it waited, then read the "
+          "winner's decision)", bool(lost) and "already APPROVED" in (msg(lost[0]) or ""),
+          str([msg(b) for b in lost]))
+    check(f"exactly ONE decision audit event, by the winner ({[r[0] for r in ev]})",
+          len(ev) == 1 and bool(won) and ev[0][0] == won[0], f"events={ev} won={won}")
+    check(f"the concession holds the winner's decision ({rowc})",
+          len(rowc) == 1 and bool(won) and rowc[0][0] == "APPROVED" and rowc[0][1] == won[0], f"{rowc} won={won}")
 
     # 4h two decision-service instances on one schema
     port_b = H.free_port()

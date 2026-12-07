@@ -66,6 +66,14 @@ public class PricingExceptionService {
      */
     private final com.helix.common.workflow.TaskClient taskClient;
 
+    /** G1: the database lock behind the concession decision's check-then-act on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public PricingExceptionService(PricingExceptionRepository exceptions, PricingResultRepository pricingResults,
                                    RiskService risk, ConfigClient config, OriginationClient origination,
                                    FtpService ftpService, AuditService audit,
@@ -191,6 +199,10 @@ public class PricingExceptionService {
 
     @Transactional
     public PricingException decide(Long id, boolean approve, String comment, String actor) {
+        // G1: two eligible approvers deciding the same concession at once serialise — the second waits, then reads
+        // the first one's decision, and the status switch below refuses it or moves on exactly as it would in turn.
+        // FIRST statement, before the read: a read before the lock returns an already-managed, stale row.
+        keyedLock.lock("pricing-exception-decision", id);
         PricingException pe = exceptions.findById(id)
                 .orElseThrow(() -> ApiException.notFound("No pricing exception: " + id));
         pe.setDecisionComment(comment);
