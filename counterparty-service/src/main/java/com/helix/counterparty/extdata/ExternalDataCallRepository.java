@@ -14,6 +14,15 @@ public interface ExternalDataCallRepository extends JpaRepository<ExternalDataCa
             + " and c.metered = true")
     long meteredCalls(@Param("provider") String providerCode, @Param("period") String periodKey);
 
+    /**
+     * The quota's count: the metered calls of the period PLUS the calls reserved for it and still in flight (outcome
+     * {@code IN_FLIGHT}). Read under the quota lock in the same transaction that inserts the next reservation, so N
+     * concurrent calls at the limit cannot overshoot it. A reservation whose call ends un-metered stops counting.
+     */
+    @Query("select count(c) from ExternalDataCall c where c.providerCode = :provider and c.periodKey = :period"
+            + " and (c.metered = true or c.outcome = 'IN_FLIGHT')")
+    long reservedOrMeteredCalls(@Param("provider") String providerCode, @Param("period") String periodKey);
+
     List<ExternalDataCall> findByChainUidOrderByAttemptNoAsc(String chainUid);
 
     List<ExternalDataCall> findTop200ByOrderByIdDesc();

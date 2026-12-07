@@ -23,7 +23,8 @@ baseUrl http://127.0.0.1:<port>/alpha and path /v1/mca is reached at POST /alpha
                                     eicar       FOUND, with the EICAR anti-virus test string in a text field
                                   Every answer carries providerReference "<DOMAIN>-<subject>-v<version>" (version 1
                                   unless set), so re-asking the same version is the same record (an idempotent replay).
-    POST /__mode                  {prefix, mode?, version?}  set a prefix's mode / record version
+    POST /__mode                  {prefix, mode?, version?, delay?}  set a prefix's mode / record version / an
+                                  answer delay in seconds (any mode; 0 clears it) — lets a suite hold calls in flight
     GET  /__hits[?prefix=]        every request received: {prefix, domain, path, sha256 of the exact bytes, body}
     POST /__reset                 forget modes and hits
     GET  /health
@@ -180,6 +181,7 @@ class Stub:
         self.lock = threading.Lock()
         self.modes = {}
         self.versions = {}
+        self.delays = {}
         self.records = []
         stub = self
 
@@ -218,6 +220,8 @@ class Stub:
                             stub.modes[req["prefix"]] = req["mode"]
                         if "version" in req:
                             stub.versions[req["prefix"]] = int(req["version"])
+                        if "delay" in req:
+                            stub.delays[req["prefix"]] = float(req["delay"])
                     return self._send(200, {"ok": True})
                 if self.path.startswith("/__reset"):
                     stub.reset()
@@ -236,6 +240,9 @@ class Stub:
                                          "sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body), "body": req})
                     mode = stub.modes.get(prefix, "ok")
                     version = stub.versions.get(prefix, 1)
+                    delay = stub.delays.get(prefix, 0.0)
+                if delay > 0:
+                    time.sleep(delay)
                 if mode == "down":
                     return self._send(503, {"message": "provider maintenance window (contract stub)"})
                 if mode == "reject":
@@ -270,12 +277,14 @@ class Stub:
     def base(self):
         return f"http://{self.host}:{self.port}"
 
-    def set(self, prefix, mode=None, version=None):
+    def set(self, prefix, mode=None, version=None, delay=None):
         with self.lock:
             if mode is not None:
                 self.modes[prefix] = mode
             if version is not None:
                 self.versions[prefix] = int(version)
+            if delay is not None:
+                self.delays[prefix] = float(delay)
 
     def hits(self, prefix=None, domain=None):
         with self.lock:
@@ -286,6 +295,7 @@ class Stub:
         with self.lock:
             self.modes.clear()
             self.versions.clear()
+            self.delays.clear()
             self.records.clear()
 
     def stop(self):

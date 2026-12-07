@@ -50,6 +50,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _ai_safety_harness as H  # noqa: E402
@@ -516,6 +517,51 @@ def run(stack, stub):
     check("...and the freshness monitor lists origination's records too", any(r.get("service") == "origination-service"
                                                                                and r.get("domain") == "GSTN" for r in fr.get("records") or [])
           and (fr.get("origination") or {}).get("state") == "READ", json.dumps(fr.get("origination")))
+
+    print("\n-- 5b. the quota is strict under concurrency: each call is reserved before any byte leaves --")
+    race_cps = [make_cp(stack, f"Hub Race {i} Industries Pvt Ltd") for i in range(8)]
+    hub.put_provider("RATING_RACE", "RATING", "ratingrace", quota=3, period="DAY", cost=10.0)
+    stub.set("ratingrace", delay=1.5)   # hold every answer in flight while the others reserve
+    sent_before = len(stub.hits("ratingrace"))
+
+    def race_fetch(c):
+        return hub.fetch(c["id"], "RATING", {"providerCode": "RATING_RACE", "force": True})
+
+    with ThreadPoolExecutor(max_workers=len(race_cps)) as pool:
+        race = list(pool.map(race_fetch, race_cps))
+    stub.set("ratingrace", delay=0)
+    ok = [b for s_, b in race if s_ == 200]
+    refused = [b for s_, b in race if s_ == 409 and "EXTERNAL_DATA_QUOTA_EXHAUSTED" in msg(b)]
+    check("8 concurrent calls against a quota of 3: exactly 3 succeed, the other 5 are 409 EXTERNAL_DATA_QUOTA_EXHAUSTED",
+          len(ok) == 3 and len(refused) == 5, json.dumps([(s_, (b or {}).get("outcome") or msg(b)[:80]) for s_, b in race])[:600])
+    check("...and the provider received exactly 3 requests (nothing was sent for a refused call)",
+          len(stub.hits("ratingrace")) - sent_before == 3, f"{len(stub.hits('ratingrace')) - sent_before}")
+    rc = hub.calls(providerCode="RATING_RACE")
+    metered = [c for c in rc if c.get("metered")]
+    check("the call log for the period holds exactly 3 metered calls, 5 QUOTA_EXHAUSTED refusals and nothing left IN_FLIGHT",
+          len(metered) == 3 and sum(1 for c in rc if c.get("outcome") == "QUOTA_EXHAUSTED") == 5
+          and not any(c.get("outcome") == "IN_FLIGHT" for c in rc),
+          json.dumps([(c.get("outcome"), c.get("metered"), c.get("quotaUsedBefore")) for c in rc]))
+    check("...each metered call reserved its own slot (quota used before: 0, 1, 2)",
+          sorted(c.get("quotaUsedBefore") for c in metered) == [0, 1, 2], json.dumps([c.get("quotaUsedBefore") for c in metered]))
+    us = H.call(cp_url, "GET", f"{XD}/usage")[1] or {}
+    u = {x["providerCode"]: x for x in us.get("providers", [])}.get("RATING_RACE", {})
+    check("usage: 3 metered of a limit of 3, exhausted", u.get("meteredCalls") == 3 and u.get("limit") == 3
+          and u.get("exhausted") is True, json.dumps(u))
+    stub.set("ratingrace", mode="down")
+    s, b = hub.fetch(race_cps[0]["id"], "RATING", {"providerCode": "RATING_RACE", "force": True})
+    check("...still past quota: the next call is refused before any byte leaves", s == 409
+          and "EXTERNAL_DATA_QUOTA_EXHAUSTED" in msg(b), f"{s} {b}")
+    hub.put_provider("RATING_FREE", "RATING", "ratingfree", quota=1, period="DAY", cost=10.0)
+    stub.set("ratingfree", mode="down")
+    s, b = hub.fetch(race_cps[0]["id"], "RATING", {"providerCode": "RATING_FREE", "force": True})
+    stub.set("ratingfree", mode="ok")
+    s2, b2 = hub.fetch(race_cps[0]["id"], "RATING", {"providerCode": "RATING_FREE", "force": True})
+    fc = hub.calls(providerCode="RATING_FREE")
+    check("a reserved call that ends UNAVAILABLE gives its slot back (unmetered, as before): a quota of 1 still lands one",
+          s2 == 200 and sum(1 for c in fc if c.get("metered")) == 1
+          and any(c.get("outcome") == "UNAVAILABLE" and not c.get("metered") for c in fc),
+          f"{s} {b2 if s2 != 200 else ''} {json.dumps([(c.get('outcome'), c.get('metered')) for c in fc])}")
 
     print("\n-- 10. the registry unreadable: nothing is sent --")
     n = len(stub.hits())

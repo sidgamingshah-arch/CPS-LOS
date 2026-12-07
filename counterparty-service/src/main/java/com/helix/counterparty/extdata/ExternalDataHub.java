@@ -272,103 +272,30 @@ public class ExternalDataHub {
                 attempts.add(a.view());
                 continue;
             }
-            // ---- quota: past it, the chain stops (the remedy is a named person's override)
+            // ---- quota: past it, the chain stops (the remedy is a named person's override). The call is RESERVED
+            // before any byte leaves: in ONE short transaction the quota lock first (G1; a no-op on SQLite, where the
+            // single writer serialises it), then the count of metered + in-flight calls, then either the refusal row
+            // or this call's IN_FLIGHT row. N concurrent calls at the limit therefore cannot overshoot it. The provider
+            // is called outside any transaction and the same row is then updated with the outcome; an outcome that is
+            // not metered (unavailable, rejected, invalid) stops counting, exactly as before.
             String period = ExternalData.periodKey(p.quotaPeriod(), Instant.now());
-            long used = calls.meteredCalls(code, period);
-            int extra = overrides.findByProviderCodeAndPeriodKey(code, period).stream()
-                    .mapToInt(ExternalDataQuotaOverride::getExtraCalls).sum();
-            int base = p.quotaCalls() == null ? 0 : p.quotaCalls();
-            int limit = base + extra;
-            a.row.setPeriodKey(period);
-            a.row.setQuotaLimit(limit);
-            a.row.setQuotaUsedBefore((int) used);
-            if (used >= limit) {
-                String msg = "provider " + code + " has used " + used + " of its " + limit + " call(s) for " + period
-                        + (extra > 0 ? " (" + base + " governed + " + extra + " granted)" : "")
-                        + "; a person holding external-data-quota-override may grant more, with a reason";
-                refuse(a, "QUOTA_EXHAUSTED", msg);
-                attempts.add(a.view());
-                throw ApiException.conflict("EXTERNAL_DATA_QUOTA_EXHAUSTED: " + msg + "; nothing was sent");
-            }
-            a.row.setOverBaseQuota(used >= base);
-            // ---- the call
             String requestId = UUID.randomUUID().toString();
             byte[] body = requestBody(requestId, domain, p, subject);
-            a.row.setRequestSha256(sha256(body));
-            a.row.setProviderHost(p.host());
-            long t0 = System.nanoTime();
-            ExternalDataHttp.Answer ans;
-            try {
-                ans = http.post(endpoint, body, p.timeoutMs(), requestId);
-            } catch (Exception e) {
-                if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-                a.row.setDurationMs((System.nanoTime() - t0) / 1_000_000);
-                unavailable(a, "provider " + code + " did not answer: " + UpstreamErrors.reason(e));
+            String quotaRefusal = tx.execute(s -> reserve(a, p, code, period, body));
+            if (quotaRefusal != null) {
                 attempts.add(a.view());
-                anyReached = true;
-                continue;
+                throw ApiException.conflict("EXTERNAL_DATA_QUOTA_EXHAUSTED: " + quotaRefusal + "; nothing was sent");
             }
-            a.row.setDurationMs((System.nanoTime() - t0) / 1_000_000);
-            a.row.setHttpStatus(ans.status());
-            a.row.setResponseBytes(ans.body().length);
-            a.row.setResponseSha256(sha256(ans.body()));
+            Map<String, Object> finished;
+            try {
+                finished = callReserved(a, p, cp, domain, code, endpoint, requestId, body, land, n, chain, attempts);
+            } catch (RuntimeException | Error e) {
+                releaseIfUnfinished(a);
+                throw e;
+            }
             anyReached = true;
-            if (ans.status() >= 500) {
-                unavailable(a, "provider " + code + " answered " + ans.status() + reasonOf(ans));
-                attempts.add(a.view());
-                continue;
-            }
-            if (ans.status() != 200) {
-                a.row.setOutcome("REJECTED");
-                a.row.setMessage(cut("provider " + code + " refused the request: " + ans.status() + reasonOf(ans), 1000));
-                save(a);
-                attempts.add(a.view());
-                return notStated(chain, cp, domain, "REJECTED_BY_PROVIDER", a.row.getMessage(), attempts);
-            }
-            // ---- a 200: metered whatever it carries, and its exact bytes kept as evidence (E1 scans them) BEFORE
-            // anything reads them — a quarantined answer is never parsed, mapped or landed
-            a.row.setMetered(true);
-            a.row.setUnitCost(p.unitCost());
-            a.row.setCurrency(p.currency());
-            String quarantined = tx.execute(s -> storeEvidence(a, p, cp, domain, ans.body()));
-            if (quarantined != null) {
-                attempts.add(a.view());
-                return notStated(chain, cp, domain, "EVIDENCE_QUARANTINED", a.row.getMessage(), attempts);
-            }
-            Map<String, Object> raw;
-            Landing landing;
-            ExternalData.DomainConnector connector = land ? CounterpartyDomainConnectors.forDomain(domain) : null;
-            try {
-                raw = json.readValue(ans.body(), MAP);
-                if (connector != null) {
-                    landing = connector.map(raw, Ingestion.Provenance.of(domain.source(), code,
-                            String.valueOf(raw.get("providerReference")), p.contractVersion()));
-                } else {
-                    // origination-service lands it; the same shared connector runs here first, so an answer it could
-                    // not use falls back to the next provider instead of being handed over
-                    landing = null;
-                    com.helix.common.ingest.FinancialDataConnectors.forDomain(domain).map(raw, Ingestion.Provenance.of(
-                            domain.source(), code, String.valueOf(raw.get("providerReference")), p.contractVersion()));
-                }
-            } catch (ExternalData.InvalidResponse e) {
-                invalid(a, "provider " + code + " answered a response the " + domain.name() + " connector cannot use: "
-                        + e.getMessage());
-                attempts.add(a.view());
-                continue;
-            } catch (Exception e) {
-                invalid(a, "provider " + code + " answered a body that is not readable JSON");
-                attempts.add(a.view());
-                continue;
-            }
-            final Map<String, Object> rawFinal = raw;
-            final Landing landingFinal = landing;
-            final int attemptNo = n;
-            Map<String, Object> out = tx.execute(s -> landOrHandOver(a, p, cp, domain, rawFinal, landingFinal, land,
-                    attemptNo > 1));
-            attempts.add(a.view());
-            out.put("attempts", attempts);
-            out.put("chainUid", chain);
-            return out;
+            if (finished == CONTINUE_CHAIN) continue;
+            return finished;
         }
         // ---- nothing answered
         if (!anyReached) {
@@ -383,6 +310,136 @@ public class ExternalDataHub {
                 domain.label() + " NOT STATED: " + reason, ExternalData.Fields.compact("domain", domain.name(),
                         "chainUid", chain, "requestedBy", who, "attempts", attempts.size())));
         return notStated(chain, cp, domain, "SOURCE_UNAVAILABLE", reason, attempts);
+    }
+
+    /** Sentinel from {@link #callReserved}: the attempt ended un-metered and the chain tries the next provider. */
+    private static final Map<String, Object> CONTINUE_CHAIN = java.util.Collections.unmodifiableMap(new LinkedHashMap<>());
+
+    /**
+     * The reservation (runs inside ONE transaction): the quota lock as its first statement, the count of metered +
+     * in-flight calls, then the QUOTA_EXHAUSTED refusal row + its audit (returns the message) or this call's IN_FLIGHT
+     * row (returns null).
+     */
+    private String reserve(Attempt a, ExternalDataRegistry.Provider p, String code, String period, byte[] body) {
+        keyedLock.lock("external-data-quota", code + "|" + period);
+        long used = calls.reservedOrMeteredCalls(code, period);
+        int extra = overrides.findByProviderCodeAndPeriodKey(code, period).stream()
+                .mapToInt(ExternalDataQuotaOverride::getExtraCalls).sum();
+        int base = p.quotaCalls() == null ? 0 : p.quotaCalls();
+        int limit = base + extra;
+        a.row.setPeriodKey(period);
+        a.row.setQuotaLimit(limit);
+        a.row.setQuotaUsedBefore((int) used);
+        if (used >= limit) {
+            String msg = "provider " + code + " has used " + used + " of its " + limit + " call(s) for " + period
+                    + (extra > 0 ? " (" + base + " governed + " + extra + " granted)" : "")
+                    + "; a person holding external-data-quota-override may grant more, with a reason";
+            refuse(a, "QUOTA_EXHAUSTED", msg);
+            return msg;
+        }
+        a.row.setOverBaseQuota(used >= base);
+        a.row.setRequestSha256(sha256(body));
+        a.row.setProviderHost(p.host());
+        a.row.setOutcome("IN_FLIGHT");
+        a.row.setId(calls.save(a.row).getId());
+        return null;
+    }
+
+    /**
+     * An attempt that failed unexpectedly (an exception before its outcome was recorded) gives its reservation back, so
+     * the call log and the quota stand as they did before reservations existed: such an attempt left no row then.
+     */
+    private void releaseIfUnfinished(Attempt a) {
+        Long id = a.row.getId();
+        if (id == null) return;
+        try {
+            tx.executeWithoutResult(s -> calls.findById(id).ifPresent(r -> {
+                if ("IN_FLIGHT".equals(r.getOutcome())) calls.delete(r);
+            }));
+        } catch (RuntimeException e) {
+            log.warn("external data call {} could not release its IN_FLIGHT reservation: {}", a.row.getCallUid(),
+                    e.toString());
+        }
+    }
+
+    /**
+     * The provider call of a reserved attempt, OUTSIDE any transaction; the reserved row is then updated with the
+     * outcome. Returns {@link #CONTINUE_CHAIN} when the next provider in the governed order should be tried.
+     */
+    private Map<String, Object> callReserved(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Domain domain,
+                                             String code, String endpoint, String requestId, byte[] body, boolean land,
+                                             int n, String chain, List<Map<String, Object>> attempts) {
+        long t0 = System.nanoTime();
+        ExternalDataHttp.Answer ans;
+        try {
+            ans = http.post(endpoint, body, p.timeoutMs(), requestId);
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            a.row.setDurationMs((System.nanoTime() - t0) / 1_000_000);
+            unavailable(a, "provider " + code + " did not answer: " + UpstreamErrors.reason(e));
+            attempts.add(a.view());
+            return CONTINUE_CHAIN;
+        }
+        a.row.setDurationMs((System.nanoTime() - t0) / 1_000_000);
+        a.row.setHttpStatus(ans.status());
+        a.row.setResponseBytes(ans.body().length);
+        a.row.setResponseSha256(sha256(ans.body()));
+        if (ans.status() >= 500) {
+            unavailable(a, "provider " + code + " answered " + ans.status() + reasonOf(ans));
+            attempts.add(a.view());
+            return CONTINUE_CHAIN;
+        }
+        if (ans.status() != 200) {
+            a.row.setOutcome("REJECTED");
+            a.row.setMessage(cut("provider " + code + " refused the request: " + ans.status() + reasonOf(ans), 1000));
+            save(a);
+            attempts.add(a.view());
+            return notStated(chain, cp, domain, "REJECTED_BY_PROVIDER", a.row.getMessage(), attempts);
+        }
+        // ---- a 200: metered whatever it carries, and its exact bytes kept as evidence (E1 scans them) BEFORE
+        // anything reads them — a quarantined answer is never parsed, mapped or landed
+        a.row.setMetered(true);
+        a.row.setUnitCost(p.unitCost());
+        a.row.setCurrency(p.currency());
+        String quarantined = tx.execute(s -> storeEvidence(a, p, cp, domain, ans.body()));
+        if (quarantined != null) {
+            attempts.add(a.view());
+            return notStated(chain, cp, domain, "EVIDENCE_QUARANTINED", a.row.getMessage(), attempts);
+        }
+        Map<String, Object> raw;
+        Landing landing;
+        ExternalData.DomainConnector connector = land ? CounterpartyDomainConnectors.forDomain(domain) : null;
+        try {
+            raw = json.readValue(ans.body(), MAP);
+            if (connector != null) {
+                landing = connector.map(raw, Ingestion.Provenance.of(domain.source(), code,
+                        String.valueOf(raw.get("providerReference")), p.contractVersion()));
+            } else {
+                // origination-service lands it; the same shared connector runs here first, so an answer it could
+                // not use falls back to the next provider instead of being handed over
+                landing = null;
+                com.helix.common.ingest.FinancialDataConnectors.forDomain(domain).map(raw, Ingestion.Provenance.of(
+                        domain.source(), code, String.valueOf(raw.get("providerReference")), p.contractVersion()));
+            }
+        } catch (ExternalData.InvalidResponse e) {
+            invalid(a, "provider " + code + " answered a response the " + domain.name() + " connector cannot use: "
+                    + e.getMessage());
+            attempts.add(a.view());
+            return CONTINUE_CHAIN;
+        } catch (Exception e) {
+            invalid(a, "provider " + code + " answered a body that is not readable JSON");
+            attempts.add(a.view());
+            return CONTINUE_CHAIN;
+        }
+        final Map<String, Object> rawFinal = raw;
+        final Landing landingFinal = landing;
+        final int attemptNo = n;
+        Map<String, Object> out = tx.execute(s -> landOrHandOver(a, p, cp, domain, rawFinal, landingFinal, land,
+                attemptNo > 1));
+        attempts.add(a.view());
+        out.put("attempts", attempts);
+        out.put("chainUid", chain);
+        return out;
     }
 
     /**
