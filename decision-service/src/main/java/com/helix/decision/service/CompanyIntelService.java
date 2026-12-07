@@ -71,6 +71,14 @@ public class CompanyIntelService {
     private final ObjectMapper json;
     private final TransactionTemplate tx;
 
+    /** G1: the database lock behind the review gate on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public CompanyIntelService(IntelReadClient reads, AiCamClient aicam, AiCamProperties aicamProps,
                                PfMilestoneRepository milestones, DecisionMemoryService memory,
                                CompanyIntelNarrativeRepository narratives, ActorDirectory roles, PersonGate persons,
@@ -980,6 +988,8 @@ public class CompanyIntelService {
         if (!d.equals("CONFIRM") && !d.equals("REJECT")) throw ApiException.badRequest("decision must be CONFIRM or REJECT");
         if (d.equals("REJECT") && (note == null || note.isBlank())) throw ApiException.badRequest("a reason is required to reject");
         return tx.execute(st -> {
+            // G1: two reviewers deciding the same DRAFT at once — the second waits, then reads the first's decision (409).
+            keyedLock.lock("company-intel-narrative", id);
             CompanyIntelNarrative n = narratives.findById(id).orElseThrow(() -> ApiException.notFound("No company narrative " + id));
             if (!"DRAFT".equals(n.getStatus())) throw ApiException.conflict("Company narrative " + id + " is already " + n.getStatus());
             if (DecisionMemoryScope.same(actor, n.getRequestedBy())) {

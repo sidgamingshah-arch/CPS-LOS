@@ -50,6 +50,14 @@ public class CollectionsService {
     private final ActorDirectory roles;
     private final AuditService audit;
 
+    /** G1: the database lock behind this service's status transitions on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public CollectionsService(CollectionsCaseRepository repo, FacilityAmendmentService amendments,
                               RepaymentService repayments, DoaRouter doaRouter,
                               UpstreamClient upstream, LimitClient limits,
@@ -175,6 +183,7 @@ public class CollectionsService {
 
     @Transactional
     public CollectionsCase updateDpd(Long id, int dpd, double overdueAmount, String note, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_UPDATE);
         CollectionsCase c = get(id);
         if (!"OPEN".equals(c.getStatus()) && !"LEGAL".equals(c.getStatus())) {
@@ -197,6 +206,7 @@ public class CollectionsService {
 
     @Transactional
     public CollectionsCase assignTo(Long id, String assignee, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_UPDATE);
         CollectionsCase c = get(id);
         c.setAssignedTo(assignee);
@@ -209,6 +219,7 @@ public class CollectionsService {
 
     @Transactional
     public CollectionsCase cure(Long id, String note, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_CURE);
         CollectionsCase c = get(id);
         if (!"OPEN".equals(c.getStatus())) {
@@ -242,6 +253,7 @@ public class CollectionsService {
     @Transactional
     public FacilityAmendment proposeRestructure(Long id, Double newAmount, Integer newTenorMonths,
                                                 String reason, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         CollectionsCase c = get(id);
         if (!"OPEN".equals(c.getStatus())) {
             throw ApiException.conflict("Case is " + c.getStatus() + " — restructure needs an OPEN case");
@@ -270,6 +282,7 @@ public class CollectionsService {
      */
     @Transactional
     public CollectionsCase markRestructured(Long id, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_UPDATE);
         CollectionsCase c = get(id);
         if (c.getRestructureAmendmentId() == null) {
@@ -293,6 +306,7 @@ public class CollectionsService {
 
     @Transactional
     public CollectionsCase initiateLegal(Long id, String legalRef, String note, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_LEGAL);
         CollectionsCase c = get(id);
         if (!"OPEN".equals(c.getStatus())) {
@@ -330,6 +344,7 @@ public class CollectionsService {
 
     @Transactional
     public WriteOffProposal proposeWriteOff(Long id, double amount, String reason, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_WRITEOFF_PROPOSE);
         CollectionsCase c = get(id);
         if (!"OPEN".equals(c.getStatus()) && !"LEGAL".equals(c.getStatus())) {
@@ -364,6 +379,7 @@ public class CollectionsService {
 
     @Transactional
     public CollectionsCase decideWriteOff(Long id, boolean approve, String comment, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         CollectionsCase c = get(id);
         if (c.getWriteOffAmount() == null || c.getWriteOffAuthority() == null) {
             throw ApiException.conflict("No write-off proposed on case " + id);

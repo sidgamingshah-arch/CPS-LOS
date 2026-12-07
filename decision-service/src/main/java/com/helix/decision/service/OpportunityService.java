@@ -519,6 +519,9 @@ public class OpportunityService {
         Policy policy = policy();
         Map<String, Object> snapshot = score(cp, policy, reads.get(Upstream.PORTFOLIO, "/api/portfolio/ews/watchlist"));
         return tx.execute(st -> {
+            // G1: two people recording on the same opportunity at once append in turn, as sequential calls do (the
+            // latest row is the action of record); the lock keeps the id order and the acted-at order the same.
+            keyedLock.lock("opportunity", MemoryText.text(cp, "reference") + "|" + type);
             OpportunityAction a = new OpportunityAction();
             a.setCounterpartyRef(MemoryText.text(cp, "reference"));
             a.setCounterpartyName(MemoryText.text(cp, "legalName"));
@@ -580,6 +583,8 @@ public class OpportunityService {
                     + "opportunity was taken (" + a.getActedAt() + ")");
         }
         return tx.execute(st -> {
+            // G1: two conversions of the same TAKEN action at once — the second waits, then reads CONVERTED (409).
+            keyedLock.lock("opportunity-action", id);
             OpportunityAction cur = actions.findById(id).orElseThrow();
             if (!OpportunityAction.TAKEN.equals(cur.getStatus())) throw ApiException.conflict("Opportunity action " + id + " is " + cur.getStatus());
             cur.setStatus(OpportunityAction.CONVERTED);
@@ -843,6 +848,8 @@ public class OpportunityService {
         if (!approve && (note == null || note.isBlank())) throw ApiException.badRequest("a reason is required to reject a lead");
         Policy policy = policy();
         return tx.execute(st -> {
+            // G1: two approvers deciding the same PROPOSED lead at once — the second waits, then reads the first (409).
+            keyedLock.lock("value-chain-lead-decision", id);
             ValueChainLead l = leads.findById(id).orElseThrow(() -> ApiException.notFound("No value-chain lead " + id));
             if (!ValueChainLead.PROPOSED.equals(l.getStatus())) throw ApiException.conflict("Lead " + id + " is already " + l.getStatus());
             if (DecisionMemoryScope.same(actor, l.getProposedBy())) {

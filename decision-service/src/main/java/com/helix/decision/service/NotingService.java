@@ -53,6 +53,14 @@ public class NotingService {
      */
     private final com.helix.common.workflow.TaskClient taskClient;
 
+    /** G1: the database lock behind this service's status transitions on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public NotingService(NotingRepository notings, UpstreamClient upstream, DoaRouter router,
                          ActorDirectory roles, AuditService audit,
                          @Autowired(required = false) com.helix.common.workflow.TaskClient taskClient) {
@@ -114,6 +122,7 @@ public class NotingService {
     /** DRAFT → PENDING_APPROVAL. Resolves routing from the NOTING_TYPE master (config-as-data). */
     @Transactional
     public Noting submit(String ref, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.DRAFT) {
             throw ApiException.conflict("Only a DRAFT noting can be submitted (is " + n.getStatus() + ")");
@@ -165,6 +174,7 @@ public class NotingService {
     /** PENDING_APPROVAL → APPROVED, or → PENDING_CAD when the type requires CAD authorisation. */
     @Transactional
     public Noting approve(String ref, String note, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.PENDING_APPROVAL) {
             throw ApiException.conflict("Only a PENDING_APPROVAL noting can be approved (is " + n.getStatus() + ")");
@@ -202,6 +212,7 @@ public class NotingService {
     /** PENDING_CAD → AUTHORIZED. Actor must hold a CAD authority role. */
     @Transactional
     public Noting cadAuthorize(String ref, String note, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.PENDING_CAD) {
             throw ApiException.conflict("Only a PENDING_CAD noting can be authorised (is " + n.getStatus() + ")");
@@ -228,6 +239,7 @@ public class NotingService {
     /** PENDING_APPROVAL | PENDING_CAD → REJECTED (reason mandatory). */
     @Transactional
     public Noting reject(String ref, String reason, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.PENDING_APPROVAL && n.getStatus() != Status.PENDING_CAD) {
             throw ApiException.conflict("Only a pending noting can be rejected (is " + n.getStatus() + ")");
@@ -253,6 +265,7 @@ public class NotingService {
     /** APPROVED | AUTHORIZED → REVERSED (reason mandatory; reverser role-gated). */
     @Transactional
     public Noting reverse(String ref, String reason, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.APPROVED && n.getStatus() != Status.AUTHORIZED) {
             throw ApiException.conflict("Only an APPROVED or AUTHORIZED noting can be reversed (is " + n.getStatus() + ")");
@@ -278,6 +291,7 @@ public class NotingService {
     /** DRAFT | PENDING_APPROVAL → WITHDRAWN. Raiser only. */
     @Transactional
     public Noting withdraw(String ref, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.DRAFT && n.getStatus() != Status.PENDING_APPROVAL) {
             throw ApiException.conflict("Only a pre-approval noting can be withdrawn (is " + n.getStatus() + ")");
