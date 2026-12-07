@@ -818,6 +818,9 @@ public class CadService {
     @Transactional
     public Deviation decideDeviation(Long devId, boolean approve, String comment, String actor) {
         requireNamedActor(actor, "decide a CAD deviation");
+        // G1: two eligible approvers deciding one deviation at once are serialised BEFORE the first read,
+        // so the second re-reads the first one's decision (its level moved, or it is decided -> 409).
+        keyedLock.lock("cad-deviation", devId);
         Deviation d = deviations.findById(devId).orElseThrow(() -> ApiException.notFound("No deviation: " + devId));
         if (actor.equalsIgnoreCase(d.getRaisedBy())) {
             throw ApiException.forbiddenAutonomy("Approver cannot be the raiser (segregation of duties)");

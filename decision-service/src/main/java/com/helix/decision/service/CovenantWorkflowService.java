@@ -46,6 +46,14 @@ public class CovenantWorkflowService {
      */
     private static final String NOT_TESTABLE = "NOT_TESTABLE";
 
+    /** G1: the row lock behind this service's human decision gates on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private final CovenantScheduleRepository schedules;
     private final CovenantActionRepository actions;
     private final CovenantRepository covenants;
@@ -284,6 +292,8 @@ public class CovenantWorkflowService {
 
     @Transactional
     public CovenantAction decide(Long actionId, boolean approve, String comment, String actor) {
+        // G1: lock BEFORE the first read, so a second concurrent decider re-reads a decided action (409).
+        keyedLock.lock("covenant-action", actionId);
         CovenantAction a = actions.findById(actionId)
                 .orElseThrow(() -> ApiException.notFound("No action: " + actionId));
         if (!"PENDING".equals(a.getStatus())) {

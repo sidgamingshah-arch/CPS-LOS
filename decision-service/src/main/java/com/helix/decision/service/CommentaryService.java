@@ -41,6 +41,14 @@ public class CommentaryService {
             "industry_outlook", "management_quality", "financial_commentary",
             "structure_commentary", "risk_commentary");
 
+    /** G1: the row lock behind this service's human decision gates on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private final ProposalCommentaryRepository repo;
     private final UpstreamClient upstream;
     private final AuditService audit;
@@ -349,6 +357,8 @@ public class CommentaryService {
 
     @Transactional
     public ProposalCommentary review(Long id, boolean approve, String note, String actor) {
+        // G1: lock BEFORE the first read, so a second concurrent reviewer re-reads a reviewed draft (409).
+        keyedLock.lock("proposal-commentary", id);
         ProposalCommentary c = get(id);
         refuseModuleRows(c);
         if (!"DRAFT".equals(c.getStatus())) {
@@ -372,6 +382,7 @@ public class CommentaryService {
 
     @Transactional
     public ProposalCommentary edit(Long id, String narrative, String actor) {
+        keyedLock.lock("proposal-commentary", id);   // G1: an edit never lands on a draft being reviewed
         ProposalCommentary c = get(id);
         if ("AICAM".equals(c.getSource())) {
             throw ApiException.conflict("AI CAM narrative is edited at /api/aicam/narratives/" + id + "/edit");

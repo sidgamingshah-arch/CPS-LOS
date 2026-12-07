@@ -58,6 +58,14 @@ public class DocGenService {
     /** Minimum withdrawal reason for a confirm-locked document; mirrors R9-G's supersede reason. */
     private static final int MIN_WITHDRAW_REASON = 10;
 
+    /** G1: the row lock behind this service's human decision gates on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private final GeneratedDocumentRepository docs;
     private final UpstreamClient upstream;
     private final AuditService audit;
@@ -456,6 +464,8 @@ public class DocGenService {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to confirm a document");
         }
+        // G1: lock BEFORE the first read, so a second concurrent confirmer re-reads a CONFIRMED document (409).
+        keyedLock.lock("generated-document", docId);
         GeneratedDocument d = get(docId);
         if (!"DRAFT".equals(d.getStatus())) {
             throw ApiException.conflict("Document is " + d.getStatus());
@@ -527,6 +537,7 @@ public class DocGenService {
             // and a blank actor also slides past every name-equality SoD check below.
             throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to withdraw a document");
         }
+        keyedLock.lock("generated-document", docId);   // G1: confirm / withdraw of one document never interleave
         GeneratedDocument d = get(docId);
         if ("WITHDRAWN".equals(d.getStatus())) {
             throw ApiException.conflict("Document " + docId + " is already WITHDRAWN"

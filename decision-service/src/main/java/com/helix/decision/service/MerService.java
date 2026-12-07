@@ -55,6 +55,14 @@ public class MerService {
     private static final List<String> ACTIVE = List.of(OPEN, SUBMITTED, OVERDUE, ESCALATED);
     private static final List<String> PENDING_DUE = List.of(OPEN, SUBMITTED);
 
+    /** G1: the row lock behind this service's human decision gates on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private final MerItemRepository items;
     private final CadCaseRepository cases;
     private final ChecklistItemRepository checklist;
@@ -279,6 +287,7 @@ public class MerService {
     /** Owner submits the document/evidence — fed to the DMS, item moves to SUBMITTED. */
     @Transactional
     public MerItem submit(Long id, String docRef, String comment, String actor) {
+        keyedLock.lock("mer-item", id);   // G1: submit / verify / waive of one item never interleave
         MerItem m = get(id);
         if (!ACTIVE.contains(m.getStatus())) {
             throw ApiException.conflict("Item is " + m.getStatus() + " — nothing to submit");
@@ -301,6 +310,8 @@ public class MerService {
     /** Verifier clears (approve) or returns (reject) a submitted item. SoD enforced. */
     @Transactional
     public MerItem verify(Long id, boolean approve, String comment, String actor) {
+        // G1: lock BEFORE the first read, so a second concurrent verifier re-reads the cleared item (409).
+        keyedLock.lock("mer-item", id);
         MerItem m = get(id);
         if (!SUBMITTED.equals(m.getStatus())) {
             throw ApiException.conflict("Only SUBMITTED items can be verified (is " + m.getStatus() + ")");
@@ -338,6 +349,8 @@ public class MerService {
     /** Documented waiver — closes the exception without a document. Verifier != owner. */
     @Transactional
     public MerItem waive(Long id, String reason, String actor) {
+        // G1: lock BEFORE the first read, so a second concurrent waiver re-reads the WAIVED item (409).
+        keyedLock.lock("mer-item", id);
         MerItem m = get(id);
         if (!ACTIVE.contains(m.getStatus())) {
             throw ApiException.conflict("Item is " + m.getStatus() + " — cannot waive");
