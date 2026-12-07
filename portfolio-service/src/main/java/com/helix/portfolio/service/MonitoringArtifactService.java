@@ -61,6 +61,14 @@ public class MonitoringArtifactService {
     private final QueryService queries;
     private final ObjectProvider<ActorDirectory> directory;
 
+    /** G1: serialises a transition's check-then-act on one artifact on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public MonitoringArtifactService(MonitoringArtifactRepository repo, MonitoringArtifactMasterClient masters,
                                      AuditService audit, QueryService queries,
                                      ObjectProvider<ActorDirectory> directory) {
@@ -111,6 +119,7 @@ public class MonitoringArtifactService {
 
     @Transactional
     public MonitoringArtifact updateSections(String ref, Map<String, Object> sectionUpdates, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         requireOwner(a, actor, "edit sections");
         if (a.getStatus() != MonitoringArtifactStatus.DRAFT) {
@@ -128,6 +137,7 @@ public class MonitoringArtifactService {
 
     @Transactional
     public MonitoringArtifact submit(String ref, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         requireOwner(a, actor, "submit");
         if (a.getStatus() != MonitoringArtifactStatus.DRAFT) {
@@ -143,6 +153,7 @@ public class MonitoringArtifactService {
 
     @Transactional
     public MonitoringArtifact review(String ref, String notes, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         if (a.getStatus() != MonitoringArtifactStatus.SUBMITTED) {
             throw ApiException.conflict("Only a SUBMITTED artifact can be reviewed; " + ref + " is " + a.getStatus());
@@ -167,6 +178,7 @@ public class MonitoringArtifactService {
 
     @Transactional
     public MonitoringArtifact approve(String ref, String notes, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         if (a.getStatus() != MonitoringArtifactStatus.REVIEWED) {
             throw ApiException.conflict("Only a REVIEWED artifact can be approved; " + ref + " is " + a.getStatus());
@@ -189,6 +201,7 @@ public class MonitoringArtifactService {
 
     @Transactional
     public MonitoringArtifact authorize(String ref, String notes, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         if (!a.isRequiresAuthorize()) {
             throw ApiException.conflict("Artifact type " + a.getArtifactType() + " does not require authorisation");
@@ -220,6 +233,7 @@ public class MonitoringArtifactService {
      */
     @Transactional
     public MonitoringArtifact vendorRfq(String ref, String vendorId, String question, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         if (!a.isVendorRfq()) {
             throw ApiException.conflict("Artifact type " + a.getArtifactType() + " does not support a vendor RFQ");

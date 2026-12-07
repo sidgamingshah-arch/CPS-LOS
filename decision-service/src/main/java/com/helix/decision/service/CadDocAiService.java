@@ -76,6 +76,14 @@ public class CadDocAiService {
     private final AiGovernanceClient governance;
     private final LlmClient llm;
 
+    /** G1: serialises the check-then-act on one record on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public CadDocAiService(CadCaseRepository cases, ChecklistItemRepository items,
                            CadDocVerificationRepository verifications, UpstreamClient upstream,
                            AuditService audit, AiGovernanceClient governance, LlmClient llm) {
@@ -283,6 +291,7 @@ public class CadDocAiService {
 
     @Transactional
     public CadDocVerification decide(Long verificationId, boolean accept, String note, String actor) {
+        keyedLock.lock("cad-doc-verification", verificationId);   // G1: the second decider reads the first's status
         CadDocVerification v = verifications.findById(verificationId)
                 .orElseThrow(() -> ApiException.notFound("No doc verification: " + verificationId));
         if (!"DRAFT".equals(v.getStatus())) {

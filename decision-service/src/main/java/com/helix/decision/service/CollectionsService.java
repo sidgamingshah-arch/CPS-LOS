@@ -89,6 +89,7 @@ public class CollectionsService {
         // Only an active in-flight case (OPEN, LEGAL) blocks a fresh open — a
         // RESTRUCTURED case is historical and a borrower can default again on the
         // restructured terms; CURED/WRITTEN_OFF/CLOSED are terminal.
+        keyedLock.lock("collections-facility", applicationReference + "|" + facilityRef);   // G1: one open case per facility
         var existing = repo.findFirstByApplicationReferenceAndFacilityRefAndStatusIn(
                 applicationReference, facilityRef,
                 List.of("OPEN", "LEGAL"));
@@ -135,6 +136,7 @@ public class CollectionsService {
             throw ApiException.notFound("No deal envelope/facility for " + applicationReference);
         }
         String facilityRef = env.facilities().get(0).reference();
+        keyedLock.lock("collections-facility", applicationReference + "|" + facilityRef);   // G1: one open case per facility
         var existing = repo.findFirstByApplicationReferenceAndFacilityRefAndStatusIn(
                 applicationReference, facilityRef, List.of("OPEN", "LEGAL"));
         if (existing.isPresent()) {

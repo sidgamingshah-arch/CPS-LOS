@@ -314,6 +314,7 @@ public class DocGenService {
 
     @Transactional
     public GeneratedDocument addClause(Long docId, AddClauseRequest req, String actor) {
+        keyedLock.lock("generated-document", docId);   // G1: a clause edit never lands on a document confirmed meanwhile
         GeneratedDocument d = mutable(docId);
         String clauseRef = req.clauseRef() == null ? req.tncRecordKey() : req.clauseRef();
         if (clauseRef == null || clauseRef.isBlank()) {
@@ -417,6 +418,7 @@ public class DocGenService {
 
     @Transactional
     public GeneratedDocument removeClause(Long docId, String clauseRef, String actor) {
+        keyedLock.lock("generated-document", docId);   // G1: a clause edit never lands on a document confirmed meanwhile
         GeneratedDocument d = mutable(docId);
         if (!d.getClauses().containsKey(clauseRef)) {
             throw ApiException.notFound("No clause '" + clauseRef + "' on document");
@@ -435,6 +437,7 @@ public class DocGenService {
     @Transactional
     @SuppressWarnings("unchecked")
     public GeneratedDocument editClause(Long docId, String clauseRef, String text, String actor) {
+        keyedLock.lock("generated-document", docId);   // G1: a clause edit never lands on a document confirmed meanwhile
         GeneratedDocument d = mutable(docId);
         Map<String, Object> row = (Map<String, Object>) d.getClauses().get(clauseRef);
         if (row == null) throw ApiException.notFound("No clause '" + clauseRef + "' on document");
