@@ -1,31 +1,41 @@
 package com.helix.limit.service;
 
 import com.helix.common.actor.ActorIdentity;
+import com.helix.common.db.KeyedLock;
 import com.helix.common.web.ApiException;
+import com.helix.limit.entity.FxDayAnchor;
+import com.helix.limit.entity.FxRateProposal;
+import com.helix.limit.entity.FxRateRecord;
+import com.helix.limit.repo.FxDayAnchorRepository;
+import com.helix.limit.repo.FxRateProposalRepository;
+import com.helix.limit.repo.FxRateRecordRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
  * Currency conversion to the platform base currency. In production rates come from
- * a CURRENCY master / bank internal feed (EOD); here a small in-memory table models
- * it. It is read by the limit revaluation pass AND by decision-service, which converts a
- * cross-currency deal into the deal currency at this table to decide which DoA tier the deal
- * reaches — so every write to it is governed.
+ * a CURRENCY master / bank internal feed (EOD); here a governed table models it, persisted
+ * ({@code fx_rates} / {@code fx_rate_proposals} / {@code fx_day_anchors}, G1) so every limit-service instance shares
+ * one table and a restart keeps it. There is NO read cache: every read goes to the table. It is read by the limit
+ * revaluation pass AND by decision-service, which converts a cross-currency deal into the deal currency at this table
+ * to decide which DoA tier the deal reaches — so every write to it is governed.
  *
  * <h2>Write rules</h2>
  * <ul>
@@ -43,11 +53,13 @@ import java.util.regex.Pattern;
  *       ({@link Method}) and the table version it was written at; {@link #snapshotVersion()} moves on
  *       every change, so a consumer can pin exactly which table it converted at.</li>
  * </ul>
- * Every mutation returns a {@link Change} that {@link #revert} undoes, so a caller whose audit write
- * rolls back can leave no unaudited rate behind.
+ * Every mutation is written in the caller's transaction, so a caller whose audit write rolls back leaves no
+ * unaudited rate behind (the database undoes both). Rate writes are serialised across instances by
+ * {@code KeyedLock("fx-table", "all")}; a proposal's decision by {@code KeyedLock("fx-proposal", id)}, taken as the
+ * transaction's first statement, with the status re-read under it.
  */
 @Component
-public class FxService {
+public class FxService implements CommandLineRunner {
 
     public static final String BASE = "INR";
 
@@ -114,36 +126,56 @@ public class FxService {
     }
 
     /**
-     * What one mutation changed, so it can be undone. Rate fields are null for a proposal-only change;
-     * proposal fields are null for a direct refresh.
+     * What one mutation changed. Rate fields are null for a proposal-only change; proposal fields are null for a
+     * direct refresh.
      */
     public record Change(String currency, RateEntry before, Anchor anchorBefore, RateEntry after,
                          Proposal proposalBefore, Proposal proposalAfter, long snapshotVersion) {
     }
 
-    private final Map<String, Double> rates = new ConcurrentHashMap<>();
-    private final Map<String, RateEntry> entries = new ConcurrentHashMap<>();
-    private final Map<String, Anchor> anchors = new HashMap<>();
-    private final Map<String, Proposal> proposals = new LinkedHashMap<>();
+    private final FxRateRecordRepository rateRows;
+    private final FxRateProposalRepository proposalRows;
+    private final FxDayAnchorRepository anchorRows;
     private final double dailyBand;
     private final Clock clock;
-    private volatile long version = 1;
+    /** G1: the database lock behind the FX writes on PostgreSQL (a no-op on SQLite). */
+    private KeyedLock keyedLock;
 
-    public FxService(@Value("${helix.limit.fx.daily-band:0.10}") double dailyBand) {
+    public FxService(@Value("${helix.limit.fx.daily-band:0.10}") double dailyBand,
+                     FxRateRecordRepository rateRows, FxRateProposalRepository proposalRows,
+                     FxDayAnchorRepository anchorRows) {
         if (!(dailyBand > 0 && dailyBand < 1)) {
             throw new IllegalStateException("helix.limit.fx.daily-band must be a fraction in (0, 1), got " + dailyBand);
         }
         this.dailyBand = dailyBand;
         this.clock = Clock.systemUTC();
+        this.rateRows = rateRows;
+        this.proposalRows = proposalRows;
+        this.anchorRows = anchorRows;
+    }
+
+    @Autowired
+    void setKeyedLock(KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
+    /**
+     * Writes the seed ONLY when the table is empty (first boot). Runs after helix-common's {@code StartupSerialiser}
+     * (highest precedence), so two instances booting together seed once: the second finds the first's rows.
+     */
+    @Override
+    @Transactional
+    public void run(String... args) {
+        lockTable();
+        if (rateRows.count() > 0) return;
         Instant now = clock.instant();
-        SEED.forEach((ccy, r) -> {
-            rates.put(ccy, r);
-            entries.put(ccy, new RateEntry(ccy, r, null, Method.SEED, "seed", List.of(), now, null, null, 1));
-        });
+        new TreeMap<>(SEED).forEach((ccy, r) ->
+                save(new RateEntry(ccy, r, null, Method.SEED, "seed", List.of(), now, null, null, 1)));
     }
 
     public double rate(String currency) {
-        return rates.getOrDefault(currency == null ? BASE : currency.toUpperCase(), 1.0);
+        String key = currency == null ? BASE : currency.toUpperCase();
+        return rateRows.findByCurrency(key).map(FxRateRecord::getRate).orElse(1.0);
     }
 
     public double toBase(double amount, String currency) {
@@ -154,24 +186,27 @@ public class FxService {
         return dailyBand;
     }
 
+    /** The table version: the highest version any rate in force was written at (1 for the seed). */
     public long snapshotVersion() {
-        return version;
+        return rateRows.findAll().stream().mapToLong(FxRateRecord::getTableVersion).max().orElse(1L);
     }
 
     /**
      * A direct refresh by an already-authorised actor: applied only inside the day band. Throws 400 for a
      * malformed currency / rate and 409 for a move outside the band or a currency with no rate in force.
      */
-    public synchronized Change refreshInBand(String currency, double rate, String actor, Set<String> roles) {
+    @Transactional
+    public Change refreshInBand(String currency, double rate, String actor, Set<String> roles) {
         String key = normalise(currency);
         validateRate(key, rate);
-        RateEntry before = entries.get(key);
+        lockTable();
+        RateEntry before = entry(key);
         if (before == null) {
             throw ApiException.conflict("No " + key + " rate is in force, so there is no band to refresh it within"
                     + " — the first rate of a currency is a maker-checker move (POST /api/limits/eod/fx/proposals,"
                     + " approved by a second authorised person)");
         }
-        Anchor anchorBefore = anchors.get(key);
+        Anchor anchorBefore = anchor(key);
         Anchor anchor = todaysAnchor(key, before);
         double move = rate / anchor.rate() - 1.0;
         if (Math.abs(move) > dailyBand + EPS) {
@@ -181,41 +216,50 @@ public class FxService {
                     + " maker-checker change: POST /api/limits/eod/fx/proposals, approved by a second authorised person"
                     + " — the FX table drives limit revaluation and cross-currency DoA routing");
         }
-        anchors.put(key, anchor);
+        saveAnchor(key, anchor);
+        long v = snapshotVersion() + 1;
         RateEntry after = new RateEntry(key, rate, before.rate(), Method.IN_BAND_REFRESH, actorName(actor),
-                sortedRoles(roles), clock.instant(), null, null, ++version);
-        put(after);
-        return new Change(key, before, anchorBefore, after, null, null, version);
+                sortedRoles(roles), clock.instant(), null, null, v);
+        save(after);
+        return new Change(key, before, anchorBefore, after, null, null, v);
     }
 
     /** Records a PENDING maker-checker move. The maker must already be authorised (and a named human). */
-    public synchronized Change propose(String currency, double rate, String reason, String actor, Set<String> roles) {
+    @Transactional
+    public Change propose(String currency, double rate, String reason, String actor, Set<String> roles) {
         String key = normalise(currency);
         validateRate(key, rate);
         if (reason == null || reason.isBlank()) {
             throw new IllegalArgumentException("reason required — say why " + key + " moves outside the daily band");
         }
-        RateEntry current = entries.get(key);
+        RateEntry current = entry(key);
         Double rateAt = current == null ? null : current.rate();
         Double move = current == null ? null : round4((rate / current.rate() - 1.0) * 100.0);
         Proposal p = new Proposal("FXP-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT),
                 key, rate, rateAt, current == null ? 0L : current.version(), move, reason.trim(), actorName(actor),
                 sortedRoles(roles), clock.instant(), "PENDING", null, null, null);
-        proposals.put(p.id(), p);
-        return new Change(key, null, null, null, null, p, version);
+        FxRateProposal row = new FxRateProposal();
+        row.setProposalRef(p.id());
+        writeProposal(row, p);
+        return new Change(key, null, null, null, null, p, snapshotVersion());
     }
 
     /**
      * Applies a PENDING proposal. 403 when the checker is the maker; 409 when the proposal is not PENDING or
      * the currency's rate moved since it was proposed (stale — re-propose against the rate now in force).
+     * The proposal lock is the transaction's first statement and the status is re-read under it; the rate
+     * write commits with the decision (and the caller's audit row) or not at all.
      */
-    public synchronized Change approve(String id, String checker, Set<String> roles, String note) {
+    @Transactional
+    public Change approve(String id, String checker, Set<String> roles, String note) {
+        lockProposal(id);
         Proposal p = pending(id);
         if (ActorIdentity.same(p.proposedBy(), checker)) {
             throw ApiException.forbiddenAutonomy("Segregation of duties: '" + checker + "' proposed " + p.id()
                     + " and cannot also approve it — an FX move outside the daily band needs a second person");
         }
-        RateEntry before = entries.get(p.currency());
+        lockTable();
+        RateEntry before = entry(p.currency());
         long current = before == null ? 0L : before.version();
         if (current != p.basedOnVersion()) {
             throw ApiException.conflict("FX_PROPOSAL_STALE: " + p.id() + " was proposed against " + p.currency() + " "
@@ -224,62 +268,42 @@ public class FxService {
                     + " — reject it and re-propose against the rate in force");
         }
         Instant now = clock.instant();
-        Anchor anchorBefore = anchors.get(p.currency());
+        Anchor anchorBefore = anchor(p.currency());
+        long v = snapshotVersion() + 1;
         RateEntry after = new RateEntry(p.currency(), p.proposedRate(), before == null ? null : before.rate(),
-                Method.MAKER_CHECKER, p.proposedBy(), p.proposedByRoles(), now, actorName(checker), p.id(), ++version);
-        put(after);
+                Method.MAKER_CHECKER, p.proposedBy(), p.proposedByRoles(), now, actorName(checker), p.id(), v);
+        save(after);
         // An approved move is the governed new baseline: today's band is measured from it.
-        anchors.put(p.currency(), new Anchor(LocalDate.now(clock), p.proposedRate()));
+        saveAnchor(p.currency(), new Anchor(LocalDate.now(clock), p.proposedRate()));
         Proposal decided = p.decided("APPROVED", actorName(checker), now, blankToNull(note));
-        proposals.put(p.id(), decided);
-        return new Change(p.currency(), before, anchorBefore, after, p, decided, version);
+        writeProposal(proposalRow(id), decided);
+        return new Change(p.currency(), before, anchorBefore, after, p, decided, v);
     }
 
     /** Closes a PENDING proposal without moving the rate: REJECTED, or WITHDRAWN when the maker closes it. */
-    public synchronized Change reject(String id, String actor, String note) {
+    @Transactional
+    public Change reject(String id, String actor, String note) {
+        lockProposal(id);
         Proposal p = pending(id);
         String status = ActorIdentity.same(p.proposedBy(), actor) ? "WITHDRAWN" : "REJECTED";
         Proposal decided = p.decided(status, actorName(actor), clock.instant(), blankToNull(note));
-        proposals.put(p.id(), decided);
-        return new Change(p.currency(), null, null, null, p, decided, version);
+        writeProposal(proposalRow(id), decided);
+        return new Change(p.currency(), null, null, null, p, decided, snapshotVersion());
     }
 
-    /**
-     * Undoes {@code c} if nothing has overwritten it since — used when the transaction that should have
-     * audited the change rolls back, so the table never holds a rate the trail does not explain.
-     */
-    public synchronized void revert(Change c) {
-        if (c.after() != null && c.after().equals(entries.get(c.currency()))) {
-            if (c.before() == null) {
-                entries.remove(c.currency());
-                rates.remove(c.currency());
-            } else {
-                put(c.before());
-            }
-            if (c.anchorBefore() == null) anchors.remove(c.currency());
-            else anchors.put(c.currency(), c.anchorBefore());
-            version++;
-        }
-        if (c.proposalAfter() != null && c.proposalAfter().equals(proposals.get(c.proposalAfter().id()))) {
-            if (c.proposalBefore() == null) proposals.remove(c.proposalAfter().id());
-            else proposals.put(c.proposalBefore().id(), c.proposalBefore());
-        }
-    }
-
-    /** Snapshot of current rates (order-preserved for readable audit). */
+    /** Snapshot of current rates (order-preserved for readable audit). Read from the table on every call. */
     public Map<String, Double> currentRates() {
         Map<String, Double> out = new LinkedHashMap<>();
-        rates.entrySet().stream()
-                .sorted(Map.Entry.comparingByKey())
-                .forEach(e -> out.put(e.getKey(), e.getValue()));
+        rateRows.findAll().stream()
+                .sorted(Comparator.comparing(FxRateRecord::getCurrency))
+                .forEach(r -> out.put(r.getCurrency(), r.getRate()));
         return out;
     }
 
     /** Per-currency provenance, ordered by currency. */
-    public synchronized Map<String, Object> provenance() {
+    public Map<String, Object> provenance() {
         Map<String, Object> out = new LinkedHashMap<>();
-        entries.values().stream().sorted(Comparator.comparing(RateEntry::currency))
-                .forEach(e -> out.put(e.currency(), e.toMap()));
+        entries().forEach(e -> out.put(e.currency(), e.toMap()));
         return out;
     }
 
@@ -287,9 +311,9 @@ public class FxService {
      * Today's band per currency: the anchor (the rate in force at the first write of the UTC day, or the
      * rate in force now when nothing has been written today) and the range a direct refresh may set.
      */
-    public synchronized Map<String, Object> dayBands() {
+    public Map<String, Object> dayBands() {
         Map<String, Object> out = new LinkedHashMap<>();
-        entries.values().stream().sorted(Comparator.comparing(RateEntry::currency)).forEach(e -> {
+        entries().forEach(e -> {
             Anchor a = todaysAnchor(e.currency(), e);
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("anchorDay", a.day().toString());
@@ -302,44 +326,118 @@ public class FxService {
     }
 
     /** Proposals, newest first. */
-    public synchronized List<Map<String, Object>> proposalList() {
-        List<Proposal> all = new ArrayList<>(proposals.values());
+    public List<Map<String, Object>> proposalList() {
+        List<Proposal> all = new ArrayList<>(proposalRows.findAll().stream().map(FxService::toProposal).toList());
         all.sort(Comparator.comparing(Proposal::proposedAt).reversed());
         return all.stream().map(Proposal::toMap).toList();
     }
 
-    public synchronized long pendingCount() {
-        return proposals.values().stream().filter(p -> "PENDING".equals(p.status())).count();
+    public long pendingCount() {
+        return proposalRows.countByStatus("PENDING");
     }
 
-    public synchronized Instant lastRefreshedAt() {
+    public Instant lastRefreshedAt() {
         return latest().refreshedAt();
     }
 
-    public synchronized String lastRefreshedBy() {
+    public String lastRefreshedBy() {
         return latest().refreshedBy();
     }
 
     // ---- internals ------------------------------------------------------------------------------
 
     private RateEntry latest() {
-        return entries.values().stream().max(Comparator.comparingLong(RateEntry::version)).orElseThrow();
+        return entries().stream().max(Comparator.comparingLong(RateEntry::version)).orElseThrow();
     }
 
-    private void put(RateEntry e) {
-        entries.put(e.currency(), e);
-        rates.put(e.currency(), e.rate());
+    private List<RateEntry> entries() {
+        return rateRows.findAll().stream().map(FxService::toEntry)
+                .sorted(Comparator.comparing(RateEntry::currency)).toList();
+    }
+
+    private RateEntry entry(String key) {
+        return rateRows.findByCurrency(key).map(FxService::toEntry).orElse(null);
+    }
+
+    private Anchor anchor(String key) {
+        return anchorRows.findByCurrency(key).map(a -> new Anchor(a.getAnchorDay(), a.getAnchorRate())).orElse(null);
+    }
+
+    private void save(RateEntry e) {
+        FxRateRecord r = rateRows.findByCurrency(e.currency()).orElseGet(FxRateRecord::new);
+        r.setCurrency(e.currency());
+        r.setRate(e.rate());
+        r.setPreviousRate(e.previous());
+        r.setMethod(e.method().name());
+        r.setRefreshedBy(e.refreshedBy());
+        r.setRefreshedByRoles(new ArrayList<>(e.roles()));
+        r.setRefreshedAt(e.refreshedAt());
+        r.setApprovedBy(e.approvedBy());
+        r.setProposalId(e.proposalId());
+        r.setTableVersion(e.version());
+        rateRows.save(r);
+    }
+
+    private void saveAnchor(String key, Anchor a) {
+        FxDayAnchor row = anchorRows.findByCurrency(key).orElseGet(FxDayAnchor::new);
+        row.setCurrency(key);
+        row.setAnchorDay(a.day());
+        row.setAnchorRate(a.rate());
+        anchorRows.save(row);
+    }
+
+    private void writeProposal(FxRateProposal row, Proposal p) {
+        row.setCurrency(p.currency());
+        row.setProposedRate(p.proposedRate());
+        row.setRateAtProposal(p.rateAtProposal());
+        row.setBasedOnVersion(p.basedOnVersion());
+        row.setMovePct(p.movePct());
+        row.setReason(p.reason());
+        row.setProposedBy(p.proposedBy());
+        row.setProposedByRoles(new ArrayList<>(p.proposedByRoles()));
+        row.setProposedAt(p.proposedAt());
+        row.setStatus(p.status());
+        row.setDecidedBy(p.decidedBy());
+        row.setDecidedAt(p.decidedAt());
+        row.setDecisionNote(p.decisionNote());
+        proposalRows.save(row);
+    }
+
+    private FxRateProposal proposalRow(String id) {
+        return proposalRows.findByProposalRef(id)
+                .orElseThrow(() -> ApiException.notFound("FX proposal " + id + " not found"));
+    }
+
+    private static RateEntry toEntry(FxRateRecord r) {
+        return new RateEntry(r.getCurrency(), r.getRate(), r.getPreviousRate(), Method.valueOf(r.getMethod()),
+                r.getRefreshedBy(), r.getRefreshedByRoles() == null ? List.of() : List.copyOf(r.getRefreshedByRoles()),
+                r.getRefreshedAt(), r.getApprovedBy(), r.getProposalId(), r.getTableVersion());
+    }
+
+    private static Proposal toProposal(FxRateProposal r) {
+        return new Proposal(r.getProposalRef(), r.getCurrency(), r.getProposedRate(), r.getRateAtProposal(),
+                r.getBasedOnVersion(), r.getMovePct(), r.getReason(), r.getProposedBy(),
+                r.getProposedByRoles() == null ? List.of() : List.copyOf(r.getProposedByRoles()), r.getProposedAt(),
+                r.getStatus(), r.getDecidedBy(), r.getDecidedAt(), r.getDecisionNote());
+    }
+
+    private void lockTable() {
+        if (keyedLock != null) keyedLock.lock("fx-table", "all");
+    }
+
+    private void lockProposal(String id) {
+        if (keyedLock != null) keyedLock.lock("fx-proposal", id);
     }
 
     /** Today's anchor for {@code key}: kept when it is today's, else the rate in force now. */
     private Anchor todaysAnchor(String key, RateEntry current) {
         LocalDate today = LocalDate.now(clock);
-        Anchor a = anchors.get(key);
+        Anchor a = anchor(key);
         return a != null && a.day().equals(today) ? a : new Anchor(today, current.rate());
     }
 
     private Proposal pending(String id) {
-        Proposal p = proposals.get(id);
+        Proposal p = proposalRows.findByProposalRef(id).map(FxService::toProposal).orElse(null);
         if (p == null) throw ApiException.notFound("FX proposal " + id + " not found");
         if (!"PENDING".equals(p.status())) {
             throw ApiException.conflict("FX proposal " + id + " is " + p.status() + " (decided by " + p.decidedBy()

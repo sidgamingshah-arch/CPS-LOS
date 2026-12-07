@@ -17,8 +17,6 @@ import com.helix.limit.repo.UtilisationRepository;
 import com.helix.common.actor.ActorIdentity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDate;
 import java.util.HashMap;
@@ -90,7 +88,6 @@ public class EodService {
     public Map<String, Object> refreshFx(String currency, double rate, String actor) {
         Set<String> roles = fxAuthority.require(actor);
         FxService.Change c = fx.refreshInBand(currency, rate, actor, roles);
-        revertOnRollback(c);
         double prev = c.before().rate();
         Map<String, Object> detail = rateDetail(c, roles);
         String summary = "%s: %.4f -> %.4f (in band %s, by %s)".formatted(c.currency(), prev, rate,
@@ -120,7 +117,6 @@ public class EodService {
     public Map<String, Object> proposeFx(String currency, double rate, String reason, String actor) {
         Set<String> roles = fxAuthority.requireHuman(actor, "maker");
         FxService.Change c = fx.propose(currency, rate, reason, actor, roles);
-        revertOnRollback(c);
         FxService.Proposal p = c.proposalAfter();
         audit.human(actor, "FX_RATE_MOVE_PROPOSED", "Fx", p.currency(),
                 "%s: %s -> %s proposed (%s) — awaiting a second authorised person".formatted(
@@ -134,7 +130,6 @@ public class EodService {
     public Map<String, Object> approveFx(String proposalId, String note, String actor) {
         Set<String> roles = fxAuthority.requireHuman(actor, "checker");
         FxService.Change c = fx.approve(proposalId, actor, roles, note);
-        revertOnRollback(c);
         FxService.Proposal p = c.proposalAfter();
         Map<String, Object> detail = rateDetail(c, roles);
         detail.putAll(proposalDetail(p));
@@ -153,7 +148,6 @@ public class EodService {
     public Map<String, Object> rejectFx(String proposalId, String note, String actor) {
         fxAuthority.requireHuman(actor, "reviewer");
         FxService.Change c = fx.reject(proposalId, actor, note);
-        revertOnRollback(c);
         FxService.Proposal p = c.proposalAfter();
         audit.human(actor, "FX_RATE_MOVE_" + p.status(), "Fx", p.currency(),
                 "%s: proposal %s %s — rate unchanged".formatted(p.currency(), p.id(),
@@ -221,19 +215,8 @@ public class EodService {
         return d;
     }
 
-    /**
-     * The FX table is in memory and the audit row is in the transaction: if the transaction does not
-     * commit, undo the in-memory change, so the table never holds a rate the trail does not explain.
-     */
-    private void revertOnRollback(FxService.Change c) {
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) return;
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCompletion(int status) {
-                if (status != STATUS_COMMITTED) fx.revert(c);
-            }
-        });
-    }
+    // The FX table is persisted (G1): a rate / proposal write and its audit row share this transaction, so a rollback
+    // undoes both — the table never holds a rate the trail does not explain.
 
     @Transactional
     public EodBatchRun runEod(String actor) {
