@@ -140,8 +140,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   scheduler, one instance per tick) — never a bare `synchronized` / `ReentrantLock`, which holds for one JVM only.
   Lock BEFORE the first read of the entity it protects (a later read returns the already-managed, stale instance).
   PostgreSQL's refusal of a loser (23505 / 40001 / 40P01 / 55P03) answers 409. The audit of every invariant, the
-  scheduled-job table and what is not HA yet (limit-service's in-memory FX table: ONE instance; per-instance caches;
-  the filesystem DMS) are in `docs/DEPLOYMENT-HA-DR.md` §4, §7, §8; `scripts/e2e_postgres_profile.py` proves them.
+  scheduled-job table and what is not HA yet (per-instance caches; the filesystem DMS — the FX table is persisted since
+  limit V2.102, `e2e_fx_persistence`) are in `docs/DEPLOYMENT-HA-DR.md` §4, §7, §8; `scripts/e2e_postgres_profile.py` proves them.
 - **Flyway owns the schema; Hibernate runs `ddl-auto: none` and issues NO DDL.** Migrations live
   in `<service>/src/main/resources/db/migration/` as `V<n>__<name>.sql`, with `V1__baseline_schema.sql`
   generated from the pre-Flyway entity-derived schema. **Changing an entity is only half a change —

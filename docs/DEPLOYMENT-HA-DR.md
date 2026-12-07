@@ -134,15 +134,39 @@ database that already holds a duplicate, the surplus rows are KEPT: a key is suf
 transfer is SUPERSEDED by `system.g1-migration`, each recorded in `g1_unique_quarantine` — proved over a populated V1
 database [8].
 
-**Not guarded yet (residual, owner decision §9):** a human gate that reads a PENDING record and writes its decision
-without a row lock — CAD deviation L1/L2, pricing-exception L1/L2, covenant actions, MER verify / waive, rating
-override approval, document confirm-lock, commentary review, CAP close, collections / noting / monitoring-artifact
-transitions, F3 company-narrative review, F4 value-chain lead decisions and opportunity actions. Two DIFFERENT eligible people deciding the same record in the same instant could both pass on
-PostgreSQL (both 200, two audit events, the last write stands); SoD still holds for each. The fix per gate is a
-`KeyedLock` on the record or a conditional `UPDATE … WHERE status = 'PENDING'` (the `markAccepted` pattern).
-D3's per-provider call quota is read before the provider call and counted when the call is recorded after it, outside
-one transaction: N calls in flight at the limit can overshoot it by up to N − 1 — on SQLite as well (not a
-single-writer invariant); a strict quota would reserve the call row under a per-provider lock before calling out.
+**The human gates (closed 2026-12-07).** Every human gate that reads a PENDING record and writes its decision now
+takes `KeyedLock` on the record as the first statement of its write transaction and re-reads the status under it, so a
+second eligible person deciding the same record in the same instant waits, then gets the same refusal a sequential
+second decision gets today. On SQLite the lock is a no-op and nothing changes:
+
+| Gate | Where | Lock |
+|---|---|---|
+| CAD deviation / waiver L1 + L2 | `CadService.decideDeviation` | `cad-deviation` (a concurrent second L1 approver becomes the L2 approver, as sequentially; L1 = L2 is still 403) |
+| CAD doc verification accept / reject | `CadDocAiService.decide` | `cad-doc-verification` |
+| covenant action approve / reject | `CovenantWorkflowService.decide` | `covenant-action` |
+| MER submit / verify / waive | `MerService` | `mer-item` |
+| document confirm-lock, withdraw, add / remove / edit clause | `DocGenService` | `generated-document` (a clause edit never lands on a document confirmed meanwhile) |
+| commentary review / edit | `CommentaryService` | `proposal-commentary` |
+| collections transitions; one OPEN case per facility | `CollectionsService` | `collections-case`; `collections-facility` before the existing-case read |
+| noting submit / approve / CAD-authorise / reject / reverse / withdraw | `NotingService` | `noting` |
+| monitoring-artifact transitions | portfolio `MonitoringArtifactService` | `monitoring-artifact` |
+| CAP close | portfolio `CorrectiveActionService.close` | `cap-close` |
+| concession (pricing exception) L1 / L2 | risk `PricingExceptionService.decide` | `pricing-exception-decision` |
+| rating confirm | risk `RiskService.confirmRating` | `rating-confirm` (per deal) |
+| F3 company-narrative review | `CompanyIntelService.review` | `company-intel-narrative` |
+| F4 value-chain lead decision, conversion, opportunity action | `OpportunityService` | `value-chain-lead-decision`, `opportunity-action`, `opportunity` |
+| FX proposal approve / reject | limit `FxService` | `fx-proposal`, then the table lock `fx-table` |
+
+`e2e_postgres_profile` races two committee approvers on one PENDING concession (one 200, one 409, one decision event).
+Still open: a rating confirm has no "already confirmed" refusal even sequentially, so the lock only orders two
+confirms (owner decision §9).
+
+**D3's per-provider call quota is strict (closed 2026-12-07).** The hub RESERVES the call: one short transaction takes
+`KeyedLock("external-data-quota", provider|period)`, counts the metered and IN_FLIGHT calls plus the granted overrides,
+and writes either the existing QUOTA_EXHAUSTED refusal or this call's row as `IN_FLIGHT`; the provider is called outside
+any transaction and the same row takes the outcome (an outcome that was never metered gives its slot back).
+`e2e_connector_hub` §5b fires 8 concurrent calls at a quota of 3: exactly 3 reach the provider. A JVM dying mid-call
+leaves its IN_FLIGHT row counting until the period rolls over (under-use, never overshoot).
 
 ## 5. Topology
 
@@ -207,9 +231,12 @@ Run the drill quarterly; record the time from crash to the first successful writ
 
 ## 8. What is NOT HA yet
 
-* **limit-service's FX table is in JVM memory** (`FxService`: rates, maker-checker proposals, day bands). Run ONE
-  limit-service instance: a second would hold its own rates and approve its own proposals, and a restart already
-  resets the table to the seed (true on SQLite today). Owner decision §9: persist it.
+* ~~limit-service's FX table is in JVM memory~~ — **persisted (2026-12-07, limit V2.102 on both lines)**: `fx_rates`
+  (one row per currency with its provenance), `fx_rate_proposals` (the maker-checker moves), `fx_day_anchors`. Every
+  read queries the table (no cache); the seed is written only into an empty table, under `StartupSerialiser`; approve /
+  reject lock the proposal and the table. `e2e_fx_persistence` restarts limit-service over its data. Between the web
+  server starting and the seed running on a FIRST boot, a rate read returns the 1.0 default: put the health check
+  behind the FX read (as the suite does) before routing traffic to a brand-new database.
 * **Caches are per instance** (ACTOR_ROLE directory, AI governance, LLM config / egress, nomenclature, field policy,
   facility types, pinned PD packs). An `…/cache/invalidate` call reaches one instance; the others refresh on their TTL.
   Call every instance's invalidate after a governed change, or accept the TTL.
@@ -229,7 +256,8 @@ Run the drill quarterly; record the time from crash to the first successful writ
 
 1. Synchronous replication (RPO 0 against the loss of the primary host, slower commits, a second standby so a standby
    outage does not block writes) or asynchronous (RPO = seconds) — the reference config is asynchronous.
-2. Persist limit-service's FX table (needed before a second limit-service instance).
-3. Guard the residual human gates of §4 (a per-record lock or a conditional update each).
+2. ~~Persist limit-service's FX table~~ — done 2026-12-07 (§8).
+3. ~~Guard the residual human gates of §4~~ — done 2026-12-07 (§4). Remaining: should a second confirm of an
+   already-confirmed rating be refused (409) rather than recorded? Today it is recorded, sequentially and concurrently.
 4. A SQLite → PostgreSQL data-copy tool for existing deployments, or "PostgreSQL from day one" only.
 5. A role per service in production (schema-scoped grants) versus the single application role of the reference.
