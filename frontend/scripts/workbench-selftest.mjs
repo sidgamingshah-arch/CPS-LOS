@@ -23,7 +23,7 @@
  *      rows now the hubs are retired), the sixteen workbenches, the registry label still matched under a renamed tab,
  *      nomenclature;
  *   8. the last-used store (a session key, best-effort, junk ignored) and the "no runtime import" rule;
- *   9. stages made of workbenches (case-stages.ts, docs/WORKBENCH-IA-PLAN.md W2): each Deal Stages workbench is a group
+ *  10. stages made of workbenches (case-stages.ts, docs/WORKBENCH-IA-PLAN.md W2): each Deal Stages workbench is a group
  *      of exactly one stage; a stage's tabs are exactly its workbenches' tabs plus its EMBEDS; every embed names a key
  *      whose home workbench exists elsewhere, and an embed never counts as a second home; the case-wide keys; the
  *      stage groups a role sees.
@@ -288,8 +288,9 @@ const wbSrc = fs.readFileSync(path.join(SRC, "workbenches.ts"), "utf8");
 t("workbenches.ts has no import statement (dependency-free: the selftest and the lint load it directly)",
   !/^\s*import\s/m.test(wbSrc) && !/\brequire\(/.test(wbSrc));
 
-/* ================================================================== 9. stages made of workbenches */
-console.log("== 9. stages made of workbenches ==");
+/* ================================================================== 10. stages made of workbenches */
+// (Section 10, not 9: unit C's split-pane workbenches take section 9 on the shared branch.)
+console.log("== 10. stages made of workbenches ==");
 const stageWbs = S.STAGES.map((st) => [st.key, st.groups.map((g) => g.workbench)]);
 t("request [wb-request] · evidence [wb-evidence, wb-risk] · review [wb-cam, wb-decision] · release [wb-release] · monitoring [wb-monitoring]",
   eq(stageWbs, [["request", ["wb-request"]], ["evidence", ["wb-evidence", "wb-risk"]], ["review", ["wb-cam", "wb-decision"]], ["release", ["wb-release"]], ["monitoring", ["wb-monitoring"]]]),

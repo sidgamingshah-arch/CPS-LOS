@@ -32,7 +32,7 @@
     ["../scripts/ui-contract-lint.mjs", "// Homes come from workbenches.ts alone: a stage's embed (case-stages.ts) is never a second home.", "lint workbench-place: an embed never counts as a second home"],
     ["../scripts/ui-contract-lint.mjs", "has ${h.length} home workbenches (an embed names a key whose home workbench exists)", "...every embed names a key whose home workbench exists"],
     ["../scripts/ui-contract-lint.mjs", "not the workbench's tabs ${want.join(\", \")}", "...a stage's tabs are exactly its workbenches' tabs plus its embeds"],
-    ["../scripts/workbench-selftest.mjs", "console.log(\"== 9. stages made of workbenches ==\");", "the workbench selftest covers the stages"]
+    ["../scripts/workbench-selftest.mjs", "console.log(\"== 10. stages made of workbenches ==\");", "the workbench selftest covers the stages"]
   ],
   "banned": [
     ["case-stages.ts", "hubKey:", "no stage declares a hub any more"],
