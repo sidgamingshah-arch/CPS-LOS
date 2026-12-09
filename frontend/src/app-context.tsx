@@ -102,7 +102,7 @@ export interface AppCtx {
 
   /* ---- case navigator (contract §2.7, §16) ---- */
   /**
-   * The navigation mode: "case" (stage hubs, the case frame) or "modules" (today's tree). A per-actor
+   * The navigation mode: "case" (the case frame and its stages) or "modules" (the workbench tree). A per-actor
    * preference (helix.nav.mode), resolved by role-scope resolveNavMode; never part of the URL.
    * Optional so the portal shell's context needs none; absent reads "modules".
    */
@@ -110,9 +110,10 @@ export interface AppCtx {
   /** Where the mode came from: the actor's explicit choice, the role's ROLE_WORKSPACE navMode, or the lane default. */
   navModeSource?: "explicit" | "role" | "default";
   /**
-   * Open a deal as a CASE (docs/NAV-REDESIGN.md §2.3): in case navigation at its ACTIVE stage hub — read from
-   * the case state once it has loaded, the jump replacing the history entry — and in module navigation in its
-   * Deal Workspace. Optional: a consumer without it falls back to nav("workspace", ref).
+   * Open a deal as a CASE (docs/NAV-REDESIGN.md §2.3; docs/WORKBENCH-IA-PLAN.md §5): in case navigation at its
+   * ACTIVE stage's landing, or the tab of that stage its next action targets — read from the case state once it
+   * has loaded, the jump replacing the history entry — and in module navigation in its Deal Workspace. Optional:
+   * a consumer without it falls back to nav("workspace", ref).
    */
   openCase?: (ref: string) => void;
   /** Store the actor's explicit choice. */

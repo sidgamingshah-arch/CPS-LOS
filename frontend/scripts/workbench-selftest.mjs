@@ -10,8 +10,8 @@
  * It covers:
  *   1. the mapping, workbench by workbench and tab by tab (the plan's corrected one), the tier order and the three
  *      tab labels that differ from their screen's;
- *   2. placement: every nav screen but Credit Intel and the stage hubs is a tab of exactly one workbench, every tab
- *      is a nav registry key, no workbench is empty, no hub is a tab;
+ *   2. placement: every nav screen but Credit Intel is a tab of exactly one workbench, every tab is a nav registry
+ *      key, no workbench is empty, no retired stage hub is a tab or a registry key;
  *   3. the helpers: workbenchOf / workbenchMeta / isWorkbenchKey / workbenchTabs / defaultTab;
  *   4. canOpen filtering for real roles: a tab the reader cannot open is absent, a workbench with none is not
  *      listed, a workbench never reaches a screen the role's scope excludes;
@@ -19,9 +19,14 @@
  *      first tab (the scope guard bounces it), an unknown wb- key resolves to nothing (NotFound); the alias hash;
  *   6. quick access: the role's quick screens mapped to their workbenches, deduplicated, order kept, never wider
  *      than canOpen, and where each opens;
- *   7. the palette entries: every nav screen exactly once ("<Workbench> › <Tab>", Case for the hubs, Assistant for
- *      Credit Intel), the sixteen workbenches, the registry label still matched under a renamed tab, nomenclature;
- *   8. the last-used store (a session key, best-effort, junk ignored) and the "no runtime import" rule.
+ *   7. the palette entries: every nav screen exactly once ("<Workbench> › <Tab>", Assistant for Credit Intel; no Case
+ *      rows now the hubs are retired), the sixteen workbenches, the registry label still matched under a renamed tab,
+ *      nomenclature;
+ *   8. the last-used store (a session key, best-effort, junk ignored) and the "no runtime import" rule;
+ *   9. stages made of workbenches (case-stages.ts, docs/WORKBENCH-IA-PLAN.md W2): each Deal Stages workbench is a group
+ *      of exactly one stage; a stage's tabs are exactly its workbenches' tabs plus its EMBEDS; every embed names a key
+ *      whose home workbench exists elsewhere, and an embed never counts as a second home; the case-wide keys; the
+ *      stage groups a role sees.
  *
  * Exit 0 when every case passes and at least MIN_CASES ran; 1 otherwise.
  */
@@ -109,13 +114,14 @@ console.log("== 2. placement ==");
 const homes = new Map();
 for (const w of W.WORKBENCHES) for (const x of w.tabs) homes.set(x.key, [...(homes.get(x.key) ?? []), w.key]);
 const NAV = REG.filter((s) => s.nav);
-const placed = NAV.filter((s) => !S.isHubKey(s.key) && s.key !== "copilot");
-t(`${placed.length} nav screens (all but Credit Intel and the 5 hubs), each a tab of exactly one workbench`,
+const placed = NAV.filter((s) => s.key !== "copilot");
+t(`${placed.length} nav screens (all but Credit Intel), each a tab of exactly one workbench`,
   placed.length === 81 && placed.every((s) => homes.get(s.key)?.length === 1),
   placed.filter((s) => homes.get(s.key)?.length !== 1).map((s) => `${s.key}:${homes.get(s.key)?.length ?? 0}`).join(", "));
 t("81 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 81 && [...homes.values()].every((h) => h.length === 1));
 t("every tab is a nav registry key", [...homes.keys()].every((k) => META[k]?.nav), [...homes.keys()].filter((k) => !META[k]?.nav).join(", "));
-t("no stage hub is a tab (the case navigator owns them)", S.STAGES.every((st) => !homes.has(st.hubKey)));
+t("no retired stage hub is a tab or a registry key (a #/stage-… link only redirects)",
+  Object.keys(S.RETIRED_HUBS).length === 5 && Object.keys(S.RETIRED_HUBS).every((k) => !homes.has(k) && !META[k]));
 t("Credit Intel, the portal and NotFound are in no workbench (OUTSIDE_WORKBENCHES)",
   ["copilot", "portal", "notfound"].every((k) => !homes.has(k) && W.OUTSIDE_WORKBENCHES.has(k)));
 t("no workbench is empty", W.WORKBENCHES.every((w) => w.tabs.length > 0));
@@ -225,9 +231,9 @@ t("a quick workbench opens at the last-used tab when it still opens, else at the
 
 /* ================================================================== 7. the palette */
 console.log("== 7. the palette ==");
-const P = W.paletteEntries(REG, { caseGroup: S.CASE_GROUP });
+const P = W.paletteEntries(REG);
 const byKind = (k) => P.filter((e) => e.kind === k);
-t("Case: the five stage hubs, in registry order", eq(byKind("case").map((e) => e.key), REG.filter((s) => s.group === S.CASE_GROUP).map((s) => s.key)));
+t("Case: no rows — the stage hubs are retired, no registry entry is in the Case group", byKind("case").length === 0 && !REG.some((s) => s.group === "Case"));
 t("Workbenches: all sixteen, their keys the alias", eq(byKind("workbench").map((e) => e.key), W.WORKBENCHES.map((w) => w.key)) && byKind("workbench").every((e) => W.isWorkbenchKey(e.key)));
 t("Screens: the 81 tabs, workbench by workbench, each at its canonical screen key",
   eq(byKind("screen").map((e) => e.key), W.WORKBENCHES.flatMap((w) => keys(w.tabs))));
@@ -244,7 +250,7 @@ const spread = P.find((e) => e.key === "spreading");
 t(`an unrenamed tab reads "Evidence & Financials › Financial Spreading" with its tier beside it`,
   spread?.label === "Evidence & Financials › Financial Spreading" && spread.meta === "Deal Stages" && spread.section === "Screens", JSON.stringify(spread));
 t("a workbench row names its tier and matches its own name", (() => { const e = P.find((x) => x.key === "wb-audit"); return e?.label === "Audit & Data Protection" && e.meta === "Administration" && e.section === "Workbenches"; })());
-const renamed = W.paletteEntries(REG, { caseGroup: S.CASE_GROUP, label: (s) => s.replace(/Counterparty/g, "Customer").replace(/Counterparties/g, "Customers") });
+const renamed = W.paletteEntries(REG, { label: (s) => s.replace(/Counterparty/g, "Customer").replace(/Counterparties/g, "Customers") });
 t("labels go through the nomenclature function (workbench, tab and screen alike)",
   renamed.find((e) => e.key === "wb-counterparty")?.label === "Customer & Group 360"
   && renamed.find((e) => e.key === "counterparties")?.label === "Customer & Group 360 › Customers");
@@ -261,7 +267,7 @@ Object.defineProperty(globalThis, "localStorage", {
 W.rememberTab("pricinglab");
 W.rememberTab("spreading");
 W.rememberTab("copilot");        // in no workbench: ignored
-W.rememberTab("stage-review");   // a hub: ignored
+W.rememberTab("stage-review");   // a retired hub: ignored
 t("rememberTab records each workbench's last tab; a screen in no workbench is ignored",
   eq(W.loadLastTabs(), { "wb-risk": "pricinglab", "wb-evidence": "spreading" }) && W.lastTab("wb-risk") === "pricinglab", JSON.stringify(W.loadLastTabs()));
 W.rememberTab("risklab");
@@ -281,6 +287,51 @@ t("the last-used store is a session key (wiped at logout with the working set)",
 const wbSrc = fs.readFileSync(path.join(SRC, "workbenches.ts"), "utf8");
 t("workbenches.ts has no import statement (dependency-free: the selftest and the lint load it directly)",
   !/^\s*import\s/m.test(wbSrc) && !/\brequire\(/.test(wbSrc));
+
+/* ================================================================== 9. stages made of workbenches */
+console.log("== 9. stages made of workbenches ==");
+const stageWbs = S.STAGES.map((st) => [st.key, st.groups.map((g) => g.workbench)]);
+t("request [wb-request] · evidence [wb-evidence, wb-risk] · review [wb-cam, wb-decision] · release [wb-release] · monitoring [wb-monitoring]",
+  eq(stageWbs, [["request", ["wb-request"]], ["evidence", ["wb-evidence", "wb-risk"]], ["review", ["wb-cam", "wb-decision"]], ["release", ["wb-release"]], ["monitoring", ["wb-monitoring"]]]),
+  JSON.stringify(stageWbs));
+const dealStageWbs = W.WORKBENCHES.filter((w) => w.tier === "Deal Stages").map((w) => w.key);
+t("every Deal Stages workbench is a group of exactly one stage, and every stage group is a Deal Stages workbench",
+  dealStageWbs.every((k) => stageWbs.filter(([, ws]) => ws.includes(k)).length === 1)
+  && stageWbs.every(([, ws]) => ws.every((k) => W.workbenchMeta(k)?.tier === "Deal Stages")));
+const groupMismatch = S.STAGES.flatMap((st) => st.groups.filter((g) => !eq(keys(g.tabs.filter((x) => !x.embed)), keys(W.workbenchMeta(g.workbench)?.tabs ?? []))).map((g) => `${st.key}/${g.workbench}`));
+t("a stage's tabs are exactly its workbenches' tabs, in the workbench's order, plus its embeds", groupMismatch.length === 0
+  && S.STAGES.every((st) => eq(keys(st.tabs), st.groups.flatMap((g) => keys(g.tabs)))), groupMismatch.join(", "));
+t("embeds close their group (no workbench tab after an embed)",
+  S.STAGES.every((st) => st.groups.every((g) => { const i = g.tabs.findIndex((x) => x.embed); return i < 0 || g.tabs.slice(i).every((x) => x.embed); })));
+const embeds = S.STAGES.flatMap((st) => st.tabs.filter((x) => x.embed).map((x) => ({ stage: st.key, key: x.key, label: x.label, home: W.workbenchOf(x.key)?.key })));
+t("five embeds: Borrower, Collateral, Source feeds, Limits tree, Customer-360 — each at home in Counterparty & Group 360",
+  eq(embeds.map((e) => `${e.stage}:${e.key}=${e.label}@${e.home}`), [
+    "request:counterparties=Borrower@wb-counterparty", "request:collateraljourney=Collateral@wb-counterparty",
+    "evidence:sourcefeeds=Source feeds@wb-counterparty", "release:limits=Limits tree@wb-counterparty", "monitoring:customer360=Customer-360@wb-counterparty",
+  ]), JSON.stringify(embeds));
+t("every embed names a registry key whose home workbench exists and is not one of the stage's own workbenches",
+  embeds.every((e) => META[e.key]?.nav && e.home && !S.stageDef(e.stage).groups.some((g) => g.workbench === e.home)));
+t("an embed never counts as a second home: each embed key is a tab of exactly one workbench and listed once by the palette",
+  embeds.every((e) => homes.get(e.key)?.length === 1 && P.filter((x) => x.key === e.key && x.kind === "screen").length === 1));
+t("only an embed carries a stage label; a workbench tab reads its workbench's label", S.STAGES.every((st) => st.tabs.every((x) => !!x.label === !!x.embed)));
+t("a key is a tab of at most one stage", (() => { const m = new Map(); for (const st of S.STAGES) for (const x of st.tabs) m.set(x.key, (m.get(x.key) ?? 0) + 1); return [...m.values()].every((n) => n === 1); })());
+t("the case-wide keys each have one home: Deal file and Workflow & SLA in Pipeline & RM Book, Notings in Decision & Committee",
+  eq([...S.CASE_WIDE].map((k) => [k, W.workbenchOf(k)?.key]), [["workspace", "wb-pipeline"], ["workflowtracker", "wb-pipeline"], ["notings", "wb-decision"]]));
+t("every landing is a non-conditional tab of its stage", S.STAGES.every((st) => st.tabs.some((x) => x.key === st.landing && !x.appliesTo)));
+let stageWidens = [];
+for (const [who, can] of [["rm", rm], ["portfolio", portfolio], ["compliance", compliance], ["treasury", treasury], ["demo", demo]]) {
+  for (const st of S.STAGES) {
+    const shown = S.stageGroups(st.key, S.UNKNOWN_TAB_FLAGS, can).flatMap((g) => keys(g.tabs));
+    const want = keys(S.stageTabs(st.key).filter((x) => can(x.key)));
+    if (!eq(shown, want)) stageWidens.push(`${who}:${st.key}`);
+    if (S.stageGroups(st.key, S.UNKNOWN_TAB_FLAGS, can).some((g) => g.tabs.length === 0)) stageWidens.push(`${who}:${st.key} empty group`);
+  }
+}
+t("five readers: a stage's groups show exactly its tabs the reader can open, no empty group", stageWidens.length === 0, stageWidens.join(", "));
+t("RM on Evidence & appraisal: both groups, the source feeds embed closing Evidence & Financials",
+  eq(S.stageGroups("evidence", S.UNKNOWN_TAB_FLAGS, rm).map((g) => [g.workbench, keys(g.tabs)]).slice(0, 1),
+    [["wb-evidence", ["docintel", "thirdpartyreports", "bankingasr", "spreading", "assessment", "sourcefeeds"]]]),
+  JSON.stringify(S.stageGroups("evidence", S.UNKNOWN_TAB_FLAGS, rm).map((g) => [g.workbench, keys(g.tabs)])));
 
 const total = pass + fail;
 console.log(`\nworkbench selftest: ${pass} passed, ${fail} failed (${total} cases; minimum ${MIN_CASES})`);

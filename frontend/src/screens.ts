@@ -17,8 +17,8 @@
  * all derived from this file and workbenches.ts, so they cannot drift from one another.
  */
 import { GROUP_ASSESS, GROUP_CONFIG, GROUP_LIMITS, GROUP_ORIGINATE, GROUP_OVERVIEW, GROUP_PORTFOLIO } from "./role-scope";
-import { CASE_GROUP, CASE_WIDE, JOURNEY, STAGES, isHubKey, journeyOf } from "./case-stages";
-import { OUTSIDE_WORKBENCHES, WORKBENCHES } from "./workbenches";
+import { CASE_WIDE, JOURNEY, STAGES, isHubKey, journeyOf } from "./case-stages";
+import { OUTSIDE_WORKBENCHES, WORKBENCHES, workbenchMeta, workbenchOf } from "./workbenches";
 
 /* The case navigator's stage map and the workbenches are each declared once in a dependency-free module
    (case-stages.ts, workbenches.ts) and re-exported here, so a page imports the registry, the stage map and the
@@ -61,7 +61,7 @@ export type ScreenMeta = {
    * open it for a given deal.
    */
   dealModule?: boolean;
-  /** A navigation screen: a workbench tab (or a stage hub, or Credit Intel), listed by the command palette. */
+  /** A navigation screen: a workbench tab (or Credit Intel), listed by the command palette. */
   nav: boolean;
 };
 
@@ -105,25 +105,6 @@ export const SCREENS: ScreenMeta[] = [
   S("casework", "Queues & Delegation", "Overview", GROUP_PORTFOLIO, "record",
     "Inbox, queues, claims, reassign, send-back, delegation and per-task timelines.",
     "Delegation and casework: inbox and team roll-up, queues and claim, reassign / send-back / complete / withdraw, round-robin and out-of-office delegation, per-task TAT timeline. SoD is server-enforced."),
-
-  // ---- Case: the five stage hubs (case navigator, contract §12.1). The group is the string literal
-  // "Case" (e2e_common's registry regex needs a literal there; the dev self-check below asserts it equals
-  // CASE_GROUP). Scope group Overview: a hub is always openable; its tabs are filtered by canOpen.
-  S("stage-request", "Request & structure", "Case", GROUP_OVERVIEW, "deal",
-    "The deal's request: facilities, structure, collateral and counterparty, and what is still missing before appraisal.",
-    "Stage 1 of the case. Its status, the case readiness row and the next action are derived only from records that already exist (the deal envelope, the structure, the counterparty, the credit decision); a read that fails says so and nothing is inferred."),
-  S("stage-evidence", "Evidence & appraisal", "Case", GROUP_OVERVIEW, "deal",
-    "Documents, the spread of record, rating, capital and pricing: each step's status from the record, and the next act.",
-    "Stage 2 of the case. Documents, the spread of record, the rating, capital and the pricing of record, each quoted from the service that owns it. The routing preconditions are stated as the server checks them; nothing here confirms, rates or prices."),
-  S("stage-review", "Review & sanction", "Case", GROUP_OVERVIEW, "deal",
-    "What is being decided, by whom, and where the decision stands: the decision surface first, then the proposal.",
-    "Stage 3 of the case. The credit decision as routed (authority, mode, quorum, rule and DoA pack), where it stands, and the proposal and commentary behind it. Status comes from the decision record, never from the deal's stored status alone."),
-  S("stage-release", "Documentation & release", "Case", GROUP_OVERVIEW, "deal",
-    "Sanction, documentation, limit release and first drawdown as separate facts, and who acts next.",
-    "Stage 4 of the case. Sanctioned, documentation complete, release recorded, available to draw and drawn are five separate facts and are never merged; each is quoted from CAD, limit-service and disbursement."),
-  S("stage-monitoring", "Monitoring", "Case", GROUP_OVERVIEW, "deal",
-    "Obligations from the sanction (covenants, MER items, reviews, collections) and anything that needs attention.",
-    "Stage 5 of the case. Covenant schedules, MER items, rating reviews and collections cases of record, read once the deal is sanctioned. Monitoring continues while the facility is live; it never reads as done."),
 
   // ---- Counterparties ----
   S("counterparties", "Counterparties", "Counterparties", GROUP_ORIGINATE, "counterparty",
@@ -401,33 +382,49 @@ export const SCREENS: ScreenMeta[] = [
 const BY_KEY: Record<string, ScreenMeta> = Object.fromEntries(SCREENS.map((s) => [s.key, s]));
 
 /**
- * Dev self-check of the stage map against the registry (lint `journey-place` enforces the same in CI):
- * every registry key has a journey place and every place names a registry key; every stage tab's place
- * is its own stage (Deal Workspace is case-wide); every hub sits in the literal "Case" group and maps to
- * its own stage. A mismatch is a console.error at module load, never a thrown error that blanks the app.
+ * Dev self-check of the stage map against the registry and the workbenches (lint `journey-place` and
+ * `workbench-place` enforce the same in CI): every registry key has a journey place and every place names a
+ * registry key; every stage tab's place is its own stage; every stage-placed key is a tab of its stage or
+ * case-wide; a stage's groups are exactly its workbenches' tabs, in order, plus its embeds, whose home workbench is
+ * another one; the landing is one of the stage's tabs; no retired hub is a registry key. A mismatch is a
+ * console.error at module load, never a thrown error that blanks the app.
  */
 (function selfCheckJourney() {
   if (!(import.meta as any).env?.DEV) return;
   const problems: string[] = [];
   for (const s of SCREENS) if (!journeyOf(s.key)) problems.push(`${s.key} has no JOURNEY place`);
   for (const k of Object.keys(JOURNEY)) if (!BY_KEY[k]) problems.push(`JOURNEY names ${k}, which is not a registry key`);
+  for (const s of SCREENS) if (isHubKey(s.key)) problems.push(`${s.key} is a retired stage hub but is a registry key`);
   for (const st of STAGES) {
-    if (BY_KEY[st.hubKey]?.group !== CASE_GROUP) problems.push(`hub ${st.hubKey} is not in the "${CASE_GROUP}" group`);
-    if (JOURNEY[st.hubKey] !== st.key) problems.push(`hub ${st.hubKey} maps to ${JOURNEY[st.hubKey]}, not ${st.key}`);
+    if (!st.tabs.some((t) => t.key === st.landing)) problems.push(`stage ${st.key} lands on ${st.landing}, which is not one of its tabs`);
     for (const t of st.tabs) {
       if (!BY_KEY[t.key]) problems.push(`stage ${st.key} tab ${t.key} is not a registry key`);
-      else if (!CASE_WIDE.has(t.key) && JOURNEY[t.key] !== st.key) problems.push(`stage ${st.key} tab ${t.key} has place ${JOURNEY[t.key]}`);
+      else if (JOURNEY[t.key] !== st.key) problems.push(`stage ${st.key} tab ${t.key} has place ${JOURNEY[t.key]}`);
+    }
+    for (const g of st.groups) {
+      const wb = workbenchMeta(g.workbench);
+      if (!wb) { problems.push(`stage ${st.key} names workbench ${g.workbench}, which does not exist`); continue; }
+      const own = g.tabs.filter((t) => !t.embed).map((t) => t.key).join(",");
+      if (own !== wb.tabs.map((t) => t.key).join(",")) problems.push(`stage ${st.key} group ${g.workbench} is not that workbench's tabs in order`);
+      for (const t of g.tabs.filter((x) => x.embed)) {
+        const home = workbenchOf(t.key);
+        if (!home || st.groups.some((x) => x.workbench === home.key)) problems.push(`stage ${st.key} embed ${t.key} has no home workbench outside the stage`);
+      }
     }
   }
-  for (const s of SCREENS) if (s.group === CASE_GROUP && !isHubKey(s.key)) problems.push(`${s.key} is in the Case group but is not a hub`);
+  for (const k of Object.keys(JOURNEY)) {
+    const st = STAGES.find((x) => x.key === JOURNEY[k]);
+    if (st && !CASE_WIDE.has(k) && !st.tabs.some((t) => t.key === k)) problems.push(`${k} is placed in ${st.key} but is neither one of its tabs nor case-wide`);
+  }
   // eslint-disable-next-line no-console
   if (problems.length) console.error(`[ui-contract] case-stages JOURNEY disagrees with screens.ts: ${problems.join("; ")}`);
 })();
 
 /**
  * Dev self-check of the workbenches against the registry (lint `workbench-place` enforces the same in CI): every
- * nav screen but Credit Intel and the stage hubs is a tab of exactly one workbench, every tab is a registry key,
- * no workbench is empty. A mismatch is a console.error at module load, never a thrown error that blanks the app.
+ * nav screen but Credit Intel is a tab of exactly one workbench (a stage's embed is never a second home), every tab
+ * is a registry key, no workbench is empty. A mismatch is a console.error at module load, never a thrown error that
+ * blanks the app.
  */
 (function selfCheckWorkbenches() {
   if (!(import.meta as any).env?.DEV) return;
@@ -441,7 +438,7 @@ const BY_KEY: Record<string, ScreenMeta> = Object.fromEntries(SCREENS.map((s) =>
     }
   }
   for (const s of SCREENS) {
-    if (!s.nav || isHubKey(s.key) || OUTSIDE_WORKBENCHES.has(s.key)) continue;
+    if (!s.nav || OUTSIDE_WORKBENCHES.has(s.key)) continue;
     const n = homes.get(s.key)?.length ?? 0;
     if (n !== 1) problems.push(`${s.key} is a tab of ${n} workbenches`);
   }
@@ -483,7 +480,7 @@ export function writesDealToUrl(key: string | undefined | null): boolean {
 
 /** True for a screen the Deal Workspace "Modules for this deal" row lists (contract §13.3). */
 export function isDealModule(s: ScreenMeta): boolean {
-  return s.nav && s.key !== "workspace" && s.group !== "Case"
+  return s.nav && s.key !== "workspace"
     && (s.context === "deal" || s.context === "record-deal" || !!s.dealModule);
 }
 

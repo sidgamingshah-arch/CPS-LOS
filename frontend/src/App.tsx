@@ -13,7 +13,7 @@ import {
 } from "./role-scope";
 import {
   SCREENS, screenMeta, isScreen, type ScreenMeta,
-  CASE_GROUP, CASE_WIDE, isHubKey, isStageKey, journeyOf, stageHubKey, stageOf, type StageKey,
+  CASE_WIDE, RETIRED_HUBS, hubRedirect, isHubKey, isStageKey, journeyOf, stageEntry, stageLabel, stageOf, type StageKey,
   LAST_TAB_KEY, aliasHash, aliasTarget, isWorkbenchKey, lastTab, paletteEntries, rememberTab, shortcutTarget,
   workbenchMeta, workbenchOf, workbenchShortcuts, workbenchTabs, workbenchesByTier, type Workbench,
 } from "./screens";
@@ -23,7 +23,7 @@ import {
 } from "./ui";
 import { useCaseState } from "./case-state";
 import { CaseFrameContext, type CaseFrameValue } from "./case-frame-context";
-import { CaseFrame, CaseNavSection } from "./case-frame";
+import { CaseFrame, CaseNavSection, caseOpenTarget } from "./case-frame";
 import WorkbenchTabs from "./workbench-tabs";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
@@ -41,7 +41,6 @@ import { prefetchAllCodes } from "./code-values";
  * stays in the entry chunk: Login, My Workspace (RoleDashboard, the landing), the counterparty portal, the case
  * frame, the rail and screens panel, the palette, the notification bell and the Credit Intel dock.
  */
-const StageHub = lazy(() => import("./pages/StageHub"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const RulePacks = lazy(() => import("./pages/RulePacks"));
 const CalibrationPreview = lazy(() => import("./pages/CalibrationPreview"));
@@ -222,12 +221,8 @@ const ROUTES: Record<string, () => React.ReactElement> = {
   notifications: () => <Notifications />,
   audit: () => <AuditLog />,
   portal: () => <Portal />,
-  // ---- the five stage hubs (case navigator): always their own case frame once a deal is active
-  "stage-request": () => <StageHub stage="request" />,
-  "stage-evidence": () => <StageHub stage="evidence" />,
-  "stage-review": () => <StageHub stage="review" />,
-  "stage-release": () => <StageHub stage="release" />,
-  "stage-monitoring": () => <StageHub stage="monitoring" />,
+  // The five stage hubs are retired (docs/WORKBENCH-IA-PLAN.md W2): their status and readiness are the case frame's
+  // stage summary strip, and a `#/stage-<x>` link redirects to that stage's landing (redirectTarget below).
 };
 
 /** The page area while a page's chunk loads: an empty, busy block that holds the page's place (no text). */
@@ -443,8 +438,26 @@ function detectPortalToken(): string | null {
   return null;
 }
 
-/** `alias`: the workbench key the hash named, when the view was resolved from a #/wb-… alias. */
+/**
+ * `alias`: the key the hash named when the view was resolved from it — a workbench alias (#/wb-…) or a retired stage
+ * hub (#/stage-…).
+ */
 type BootRoute = { view: string; unknownKey?: string; ref?: string; filter?: string; focus?: string; cp?: string; alias?: string };
+
+/** True for a route key that only ever resolves to another screen: a workbench alias or a retired stage hub. */
+const isRedirectKey = (key: string | null | undefined): key is string => !!key && (isWorkbenchKey(key) || isHubKey(key));
+
+/**
+ * The canonical screen a redirect key opens under `can`: a workbench alias → the reader's tab of it (workbenches.ts
+ * aliasTarget); a retired `#/stage-<x>` hub → that stage's landing, else its first tab the reader can open
+ * (case-stages.ts hubRedirect). Undefined for any other key. The shell then REPLACES the URL with the screen's own
+ * route, so neither an alias nor a hub ever enters the history.
+ */
+function redirectTarget(key: string, can: (k: string) => boolean): string | undefined {
+  if (isWorkbenchKey(key)) return aliasTarget(key, can, lastTab(key));
+  if (isHubKey(key)) return hubRedirect(key, can);
+  return undefined;
+}
 
 /**
  * The scope a boot-time alias resolves under: the stored identity against the role-scope FALLBACK map (the
@@ -467,16 +480,19 @@ function bootRoute(): BootRoute {
     let ref = h.ref;
     let filter = h.filter;
     if (isFilterShaped(ref)) { filter = filter ?? ref; ref = undefined; }
-    // A workbench alias opens the reader's tab of it; the URL-sync effect then REPLACES the alias with that route.
-    const alias = isWorkbenchKey(h.view) ? h.view : undefined;
-    const target = alias ? aliasTarget(alias, bootCanOpen(), lastTab(alias)) ?? h.view : h.view;
+    // A workbench alias opens the reader's tab of it, a retired stage hub its stage's landing; the URL-sync effect
+    // then REPLACES the hash with that screen's route.
+    const alias = isRedirectKey(h.view) ? h.view : undefined;
+    const target = alias ? redirectTarget(alias, bootCanOpen()) ?? h.view : h.view;
     const known = isScreen(target);
     return {
       view: known ? target : "notfound", unknownKey: known ? undefined : h.view,
       ref: ref ?? storedRef, filter, focus: h.focus, cp: h.cp ?? storedCp, alias,
     };
   }
-  const stored = lsGet("helix.view", "dashboard");
+  // A view stored before the hubs were retired (helix.view = stage-…) reopens at that stage's landing.
+  const storedRaw = lsGet("helix.view", "dashboard");
+  const stored = isHubKey(storedRaw) ? redirectTarget(storedRaw, bootCanOpen()) ?? "dashboard" : storedRaw;
   const view = isScreen(stored) && stored !== "portal" && stored !== "notfound" ? stored : "dashboard";
   return { view, ref: storedRef, cp: storedCp };
 }
@@ -552,13 +568,13 @@ function InternalApp() {
   refNow.current = ref;
   // The identity's scope for the stable nav() guard (set once the workspace resolves, below).
   const scopeRef = useRef<Pick<AppCtx, "aiEnabled"> & { workspace?: Workspace }>({ aiEnabled: {} });
-  // The workbench alias the current view was resolved from (#/wb-…), while it is still that view: when the scope it
-  // was resolved under turns out not to open it (the ROLE_WORKSPACE master arrived), the scope guard re-resolves the
-  // alias instead of bouncing to the landing.
+  // The redirect key the current view was resolved from (a #/wb-… alias or a retired #/stage-… hub), while it is still
+  // that view: when the scope it was resolved under turns out not to open it (the ROLE_WORKSPACE master arrived), the
+  // scope guard re-resolves the key instead of bouncing to the landing.
   const aliasRef = useRef<{ wb: string; view: string } | null>(boot.alias ? { wb: boot.alias, view: boot.view } : null);
-  /** A workbench alias → the canonical screen it opens under the CURRENT scope (workbenches.ts aliasTarget). */
-  const resolveAlias = useCallback((wb: string): string | undefined =>
-    aliasTarget(wb, (k) => canOpen(k, scopeRef.current), lastTab(wb)), []);
+  /** A redirect key → the canonical screen it opens under the CURRENT scope (redirectTarget). */
+  const resolveAlias = useCallback((key: string): string | undefined =>
+    redirectTarget(key, (k) => canOpen(k, scopeRef.current)), []);
   const [recentDeals, setRecentDeals] = useState<string[]>(() => {
     try { const v = JSON.parse(lsGet("helix.recentDeals", "[]")); return Array.isArray(v) ? v.slice(0, RECENT_MAX) : []; } catch { return []; }
   });
@@ -721,6 +737,16 @@ function InternalApp() {
       }
       v = resolveAlias(wb.key) ?? wb.tabs[0].key;
     }
+    // A retired stage hub (an old helix:navigate, a stored palette recent) opens its stage's landing for this reader.
+    const hub = isHubKey(target) ? RETIRED_HUBS[target] : undefined;
+    if (hub) {
+      const entry = stageEntry(hub, (k) => canOpen(k, scope));
+      if (!entry) {
+        notify(`${term(stageLabel(hub))}: none of its screens is in your role's scope`, "authority");
+        return;
+      }
+      v = entry;
+    }
     const known = isScreen(v);
     // Role-scope / capability guard: an out-of-scope target (a palette recent, a bell item, a
     // helix:navigate) is REFUSED with the reason, never silently bounced to the landing screen.
@@ -730,7 +756,7 @@ function InternalApp() {
       notify(cannotOpenReason(v, scope), capOff ? "capability" : "authority");
       return;
     }
-    aliasRef.current = wb ? { wb: wb.key, view: v } : null;
+    aliasRef.current = wb || hub ? { wb: target, view: v } : null;
     // replace: the URL-sync effect replaces the entry when the view it last reflected is the new view.
     if (o.replace) lastUrlView.current = known ? v : "notfound";
     setView(known ? v : "notfound");
@@ -788,8 +814,9 @@ function InternalApp() {
       let rr = h.ref;
       let f = h.filter;
       if (isFilterShaped(rr)) { f = f ?? rr; rr = undefined; }
-      // A typed or linked #/wb-… opens the reader's tab of it; the URL-sync effect below REPLACES the alias.
-      const alias = isWorkbenchKey(h.view) ? h.view : undefined;
+      // A typed or linked #/wb-… opens the reader's tab of it, a retired #/stage-… its stage's landing; the URL-sync
+      // effect below REPLACES the hash.
+      const alias = isRedirectKey(h.view) ? h.view : undefined;
       const target = alias ? resolveAlias(alias) ?? h.view : h.view;
       const known = isScreen(target);
       const v = known ? target : "notfound";
@@ -863,22 +890,25 @@ function InternalApp() {
     const ws = resolveWorkspace(who, rolesArg, roleWorkspace);
     const mode = resolveNavMode(who, rolesArg, roleWorkspace, choices[who]).mode;
     const h = parseHash(window.location.hash);
-    // A workbench alias opened on the Login screen resolves under the identity that signed in (the boot resolved it
-    // before anyone had); the deep-link rules below then apply to the tab it opens.
+    // A workbench alias (or a retired stage hub) opened on the Login screen resolves under the identity that signed in
+    // (the boot resolved it before anyone had); the deep-link rules below then apply to the screen it opens.
+    const can = (k: string) => canOpen(k, { aiEnabled: scopeRef.current.aiEnabled, workspace: ws });
     let hv = h?.view;
-    if (hv && isWorkbenchKey(hv)) {
-      const tab = aliasTarget(hv, (k) => canOpen(k, { aiEnabled: scopeRef.current.aiEnabled, workspace: ws }), lastTab(hv));
+    if (isRedirectKey(hv)) {
+      const tab = redirectTarget(hv, can);
       if (tab) { aliasRef.current = { wb: hv, view: tab }; setView(tab); setUnknownKey(undefined); hv = tab; }
     }
+    // A landing a ROLE_WORKSPACE record names as a retired hub (caseLanding "stage-request") opens that stage's landing.
+    const land = (v: string) => (isRedirectKey(v) ? redirectTarget(v, can) ?? "home" : v);
     const m = hv && isScreen(hv) ? screenMeta(hv) : undefined;
     if (mode === "case") {
-      if (!m) { setView(ws.caseLanding); return; }
-      if (!ws.seeAll && m.nav && !isNavItemInScope(ws, m.scopeGroup, m.key)) setView(ws.caseLanding);
+      if (!m) { setView(land(ws.caseLanding)); return; }
+      if (!ws.seeAll && m.nav && !isNavItemInScope(ws, m.scopeGroup, m.key)) setView(land(ws.caseLanding));
       return;
     }
     if (ws.seeAll) return;
-    if (!m) { setView(ws.landing); return; }
-    if (m.nav && !isNavItemInScope(ws, m.scopeGroup, m.key)) setView(ws.landing);
+    if (!m) { setView(land(ws.landing)); return; }
+    if (m.nav && !isNavItemInScope(ws, m.scopeGroup, m.key)) setView(land(ws.landing));
   }, [roleWorkspace, navChoices]);
   const onLogout = useCallback(() => {
     // Full teardown: drop every auth/session key, reset the api client + all in-memory identity
@@ -992,9 +1022,11 @@ function InternalApp() {
         setView(retry);
         return;
       }
-      // The bounce REPLACES the out-of-scope entry (never a Back target) and drops its filter/focus.
-      lastUrlView.current = workspace.landing;
-      setView(workspace.landing);
+      // The bounce REPLACES the out-of-scope entry (never a Back target) and drops its filter/focus. A landing a
+      // ROLE_WORKSPACE record names as a redirect key (a retired stage hub) opens the screen it redirects to.
+      const landing = isRedirectKey(workspace.landing) ? resolveAlias(workspace.landing) ?? "home" : workspace.landing;
+      lastUrlView.current = landing;
+      setView(landing);
       setFilterState(undefined);
       setFocus(undefined);
     }
@@ -1013,9 +1045,10 @@ function InternalApp() {
     setNavChoices((c) => { const next = { ...c }; delete next[actor]; writeNavModes(next); return next; });
   }, [actor]);
 
-  // ---- the ONE case state (case-state.ts): active only for a deal in case mode, or on a stage hub. In
-  // module mode on a non-hub route it reads nothing, so module-mode network traffic is unchanged.
-  const caseActive = !!token && !!ref && (navMode === "case" || isHubKey(view));
+  // ---- the ONE case state (case-state.ts): active only for a deal in case navigation. In module navigation it reads
+  // nothing, so module-mode network traffic is unchanged (the stage hubs that once framed a module-mode route are
+  // retired).
+  const caseActive = !!token && !!ref && navMode === "case";
   const caseState = useCaseState(ref, { active: caseActive });
   const journey = journeyOf(view);
   const caseDealRow = caseState?.ref === ref ? caseState?.deal : null;
@@ -1024,8 +1057,9 @@ function InternalApp() {
   const cpMatches = screenMeta(view)?.context !== "counterparty" || !cp
     || (!!caseDealRow && cp === String(caseDealRow.counterpartyRef ?? ""));
   const framed = !!ref && view !== "notfound" && view !== "portal"
-    && (isHubKey(view) || (navMode === "case" && isStageKey(journey) && cpMatches));
-  // The case-wide workspace keeps the last concrete stage framed (written after render, never during it).
+    && navMode === "case" && isStageKey(journey) && cpMatches;
+  // A case-wide screen (the Deal file, Workflow & SLA, Notings) keeps the last concrete stage framed (written after
+  // render, never during it).
   const caseStageRef = useRef<StageKey | null>(null);
   useEffect(() => {
     if (framed && !CASE_WIDE.has(view)) { const s = stageOf(view); if (s) caseStageRef.current = s; }
@@ -1036,11 +1070,13 @@ function InternalApp() {
     () => (framed && ref ? { ref, stage: frameStage, view, state: caseState } : null),
     [framed, ref, frameStage, view, caseState]);
 
-  // ---- open a deal as a CASE (docs/NAV-REDESIGN.md §2.3). Module mode: its Deal Workspace. Case mode: the case at
-  // its ACTIVE stage — the stage the case rules derive (caseState.state.active), never one guessed from the deal
-  // status. Until that state has loaded the case opens on the first stage hub; then, if the active stage is another,
-  // one jump that REPLACES the history entry (Back returns to the list, not to the intermediate hub).
-  const [openAtActive, setOpenAtActive] = useState<string | null>(null);
+  // ---- open a deal as a CASE (docs/NAV-REDESIGN.md §2.3; docs/WORKBENCH-IA-PLAN.md §5). Module mode: its Deal
+  // Workspace. Case mode: the case at its ACTIVE stage — the stage the case rules derive (caseState.state.active),
+  // never one guessed from the deal status — on that stage's landing, or on the tab its next action targets when that
+  // is one of the active stage's tabs the reader can open (case-frame caseOpenTarget). Until that state has loaded the
+  // case opens on the first stage's landing; then, if the target is another screen, one jump that REPLACES the history
+  // entry (Back returns to the list, not to the intermediate screen).
+  const [openAtActive, setOpenAtActive] = useState<{ ref: string; view: string } | null>(null);
   // Read through a ref: openCase sits on the app context, which must not change identity on every case-state update.
   const caseStateRef = useRef(caseState);
   caseStateRef.current = caseState;
@@ -1048,21 +1084,22 @@ function InternalApp() {
     if (!r) return;
     if (navMode !== "case") { nav("workspace", r); return; }
     const cs = caseStateRef.current;
-    const known = cs && cs.ref === r && !cs.loading ? cs.state.active : null;
-    if (known) { nav(stageHubKey(known), r); return; }
-    setOpenAtActive(r);
-    nav(stageHubKey("request"), r);
+    const can = (k: string) => canOpen(k, scopeRef.current);
+    if (cs && cs.ref === r && !cs.loading) { const t = caseOpenTarget(cs, can); nav(t.view, r, t.opts); return; }
+    const first = caseOpenTarget(null, can);
+    setOpenAtActive({ ref: r, view: first.view });
+    nav(first.view, r, first.opts);
   }, [navMode, nav]);
   useEffect(() => {
     if (!openAtActive) return;
     // The user moved on before the case state arrived (another screen, another deal, or another stage picked
     // on the bar): the jump is dropped, never forced on them.
-    if (ref !== openAtActive || view !== stageHubKey("request")) { setOpenAtActive(null); return; }
-    if (!caseState || caseState.ref !== openAtActive || caseState.loading) return;
+    if (ref !== openAtActive.ref || view !== openAtActive.view) { setOpenAtActive(null); return; }
+    if (!caseState || caseState.ref !== openAtActive.ref || caseState.loading) return;
     setOpenAtActive(null);
-    const hub = stageHubKey(caseState.state.active);
-    if (hub !== view) nav(hub, openAtActive, { replace: true });
-  }, [openAtActive, ref, view, caseState, nav]);
+    const target = caseOpenTarget(caseState, canOpenView);
+    if (target.view !== view) nav(target.view, openAtActive.ref, { ...target.opts, replace: true });
+  }, [openAtActive, ref, view, caseState, nav, canOpenView]);
 
   const ctx = useMemo<AppCtx>(() => ({
     actor, roles, notify, nav, aiEnabled, ref,
@@ -1077,9 +1114,13 @@ function InternalApp() {
   const meta: ScreenMeta | undefined = screenMeta(view);
   // The compact active-deal chip: shown while a deal is active and NO DealContextBar is on screen
   // (critic correction 13 — record screens without a deal bar keep the chip). The case head registers as
-  // the deal bar, so a framed view hides it; elsewhere in case mode it opens the case's active stage hub.
+  // the deal bar, so a framed view hides it; elsewhere in case mode it opens the case where openCase would: its
+  // active stage's landing (or the tab its next action targets there).
   const showDealChip = !!ref && dealBars === 0 && view !== "workspace";
-  const chipTarget = navMode === "case" ? stageHubKey(caseState?.state.active ?? "request") : "workspace";
+  const chip = navMode === "case"
+    ? caseOpenTarget(caseState && caseState.ref === ref && !caseState.loading ? caseState : null, canOpenView)
+    : { view: "workspace", opts: undefined };
+  const chipTarget = chip.view;
 
   // Quick access (docs/NAV-REDESIGN.md §2.1): the workbenches of the screens the held roles use every day, above the
   // case and the full index. A shortcut only: the role's screens are filtered by canOpen exactly like the tree, THEN
@@ -1093,9 +1134,9 @@ function InternalApp() {
   // "All screens" (docs/NAV-REDESIGN.md §2.5): the full index lives in a panel beside the rail — a flyout that opens
   // from the rail and closes on a choice, Escape or a click outside, unless the person pinned it open. The rail's All
   // screens item is current while the open screen lives only in the index (not My Workspace, a quick-access workbench
-  // or a stage hub), so the rail always says where you are without the panel opening by itself.
+  // or a framed case screen), so the rail always says where you are without the panel opening by itself.
   const allModulesOpen = panelPinned || panelOpen;
-  const shownOnRail = view === "home" || quick.some((q) => q.wb.key === currentWb?.key) || isHubKey(view) || framed;
+  const shownOnRail = view === "home" || quick.some((q) => q.wb.key === currentWb?.key) || framed;
   const indexCurrent = !shownOnRail && view !== "notfound";
   const toggleAllModules = () => {
     if (panelPinned) return;
@@ -1118,10 +1159,11 @@ function InternalApp() {
           : meta?.label ? `${term(meta.label)} · Helix` : "Helix";
     } catch { /* no document */ }
   }, [token, view, meta?.label, nomVersion]);
-  // The command palette over TABS (workbenches.ts paletteEntries): the stage hubs, the sixteen workbenches (their
-  // alias), every screen as "<Workbench> › <Tab>" at its canonical route, and Credit Intel under Assistant — in the
-  // bank's nomenclature. A workbench row is offered when any of its tabs opens for this reader.
-  const paletteRows = useMemo(() => paletteEntries(SCREENS, { caseGroup: CASE_GROUP, label: term }),
+  // The command palette over TABS (workbenches.ts paletteEntries): the sixteen workbenches (their alias), every screen
+  // as "<Workbench> › <Tab>" at its canonical route, and Credit Intel under Assistant — in the bank's nomenclature. A
+  // workbench row is offered when any of its tabs opens for this reader. (The retired stage hubs are no rows: no
+  // registry entry is in a "Case" group any more.)
+  const paletteRows = useMemo(() => paletteEntries(SCREENS, { label: term }),
     [nomVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   const canOpenTarget = useCallback((v: string) => (isWorkbenchKey(v) ? workbenchTabs(v, canOpenView).length > 0 : canOpenView(v)),
     [canOpenView]);
@@ -1338,9 +1380,13 @@ function InternalApp() {
                 <kbd>⌘K</kbd>
               </button>
               {showDealChip && (
-                <a className="deal-chip" href={buildHash(chipTarget, ref)}
-                  title={chipTarget === "workspace" ? `Open the deal workspace for ${ref}` : `Open the case ${ref} at its active stage`}
-                  onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey) return; e.preventDefault(); nav(chipTarget, ref); }}>
+                <a className="deal-chip" href={buildHash(chipTarget, ref, chip.opts)}
+                  title={navMode !== "case" ? `Open the deal workspace for ${ref}` : `Open the case ${ref} at its active stage`}
+                  onClick={(e) => {
+                    if (e.button !== 0 || e.metaKey || e.ctrlKey) return;
+                    e.preventDefault();
+                    if (navMode === "case") openCase(ref); else nav(chipTarget, ref);
+                  }}>
                   <span className="ci-dot" aria-hidden="true" />
                   <span className="deal-chip-text">{dealName && <span className="deal-chip-name">{dealName} · </span>}<b className="ref">{ref}</b></span>
                   <span aria-hidden="true">→</span>

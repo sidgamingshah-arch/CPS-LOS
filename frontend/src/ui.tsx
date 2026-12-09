@@ -6,7 +6,7 @@ import { term, termNode, useNomenclature } from "./nomenclature";
 import {
   AppContext, useApp, canOpen, cannotOpenReason, buildHash, routeFor, type NavOpts,
 } from "./app-context";
-import { screenMeta, isSyndicatedDeal, SANCTIONED_LABEL, SYNDICATED_LABEL } from "./screens";
+import { screenMeta, isSyndicatedDeal, stageEntry, SANCTIONED_LABEL, SYNDICATED_LABEL, type StageKey } from "./screens";
 import { counterparty as counterpartyApi, fmt, masters as mastersApi, origination, syndication } from "./api";
 import { isUnmasked, loadPiiPolicy, maskValue, piiRuleFor, usePiiPolicy } from "./pii";
 import {
@@ -2593,6 +2593,21 @@ export function NavLink({ to, deal, opts, kind = "link", title, showDisabled, wi
 }
 
 /**
+ * A link to a case STAGE (the stage hubs are retired, docs/WORKBENCH-IA-PLAN.md W2): it opens the stage's landing for
+ * this reader (case-stages.ts stageEntry — the landing, else the stage's first screen they can open), where the case
+ * frame's stage summary strip states where the stage stands. A stage with no screen in the reader's scope renders its
+ * text only (with `showDisabled`, the reason), never a link the shell would refuse.
+ */
+export function StageLink({ stage, kind, showDisabled, children }: {
+  stage: StageKey; kind?: "link" | "chip" | "button" | "action"; showDisabled?: boolean; children: React.ReactNode;
+}) {
+  const ctx = useApp();
+  const to = stageEntry(stage, (k) => canOpen(k, ctx));
+  if (!to) return showDisabled ? <span className="navlink disabled" title="Outside your workspace scope">{children}</span> : <>{children}</>;
+  return <NavLink to={to} kind={kind}>{children}</NavLink>;
+}
+
+/**
  * A reference to another record (contract §13.1): routed by routeFor(type, id, {deal, cp}) to the
  * screen that resolves it, keeping the record's identity as focus. Pass the record's own `deal`
  * (and `cp` for counterparty-scoped records) whenever the row carries it: a record that needs a
@@ -4045,7 +4060,7 @@ export function RequireDeal({ children, title, sub, filter, filterLabel }: {
       sub={lbl === SANCTIONED_LABEL
         ? `${ref} reads ${dealStatusText(deal)} — this screen works on ${lbl}; see Review & sanction for where the decision stands.`
         : `This screen works on ${lbl}; use Switch deal in the case head for another deal.`}
-      action={lbl === SANCTIONED_LABEL ? <NavLink to="stage-review" kind="chip">Review &amp; sanction →</NavLink> : undefined} />;
+      action={lbl === SANCTIONED_LABEL ? <StageLink stage="review" kind="chip">Review &amp; sanction →</StageLink> : undefined} />;
   }
   if (filter && !filter(deal)) {
     const lbl = filterLabel ?? SANCTIONED_LABEL;

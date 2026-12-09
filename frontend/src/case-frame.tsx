@@ -1,14 +1,21 @@
 /**
  * case-frame.tsx — the case frame and the case navigator's sidebar section (docs/CASE-NAV-PLAN.md §2.2,
- * §2.3, §6.1; UI contract §1.1, §2.2, §12.1, §17).
+ * §2.3, §6.1; docs/WORKBENCH-IA-PLAN.md W2; UI contract §1.1, §2.2, §12.1, §17).
  *
  *   section.case-frame[data-stage][data-ref]
- *     .deal-bar.case-head[data-deal][data-locked]   the ONE deal context (registers as the deal bar)
- *       title row · line 2 · details.case-cards > .case-facts[data-case-facts]
- *     ol.stage-bar > li > a.stage-seg[data-stage][data-status]
+ *     .case-band
+ *       .deal-bar.case-head[data-deal][data-locked]   the ONE deal context (registers as the deal bar)
+ *         title row (… nav.case-wide[data-case-wide-links] > a.case-wide-link[data-case-wide=<key>], Switch deal)
+ *         line 2 · details.case-cards > .case-facts[data-case-facts]
+ *       ol.stage-bar > li > a.stage-seg[data-stage][data-status]   (each opens its stage's landing for this reader)
  *     .nba-strip[data-nba-step][data-nba-stance][data-nba-owner]
- *     nav.stage-tabs[data-case-nav]
- *   <the routed page, unchanged: its own single PageHeader and h1>
+ *     section.stage-strip[data-stage-strip][data-expanded]     the stage summary strip (pages/hub-strip.tsx, lazy)
+ *   <the routed page, unchanged: its own single PageHeader and h1, whose title row carries
+ *     nav.stage-tabs[data-case-nav] > .stage-tab-group[data-workbench] > a.stage-tab[data-tab] (and a group's More)>
+ *
+ * The stage hub pages are retired: a stage is its workbenches' tabs (case-stages.ts), its status and readiness sit
+ * in the strip on every framed screen of the stage, and the stepper, the screens panel, the rail chip and openCase
+ * land on the stage's landing. The case-wide screens (the Deal file, Workflow & SLA, Notings) are links in the band.
  *
  * The wrapper is ALWAYS mounted by App (CaseFrame returns [head | null, page]), so turning the frame on or
  * off never remounts the page. Outside a frame it adds no DOM node at all: module mode is byte-identical.
@@ -16,13 +23,17 @@
  *
  * Status, readiness and the next action come only from the shell's single case state (case-state.ts →
  * case-rules.ts). The frame never writes: its controls are links, the Switch deal picker sets the active
- * deal, and the cards disclosure is a per-viewer preference. Out-of-scope stages are status-only (§4).
+ * deal, and the cards and strip disclosures are per-viewer preferences. Out-of-scope stages are status-only (§4).
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import "./case-frame.css";
 import { buildHash, useApp, type NavOpts } from "./app-context";
 import { fmt } from "./api";
-import { screenMeta, stageDef, stageTabs, STAGES, type StageKey, type StageTab, type StageTabFlags } from "./screens";
+import {
+  CASE_WIDE_LINKS, screenMeta, stageDef, stageEntry, stageGroups, stageTabs, STAGES, workbenchMeta,
+  type StageKey, type StageTab, type StageTabFlags,
+} from "./screens";
+import { term, useNomenclature } from "./nomenclature";
 import { CaseTabsContext, useCaseFrame, type CaseFrameValue } from "./case-frame-context";
 import {
   INCREMENTAL_NOT_STATED, caseRating, caseTasks, existingExposure, proposedExposure, useCaseHeader,
@@ -57,17 +68,50 @@ export function stageTabFlags(cs: CaseStateResult | null): StageTabFlags {
   };
 }
 
-/** True when at least one of the stage's tabs (Deal Workspace not counted) passes canOpen (§4). */
+/** True when at least one of the stage's tabs (its workbenches' and its embeds') passes canOpen (§4). */
 export function useStageScope(): (stage: StageKey) => boolean {
   const ctx = useApp();
   const viewer = useMemo(() => buildViewer(ctx), [ctx]);
   return (stage) => stageInScope(stageDef(stage).tabs.map((t) => t.key), viewer.canOpen);
 }
 
+/**
+ * A stage tab's label before nomenclature: its own on the stage (an embed's, case-stages.ts: "Limits tree"), else the
+ * one its workbench gives it, else its screen's registry label.
+ */
+export function stageTabLabel(tab: StageTab): string {
+  return tab.label ?? workbenchMeta(tab.workbench)?.tabs.find((t) => t.key === tab.key)?.label ?? screenMeta(tab.key)?.label ?? tab.key;
+}
+
 /** The screens an out-of-scope stage's details are on ("Details are on X, Y, outside your workspace scope"). */
 export function withheldLine(stage: StageKey): string {
-  const names = stageDef(stage).tabs.filter((t) => !t.caseWide && t.primary).map((t) => screenMeta(t.key)?.label ?? t.key);
+  const names = stageDef(stage).tabs.filter((t) => t.primary).map((t) => term(stageTabLabel(t)));
   return `Details are on ${names.join(", ")}, outside your workspace scope`;
+}
+
+/** What a stage tab's link carries besides the deal: the deal's counterparty, for a counterparty-carrying tab. */
+function tabOpts(tab: StageTab, deal: any | null): NavOpts | undefined {
+  return tab.carry === "cp" && deal?.counterpartyRef ? { cp: String(deal.counterpartyRef) } : undefined;
+}
+
+/**
+ * Where a case opens (ctx.openCase, the rail's deal chip; docs/WORKBENCH-IA-PLAN.md §5): its ACTIVE stage — the case
+ * rules' — on the tab the next action targets when that is one of the active stage's tabs the reader can open, else
+ * on the stage's landing (or its first tab the reader can open). A stage the reader can open nothing in opens the
+ * case-wide Deal file, framed in that stage. With no case state yet (`cs` null or still loading) it is the first
+ * stage's entry; the shell jumps once the state arrives. A counterparty-carrying tab carries the deal's counterparty.
+ */
+export function caseOpenTarget(cs: CaseStateResult | null, canOpen: (key: string) => boolean): { view: string; stage: StageKey; opts?: NavOpts } {
+  const ready = !!cs && !cs.loading;
+  const stage: StageKey = ready ? cs!.state.active : "request";
+  const flags = stageTabFlags(ready ? cs : null);
+  const tabs = stageTabs(stage, flags).filter((t) => canOpen(t.key));
+  const step = ready ? cs!.steps[0] : undefined;
+  const entry = stageEntry(stage, canOpen, flags);
+  const tab = (step && !step.terminal && step.screen ? tabs.find((t) => t.key === step.screen) : undefined)
+    ?? tabs.find((t) => t.key === entry);
+  if (!tab) return { view: "workspace", stage };
+  return { view: tab.key, stage, opts: tabOpts(tab, ready ? cs!.deal : null) };
 }
 
 /** A link that navigates in place (push) and carries arbitrary data-* attributes (the stage bar, tabs). */
@@ -137,7 +181,40 @@ function CaseFrameHead({ frame }: { frame: CaseFrameValue }) {
           {cs.state.failed.map((x) => SOURCE_LABEL[x.source]).join(", ")} could not be read; the stages that need them read NOT STATED
         </DegradedNotice>
       )}
+      {/* The stage summary strip (the retired hub's content), directly above the page's title row and its stage tabs.
+          Its chunk loads with the first framed screen; until then an empty line holds its place. */}
+      <Suspense fallback={<section className="stage-strip stage-strip-loading" data-stage-strip={frame.stage} aria-busy="true" />}>
+        <StageSummaryStrip stage={frame.stage} reference={frame.ref} cs={cs} />
+      </Suspense>
     </section>
+  );
+}
+
+/** The stage summary strip (pages/hub-strip.tsx): the five stage summaries load with it, on the first framed screen. */
+const StageSummaryStrip = lazy(() => import("./pages/hub-strip"));
+
+/* ------------------------------------------------------------------ the case-wide links (§2.2; plan correction 6) */
+
+/**
+ * The screens that belong to every stage — the Deal file, Workflow & SLA and Notings — as links in the case band,
+ * never stage tabs. Each is listed only when the reader can open it; the open one is marked current. Workflow & SLA's
+ * owner-only Withdraw case stays the page's own gate (its reason shown before the click); this is only a link.
+ */
+function CaseWideLinks({ view }: { view: string }) {
+  const ctx = useApp();
+  useNomenclature();
+  const viewer = useMemo(() => buildViewer(ctx), [ctx]);
+  const links = CASE_WIDE_LINKS.filter((l) => viewer.canOpen(l.key));
+  if (links.length === 0) return null;
+  return (
+    <nav className="case-wide" data-case-wide-links="" aria-label="Case-wide screens">
+      {links.map((l) => (
+        <CaseLink key={l.key} to={l.key} className={`case-wide-link${l.key === view ? " current" : ""}`}
+          current={l.key === view ? "page" : undefined} attrs={{ "data-case-wide": l.key }}>
+          {term(l.label)}
+        </CaseLink>
+      ))}
+    </nav>
   );
 }
 
@@ -191,7 +268,8 @@ function CaseHead({ frame }: { frame: CaseFrameValue }) {
         {pill && <span data-pill={pill.state}>{/* tone override: the pill's tone is the case state's, not the label's */}<StatusChip status={pill.state} label={pill.label} tone={pill.tone} title={pill.title} /></span>}
         <div className="case-head-links">
           {ctx.view !== "customer360" && <NavLink to="customer360">Customer-360</NavLink>}
-          {ctx.view !== "workspace" && <NavLink to="workspace" kind="button">Full case file</NavLink>}
+          {/* The case-wide screens (they were the "Full case file" link and stage tabs): links on every stage. */}
+          <CaseWideLinks view={ctx.view} />
           <Button kind="ghost" size="sm" onClick={() => setSwitching((s) => !s)} ariaLabel="Switch deal">{switching ? "Close" : "Switch deal ▾"}</Button>
         </div>
       </div>
@@ -355,8 +433,11 @@ function CheckMark() {
 }
 
 function StageBar({ frame }: { frame: CaseFrameValue }) {
+  const ctx = useApp();
+  const viewer = useMemo(() => buildViewer(ctx), [ctx]);
   const cs = frame.state;
   const inScope = useStageScope();
+  const flags = stageTabFlags(cs);
   const by = (k: StageKey) => cs?.state.stages.find((s) => s.key === k);
   return (
     <ol className="stage-bar" aria-label="Case stages">
@@ -367,16 +448,29 @@ function StageBar({ frame }: { frame: CaseFrameValue }) {
         const word = !s ? "READING" : scoped ? s.label : s.label.split(" · ")[0];
         const waiting = !scoped && cs && s && !["DONE", "CLOSED", "NOT_APPLICABLE"].includes(status) ? ` · Waiting on ${waitingOnFor(st.key, cs.state, cs.steps)}` : "";
         const title = scoped ? `${st.label} — ${s?.detail ?? "Reading the case"}` : `${st.label} — ${word}${waiting}. ${withheldLine(st.key)}`;
+        // A segment opens its stage's landing (else the stage's first tab the reader can open). A stage whose screens
+        // are all outside the reader's scope opens nowhere: its segment is status only, never a link the shell bounces.
+        const to = stageEntry(st.key, viewer.canOpen, flags);
+        const entry = st.tabs.find((t) => t.key === to);
+        const attrs = { "data-stage": st.key, "data-status": status, "data-withheld": scoped ? undefined : "true", "data-to": to };
+        const body = (
+          <>
+            <span className="stage-seg-n" aria-hidden="true">{STAGE_TONE[status] === "ok" ? <CheckMark /> : st.n}</span>
+            <span className="stage-seg-text">
+              <span className="stage-seg-label">{st.label}</span>
+              <span className="stage-seg-status">{sentence(word)}</span>
+            </span>
+          </>
+        );
         return (
           <li key={st.key} className={st.key === frame.stage ? "current" : undefined}>
-            <CaseLink to={st.hubKey} className={`stage-seg tone-${STAGE_TONE[status]}`} current={st.key === frame.stage ? "step" : undefined} title={title}
-              attrs={{ "data-stage": st.key, "data-status": status, "data-withheld": scoped ? undefined : "true" }}>
-              <span className="stage-seg-n" aria-hidden="true">{STAGE_TONE[status] === "ok" ? <CheckMark /> : st.n}</span>
-              <span className="stage-seg-text">
-                <span className="stage-seg-label">{st.label}</span>
-                <span className="stage-seg-status">{sentence(word)}</span>
-              </span>
-            </CaseLink>
+            {to ? (
+              <CaseLink to={to} opts={entry ? tabOpts(entry, cs?.deal) : undefined} className={`stage-seg tone-${STAGE_TONE[status]}`}
+                current={st.key === frame.stage ? "step" : undefined} title={title} attrs={attrs}>{body}</CaseLink>
+            ) : (
+              <span className={`stage-seg stage-seg-static tone-${STAGE_TONE[status]}`} aria-current={st.key === frame.stage ? "step" : undefined}
+                title={title} {...attrs}>{body}</span>
+            )}
           </li>
         );
       })}
@@ -399,8 +493,10 @@ function NextActionStrip({ frame }: { frame: CaseFrameValue }) {
   const here = !!step.screen && step.screen === frame.view;
   const headline = scoped ? (t.stance.stance === "YOU" ? t.stance.text : step.headline) : `${STAGE_LABELS[step.stage]}: waiting on ${step.owner.label}`;
   const stanceText = t.stance.stance === "YOU" ? null : t.stance.text;
-  // Where the next act happens, when the step names no screen the viewer can open: the stage it belongs to.
-  const hub = stageDef(step.stage).hubKey;
+  // Where the next act happens, when the step names no screen the viewer can open: its stage's landing (or the stage's
+  // first tab the viewer can open), offered only from another stage.
+  const stageTo = stageEntry(step.stage, viewer.canOpen, stageTabFlags(cs));
+  const stageToTab = stageDef(step.stage).tabs.find((x) => x.key === stageTo);
   const also = cs.steps.slice(1);
   return (
     <div className="nba-strip" data-nba-step={step.key} data-nba-stance={t.stance.stance} data-nba-owner={step.owner.label}
@@ -449,8 +545,8 @@ function NextActionStrip({ frame }: { frame: CaseFrameValue }) {
             ? <NavLink to={t.link.to} kind="action" opts={{ focus: t.link.focus, cp: t.link.cp }}>Open {t.link.label} →</NavLink>
             : scoped && t.link && t.stance.control === "view"
               ? <NavLink to={t.link.to} kind="button" opts={{ focus: t.link.focus, cp: t.link.cp }}>View on {t.link.label}</NavLink>
-              : !step.terminal && frame.view !== hub
-                ? <NavLink to={hub} kind="button">Go to {STAGE_LABELS[step.stage]} →</NavLink>
+              : !step.terminal && stageTo && frame.stage !== step.stage
+                ? <NavLink to={stageTo} kind="button" opts={stageToTab ? tabOpts(stageToTab, cs.deal) : undefined}>Go to {STAGE_LABELS[step.stage]} →</NavLink>
                 : null}
       </span>
     </div>
@@ -459,38 +555,46 @@ function NextActionStrip({ frame }: { frame: CaseFrameValue }) {
 
 /* ------------------------------------------------------------------ stage tabs */
 
-function tabOpts(tab: StageTab, deal: any | null): NavOpts | undefined {
-  return tab.carry === "cp" && deal?.counterpartyRef ? { cp: String(deal.counterpartyRef) } : undefined;
-}
-
+/**
+ * The stage's screens, grouped by workbench (case-stages.ts): with two workbenches in the stage each group opens with
+ * its workbench's name, then its tabs; the stage's embeds close their group. In a group the primary tabs are inline
+ * and the rest under that group's "More (n)". Only the tabs the reader can open appear (a group with none is absent),
+ * each conditional tab only while it applies; every label goes through the bank's nomenclature.
+ */
 function StageTabs({ frame }: { frame: CaseFrameValue }) {
   const ctx = useApp();
+  useNomenclature();
   const viewer = useMemo(() => buildViewer(ctx), [ctx]);
   const cs = frame.state;
   const def = stageDef(frame.stage);
-  const tabs = stageTabs(frame.stage, stageTabFlags(cs)).filter((t) => viewer.canOpen(t.key));
-  const prim = tabs.filter((t) => t.primary && !t.caseWide);
-  const more = tabs.filter((t) => !t.primary && !t.caseWide);
-  const ws = tabs.find((t) => t.caseWide);
-  const moreCurrent = more.some((t) => t.key === frame.view);
+  const groups = stageGroups(frame.stage, stageTabFlags(cs), viewer.canOpen);
+  const grouped = groups.length > 1;
   const tab = (t: StageTab, cls = "stage-tab") => (
     <CaseLink key={t.key} to={t.key} opts={tabOpts(t, cs?.deal)} className={`${cls}${t.key === frame.view ? " current" : ""}`}
-      current={t.key === frame.view ? "page" : undefined} attrs={{ "data-tab": t.key }}>
-      {screenMeta(t.key)?.label ?? t.key}
+      current={t.key === frame.view ? "page" : undefined} attrs={{ "data-tab": t.key, "data-embed": t.embed ? "true" : undefined }}>
+      {term(stageTabLabel(t))}
     </CaseLink>
   );
   return (
-    <nav className="stage-tabs" data-case-nav="" aria-label={`${def.label} screens`}>
-      <CaseLink to={def.hubKey} className={`stage-tab${frame.view === def.hubKey ? " current" : ""}`} current={frame.view === def.hubKey ? "page" : undefined}
-        attrs={{ "data-tab": def.hubKey }}>Overview</CaseLink>
-      {prim.map((t) => tab(t))}
-      {more.length > 0 && (
-        <details className={`stage-more${moreCurrent ? " current" : ""}`}>
-          <summary>More ({more.length})</summary>
-          <div className="stage-more-menu">{more.map((t) => tab(t, "stage-tab stage-more-item"))}</div>
-        </details>
-      )}
-      {ws && tab(ws)}
+    <nav className={`stage-tabs${grouped ? " stage-tabs-grouped" : ""}`} data-case-nav="" data-stage={frame.stage} aria-label={`${term(def.label)} screens`}>
+      {groups.map((g) => {
+        const name = term(workbenchMeta(g.workbench)?.label ?? g.workbench);
+        const prim = g.tabs.filter((t) => t.primary);
+        const more = g.tabs.filter((t) => !t.primary);
+        const moreCurrent = more.some((t) => t.key === frame.view);
+        return (
+          <div key={g.workbench} className="stage-tab-group" data-workbench={g.workbench} role="group" aria-label={name}>
+            {grouped && <span className="stage-tab-group-label" aria-hidden="true">{name}</span>}
+            {prim.map((t) => tab(t))}
+            {more.length > 0 && (
+              <details className={`stage-more${moreCurrent ? " current" : ""}`}>
+                <summary>More ({more.length})</summary>
+                <div className="stage-more-menu">{more.map((t) => tab(t, "stage-tab stage-more-item"))}</div>
+              </details>
+            )}
+          </div>
+        );
+      })}
     </nav>
   );
 }
@@ -510,8 +614,9 @@ export function CaseNavSection({ state, activeStage }: { state: CaseStateResult 
   const { deal } = useDeal();
   // passive: names for the recent cases when the deal list is already cached; the reference stands in otherwise.
   const { deals } = useDeals({ passive: true });
-  // The way to a case: the pipeline when the viewer's scope holds it, else the Request hub, whose header carries
-  // the deal picker — never a link the shell would bounce.
+  const viewer = useMemo(() => buildViewer(ctx), [ctx]);
+  // The way to a case: the pipeline when the viewer's scope holds it, else the Deal file (case-wide, in every
+  // reader's scope), whose header carries the deal picker — never a link the shell would bounce.
   const pipeline = useCanOpen("deals");
   const nameOf = (r: string) => deals.find((d) => d?.reference === r)?.counterpartyName as string | undefined;
   const open = (r: string) => (ctx.openCase ? ctx.openCase(r) : ctx.nav("workspace", r));
@@ -541,8 +646,8 @@ export function CaseNavSection({ state, activeStage }: { state: CaseStateResult 
             Find a deal in the pipeline →
           </a>
         ) : (
-          <a className="nav-case-find" href={buildHash("stage-request")} data-view-link="stage-request"
-            onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); ctx.nav("stage-request"); }}>
+          <a className="nav-case-find" href={buildHash("workspace")} data-view-link="workspace"
+            onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); ctx.nav("workspace"); }}>
             Pick a deal →
           </a>
         )}
@@ -562,13 +667,24 @@ export function CaseNavSection({ state, activeStage }: { state: CaseStateResult 
         const s = state?.state.stages.find((x) => x.key === st.key);
         const scoped = inScope(st.key);
         const current = activeStage === st.key && ctx.view !== "home";
-        return (
-          <CaseLink key={st.key} to={st.hubKey} className={`nav-item nav-stage${current ? " active" : ""}`} current={current ? "page" : undefined}
-            title={`${st.n} ${st.label}`} attrs={{ "data-view": st.hubKey, "data-glyph": String(st.n), "data-stage-status": s?.status ?? "LOADING" }}>
+        // Each stage opens its landing for this reader (stageEntry); a stage with no screen in their scope is listed
+        // with its status only, never as a link the shell would bounce.
+        const to = stageEntry(st.key, viewer.canOpen, stageTabFlags(state));
+        const entry = st.tabs.find((t) => t.key === to);
+        const attrs = { "data-view": to, "data-stage": st.key, "data-glyph": String(st.n), "data-stage-status": s?.status ?? "LOADING" };
+        const body = (
+          <>
             <span className="nav-stage-n" aria-hidden="true">{st.n}</span>
             <span className="nav-label">{st.label}</span>
             <StageDot s={s} withheld={!scoped} />
-          </CaseLink>
+          </>
+        );
+        return to ? (
+          <CaseLink key={st.key} to={to} opts={entry ? tabOpts(entry, state?.deal) : undefined} className={`nav-item nav-stage${current ? " active" : ""}`}
+            current={current ? "page" : undefined} title={`${st.n} ${st.label}`} attrs={attrs}>{body}</CaseLink>
+        ) : (
+          <span key={st.key} className={`nav-item nav-stage nav-stage-static${current ? " active" : ""}`} aria-current={current ? "page" : undefined}
+            title={`${st.n} ${st.label} — ${withheldLine(st.key)}`} {...attrs}>{body}</span>
         );
       })}
     </div>

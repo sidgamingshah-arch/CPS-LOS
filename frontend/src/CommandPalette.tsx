@@ -1,7 +1,7 @@
 /**
  * Universal search palette (⌘K / Ctrl-K). Fuzzy jump across every workbench and every screen
  * — each screen listed as the workbench tab it is ("<Workbench> › <Tab>", matched on its
- * registry label too), the stage hubs under Case and Credit Intel under Assistant (rows from
+ * registry label too), any Case rows the shell hands in and Credit Intel under Assistant (rows from
  * workbenches.ts paletteEntries) — plus live directory data: counterparties, deals, borrower
  * groups, jurisdictions / rule packs, country limits and portfolio exposures. A screen row opens
  * its canonical route; a workbench row opens its alias (`wb-…`), which the shell resolves to the
@@ -16,7 +16,7 @@ import { trapDialog } from "./ui";
 
 export type NavTarget = { key: string; label: string };
 
-/** The registry group of the five stage hubs (screens.ts CASE_GROUP); the palette lists them as "Case". */
+/** The section of the palette's Case rows (the stage hubs once were; they are retired, so none is handed in today). */
 const CASE_SECTION = "Case";
 
 /** A navigation row's kind (workbenches.ts PaletteKind). */

@@ -6,7 +6,7 @@ import { useCodes } from "../code-values";
 import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import {
   AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge, EntityPicker, Fold, KeyValue,
-  NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireCounterparty, Stat, StatGrid, StatusChip, SubjectLink,
+  NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireCounterparty, StageLink, Stat, StatGrid, StatusChip, SubjectLink,
   TableScroll, Tabs, useAction, useAsync, useCanOpen, useCounterparty, useDeal, useDeals, useFocus,
 } from "../ui";
 import { CountryLimitsTab, DepartmentLimitsTab, FiTransactionsTab } from "./LimitsCountryFi";
@@ -268,7 +268,7 @@ function BuildFromDeal() {
           ? <div className="small muted">Reading the deal&apos;s status…</div>
           : <Notice kind="info">
             {caseRef} {status ? <>reads {status}</> : <>states no status</>}: a limit tree is built only from an approved deal.{" "}
-            <NavLink to="stage-review">Review &amp; sanction</NavLink> shows where its decision stands.
+            <StageLink stage="review">Review &amp; sanction</StageLink> shows where its decision stands.
           </Notice>)}
         <div className="row">
           <Button kind="ghost" onClick={build} disabled={!ref} busy={act.busy}>Build tree</Button>

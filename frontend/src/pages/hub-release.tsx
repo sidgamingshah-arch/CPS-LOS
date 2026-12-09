@@ -25,7 +25,7 @@ import {
   type CaseSource, type DrawdownFact, type Fact, type ReleaseFact,
 } from "../case-rules";
 import type { CaseStateResult, StageSummaryProps } from "../case-state";
-import { Card, NavLink, StatusChip, type Tone } from "../ui";
+import { Card, NavLink, StageLink, StatusChip, type Tone } from "../ui";
 import { ReleasePostureChip } from "./LimitReleaseStatus";
 import "./hub-post.css";
 import { HubLayout, type HubTile } from "./hub-layout";
@@ -113,7 +113,7 @@ function unread(f: Fact<unknown>, source: CaseSource, declined: boolean): Line |
 
 function sanctionedLine(cs: CaseStateResult): Line {
   const f = cs.facts.decision;
-  const link = <NavLink showDisabled to="stage-review">Review &amp; sanction</NavLink>;
+  const link = <StageLink showDisabled stage="review">Review &amp; sanction</StageLink>;
   if (f.s === "loading") return { state: "LOADING", text: "Reading the credit decision…" };
   if (f.s === "failed") return { state: "NOT_STATED", text: `Not stated: the credit decision could not be read (${f.error}).`, link };
   if (cs.state.contradiction) return { state: "NOT_STATED", text: cs.state.contradiction, link };
