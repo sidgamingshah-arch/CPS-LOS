@@ -39,12 +39,12 @@
     ],
     [
       "App.tsx",
-      "if (hub !== view) nav(hub, openAtActive, { replace: true });",
-      "openCase jumps to the active stage hub, REPLACING the history entry"
+      "if (target.view !== view) nav(target.view, openAtActive.ref, { ...target.opts, replace: true });",
+      "openCase jumps to the active stage's landing (the stage hubs are retired, docs/WORKBENCH-IA-PLAN.md W2), REPLACING the history entry"
     ],
     [
       "App.tsx",
-      "if (ref !== openAtActive || view !== stageHubKey(\"request\")) { setOpenAtActive(null); return; }",
+      "if (ref !== openAtActive.ref || view !== openAtActive.view) { setOpenAtActive(null); return; }",
       "...and drops the jump when the person moved on (another screen, deal or stage) before the case state arrived"
     ],
     [
@@ -70,7 +70,12 @@
     [
       "case-frame.tsx",
       "Pick a deal →",
-      "...or, for a viewer whose scope lacks the pipeline, the Request hub's deal picker"
+      "...or, for a viewer whose scope lacks the pipeline, a deal picker (the Deal file's, now the Request hub is retired)"
+    ],
+    [
+      "case-frame.tsx",
+      "<a className=\"nav-case-find\" href={buildHash(\"workspace\")} data-view-link=\"workspace\"",
+      "...which is the case-wide Deal file, in every reader's scope (never a link the shell would bounce)"
     ],
     [
       "case-frame.tsx",

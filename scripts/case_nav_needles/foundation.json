@@ -1,13 +1,13 @@
 {
-  "_about": "U1 case-nav-foundation (docs/CASE-NAV-PLAN.md §12 U1). Paths are relative to frontend/src. Every REQUIRED needle fails on the base 3b086af (checked with --expect-fail).",
+  "_about": "U1 case-nav-foundation (docs/CASE-NAV-PLAN.md §12 U1). Paths are relative to frontend/src. Every REQUIRED needle fails on the base 3b086af (checked with --expect-fail). Workbench IA unit B (docs/WORKBENCH-IA-PLAN.md W2) retired the stage hubs: the five hub-registry needles now name each stage's declaration and landing, isDealModule's hub filter became the hub redirect, and the StageHub bans moved to the stage summary strip (pages/hub-strip.tsx).",
   "min": 24,
   "required": [
-    ["screens.ts", "S(\"stage-request\", \"Request & structure\", \"Case\", GROUP_OVERVIEW, \"deal\"", "hub stage-request is an S() line in the literal Case group"],
-    ["screens.ts", "S(\"stage-evidence\", \"Evidence & appraisal\", \"Case\", GROUP_OVERVIEW, \"deal\"", "hub stage-evidence is an S() line in the literal Case group"],
-    ["screens.ts", "S(\"stage-review\", \"Review & sanction\", \"Case\", GROUP_OVERVIEW, \"deal\"", "hub stage-review is an S() line in the literal Case group"],
-    ["screens.ts", "S(\"stage-release\", \"Documentation & release\", \"Case\", GROUP_OVERVIEW, \"deal\"", "hub stage-release is an S() line in the literal Case group"],
-    ["screens.ts", "S(\"stage-monitoring\", \"Monitoring\", \"Case\", GROUP_OVERVIEW, \"deal\"", "hub stage-monitoring is an S() line in the literal Case group"],
-    ["screens.ts", "s.group !== \"Case\"", "isDealModule never lists a hub"],
+    ["case-stages.ts", "stage(\"request\", 1, \"Request & structure\", \"structuring\", [", "stage 1 Request & structure is declared (once a hub; the hubs are retired, docs/WORKBENCH-IA-PLAN.md W2) and lands on Deal Structuring"],
+    ["case-stages.ts", "stage(\"evidence\", 2, \"Evidence & appraisal\", \"docintel\", [", "stage 2 Evidence & appraisal is declared and lands on Document Intelligence"],
+    ["case-stages.ts", "stage(\"review\", 3, \"Review & sanction\", \"cockpit\", [", "stage 3 Review & sanction is declared and lands on the decision surface"],
+    ["case-stages.ts", "stage(\"release\", 4, \"Documentation & release\", \"cad\", [", "stage 4 Documentation & release is declared and lands on the CAD Checklist"],
+    ["case-stages.ts", "stage(\"monitoring\", 5, \"Monitoring\", \"covenants\", [", "stage 5 Monitoring is declared and lands on Covenants"],
+    ["App.tsx", "if (isHubKey(key)) return hubRedirect(key, can);", "a retired #/stage-<x> link redirects to its stage's landing (so isDealModule and the registry never see a hub)"],
     ["case-stages.ts", "export const JOURNEY: Readonly<Record<string, JourneyPlace>>", "the binding JOURNEY map"],
     ["App.tsx", "const NAV_MODE_KEY = \"helix.nav.mode\";", "the per-actor mode key (not a session key)"],
     ["App.tsx", "Reset to my role&apos;s default", "the mode toggle's Reset"],
@@ -29,7 +29,7 @@
     ["case-frame.tsx", "Switch deal", "the only deal picker in a frame sits behind Switch deal"],
     ["case-frame.tsx", "data-case-nav=\"\"", "the stage tabs carry data-case-nav"],
     ["case-state.ts", "export function useCaseState(", "the one case-state hook"],
-    ["case-frame.tsx", "<div className=\"nba-strip\" data-nba-step={step.key}", "the next action is ONE callout in the frame, on every framed screen and hub (the hub's own card is retired, §2.6)"],
+    ["case-frame.tsx", "<div className=\"nba-strip\" data-nba-step={step.key}", "the next action is ONE callout in the frame, on every framed screen (the hub's own card is retired, §2.6, and so are the hubs)"],
     ["case-header.ts", "export function caseKey(", "the shared case read key"]
   ],
   "banned": [
@@ -39,8 +39,10 @@
     ["case-next-action.tsx", "useAction(", "the next action never writes"],
     ["case-state.ts", "useAction(", "the case state never writes"],
     ["case-rules.ts", "Borrower", "no 'Borrower' in the case rules"],
-    ["pages/StageHub.tsx", "useAction(", "the stage hub never writes"],
-    ["pages/StageHub.tsx", "Application:", "no 'Application:' label on the stage hub"],
-    ["pages/StageHub.tsx", "Borrower", "no 'Borrower' on the stage hub"]
+    ["pages/hub-strip.tsx", "useAction(", "the stage summary strip (the retired stage hub's content) never writes"],
+    ["pages/hub-strip.tsx", "Application:", "no 'Application:' label on the stage summary strip"],
+    ["pages/hub-strip.tsx", "Borrower", "no 'Borrower' on the stage summary strip"],
+    ["screens.ts", "S(\"stage-", "no stage hub is a registry entry any more (isDealModule can never list one)"],
+    ["App.tsx", "<StageHub", "no route renders a stage hub page"]
   ]
 }

@@ -268,7 +268,7 @@ function CaseHead({ frame }: { frame: CaseFrameValue }) {
         {pill && <span data-pill={pill.state}>{/* tone override: the pill's tone is the case state's, not the label's */}<StatusChip status={pill.state} label={pill.label} tone={pill.tone} title={pill.title} /></span>}
         <div className="case-head-links">
           {ctx.view !== "customer360" && <NavLink to="customer360">Customer-360</NavLink>}
-          {/* The case-wide screens (they were the "Full case file" link and stage tabs): links on every stage. */}
+          {/* The case-wide screens (once the case-file link and a stage tab): links on every stage. */}
           <CaseWideLinks view={ctx.view} />
           <Button kind="ghost" size="sm" onClick={() => setSwitching((s) => !s)} ariaLabel="Switch deal">{switching ? "Close" : "Switch deal ▾"}</Button>
         </div>
