@@ -2,6 +2,27 @@
 
 > **Superseded in part by `docs/NAV-REDESIGN.md`** (the sidebar and flow redesign): the case-mode index is now **All screens** (collapsed unless the open screen lives there), the Case section with no case open lists recent cases and the way to one instead of five stage links, **+ New deal** and **Quick access** sit above it, opening a case lands on its active stage (`ctx.openCase`), and the groups / labels follow the credit lifecycle. Where this plan says *All modules* or names an older group or label, read the current one from `frontend/src/screens.ts` and UI-CONTRACT §12 / §12.1.
 
+> **Superseded in part (2026-12-09) by the consolidated workbenches** (`docs/WORKBENCH-IA-PLAN.md`; UI-CONTRACT
+> §12, §12.1, §17). The case frame, the stepper, the Next action, Case readiness, the case rules (§5, §7, §8), the
+> framing rule (§2.3, less its hub clause) and My Workspace (§9) stand. What changed:
+>
+> - **The stage hub pages are retired** (§2.1, §2.4, §3, §6.3). No `stage-*` key is a registry key any more; there
+>   are 84 screens. An old `#/stage-<x>[/<ref>]` redirects to that stage's landing tab. A hub's summary, tiles and
+>   readiness are now the **stage summary strip** above the page title, on every framed screen of the stage
+>   (`pages/hub-strip.tsx`, reusing the `pages/hub-<stage>.tsx` summaries).
+> - **A stage is made of workbenches** (§3). Each stage lists the tabs of its Deal Stages workbenches, plus embeds
+>   whose home is Counterparty & Group 360 (Borrower, Collateral, Source feeds, Limits tree, Customer-360). There is
+>   no Overview tab, and each stage has a landing tab: Deal Structuring, Document Intelligence, Decision Cockpit, CAD
+>   Checklist, Covenants. Company Rating joined Evidence & appraisal.
+> - **Case-wide screens are links in the case band, not tabs** (§3, §6.1). The Deal file (Deal Workspace), Workflow
+>   & SLA and Notings are links; **Full case file →** is gone. Notings is also a Decision & Committee tab.
+> - **The module tree is not the display groups** (§2.1, §2.2). All screens lists sixteen workbenches by tier. In
+>   module mode a workbench tab strip sits above the page. `ctx.openCase` and the deal chip open the active stage's
+>   landing, or the tab the next action names there; the stepper and the Case section open each stage's landing. None
+>   of them opens a hub (§2.6).
+>
+> The sections named above are kept as the plan that was built, each with a short dated note pointing here.
+
 
 Built from the winning design (`design-reuse-first.md`). The judge's grafts from `design-prototype-faithful.md` are folded in, and every judge correction is applied. The planner re-read the backend and frontend at HEAD `374ef8e` and found a few more facts; they are applied in place and listed in §15. The contract every screen must meet stays `docs/UI-CONTRACT.md`, and the foundation extends it (§10). **§15 overrides the text above it wherever they conflict.**
 
@@ -46,6 +67,9 @@ Owner direction (decided, not re-opened here):
 
 ### 2.1 Navigation modes
 
+*Since 2026-12-09: no hub routes, and the module index lists workbenches, not display groups (see the note at the top;
+UI-CONTRACT §12, §12.1).*
+
 | | `case` (default for deal workers, §4) | `modules` (today) |
 |---|---|---|
 | Sidebar | My Workspace · **Case** section (active deal, then 5 stage items with status dots) · **All modules ▸** (today's 11-group tree, collapsed) · mode toggle | today's `navGroups()` tree, unchanged · mode toggle |
@@ -68,6 +92,10 @@ Owner direction (decided, not re-opened here):
 **Toggle.** At the sidebar foot, above the identity block, sits `<div className="nav-mode" role="group" aria-label="Navigation">`. It holds two `Button size="sm" kind="subtle"` with `aria-pressed`: **By case** and **By module**. While an explicit choice is stored, a subtle **Reset to my role's default** button also shows. The rail-collapsed glyphs are `C` / `M`.
 
 ### 2.2 Sidebar in case mode
+
+*Since 2026-12-09 each stage item opens that stage's landing, else its first tab the viewer can open (`data-view`
+names that screen, not `stage-*`). A stage with no screen in the viewer's scope is status-only. The index below the Case section lists
+workbenches.*
 
 ```
 ● My Workspace                                   data-view="home"
@@ -122,6 +150,10 @@ cpMatches = screenMeta(view).context !== "counterparty"
 
 ### 2.4 Routes and deep links
 
+*Since 2026-12-09 `#/stage-<x>[/<ref>][?focus=row:…]` redirects (replaceState) to that stage's landing, keeping the
+focus, which the stage summary strip reads. `#/wb-<key>` is a workbench alias resolved the same way (UI-CONTRACT
+§2.7).*
+
 | URL | Case mode | Module mode |
 |---|---|---|
 | `#/cad/HLX-…` (any stage-mapped key with a ref) | the page inside its stage frame, with its tab current | bare (today) |
@@ -145,6 +177,9 @@ cpMatches = screenMeta(view).context !== "counterparty"
 
 ### 2.6 Topbar, breadcrumb, palette
 
+*Since 2026-12-09 the deal chip opens the case where `ctx.openCase` would (the active stage's landing, or the next
+action's tab), and the palette has no Case rows: it indexes workbenches and tabs (UI-CONTRACT §12.f).*
+
 - `crumb-group` shows the stage label on a framed screen and `Case` on a hub. `crumb-screen` stays the registry label, so sweep F1 is unchanged.
 - The deal chip is hidden while `CaseHead` is mounted (it calls `registerDealBar()`, F7). Elsewhere in case mode it targets `stageHubKey(state.active)`.
 - `PALETTE_SCREENS` derives from `SCREENS.filter(nav)`. The hubs (group `"Case"`) appear as a **Case** section. Picking any screen calls `nav(key)`.
@@ -152,6 +187,9 @@ cpMatches = screenMeta(view).context !== "counterparty"
 ---
 
 ## 3. Final stage map — all 75 registry keys (+ 5 hubs)
+
+*Superseded 2026-12-09: the stage map is now stages made of workbenches, with embeds, landings and case-wide links
+(`frontend/src/case-stages.ts`; UI-CONTRACT §12.1). The table below is the map as first built.*
 
 The map is declared once in the dependency-free `frontend/src/case-stages.ts` and re-exported by `screens.ts`:
 - `JOURNEY[key]` ∈ `request | evidence | review | release | monitoring | mywork | modules | shell`.
@@ -386,6 +424,10 @@ The stored `deal.status` sits on line 2 as "Deal status (origination) <STATUS>".
 
 ### 6.1 The frame (`case-frame.tsx`; inside `.content`, above the routed page)
 
+*Since 2026-12-09 the title row carries Customer-360 and the case-wide links (Deal file · Workflow & SLA · Notings)
+in place of Full case file →. The stage tabs sit on the page header's title row, grouped by workbench, with no Overview
+or Deal Workspace tab. The stage summary strip sits between the Next action and the page.*
+
 ```
 section.case-frame[data-stage=release][data-ref=HLX-…] aria-label="Case HLX-… · Meridian Steel Pvt Ltd"
  .deal-bar.case-head[data-deal][data-locked=true]                    (registers as the deal bar → F7, P5 hold)
@@ -440,6 +482,9 @@ section.case-frame[data-stage=release][data-ref=HLX-…] aria-label="Case HLX-�
 | Topbar deal chip | hidden (CaseHead registers) | case-frame.tsx |
 
 ### 6.3 Stage hub (`pages/StageHub.tsx`, routed as `stage-*`)
+
+*Retired 2026-12-09: `pages/StageHub.tsx` is removed. The summaries below render in the case frame's stage summary
+strip (`pages/hub-strip.tsx`, through the strip variant of `pages/hub-layout.tsx`).*
 
 ```tsx
 export default function StageHub({ stage }: { stage: StageKey }) {
@@ -617,6 +662,9 @@ The Monitoring hub adds no fifth row. Its ObligationsCard carries the obligation
 ---
 
 ## 10. UI-CONTRACT additions (the foundation writes them)
+
+*What the foundation wrote. The contract has since moved on (hubs retired, workbenches added, 2026-12-09): read
+UI-CONTRACT itself, not this list.*
 
 - **§0 DoD item 8**: "A new routed screen declares its `JOURNEY` place (lint `journey-place`). Case-mode sweep checks C1–C8 pass on its route."
 - **§1.1**: the case frame (`.case-frame`, shell-owned) is not a page header. It never contains `.page-header` or an `h1`.

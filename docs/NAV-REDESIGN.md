@@ -1,5 +1,21 @@
 # Navigation and screen-flow redesign — a functional critique and the target
 
+> **Superseded in part (2026-12-09) by the consolidated workbenches** (`docs/WORKBENCH-IA-PLAN.md`; UI-CONTRACT §12,
+> §12.1). Two things changed:
+>
+> - **The index is no longer the nine display groups of §2.2.** All screens lists sixteen workbenches in five tiers.
+>   Each workbench is a set of these screens shown as tabs, and in module mode a tab strip sits above the page. A tab
+>   the reader cannot open is absent. Quick access now lists the workbenches of the role's daily screens.
+> - **The five stage hub pages of §2.6 are retired.** A stage is its workbenches' tabs. Its status, readiness, tiles
+>   and full record are the stage summary strip, above the page title on every framed screen of that stage. An old
+>   `#/stage-*` link redirects to the stage's landing tab. `ctx.openCase` lands on that landing, or on the tab the
+>   next action names. The case band's **Full case file →** became three case-wide links: **Deal file**,
+>   **Workflow & SLA** and **Notings**.
+>
+> The rail, the screens panel, the slim topbar, the account menu, the labels of §2.2 (still the screens' names and
+> page titles), the scope corrections, §2.4 and §2.7 stand. The text below is the redesign as built before then, with
+> a dated note in italics wherever it no longer holds.
+
 A wholesale-credit functional review of the left menu and the main screen flows. It was done by signing in as eight
 personas (demo super-user in both modes, RM, analyst, credit officer, CAD ops, credit ops, portfolio manager,
 compliance, CRO) on a populated book (713 deals), capturing each sidebar and each landing, and walking the flows that
@@ -45,6 +61,9 @@ ALL SCREENS ▸                          ← collapsed; reveals itself only whil
 Navigation: By case · By module
 ```
 
+*Since 2026-12-09 the index lists workbenches by tier (Personal & Pipeline · Entity Hub · Deal Stages · Book &
+Research · Administration), not these nine groups, and Quick access lists workbenches (UI-CONTRACT §12).*
+
 **Quick access** is built from the held roles in landing precedence (the role that decides the landing leads); each
 role contributes its own desk, then its lane's shortcuts; the list is filtered by `canOpen` exactly like the tree and
 capped at five, so a shortcut never widens scope.
@@ -72,18 +91,28 @@ What eight personas now see (live, on the populated book):
 | portfolio.manager | Portfolio Dashboard, Exposures, Exceptions & Reminders, Portfolio MIS | — |
 | demo.user | Deal Pipeline, Notings, Counterparties, CAD Checklist, Limits | yes |
 
+*Since 2026-12-09 each screen above shows as its workbench, deduplicated, and the cap of five applies after that
+(rm.user: Pipeline & RM Book, Counterparty & Group 360). A workbench opens at the tab last used there, else at the
+role's own screen.*
+
 **The Case section with no case open** names the way to a case: up to three recent cases (each opens at its active
 stage) and **Find a deal in the pipeline →** — or, for a viewer whose scope does not hold the pipeline, **Pick a
-deal →** to the Request hub, whose header carries the deal picker. Never a link the shell would bounce.
+deal →** to the Deal file (the Request hub until 2026-12-09), whose header carries the deal picker. Never a link the
+shell would bounce.
 
 **All screens** is the rail's last item (§2.5): it opens the screens panel beside the rail, closed by default; the item
-is marked current while the open screen lives only in the index (not My Workspace, Quick access or a stage hub), so
-the rail always says where you are without the panel opening by itself.
+is marked current while the open screen lives only in the index (not My Workspace, a Quick access workbench or a
+framed case screen), so the rail always says where you are without the panel opening by itself.
 
 In module mode the groups start collapsed except Overview and the one holding the open screen (a group the person
-opened or closed keeps that choice), so the tree reads as nine headings, not 73 links.
+opened or closed keeps that choice), so the tree reads as nine headings, not 73 links. *Since 2026-12-09 these are
+the five workbench tiers: Personal & Pipeline and the tier holding the open screen's workbench start expanded.*
 
 ### 2.2 Groups and names (the "All screens" index; registry `group` + `label`)
+
+*Since 2026-12-09 these groups are the registry's display groups only: they order the Deal Workspace's "Modules for
+this deal" row. The index lists the workbenches (UI-CONTRACT §12). The names and the scope corrections below
+stand.*
 
 | Group | Screens (renamed ones in bold) |
 |---|---|
@@ -116,7 +145,8 @@ Role scope is unchanged except three stated corrections (owner defaults, reversi
   through `ctx.openCase`, which opens the case at its ACTIVE stage hub — read from the case state (the case rules),
   never guessed from the deal status. The shell opens the Request hub, waits for the case state to settle, then jumps
   with a history REPLACE, so Back returns to the list. If the person moves on first (another screen, deal or stage),
-  the jump is dropped. Module mode keeps the Deal Workspace.
+  the jump is dropped. Module mode keeps the Deal Workspace. *Since 2026-12-09 it lands on the active stage's
+  landing tab, or on the tab its next action names there; until the case state loads, on the first stage's entry.*
 * **Pipeline reads as a pipeline.** Facility types show the bank's CODE_VALUE label (`TERM_LOAN` → its label; a code
   the list does not hold is humanised); the code stays the sort and CSV value. The row opens the case.
 * **Close a case.** The × on the case head in the sidebar returns a deal screen to My Workspace with no case open; the
@@ -163,7 +193,8 @@ its reason before the click.
 * **The rail** (80 px, both modes): + New deal (originating roles), My Workspace, the held roles' Quick access (§2.1)
   as icon-over-label items, and at the foot **All screens**. A rail item is an ordinary nav item outside every
   `.nav-group`, so the module index stays exactly the role's module list.
-* **The screens panel** opens from All screens beside the rail: the Case section (case mode) and the full module tree.
+* **The screens panel** opens from All screens beside the rail: the Case section (case mode) and the full module tree
+  (the workbench index since 2026-12-09).
   It is a flyout — it closes on a choice, Escape or a click outside — unless the person pins it open
   (`helix.nav.panelPinned`, a per-viewer convenience); pinned, it sits beside the page in both modes, which is the old
   sidebar for anyone who wants it. On a phone the drawer holds the rail and the panel side by side.
@@ -180,6 +211,12 @@ its reason before the click.
   corner button remains only where no bar exists (a test harness).
 
 ### 2.6 A case screen reads in three lines
+
+*Since 2026-12-09 there are no hub pages. The tiles, the status | readiness strip and the full-record fold below are
+the **stage summary strip**, above the page title on every framed screen of the stage. It is collapsed by default to
+the status | readiness line, and **Stage summary** opens the tiles and the fold. The stage tabs are grouped by
+workbench and there is no Overview tab. **Full case file** became the case-wide links **Deal file · Workflow & SLA ·
+Notings**. The layout file `pages/hub-layout.tsx` now renders the strip.*
 
 ```
 Kestrel Auto Forgings Pvt Ltd  (Drawn · monitoring)                          Full case file   Switch deal ▾
@@ -274,6 +311,6 @@ governance chrome and every server rule. The command palette (⌘K) remains the 
 | `frontend/e2e/case_nav.mjs` · personas | per persona: the All-screens tree equals the module sidebar; with no case open, "No case open" + Find a deal and no stage links; on My Workspace, the screens panel closed; with a case open, the head names it, × is offered, and the five stages are listed |
 | `frontend/e2e/case_nav.mjs` · opencase | a Deal Pipeline row opens the case at the oracle's active stage, the jump replacing the history entry (home → pipeline → case), Back returns to the pipeline, × lands on My Workspace with the case under Recent, a Recent case opens at its stage; module mode opens the Deal Workspace |
 | `frontend/e2e/ui_contract_sweep.mjs` · M1 / C5 | each baseline persona's module sidebar equals the baseline + its stated `add` / `remove` deltas; the case sidebar has home, All screens and a well-formed Case section on every route |
-| `frontend/e2e/ui_chains.mjs` | Deals row → the deal (Deal Workspace; case mode: its stage hub, framed) |
+| `frontend/e2e/ui_chains.mjs` | Deals row → the deal (Deal Workspace; case mode: its stage hub, framed — since 2026-12-09 a screen of its active stage, framed) |
 | `frontend/scripts/case-rules-selftest.mjs` | Quick access per role and for multi-role identities, + New deal ⇔ ProtectedAction.ORIGINATE, the two scope corrections |
 | `scripts/case_nav_needles/nav_redesign.json` | 24 required needles (each absent on the base commit) and 8 banned ones — the old labels, the old row action, the caveats |
