@@ -9,9 +9,10 @@
  *                    unchanged). A `case` pass re-runs every chain with the case navigator on (contract §12.1,
  *                    §15): the SAME real link is clicked (link finders never pick the case frame's own links —
  *                    its stage bar, tabs `[data-case-nav]`, next action or head), and the landing must also be
- *                    framed exactly when the framing rule says so — a stage screen (or a hub) of the active deal
- *                    whose counterparty matches — in `.case-frame[data-stage=stageOf(view)]` (Deal Workspace: any
- *                    stage), with its focus selection kept; any other landing must be unframed.
+ *                    framed exactly when the framing rule says so — a stage screen of the active deal whose
+ *                    counterparty matches — in `.case-frame[data-stage=stageOf(view)]` (a case-wide screen — the
+ *                    Deal file, Workflow & SLA, Notings: any stage), with its focus selection kept; any other landing
+ *                    must be unframed. (The stage hubs are retired: a case-mode Deals row lands on a stage's screen.)
  *
  *   E2E_BASE_URL     the UI under test            (default http://localhost:5173)
  *   E2E_GATEWAY_URL  the gateway, READ-ONLY here  (default http://localhost:8080)
@@ -48,7 +49,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { BASE, GW, CASE_GROUP, registry, launch, login, stageMap } from "./e2e_common.mjs";
+import { BASE, GW, registry, launch, login, stageMap } from "./e2e_common.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (n) => { const a = argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : undefined; };
@@ -58,10 +59,9 @@ const REPORT = opt("report") || path.join(os.tmpdir(), "helix-ui-chains.json");
 const FIXTURES = process.env.E2E_FIXTURES || path.join(os.tmpdir(), "helix-contract-fixtures.json");
 const SETTLE = Number(process.env.E2E_SETTLE_MS || 9000);
 const SANCTIONED = new Set(["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"]);
+// the 84 screens (the stage hubs are retired: no case-mode landing is a hub any more)
 const REG = new Map(registry().map((s) => [s.key, s]));
-// a stage hub's label too (registry() leaves the hubs out of REG): a case-mode landing is a hub
-const HUB_LABEL = new Map(registry({ hubs: true }).filter((s) => s.group === CASE_GROUP).map((s) => [s.key, s.label]));
-const label = (k) => REG.get(k)?.label ?? HUB_LABEL.get(k) ?? k;
+const label = (k) => REG.get(k)?.label ?? k;
 /** The navigation modes to run (case navigator): each pass signs its personas in with that mode. */
 const NAVS = (opt("nav") || "modules").split(",").map((s) => s.trim()).filter((x) => x === "modules" || x === "case");
 if (!NAVS.length) { console.error("--nav must name modules and / or case"); process.exit(2); }
@@ -328,9 +328,10 @@ async function landingState(page, mark) {
 }
 
 /**
- * The framing rule (contract §2.3 / §12.1), re-stated here: a hub is framed whenever a deal is active; in case mode a
- * stage screen is framed when a deal is active and — on a counterparty-scoped screen — the explicit counterparty is
- * unset or is the active deal's; nothing else is framed. → null (as expected) or the error.
+ * The framing rule (contract §2.3 / §12.1), re-stated here: in case mode a stage screen (a stage tab, an embed or a
+ * case-wide screen) is framed when a deal is active and — on a counterparty-scoped screen — the explicit counterparty
+ * is unset or is the active deal's; nothing else is framed, and nothing at all in module mode (the stage hubs that once
+ * framed a module-mode route are retired). → null (as expected) or the error.
  */
 function framingError(st, cpOf) {
   const view = st.view;
@@ -338,7 +339,7 @@ function framingError(st, cpOf) {
   const counterpartyScoped = REG.get(view)?.context === "counterparty";
   const cpMatches = !counterpartyScoped || !st.activeCp || st.activeCp === cpOf(st.activeRef);
   const want = !!st.activeRef && view !== "notfound" && view !== "portal"
-    && (STM.isHubKey(view) || (st.navMode === "case" && STM.isStageKey(place) && cpMatches));
+    && st.navMode === "case" && STM.isStageKey(place) && cpMatches;
   if (!want) return st.frame ? `landing should be unframed (${place ?? "no journey place"}${counterpartyScoped && !cpMatches ? ", another counterparty" : ""}), got frame ${st.frame.stage}` : null;
   if (!st.frame) return `landing should be framed in ${STM.CASE_WIDE.has(view) ? "a stage" : STM.stageOf(view)} (deal ${st.activeRef}), got no frame`;
   if (st.frame.ref !== st.activeRef) return `frame data-ref ${st.frame.ref} is not the active deal ${st.activeRef}`;
@@ -598,12 +599,14 @@ function chains(S) {
     from: `#/deals?filter=counterparty:${CPS}`, link: { href: new RegExp(`^#/counterparties\\?cp=${R(CPS ?? "")}`) },
     hint: "pages/Deals.tsx (the 'Showing deals for' notice renders the counterparty as plain text)",
     expect: () => ({ view: "counterparties", cp: CPS, cpBar: CPS }) });
-  // docs/NAV-REDESIGN.md §2.3: module mode opens the Deal Workspace; case mode opens the CASE at its active stage
-  // hub (which stage is case_nav's oracle check — here, a hub of the same deal, framed).
-  add({ id: "§13.3 Deals row → the deal (Deal Workspace · case mode: its active stage hub)", group: "13.3 counterparty", skipIf: cpGuard,
+  // docs/NAV-REDESIGN.md §2.3: module mode opens the Deal Workspace; case mode opens the CASE at its active stage —
+  // on that stage's landing, or the tab its next action targets there (which stage and tab is case_nav's oracle check;
+  // the stage hubs are retired) — here, a screen of a stage of the same deal, framed (the case head names the deal; a
+  // counterparty-scoped landing such as the Limits tree keeps the deal out of its URL, so only the frame is asserted).
+  add({ id: "§13.3 Deals row → the deal (Deal Workspace · case mode: its active stage's landing)", group: "13.3 counterparty", skipIf: cpGuard,
     from: `#/deals?filter=counterparty:${CPS}`, actDesc: "deal row", act: (p) => clickRow(p, { rowText: new RegExp(R(SAMPLE ?? "")) }),
     hint: "pages/Deals.tsx onRowClick → ctx.openCase",
-    expect: () => (NAV === "case" ? { view: /^stage-(request|evidence|review|release|monitoring)$/, ref: SAMPLE, deal: SAMPLE }
+    expect: () => (NAV === "case" ? { view: new RegExp(`^(${STM.stageMappedKeys().join("|")})$`), deal: SAMPLE }
       : { view: "workspace", ref: SAMPLE, deal: SAMPLE }) });
   add({ id: "§13.3 Deals → Customer-360", group: "13.3 counterparty", skipIf: cpGuard,
     from: `#/deals?filter=counterparty:${CPS}`, link: { href: /^#\/customer360/ },
@@ -626,7 +629,8 @@ function chains(S) {
   add({ id: "§13.3 Limits → Customer-360", group: "13.3 counterparty", skipIf: cpGuard, setup: activate(SAMPLE),
     from: `#/limits?cp=${CPS}`, link: { href: /^#\/customer360/ }, hint: "ui.tsx CounterpartyContextBar (Customer-360 link)",
     // In case mode Limits is framed (the counterparty is the deal's): the bar is read-only and Customer-360 sits on
-    // the case head instead (contract §2.2 — the head keeps Full case file → and Customer-360).
+    // the case head instead (contract §2.2 — the head keeps Customer-360 beside the case-wide links: Deal file, Workflow
+    // & SLA, Notings).
     caseLink: { href: /^#\/customer360/, text: /^Customer-360$/, scope: ".content > .case-frame .case-head", frame: true },
     expect: () => ({ view: "customer360", deal: SAMPLE }) });
   add({ id: "§13.3 Counterparty → Limits", group: "13.3 counterparty", skipIf: cpGuard,
@@ -992,8 +996,8 @@ S.modules = (() => {
   // dealScreens(): every deal- / record-deal-scoped nav screen + the dealModule flagged ones.
   const src = fs.readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "src", "screens.ts"), "utf8");
   const flagged = new Set([...src.matchAll(/S\(\s*"([\w-]+)"[\s\S]*?\)(?=,\s*\n)/g)].filter((m) => /dealModule:\s*true/.test(m[0])).map((m) => m[1]));
-  // Never a stage hub (group "Case"): registry() leaves them out by default, and so does this filter.
-  return registry().filter((s) => s.nav && s.group !== CASE_GROUP && (s.context === "deal" || s.context === "record-deal" || flagged.has(s.key)) && s.key !== "workspace");
+  // Never a stage hub: the hubs are retired (no registry entry), and isDealModule (screens.ts) lists none either.
+  return registry().filter((s) => s.nav && !STM.isHubKey(s.key) && (s.context === "deal" || s.context === "record-deal" || flagged.has(s.key)) && s.key !== "workspace");
 })();
 console.log(`== UI cross-module chains — UI ${BASE}, gateway ${GW} (read-only)`);
 console.log(`   sample deal ${S.sample} (cp ${S.sampleCp}), other cp ${S.otherCp}, syndicated ${S.syndRef}, committee ${S.comm ?? "—"}, ` +

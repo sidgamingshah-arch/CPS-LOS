@@ -21,22 +21,18 @@ export const BASE = process.env.E2E_BASE_URL || "http://localhost:5173";
 export const GW = process.env.E2E_GATEWAY_URL || "http://localhost:8080";
 export const ACTOR = process.env.E2E_ACTOR || "demo.user";
 
-/** The registry group of the five case-navigator stage hubs (screens.ts CASE_GROUP). */
-export const CASE_GROUP = "Case";
-
 /**
- * Parse S("key", "Label", "Group", <scope>, "context", …, { nav: false }) entries of screens.ts.
- * `hubs` (default false) also returns the five stage hubs (group "Case"); every pre-existing suite
- * (ui_chains' S.modules, case_header, the module-mode sweep) keeps today's 75 screens by default.
+ * Parse S("key", "Label", "Group", <scope>, "context", …, { nav: false }) entries of screens.ts — the 84 screens. The
+ * five stage hubs (group "Case") are retired (docs/WORKBENCH-IA-PLAN.md W2): they are no registry entries any more, a
+ * #/stage-<x> link only redirects to its stage's landing (stageMap().hubRedirect).
  */
-export function registry({ hubs = false } = {}) {
+export function registry() {
   const src = fs.readFileSync(path.join(FRONTEND, "src", "screens.ts"), "utf8");
   const out = [];
   const re = /\bS\(\s*"([\w-]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(\w+),\s*"([\w-]+)",[\s\S]*?\)(?=,\s*\n)/g;
   let m;
   while ((m = re.exec(src))) {
     const body = m[0];
-    if (!hubs && m[3] === CASE_GROUP) continue;
     out.push({
       key: m[1], label: m[2], group: m[3], context: m[5],
       nav: !/nav:\s*false/.test(body),
@@ -49,7 +45,8 @@ export function registry({ hubs = false } = {}) {
 
 /**
  * The stage map (case-stages.ts has no imports, so node loads it directly with type stripping):
- * { STAGES, JOURNEY, stageOf, isHubKey, ... }. Async — `const S = await stageMap()`.
+ * { STAGES (groups, embeds, landing), JOURNEY, CASE_WIDE_LINKS, stageOf, stageEntry, stageGroups, hubRedirect, ... }.
+ * Async — `const S = await stageMap()`.
  */
 export async function stageMap() {
   process.removeAllListeners("warning");

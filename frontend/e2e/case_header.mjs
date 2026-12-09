@@ -319,12 +319,20 @@ else if (NAVS.includes("modules")) {
     !!txt && !/Not sanctioned/.test(txt) && txt.includes(`#${laterRef.latest}`) && /later round|lifecycle verdict/.test(txt), String(txt));
   await browser.close();
 }
-// #101 (verifier): the release hub's Sanction-to-draw "Sanctioned" line reads the standing sanction — MET quoting the
-// sanction of record — never the later round's REFER (BLOCKED) / pending row (NOT_MET) under a frame that says it stands.
-if (laterRef) for (const nav of NAVS) {
+// #101 (verifier): the release stage summary's Sanction-to-draw "Sanctioned" line reads the standing sanction — MET quoting
+// the sanction of record — never the later round's REFER (BLOCKED) / pending row (NOT_MET) under a frame that says it
+// stands. The stage hubs are retired (docs/WORKBENCH-IA-PLAN.md W2): the summary is the case frame's stage summary strip,
+// so it exists in case navigation only — opened by the retired hub URL, which redirects to the stage's landing, with the
+// strip expanded (its record holds the Sanction-to-draw lines).
+if (laterRef && NAVS.includes("modules")) console.log("  NOTE  [modules] no stage summary in module navigation (the release hub is retired; its Sanction-to-draw lines are the case frame's strip)");
+if (laterRef) for (const nav of NAVS.filter((n) => n === "case")) {
   const { browser, page } = await launch({ width: 1460, height: 900 });
   await login(page, undefined, { nav });
   await page.goto(`${BASE}/#/stage-release/${laterRef.ref}`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".content > .case-frame [data-stage-strip] .stage-strip-toggle", { timeout: 25000 }).catch(() => {});
+  if (await page.evaluate(() => document.querySelector(".content > .case-frame [data-stage-strip]")?.getAttribute("data-expanded") === "false")) {
+    await page.click(".content > .case-frame .stage-strip-toggle").catch(() => {});
+  }
   await page.waitForFunction(() => {
     const el = document.querySelector('[data-s2d="sanctioned"]');
     return !!el && el.getAttribute("data-state") !== "LOADING";
@@ -334,7 +342,7 @@ if (laterRef) for (const nav of NAVS) {
     const el = document.querySelector('[data-s2d="sanctioned"]');
     return el ? { state: el.getAttribute("data-state"), text: el.querySelector(".s2d-text")?.textContent?.trim() ?? "" } : null;
   });
-  check(`[${nav}] 1460px #/stage-release/${laterRef.ref}: the Sanctioned line reads MET quoting the sanction of record #${laterRef.sanction} and the later round #${laterRef.latest} (#101)`,
+  check(`[${nav}] 1460px #/stage-release/${laterRef.ref} (retired: the release landing, its strip expanded): the Sanctioned line reads MET quoting the sanction of record #${laterRef.sanction} and the later round #${laterRef.latest} (#101)`,
     !!s2d && s2d.state === "MET" && s2d.text.includes(`#${laterRef.sanction}`) && s2d.text.includes(`#${laterRef.latest}`) && /NO_APPROVED_DECISION/.test(s2d.text),
     JSON.stringify(s2d));
   await browser.close();
