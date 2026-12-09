@@ -1236,6 +1236,8 @@ tr.inline-panel-row > td { padding: 6px 6px 10px; }
   .notif-item { padding-top: 13px; padding-bottom: 13px; }
   /* A row's own link in a data table ("Open", "View") is a tap target too (contract §14, sweep P6). */
   .dt-table td a { display: inline-flex; align-items: center; min-height: 40px; }
+  /* …and a card header's own link (its right slot: "Open", "View all"). */
+  .card > .flexbetween > a { display: inline-flex; align-items: center; min-height: 40px; }
 }
 
 /* ---- Phone (≤ 640px): tighter chrome, full-width search, stacked form rows ---- */
