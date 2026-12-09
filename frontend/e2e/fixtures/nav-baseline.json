@@ -7,21 +7,42 @@
     "height": 900
   },
   "deltas": {
-    "_about": "Owner defaults decided by the integrator (reversible), each a stated change to the role-scope FALLBACK (role-scope.ts FALLBACK items) since the baseline was captured. (1) Disbursement & CPs joins the CREDIT_OFFICER and CREDIT_OPS scopes because those roles hold DISBURSEMENT_AUTHORIZE / DISBURSEMENT_REQUEST (ProtectedAction.java:18,21). (2) docs/NAV-REDESIGN.md §2.2: the Deal Pipeline (deals) joins the CREDIT_OFFICER, CREDIT_COMMITTEE, CAD_OPS and LEGAL scopes (the list is how a case worker finds a case; originating stays refused to them), and Proposal Commentary (commentary) leaves the always-in-scope set for the credit roles' scope (Assess & Decide; RM and RM_HEAD keep it as an item), so the portfolio, compliance, loan / treasury ops and LIE identities no longer meet a lone Proposal Commentary. add = keys the live sidebar holds beyond items; remove = keys of items it no longer holds. (3) Counterparties joins the COMPLIANCE scope: screening dispositions and the CDD / KYC sign-off are compliance's acts, and they live on that screen. (4) docs/WORKBENCH-IA-PLAN.md (unit A): the screens panel lists the sixteen workbenches, each item stating the screens it reaches for the persona in data-tabs (the sweep reads those, so the comparison stays screen by screen); Credit Intel (copilot) is in no workbench and leaves the tree: its home is the CopilotDock, the command palette still lists it and its route is unchanged.",
+    "_about": "Owner defaults decided by the integrator (reversible), each a stated change to the role-scope FALLBACK (role-scope.ts FALLBACK items) since the baseline was captured. (1) Disbursement & CPs joins the CREDIT_OFFICER and CREDIT_OPS scopes because those roles hold DISBURSEMENT_AUTHORIZE / DISBURSEMENT_REQUEST (ProtectedAction.java:18,21). (2) docs/NAV-REDESIGN.md \u00a72.2: the Deal Pipeline (deals) joins the CREDIT_OFFICER, CREDIT_COMMITTEE, CAD_OPS and LEGAL scopes (the list is how a case worker finds a case; originating stays refused to them), and Proposal Commentary (commentary) leaves the always-in-scope set for the credit roles' scope (Assess & Decide; RM and RM_HEAD keep it as an item), so the portfolio, compliance, loan / treasury ops and LIE identities no longer meet a lone Proposal Commentary. add = keys the live sidebar holds beyond items; remove = keys of items it no longer holds. (3) Counterparties joins the COMPLIANCE scope: screening dispositions and the CDD / KYC sign-off are compliance's acts, and they live on that screen. (4) docs/WORKBENCH-IA-PLAN.md (unit A): the screens panel lists the sixteen workbenches, each item stating the screens it reaches for the persona in data-tabs (the sweep reads those, so the comparison stays screen by screen); Credit Intel (copilot) is in no workbench and leaves the tree: its home is the CopilotDock, the command palette still lists it and its route is unchanged. (5) The roadmap screens built after the baseline (2026-12-03 .. 12-09) join each persona's sidebar through their registry scope groups, exactly as role-scope.ts FALLBACK places them: Facility Assessment (B1-B3), Company Intelligence (F3), Decision Memory (F2), Policy Library (F1), My Book Opportunities (F4), Third-party reports (E2), Data connectors (D3), Data Protection (G3) and Memo Templates (A1); and the Workflow Tracker joins RM / RM_HEAD (owner-only Withdraw case, 2026-12-03).",
     "rm.user": {
       "remove": [
         "copilot"
+      ],
+      "add": [
+        "assessment",
+        "companyintel",
+        "decisionmemory",
+        "opportunities",
+        "policylibrary",
+        "thirdpartyreports",
+        "workflowtracker"
       ]
     },
     "analyst.user": {
       "remove": [
         "copilot"
+      ],
+      "add": [
+        "assessment",
+        "companyintel",
+        "decisionmemory",
+        "opportunities",
+        "policylibrary",
+        "thirdpartyreports"
       ]
     },
     "credit.officer": {
       "add": [
         "disbursement",
-        "deals"
+        "deals",
+        "assessment",
+        "companyintel",
+        "decisionmemory",
+        "policylibrary"
       ],
       "remove": [
         "copilot"
@@ -29,7 +50,11 @@
     },
     "credit.committee": {
       "add": [
-        "deals"
+        "deals",
+        "assessment",
+        "companyintel",
+        "decisionmemory",
+        "policylibrary"
       ],
       "remove": [
         "copilot"
@@ -37,7 +62,11 @@
     },
     "cad.maker": {
       "add": [
-        "deals"
+        "deals",
+        "assessment",
+        "companyintel",
+        "decisionmemory",
+        "policylibrary"
       ],
       "remove": [
         "copilot"
@@ -46,17 +75,39 @@
     "demo.user": {
       "remove": [
         "copilot"
+      ],
+      "add": [
+        "assessment",
+        "companyintel",
+        "dataconnectors",
+        "dataprotection",
+        "decisionmemory",
+        "memotemplates",
+        "opportunities",
+        "policylibrary",
+        "thirdpartyreports"
       ]
     },
     "portfolio.manager": {
       "remove": [
         "commentary",
         "copilot"
+      ],
+      "add": [
+        "companyintel",
+        "decisionmemory",
+        "policylibrary"
       ]
     },
     "credit.ops": {
       "add": [
-        "disbursement"
+        "disbursement",
+        "assessment",
+        "companyintel",
+        "decisionmemory",
+        "opportunities",
+        "policylibrary",
+        "thirdpartyreports"
       ],
       "remove": [
         "copilot"
@@ -64,7 +115,11 @@
     },
     "compliance.officer": {
       "add": [
-        "counterparties"
+        "counterparties",
+        "companyintel",
+        "dataprotection",
+        "decisionmemory",
+        "policylibrary"
       ],
       "remove": [
         "commentary",
@@ -75,28 +130,65 @@
       "remove": [
         "commentary",
         "copilot"
+      ],
+      "add": [
+        "companyintel",
+        "decisionmemory",
+        "policylibrary"
       ]
     },
     "treasury.ops": {
       "remove": [
         "commentary",
         "copilot"
+      ],
+      "add": [
+        "companyintel",
+        "decisionmemory",
+        "policylibrary"
       ]
     },
     "lie.engineer": {
       "remove": [
         "commentary",
         "copilot"
+      ],
+      "add": [
+        "companyintel",
+        "decisionmemory",
+        "policylibrary"
       ]
     },
     "cro": {
       "remove": [
         "copilot"
+      ],
+      "add": [
+        "assessment",
+        "companyintel",
+        "dataconnectors",
+        "dataprotection",
+        "decisionmemory",
+        "memotemplates",
+        "opportunities",
+        "policylibrary",
+        "thirdpartyreports"
       ]
     },
     "policy.officer": {
       "remove": [
         "copilot"
+      ],
+      "add": [
+        "assessment",
+        "companyintel",
+        "dataconnectors",
+        "dataprotection",
+        "decisionmemory",
+        "memotemplates",
+        "opportunities",
+        "policylibrary",
+        "thirdpartyreports"
       ]
     }
   },

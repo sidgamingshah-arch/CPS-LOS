@@ -528,13 +528,30 @@ if (on("shapes")) await guarded("shapes", async () => {
     const c = await caseOf(ref);
     const reopen = opened.has(ref);
     opened.add(ref);
+    // The stage's landing is a working screen now (the hubs are retired), and a landing page reads some of the same
+    // endpoints for its OWN content (Deal Structuring the structure, the Decision Cockpit the commentary, the CAD
+    // Checklist the release status). Read what the page itself issues in MODULE mode (no frame, no case state) first,
+    // so only the frame's reads count against the case-view path: per URL, case-mode GETs beyond the page's own.
+    const landing = entryOf(c.cv.active);
+    const mMark = cv.log.length;
+    await cv.page.goto(`${BASE}/?nav=modules`, { waitUntil: "domcontentloaded" });
+    await goHash(cv.page, `#/${landing}/${ref}`, landing);
+    await cv.page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
+    const own = new Map();
+    for (const u of cv.log.slice(mMark).filter((e) => e.method === "GET").map((e) => e.url)) own.set(u, (own.get(u) ?? 0) + 1);
+    await cv.page.goto(`${BASE}/?nav=case`, { waitUntil: "domcontentloaded" });
     const mark = cv.log.length;
     await goStage(cv.page, c.cv.active, ref);
     await settleCase(cv.page, { strip: true });
     compareCase(`${s.id} ${ref} [case view${USE_LIVE_VIEW ? "" : " · fixture"}]`, await readCase(cv.page), c.cv, "view");
     const reqs = cv.log.slice(mark).filter((e) => e.method === "GET").map((e) => e.url);
     const caseReads = reqs.filter((u) => u.startsWith(`/decision/api/case/${encodeURIComponent(ref)}`) || u.startsWith(`/decision/api/case/${ref}`));
-    const fallbackReads = reqs.filter((u) => u.includes(ref) && FALLBACK_ONLY_READS.some((re) => re.test(u)));
+    const seen = new Map();
+    const fallbackReads = reqs.filter((u) => {
+      if (!(u.includes(ref) && FALLBACK_ONLY_READS.some((re) => re.test(u)))) return false;
+      seen.set(u, (seen.get(u) ?? 0) + 1);
+      return seen.get(u) > (own.get(u) ?? 0);   // beyond what the landing page reads for itself
+    });
     check(reopen
       ? `${s.id} ${ref} [case view]: re-opened deal — at most one case-view read (cached), none of the fallback's per-endpoint reads`
       : `${s.id} ${ref} [case view]: ONE case-view read, none of the fallback's per-endpoint reads`,
@@ -740,7 +757,10 @@ if (on("personas")) await guarded("personas", async () => {
       // the one control: an action link only for YOU, a view link for WAITING / UNKNOWN when the screen opens, none otherwise
       if (got.strip && !got.strip.withheld) {
         const ctl = got.strip.controlCls ?? "";
-        const okCtl = want === "YOU" ? /navlink-action/.test(ctl) : want === "WAITING" || want === "UNKNOWN" ? (!ctl || !/navlink-action/.test(ctl)) : !got.strip.control;
+        // A case now opens ON the tab its next action targets (openCase / the stage entry), and the callout never
+        // links to the screen it sits on: there, YOU reads "You are on the screen for this action" with no link.
+        const onIt = /You are on the screen for this action/.test(got.strip.text ?? "");
+        const okCtl = want === "YOU" ? (/navlink-action/.test(ctl) || (onIt && !got.strip.control)) : want === "WAITING" || want === "UNKNOWN" ? (!ctl || !/navlink-action/.test(ctl)) : !got.strip.control;
         check(`${actor} on ${id}: the strip's control matches the stance (${want})`, okCtl, `${got.strip.control} ${ctl}`);
       }
     }

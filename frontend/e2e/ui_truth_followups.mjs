@@ -60,7 +60,11 @@ const unconfirmed = {
     approvalStatus: "PENDING_APPROVAL", requiredAuthority: "CREDIT_OFFICER",
   },
 };
-const confirmed = { ...unconfirmed, rating: { ...unconfirmed.rating, finalGrade: "AA", modelGrade: "AA", overridden: false, overriddenBy: null, gradeMovedBy: null, confirmed: true, approvalStatus: "APPROVED", confirmedBy: "credit.officer" } };
+// A first route needs a priced deal ("Price the deal first" otherwise): when the live deal this suite borrows from
+// carries no pricing of record, the fixture supplies a minimal one, so the check reads the route gate, not the book.
+const PRICED = unconfirmed.pricing ?? { id: 1, applicationReference: REF, recommendedRate: 0.105, raroc: 0.18,
+  hurdleRate: 0.15, currency: deal.currency ?? "INR", advisory: false };
+const confirmed = { ...unconfirmed, pricing: PRICED, rating: { ...unconfirmed.rating, finalGrade: "AA", modelGrade: "AA", overridden: false, overriddenBy: null, gradeMovedBy: null, confirmed: true, approvalStatus: "APPROVED", confirmedBy: "credit.officer" } };
 const liveDec = (await getJson(`/decision/api/decisions/${REF}`)) ?? {};
 const sanction = {
   ...liveDec, id: 1, applicationReference: REF, finalGrade: "AA", status: "DECIDED", outcome: "CONDITIONAL_APPROVE",

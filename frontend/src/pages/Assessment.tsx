@@ -172,7 +172,7 @@ function DealAssessment({ dealRef }: { dealRef: string }) {
     <div className="stack">
       <Card title="Method per facility" sub="The active ASSESSMENT_METHOD pack selects one method per facility: the first rule whose facility types, segment, sector and amount band match."
         right={<span className="gov-chips">
-          {pv.pack ? <span className="ref">{pv.pack.code} v{pv.pack.version}</span> : <StatusChip status="MISSING" label="NO ACTIVE PACK" />}
+          {pv.pack ? <span className="ref ref-wrap">{pv.pack.code} v{pv.pack.version}</span> : <StatusChip status="MISSING" label="NO ACTIVE PACK" />}
           {pv.pack?.illustrative && <StatusChip label="ILLUSTRATIVE PACK" tone="warn" title="The seeded pack's bands and margins are placeholders until the bank's policy supplies them" />}
         </span>}>
         <DataTable minimal id="assessment-methods" columns={methodCols} rows={pv.facilities} rowKey={(r) => r.facilityRef}
