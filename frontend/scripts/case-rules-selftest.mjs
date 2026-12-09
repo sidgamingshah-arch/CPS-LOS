@@ -11,8 +11,9 @@
  * UNKNOWN / CLOSED / NONE, router self-vote (a committee round only — a single-signatory decide has no router
  * exclusion, DecisionService.decide), maker complete / release (CadService.requireNotAMaker: whoever complied an
  * item or raised an approved waiver, never the case opener), requester authorise, see-all without the
- * role), codeLead (a quoted code is never doubled), resolveNavMode (collections → case, per-actor precedence), the stage partition (75 registry keys
- * + 5 hubs, each exactly once) and the "no runtime import" rule on the two pure files.
+ * role), codeLead (a quoted code is never doubled), resolveNavMode (collections → case, per-actor precedence), the stage partition (84 registry
+ * keys, each exactly once; the retired hubs only redirect), the stages made of workbenches (groups, embeds, landings,
+ * stageEntry / hubRedirect / stageGroups) and the "no runtime import" rule on the two pure files.
  *
  * Section 4 covers the ONE-read path: case-view-facts.ts maps the server case view (GET /decision/api/case/{ref},
  * built here exactly as decision CaseViewService answers it) into CaseFacts — NOT_STATED sections, NONE sections,
@@ -107,22 +108,71 @@ console.log("\n== 1. stage map and registry partition ==");
 t("STAGE_ORDER equals case-stages STAGES order", JSON.stringify(R.STAGE_ORDER) === JSON.stringify(S.STAGES.map((x) => x.key)));
 t("stage labels agree between the two pure files", S.STAGES.every((x) => R.STAGE_LABELS[x.key] === x.label));
 const regKeys = REG.map((s) => s.key);
-const nonHub = regKeys.filter((k) => !S.isHubKey(k));
-t("the registry parses 84 screens + 5 hubs", nonHub.length === 84 && regKeys.length === 89, `${nonHub.length} + ${regKeys.length - nonHub.length}`);
+// The five stage hubs are retired (docs/WORKBENCH-IA-PLAN.md W2): the registry holds the 84 screens alone, and a hub key
+// survives only as a redirect.
+t("the registry parses 84 screens and no stage hub", regKeys.length === 84 && !regKeys.some((k) => S.isHubKey(k) || k.startsWith("stage-")),
+  `${regKeys.length} · hubs ${regKeys.filter((k) => k.startsWith("stage-")).join(", ")}`);
 t("every registry key appears in the registry exactly once", new Set(regKeys).size === regKeys.length);
 t("JOURNEY names exactly the registry keys (each once)", JSON.stringify([...regKeys].sort()) === JSON.stringify(Object.keys(S.JOURNEY).sort()),
   `missing ${regKeys.filter((k) => !(k in S.JOURNEY))} · extra ${Object.keys(S.JOURNEY).filter((k) => !regKeys.includes(k))}`);
-const count = (p) => nonHub.filter((k) => S.JOURNEY[k] === p).length;
-t("places: request 6 · evidence 12 · review 8 · release 8 · monitoring 7 · mywork 3 · modules 38 · shell 2",
-  [count("request"), count("evidence"), count("review"), count("release"), count("monitoring"), count("mywork"), count("modules"), count("shell")].join(",") === "6,12,8,8,7,3,38,2",
+const count = (p) => regKeys.filter((k) => S.JOURNEY[k] === p).length;
+t("places: request 7 · evidence 13 · review 8 · release 8 · monitoring 7 · mywork 3 · modules 36 · shell 2",
+  [count("request"), count("evidence"), count("review"), count("release"), count("monitoring"), count("mywork"), count("modules"), count("shell")].join(",") === "7,13,8,8,7,3,36,2",
   ["request", "evidence", "review", "release", "monitoring", "mywork", "modules", "shell"].map(count).join(","));
-t("41 stage-mapped keys", S.stageMappedKeys().length === 41, String(S.stageMappedKeys().length));
-t("CASE_GROUP is the literal \"Case\" and every hub sits in it", S.CASE_GROUP === "Case" && S.STAGES.every((x) => META[x.hubKey]?.group === "Case"));
-t("every hub maps to its own stage, context deal, scope Overview", S.STAGES.every((x) => S.JOURNEY[x.hubKey] === x.key && META[x.hubKey].context === "deal" && META[x.hubKey].scopeGroup === RS.GROUP_OVERVIEW));
-t("every stage tab's place is its stage (Deal Workspace case-wide, last)", S.STAGES.every((x) => x.tabs.every((tb) => (S.CASE_WIDE.has(tb.key) ? true : S.JOURNEY[tb.key] === x.key)) && x.tabs[x.tabs.length - 1].key === "workspace"));
-t("every stage-mapped key is a tab of its stage", S.stageMappedKeys().every((k) => S.STAGES.find((x) => x.key === S.JOURNEY[k]).tabs.some((tb) => tb.key === k)));
-t("decision surface first: Review opens with cockpit; Release with cad; Monitoring with covenants",
-  S.stageDef("review").tabs[0].key === "cockpit" && S.stageDef("release").tabs[0].key === "cad" && S.stageDef("monitoring").tabs[0].key === "covenants");
+t("43 stage-mapped keys (every stage tab and embed, and the case-wide keys)", S.stageMappedKeys().length === 43, String(S.stageMappedKeys().length));
+t("the five retired hubs map to their stages and are no registry key", JSON.stringify(Object.entries(S.RETIRED_HUBS)) === JSON.stringify(S.STAGES.map((x) => [`stage-${x.key}`, x.key]))
+  && Object.keys(S.RETIRED_HUBS).every((k) => S.isHubKey(k) && !META[k] && !(k in S.JOURNEY)) && !S.isHubKey("risklab") && !S.isHubKey(null));
+t("every stage tab's place is its stage; every stage-placed key is a tab of its stage or case-wide",
+  S.STAGES.every((x) => x.tabs.every((tb) => S.JOURNEY[tb.key] === x.key))
+  && S.stageMappedKeys().every((k) => S.CASE_WIDE.has(k) || S.STAGES.find((x) => x.key === S.JOURNEY[k]).tabs.some((tb) => tb.key === k)));
+t("case-wide: Deal file, Workflow & SLA, Notings — band links, never stage tabs but Notings' own Decision & Committee tab",
+  JSON.stringify(S.CASE_WIDE_LINKS) === JSON.stringify([{ key: "workspace", label: "Deal file" }, { key: "workflowtracker", label: "Workflow & SLA" }, { key: "notings", label: "Notings" }])
+  && S.STAGES.every((x) => !x.tabs.some((tb) => tb.key === "workspace" || tb.key === "workflowtracker"))
+  && S.stageDef("review").tabs.some((tb) => tb.key === "notings" && tb.workbench === "wb-decision" && !tb.embed));
+const groupsOf = (st) => S.stageDef(st).groups.map((g) => [g.workbench, g.tabs.map((tb) => `${tb.embed ? "+" : ""}${tb.key}${tb.label ? `=${tb.label}` : ""}`).join(" ")]);
+t("Request & structure: Request & Structuring + Borrower (counterparties) and Collateral (collateraljourney) embedded; lands on structuring",
+  JSON.stringify(groupsOf("request")) === JSON.stringify([["wb-request", "structuring syndication syndicationim +counterparties=Borrower +collateraljourney=Collateral"]]) && S.stageLanding("request") === "structuring",
+  JSON.stringify(groupsOf("request")));
+t("Evidence & appraisal: Evidence & Financials (+ Source feeds), then Risk, Rating & Pricing (Company Rating now there); lands on docintel",
+  JSON.stringify(groupsOf("evidence")) === JSON.stringify([
+    ["wb-evidence", "docintel thirdpartyreports bankingasr spreading projections assessment +sourcefeeds=Source feeds"],
+    ["wb-risk", "risklab ratingquestionnaire ratingmodifiers risknotes companyrating pricinglab"],
+  ]) && S.stageLanding("evidence") === "docintel", JSON.stringify(groupsOf("evidence")));
+t("Review & sanction: CAM Authoring Studio, then Decision & Committee; the case opens on the decision surface (landing cockpit)",
+  JSON.stringify(groupsOf("review")) === JSON.stringify([["wb-cam", "creditproposal commentary annexures doccompare"], ["wb-decision", "cockpit committee coi notings"]])
+  && S.stageLanding("review") === "cockpit", JSON.stringify(groupsOf("review")));
+t("Documentation & release: Docs, CAD & Release + the Limits tree embedded; lands on cad",
+  JSON.stringify(groupsOf("release")) === JSON.stringify([["wb-release", "docgen docversions execution cad perfection disbursement drawingpower +limits=Limits tree"]]) && S.stageLanding("release") === "cad",
+  JSON.stringify(groupsOf("release")));
+t("Monitoring: Covenants & Monitoring + Customer-360 embedded; lands on covenants",
+  JSON.stringify(groupsOf("monitoring")) === JSON.stringify([["wb-monitoring", "covenants monitoring exceptions srm monitoringartifacts escrow +customer360=Customer-360"]]) && S.stageLanding("monitoring") === "covenants",
+  JSON.stringify(groupsOf("monitoring")));
+t("a stage's tabs are its groups' tabs in order; embeds close their group; every tab names its group's workbench",
+  S.STAGES.every((x) => JSON.stringify(x.tabs.map((tb) => tb.key)) === JSON.stringify(x.groups.flatMap((g) => g.tabs.map((tb) => tb.key)))
+    && x.groups.every((g) => g.tabs.every((tb) => tb.workbench === g.workbench))
+    && x.groups.every((g) => { const i = g.tabs.findIndex((tb) => tb.embed); return i < 0 || g.tabs.slice(i).every((tb) => tb.embed); })));
+t("the conditional, carry and primary flags are kept: syndication × 2 syndicated, committee, coi; the borrower, collateral, source feeds and limits carry the counterparty",
+  JSON.stringify(S.STAGES.flatMap((x) => x.tabs.filter((tb) => tb.appliesTo).map((tb) => `${tb.key}:${tb.appliesTo}`))) === JSON.stringify(["syndication:syndicated", "syndicationim:syndicated", "committee:committee", "coi:coi"])
+  && JSON.stringify(S.STAGES.flatMap((x) => x.tabs.filter((tb) => tb.carry === "cp").map((tb) => tb.key))) === JSON.stringify(["counterparties", "collateraljourney", "sourcefeeds", "limits"])
+  && JSON.stringify(S.STAGES.map((x) => x.tabs.filter((tb) => tb.primary).map((tb) => tb.key).join(" "))) === JSON.stringify([
+    "structuring counterparties collateraljourney", "docintel spreading risklab pricinglab", "creditproposal commentary cockpit committee",
+    "docgen cad disbursement limits", "covenants monitoring exceptions customer360"]));
+const allOpen = () => true;
+t("stageEntry: the landing; else the first tab the reader can open (group order); none → undefined",
+  S.stageEntry("review", allOpen) === "cockpit" && S.stageEntry("review", (k) => k !== "cockpit") === "creditproposal"
+  && S.stageEntry("release", (k) => k === "limits") === "limits" && S.stageEntry("evidence", () => false) === undefined);
+t("stageEntry skips a conditional tab whose flag says it does not apply",
+  S.stageEntry("request", (k) => k === "syndication" || k === "counterparties", { syndicated: false, committeeMode: null, coiRequired: null }) === "counterparties"
+  && S.stageEntry("request", (k) => k === "syndication", S.UNKNOWN_TAB_FLAGS) === "syndication");
+t("hubRedirect: #/stage-<x> → the stage's entry for the reader, else its landing (for the scope guard); a non-hub → undefined",
+  S.hubRedirect("stage-review", allOpen) === "cockpit" && S.hubRedirect("stage-review", (k) => k === "annexures") === "annexures"
+  && S.hubRedirect("stage-monitoring", () => false) === "covenants" && S.hubRedirect("risklab", allOpen) === undefined && S.hubRedirect(undefined, allOpen) === undefined);
+t("stageGroups: filtered by the flags and the reader's scope; an empty group is dropped",
+  JSON.stringify(S.stageGroups("evidence", S.UNKNOWN_TAB_FLAGS, (k) => k === "risklab").map((g) => [g.workbench, g.tabs.map((tb) => tb.key)])) === JSON.stringify([["wb-risk", ["risklab"]]])
+  && S.stageGroups("review", { syndicated: null, committeeMode: false, coiRequired: false }).find((g) => g.workbench === "wb-decision").tabs.map((tb) => tb.key).join(",") === "cockpit,notings");
+t("stageOfTab: a workbench tab or an embed → its stage; a case-wide band key or an unframed key → undefined",
+  S.stageOfTab("companyrating") === "evidence" && S.stageOfTab("customer360") === "monitoring" && S.stageOfTab("notings") === "review"
+  && S.stageOfTab("workspace") === undefined && S.stageOfTab("raroccase") === undefined);
 const tabs = (st, fl) => S.stageTabs(st, fl).map((x) => x.key);
 t("syndication tabs hidden only on a stated non-syndicated structure", !tabs("request", { syndicated: false, committeeMode: null, coiRequired: null }).includes("syndication")
   && tabs("request", S.UNKNOWN_TAB_FLAGS).includes("syndicationim"));
@@ -499,7 +549,12 @@ t("RM: Release and Monitoring are out of scope (status only)", !stageScope("rele
 t("RM: Request in scope; Review in scope through Proposal Commentary", stageScope("request", rmV) && stageScope("review", rmV));
 t("credit.officer: Disbursement & CPs now in scope (owner default)", viewer("credit.officer", ["CREDIT_OFFICER"]).canOpen("disbursement"));
 t("credit.ops: Disbursement & CPs now in scope (owner default)", viewer("credit.ops", ["CREDIT_OPS"]).canOpen("disbursement"));
-t("rm.user: the hubs are always openable (scope Overview)", S.STAGES.every((x) => rmV.canOpen(x.hubKey)));
+// The hubs (always openable) are retired: a stage opens at its landing, else at the first tab the reader can open, and
+// a stage with none in their scope opens nowhere (the stepper shows its status only).
+t("rm.user: Request opens on structuring, Evidence on docintel, Review on Proposal Commentary; Release and Monitoring open nowhere (status only)",
+  JSON.stringify(S.STAGES.map((x) => S.stageEntry(x.key, rmV.canOpen) ?? null)) === JSON.stringify(["structuring", "docintel", "commentary", null, null]),
+  JSON.stringify(S.STAGES.map((x) => S.stageEntry(x.key, rmV.canOpen) ?? null)));
+t("rm.user: a stage that opens somewhere is exactly a stage in scope", S.STAGES.every((x) => !!S.stageEntry(x.key, rmV.canOpen) === stageScope(x.key, rmV)));
 const nm = (a, r, o, e) => RS.resolveNavMode(a, r, o, e).mode;
 t("deal lanes default to case: RM, ANALYST, CREDIT_OFFICER, CREDIT_COMMITTEE, CAD_OPS, LOAN_OPS, LIE",
   ["RM", "ANALYST", "CREDIT_OFFICER", "CREDIT_COMMITTEE", "CAD_OPS", "LOAN_OPS", "LIE"].every((r) => nm("x", [r]) === "case"));
@@ -546,6 +601,8 @@ t("explicit beats role beats default", nm("rm.user", ["RM"], ov, "case") === "ca
 t("case landing: home by default, the master's caseLanding when stated, home for see-all too",
   RS.resolveWorkspace("rm.user", ["RM"], {}).caseLanding === "home" && RS.resolveWorkspace("rm.user", ["RM"], ov).caseLanding === "stage-request"
   && RS.resolveWorkspace("demo.user", ["RM"], {}).caseLanding === "home" && RS.resolveWorkspace("demo.user", ["RM"], {}).landing === "dashboard");
+t("a caseLanding naming a retired hub (stage-request) is redirected by the shell to that stage's landing for the reader",
+  S.isHubKey(RS.resolveWorkspace("rm.user", ["RM"], ov).caseLanding) && S.hubRedirect(RS.resolveWorkspace("rm.user", ["RM"], ov).caseLanding, rmV.canOpen) === "structuring");
 t("module landing unchanged: portfolio.manager → dashboard, rm.user → home", RS.resolveWorkspace("p", ["PORTFOLIO"], {}).landing === "dashboard" && RS.resolveWorkspace("r", ["RM"], {}).landing === "home");
 
 /* ================================================================== 4. the case view → CaseFacts, and the fallback */

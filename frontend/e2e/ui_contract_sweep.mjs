@@ -54,19 +54,24 @@
  *     modules  today's shell: every check above, plus
  *       M1 sidebar-baseline  (once) each persona's sidebar [data-view] list and landing equal
  *                            e2e/fixtures/nav-baseline.json (captured on 3b086af) + its stated deltas (add / remove)
- *       M2 no-case-reads     a non-hub route mounts no case state (.content has no data-case-state) and,
- *                            on a book / config / record screen, the network shows no case-only read
+ *       M2 no-case-reads     no route mounts the case state in module mode (.content has no data-case-state; the
+ *                            stage hubs that once did are retired) and, on a book / config / record screen, the
+ *                            network shows no case-only read
  *     case     the same F / P checks with the case frame on, plus (FOUNDATION-owned)
- *       C1 frame             stage routes render .case-frame[data-stage=stageOf(key)], hubs too, others none
+ *       C1 frame             stage routes render .case-frame[data-stage=stageOf(key)] with the stage summary strip
+ *                            ([data-stage-strip] = that stage) and the stage's tabs grouped by workbench; others none;
+ *                            each retired #/stage-<x> redirects to its stage's landing
  *       C2 one-deal-bar      framed: exactly one .deal-bar in .content (the case head, data-deal = sample) and no
  *                            visible .deal-bar-picker outside .case-head (an in-body "Deal" picker is a WARN)
  *       C3 stage-bar         framed: 5 .stage-seg[data-status] in the case-rules vocabulary
  *       C4 next-action       framed: a .nba-strip or [data-nba-card]; its control, if any, is a.navlink-btn to a key
  *       C5 case-sidebar      the sidebar has home + .nav-all-modules (All screens) + the Case section: with a case
  *                            open, headed by it (.nav-case-head names the ref) with its 5 .nav-stage; with none, the
- *                            .nav-case-none state with Find a deal (→ deals; → stage-request when the viewer's scope
- *                            lacks the pipeline) and NO .nav-stage (docs/NAV-REDESIGN.md)
- *       C6 h1-top            ≥ 1280: with the cards closed the page h1 starts ≤ 380 px (390: P2 covers overflow)
+ *                            .nav-case-none state with Find a deal (→ deals; → the Deal file's picker, workspace, when
+ *                            the viewer's scope lacks the pipeline) and NO .nav-stage (docs/NAV-REDESIGN.md)
+ *       C6 h1-top            ≥ 1280: with the cards closed and the stage summary strip collapsed (its default) the
+ *                            page h1 starts ≤ 460 px — 380 before the strip took the hub's place, plus its one line
+ *                            (390: P2 covers overflow)
  *       C7 no-writes         zero non-GET requests from the browser during the case pass
  *       C8 cp-unframed       (once per width) #/<cp screen>?cp=<another counterparty> is unframed and shows the
  *                            picker plus the mismatch Notice. The screen FOLLOWS THE VIEWER'S SCOPE: Limits when
@@ -74,8 +79,8 @@
  *                            (Counterparties, Collateral Journey, Source Feeds); none in scope → SKIP with the reason
  *
  *   SCOPE (every mode; the sweep follows the signed-in viewer, E2E_ACTOR):
- *     S0 scope-bounce      a route the viewer's workspace scope excludes (a nav screen their sidebar does not list;
- *                          hubs are always openable) is not swept as a page: it must BOUNCE (the shell's scope
+ *     S0 scope-bounce      a route the viewer's workspace scope excludes (a nav screen their sidebar does not list)
+ *                          is not swept as a page: it must BOUNCE (the shell's scope
  *                          guard replaces it with the landing) and is reported SKIP with the reason. The deal is
  *                          seeded through Risk Lab when in scope, else through Deal Workspace (always openable).
  *
@@ -104,7 +109,7 @@ const FOUNDATION_FILES = new Set(["src/ui.tsx", "src/App.tsx", "src/app-context.
   "src/workbenches.ts", "src/workbench-tabs.tsx",
   // the case navigator (foundation-owned)
   "src/case-stages.ts", "src/case-rules.ts", "src/case-state.ts", "src/case-next-action.tsx", "src/case-frame.tsx",
-  "src/case-frame-context.ts", "src/case-header.ts", "src/pages/StageHub.tsx"]);
+  "src/case-frame-context.ts", "src/case-header.ts", "src/pages/hub-strip.tsx", "src/pages/hub-layout.tsx"]);
 
 /* ---- error attribution (F8 vs P3) ------------------------------------------------------------
    A console error's Playwright location is wherever console.error was CALLED — for every React
@@ -185,24 +190,31 @@ function attribute(e) {
 const BENIGN = [/DevTools/i, /favicon/i, /ResizeObserver/i, /Download the React/i, /\[vite\]/i, /net::ERR_/i,
   /Failed to load resource/i, /manifest/i, /\[ui-contract\] status ".*" is not in the statusTone vocabulary/];
 
-const REG = registry({ hubs: true });
+const REG = registry();
 const SCREEN = Object.fromEntries(REG.map((s) => [s.key, s]));
 const ST = await stageMap();
 const wanted = (opt("routes") || "").split(",").filter(Boolean);
 for (const k of wanted) if (!SCREEN[k]) { console.error(`unknown route ${k}`); process.exit(2); }
-/** Module mode: today's nav routes (hubs excluded, exactly as before); case mode: every nav route + the 5 hubs. */
-const routesFor = (navMode) => (wanted.length ? wanted
-  : REG.filter((s) => s.nav && (navMode === "case" || s.group !== ST.CASE_GROUP)).map((s) => s.key));
+/** Every nav route, in both modes (the five stage hubs that case mode once added are retired: C1 follows their redirect). */
+const routesFor = (navMode) => (wanted.length ? wanted : REG.filter((s) => s.nav).map((s) => s.key));
 const ROUTES = routesFor(NAVS.includes("case") ? "case" : "modules");
 /**
  * C7's only exemptions: stateless read POSTs a PAGE issues on load in BOTH navigation modes (they persist
- * nothing and exist before the case navigator) — each named with the page that sends it. The frame, the
- * hubs and the next action send none (lint nba-no-write).
+ * nothing and exist before the case navigator) — each named with the page that sends it. The frame, its stage
+ * summary strip and the next action send none (lint nba-no-write).
  */
 const PAGE_READ_POSTS = [
   { re: /\/config\/api\/models\/validate(\?|$)/, page: "Model Builder's live validation of the draft model (persists nothing)" },
 ];
 const STAGE_STATUSES = new Set(["DONE", "IN_PROGRESS", "BLOCKED", "NOT_STARTED", "CLOSED", "NOT_APPLICABLE", "NOT_STATED", "LOADING"]);
+/**
+ * C6's limit for the page h1's top at ≥ 1280 px (cards closed, strip collapsed). 380 px before the hubs were retired;
+ * the collapsed stage summary strip (one line: status + readiness) now sits between the next action and the title row
+ * on every framed screen, so the limit carries its height (docs/WORKBENCH-IA-PLAN.md W2). Measured on a production build
+ * at 1440 and 1280 px (the same fixture deal, base b28d252 vs unit B): the collapsed strip is 60 px with the frame's
+ * 16 px gap — +76 px — so the limit is 380 + 80.
+ */
+const C6_H1_TOP = 460;
 /** Endpoints only the case state reads (not the DealContextBar's case header), for M2 on book / config / record screens. */
 const CASE_ONLY = (ref) => [`/api/case/${ref}`, `/applications/${ref}/structure`, `/decisions/${ref}/credit-proposal/versions`, `/commentary/applications/${ref}`,
   `/risk/${ref}/pricing/exception`, `/by-application/${ref}/release-status`, `/disbursement/${ref}`, `/covenants/tracking/${ref}`,
@@ -323,10 +335,11 @@ for (const width of WIDTHS) {
   });
   try {
     await login(page, ACTOR, { nav: navMode });
-    // The case pass measures the frame as a phone user first gets it and C6 needs the cards closed.
-    if (navMode === "case") await page.evaluate(() => { try { localStorage.setItem("helix.case.cards", "closed"); } catch { /* none */ } });
+    // The case pass measures the frame as a phone user first gets it and C6 needs the cards closed and the stage summary
+    // strip collapsed (both are their defaults; stated, so a stored preference cannot move the measurement).
+    if (navMode === "case") await page.evaluate(() => { try { localStorage.setItem("helix.case.cards", "closed"); localStorage.setItem("helix.case.strip", "closed"); } catch { /* none */ } });
     // The viewer's workspace scope, as the shell itself states it: every nav screen the sidebar lists passes
-    // canOpen (the module tree is rendered — collapsed — in case mode too); hubs are always openable.
+    // canOpen (the module tree is rendered — collapsed — in case mode too).
     // A workbench item (the tree, quick access) states the screens it reaches in data-tabs; Credit Intel is in no
     // workbench, and the shell shows its launcher exactly when the viewer can open it (App.tsx, canOpen("copilot")).
     await page.waitForSelector(".sidebar a.nav-item[data-view]", { timeout: 15000 }).catch(() => {});
@@ -336,7 +349,7 @@ for (const width of WIDTHS) {
       ...(document.querySelector(".copilot-fab") ? ["copilot"] : []),
     ]));
     if (!scopeViews.size) console.log(`WARN  ${width}  ${navMode}: the sidebar lists no screen — scope not read, every route is swept`);
-    const inScope = (key) => !scopeViews.size || ST.isHubKey(key) || !SCREEN[key]?.nav || scopeViews.has(key);
+    const inScope = (key) => !scopeViews.size || !SCREEN[key]?.nav || scopeViews.has(key);
     // Seed the active deal once through a deep link; every later deal-scoped route is opened WITHOUT
     // the ref, so the sweep proves the shell carries the deal across modules (contract §2.8). Risk Lab when
     // the viewer can open it, else Deal Workspace (scope Overview: every viewer can).
@@ -540,9 +553,8 @@ for (const width of WIDTHS) {
 
         // ---- the case navigator (contract §15): C1–C6 per route in the case pass, M2 in the module pass
         const journey = ST.journeyOf(key);
-        const hub = ST.isHubKey(key);
         if (navMode === "case") {
-          const expectFramed = hub || ST.isStageKey(journey);
+          const expectFramed = ST.isStageKey(journey);
           if (expectFramed) {
             // the stage statuses settle once the case state's reads answer (never asserted while READING)
             await page.waitForFunction(() => document.querySelectorAll(".stage-seg").length === 5
@@ -573,11 +585,20 @@ for (const width of WIDTHS) {
               sideHead: side?.querySelector(".nav-case:not(.nav-case-none) .nav-case-head")?.getAttribute("title") ?? null,
               h1Top: h1 ? Math.round(h1.getBoundingClientRect().top + window.scrollY) : null,
               cardsOpen: !!frame?.querySelector("details.case-cards[open]"),
+              // the stage summary strip (the retired hub's content) and the stage's tab groups
+              strip: frame?.querySelector("[data-stage-strip]")?.getAttribute("data-stage-strip") ?? null,
+              stripExpanded: frame?.querySelector("[data-stage-strip]")?.getAttribute("data-expanded") ?? null,
+              groups: content ? Array.from(content.querySelectorAll("[data-case-nav] .stage-tab-group")).map((g) => g.getAttribute("data-workbench")) : [],
+              groupLabels: content ? content.querySelectorAll("[data-case-nav] .stage-tab-group-label").length : 0,
             };
           });
-          const wantStage = hub ? journey : ST.CASE_WIDE.has(key) ? null : ST.stageOf(key);
-          add("C1 frame", "foundation", expectFramed ? (c.framed && (wantStage == null || c.stage === wantStage)) : !c.framed,
-            `framed=${c.framed} stage=${c.stage} expected ${expectFramed ? wantStage ?? "any stage" : "no frame"}`);
+          const wantStage = ST.CASE_WIDE.has(key) ? null : ST.stageOf(key);
+          const wantGroups = c.stage ? ST.stageDef(c.stage).groups.map((g) => g.workbench) : [];
+          add("C1 frame", "foundation", expectFramed
+            ? (c.framed && (wantStage == null || c.stage === wantStage) && c.strip === c.stage
+              && c.groups.every((g) => wantGroups.includes(g)) && c.groupLabels === (c.groups.length > 1 ? c.groups.length : 0))
+            : !c.framed,
+            `framed=${c.framed} stage=${c.stage} strip=${c.strip} groups=${c.groups.join(",")} labels=${c.groupLabels} expected ${expectFramed ? wantStage ?? "any stage" : "no frame"}`);
           if (expectFramed) {
             add("C2 one-deal-bar", "foundation", c.bars === 1 && c.barIsHead && c.barDeal === SAMPLE && c.strayPickers === 0,
               `${c.bars} .deal-bar (case head ${c.barIsHead}, data-deal ${c.barDeal}) · ${c.strayPickers} stray deal picker(s)`);
@@ -585,14 +606,15 @@ for (const width of WIDTHS) {
             add("C3 stage-bar", "foundation", c.segs.length === 5 && c.segs.every((x) => STAGE_STATUSES.has(x)), `segs=${c.segs.join(",")}`);
             add("C4 next-action", "foundation", c.nba && c.controls.every((x) => /\bnavlink-btn\b/.test(x.cls) && !!x.view && !!SCREEN[x.view]),
               `nba=${c.nba} controls=${JSON.stringify(c.controls).slice(0, 200)}`);
-            if (width >= 1280) add("C6 h1-top", "foundation", !c.cardsOpen && c.h1Top != null && c.h1Top <= 380, `h1 top ${c.h1Top}px (cards ${c.cardsOpen ? "open" : "closed"})`);
+            if (width >= 1280) add("C6 h1-top", "foundation", !c.cardsOpen && c.stripExpanded !== "true" && c.h1Top != null && c.h1Top <= C6_H1_TOP,
+              `h1 top ${c.h1Top}px (cards ${c.cardsOpen ? "open" : "closed"}, strip ${c.stripExpanded === "true" ? "expanded" : "collapsed"}; limit ${C6_H1_TOP}px)`);
           }
-          // with no case open, the way to one follows the viewer's scope: the pipeline, else the Request hub's picker
-          const wantFind = inScope("deals") ? "deals" : "stage-request";
+          // with no case open, the way to one follows the viewer's scope: the pipeline, else the Deal file's picker
+          const wantFind = inScope("deals") ? "deals" : "workspace";
           const caseOk = c.sideNone ? c.sideStages === 0 && c.sideFind === wantFind : c.sideStages === 5 && !!c.sideHead;
           add("C5 case-sidebar", "foundation", c.sideHome && c.sideAll && caseOk,
             `home=${c.sideHome} allScreens=${c.sideAll} ${c.sideNone ? `no case open (find → ${c.sideFind})` : `case ${c.sideHead ?? "(no head)"}`} stages=${c.sideStages}`);
-        } else if (!hub) {
+        } else {
           const m2 = await page.evaluate(() => document.querySelector(".content")?.getAttribute("data-case-state") ?? null);
           const caseOnly = ["config", "book", "record", "none"].includes(s.context)
             ? gets.slice(getsBefore).filter((g) => CASE_ONLY(SAMPLE).some((p) => g.u.includes(p))).map((g) => g.u) : [];
@@ -725,6 +747,31 @@ for (const width of WIDTHS) {
       const failed = checks.filter((c) => !c.pass);
       const fF = failed.filter((c) => c.owner === "foundation").length, pF = failed.length - fF;
       console.log(`${failed.length ? "FAIL" : "PASS"}  ${String(width).padStart(4)}  ${navMode.padEnd(7)} ${key.padEnd(22)} ${fF ? `foundation:${fF} ` : ""}${pF ? `page:${pF} ` : ""}${failed.map((c) => c.id.split(" ")[0]).join(",")}`);
+    }
+
+    // C1 (the retired hubs) — case mode, once per width, when no --routes narrowed the pass: each #/stage-<x> (an old
+    // bookmark, carrying the active deal) REDIRECTS to that stage's entry for this viewer (its landing, else the stage's
+    // first screen they can open), framed in that stage; a stage with no screen in their scope lands where the shell's
+    // scope guard sends its landing.
+    if (navMode === "case" && !wanted.length) {
+      for (const st of ST.STAGES) {
+        const label = `stage-${st.key} (retired)`;
+        current = `stage-${st.key}`;
+        const entry = ST.stageEntry(st.key, (k) => inScope(k));
+        const checks = [];
+        try {
+          await page.goto(`${BASE}/#/stage-${st.key}/${SAMPLE}`, { waitUntil: "domcontentloaded" });
+          await page.waitForTimeout(1500);
+          const r = await page.evaluate(() => ({ view: document.querySelector(".content")?.getAttribute("data-view") ?? null, hash: location.hash,
+            stage: document.querySelector(".content .case-frame")?.getAttribute("data-stage") ?? null }));
+          const pass = entry ? r.view === entry && r.stage === st.key && !/stage-/.test(r.hash) : r.view !== `stage-${st.key}` && r.view !== "notfound";
+          checks.push({ id: "C1 frame", owner: "foundation", pass, detail: `${label} → ${JSON.stringify(r)} (expected ${entry ?? "a bounce: no screen of the stage is in scope"})` });
+        } catch (e) {
+          checks.push({ id: "C1 frame", owner: "foundation", pass: false, detail: `${label}: ${String(e?.message || e).slice(0, 200)}` });
+        }
+        results.push({ route: label, width, nav: navMode, checks });
+        console.log(`${checks[0].pass ? "PASS" : "FAIL"}  ${String(width).padStart(4)}  ${navMode.padEnd(7)} ${label.padEnd(22)} ${checks[0].pass ? "" : checks[0].detail}`);
+      }
     }
 
     // C8 — once per width, LAST (it leaves an explicit counterparty behind): another counterparty on a

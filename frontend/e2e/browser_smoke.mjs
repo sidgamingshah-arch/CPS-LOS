@@ -76,7 +76,8 @@ const ownScreen = (info, label) => info.crumb === label && (info.h1.length === 0
 /**
  * The case-navigation pass: sign in with ?nav=case in a fresh context, open the sample deal, then every
  * core screen — each must show its OWN screen (breadcrumb screen and h1 = its label), framed exactly when
- * its journey place is a stage (case-stages.ts), with the five stage hubs added.
+ * its journey place is a stage (case-stages.ts). The five stage hubs are retired (docs/WORKBENCH-IA-PLAN.md W2):
+ * each #/stage-<x>/<ref> must REDIRECT to its stage's landing, framed in that stage with the stage summary strip.
  */
 async function caseModePass() {
   const ST = await stageMap();
@@ -91,8 +92,8 @@ async function caseModePass() {
     await login(p, ACTOR, { nav: "case" });
     await p.goto(`${BASE}/#/workspace/${sample}`, { waitUntil: "domcontentloaded" });
     await p.waitForTimeout(800);
-    const keys = [...KEYS, ...ST.STAGES.map((s) => s.hubKey)];
-    const labels = Object.fromEntries(registry({ hubs: true }).map((s) => [s.key, s.label]));
+    const keys = KEYS;
+    const labels = Object.fromEntries(registry().map((s) => [s.key, s.label]));
     let loaded = 0;
     for (const key of keys) {
       screen = key;
@@ -100,7 +101,7 @@ async function caseModePass() {
         const info = await gotoView(p, key, labels[key]);
         await p.waitForTimeout(500);
         const framed = await p.evaluate(() => document.querySelector(".content .case-frame")?.getAttribute("data-stage") ?? null);
-        const wantFramed = ST.isHubKey(key) || ST.isStageKey(ST.journeyOf(key));
+        const wantFramed = ST.isStageKey(ST.journeyOf(key));
         await p.screenshot({ path: path.join(SHOTS, `case-${key}.png`) }).catch(() => {});
         const own = ownScreen(info, labels[key]);
         ok(`case mode: ${labels[key]}`, own && (wantFramed ? !!framed : !framed),
@@ -108,7 +109,29 @@ async function caseModePass() {
         if (own) loaded++;
       } catch (e) { ok(`case mode: ${labels[key]}`, false, "render failed: " + (e.message || e).slice(0, 160)); }
     }
-    ok("case mode: every core screen and hub showed its own screen", loaded === keys.length, `${loaded}/${keys.length}`);
+    ok("case mode: every core screen showed its own screen", loaded === keys.length, `${loaded}/${keys.length}`);
+    // the retired stage hubs: #/stage-<x>/<ref> lands on the stage's landing (its own screen), framed in the stage, with
+    // the stage summary strip above the page's single h1
+    let redirected = 0;
+    for (const st of ST.STAGES) {
+      const landing = ST.stageLanding(st.key);
+      screen = `stage-${st.key}`;
+      try {
+        await p.goto(`${BASE}/#/stage-${st.key}/${sample}`, { waitUntil: "domcontentloaded" });
+        await p.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v, landing, { timeout: 15000 });
+        await p.waitForTimeout(800);
+        const got = await p.evaluate(() => ({
+          hash: location.hash, stage: document.querySelector(".content .case-frame")?.getAttribute("data-stage") ?? null,
+          strip: document.querySelector(".content .case-frame [data-stage-strip]")?.getAttribute("data-stage-strip") ?? null,
+          h1: Array.from(document.querySelectorAll(".content .page-header h1")).map((h) => h.textContent?.trim() ?? ""),
+        }));
+        await p.screenshot({ path: path.join(SHOTS, `case-stage-${st.key}.png`) }).catch(() => {});
+        const good = got.hash.startsWith(`#/${landing}/`) && got.stage === st.key && got.strip === st.key && got.h1.length === 1 && got.h1[0] === labels[landing];
+        ok(`case mode: #/stage-${st.key} (retired hub) → ${labels[landing]}, framed in ${st.label} with its stage summary strip`, good, JSON.stringify(got));
+        if (good) redirected++;
+      } catch (e) { ok(`case mode: #/stage-${st.key} redirects`, false, "render failed: " + (e.message || e).slice(0, 160)); }
+    }
+    ok("case mode: every retired stage hub URL redirected to its stage's landing", redirected === ST.STAGES.length, `${redirected}/${ST.STAGES.length}`);
     ok("case mode: no uncaught page error", errors.slice(before).filter((e) => e.hard).length === 0);
   } finally { await c.browser.close(); }
 }

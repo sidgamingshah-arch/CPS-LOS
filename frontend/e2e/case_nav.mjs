@@ -11,29 +11,35 @@
  *   shapes    each deal SHAPE the book holds (14 core shapes + extras; a missing one is a SKIP with its reason),
  *             on BOTH read paths: the per-endpoint FALLBACK (the case view answered 404, as on a stack older than
  *             GET /decision/api/case) and the CASE VIEW (the live one when the stack serves it, else a fixture built
- *             from the same live reads — e2e/case_view_fixture.mjs). On the stage hub of the case's active stage the
- *             five .stage-seg[data-status], [data-pill], the four .readiness-row[data-state], the strip's and the
- *             card's [data-nba-step] and the "also open" steps equal this suite's OWN re-derivation
- *             (e2e/case_oracle.mjs — it imports nothing from src/), the "Derived from" line names the read path,
- *             and the case-view path issues ONE case read and none of the fallback's reads. Synthetic case views
- *             cover the shapes the book does not hold (labelled FIXTURE · SYNTHETIC). A failed decision read on
- *             the fallback path reads NOT STATED everywhere, never "not routed".
+ *             from the same live reads — e2e/case_view_fixture.mjs). On the LANDING of the case's active stage (the
+ *             stage hubs are retired, docs/WORKBENCH-IA-PLAN.md W2: the hub's content is the case frame's stage
+ *             summary strip) the five .stage-seg[data-status], [data-pill], the four .readiness-row[data-state] (in
+ *             the strip), the strip's [data-nba-step] and the "also open" steps equal this suite's OWN re-derivation
+ *             (e2e/case_oracle.mjs — it imports nothing from src/), the expanded strip's "Derived from" line names
+ *             the read path, and the case-view path issues ONE case read and none of the fallback's reads. Synthetic
+ *             case views cover the shapes the book does not hold (labelled FIXTURE · SYNTHETIC). A failed decision
+ *             read on the fallback path reads NOT STATED everywhere, never "not routed".
  *   personas  rm · analyst · credit.officer · credit.committee · cad.maker · credit.ops · treasury.ops · demo.user:
- *             the All-screens tree equals the persona's module sidebar; on each hub the stage tabs are exactly the
- *             stage's tabs the persona can open (per its module sidebar), in order, conditional tabs per the
- *             records; out-of-scope stages are status-only (data-withheld, no record id); the next action's
+ *             the All-screens tree equals the persona's module sidebar; on each stage the persona can open (at its
+ *             entry: the landing, else the stage's first tab it can open) the stage tabs are exactly the stage's
+ *             tabs the persona can open (per its module sidebar), grouped by workbench (a name per group when two
+ *             show), conditional tabs per the records; the case-wide links are the persona's; out-of-scope stages
+ *             are status-only (data-withheld, no record id, a stepper segment that is no link); the next action's
  *             data-nba-stance equals the oracle's stance (YOU · YOU_SCOPE · WAITING · CLOSED · NONE).
  *   defaults  per-persona default mode and landing with no ?nav= (case → My Workspace; portfolio / compliance →
  *             modules); a deep link opened before sign-in is honoured in both modes.
  *   storage   the mode is per actor (A's toggle never applies to B), survives A's logout, Reset restores the role
  *             default, ?nav= applies, is saved for the signed-in actor (or the next one on the Login screen) and is
  *             stripped from the URL.
- *   links     every registry key + the 5 hubs as #/<key>/<ref> opens the same h1 in both modes; framing follows the
- *             rule (hubs always; stage screens in case mode when the counterparty matches; never notfound / portal);
- *             legacy URLs keep their meaning (#/limits?cp=<other> unframed with the picker + mismatch Notice, a
- *             hub's ?focus=row:<key> opens that readiness row, a tab is current on its own screen).
+ *   links     every registry key as #/<key>/<ref> opens the same h1 in both modes; framing follows the rule (stage
+ *             screens in case mode when the counterparty matches; never in module mode, notfound or the portal);
+ *             each retired #/stage-<x>/<ref> REDIRECTS (replaceState) to that stage's landing in both modes; legacy
+ *             URLs keep their meaning (#/limits?cp=<other> unframed with the picker + mismatch Notice, a retired
+ *             hub's ?focus=row:<key> opens that readiness row in the strip, a tab is current on its own screen);
+ *             the strip is collapsed by default (one line) and expands to the tiles and the record.
  *   history   Back / Forward walk tabs and stages; Switch deal replaces the URL (no new history entry).
- *   opencase  a Deal Pipeline row opens the case at its ACTIVE stage (the oracle's), the jump replacing the history
+ *   opencase  a Deal Pipeline row opens the case at its ACTIVE stage (the oracle's) — on the tab its next action
+ *             targets when the reader can open it there, else the stage's landing — the jump replacing the history
  *             entry so Back returns to the pipeline; closing the case (×) lands on My Workspace with no case open and
  *             the Recent list opens the case at its stage again; module mode keeps the Deal Workspace.
  *   remount   framing on / off never remounts the page: a probe on the page root survives the mode toggle and
@@ -65,7 +71,7 @@ async function menuClick(page, sel) {
 }
 import { liveReads, caseViewFrom, synth } from "./case_view_fixture.mjs";
 import { fromReads, fromView, expectCase, stanceFor, viewerOf, stepStage } from "./case_oracle.mjs";
-import { standingOf } from "./case_oracle.mjs";
+import { standingOf, openTargetOf } from "./case_oracle.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (k) => { const a = argv.find((x) => x.startsWith(`--${k}=`)); return a ? a.slice(k.length + 3) : undefined; };
@@ -77,10 +83,16 @@ const FIXTURES = process.env.E2E_FIXTURES || path.join(os.tmpdir(), "helix-contr
 const CASE_VIEW_MODE = opt("case-view") || "auto";
 const W0 = WIDTHS[0] ?? 1460;
 
-const REG = registry({ hubs: true });
+const REG = registry();
 const SCREEN = Object.fromEntries(REG.map((s) => [s.key, s]));
 const ST = await stageMap();
-const HUB_OF = Object.fromEntries(ST.STAGES.map((s) => [s.key, s.hubKey]));
+const ALL = () => true;
+/**
+ * Where a stage opens for a reader (the stage hubs are retired): its landing, else the stage's first tab they can open
+ * (case-stages.ts stageEntry); a stage with none in their scope opens nowhere, so the suite opens the case-wide Deal
+ * file instead — which, on a fresh load, frames the case's ACTIVE stage.
+ */
+const entryOf = (stage, canOpen = ALL, flags = ST.UNKNOWN_TAB_FLAGS) => ST.stageEntry(stage, canOpen, flags) ?? "workspace";
 
 /* ================================================================== reporting */
 
@@ -135,8 +147,14 @@ const ALL_REQUESTS = [];
 const READ_POSTS = [{ re: /\/config\/api\/models\/validate(\?|$)/, why: "Model Builder's live validation of the draft model (persists nothing)" }];
 const SIGN_IN = /\/config\/api\/auth\/login(\?|$)/;
 
-async function newContext(tag, { width = W0, caseView = "fallback", fixtures = {}, extraRoutes = [] } = {}) {
+/**
+ * `strip`: the stage summary strip's per-viewer preference (localStorage helix.case.strip). "open" (the default here)
+ * expands it on every load, so the readiness rows, the record and the "Derived from" line the hub once showed are on
+ * screen; null leaves the shipped default (collapsed: one line, status + readiness).
+ */
+async function newContext(tag, { width = W0, caseView = "fallback", fixtures = {}, extraRoutes = [], strip = "open" } = {}) {
   const context = await browser.newContext({ viewport: { width, height: width <= 640 ? 844 : 900 } });
+  if (strip) await context.addInitScript((v) => { try { localStorage.setItem("helix.case.strip", v); } catch { /* blocked */ } }, strip);
   const log = [];
   context.on("request", (r) => {
     const u = r.url();
@@ -186,12 +204,28 @@ async function goHash(page, hash, view) {
 }
 
 /**
- * #101 (verifier): on the Documentation & release hub, the Sanction-to-draw "Sanctioned" line of a laterRound deal reads
- * the standing sanction — data-state MET, its text quoting #<standing> — never the later round's REFER (BLOCKED) or
- * pending row (NOT_MET) under a frame that says the sanction of record stands. Opens the release hub when it is not open.
+ * Open a stage of a deal for a reader at its entry (entryOf), the way the stepper does: a counterparty-carrying tab
+ * carries the deal's counterparty. Returns the screen key it opened.
+ */
+async function goStage(page, stage, ref, canOpen = ALL, flags = ST.UNKNOWN_TAB_FLAGS) {
+  const key = entryOf(stage, canOpen, flags);
+  const tab = ST.stageDef(stage).tabs.find((t) => t.key === key);
+  const cp = tab?.carry === "cp" ? BY_REF.get(ref)?.counterpartyRef : null;
+  // The Deal file keeps the stage it was opened from; a FRESH load (not a same-document hash change) frames the case's
+  // active stage, which is what the fallback is for.
+  if (key === "workspace") await page.goto("about:blank");
+  await goHash(page, `#/${key}/${ref}${cp ? `?cp=${encodeURIComponent(cp)}` : ""}`, key);
+  return key;
+}
+
+/**
+ * #101 (verifier): in the Documentation & release stage summary (the strip, expanded), the Sanction-to-draw
+ * "Sanctioned" line of a laterRound deal reads the standing sanction — data-state MET, its text quoting #<standing> —
+ * never the later round's REFER (BLOCKED) or pending row (NOT_MET) under a frame that says the sanction of record
+ * stands. Opens the release stage when it is not the one framed.
  */
 async function checkStandingS2d(page, tag, ref, active, standing) {
-  if (active !== "release") { await goHash(page, `#/${HUB_OF.release}/${ref}`, HUB_OF.release); await settleCase(page, { hub: true }); }
+  if (active !== "release") { await goStage(page, "release", ref); await settleCase(page, { strip: true }); }
   await page.waitForFunction(() => {
     const el = document.querySelector('[data-s2d="sanctioned"]');
     return !!el && el.getAttribute("data-state") !== "LOADING";
@@ -200,20 +234,28 @@ async function checkStandingS2d(page, tag, ref, active, standing) {
     const el = document.querySelector('[data-s2d="sanctioned"]');
     return el ? { state: el.getAttribute("data-state"), text: (el.querySelector(".s2d-text")?.textContent ?? "").trim() } : null;
   });
-  check(`laterRound ${tag}: the release hub's Sanctioned line [data-s2d=sanctioned] reads MET quoting the sanction of record #${standing} (#101)`,
+  check(`laterRound ${tag}: the release stage summary's Sanctioned line [data-s2d=sanctioned] reads MET quoting the sanction of record #${standing} (#101)`,
     standing != null && !!got && got.state === "MET" && got.text.includes(`#${standing}`), JSON.stringify(got)?.slice(0, 400));
 }
 
-/** Wait until the frame's case state settled (no LOADING segment / readiness row / pill) and is stable. */
-async function settleCase(page, { hub = false } = {}) {
-  await page.waitForFunction((hub) => {
+/**
+ * Wait until the frame's case state settled (no LOADING segment / readiness row / pill) and is stable. `strip`: also
+ * wait for the stage summary strip (the retired hub's content) — its readiness rows and, expanded, its "Derived from".
+ */
+async function settleCase(page, { strip = false } = {}) {
+  await page.waitForFunction((strip) => {
     const segs = [...document.querySelectorAll(".case-frame .stage-seg")];
     if (segs.length !== 5 || segs.some((s) => s.dataset.status === "LOADING")) return false;
     const pill = document.querySelector(".case-frame [data-pill]")?.getAttribute("data-pill");
     if (!pill || pill === "LOADING") return false;
-    if (hub && (!document.querySelector(".nba-strip") || !document.querySelector("[data-derived-from]") || document.querySelector('.readiness-row[data-state="LOADING"]'))) return false;
+    if (strip) {
+      const st = document.querySelector(".case-frame [data-stage-strip]");
+      if (!document.querySelector(".nba-strip") || !st || st.getAttribute("aria-busy") === "true") return false;
+      if (st.getAttribute("data-withheld") !== "true" && st.getAttribute("data-expanded") === "true" && !st.querySelector("[data-derived-from]")) return false;
+      if (!document.querySelector(".readiness-row") || document.querySelector('.readiness-row[data-state="LOADING"]')) return false;
+    }
     return true;
-  }, hub, { timeout: 25000 }).catch(() => {});
+  }, strip, { timeout: 25000 }).catch(() => {});
   let prev = null;
   for (let i = 0; i < 8; i++) {
     await page.waitForTimeout(500);
@@ -223,20 +265,31 @@ async function settleCase(page, { hub = false } = {}) {
   }
 }
 
-/** Everything the frame and the hub state about the case (data-* only). */
+/** Everything the frame and its stage summary strip state about the case (data-* only). */
 function readCase(page) {
   return page.evaluate(() => {
     const q = (s, r = document) => [...r.querySelectorAll(s)];
     const frame = document.querySelector(".content > .case-frame");
     const strip = frame?.querySelector(".nba-strip");
-    // The hub's own next-action card is retired (docs/NAV-REDESIGN.md §2.6): the frame's callout IS the next action on
-    // every screen, hub included — it is read as both the strip and the card.
+    // The hub's own next-action card is retired (docs/NAV-REDESIGN.md §2.6), and so are the hubs: the frame's callout IS
+    // the next action on every framed screen — it is read as both the strip and the card.
     const card = document.querySelector("[data-nba-card]") ?? strip;
+    const sum = frame?.querySelector("[data-stage-strip]");
     return {
       framed: !!frame, stage: frame?.getAttribute("data-stage") ?? null, ref: frame?.getAttribute("data-ref") ?? null,
       segs: Object.fromEntries(q(".stage-seg", frame ?? document.createElement("i")).map((s) => [s.dataset.stage, s.dataset.status])),
       segWithheld: q(".stage-seg[data-withheld]", frame ?? document.createElement("i")).map((s) => s.dataset.stage),
       segTitles: Object.fromEntries(q(".stage-seg", frame ?? document.createElement("i")).map((s) => [s.dataset.stage, s.getAttribute("title") ?? ""])),
+      // where each stepper segment opens: its stage's entry for this reader, or null for a status-only segment (no link)
+      segTo: Object.fromEntries(q(".stage-seg", frame ?? document.createElement("i")).map((s) => [s.dataset.stage, s.tagName === "A" ? s.getAttribute("data-to") : null])),
+      // the stage summary strip (the retired hub's content)
+      stripSummary: sum ? { stage: sum.getAttribute("data-stage-strip"), expanded: sum.getAttribute("data-expanded"), withheld: sum.getAttribute("data-withheld") === "true",
+        toggle: !!sum.querySelector(".stage-strip-toggle"), tiles: q(".stat", sum).length, text: (sum.textContent ?? "").trim().slice(0, 400) } : null,
+      // the stage's tabs, grouped by workbench (case-stages.ts), and the case-wide links in the band
+      groups: q(".content [data-case-nav] .stage-tab-group").map((g) => ({ wb: g.dataset.workbench, label: !!g.querySelector(".stage-tab-group-label"),
+        tabs: q("[data-tab]", g).map((t) => t.dataset.tab) })),
+      caseWide: q("[data-case-wide]", frame ?? document.createElement("i")).map((a) => a.dataset.caseWide),
+      caseWideCurrent: frame?.querySelector('[data-case-wide][aria-current="page"]')?.getAttribute("data-case-wide") ?? null,
       pill: frame?.querySelector("[data-pill]")?.getAttribute("data-pill") ?? null,
       rows: Object.fromEntries(q(".readiness-row").map((r) => [r.dataset.row, r.dataset.state])),
       rowWithheld: q(".readiness-row[data-withheld]").map((r) => r.dataset.row),
@@ -437,8 +490,9 @@ function compareCase(tag, got, exp, path) {
     `strip ${got.strip?.step} card ${got.card?.step}`);
   check(`${tag}: also open ${exp.nba.alsoKeys.join(",") || "(none)"}`, eq(got.also, exp.nba.alsoKeys), got.also.join(","));
   const wantPath = path === "view" ? /one case-view read \(GET \/decision\/api\/case\// : /per-endpoint reads \(fallback\): the case view read \(GET \/decision\/api\/case\/[^)]+\) answered HTTP 404/;
-  check(`${tag}: "Derived from" names the ${path === "view" ? "case-view read" : "fallback and why"}`, wantPath.test(got.derived ?? ""), (got.derived ?? "").slice(0, 240));
-  check(`${tag}: framed in its active stage's hub (data-stage ${exp.active})`, got.framed && got.stage === exp.active, `${got.framed} ${got.stage}`);
+  check(`${tag}: the expanded strip's "Derived from" names the ${path === "view" ? "case-view read" : "fallback and why"}`, wantPath.test(got.derived ?? ""), (got.derived ?? "").slice(0, 240));
+  check(`${tag}: framed in its active stage (data-stage ${exp.active}) on its landing, the stage summary strip there`,
+    got.framed && got.stage === exp.active && got.view === entryOf(exp.active) && got.stripSummary?.stage === exp.active, `${got.framed} ${got.stage} ${got.view} ${got.stripSummary?.stage}`);
 }
 
 if (on("shapes")) await guarded("shapes", async () => {
@@ -457,8 +511,8 @@ if (on("shapes")) await guarded("shapes", async () => {
         JSON.stringify({ fan: c.fan.stages, cv: c.cv.stages, standing: [c.fan.standing, c.cv.standing] }));
     }
     // ---- the fallback path (the per-endpoint reads; the case view answers 404)
-    await goHash(demo.page, `#/${HUB_OF[c.fan.active]}/${ref}`, HUB_OF[c.fan.active]);
-    await settleCase(demo.page, { hub: true });
+    await goStage(demo.page, c.fan.active, ref);
+    await settleCase(demo.page, { strip: true });
     compareCase(`${s.id} ${ref} [fallback]`, await readCase(demo.page), c.fan, "fallback");
     if (s.id === "laterRound") await checkStandingS2d(demo.page, `${ref} [fallback]`, ref, c.fan.active, c.fan.standing);
   }
@@ -475,8 +529,8 @@ if (on("shapes")) await guarded("shapes", async () => {
     const reopen = opened.has(ref);
     opened.add(ref);
     const mark = cv.log.length;
-    await goHash(cv.page, `#/${HUB_OF[c.cv.active]}/${ref}`, HUB_OF[c.cv.active]);
-    await settleCase(cv.page, { hub: true });
+    await goStage(cv.page, c.cv.active, ref);
+    await settleCase(cv.page, { strip: true });
     compareCase(`${s.id} ${ref} [case view${USE_LIVE_VIEW ? "" : " · fixture"}]`, await readCase(cv.page), c.cv, "view");
     const reqs = cv.log.slice(mark).filter((e) => e.method === "GET").map((e) => e.url);
     const caseReads = reqs.filter((u) => u.startsWith(`/decision/api/case/${encodeURIComponent(ref)}`) || u.startsWith(`/decision/api/case/${ref}`));
@@ -517,8 +571,8 @@ if (on("shapes")) await guarded("shapes", async () => {
     const sc = await newContext(`synth-${x.id}`, { caseView: "view", fixtures: { [x.base]: synViews[x.id] } });
     await signIn(sc.page, "demo.user", "case");
     const exp = synExp[x.id];
-    await goHash(sc.page, `#/${HUB_OF[exp.active]}/${x.base}`, HUB_OF[exp.active]);
-    await settleCase(sc.page, { hub: true });
+    await goStage(sc.page, exp.active, x.base);
+    await settleCase(sc.page, { strip: true });
     compareCase(`synthetic ${x.id} (on ${x.base}) [case view · FIXTURE SYNTHETIC]`, await readCase(sc.page), exp, "view");
     await sc.context.close();
   }
@@ -530,8 +584,8 @@ if (on("shapes")) await guarded("shapes", async () => {
     handler: (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ status: 503, message: "decision-service unavailable (fixture)" }) }),
   }] });
   await signIn(fc.page, "demo.user", "case");
-  await goHash(fc.page, `#/stage-review/${failRef}`, "stage-review");
-  await settleCase(fc.page, { hub: true });
+  await goStage(fc.page, "review", failRef);
+  await settleCase(fc.page, { strip: true });
   const f = await readCase(fc.page);
   check(`a failed decision read (${failRef}, 503) reads NOT STATED on every stage, the pill and the next action`,
     Object.values(f.segs).every((v) => v === "NOT_STATED") && f.pill === "NOT_STATED" && f.strip?.step === "notStated", JSON.stringify({ segs: f.segs, pill: f.pill, step: f.strip?.step }));
@@ -545,12 +599,17 @@ if (on("shapes")) await guarded("shapes", async () => {
 
 const PERSONAS = ["rm.user", "analyst.user", "credit.officer", "credit.committee", "cad.maker", "credit.ops", "treasury.ops", "demo.user"];
 const STANCE_SHAPES = ["spreadDraft", "ratingPending", "pendingSingle", "pendingCommittee", "referred", "declined", "sanctionedNoCad", "cadCompleted", "released", "monitoringAttention", "drawn"];
-/** Expected tabs on a stage's screens: Overview (the hub), the stage's tabs the viewer can open (P then S), Deal Workspace. */
-function expectedTabs(stage, flags, canOpen) {
-  const tabs = ST.stageTabs(stage, flags).filter((t) => canOpen(t.key));
-  return [HUB_OF[stage], ...tabs.filter((t) => t.primary && !t.caseWide).map((t) => t.key), ...tabs.filter((t) => !t.primary && !t.caseWide).map((t) => t.key),
-    ...tabs.filter((t) => t.caseWide).map((t) => t.key)];
+/**
+ * Expected tab groups on a stage's screens (the hub's Overview tab is retired with the hub): one group per workbench
+ * with a tab the viewer can open, in the stage's order; in each, the primary tabs then the rest (its "More"), the
+ * stage's embeds closing their group; a group label only when two groups show.
+ */
+function expectedGroups(stage, flags, canOpen) {
+  const groups = ST.stageGroups(stage, flags, canOpen);
+  return groups.map((g) => ({ wb: g.workbench, label: groups.length > 1,
+    tabs: [...g.tabs.filter((t) => t.primary), ...g.tabs.filter((t) => !t.primary)].map((t) => t.key) }));
 }
+const expectedTabs = (stage, flags, canOpen) => expectedGroups(stage, flags, canOpen).flatMap((g) => g.tabs);
 function flagsOf(c) {
   const st = c.R.struct;
   const d = c.R.dec.ok ? c.R.dec.body : null;
@@ -589,62 +648,91 @@ if (on("personas")) await guarded("personas", async () => {
       allOpen: document.querySelector(".sidebar .nav-all-modules")?.getAttribute("aria-expanded") ?? null,
       quickInGroup: !!document.querySelector(".sidebar .nav-group .nav-quick, .sidebar .nav-quick .nav-group"),
     }));
-    // the way to a case follows the viewer's scope: the pipeline when the module sidebar holds it, else the Request
-    // hub (its header carries the deal picker) — never a link the shell would bounce
-    const wantFind = modKeys.includes("deals") ? "deals" : "stage-request";
-    check(`${actor}: with no case open the case sidebar is My Workspace + "No case open" (${wantFind === "deals" ? "Find a deal → the pipeline" : "Pick a deal → the Request hub; the pipeline is outside its scope"}) + All screens, with no dead stage links`,
+    // the way to a case follows the viewer's scope: the pipeline when the module sidebar holds it, else the case-wide
+    // Deal file (its header carries the deal picker; the Request hub that once did is retired) — never a bounced link
+    const wantFind = modKeys.includes("deals") ? "deals" : "workspace";
+    check(`${actor}: with no case open the case sidebar is My Workspace + "No case open" (${wantFind === "deals" ? "Find a deal → the pipeline" : "Pick a deal → the Deal file's picker; the pipeline is outside its scope"}) + All screens, with no dead stage links`,
       sidebar.home && sidebar.none && sidebar.find === wantFind && sidebar.stages.length === 0 && sidebar.all && !sidebar.quickInGroup, JSON.stringify(sidebar));
     if (sidebar.view === "home") {
       check(`${actor}: on My Workspace, All screens starts collapsed (it is not the module tree with a case menu on top)`, sidebar.allOpen === "false", JSON.stringify(sidebar));
     }
-    const inScope = (stage) => ST.stageDef(stage).tabs.filter((t) => !t.caseWide).some((t) => viewer.canOpen(t.key));
+    const inScope = (stage) => ST.stageDef(stage).tabs.some((t) => viewer.canOpen(t.key));
 
-    // ---- tabs on each hub of the sample deal (the stage's tabs the persona can open, in order)
+    // ---- each stage of the sample deal the persona can open, at its entry: the stage's tabs the persona can open,
+    // grouped by workbench, in order (the stages it can open nothing in are checked on the stepper and below)
     const sc = await caseOf(SAMPLE);
     const flags = flagsOf(sc);
+    let firstOpened = null;
     for (const st of ST.STAGES) {
-      await goHash(page, `#/${st.hubKey}/${SAMPLE}`, st.hubKey);
-      await settleCase(page, { hub: true });
+      const entry = ST.stageEntry(st.key, viewer.canOpen, flags);
+      if (!entry) continue;   // out of scope: no screen of the stage opens for this persona
+      await goStage(page, st.key, SAMPLE, viewer.canOpen, flags);
+      await settleCase(page, { strip: true });
       const got = await readCase(page);
-      if (st.key === "request") {
-        // ...and with a case open, the section is headed by that case and lists its five stages, each with a status
+      if (!firstOpened) {
+        firstOpened = st.key;
+        // ...and with a case open, the section is headed by that case and lists its five stages, each with a status,
+        // each opening its entry for this persona (a stage with none is listed status-only, not as a link)
         const side = await page.evaluate(() => ({
-          stages: [...document.querySelectorAll(".sidebar .nav-stage")].map((a) => a.getAttribute("data-view")),
+          stages: [...document.querySelectorAll(".sidebar .nav-stage")].map((a) => a.getAttribute("data-stage")),
+          to: [...document.querySelectorAll(".sidebar .nav-stage")].map((a) => (a.tagName === "A" ? a.getAttribute("data-view") : null)),
           head: document.querySelector(".sidebar .nav-case-head")?.getAttribute("title") ?? "",
           none: !!document.querySelector(".sidebar .nav-case-none"),
           close: !!document.querySelector(".sidebar .nav-case-close"),
         }));
-        check(`${actor}: with ${SAMPLE} open the case section is headed by it, can close it, and lists its 5 stages`,
-          eq(side.stages, ST.STAGES.map((s) => s.hubKey)) && side.head.includes(SAMPLE) && !side.none && side.close, JSON.stringify(side));
+        const wantTo = ST.STAGES.map((s) => ST.stageEntry(s.key, viewer.canOpen, flags) ?? null);
+        check(`${actor}: with ${SAMPLE} open the case section is headed by it, can close it, and lists its 5 stages, each opening its landing for this persona (${wantTo.map((x) => x ?? "status only").join(", ")})`,
+          eq(side.stages, ST.STAGE_KEYS) && eq(side.to, wantTo) && side.head.includes(SAMPLE) && !side.none && side.close, JSON.stringify(side));
+        // the case-wide screens ride in the band, never as stage tabs
+        const wantWide = ST.CASE_WIDE_LINKS.map((l) => l.key).filter((k) => viewer.canOpen(k));
+        check(`${actor}: the case band carries the case-wide links ${wantWide.join(", ") || "(none)"} — Deal file, Workflow & SLA, Notings as this persona can open them`,
+          eq(got.caseWide, wantWide), got.caseWide.join(", "));
       }
-      const want = expectedTabs(st.key, flags, viewer.canOpen);
-      check(`${actor} ${st.hubKey}: tabs ${want.slice(1).join(", ") || "(none but Overview)"}`, eq(got.tabs, want), got.tabs.join(", "));
-      const scoped = inScope(st.key);
-      const sum = got.summary.filter((x) => x.stage === st.key);
-      check(`${actor} ${st.hubKey}: ${scoped ? "in scope — the stage summary is shown" : "out of scope — status only (data-withheld, no record id)"}`,
-        scoped ? sum.length > 0 && sum.every((x) => !x.withheld) : sum.length === 1 && sum[0].withheld && !RECORD_ID.test(sum[0].text),
-        JSON.stringify(sum).slice(0, 300));
-      // the stage bar and the readiness rows are status-only for every out-of-scope stage
+      check(`${actor} ${st.key}: opens at ${entry} (${entry === ST.stageLanding(st.key) ? "its landing" : "its first tab this persona can open"})`, got.view === entry && got.stage === st.key, `${got.view} [${got.stage}]`);
+      const want = expectedGroups(st.key, flags, viewer.canOpen);
+      check(`${actor} ${st.key}: tabs ${want.map((g) => `${g.wb}[${g.tabs.join(", ")}]`).join(" ")}${want.length > 1 ? " (each group named)" : ""}`,
+        eq(got.groups, want) && eq(got.tabs, expectedTabs(st.key, flags, viewer.canOpen)), JSON.stringify(got.groups));
+      check(`${actor} ${st.key}: in scope — the stage summary strip is shown`, !!got.stripSummary && got.stripSummary.stage === st.key && !got.stripSummary.withheld,
+        JSON.stringify(got.stripSummary).slice(0, 300));
+    }
+    // the stage bar and the readiness rows are status-only for every out-of-scope stage; its segment is no link
+    {
+      const got = firstOpened ? await readCase(page) : null;
       const wantWithheld = ST.STAGES.filter((s) => !inScope(s.key)).map((s) => s.key);
-      const segLeak = got.segWithheld.filter((k) => RECORD_ID.test(got.segTitles[k] ?? ""));
-      const rowsWant = Object.keys(got.rows).filter((r) => !inScope({ request: "request", evidence: "evidence", sanction: "review", release: "release" }[r]));
-      const rowLeak = got.rowWithheld.filter((r) => RECORD_ID.test(got.rowText[r] ?? ""));
-      if (st.key === "request") {
-        check(`${actor}: out-of-scope stages ${wantWithheld.join(", ") || "(none)"} are status-only on the stage bar and in readiness`,
-          eq(got.segWithheld, wantWithheld) && eq(got.rowWithheld.sort(), rowsWant.sort()) && !segLeak.length && !rowLeak.length,
-          JSON.stringify({ segs: got.segWithheld, rows: got.rowWithheld, segLeak, rowLeak }));
+      if (!got) skip(`${actor}: out-of-scope stages on the stage bar`, `no stage of ${SAMPLE} opens for ${actor}`);
+      else {
+        const segLeak = got.segWithheld.filter((k) => RECORD_ID.test(got.segTitles[k] ?? ""));
+        const rowsWant = Object.keys(got.rows).filter((r) => !inScope({ request: "request", evidence: "evidence", sanction: "review", release: "release" }[r]));
+        const rowLeak = got.rowWithheld.filter((r) => RECORD_ID.test(got.rowText[r] ?? ""));
+        const linked = wantWithheld.filter((k) => got.segTo[k] != null);
+        check(`${actor}: out-of-scope stages ${wantWithheld.join(", ") || "(none)"} are status-only on the stage bar (no link) and in readiness`,
+          eq(got.segWithheld, wantWithheld) && eq(got.rowWithheld.sort(), rowsWant.sort()) && !segLeak.length && !rowLeak.length && !linked.length,
+          JSON.stringify({ segs: got.segWithheld, rows: got.rowWithheld, segLeak, rowLeak, linked }));
+      }
+      // an out-of-scope ACTIVE stage: the case-wide Deal file frames it (a fresh load frames the active stage), and its
+      // strip is the status only
+      if (!inScope(sc.fan.active)) {
+        await page.goto("about:blank");   // a fresh load: the Deal file frames the active stage
+        await goHash(page, `#/workspace/${SAMPLE}`, "workspace");
+        await settleCase(page, { strip: true });
+        const w = await readCase(page);
+        const sum = w.summary.filter((x) => x.stage === sc.fan.active);
+        check(`${actor} ${sc.fan.active}: out of scope — status only (data-withheld, no record id) in the stage summary strip the Deal file frames`,
+          w.stage === sc.fan.active && !!w.stripSummary?.withheld && !w.stripSummary.toggle && sum.length === 1 && sum[0].withheld && !RECORD_ID.test(sum[0].text),
+          JSON.stringify({ stage: w.stage, strip: w.stripSummary, sum }).slice(0, 400));
       }
     }
 
-    // ---- the stance matrix: the next action's stance for this persona on each shape (the hub of the active stage)
+    // ---- the stance matrix: the next action's stance for this persona on each shape (the active stage, at its entry
+    // for this persona — or, when it opens nothing there, the Deal file, which frames the active stage)
     for (const id of STANCE_SHAPES) {
       const ref = FOUND[id];
       if (!ref) { skip(`${actor} stance on ${id}`, `no deal in this book is ${shapeOf(id).what}`); continue; }
       const c = await caseOf(ref);
       const want = stanceFor(c.fan.nba, viewer);
       const stage = stepStage(c.fan.nba.key, c.fan.active);
-      await goHash(page, `#/${HUB_OF[c.fan.active]}/${ref}`, HUB_OF[c.fan.active]);
-      await settleCase(page, { hub: true });
+      await goStage(page, c.fan.active, ref, viewer.canOpen, flagsOf(c));
+      await settleCase(page, { strip: true });
       const got = await readCase(page);
       check(`${actor} on ${id} ${ref}: ${c.fan.nba.key} → ${want}${inScope(stage) ? "" : " (stage out of scope: withheld)"}`,
         got.strip?.step === c.fan.nba.key && got.strip?.stance === want && got.card?.stance === want && got.strip.withheld === !inScope(stage) && got.card.withheld === !inScope(stage),
@@ -662,8 +750,8 @@ if (on("personas")) await guarded("personas", async () => {
       const ref = FOUND.sanctionedNoCad;
       if (!ref) skip("YOU_SCOPE: treasury.ops on openCad", "no sanctioned deal without a CAD case in this book");
       else {
-        await goHash(page, `#/stage-release/${ref}`, "stage-release");
-        await settleCase(page, { hub: true });
+        await goStage(page, "release", ref, viewer.canOpen, flagsOf(await caseOf(ref)));
+        await settleCase(page, { strip: true });
         const got = await readCase(page);
         check(`YOU_SCOPE: treasury.ops (CAD lane, by convention) on ${ref}: "Open the CAD case" — CAD · Documentation is outside its workspace scope`,
           got.strip?.step === "openCad" && got.strip?.stance === "YOU_SCOPE" && /your workspace scope does not include/.test(got.card?.text ?? "") && !got.strip.control,
@@ -680,8 +768,8 @@ if (on("personas")) await guarded("personas", async () => {
         const exp = expectCase(fromView(v));
         const dc = await newContext(`draft-${who}`, { caseView: "view", fixtures: { [draftBase]: v } });
         await signIn(dc.page, "credit.officer", "case");
-        await goHash(dc.page, `#/stage-release/${draftBase}`, "stage-release");
-        await settleCase(dc.page, { hub: true });
+        await goStage(dc.page, "release", draftBase, viewer.canOpen, flagsOf(base));
+        await settleCase(dc.page, { strip: true });
         const got = await readCase(dc.page);
         check(`credit.officer on a DRAFT drawdown requested by ${who} [synthetic case view]: authorizeDrawdown → ${wantStance}${wantStance === "YOU" ? " (Disbursement · CPs is in its scope by the owner default)" : wantStance === "WAITING" ? " (the requester may not authorise: SoD)" : ""}`,
           exp.nba.key === "authorizeDrawdown" && got.strip?.step === "authorizeDrawdown" && got.strip?.stance === wantStance && stanceFor(exp.nba, viewer) === wantStance,
@@ -806,45 +894,91 @@ if (on("links")) await guarded("links", async () => {
         h1s[mode][key] = got.h1.join(" | ");
         const place = ST.journeyOf(key);
         const cpMatches = SCREEN[key]?.context !== "counterparty" || !cp || cp === dealCp;
-        const wantFramed = key !== "notfound" && key !== "portal" && (ST.isHubKey(key) || (mode === "case" && ST.isStageKey(place) && cpMatches));
+        const wantFramed = key !== "notfound" && key !== "portal" && mode === "case" && ST.isStageKey(place) && cpMatches;
         const wantStage = ST.CASE_WIDE.has(key) ? null : ST.stageOf(key);
         const okFrame = wantFramed ? got.framed && (wantStage == null || got.stage === wantStage) && got.ref === SAMPLE : !got.framed;
         if (!okFrame || mode === "case") {
-          check(`${mode} ${hash}: ${wantFramed ? `framed in ${wantStage ?? "a stage"}` : "unframed"}${wantFramed && SCREEN[key]?.nav !== false && !ST.isHubKey(key) ? `, its tab current` : ""}`,
-            okFrame && (!wantFramed || ST.isHubKey(key) || ST.CASE_WIDE.has(key) || !tabShown(key) || got.currentTab === key),
-            JSON.stringify({ framed: got.framed, stage: got.stage, ref: got.ref, current: got.currentTab, cp }));
+          check(`${mode} ${hash}: ${wantFramed ? `framed in ${wantStage ?? "a stage"}` : "unframed"}${wantFramed && SCREEN[key]?.nav !== false && !ST.CASE_WIDE.has(key) ? `, its tab current` : wantFramed && ST.CASE_WIDE.has(key) ? ", its case-wide link current" : ""}`,
+            okFrame && (!wantFramed || (ST.CASE_WIDE.has(key) ? got.caseWideCurrent === key : !tabShown(key) || got.currentTab === key)),
+            JSON.stringify({ framed: got.framed, stage: got.stage, ref: got.ref, current: got.currentTab, wide: got.caseWideCurrent, cp }));
         }
       } catch (e) {
         check(`${mode} ${hash}: opens`, false, String(e?.message ?? e).slice(0, 200));
       }
     }
+    // the five retired stage hubs: #/stage-<x>/<ref> REDIRECTS to the stage's landing (replaceState: the redirect adds
+    // no history entry), in both modes — framed in that stage in case mode only
+    for (const st of ST.STAGES) {
+      const landing = ST.stageLanding(st.key);
+      const tab = st.tabs.find((t) => t.key === landing);
+      try {
+        const len0 = await lc.page.evaluate(() => history.length);
+        await lc.page.goto(`${BASE}/#/stage-${st.key}/${SAMPLE}`, { waitUntil: "domcontentloaded" });
+        await lc.page.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v, landing, { timeout: 20000 });
+        await lc.page.waitForTimeout(350);
+        const got = await readCase(lc.page);
+        const len1 = await lc.page.evaluate(() => history.length);
+        const hashOk = got.hash.startsWith(`#/${landing}${SCREEN[landing]?.context === "counterparty" ? "" : `/${SAMPLE}`}`) && !/stage-/.test(got.hash);
+        check(`${mode} #/stage-${st.key}/<ref> (a retired hub) redirects to its landing ${landing}${mode === "case" ? `, framed in ${st.key}` : ", unframed"}, replacing the URL`,
+          hashOk && len1 - len0 <= 1 && (mode === "case" ? got.framed && got.stage === st.key && got.ref === SAMPLE && (tab?.carry === "cp" || got.currentTab === landing) : !got.framed),
+          JSON.stringify({ hash: got.hash, view: got.view, framed: got.framed, stage: got.stage, len0, len1 }));
+      } catch (e) {
+        check(`${mode} #/stage-${st.key}/<ref>: redirects`, false, String(e?.message ?? e).slice(0, 200));
+      }
+    }
     await lc.context.close();
   }
   const diff = keys.filter((k) => h1s.modules[k] !== h1s.case[k] || !h1s.case[k] && k !== "portal");
-  check(`every key (${keys.length}, hubs included) as #/<key>/<ref> opens the same h1 in both modes`, diff.length === 0,
+  check(`every key (${keys.length}; the retired hubs only redirect) as #/<key>/<ref> opens the same h1 in both modes`, diff.length === 0,
     diff.map((k) => `${k}: "${h1s.modules[k]}" vs "${h1s.case[k]}"`).join("; "));
+  // the stage summary strip: collapsed by default (one line — the status and the readiness ticks, no tiles), expanded on
+  // the toggle (the tiles, the record and "Derived from"); the choice is remembered for this viewer
+  {
+    const dc = await newContext("strip-default", { strip: null });
+    await signIn(dc.page, "demo.user", "case");
+    await goStage(dc.page, "release", SAMPLE);
+    await settleCase(dc.page, { strip: true });
+    const c0 = await readCase(dc.page);
+    const rows0 = await dc.page.locator(".case-frame [data-stage-strip] .readiness-row").count();
+    check("the stage summary strip is collapsed by default: one line with the status and the readiness ticks, a toggle, no tiles, no record",
+      c0.stripSummary?.expanded === "false" && c0.stripSummary.toggle && c0.stripSummary.tiles === 0 && rows0 === 4 && !c0.derived, JSON.stringify({ strip: c0.stripSummary, rows0, derived: c0.derived }));
+    await dc.page.click(".case-frame .stage-strip-toggle");
+    await dc.page.waitForFunction(() => document.querySelector(".case-frame [data-stage-strip]")?.getAttribute("data-expanded") === "true", null, { timeout: 10000 }).catch(() => {});
+    const c1 = await readCase(dc.page);
+    const pref = await dc.page.evaluate(() => { try { return localStorage.getItem("helix.case.strip"); } catch { return null; } });
+    check("...the toggle expands it to the stage's tiles, its full record and the \"Derived from\" line, and remembers the choice (helix.case.strip = open)",
+      c1.stripSummary?.expanded === "true" && c1.stripSummary.tiles > 0 && !!c1.derived && pref === "open", JSON.stringify({ strip: c1.stripSummary, derived: !!c1.derived, pref }));
+    await dc.page.click('.content [data-case-nav] [data-tab="docgen"]');
+    await dc.page.waitForFunction(() => document.querySelector(".content")?.getAttribute("data-view") === "docgen", null, { timeout: 15000 }).catch(() => {});
+    const c2 = await readCase(dc.page);
+    check("...and it stays expanded on the stage's other screens (it is the frame's, not the page's), with the page's single h1",
+      c2.view === "docgen" && c2.stripSummary?.expanded === "true" && c2.h1.length === 1, JSON.stringify({ view: c2.view, strip: c2.stripSummary, h1: c2.h1 }));
+    await dc.context.close();
+  }
   // legacy URLs keep their meaning
   for (const width of WIDTHS) {
     const lc = await newContext(`legacy-${width}`, { width });
     await signIn(lc.page, "demo.user", "case");
-    // a hub opens its own stage's row; ?focus=row:<key> opens another one instead
+    // a retired hub URL (an old bookmark) still opens its stage — now at the landing, the readiness ticks in the strip —
+    // and keeps its ?focus=row:<key>, which opens that one row
     const rowsOpen = () => lc.page.evaluate(() => Object.fromEntries([...document.querySelectorAll(".readiness-row")].map((r) => [r.dataset.row, !!r.querySelector("details[open]")])));
-    await goHash(lc.page, `#/stage-release/${SAMPLE}`, "stage-release");
-    await settleCase(lc.page, { hub: true });
+    const relLanding = ST.stageLanding("release"), reqLanding = ST.stageLanding("request");
+    await goHash(lc.page, `#/stage-release/${SAMPLE}`, relLanding);
+    await settleCase(lc.page, { strip: true });
     const open0 = await rowsOpen();
-    await goHash(lc.page, `#/stage-release/${SAMPLE}?focus=row:sanction`, "stage-release");
-    await settleCase(lc.page, { hub: true });
+    await goHash(lc.page, `#/stage-release/${SAMPLE}?focus=row:sanction`, relLanding);
+    await settleCase(lc.page, { strip: true });
     await lc.page.waitForTimeout(600);
     const open = await rowsOpen();
-    // The readiness rows are ticks whose reasons open as a popover (docs/NAV-REDESIGN.md §2.6): none opens by itself on
-    // a hub; ?focus=row:<key> opens exactly that one.
-    check(`${width}px #/stage-release/<ref> opens no readiness popover by itself; ?focus=row:sanction opens the Sanction row only`,
-      Object.values(open0).every((v) => v === false) && open.sanction === true && open.release === false, JSON.stringify({ open0, open }));
-    await goHash(lc.page, `#/stage-request/${SAMPLE}?focus=row:evidence`, "stage-request");
-    await settleCase(lc.page, { hub: true });
+    // The readiness rows are ticks whose reasons open as a popover (docs/NAV-REDESIGN.md §2.6): none opens by itself;
+    // ?focus=row:<key> opens exactly that one.
+    check(`${width}px #/stage-release/<ref> (retired) opens ${relLanding} with no readiness popover open by itself; ?focus=row:sanction opens the Sanction row only`,
+      Object.values(open0).length === 4 && Object.values(open0).every((v) => v === false) && open.sanction === true && open.release === false, JSON.stringify({ open0, open }));
+    await goHash(lc.page, `#/stage-request/${SAMPLE}?focus=row:evidence`, reqLanding);
+    await settleCase(lc.page, { strip: true });
     await lc.page.waitForTimeout(600);
     const open2 = await rowsOpen();
-    check(`${width}px #/stage-request/<ref>?focus=row:evidence opens the Financial verification row`, open2.evidence === true && open2.request === false, JSON.stringify(open2));
+    check(`${width}px #/stage-request/<ref>?focus=row:evidence (retired) opens ${reqLanding} with the Financial verification row open`, open2.evidence === true && open2.request === false, JSON.stringify(open2));
     if (OTHER_CP) {
       await lc.page.goto(`${BASE}/#/limits?cp=${encodeURIComponent(OTHER_CP)}`, { waitUntil: "domcontentloaded" });
       await lc.page.waitForFunction(() => document.querySelector(".content")?.getAttribute("data-view") === "limits", null, { timeout: 20000 });
@@ -856,10 +990,11 @@ if (on("links")) await guarded("links", async () => {
       }));
       check(`${width}px #/limits?cp=<another counterparty> stays unframed with today's picker and the mismatch Notice`, !c8.framed && c8.picker && c8.mismatch, JSON.stringify(c8));
     } else skip(`${width}px #/limits?cp=<other>`, "the book has a single counterparty");
-    // the frame fits the width (no horizontal page scroll) on a hub and a framed module screen
-    for (const [key, view] of [[`stage-request/${SAMPLE}`, "stage-request"], [`cad/${SAMPLE}`, "cad"], [`risklab/${SAMPLE}`, "risklab"]]) {
+    // the frame fits the width (no horizontal page scroll) on a stage's landing (the strip expanded) and framed screens
+    // of a one-workbench and a two-workbench stage
+    for (const [key, view] of [[`${reqLanding}/${SAMPLE}`, reqLanding], [`cad/${SAMPLE}`, "cad"], [`risklab/${SAMPLE}`, "risklab"]]) {
       await goHash(lc.page, `#/${key}`, view);
-      await settleCase(lc.page, { hub: view.startsWith("stage-") });
+      await settleCase(lc.page, { strip: true });
       const o = await lc.page.evaluate(() => { document.documentElement.style.overflowX = "visible"; document.body.style.overflowX = "visible";
         return { sw: document.documentElement.scrollWidth, iw: window.innerWidth, framed: !!document.querySelector(".content > .case-frame") }; });
       check(`${width}px #/${key}: framed and no horizontal page overflow`, o.framed && o.sw <= o.iw + 1, JSON.stringify(o));
@@ -875,25 +1010,29 @@ if (on("history")) await guarded("history", async () => {
   const hc = await newContext("history");
   const page = hc.page;
   await signIn(page, "demo.user", "case");
-  await goHash(page, `#/stage-release/${SAMPLE}`, "stage-release");
-  await settleCase(page, { hub: true });
+  // the release stage's landing (the CAD Checklist) → two of its tabs (one the Limits tree embed) → the Monitoring stage
+  // on the stepper (its landing, Covenants), then back and forward again
+  const relLanding = ST.stageLanding("release"), monLanding = ST.stageLanding("monitoring");
+  await goStage(page, "release", SAMPLE);
+  await settleCase(page, { strip: true });
   const click = async (sel, view) => {
     await page.click(sel);
     await page.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v, view, { timeout: 15000 });
   };
-  await click('.content [data-case-nav] [data-tab="cad"]', "cad");
+  await click('.content [data-case-nav] [data-tab="docgen"]', "docgen");
   await click('.content [data-case-nav] [data-tab="limits"]', "limits");
-  await click('.case-frame .stage-seg[data-stage="monitoring"]', "stage-monitoring");
+  await click('.case-frame .stage-seg[data-stage="monitoring"]', monLanding);
   const walk = [];
-  for (const [fn, want] of [["back", "limits"], ["back", "cad"], ["back", "stage-release"], ["forward", "cad"], ["forward", "limits"], ["forward", "stage-monitoring"]]) {
+  const steps = [["back", "limits"], ["back", "docgen"], ["back", relLanding], ["forward", "docgen"], ["forward", "limits"], ["forward", monLanding]];
+  for (const [fn, want] of steps) {
     await (fn === "back" ? page.goBack() : page.goForward());
     await page.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v, want, { timeout: 15000 }).catch(() => {});
     const g = await readCase(page);
     walk.push(`${fn}→${g.view}${g.framed ? `[${g.stage}]` : ""}`);
     if (g.view !== want || !g.framed) break;
   }
-  check("Back / Forward walk the tabs and stages (cad → limits → Monitoring hub and back), framed throughout",
-    eq(walk, ["back→limits[release]", "back→cad[release]", "back→stage-release[release]", "forward→cad[release]", "forward→limits[release]", "forward→stage-monitoring[monitoring]"]), walk.join(" "));
+  check(`Back / Forward walk the tabs and stages (${relLanding} → docgen → limits → the Monitoring stage's ${monLanding} and back), framed throughout`,
+    eq(walk, steps.map(([fn, v]) => `${fn}→${v}[${v === monLanding ? "monitoring" : "release"}]`)), walk.join(" "));
   // Switch deal replaces the URL (no new history entry) and the frame follows
   const other = FOUND.released && FOUND.released !== SAMPLE ? FOUND.released : APPS.find((a) => a.reference !== SAMPLE && sanctionedDec(DEC.get(a.reference)))?.reference;
   await goHash(page, `#/cad/${SAMPLE}`, "cad");
@@ -923,15 +1062,19 @@ if (on("history")) await guarded("history", async () => {
  */
 if (on("opencase")) await guarded("opencase", async () => {
   section = "opencase";
-  // a deal past Request, so the jump from the Request hub (where the shell lands first) to the active stage shows
-  let target = null, exp = null;
+  // a deal past Request, so the jump from the Request landing (where the shell lands first) to the active stage shows
+  let target = null, exp = null, flags = null;
   for (const r of [FOUND.released, FOUND.monitoringAttention, FOUND.sanctionedNoCad, FOUND.pendingSingle, SAMPLE].filter(Boolean)) {
     const c = await caseOf(r);
-    if (c.fan.active !== "request") { target = r; exp = c.fan; break; }
+    if (c.fan.active !== "request") { target = r; exp = c.fan; flags = flagsOf(c); break; }
   }
   if (!target) { skip("open a case at its active stage", "no deal in this book is past Request"); return; }
   const cpRef = APPS.find((a) => a.reference === target)?.counterpartyRef;
-  const hub = HUB_OF[exp.active];
+  /** Where openCase must land for a reader: the oracle's re-statement of the rule (case_oracle openTargetOf). */
+  const landingFor = (canOpen) => openTargetOf(exp, {
+    tabsOf: (stage) => ST.stageTabs(stage, flags).map((t) => t.key), landingOf: (stage) => ST.stageLanding(stage), canOpen,
+  });
+  let hub = landingFor(ALL);   // replaced by the persona's own below, once its scope is read
   const viewOf = (page) => page.evaluate(() => document.querySelector(".content")?.getAttribute("data-view") ?? null);
   const clickTargetRow = async (page) => {
     await goHash(page, `#/deals${cpRef ? `?filter=counterparty:${encodeURIComponent(cpRef)}` : ""}`, "deals");
@@ -945,6 +1088,10 @@ if (on("opencase")) await guarded("opencase", async () => {
     const oc = await newContext(`opencase-${mode}`);
     const page = oc.page;
     await signIn(page, "rm.user", mode);
+    // rm.user's scope, screen by screen (the All-screens tree states it per workbench item): openCase lands on the active
+    // stage's tab the next action targets when rm.user can open it, else its landing / first openable tab, else the Deal file
+    const rmKeys = await sidebarKeys(page, mode === "case" ? "#nav-all-modules-tree" : ".sidebar");
+    hub = landingFor((k) => rmKeys.includes(k));
     await goHash(page, "#/home", "home");
     const len0 = await page.evaluate(() => history.length);
     if (!(await clickTargetRow(page))) { check(`${mode} mode: the Deal Pipeline lists ${target}`, false, `no row for ${target}`); await oc.context.close(); continue; }
@@ -952,10 +1099,10 @@ if (on("opencase")) await guarded("opencase", async () => {
     await page.waitForFunction(({ v, r }) => document.querySelector(".content")?.getAttribute("data-view") === v && location.hash.startsWith(`#/${v}/${r}`),
       { v: want, r: target }, { timeout: 25000 }).catch(() => {});
     const got = await page.evaluate(() => ({ view: document.querySelector(".content")?.getAttribute("data-view"), hash: location.hash, len: history.length }));
-    check(`${mode} mode: a Deal Pipeline row opens ${target} ${mode === "case" ? `at its active stage — ${exp.active}, the oracle's (${hub})` : "in the Deal Workspace"}`,
+    check(`${mode} mode: a Deal Pipeline row opens ${target} ${mode === "case" ? `at its active stage — ${exp.active}, the oracle's — on ${hub} (${hub === ST.stageLanding(exp.active) ? "its landing" : exp.nba.screen === hub ? "the tab its next action targets" : hub === "workspace" ? "the Deal file: no tab of the stage opens for rm.user" : "its first tab rm.user can open"})` : "in the Deal Workspace"}`,
       got.view === want && got.hash.startsWith(`#/${want}/${target}`), JSON.stringify(got));
     if (mode === "case") {
-      // home → deals → the case: two entries; the Request hub the shell opened first was REPLACED, never stacked
+      // home → deals → the case: two entries; the Request landing the shell opened first was REPLACED, never stacked
       check("case mode: the jump to the active stage replaces the history entry (home → pipeline → case, nothing in between)",
         got.len === len0 + 2, JSON.stringify({ before: len0, after: got.len }));
       await page.goBack();
@@ -972,7 +1119,7 @@ if (on("opencase")) await guarded("opencase", async () => {
         view: document.querySelector(".content")?.getAttribute("data-view"),
         recent: [...document.querySelectorAll(".sidebar .nav-case-none a.nav-recent")].map((a) => a.getAttribute("data-recent")),
       }));
-      check(`case mode: closing the case (×) on its hub returns to My Workspace with no case open, and Recent lists ${target}`,
+      check(`case mode: closing the case (×) on its stage returns to My Workspace with no case open, and Recent lists ${target}`,
         closed.view === "home" && closed.recent.includes(target), JSON.stringify(closed));
       if (closed.recent.includes(target)) {
         await openScreensPanel(page);
@@ -1076,7 +1223,8 @@ if (on("getcount")) await guarded("getcount", async () => {
   section = "getcount";
   const SEQ = ["cad", "docgen", "limits", "disbursement", "docversions"];   // 4 tab changes inside Documentation & release
   const run = async (mode, caseView) => {
-    const gc = await newContext(`getcount-${mode}-${caseView}`, { caseView, fixtures: { [SAMPLE]: (await caseOf(SAMPLE)).view } });
+    // the shipped strip default (collapsed): the GET count is what a reader who never expands it causes
+    const gc = await newContext(`getcount-${mode}-${caseView}`, { caseView, fixtures: { [SAMPLE]: (await caseOf(SAMPLE)).view }, strip: null });
     const page = gc.page;
     await signIn(page, "demo.user", mode);
     await goHash(page, "#/home", "home");
@@ -1086,7 +1234,8 @@ if (on("getcount")) await guarded("getcount", async () => {
     for (let i = 0; i < SEQ.length; i++) {
       const key = SEQ[i];
       if (mode === "case" && i > 0) {
-        if (await page.locator(`.content .stage-more [data-tab="${key}"]`).count()) await page.click(".content .stage-more > summary");
+        // a secondary tab sits under ITS group's More (one per workbench group)
+        if (await page.locator(`.content .stage-more [data-tab="${key}"]`).count()) await page.click(`.content .stage-more:has([data-tab="${key}"]) > summary`);
         await page.click(`.content [data-case-nav] [data-tab="${key}"]`);
         await page.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v, key, { timeout: 15000 });
       } else {

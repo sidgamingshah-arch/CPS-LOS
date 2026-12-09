@@ -311,3 +311,62 @@ a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: 
 .ph-tabs .stage-more-menu { left: auto; right: 0; top: calc(100% + 6px); }
 .nba-body .nba-text { flex: 0 0 auto; }
 .nba-body .nba-text { white-space: normal; overflow: visible; text-overflow: clip; }
+
+/* ============================================================================================================
+   Stages made of workbenches (docs/WORKBENCH-IA-PLAN.md W2): the case-wide links in the band, the stage's tabs grouped
+   by workbench on the page's title row, and the stage summary strip (pages/hub-strip.tsx) that replaced the hubs.
+   ============================================================================================================ */
+
+/* the case-wide screens (Deal file, Workflow & SLA, Notings): links beside the band's other controls */
+.case-wide { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 4px; }
+.case-wide-link { display: inline-flex; align-items: center; padding: 3px 10px; border: 1px solid var(--hairline);
+  border-radius: var(--r-pill); color: var(--body); font-size: 12.5px; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.case-wide-link:hover { border-color: var(--ocean-6); color: var(--ink); text-decoration: none; }
+.case-wide-link.current { border-color: var(--ocean-8); color: var(--ocean-8); font-weight: 600; background: var(--light-blue-soft); }
+
+/* a stage segment / screens-panel stage with no screen in the reader's scope: status only, not a link */
+.stage-seg.stage-seg-static, .nav-stage.nav-stage-static { cursor: default; }
+.rail-shell .case-frame .stage-seg.stage-seg-static:hover { border-bottom-color: transparent; }
+
+/* the stage's tabs, one group per workbench (with two, each opens with the workbench's name) */
+.stage-tab-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px; min-width: 0; }
+.stage-tabs-grouped .stage-tab-group + .stage-tab-group { margin-left: 6px; padding-left: 8px; border-left: 1px solid var(--hairline); }
+.stage-tab-group-label { padding: 0 6px 0 8px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--muted); white-space: nowrap; }
+.ph-tabs .stage-tabs-grouped { gap: 4px; }
+
+/* the stage summary strip: one line collapsed; the tiles and the full record beneath it when expanded */
+.stage-strip { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.stage-strip-loading { min-height: 44px; border: 1px dashed var(--hairline); border-radius: var(--r-md); background: var(--canvas); }
+.stage-strip .hub-strip { align-items: center; }
+.stage-strip .hub-strip-cell { padding: 8px 14px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.stage-strip .hub-strip-k { margin: 0; flex: 0 0 auto; }
+/* the readiness ticks side by side on the strip's one line (.readiness stacks them elsewhere) */
+.stage-strip .readiness.readiness-inline { flex-direction: row; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
+.stage-strip .readiness-inline .readiness-row > details > summary { padding: 0; font-size: 13px; }
+.stage-strip .hub-strip-toggled > .hub-strip-cell { flex-wrap: nowrap; }
+.stage-strip .hub-strip .hub-plain { flex: 1 1 200px; min-width: 0; font-size: 13px; }
+.stage-strip .hub-strip-control { justify-content: flex-end; align-items: center; }
+.stage-strip-toggle { cursor: pointer; white-space: nowrap; padding: 4px 12px; border: 1px solid var(--hairline); border-radius: var(--r-pill);
+  background: var(--canvas); color: var(--ocean-8); font-size: 12px; font-weight: 600; }
+.stage-strip-toggle::after { content: " ▾"; font-size: 10px; }
+.stage-strip-toggle[aria-expanded="true"]::after { content: " ▴"; }
+.stage-strip-toggle:hover, .stage-strip-toggle:focus-visible { border-color: var(--ocean-6); }
+.stage-strip .notice { margin: 0; }
+/* the strip's status | readiness | toggle line (pages/hub-layout.tsx, the strip variant) */
+/* the readiness takes the width its ticks need (one row when it fits), the status the rest */
+.stage-strip .hub-strip.hub-strip-toggled { grid-template-columns: minmax(300px, 1fr) minmax(0, max-content) auto; }
+.stage-strip .hub-strip.hub-strip-one.hub-strip-toggled { grid-template-columns: minmax(0, 1fr) auto; }
+.stage-strip .hub-strip-toggled > .hub-strip-control { border-left: 0; }
+@media (max-width: 980px) {
+  .stage-strip-toggle, .case-wide-link { min-height: 40px; }
+}
+@media (max-width: 900px) {
+  .stage-strip .hub-strip.hub-strip-toggled, .stage-strip .hub-strip.hub-strip-one.hub-strip-toggled { grid-template-columns: minmax(0, 1fr); }
+}
+/* phone: each cell's key above its value, the readiness ticks two to a row across the whole width */
+@media (max-width: 640px) {
+  .stage-strip .hub-strip-toggled > .hub-strip-cell { flex-wrap: wrap; padding: 6px 12px; }
+  .stage-strip .readiness.readiness-inline { flex: 1 1 100%; gap: 0 14px; }
+  .stage-strip .hub-strip-control { justify-content: flex-start; }
+}

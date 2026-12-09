@@ -1691,6 +1691,12 @@ check("case-view equivalence: the one-read path and the fan-out give the same fa
 # the CAD maker is whoever complied an item or raised an approved waiver, never the opener), and both pure
 # selftests are runnable by name. Its needles live in scripts/case_nav_needles/integration.json (run above).
 check("the case-nav needle files include the integration unit", "integration" in _units, str(sorted(_units)))
+# Workbench IA unit B (docs/WORKBENCH-IA-PLAN.md W2): the stage hubs are retired; stages are made of workbenches with
+# embeds, the hub's content is the case frame's stage summary strip. Its needles live in stage_workbenches.json.
+check("the case-nav needle files include the stage-workbenches unit (the retired hubs)", "stage_workbenches" in _units, str(sorted(_units)))
+check("no routed page is a stage hub: pages/StageHub.tsx is gone and the stage summary strip replaces it",
+      not (SRC / "pages" / "StageHub.tsx").exists() and (SRC / "pages" / "hub-strip.tsx").exists(),
+      "pages/StageHub.tsx still exists, or pages/hub-strip.tsx is missing")
 _pkg = (ROOT / "frontend" / "package.json").read_text(encoding="utf-8")
 check("package.json runs both pure selftests by name (case:selftest, work:selftest)",
       '"case:selftest": "node scripts/case-rules-selftest.mjs"' in _pkg and '"work:selftest": "node scripts/work-items-selftest.mjs"' in _pkg,

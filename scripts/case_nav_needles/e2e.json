@@ -29,7 +29,7 @@
     ["../e2e/ui_chains.mjs", "const pageLink = (a) => frame || !a.closest(\"[data-case-nav], .content > .case-frame, .content > .wb-tabs\");", "ui_chains: link finders skip the case frame's own links (and the module-mode workbench tab strip's)"],
     ["../e2e/ui_chains.mjs", "function framingError(st, cpOf)", "ui_chains: the case pass asserts the landing's framing"],
     ["../e2e/ui_chains.mjs", "await login(page, actor, { nav: NAV });", "ui_chains: personas sign in per navigation mode"],
-    ["../e2e/ui_chains.mjs", "s.nav && s.group !== CASE_GROUP &&", "ui_chains: S.modules never lists a hub"],
+    ["../e2e/ui_chains.mjs", "s.nav && !STM.isHubKey(s.key) &&", "ui_chains: S.modules never lists a hub (the hubs are retired; the guard now reads the stage map's retired-hub keys, not a Case group)"],
     ["../e2e/case_header.mjs", "the facts are the case frame's cards", "case_header: --nav=case asserts the frame cards"],
     ["../e2e/case_header.mjs", "no second case-header card", "case_header: the workspace owner is the frame's"],
     ["../../docs/demo-click-through.md", "## Case-mode walkthrough (By case — what a deal worker sees first)", "demo: the case-mode walkthrough"],

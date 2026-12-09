@@ -7,7 +7,7 @@ import { canOpen, normaliseType, routeForMaster, useApp } from "../app-context";
 import { authorityLabel, meetsAuthority, sameActor } from "../authz";
 import { buildViewer } from "../case-next-action";
 import { isDemoSuperUser, personaLabel, personasFor, type Persona } from "../role-scope";
-import { screenMeta, stageHubKey, stageLabel, subjectTypeLabel, type StageKey } from "../screens";
+import { screenMeta, stageEntry, stageLabel, subjectTypeLabel, type StageKey } from "../screens";
 import {
   type AsyncResult, ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DegradedNotice, DeterministicBadge,
   EmptyState, Fold, GradeBadge, HumanBadge, KeyValue, Modal, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, SourceBadge, Stat,
@@ -305,7 +305,7 @@ export default function RoleDashboard() {
   const queueSlots: QueueSlot[] = [
     { key: "cases", group: "mine", empty: okRead(myTasks) && worked.length === 0, node: (
       <Card id="home-cases" title="Cases I am working"
-        sub="Deals among my open queue items, then live deals of counterparties I own as RM (at most 12). The stage is from the deal's recorded status; the case's own status is computed on its hub.">
+        sub="Deals among my open queue items, then live deals of counterparties I own as RM (at most 12). The stage is from the deal's recorded status; the case's own status is computed in its case frame.">
         <AsyncState q={myTasks} what="your open items" isEmpty={() => worked.length === 0}
           empty={{ title: "No cases in your queue", sub: "A deal appears here once a queue item for it is assigned to you, or you own its counterparty as RM." }}>
           {() => (
@@ -879,16 +879,26 @@ const caseCols: Col<CaseWorked>[] = [
   { key: "ref", header: "Case", nowrap: true, render: (c) => (
     <span><SubjectLink type="Application" id={c.ref} title="Open the deal" /><br /><span className="small muted">{c.counterpartyName ?? "Counterparty not stated"}</span></span>
   ), value: (c) => c.ref },
-  { key: "stage", header: "Stage", render: (c) => <StageChip stage={c.stage} title={`From the deal's recorded status${c.status ? ` (${c.status})` : ""}; the case's own status is computed on its hub`} />,
+  { key: "stage", header: "Stage", render: (c) => <StageChip stage={c.stage} title={`From the deal's recorded status${c.status ? ` (${c.status})` : ""}; the case's own status is computed in its case frame`} />,
     value: (c) => c.stage ?? "" },
   { key: "status", header: "Deal status (origination)", render: (c) => (c.status ? <StatusChip status={c.status} /> : <span className="muted">Not stated</span>), value: (c) => c.status ?? "" },
   { key: "why", header: "Why listed", render: (c) => (
     <span className="small">{[c.items ? `${c.items} open item${c.items === 1 ? "" : "s"} of yours` : null, c.rm ? "your counterparty (RM)" : null].filter(Boolean).join(" · ")}</span>
   ), value: (c) => c.items },
   { key: "open", header: "", sortable: false, filterable: false, csv: false, render: (c) => (c.stage
-    ? <NavLink to={stageHubKey(c.stage)} deal={c.ref} title={`Open the case on its ${stageLabel(c.stage)} hub`}>Open case →</NavLink>
+    ? <OpenAtStage stage={c.stage} reference={c.ref} />
     : <NavLink to="workspace" deal={c.ref} title="No stage is stated for this deal's recorded status">Full case file →</NavLink>) },
 ];
+
+/**
+ * Opens a case in its stage (the stage hubs are retired, docs/WORKBENCH-IA-PLAN.md W2): the stage's landing for this
+ * reader, else the stage's first screen they can open, else the case-wide Deal file.
+ */
+function OpenAtStage({ stage, reference }: { stage: StageKey; reference: string }) {
+  const ctx = useApp();
+  const to = stageEntry(stage, (k) => canOpen(k, ctx)) ?? "workspace";
+  return <NavLink to={to} deal={reference} title={`Open the case at ${stageLabel(stage)}`}>Open case →</NavLink>;
+}
 
 /* ---------------------------------------------------------------- workflow-engine stage items (folded, plan §9 item 3) */
 

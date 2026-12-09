@@ -303,15 +303,15 @@ const RULES = {
   "allow-needs-reason": "an allow comment must state its reason after a dash",
   "inline-style-count": "inline-style count rose above scripts/inline-style-baseline.json",
   "no-raw-json": "JSON.stringify / a <pre> dump in a read view (§8A) — render with ValueView / plainText / formatScalar; JSON text only in a raw-JSON editor tab or a labelled download",
-  "journey-place": "every registry key (screens.ts S()) has exactly one JOURNEY place in case-stages.ts and vice versa; every stage tab's place is its stage (Deal Workspace is case-wide); every hub maps to its own stage (§12.1, §17)",
-  "workbench-place": "every nav screen (screens.ts S()) but Credit Intel and the stage hubs is a tab of exactly one workbench in workbenches.ts; every tab is a nav registry key; no workbench is empty; a split-pane workbench's two sides name only its own tabs, each on one side (docs/WORKBENCH-IA-PLAN.md §4, §5, W4)",
+  "journey-place": "every registry key (screens.ts S()) has exactly one JOURNEY place in case-stages.ts and vice versa; every stage tab's place is its stage and a key is a tab of at most one stage (an embed is never a second home); every stage-placed key is a tab of its stage or case-wide; the landing is a stage tab; no retired hub is a registry key (§12.1, §17)",
+  "workbench-place": "every nav screen (screens.ts S()) but Credit Intel is a tab of exactly one workbench in workbenches.ts (a stage's embed never counts as a home); every tab is a nav registry key; no workbench is empty; a stage's tabs are exactly its workbenches' tabs plus its embeds, each embed's home workbench existing elsewhere; a split-pane workbench's two sides name only its own tabs, each on one side (docs/WORKBENCH-IA-PLAN.md §3, §4, §5, W4)",
   "nba-no-write": "the case navigator never writes (§7.2a, §17 d): no useAction( / useConfirm( / <GateButton / a POST|PUT|PATCH|DELETE literal / the acting identity passed as a call argument in the case files",
 };
 
 /* ------------------------------------------------------------------ case navigator (journey-place, nba-no-write) */
 
 /** The files the Next action / case state live in: they never write (§7.3). */
-const NBA_FILES = /^src\/(case-frame\.tsx|case-next-action\.tsx|case-state\.ts|case-rules\.ts|pages\/StageHub\.tsx|pages\/hub-[\w-]+\.tsx|pages\/DecisionBrief\.tsx)$/;
+const NBA_FILES = /^src\/(case-frame\.tsx|case-next-action\.tsx|case-state\.ts|case-rules\.ts|pages\/hub-[\w-]+\.tsx|pages\/DecisionBrief\.tsx)$/;
 
 /**
  * journey-place: the registry keys of screens.ts (parsed, like e2e_common) against case-stages.ts (loaded
@@ -337,21 +337,39 @@ async function journeyProblems() {
       if (!S.JOURNEY[r.key]) out.push(`registry key ${r.key} has no JOURNEY place`);
     }
     for (const k of Object.keys(S.JOURNEY)) if (!keys.has(k)) out.push(`JOURNEY names ${k}, which is not a registry key`);
+    // The stage hubs are retired (docs/WORKBENCH-IA-PLAN.md, owner decision): a hub key only ever redirects.
+    for (const k of Object.keys(S.RETIRED_HUBS ?? {})) {
+      if (keys.has(k)) out.push(`retired stage hub ${k} is still a registry key (it must only redirect to its stage's landing)`);
+      if (k in S.JOURNEY) out.push(`retired stage hub ${k} still has a JOURNEY place`);
+    }
+    const stagesOf = new Map();   // key → the stages that show it as a tab (an embed included)
     for (const st of S.STAGES) {
-      if (S.JOURNEY[st.hubKey] !== st.key) out.push(`hub ${st.hubKey} maps to ${S.JOURNEY[st.hubKey]}, not ${st.key}`);
-      const hub = reg.find((r) => r.key === st.hubKey);
-      if (!hub || hub.group !== S.CASE_GROUP) out.push(`hub ${st.hubKey} is not an S() line in the "${S.CASE_GROUP}" group`);
+      const landing = st.tabs.find((t) => t.key === st.landing);
+      if (!landing) out.push(`stage ${st.key} lands on ${st.landing}, which is not one of its tabs`);
+      else if (landing.appliesTo) out.push(`stage ${st.key} lands on ${st.landing}, a conditional tab (${landing.appliesTo})`);
+      const inStage = new Set();
       for (const t of st.tabs) {
+        if (inStage.has(t.key)) out.push(`stage ${st.key} shows ${t.key} twice`);
+        inStage.add(t.key);
+        stagesOf.set(t.key, [...(stagesOf.get(t.key) ?? []), st.key]);
         if (!keys.has(t.key)) out.push(`stage ${st.key} tab ${t.key} is not a registry key`);
-        else if (!S.CASE_WIDE.has(t.key) && S.JOURNEY[t.key] !== st.key) out.push(`stage ${st.key} tab ${t.key} has place ${S.JOURNEY[t.key]}`);
+        else if (S.JOURNEY[t.key] !== st.key) out.push(`stage ${st.key} tab ${t.key} has place ${S.JOURNEY[t.key]}`);
+        if (t.embed && !t.label) out.push(`stage ${st.key} embed ${t.key} names no label`);
+        if (!t.embed && t.label) out.push(`stage ${st.key} tab ${t.key} carries a label but is not an embed (a workbench tab's label is the workbench's)`);
+        if (t.embed && S.CASE_WIDE.has(t.key)) out.push(`stage ${st.key} embeds ${t.key}, a case-wide key (case-wide keys are band links, never embeds)`);
       }
     }
-    for (const r of reg) if (r.group === S.CASE_GROUP && !S.isHubKey(r.key)) out.push(`${r.key} is in the Case group but is not a stage hub`);
-    // Every stage-mapped key is a tab of its own stage (no key is framed without a tab to reach it).
+    // An embed is never a second home: a key is a tab of at most ONE stage.
+    for (const [k, sts] of stagesOf) if (sts.length > 1) out.push(`${k} is a tab of ${sts.length} stages (${sts.join(", ")})`);
+    // Every stage-mapped key is a tab of its own stage or case-wide (no key is framed without a way to reach it).
     for (const k of Object.keys(S.JOURNEY)) {
       const p = S.JOURNEY[k];
-      if (!S.isStageKey(p) || S.isHubKey(k)) continue;
-      if (!S.stageDef(p).tabs.some((t) => t.key === k)) out.push(`${k} is placed in ${p} but is not one of its tabs`);
+      if (!S.isStageKey(p) || S.CASE_WIDE.has(k)) continue;
+      if (!S.stageDef(p).tabs.some((t) => t.key === k)) out.push(`${k} is placed in ${p} but is neither one of its tabs nor case-wide`);
+    }
+    for (const k of S.CASE_WIDE) {
+      if (!keys.has(k)) out.push(`case-wide key ${k} is not a registry key`);
+      else if (!S.isStageKey(S.JOURNEY[k])) out.push(`case-wide key ${k} has place ${S.JOURNEY[k]}, not a stage (it would never be framed)`);
     }
   } catch (e) {
     out.push(`case-stages.ts could not be loaded (${String(e?.message ?? e).slice(0, 160)})`);
@@ -362,11 +380,12 @@ async function journeyProblems() {
 const JOURNEY_PROBLEMS = (fileArgs.length === 0 || fileArgs.some((f) => /(^|\/)(case-stages|screens)\.ts$/.test(f))) ? await journeyProblems() : [];
 
 /**
- * workbench-place: the registry keys of screens.ts (parsed, like journey-place) against workbenches.ts (loaded
- * directly: it has no imports). Every nav screen except the keys workbenches.ts names OUTSIDE_WORKBENCHES (Credit
- * Intel; the shell routes are not nav) and the stage hubs (case-stages.ts) is a tab of exactly one workbench; every
- * tab is a nav registry key and never a hub; every workbench has a tab, a unique `wb-` key and a declared tier; a
- * split-pane workbench's left and right are non-empty, name only its own tabs, and share none (wave W4).
+ * workbench-place: the registry keys of screens.ts (parsed, like journey-place) against workbenches.ts and
+ * case-stages.ts (loaded directly: neither has imports). Every nav screen except the keys workbenches.ts names
+ * OUTSIDE_WORKBENCHES (Credit Intel; the shell routes are not nav) is a tab of exactly one workbench; every tab is a
+ * nav registry key and never a retired hub; every workbench has a tab, a unique `wb-` key and a declared tier. The
+ * EMBED notion: a stage's embed never counts as a home; every embed names a key whose home workbench exists (and is
+ * not one of the stage's own); a stage's tabs are exactly its workbenches' tabs plus its embeds.
  */
 async function workbenchProblems() {
   const out = [];
@@ -391,7 +410,7 @@ async function workbenchProblems() {
         const r = reg.get(t.key);
         if (!r) out.push(`workbench ${w.key} tab ${t.key} is not a registry key`);
         else if (!r.nav) out.push(`workbench ${w.key} tab ${t.key} is not a nav screen`);
-        else if (S.isHubKey(t.key)) out.push(`workbench ${w.key} tab ${t.key} is a stage hub (the case navigator owns the hubs)`);
+        else if (S.isHubKey(t.key)) out.push(`workbench ${w.key} tab ${t.key} is a retired stage hub`);
         homes.set(t.key, [...(homes.get(t.key) ?? []), w.key]);
       }
       // a split-pane workbench (wave W4): each side non-empty, only its own tabs, no tab on both sides
@@ -404,11 +423,43 @@ async function workbenchProblems() {
         for (const k of left) if (right.includes(k)) out.push(`workbench ${w.key} split puts ${k} on both sides`);
       }
     }
+    // Homes come from workbenches.ts alone: a stage's embed (case-stages.ts) is never a second home.
     for (const r of reg.values()) {
-      if (!r.nav || S.isHubKey(r.key) || W.OUTSIDE_WORKBENCHES.has(r.key)) continue;
+      if (!r.nav || W.OUTSIDE_WORKBENCHES.has(r.key)) continue;
       const h = homes.get(r.key) ?? [];
       if (h.length !== 1) out.push(`nav screen ${r.key} is a tab of ${h.length} workbenches${h.length ? ` (${h.join(", ")})` : ""}`);
     }
+    // Stages are made of workbenches: a stage's tabs are exactly its workbenches' tabs (in the workbench's order)
+    // plus its embeds, at the end of their group; every embed names a key whose home workbench exists and is not one
+    // of the stage's own; every "Deal Stages" workbench is a group of exactly one stage.
+    const stageOfWb = new Map();
+    for (const st of S.STAGES) {
+      const own = new Set((st.groups ?? []).map((g) => g.workbench));
+      for (const g of st.groups ?? []) {
+        stageOfWb.set(g.workbench, [...(stageOfWb.get(g.workbench) ?? []), st.key]);
+        const wb = W.WORKBENCHES.find((w) => w.key === g.workbench);
+        if (!wb) { out.push(`stage ${st.key} names workbench ${g.workbench}, which is not in workbenches.ts`); continue; }
+        if (wb.tier !== "Deal Stages") out.push(`stage ${st.key} is made of ${wb.key}, a "${wb.tier}" workbench (stages are made of Deal Stages workbenches)`);
+        const tabs = g.tabs.filter((t) => !t.embed).map((t) => t.key);
+        const want = wb.tabs.map((t) => t.key);
+        if (tabs.join(",") !== want.join(",")) out.push(`stage ${st.key} group ${wb.key} shows ${tabs.join(", ") || "nothing"}, not the workbench's tabs ${want.join(", ")}`);
+        const firstEmbed = g.tabs.findIndex((t) => t.embed);
+        if (firstEmbed >= 0 && g.tabs.slice(firstEmbed).some((t) => !t.embed)) out.push(`stage ${st.key} group ${wb.key}: an embed sits before a workbench tab (embeds close their group)`);
+        for (const t of g.tabs.filter((x) => x.embed)) {
+          const h = homes.get(t.key) ?? [];
+          if (h.length !== 1) out.push(`stage ${st.key} embed ${t.key} has ${h.length} home workbenches (an embed names a key whose home workbench exists)`);
+          else if (own.has(h[0])) out.push(`stage ${st.key} embed ${t.key} is at home in ${h[0]}, one of the stage's own workbenches (an embed comes from elsewhere)`);
+        }
+      }
+      const flat = (st.groups ?? []).flatMap((g) => g.tabs.map((t) => t.key));
+      if (flat.join(",") !== st.tabs.map((t) => t.key).join(",")) out.push(`stage ${st.key}: its tabs are not its groups' tabs in order`);
+    }
+    for (const w of W.WORKBENCHES) {
+      if (w.tier !== "Deal Stages") continue;
+      const sts = stageOfWb.get(w.key) ?? [];
+      if (sts.length !== 1) out.push(`Deal Stages workbench ${w.key} is a group of ${sts.length} stages${sts.length ? ` (${sts.join(", ")})` : ""}`);
+    }
+    for (const k of S.CASE_WIDE) if ((homes.get(k) ?? []).length !== 1) out.push(`case-wide key ${k} has no single home workbench`);
   } catch (e) {
     out.push(`workbenches.ts could not be loaded (${String(e?.message ?? e).slice(0, 160)})`);
   }

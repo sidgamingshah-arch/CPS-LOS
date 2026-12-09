@@ -12,6 +12,8 @@
  *   expectCase(O)         → { stages{request…monitoring}, active, pill, readiness{request,evidence,sanction,release},
  *                            nba: {key, stage, screen, owner, alsoKeys[]} }
  *   stanceFor(step, v)    the viewer stance (YOU · YOU_SCOPE · WAITING · UNKNOWN · CLOSED · NONE)
+ *   openTargetOf(exp, m)  where openCase lands for a reader (the active stage's next-action tab, else its landing),
+ *                         given the caller's stage map (the stage hubs are retired, docs/WORKBENCH-IA-PLAN.md W2)
  */
 
 const up = (v) => String(v ?? "").trim().toUpperCase();
@@ -514,3 +516,20 @@ export function stanceFor(step, v) {
 
 /** The stage each next-action key belongs to (for the scope / withheld check). */
 export const stepStage = (key, active) => STEP_STAGE[key] ?? active;
+
+/**
+ * Where openCase lands (docs/WORKBENCH-IA-PLAN.md §5; the stage hubs are retired), re-stated independently of the
+ * shell's caseOpenTarget: the ACTIVE stage's tab the next action targets when it is one of that stage's tabs the reader
+ * can open (a terminal step targets nothing), else the stage's landing when they can open it, else the stage's first
+ * tab they can open, else the case-wide Deal file. The stage map comes from the CALLER (`tabsOf(stage)` — the stage's
+ * tab keys in order, conditional tabs already filtered — and `landingOf(stage)`), so this file still imports nothing
+ * from src/.
+ */
+export function openTargetOf(exp, { tabsOf, landingOf, canOpen }) {
+  const tabs = tabsOf(exp.active).filter((k) => canOpen(k));
+  const step = exp.nba;
+  if (step && !step.terminal && !TERMINAL.has(step.key) && step.screen && tabs.includes(step.screen)) return step.screen;
+  const landing = landingOf(exp.active);
+  if (tabs.includes(landing)) return landing;
+  return tabs[0] ?? "workspace";
+}

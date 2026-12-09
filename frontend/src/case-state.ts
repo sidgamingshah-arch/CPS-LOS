@@ -1,8 +1,8 @@
 /**
  * case-state.ts — the case navigator's reads (docs/CASE-NAV-PLAN.md §5.2): ONE hook, `useCaseState`, that
  * reads the records that already exist, narrows the `any` rows to typed `CaseFacts`, and hands them to
- * the pure rules (case-rules.ts). One instance lives in App; the sidebar, the case frame and the stage
- * hub read it through context. It never writes.
+ * the pure rules (case-rules.ts). One instance lives in App; the sidebar, the case frame and its stage
+ * summary strip read it through context. It never writes.
  *
  * ONE READ. The facts come from the server case view, GET /decision/api/case/{ref} (decision CaseViewService:
  * a pure, fail-soft aggregation of exactly the reads below, each section OK / NONE / NOT_STATED), mapped
@@ -12,7 +12,7 @@
  *
  * FALLBACK. Only when the case-view read itself fails — or answers 404 (a decision-service without the case
  * view) or something that is not a case view of this deal — does the hook fall back to the per-endpoint reads
- * below, unchanged, and the state's `source` (and the hub's "Derived from" line) says so and why.
+ * below, unchanged, and the state's `source` (and the stage strip's "Derived from" line) says so and why.
  *
  * The per-endpoint reads (the fallback):
  *  - Every read goes through case-header.ts `shared()` (a 5 s de-dup) under the SAME keys the case header
@@ -31,7 +31,7 @@
  *  - Re-reads: invalidateCaseHeader(ref) (every useAction write) re-reads everything; on window focus the
  *    hook invalidates when its last read is at least 15 s old.
  *
- * Inactive (no deal, or module mode on a non-hub route) it reads NOTHING: module-mode traffic is unchanged.
+ * Inactive (no deal, or module navigation) it reads NOTHING: module-mode traffic is unchanged.
  */
 import { useEffect, useMemo, useRef } from "react";
 import {
@@ -83,13 +83,13 @@ export type CaseStateResult = {
 };
 
 /**
- * The props every stage-hub summary (pages/hub-<stage>.tsx) takes (plan §6.3). When `inScope` is false the
- * viewer's workspace scope excludes every screen of the stage: the summary renders ONE Notice and nothing
- * else (status-only stages, §4).
+ * The props every stage summary (pages/hub-<stage>.tsx, rendered by the case frame's stage summary strip,
+ * pages/hub-strip.tsx) takes (plan §6.3). When `inScope` is false the viewer's workspace scope excludes every
+ * screen of the stage: the summary renders ONE Notice and nothing else (status-only stages, §4).
  */
 export type StageSummaryProps = {
   reference: string; deal: any; cs: CaseStateResult; viewer: Viewer; inScope: boolean;
-  /** The Case readiness ticks (StageHub), which the summary's layout places beside the stage's status. */
+  /** The Case readiness ticks (the strip's), which the summary's layout places beside the stage's status. */
   readiness?: import("react").ReactNode;
 };
 
@@ -201,7 +201,7 @@ const readCaseView = (ref: string) => caseView(ref).catch((e: any) => {
 
 /**
  * The case state of `ref`. Returns null while inactive (no reads at all). `active` is App's
- * `ref && (navMode === "case" || isHubKey(view))`.
+ * `ref && navMode === "case"`.
  *
  * ONE case-view read; the per-endpoint reads run only when that read fails (see the header comment).
  */
