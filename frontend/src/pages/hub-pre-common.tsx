@@ -1,5 +1,5 @@
 /**
- * hub-pre-common — what the three pre-sanction stage-hub summaries (pages/hub-request.tsx,
+ * hub-pre-common — what the three pre-sanction stage summaries (pages/hub-request.tsx,
  * hub-evidence.tsx, hub-review.tsx) and the Decision brief (pages/DecisionBrief.tsx) share
  * (docs/CASE-NAV-PLAN.md §6.3; unit U3 case-nav-hubs-pre-sanction). Imported only by those four files.
  *
@@ -102,7 +102,7 @@ export function Facts({ id, items }: { id: string; items: Array<[ReactNode, Reac
   return <div className="case-kv hub-facts" data-hub-facts={id}><KeyValue keyPrefix={id} items={items} /></div>;
 }
 
-/** The stage's own status and one-sentence detail, quoted from the case rules (the hub summary's first line). */
+/** The stage's own status and one-sentence detail, quoted from the case rules (the stage summary's first line). */
 export function StageLine({ stage, cs }: { stage: StageKey; cs: CaseStateResult }) {
   const s = cs.state.stages.find((x) => x.key === stage);
   if (!s) return null;

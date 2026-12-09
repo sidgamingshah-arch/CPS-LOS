@@ -1,7 +1,7 @@
 /**
  * DecisionBrief — what is being decided, by whom, and where the decision stands: the decision surface before
  * the memo (docs/CASE-NAV-PLAN.md §0 goal 6, §6.3; unit U3 case-nav-hubs-pre-sanction). The Review & sanction
- * hub renders it; it is exported as `DecisionBrief({ reference, cs })` so the Decision Cockpit can host it later.
+ * stage summary renders it (in the stage summary strip, expanded); it is exported as `DecisionBrief({ reference, cs })` so the Decision Cockpit can host it later.
  *
  *   1 Request         as routed (the decision's routingBasis: facility count, the deal total in the DoA matrix
  *                     currency, what it was routed on), else the envelope's main line; existing → proposed via the

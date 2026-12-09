@@ -10,9 +10,14 @@
  * and a workbench with no openable tab is not listed at all.
  *
  * Every nav screen is in exactly one workbench, except Credit Intel (`copilot`: the CopilotDock is its home, and
- * the command palette still lists it), the shell routes (`portal`, `notfound`) and the five stage hubs (`stage-*`,
- * owned by the case navigator, case-stages.ts). The lint rule `workbench-place` and the selftest
+ * the command palette still lists it); the shell routes (`portal`, `notfound`) are in none. The five stage hubs are
+ * retired and are no registry keys (case-stages.ts RETIRED_HUBS keeps `stage-*` only for the redirect). The case
+ * navigator's stages are made of the Deal Stages workbenches (case-stages.ts STAGES), which embed some Counterparty &
+ * Group 360 tabs — an embed is never a second home. The lint rule `workbench-place` and the selftest
  * (scripts/workbench-selftest.mjs) enforce it.
+ *
+ * The workbench tab strip (workbench-tabs.tsx) renders in module navigation only, and only when the reader can open
+ * two or more of the workbench's tabs; in case navigation a framed screen shows its stage's tabs instead.
  *
  * Two workbenches are SPLIT-PANE (wave W4, `split`): Evidence & Financials and CAM Authoring Studio name which tabs
  * sit on each side, and workbench-split.tsx shows the routed tab beside a tab of the other side on a wide screen. The
@@ -121,9 +126,8 @@ export const WORKBENCHES: readonly Workbench[] = [
 ];
 
 /**
- * Registry keys deliberately in no workbench (besides the five stage hubs, which belong to the case navigator):
- * Credit Intel lives in the CopilotDock (its route still works and the palette lists it); the portal and NotFound
- * are shell routes.
+ * Registry keys deliberately in no workbench: Credit Intel lives in the CopilotDock (its route still works and the
+ * palette lists it); the portal and NotFound are shell routes. (The retired stage hubs are not registry keys at all.)
  */
 export const OUTSIDE_WORKBENCHES: ReadonlySet<string> = new Set(["copilot", "portal", "notfound"]);
 
@@ -149,7 +153,7 @@ export function workbenchMeta(key: string | null | undefined): Workbench | undef
   return key ? BY_KEY.get(key) : undefined;
 }
 
-/** The workbench a screen key is a tab of, or undefined (copilot, the shell routes, the stage hubs, unknown keys). */
+/** The workbench a screen key is a tab of, or undefined (copilot, the shell routes, a retired `stage-*` hub, unknown keys). */
 export function workbenchOf(screenKey: string | null | undefined): Workbench | undefined {
   return screenKey ? BY_SCREEN.get(screenKey) : undefined;
 }
@@ -243,11 +247,11 @@ export const PALETTE_SECTIONS: Readonly<Record<PaletteKind, string>> = {
 export const TAB_SEPARATOR = " › ";
 
 /**
- * The palette's navigation rows (pure): the stage hubs (registry group `caseGroup`) under Case; the workbenches
- * themselves (their key opens the alias); every nav screen that is a workbench tab as "<Workbench> › <Tab label>"
- * (its key is the canonical route), matching its registry label too; and any other nav screen — Credit Intel —
- * under Assistant. `label` renders a name in the bank's nomenclature (identity by default). Filtering by canOpen
- * is the palette's job: a workbench row opens when any of its tabs does.
+ * The palette's navigation rows (pure): any nav screen in the registry group `caseGroup` under Case (none since the
+ * stage hubs were retired, 2026-12-09); the workbenches themselves (their key opens the alias); every nav screen that
+ * is a workbench tab as "<Workbench> › <Tab label>" (its key is the canonical route), matching its registry label
+ * too; and any other nav screen — Credit Intel — under Assistant. `label` renders a name in the bank's nomenclature
+ * (identity by default). Filtering by canOpen is the palette's job: a workbench row opens when any of its tabs does.
  */
 export function paletteEntries(screens: readonly PaletteScreen[], opts: { caseGroup?: string; label?: (s: string) => string } = {}): PaletteEntry[] {
   const L = opts.label ?? ((s: string) => s);

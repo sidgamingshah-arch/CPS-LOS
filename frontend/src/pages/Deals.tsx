@@ -56,8 +56,8 @@ export default function Deals() {
 
   const openNew = (cp?: string) => { reloadCps(); setCreating(cp ?? ""); };
   // A row, a new deal and a quick-created deal open the CASE where its work is: in case mode the
-  // shell lands on the active stage hub (read from the case rules, the jump replacing the history
-  // entry so Back returns here); in module mode, the Deal Workspace as before.
+  // shell lands on the active stage's landing or its next action's tab (read from the case rules, the
+  // jump replacing the history entry so Back returns here); in module mode, the Deal Workspace as before.
   const openDeal = (ref: string) => (ctx.openCase ? ctx.openCase(ref) : ctx.nav("workspace", ref));
   // The facility type as the bank's CODE_VALUE label (TERM_LOAN → its label); the raw code only
   // humanised when the code list does not hold it. Sort and CSV keep the code.

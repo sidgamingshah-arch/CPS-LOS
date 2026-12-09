@@ -1,6 +1,6 @@
 /**
- * hub-evidence — the Evidence & appraisal hub's stage summary (docs/CASE-NAV-PLAN.md §6.3; unit U3
- * case-nav-hubs-pre-sanction). Default export, props StageSummaryProps { reference, deal, cs, viewer, inScope }.
+ * hub-evidence — the Evidence & appraisal stage summary (docs/CASE-NAV-PLAN.md §6.3; unit U3 case-nav-hubs-pre-sanction),
+ * rendered in the case frame's stage summary strip (pages/hub-strip.tsx; the hub pages are retired). Default export, props StageSummaryProps { reference, deal, cs, viewer, inScope }.
  *
  *   Financial verification  documents; spread periods, CONFIRMED / DRAFT, SIMULATED cells; the three grades kept
  *                           apart (model result · current / proposed with its approval state · the grade the

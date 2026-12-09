@@ -73,7 +73,7 @@ a.navlink.navlink-action {
   border-radius: var(--r-pill); padding: 4px 12px; font-size: 12px; font-weight: 600; white-space: nowrap;
 }
 a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: var(--ocean-active); color: var(--on-primary); text-decoration: none; }
-/* The ghost "View on <screen>" link (NavLink kind="button") in the frame and the hub. */
+/* The ghost "View on <screen>" link (NavLink kind="button") in the frame's Next action (.nba-card was the retired hub's). */
 .nba-control a.navlink.navlink-btn:not(.navlink-action), .nba-card a.navlink.navlink-btn:not(.navlink-action) {
   border: 1px solid var(--hairline); border-radius: var(--r-pill); padding: 4px 12px; font-size: 12px; font-weight: 600; background: var(--canvas);
 }
@@ -201,11 +201,11 @@ a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: 
 }
 
 /* A stage status can be long ("ATTENTION · 2 COVENANT TESTS BREACHED / OVERDUE · 1 OPEN COLLECTIONS CASE"):
-   in the hub header and the stage summary its chip wraps instead of widening a phone page (§14). */
+   in the stage summary and the Case section its chip wraps instead of widening a phone page (§14). */
 [data-stage-status] .badge.status-chip, [data-stage-summary] .badge.status-chip,
 .readiness-row .badge.status-chip { white-space: normal; overflow-wrap: anywhere; text-align: left; }
 
-/* ---- the stage hub body (pages/StageHub.tsx): side column first when narrow, two columns at ≥ 1280 px ---- */
+/* ---- the retired stage hub body (pages/StageHub.tsx, removed 2026-12-09): no screen renders .hub-grid now ---- */
 .hub-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .hub-main, .hub-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 @media (min-width: 1280px) {

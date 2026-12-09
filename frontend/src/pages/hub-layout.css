@@ -1,6 +1,7 @@
-/* hub-layout.css — the one stage-hub layout (pages/hub-layout.tsx; docs/NAV-REDESIGN.md §2.6): tiles, one strip with the
-   status beside the readiness ticks, the full record behind a fold. Tokens only. Selectors are scoped under .hub-body
-   (and .hub-clean) so they outrank the global tile rules in styles.css, which load after this file. */
+/* hub-layout.css — the one stage-summary layout (pages/hub-layout.tsx; docs/NAV-REDESIGN.md §2.6), shown in the case
+   frame's stage summary strip: tiles, one strip with the status beside the readiness ticks, the full record behind a
+   fold. Tokens only. Selectors are scoped under .hub-body (and .hub-clean) so they outrank the global tile rules in
+   styles.css, which load after this file. */
 .hub-clean { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .hub-body { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .hub-body .stat-grid { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }

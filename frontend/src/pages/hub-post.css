@@ -1,4 +1,4 @@
-/* The post-sanction stage hubs (pages/hub-release.tsx, pages/hub-monitoring.tsx; docs/CASE-NAV-PLAN.md §6.3).
+/* The post-sanction stage summaries (pages/hub-release.tsx, pages/hub-monitoring.tsx; docs/CASE-NAV-PLAN.md §6.3).
    Tokens only (UI contract §10.1). Every line wraps at phone width: refs, codes and long status words never
    widen the page (§14). */
 

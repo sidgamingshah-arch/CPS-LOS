@@ -1,5 +1,6 @@
 /**
- * hub-release — the Documentation & release hub's stage summary (docs/CASE-NAV-PLAN.md §6.3, §8; UI contract §17 e).
+ * hub-release — the Documentation & release stage summary (docs/CASE-NAV-PLAN.md §6.3, §8; UI contract §17 e),
+ * rendered in the case frame's stage summary strip (pages/hub-strip.tsx; the hub pages are retired).
  *
  * SanctionToDrawCard: SEVEN facts, each on its own line, each quoted from its own record and never merged
  * (CR-01 / CR-05) —

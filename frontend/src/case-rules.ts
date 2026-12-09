@@ -252,7 +252,7 @@ export type CaseFacts = {
   lifecycle?: Fact<LifecycleFact>;
   /** Per source: the counts the source stated where its list fact holds fewer rows (the case view). */
   counted?: Partial<Record<CountedSource, TallyFact>>;
-  /** Which read path produced these facts (named on the hub's "Derived from" line). */
+  /** Which read path produced these facts (named on the stage summary strip's "Derived from" line). */
   via?: CaseReadPath;
 };
 
@@ -621,7 +621,7 @@ function laterRoundText(d: DecisionFact | null): string {
   return `the latest decision, #${d.id ?? "—"}, reads ${human(d.status)} ${human(d.outcome)}`.trim();
 }
 
-/** The release hub's "Sanctioned" line when a sanction of record stands under a later round (#301). */
+/** The release stage summary's "Sanctioned" line when a sanction of record stands under a later round (#301). */
 export type StandingSanctionLine = { state: "MET"; chipLabel: string; text: string; note: string };
 
 /**

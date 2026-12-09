@@ -585,7 +585,7 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
     .map((g) => ({ ...g, items: g.items.filter((m) => canOpen(m.key, app)) }))
     .filter((g) => g.items.length > 0), [app.aiEnabled, app.workspace]);
   const moduleCount = groups.reduce((n, g) => n + g.items.length, 0);
-  // The case's stage status is the stepper / stage hubs and its navigation the stage tabs and All screens: the engine's
+  // The case's stage status is the stepper / stage summary strip and its navigation the stage tabs and All screens: the engine's
   // per-stage verdicts and the module list stay on the case file, folded (each still one click away).
   return (
     <Card title="Lifecycle">

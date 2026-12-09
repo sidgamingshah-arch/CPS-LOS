@@ -32,7 +32,7 @@ type Row =
   | { kind: "recent"; view: string; label: string; meta: string; ref?: string; opts?: NavOpts }
   /** A workbench tab (a screen, at its canonical route). */
   | { kind: "screen"; key: string; label: string; section: string; meta: string }
-  /** A stage hub (registry group "Case"): listed in its own Case section, ahead of the screens. */
+  /** A Case-section row (registry group "Case"), ahead of the screens. The stage hubs were these; none is handed in today. */
   | { kind: "case"; key: string; label: string; section: string; meta: string }
   /** A workbench (its key is the alias the shell resolves to the reader's tab). */
   | { kind: "workbench"; key: string; label: string; section: string; meta: string }

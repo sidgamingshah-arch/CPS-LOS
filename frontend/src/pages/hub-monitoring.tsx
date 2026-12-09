@@ -1,5 +1,6 @@
 /**
- * hub-monitoring — the Monitoring hub's stage summary (docs/CASE-NAV-PLAN.md §6.3; UI contract §17).
+ * hub-monitoring — the Monitoring stage summary (docs/CASE-NAV-PLAN.md §6.3; UI contract §17), rendered in the case
+ * frame's stage summary strip (pages/hub-strip.tsx; the hub pages are retired).
  *
  * ObligationsCard: what the sanction left to monitor, each part quoted from its own record —
  *   covenants of record   decision.covenants, each with ADDED / CHANGED AFTER SANCTION against the sanction

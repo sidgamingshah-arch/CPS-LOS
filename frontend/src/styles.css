@@ -3055,7 +3055,7 @@ body { background: var(--surface-soft); }
 }
 
 /* ============================================================================================================
-   Clean surfaces, every screen (docs/NAV-REDESIGN.md §2.7). One tile style (the stage hubs' and every other
+   Clean surfaces, every screen (docs/NAV-REDESIGN.md §2.7). One tile style (the stage summaries' and every other
    StatGrid's): a white tile, the figure in the sans face, the tone as a thin top rule — and the figure itself
    coloured only for a warning or a breach (contract §8.2: a breach never reads as healthy). A card is a surface,
    not a control, so it has no hover shadow; a panel inside a card is a white section, not a grey box in a box.

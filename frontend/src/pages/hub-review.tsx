@@ -1,6 +1,6 @@
 /**
- * hub-review — the Review & sanction hub's stage summary (docs/CASE-NAV-PLAN.md §6.3; unit U3
- * case-nav-hubs-pre-sanction). Default export, props StageSummaryProps { reference, deal, cs, viewer, inScope }.
+ * hub-review — the Review & sanction stage summary (docs/CASE-NAV-PLAN.md §6.3; unit U3 case-nav-hubs-pre-sanction),
+ * rendered in the case frame's stage summary strip (pages/hub-strip.tsx; the hub pages are retired). Default export, props StageSummaryProps { reference, deal, cs, viewer, inScope }.
  *
  * In the one hub layout (pages/hub-layout.tsx): four tiles — the decision of record, the grade it was decided on,
  * its conditions and the covenants of record — one status sentence, and behind the fold the Decision brief

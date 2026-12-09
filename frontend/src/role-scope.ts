@@ -72,7 +72,7 @@ export interface Workspace {
   caseLanding: string;
 }
 
-/** The two navigation modes (§2.1): case-led (stage hubs, case frame) or today's module tree. */
+/** The two navigation modes (§2.1): case-led (the case frame and its stages) or by module (the workbench tab strip). */
 export type NavMode = "case" | "modules";
 export const NAV_MODES: readonly NavMode[] = ["case", "modules"];
 export const isNavMode = (v: unknown): v is NavMode => v === "case" || v === "modules";

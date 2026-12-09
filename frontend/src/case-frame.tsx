@@ -338,9 +338,9 @@ function CaseCards({ reference, deal, cs, line2, summaryLine }: {
       <summary>
         {summaryLine}
         <span className="case-facts-toggle">Case facts</span>
-        {/* The read path, said on the head when the case state could not use its ONE case-view read (the hub's
-            "Derived from" line names the path either way; the one-read path adds nothing here). It rides on the
-            cards' summary line, which has the room, so the frame grows no line (C6). */}
+        {/* The read path, said on the head when the case state could not use its ONE case-view read (the stage summary
+            strip's "Derived from" line, expanded, names the path either way; the one-read path adds nothing here).
+            It rides on the cards' summary line, which has the room, so the frame grows no line (C6). */}
         {cs && cs.source.via === "FAN_OUT" && (
           <span className="case-source muted" data-case-source="FAN_OUT" title={cs.source.reason}>{" · read per endpoint (fallback)"}</span>
         )}
@@ -691,13 +691,13 @@ export function CaseNavSection({ state, activeStage }: { state: CaseStateResult 
   );
 }
 
-/* ------------------------------------------------------------------ the stage-summary stub (handed to Wave B) */
+/* ------------------------------------------------------------------ the minimal stage summary */
 
 /**
- * The minimal, honest stage summary the foundation hands over in pages/hub-<stage>.tsx: the stage's status
- * and its one-sentence detail, quoted from the case rules, and nothing else. Out of scope it is ONE Notice
- * (status word, who it waits on, where the details are) and nothing else (§4). The Wave B units replace the
- * stub's body with the stage's real summary, keeping the same props.
+ * The minimal, honest stage summary: the stage's status and its one-sentence detail, quoted from the case rules,
+ * and nothing else. Out of scope it is ONE Notice (status word, who it waits on, where the details are) and nothing
+ * else (§4). The stage summaries (pages/hub-<stage>.tsx) render it for an out-of-scope stage, which the stage
+ * summary strip (pages/hub-strip.tsx) then shows; it began as the foundation's stub for those summaries.
  */
 export function StageSummaryPlaceholder({ stage, cs, inScope }: { stage: StageKey; cs: CaseStateResult; inScope: boolean }) {
   const s = cs.state.stages.find((x) => x.key === stage);

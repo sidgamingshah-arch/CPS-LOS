@@ -1,6 +1,6 @@
 /**
- * hub-request — the Request & structure hub's stage summary (docs/CASE-NAV-PLAN.md §6.3; unit U3
- * case-nav-hubs-pre-sanction). Default export, props StageSummaryProps { reference, deal, cs, viewer, inScope }.
+ * hub-request — the Request & structure stage summary (docs/CASE-NAV-PLAN.md §6.3; unit U3 case-nav-hubs-pre-sanction),
+ * rendered in the case frame's stage summary strip (pages/hub-strip.tsx; the hub pages are retired). Default export, props StageSummaryProps { reference, deal, cs, viewer, inScope }.
  *
  *   Request definition  the facilities as the origination envelope states them (product, amount in its own
  *                       currency, tenor, sublimit / parent, interchangeable group); the proposed total with its

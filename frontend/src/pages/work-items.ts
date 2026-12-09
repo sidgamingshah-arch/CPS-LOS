@@ -7,7 +7,8 @@
  * `reworkCycle`, `dueAt`, `slaBreached`, `createdAt` — plus, for a visible CAD row, the CAD case view the
  * page reads for it, and turns them into: where the item sits (stage, next action, the screen and focus
  * that resolve it, the item's OWN deal), and the viewer's stance (Needs my action · Waiting on others ·
- * Blocked). There is never a full per-row case state: the case's real status is computed on its hub.
+ * Blocked). There is never a full per-row case state: the case's real status is computed by the case frame (its
+ * stepper and stage summary strip).
  *
  * Payload keys, verified against the code that writes them:
  *   CREDIT_DECISION_APPROVAL  DecisionQueueMirror.onRouted :120-126 — decisionId, requiredAuthority,
@@ -74,7 +75,7 @@ export const ENGINE_STAGE_TO_CASE: Readonly<Record<string, StageKey>> = {
 /**
  * The deal's RECORDED status (Enums.java ApplicationStatus :51-64; there is no CANCELLED) → the case stage it
  * points at. A LABEL "from the deal's recorded status" for a list row, never the case's status (CR-01: the
- * stored status is a fact, not the pill — the hub computes the real one). DECLINED points at Review &
+ * stored status is a fact, not the pill — the case frame computes the real one). DECLINED points at Review &
  * sanction (a declined case's active stage, plan §5.4); WITHDRAWN points at no stage (closed).
  */
 export const DEAL_STATUS_TO_CASE: Readonly<Record<string, StageKey>> = {
