@@ -38,7 +38,8 @@ export default function WorkbenchTabs({ view, workbench }: { view: string; workb
   const wb = (workbench ? workbenchMeta(workbench) : undefined) ?? workbenchOf(view);
   if (!wb) return null;
   const tabs = workbenchTabs(wb, can);
-  if (tabs.length === 0) return null;
+  // A lone tab is noise: the page's own header already names the screen, so the strip shows only when there is a choice.
+  if (tabs.length < 2) return null;
   const name = term(wb.label);
   return (
     <nav className="wb-tabs" data-workbench={wb.key} aria-label={`${name} screens`}>
