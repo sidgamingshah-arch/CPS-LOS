@@ -229,6 +229,32 @@ const ROUTES: Record<string, () => React.ReactElement> = {
 /** The page area while a page's chunk loads: an empty, busy block that holds the page's place (no text). */
 const PageLoading = () => <div className="page-loading" aria-busy="true" />;
 
+/**
+ * Warm the page chunks once the shell is up. Pages load on first use (W0), and a page whose chunk has not arrived
+ * yet shows the quiet placeholder — never the PREVIOUS page under the new title (the page area's Suspense is keyed
+ * by the view, see renderView). Fetching every page chunk while the browser is idle makes that placeholder rare.
+ * Skipped when the reader asked to save data; failures are ignored (the page still loads on first use).
+ */
+const PAGE_CHUNKS = import.meta.glob("./pages/*.tsx");
+let pagesWarmed = false;
+function warmPageChunks() {
+  if (pagesWarmed) return;
+  pagesWarmed = true;
+  const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection;
+  if (conn?.saveData) return;
+  const queue = Object.values(PAGE_CHUNKS);
+  const idle = (cb: () => void) => {
+    const ric = (window as unknown as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    if (ric) ric(cb, { timeout: 2000 }); else window.setTimeout(cb, 200);
+  };
+  const next = () => {
+    const batch = queue.splice(0, 4);
+    if (batch.length === 0) return;
+    Promise.allSettled(batch.map((load) => (load as () => Promise<unknown>)())).then(() => idle(next));
+  };
+  idle(next);
+}
+
 /*
  * Portal is owned by another unit; until it declares these props it ignores them. The shell
  * passes the parsed token as a prop (critic correction 3) AND keeps the legacy ?token= form in
@@ -1170,6 +1196,8 @@ function InternalApp() {
     [canOpenView]);
   // The Credit Intel launcher lives in the top bar (a portal target the dock renders its launcher into).
   const [intelSlot, setIntelSlot] = useState<HTMLElement | null>(null);
+  // Signed in: warm the page chunks while idle (see warmPageChunks).
+  useEffect(() => { if (token) warmPageChunks(); }, [token]);
 
   // No token → the front door. Everything behind it requires a verified identity.
   if (!token) return <Login onLogin={onLogin} />;
@@ -1221,7 +1249,7 @@ function InternalApp() {
       {showWorkbenchTabs ? <WorkbenchTabs view={view} /> : null}
       <CaseFrame>
         <WorkbenchPanes view={view} renderScreen={renderPane} fallback={<PageLoading />}>
-          <Suspense fallback={<PageLoading />}>{renderPage()}</Suspense>
+          <Suspense key={view} fallback={<PageLoading />}>{renderPage()}</Suspense>
         </WorkbenchPanes>
       </CaseFrame>
     </CaseFrameContext.Provider>

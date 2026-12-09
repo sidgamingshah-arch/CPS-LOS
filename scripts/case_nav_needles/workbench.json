@@ -19,7 +19,7 @@
     ["workbench-tabs.tsx", "href={buildHash(t.key, ctx.ref, { cp })}", "a tab carries the active deal and counterparty like a sidebar link"],
     ["App.tsx", "const showWorkbenchTabs = navMode !== \"case\" && !framed && !!currentWb;", "the strip shows in module navigation only, never in a case frame"],
     ["App.tsx", "{showWorkbenchTabs ? <WorkbenchTabs view={view} /> : null}", "...in a slot of its own beside the always-mounted frame wrapper (the page never remounts)"],
-    ["App.tsx", "<Suspense fallback={<PageLoading />}>{renderPage()}</Suspense>", "one Suspense boundary around the page area"],
+    ["App.tsx", "<Suspense key={view} fallback={<PageLoading />}>{renderPage()}</Suspense>", "one Suspense boundary around the page area, keyed by the view (a page whose chunk has not arrived shows the placeholder, never the previous page under the new title)"],
     ["App.tsx", "const PageLoading = () => <div className=\"page-loading\" aria-busy=\"true\" />;", "...whose fallback holds the page's place and says nothing"],
     ["App.tsx", "const RiskLab = lazy(() => import(\"./pages/RiskLab\"));", "routed pages load on first use (wave W0)"],
     ["App.tsx", "const moduleTree = () => workbenchesByTier(canOpenView).map(({ tier, items }) => {", "the screens panel lists the workbenches by tier, filtered per tab"],
