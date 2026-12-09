@@ -488,6 +488,8 @@ function DecisionBar({ reference, deal, decA, rating, pricing }: {
           verb={committee ? "vote" : "decision"}
           allowed={!routerSod} reason={routerSod} rule={ROUTER_RULE}
           reload={reloadDecision}
+          // The pre-vote conflict-of-interest prompt, from the decision's own flag (the server stays the gate).
+          coiGate={{ required: !!d.requireCoiAttestation, reference }}
           // Single signatory: the outcome is the decision. Committee: one vote, which records the
           // decision only when the engine's approving votes reach the quorum.
           consequenceFor={(o) => decideConsequence(o, d, roundA.error ? null : roundA.data)}

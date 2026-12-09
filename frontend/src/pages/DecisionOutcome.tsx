@@ -7,9 +7,13 @@
  * that dialog (mandatory), conditions are mandatory for a conditional approval, and Cancel sends
  * no request (useAction). The caller posts the outcome with ctx.actor; the server resolves the
  * qualifying role from the verified identity and stays authoritative on authority and SoD.
+ *
+ * With `coiGate` (the decision's own requireCoiAttestation), an approver with no conflict-of-interest declaration
+ * on the deal meets the pre-vote prompt first (coi-prompt.tsx); the server's COI refusal stays the gate.
  */
 import React from "react";
 import { GateButton, HumanBadge, NavLink, RefusalNotice, useAction, type AskResult } from "../ui";
+import { useCoiPreVote, type CoiGate } from "./coi-prompt";
 
 export type OutcomeCode = "APPROVE" | "CONDITIONAL_APPROVE" | "DECLINE" | "REFER";
 
@@ -33,7 +37,7 @@ export type OutcomeInput = { outcome: OutcomeCode; rationale: string; conditions
  * the authority it is decided at, and the figures it is decided on.
  */
 export function DecisionOutcome({
-  onDecide, allowed = true, reason, summary, verb = "decision", rule, success, reload, consequenceFor,
+  onDecide, allowed = true, reason, summary, verb = "decision", rule, success, reload, consequenceFor, coiGate,
 }: {
   onDecide: (input: OutcomeInput) => Promise<unknown>;
   allowed?: boolean;
@@ -51,9 +55,18 @@ export function DecisionOutcome({
    * ui.tsx's per-label default applies to "Record: …" and a vote states none.
    */
   consequenceFor?: (o: OutcomeCode) => { consequence?: React.ReactNode; nextOwner?: React.ReactNode } | undefined;
+  /**
+   * The decision's conflict-of-interest requirement (its own `requireCoiAttestation`) and the deal. When it is
+   * required and the signed-in approver has no declaration recorded, an outcome click first opens the pre-vote
+   * prompt (coi-prompt.tsx) — a front for the server's refusal, never the gate: the outcome is still posted and
+   * the server still decides.
+   */
+  coiGate?: CoiGate;
 }) {
   const { run, busy, refusal, refusalKind } = useAction();
-  const decide = (o: (typeof OUTCOMES)[number]) => run(
+  const coiPre = useCoiPreVote(coiGate, verb);
+  const pending = React.useRef(false);
+  const record = (o: (typeof OUTCOMES)[number]) => run(
     (input?: AskResult) => {
       const rationale = String(input?.rationale ?? "").trim();
       const conditions = String(input?.conditions ?? "").split("\n").map((s) => s.trim()).filter(Boolean);
@@ -81,16 +94,33 @@ export function DecisionOutcome({
       reload,
     },
   );
+  const decide = async (o: (typeof OUTCOMES)[number]) => {
+    if (pending.current) return;
+    pending.current = true;
+    try {
+      // Required and none recorded: the declaration first (Cancel casts nothing); otherwise straight to the outcome.
+      if (await coiPre.ensure()) await record(o);
+    } finally {
+      pending.current = false;
+    }
+  };
   return (
     <div className="stack">
       <div className="row">
         <HumanBadge label="NAMED HUMAN DECIDES" />
         {OUTCOMES.map((o) => (
-          <GateButton key={o.code} kind={o.kind} allowed={allowed} reason={null} busy={busy}
-            onClick={() => decide(o)}>{o.label}</GateButton>
+          <GateButton key={o.code} kind={o.kind} allowed={allowed} reason={null} busy={busy || coiPre.busy}
+            onClick={() => { void decide(o); }}>{o.label}</GateButton>
         ))}
       </div>
       {!allowed && reason && <span className="gate-reason">{reason}</span>}
+      {allowed && coiPre.missing && (
+        <span className="small muted" data-coi-required="">
+          A conflict-of-interest declaration is required on this deal before you {verb === "vote" ? "vote" : "decide"}; you have
+          none recorded, so you will be asked for it first.
+        </span>
+      )}
+      {coiPre.refusal && <RefusalNotice message={coiPre.refusal} kind={coiPre.refusalKind ?? undefined} />}
       {refusal && <RefusalNotice message={refusal} rule={refusalKind === "sod" ? rule : undefined} kind={refusalKind ?? undefined} />}
       {refusal && /conflict[- ]of[- ]interest|\bCOI\b|attestation/i.test(refusal) && (
         <span className="small">The DoA pack requires a conflict-of-interest declaration first —{" "}

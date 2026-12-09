@@ -1739,6 +1739,8 @@ function DecideForm({ reference, d, rating, pricing, onDone }: { reference: stri
         verb={committee ? "vote" : "decision"}
         allowed={!block} reason={block} rule={committee ? ROUTER_RULE : undefined}
         reload={reload}
+        // The pre-vote conflict-of-interest prompt, from the decision's own flag (the server stays the gate).
+        coiGate={{ required: !!d.requireCoiAttestation, reference }}
         // Single signatory: the outcome is the decision. Committee: one vote, which records the decision
         // only when the engine's approving votes reach the quorum (DecisionService.castCommitteeVote).
         consequenceFor={(o) => decideConsequence(o, d, committee && !gateA.error ? gateA.data : null)}

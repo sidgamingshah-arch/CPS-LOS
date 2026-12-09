@@ -6,6 +6,7 @@ import {
   AsyncState, Button, Card, DataTable, Field, HumanBadge, KeyValue, NavLink, Notice, PageHeader, RefusalNotice,
   RequireDeal, Select, StatusChip, useAction, useAsync,
 } from "../ui";
+import { COI_DECLARATIONS, coiDeclarationLabel } from "./coi-prompt";
 
 /**
  * Conflict-of-interest (COI) attestations. A named human records their OWN declaration against a
@@ -15,13 +16,10 @@ import {
  * to gate a decision / committee vote (a CONFLICTED attester is recorded but can never
  * self-approve their own conflict away). AI never attests.
  */
-// No CODE_VALUE domain exists for COI declarations (backend follow-up: seed CODE_VALUE COI_DECLARATION).
-const DECLARATIONS = [
-  { code: "NONE", label: "None — no conflict" },
-  { code: "DECLARED_MANAGED", label: "Declared · managed" },
-  { code: "CONFLICTED", label: "Conflicted" },
-];
-const declLabel = (c: string) => DECLARATIONS.find((d) => d.code === c)?.label ?? c;
+// No CODE_VALUE domain exists for COI declarations (backend follow-up: seed CODE_VALUE COI_DECLARATION). One list,
+// shared with the pre-vote prompt on the decision controls (coi-prompt.tsx).
+const DECLARATIONS = COI_DECLARATIONS;
+const declLabel = coiDeclarationLabel;
 
 export default function Coi() {
   return (

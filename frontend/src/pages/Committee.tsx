@@ -201,6 +201,8 @@ function Room({ reference, deal, d, reloadDecision }: { reference: string; deal:
             <span className="muted">Your vote is recorded as <b className="ref">{actor}</b>, the signed-in identity; the server resolves your qualifying role.</span>
             <DecisionOutcome verb="vote" allowed={!voteBlock} reason={voteBlock} rule={ROUTER_RULE}
               reload={reloadAll}
+              // The pre-vote conflict-of-interest prompt, from the decision's own flag (the server stays the gate).
+              coiGate={{ required: !!d.requireCoiAttestation, reference }}
               // A vote records the committee's decision only when approving votes reach the quorum —
               // said from the engine's own approvals / quorum read (DecisionService.castCommitteeVote).
               consequenceFor={(o) => decideConsequence(o, d, gate)}
