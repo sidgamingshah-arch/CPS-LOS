@@ -1,0 +1,287 @@
+#!/usr/bin/env node
+/**
+ * workbench-selftest — the consolidated workbenches, table-driven (docs/WORKBENCH-IA-PLAN.md §4, §5).
+ *
+ *   node frontend/scripts/workbench-selftest.mjs        (npm run workbench:selftest; plain node 22, no flags)
+ *
+ * It imports the dependency-free sources directly (node strips their types): workbenches.ts, case-stages.ts and
+ * role-scope.ts, parses the registry out of screens.ts exactly as e2e_common / the lint do, and builds the REAL
+ * canOpen of a role (resolveWorkspace + isNavItemInScope on each screen's scopeGroup, as app-context canOpen does).
+ * It covers:
+ *   1. the mapping, workbench by workbench and tab by tab (the plan's corrected one), the tier order and the three
+ *      tab labels that differ from their screen's;
+ *   2. placement: every nav screen but Credit Intel and the stage hubs is a tab of exactly one workbench, every tab
+ *      is a nav registry key, no workbench is empty, no hub is a tab;
+ *   3. the helpers: workbenchOf / workbenchMeta / isWorkbenchKey / workbenchTabs / defaultTab;
+ *   4. canOpen filtering for real roles: a tab the reader cannot open is absent, a workbench with none is not
+ *      listed, a workbench never reaches a screen the role's scope excludes;
+ *   5. alias resolution (#/wb-<key>): the last-used tab when still openable, else the first openable tab, else the
+ *      first tab (the scope guard bounces it), an unknown wb- key resolves to nothing (NotFound); the alias hash;
+ *   6. quick access: the role's quick screens mapped to their workbenches, deduplicated, order kept, never wider
+ *      than canOpen, and where each opens;
+ *   7. the palette entries: every nav screen exactly once ("<Workbench> › <Tab>", Case for the hubs, Assistant for
+ *      Credit Intel), the sixteen workbenches, the registry label still matched under a renamed tab, nomenclature;
+ *   8. the last-used store (a session key, best-effort, junk ignored) and the "no runtime import" rule.
+ *
+ * Exit 0 when every case passes and at least MIN_CASES ran; 1 otherwise.
+ */
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SRC = path.resolve(HERE, "..", "src");
+const MIN_CASES = 60;
+
+process.removeAllListeners("warning"); // node's ExperimentalWarning for type stripping is not a failure
+const W = await import(path.join(SRC, "workbenches.ts"));
+const S = await import(path.join(SRC, "case-stages.ts"));
+const RS = await import(path.join(SRC, "role-scope.ts"));
+
+let pass = 0, fail = 0;
+const t = (name, cond, detail = "") => {
+  if (cond) { pass++; console.log(`  PASS  ${name}`); }
+  else { fail++; console.log(`  FAIL  ${name}${detail ? `  — ${detail}` : ""}`); }
+};
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const keys = (tabs) => tabs.map((x) => x.key);
+
+/* ------------------------------------------------------------------ the registry (parsed, like e2e_common) */
+const screensSrc = fs.readFileSync(path.join(SRC, "screens.ts"), "utf8");
+const REG = [];
+const re = /\bS\(\s*"([\w-]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(\w+),\s*"([\w-]+)",[\s\S]*?\)(?=,\s*\n)/g;
+for (let m; (m = re.exec(screensSrc));) REG.push({ key: m[1], label: m[2], group: m[3], scopeIdent: m[4], context: m[5], nav: !/nav:\s*false/.test(m[0]) });
+const META = Object.fromEntries(REG.map((s) => [s.key, { ...s, scopeGroup: RS[s.scopeIdent] }]));
+t(`the registry parses (${REG.length} entries, every scope group resolves)`, REG.length >= 80 && REG.every((s) => typeof RS[s.scopeIdent] === "string"));
+
+/** app-context canOpen for a role (aiOff: wholly-AI capabilities switched off). */
+function canOpenFor(actor, roles, { aiOff = [] } = {}) {
+  const ws = RS.resolveWorkspace(actor, roles, {});
+  return (key) => {
+    const m = META[key];
+    if (!m) return false;
+    if (aiOff.includes(key)) return false;
+    if (!m.nav) return true;
+    return RS.isNavItemInScope(ws, m.scopeGroup, key);
+  };
+}
+const ALL = () => true;
+
+/* ================================================================== 1. the mapping */
+console.log("== 1. the mapping ==");
+const WANT = [
+  ["wb-workspace", "My Workspace", "Personal & Pipeline", ["home", "casework"]],
+  ["wb-pipeline", "Pipeline & RM Book", "Personal & Pipeline", ["deals", "opportunities", "cpt", "ipnotes", "scf", "raroccase", "workspace", "workflowtracker"]],
+  ["wb-counterparty", "Counterparty & Group 360", "Entity Hub", ["counterparties", "customer360", "groups", "globalcashflow", "companyintel", "sourcefeeds", "limits", "icrcountry", "collateraljourney"]],
+  ["wb-request", "Request & Structuring", "Deal Stages", ["structuring", "syndication", "syndicationim"]],
+  ["wb-evidence", "Evidence & Financials", "Deal Stages", ["docintel", "thirdpartyreports", "bankingasr", "spreading", "projections", "assessment"]],
+  ["wb-risk", "Risk, Rating & Pricing", "Deal Stages", ["risklab", "ratingquestionnaire", "ratingmodifiers", "risknotes", "companyrating", "pricinglab"]],
+  ["wb-cam", "CAM Authoring Studio", "Deal Stages", ["creditproposal", "commentary", "annexures", "doccompare"]],
+  ["wb-decision", "Decision & Committee", "Deal Stages", ["cockpit", "committee", "coi", "notings"]],
+  ["wb-release", "Docs, CAD & Release", "Deal Stages", ["docgen", "docversions", "execution", "cad", "perfection", "disbursement", "drawingpower"]],
+  ["wb-monitoring", "Covenants & Monitoring", "Deal Stages", ["covenants", "monitoring", "exceptions", "srm", "monitoringartifacts", "escrow"]],
+  ["wb-portfolio", "Portfolio Analytics & MIS", "Book & Research", ["dashboard", "exposures", "mis", "ratingtransitions", "rarocrollup", "tatreports", "reportbuilder", "exports"]],
+  ["wb-knowledge", "Knowledge & Precedents", "Book & Research", ["policylibrary", "decisionmemory"]],
+  ["wb-policy", "Credit Policy & Rules Studio", "Administration", ["rulepacks", "calibrationpreview", "modelbuilder", "formulabuilder", "approvalrules", "memotemplates", "borrowerprofilepolicy", "masters"]],
+  ["wb-ai", "AI Governance & Telemetry", "Administration", ["governance", "llmconfig", "llmusage"]],
+  ["wb-integrations", "Integrations & Outbox", "Administration", ["integrationhub", "dataconnectors", "notifications"]],
+  ["wb-audit", "Audit & Data Protection", "Administration", ["audit", "dataprotection"]],
+];
+t("sixteen workbenches, in order", eq(W.WORKBENCHES.map((w) => w.key), WANT.map((w) => w[0])), W.WORKBENCHES.map((w) => w.key).join(", "));
+for (const [key, label, tier, tabs] of WANT) {
+  const w = W.workbenchMeta(key);
+  t(`${key} "${label}" (${tier}): ${tabs.join(", ")}`, !!w && w.label === label && w.tier === tier && eq(keys(w.tabs), tabs),
+    w ? `${w.label} / ${w.tier} / ${keys(w.tabs).join(", ")}` : "missing");
+}
+t("tiers in order: Personal & Pipeline, Entity Hub, Deal Stages, Book & Research, Administration",
+  eq(W.WORKBENCH_TIERS, ["Personal & Pipeline", "Entity Hub", "Deal Stages", "Book & Research", "Administration"]));
+t("every workbench's tier is declared, and the workbenches run tier by tier",
+  W.WORKBENCHES.every((w) => W.WORKBENCH_TIERS.includes(w.tier))
+  && eq(W.WORKBENCHES.map((w) => W.WORKBENCH_TIERS.indexOf(w.tier)), [...W.WORKBENCHES.map((w) => W.WORKBENCH_TIERS.indexOf(w.tier))].sort((a, b) => a - b)));
+const labelled = W.WORKBENCHES.flatMap((w) => w.tabs.filter((x) => x.label).map((x) => [x.key, x.label]));
+t("three tabs carry their own label: Quick price, Deal file, Workflow & SLA",
+  eq(labelled, [["raroccase", "Quick price"], ["workspace", "Deal file"], ["workflowtracker", "Workflow & SLA"]]), JSON.stringify(labelled));
+t("every workbench key starts with wb- and collides with no registry key",
+  W.WORKBENCHES.every((w) => w.key.startsWith(W.WORKBENCH_PREFIX) && !META[w.key]));
+
+/* ================================================================== 2. placement */
+console.log("== 2. placement ==");
+const homes = new Map();
+for (const w of W.WORKBENCHES) for (const x of w.tabs) homes.set(x.key, [...(homes.get(x.key) ?? []), w.key]);
+const NAV = REG.filter((s) => s.nav);
+const placed = NAV.filter((s) => !S.isHubKey(s.key) && s.key !== "copilot");
+t(`${placed.length} nav screens (all but Credit Intel and the 5 hubs), each a tab of exactly one workbench`,
+  placed.length === 81 && placed.every((s) => homes.get(s.key)?.length === 1),
+  placed.filter((s) => homes.get(s.key)?.length !== 1).map((s) => `${s.key}:${homes.get(s.key)?.length ?? 0}`).join(", "));
+t("81 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 81 && [...homes.values()].every((h) => h.length === 1));
+t("every tab is a nav registry key", [...homes.keys()].every((k) => META[k]?.nav), [...homes.keys()].filter((k) => !META[k]?.nav).join(", "));
+t("no stage hub is a tab (the case navigator owns them)", S.STAGES.every((st) => !homes.has(st.hubKey)));
+t("Credit Intel, the portal and NotFound are in no workbench (OUTSIDE_WORKBENCHES)",
+  ["copilot", "portal", "notfound"].every((k) => !homes.has(k) && W.OUTSIDE_WORKBENCHES.has(k)));
+t("no workbench is empty", W.WORKBENCHES.every((w) => w.tabs.length > 0));
+
+/* ================================================================== 3. helpers */
+console.log("== 3. helpers ==");
+t("workbenchOf(spreading) = wb-evidence; (raroccase) = wb-pipeline; (icrcountry) = wb-counterparty; (notings) = wb-decision",
+  W.workbenchOf("spreading")?.key === "wb-evidence" && W.workbenchOf("raroccase")?.key === "wb-pipeline"
+  && W.workbenchOf("icrcountry")?.key === "wb-counterparty" && W.workbenchOf("notings")?.key === "wb-decision");
+t("workbenchOf: copilot, a hub, notfound, an unknown key, null → undefined",
+  [W.workbenchOf("copilot"), W.workbenchOf("stage-request"), W.workbenchOf("notfound"), W.workbenchOf("nope"), W.workbenchOf(null)].every((x) => x === undefined));
+t("isWorkbenchKey: wb-risk yes; wb-nope, risklab, '', null no",
+  W.isWorkbenchKey("wb-risk") && !W.isWorkbenchKey("wb-nope") && !W.isWorkbenchKey("risklab") && !W.isWorkbenchKey("") && !W.isWorkbenchKey(null));
+t("workbenchMeta(wb-nope) / (risklab) → undefined", W.workbenchMeta("wb-nope") === undefined && W.workbenchMeta("risklab") === undefined);
+t("workbenchTabs / defaultTab accept a key or the workbench itself",
+  eq(keys(W.workbenchTabs("wb-ai", ALL)), ["governance", "llmconfig", "llmusage"]) && eq(keys(W.workbenchTabs(W.workbenchMeta("wb-ai"), ALL)), ["governance", "llmconfig", "llmusage"])
+  && W.defaultTab("wb-ai", ALL) === "governance" && W.defaultTab(W.workbenchMeta("wb-ai"), ALL) === "governance");
+t("workbenchTabs / defaultTab of an unknown workbench → [] / undefined", eq(W.workbenchTabs("wb-nope", ALL), []) && W.defaultTab("wb-nope", ALL) === undefined);
+
+/* ================================================================== 4. canOpen filtering (real roles) */
+console.log("== 4. canOpen filtering ==");
+const rm = canOpenFor("rm.user", ["RM"]);
+const portfolio = canOpenFor("portfolio.manager", ["PORTFOLIO"]);
+const compliance = canOpenFor("compliance.officer", ["COMPLIANCE"]);
+const treasury = canOpenFor("treasury.ops", ["TREASURY_OPS"]);
+const demo = canOpenFor("demo.user", []);
+t("RM, Counterparty & Group 360: counterparties, groups, companyintel, sourcefeeds, collateraljourney (no 360, cash-flow, limits, country review)",
+  eq(keys(W.workbenchTabs("wb-counterparty", rm)), ["counterparties", "groups", "companyintel", "sourcefeeds", "collateraljourney"]), keys(W.workbenchTabs("wb-counterparty", rm)).join(", "));
+t("RM, Pipeline & RM Book: everything but Quick price (RAROC Calculator is Assess & Decide); Deal file and Workflow & SLA stay (Overview / an RM item)",
+  eq(keys(W.workbenchTabs("wb-pipeline", rm)), ["deals", "opportunities", "cpt", "ipnotes", "scf", "workspace", "workflowtracker"]), keys(W.workbenchTabs("wb-pipeline", rm)).join(", "));
+t("RM, Evidence & Financials: the assessment item joins the Originate screens",
+  eq(keys(W.workbenchTabs("wb-evidence", rm)), ["docintel", "thirdpartyreports", "bankingasr", "spreading", "assessment"]), keys(W.workbenchTabs("wb-evidence", rm)).join(", "));
+t("RM: no Administration workbench is listed (none of their tabs opens)",
+  !W.workbenchesByTier(rm).some((g) => g.tier === "Administration"), W.workbenchesByTier(rm).map((g) => g.tier).join(", "));
+t("RM: tiers listed Personal & Pipeline, Entity Hub, Deal Stages, Book & Research",
+  eq(W.workbenchesByTier(rm).map((g) => g.tier), ["Personal & Pipeline", "Entity Hub", "Deal Stages", "Book & Research"]));
+t("Treasury ops: the country FI review sits in Counterparty & Group 360 (its scope group Limits)",
+  keys(W.workbenchTabs("wb-counterparty", treasury)).includes("icrcountry") && !keys(W.workbenchTabs("wb-counterparty", rm)).includes("icrcountry"));
+t("Compliance, AI Governance & Telemetry: AI Governance only (an item), the LLM screens are absent",
+  eq(keys(W.workbenchTabs("wb-ai", compliance)), ["governance"]));
+t("Compliance, Audit & Data Protection: both (items)", eq(keys(W.workbenchTabs("wb-audit", compliance)), ["audit", "dataprotection"]));
+let widens = [];
+for (const [who, can] of [["rm", rm], ["portfolio", portfolio], ["compliance", compliance], ["treasury", treasury]]) {
+  for (const g of W.workbenchesByTier(can)) for (const w of g.items) {
+    const tabs = W.workbenchTabs(w, can);
+    if (!tabs.length) widens.push(`${who}:${w.key} listed with no tab`);
+    for (const x of tabs) if (!can(x.key)) widens.push(`${who}:${w.key}/${x.key}`);
+  }
+  for (const w of W.WORKBENCHES) {
+    const listed = W.workbenchesByTier(can).some((g) => g.items.includes(w));
+    if (listed !== w.tabs.some((x) => can(x.key))) widens.push(`${who}:${w.key} listed=${listed}`);
+  }
+}
+t("four role-scoped readers: a workbench is listed iff one of its tabs opens; every tab shown opens", widens.length === 0, widens.join(", "));
+t("see-all (demo.user): all sixteen listed with every tab",
+  W.workbenchesByTier(demo).flatMap((g) => g.items).length === 16 && W.WORKBENCHES.every((w) => W.workbenchTabs(w, demo).length === w.tabs.length));
+t("without canOpen workbenchesByTier lists all sixteen by tier", W.workbenchesByTier().flatMap((g) => g.items).length === 16 && W.workbenchesByTier().length === 5);
+const aiOff = canOpenFor("demo.user", [], { aiOff: ["companyintel"] });
+t("a tab the reader cannot open is ABSENT (filtered out), never returned disabled",
+  !keys(W.workbenchTabs("wb-counterparty", aiOff)).includes("companyintel") && W.workbenchTabs("wb-counterparty", aiOff).every((x) => !("disabled" in x)));
+
+/* ================================================================== 5. alias resolution */
+console.log("== 5. alias resolution ==");
+t("aliasTarget(wb-risk) → risklab (its first tab)", W.aliasTarget("wb-risk", ALL) === "risklab");
+t("...the last-used tab wins while the reader can open it", W.aliasTarget("wb-risk", ALL, "pricinglab") === "pricinglab");
+t("...a last-used tab the reader can no longer open falls back to the first openable tab",
+  W.aliasTarget("wb-counterparty", rm, "limits") === "counterparties");
+t("...a last-used key from another workbench is ignored", W.aliasTarget("wb-risk", ALL, "spreading") === "risklab");
+t("...a stale last-used key (not a tab any more) is ignored", W.aliasTarget("wb-risk", ALL, "nosuch") === "risklab");
+t("Portfolio on wb-counterparty → customer360 (Counterparties is outside their scope)", W.aliasTarget("wb-counterparty", portfolio) === "customer360");
+t("RM on wb-policy (no tab opens) → the first tab, rulepacks, for the shell's scope guard to bounce",
+  W.aliasTarget("wb-policy", rm) === "rulepacks" && W.resolveWorkbench("wb-policy", rm) === undefined);
+t("an unknown wb- key resolves to nothing (the shell shows NotFound)", W.aliasTarget("wb-nope", ALL) === undefined && W.resolveWorkbench("wb-nope", ALL) === undefined);
+t("a screen key is not an alias", W.aliasTarget("risklab", ALL) === undefined);
+t("every alias resolves to a tab of its own workbench, for every reader",
+  [ALL, rm, portfolio, compliance, treasury].every((can) => W.WORKBENCHES.every((w) => W.workbenchOf(W.aliasTarget(w.key, can))?.key === w.key)));
+t("aliasHash: #/wb-risk, #/wb-risk/HLX-1 (the deal carried), the ref encoded",
+  W.aliasHash("wb-risk") === "#/wb-risk" && W.aliasHash("wb-risk", "HLX-1") === "#/wb-risk/HLX-1" && W.aliasHash("wb-risk", "A B") === "#/wb-risk/A%20B" && W.aliasHash("wb-risk", "") === "#/wb-risk");
+
+/* ================================================================== 6. quick access */
+console.log("== 6. quick access ==");
+const quick = (actor, roles) => {
+  const can = canOpenFor(actor, roles);
+  return W.workbenchShortcuts(RS.quickAccessKeys(actor, roles).filter((k) => k !== "home" && can(k))).slice(0, RS.QUICK_ACCESS_MAX);
+};
+const qs = (list) => list.map((q) => `${q.wb.key}<${q.via}`);
+t("RM: deals, counterparties, opportunities → Pipeline & RM Book (via deals), Counterparty & Group 360 (via counterparties)",
+  eq(qs(quick("rm.user", ["RM"])), ["wb-pipeline<deals", "wb-counterparty<counterparties"]), qs(quick("rm.user", ["RM"])).join(", "));
+t("CAD ops: deals, cad, limits → Pipeline, Docs, CAD & Release (via cad), Counterparty & Group 360 (via limits)",
+  eq(qs(quick("cad.maker", ["CAD_OPS"])), ["wb-pipeline<deals", "wb-release<cad", "wb-counterparty<limits"]), qs(quick("cad.maker", ["CAD_OPS"])).join(", "));
+t("Loan ops: disbursement + drawing power collapse into one Docs, CAD & Release (order kept)",
+  eq(qs(quick("loan.ops", ["LOAN_OPS"])).slice(0, 1), ["wb-release<disbursement"]) && qs(quick("loan.ops", ["LOAN_OPS"])).filter((x) => x.startsWith("wb-release")).length === 1,
+  qs(quick("loan.ops", ["LOAN_OPS"])).join(", "));
+t("Model risk: rulepacks, calibrationpreview → one Credit Policy & Rules Studio",
+  eq(qs(quick("model.risk.officer", ["MODEL_RISK"])), ["wb-policy<rulepacks"]), qs(quick("model.risk.officer", ["MODEL_RISK"])).join(", "));
+t("workbenchShortcuts drops a screen in no workbench and dedupes",
+  eq(qs(W.workbenchShortcuts(["copilot", "risklab", "pricinglab", "stage-review", "cad"])), ["wb-risk<risklab", "wb-release<cad"]));
+let wider = [];
+for (const [actor, roles] of [["rm.user", ["RM"]], ["cad.maker", ["CAD_OPS"]], ["loan.ops", ["LOAN_OPS"]], ["compliance.officer", ["COMPLIANCE"]], ["portfolio.manager", ["PORTFOLIO"]]]) {
+  const can = canOpenFor(actor, roles);
+  for (const q of quick(actor, roles)) if (!can(q.via) || W.workbenchOf(q.via)?.key !== q.wb.key) wider.push(`${actor}:${q.wb.key}<${q.via}`);
+}
+t("quick access never widens scope: each shortcut's screen opens for the reader and is a tab of it", wider.length === 0, wider.join(", "));
+t("a quick workbench opens at the last-used tab when it still opens, else at the role's own screen",
+  W.shortcutTarget("wb-release", "cad", ALL, "docgen") === "docgen" && W.shortcutTarget("wb-release", "cad", ALL) === "cad"
+  && W.shortcutTarget("wb-release", "cad", (k) => k !== "docgen", "docgen") === "cad" && W.shortcutTarget("wb-release", "cad", ALL, "risklab") === "cad");
+
+/* ================================================================== 7. the palette */
+console.log("== 7. the palette ==");
+const P = W.paletteEntries(REG, { caseGroup: S.CASE_GROUP });
+const byKind = (k) => P.filter((e) => e.kind === k);
+t("Case: the five stage hubs, in registry order", eq(byKind("case").map((e) => e.key), REG.filter((s) => s.group === S.CASE_GROUP).map((s) => s.key)));
+t("Workbenches: all sixteen, their keys the alias", eq(byKind("workbench").map((e) => e.key), W.WORKBENCHES.map((w) => w.key)) && byKind("workbench").every((e) => W.isWorkbenchKey(e.key)));
+t("Screens: the 81 tabs, workbench by workbench, each at its canonical screen key",
+  eq(byKind("screen").map((e) => e.key), W.WORKBENCHES.flatMap((w) => keys(w.tabs))));
+t("Assistant: Credit Intel alone", eq(byKind("assistant").map((e) => [e.key, e.label, e.section]), [["copilot", "Credit Intel", "Assistant"]]));
+const navKeysListed = P.filter((e) => e.kind !== "workbench").map((e) => e.key);
+t("every nav screen is listed exactly once (non-nav routes never)",
+  navKeysListed.length === NAV.length && new Set(navKeysListed).size === NAV.length && NAV.every((s) => navKeysListed.includes(s.key))
+  && !navKeysListed.includes("portal") && !navKeysListed.includes("notfound"));
+const quickPrice = P.find((e) => e.key === "raroccase");
+t(`a renamed tab reads "Pipeline & RM Book › Quick price", says its screen's name beside it, and matches "RAROC Calculator"`,
+  quickPrice?.label === "Pipeline & RM Book › Quick price" && quickPrice.meta === "RAROC Calculator" && quickPrice.terms.includes("RAROC Calculator"),
+  JSON.stringify(quickPrice));
+const spread = P.find((e) => e.key === "spreading");
+t(`an unrenamed tab reads "Evidence & Financials › Financial Spreading" with its tier beside it`,
+  spread?.label === "Evidence & Financials › Financial Spreading" && spread.meta === "Deal Stages" && spread.section === "Screens", JSON.stringify(spread));
+t("a workbench row names its tier and matches its own name", (() => { const e = P.find((x) => x.key === "wb-audit"); return e?.label === "Audit & Data Protection" && e.meta === "Administration" && e.section === "Workbenches"; })());
+const renamed = W.paletteEntries(REG, { caseGroup: S.CASE_GROUP, label: (s) => s.replace(/Counterparty/g, "Customer").replace(/Counterparties/g, "Customers") });
+t("labels go through the nomenclature function (workbench, tab and screen alike)",
+  renamed.find((e) => e.key === "wb-counterparty")?.label === "Customer & Group 360"
+  && renamed.find((e) => e.key === "counterparties")?.label === "Customer & Group 360 › Customers");
+t("no palette label shows a raw key", P.every((e) => !/^wb-|^[a-z]+$/.test(e.label)));
+
+/* ================================================================== 8. the last-used store; dependency-free */
+console.log("== 8. the last-used store ==");
+const hadLs = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+const store = new Map();
+Object.defineProperty(globalThis, "localStorage", {
+  configurable: true, writable: true,
+  value: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
+});
+W.rememberTab("pricinglab");
+W.rememberTab("spreading");
+W.rememberTab("copilot");        // in no workbench: ignored
+W.rememberTab("stage-review");   // a hub: ignored
+t("rememberTab records each workbench's last tab; a screen in no workbench is ignored",
+  eq(W.loadLastTabs(), { "wb-risk": "pricinglab", "wb-evidence": "spreading" }) && W.lastTab("wb-risk") === "pricinglab", JSON.stringify(W.loadLastTabs()));
+W.rememberTab("risklab");
+t("...a later tab in the same workbench replaces it", W.lastTab("wb-risk") === "risklab");
+store.set(W.LAST_TAB_KEY, JSON.stringify({ "wb-risk": "pricinglab", "wb-nope": "x", "wb-ai": 7 }));
+t("junk in the store (an unknown workbench, a non-string) is dropped", eq(W.loadLastTabs(), { "wb-risk": "pricinglab" }));
+store.set(W.LAST_TAB_KEY, "{not json");
+t("an unreadable store reads as empty, never throws", eq(W.loadLastTabs(), {}) && W.lastTab("wb-risk") === undefined);
+Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("blocked"); } });
+let threw = false;
+try { W.rememberTab("risklab"); W.loadLastTabs(); } catch { threw = true; }
+t("a blocked store never throws (best-effort)", !threw && eq(W.loadLastTabs(), {}));
+if (hadLs) Object.defineProperty(globalThis, "localStorage", hadLs); else delete globalThis.localStorage;
+const appSrc = fs.readFileSync(path.join(SRC, "App.tsx"), "utf8");
+t("the last-used store is a session key (wiped at logout with the working set)",
+  W.LAST_TAB_KEY === "helix.wb.lastTab" && /const SESSION_KEYS = \[[^\]]*\bLAST_TAB_KEY\b[^\]]*\]/.test(appSrc));
+const wbSrc = fs.readFileSync(path.join(SRC, "workbenches.ts"), "utf8");
+t("workbenches.ts has no import statement (dependency-free: the selftest and the lint load it directly)",
+  !/^\s*import\s/m.test(wbSrc) && !/\brequire\(/.test(wbSrc));
+
+const total = pass + fail;
+console.log(`\nworkbench selftest: ${pass} passed, ${fail} failed (${total} cases; minimum ${MIN_CASES})`);
+process.exit(fail === 0 && total >= MIN_CASES ? 0 : 1);

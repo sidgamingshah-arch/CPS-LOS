@@ -12,8 +12,10 @@ import {
   type NavMode, type RoleWorkspaceMap, type Workspace,
 } from "./role-scope";
 import {
-  SCREENS, navGroups, screenMeta, isScreen, groupOf, type ScreenMeta,
-  CASE_WIDE, isHubKey, isStageKey, journeyOf, stageLabel, stageHubKey, stageOf, type StageKey,
+  SCREENS, screenMeta, isScreen, type ScreenMeta,
+  CASE_GROUP, CASE_WIDE, isHubKey, isStageKey, journeyOf, stageHubKey, stageOf, type StageKey,
+  LAST_TAB_KEY, aliasHash, aliasTarget, isWorkbenchKey, lastTab, paletteEntries, rememberTab, shortcutTarget,
+  workbenchMeta, workbenchOf, workbenchShortcuts, workbenchTabs, workbenchesByTier, type Workbench,
 } from "./screens";
 import {
   Toast, ConfirmHost, PageHeader, RequireDeal,
@@ -22,6 +24,7 @@ import {
 import { useCaseState } from "./case-state";
 import { CaseFrameContext, type CaseFrameValue } from "./case-frame-context";
 import { CaseFrame, CaseNavSection } from "./case-frame";
+import WorkbenchTabs from "./workbench-tabs";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
 import Login from "./pages/Login";
@@ -122,11 +125,15 @@ const DocVersions = lazy(() => import("./pages/DocVersions"));
 const RatingModifiers = lazy(() => import("./pages/RatingModifiers"));
 
 /**
- * The shell. Navigation, the breadcrumb, the command palette and every page title are derived from
- * the screen registry (screens.ts). Routing is hash-first (contract §2.7):
+ * The shell. Navigation, the command palette, the workbench tab strip and every page title are derived
+ * from the screen registry (screens.ts) and its workbenches (workbenches.ts). Routing is hash-first
+ * (contract §2.7):
  *   #/<view>[/<dealRef>][?filter=…&focus=…&cp=…]
  * parsed on boot (overriding localStorage), pushed on a view change so Back works, replaced on a
- * deal / filter / focus change within a view. #/portal?token=… (or the legacy ?token=) renders the
+ * deal / filter / focus change within a view. The screen key is the canonical route; #/wb-<key>[/<ref>]
+ * is an alias that resolves to the workbench's tab for this reader (the tab last used there, else its
+ * first openable one) and REPLACES itself with that tab's route, so the address bar always ends on a
+ * screen. #/portal?token=… (or the legacy ?token=) renders the
  * counterparty portal in an EXTERNAL shell: no Login, sidebar, topbar, copilot dock or internal
  * identity, and the internal Bearer token is never installed (critic correction 3).
  */
@@ -225,9 +232,6 @@ const ROUTES: Record<string, () => React.ReactElement> = {
 
 /** The page area while a page's chunk loads: an empty, busy block that holds the page's place (no text). */
 const PageLoading = () => <div className="page-loading" aria-busy="true" />;
-
-/** The command palette's screen list, derived from the registry (nav screens only). */
-const PALETTE_SCREENS = SCREENS.filter((s) => s.nav).map((s) => ({ section: s.group, key: s.key, label: s.label }));
 
 /*
  * Portal is owned by another unit; until it declares these props it ignores them. The shell
@@ -374,12 +378,16 @@ const lsGet = (k: string, fallback: string) => {
 const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 const lsDel = (k: string) => { try { localStorage.removeItem(k); } catch { /* ignore */ } };
 /* Wipe every auth/session key. Pure UI-preference keys (helix.nav.*, helix.dt.*,
-   helix.copilot.*) are identity-free and deliberately left intact. Recent deals and the active
-   counterparty are the previous user's working set, so they go too. */
-const SESSION_KEYS = ["helix.token", "helix.actor", "helix.roles", "helix.view", "helix.ref", "helix.cp", "helix.recentDeals"];
+   helix.copilot.*) are identity-free and deliberately left intact. Recent deals, the active
+   counterparty and the tab last used in each workbench are the previous user's working set, so
+   they go too. */
+const SESSION_KEYS = ["helix.token", "helix.actor", "helix.roles", "helix.view", "helix.ref", "helix.cp", "helix.recentDeals", LAST_TAB_KEY];
 const clearSessionStorage = () => { for (const k of SESSION_KEYS) lsDel(k); };
 const RECENT_MAX = 8;
-const NAV_COLLAPSE_KEY = "helix.nav.collapsed.v2";
+/** The screens panel's collapsed tiers ({tier: collapsed}); v3 since the tree lists workbench tiers, not display groups. */
+const NAV_COLLAPSE_KEY = "helix.nav.collapsed.v3";
+/** The tier the screens panel opens with (besides the open screen's own tier). */
+const HOME_TIER = "Personal & Pipeline";
 
 /* ---- navigation mode (case navigator, contract §2.7): a PER-ACTOR preference, never part of the URL ----
    helix.nav.mode = JSON {[actor]: "case" | "modules"}. Deliberately NOT in SESSION_KEYS: an actor's choice
@@ -435,7 +443,19 @@ function detectPortalToken(): string | null {
   return null;
 }
 
-type BootRoute = { view: string; unknownKey?: string; ref?: string; filter?: string; focus?: string; cp?: string };
+/** `alias`: the workbench key the hash named, when the view was resolved from a #/wb-… alias. */
+type BootRoute = { view: string; unknownKey?: string; ref?: string; filter?: string; focus?: string; cp?: string; alias?: string };
+
+/**
+ * The scope a boot-time alias resolves under: the stored identity against the role-scope FALLBACK map (the
+ * ROLE_WORKSPACE master is not read yet; the shell's scope guard re-resolves the alias once it is).
+ */
+function bootCanOpen(): (key: string) => boolean {
+  let roles: string[] = [];
+  try { const v = JSON.parse(lsGet("helix.roles", "[]")); if (Array.isArray(v)) roles = v.map(String); } catch { /* none */ }
+  const workspace = resolveWorkspace(lsGet("helix.actor", ""), roles, {});
+  return (key) => canOpen(key, { aiEnabled: {}, workspace });
+}
 
 /** The route on load: the URL hash wins over localStorage; a filter-shaped stored ref is dropped. */
 function bootRoute(): BootRoute {
@@ -447,10 +467,13 @@ function bootRoute(): BootRoute {
     let ref = h.ref;
     let filter = h.filter;
     if (isFilterShaped(ref)) { filter = filter ?? ref; ref = undefined; }
-    const known = isScreen(h.view);
+    // A workbench alias opens the reader's tab of it; the URL-sync effect then REPLACES the alias with that route.
+    const alias = isWorkbenchKey(h.view) ? h.view : undefined;
+    const target = alias ? aliasTarget(alias, bootCanOpen(), lastTab(alias)) ?? h.view : h.view;
+    const known = isScreen(target);
     return {
-      view: known ? h.view : "notfound", unknownKey: known ? undefined : h.view,
-      ref: ref ?? storedRef, filter, focus: h.focus, cp: h.cp ?? storedCp,
+      view: known ? target : "notfound", unknownKey: known ? undefined : h.view,
+      ref: ref ?? storedRef, filter, focus: h.focus, cp: h.cp ?? storedCp, alias,
     };
   }
   const stored = lsGet("helix.view", "dashboard");
@@ -529,6 +552,13 @@ function InternalApp() {
   refNow.current = ref;
   // The identity's scope for the stable nav() guard (set once the workspace resolves, below).
   const scopeRef = useRef<Pick<AppCtx, "aiEnabled"> & { workspace?: Workspace }>({ aiEnabled: {} });
+  // The workbench alias the current view was resolved from (#/wb-…), while it is still that view: when the scope it
+  // was resolved under turns out not to open it (the ROLE_WORKSPACE master arrived), the scope guard re-resolves the
+  // alias instead of bouncing to the landing.
+  const aliasRef = useRef<{ wb: string; view: string } | null>(boot.alias ? { wb: boot.alias, view: boot.view } : null);
+  /** A workbench alias → the canonical screen it opens under the CURRENT scope (workbenches.ts aliasTarget). */
+  const resolveAlias = useCallback((wb: string): string | undefined =>
+    aliasTarget(wb, (k) => canOpen(k, scopeRef.current), lastTab(wb)), []);
   const [recentDeals, setRecentDeals] = useState<string[]>(() => {
     try { const v = JSON.parse(lsGet("helix.recentDeals", "[]")); return Array.isArray(v) ? v.slice(0, RECENT_MAX) : []; } catch { return []; }
   });
@@ -669,26 +699,38 @@ function InternalApp() {
     setMsg({ text, kind: k, err: k === "err" });
   }, []);
 
-  const nav = useCallback((v: string, r?: string, opts?: NavOpts) => {
+  const nav = useCallback((target: string, r?: string, opts?: NavOpts) => {
     let rr = r;
     let o: NavOpts = opts ?? {};
     // Permanent guard (contract §2.5): a filter passed as the deal ref goes to the filter channel.
     if (rr !== undefined && isFilterShaped(rr)) {
       // eslint-disable-next-line no-console
-      console.warn(`[ui-contract] nav("${v}", "${rr}") passed a filter as the deal ref — rerouted to opts.filter`);
+      console.warn(`[ui-contract] nav("${target}", "${rr}") passed a filter as the deal ref — rerouted to opts.filter`);
       o = { ...o, filter: o.filter ?? rr };
       rr = undefined;
+    }
+    const scope = scopeRef.current;
+    // A workbench (the tree, quick access, a palette row, helix:navigate with a wb- key) opens the reader's tab of
+    // it — the canonical screen route, pushed like any other view change; the alias never enters the history.
+    let v = target;
+    const wb = workbenchMeta(target);
+    if (wb) {
+      if (workbenchTabs(wb, (k) => canOpen(k, scope)).length === 0) {
+        notify(`${term(wb.label)}: none of its screens is in your role's scope`, "authority");
+        return;
+      }
+      v = resolveAlias(wb.key) ?? wb.tabs[0].key;
     }
     const known = isScreen(v);
     // Role-scope / capability guard: an out-of-scope target (a palette recent, a bell item, a
     // helix:navigate) is REFUSED with the reason, never silently bounced to the landing screen.
-    const scope = scopeRef.current;
     if (known && !canOpen(v, scope)) {
       const m = screenMeta(v);
       const capOff = !!(m?.wholeAi && m.aiCapability && scope.aiEnabled[m.aiCapability] === false);
       notify(cannotOpenReason(v, scope), capOff ? "capability" : "authority");
       return;
     }
+    aliasRef.current = wb ? { wb: wb.key, view: v } : null;
     // replace: the URL-sync effect replaces the entry when the view it last reflected is the new view.
     if (o.replace) lastUrlView.current = known ? v : "notfound";
     setView(known ? v : "notfound");
@@ -704,7 +746,7 @@ function InternalApp() {
     if (o.cp !== undefined) setCp(o.cp || undefined);
     setNavOpen(false); // close the mobile drawer on navigation
     setPanelOpen(false); // and the All-screens flyout (a pinned panel stays: it is not a flyout)
-  }, [notify]);
+  }, [notify, resolveAlias]);
 
   const setDeal = useCallback((r?: string) => {
     if (r && isFilterShaped(r)) {
@@ -746,8 +788,12 @@ function InternalApp() {
       let rr = h.ref;
       let f = h.filter;
       if (isFilterShaped(rr)) { f = f ?? rr; rr = undefined; }
-      const known = isScreen(h.view);
-      const v = known ? h.view : "notfound";
+      // A typed or linked #/wb-… opens the reader's tab of it; the URL-sync effect below REPLACES the alias.
+      const alias = isWorkbenchKey(h.view) ? h.view : undefined;
+      const target = alias ? resolveAlias(alias) ?? h.view : h.view;
+      const known = isScreen(target);
+      const v = known ? target : "notfound";
+      aliasRef.current = alias ? { wb: alias, view: v } : null;
       lastUrlView.current = v; // the URL already shows this view — canonicalise with replace, never push
       setView(v);
       setUnknownKey(known ? undefined : h.view);
@@ -767,7 +813,7 @@ function InternalApp() {
     window.addEventListener("popstate", onPop);
     window.addEventListener("hashchange", onPop);
     return () => { window.removeEventListener("popstate", onPop); window.removeEventListener("hashchange", onPop); };
-  }, []);
+  }, [resolveAlias]);
 
   // Keep the URL in sync: push on a view change (so Back works), replace otherwise. Not while
   // logged out — the Login screen must not overwrite a deep link the user opened.
@@ -817,7 +863,14 @@ function InternalApp() {
     const ws = resolveWorkspace(who, rolesArg, roleWorkspace);
     const mode = resolveNavMode(who, rolesArg, roleWorkspace, choices[who]).mode;
     const h = parseHash(window.location.hash);
-    const m = h && isScreen(h.view) ? screenMeta(h.view) : undefined;
+    // A workbench alias opened on the Login screen resolves under the identity that signed in (the boot resolved it
+    // before anyone had); the deep-link rules below then apply to the tab it opens.
+    let hv = h?.view;
+    if (hv && isWorkbenchKey(hv)) {
+      const tab = aliasTarget(hv, (k) => canOpen(k, { aiEnabled: scopeRef.current.aiEnabled, workspace: ws }), lastTab(hv));
+      if (tab) { aliasRef.current = { wb: hv, view: tab }; setView(tab); setUnknownKey(undefined); hv = tab; }
+    }
+    const m = hv && isScreen(hv) ? screenMeta(hv) : undefined;
     if (mode === "case") {
       if (!m) { setView(ws.caseLanding); return; }
       if (!ws.seeAll && m.nav && !isNavItemInScope(ws, m.scopeGroup, m.key)) setView(ws.caseLanding);
@@ -841,14 +894,17 @@ function InternalApp() {
     try { window.history.replaceState(null, "", window.location.pathname); } catch { /* ignore */ }
     window.location.reload();
   }, []);
-  const currentGroup = groupOf(view);
+  // The screens panel lists workbenches by tier: a tier opens by default when it is the home tier or holds the open
+  // screen's workbench; any other default is collapsed (the person's own choice per tier wins).
+  const currentWb: Workbench | undefined = workbenchOf(view);
+  const currentTier = currentWb?.tier;
   const isGroupCollapsed = useCallback(
-    (title: string) => collapsed[title] ?? !(title === "Overview" || title === currentGroup),
-    [collapsed, currentGroup],
+    (title: string) => collapsed[title] ?? !(title === HOME_TIER || title === currentTier),
+    [collapsed, currentTier],
   );
   const toggleGroup = useCallback(
-    (title: string) => setCollapsed((c) => ({ ...c, [title]: !(c[title] ?? !(title === "Overview" || title === currentGroup)) })),
-    [currentGroup],
+    (title: string) => setCollapsed((c) => ({ ...c, [title]: !(c[title] ?? !(title === HOME_TIER || title === currentTier)) })),
+    [currentTier],
   );
 
   // Prefetch the CODE_VALUE catalogue once so dropdowns paint immediately.
@@ -856,6 +912,8 @@ function InternalApp() {
 
   // Persist UI state so a reload lands you where you left off (the URL hash still wins).
   useEffect(() => { if (view !== "notfound" && view !== "portal") lsSet("helix.view", view); }, [view]);
+  // The tab last used in each workbench: where #/wb-<key> (the tree, quick access, a palette workbench row) reopens it.
+  useEffect(() => { if (token) rememberTab(view); }, [view, token]);
   useEffect(() => { lsSet("helix.ref", ref ?? ""); }, [ref]);
   useEffect(() => { lsSet("helix.cp", cp ?? ""); }, [cp]);
   // Resolve the active deal's counterparty name for the topbar chip (best-effort).
@@ -923,13 +981,24 @@ function InternalApp() {
     const m = screenMeta(view);
     if (!m || !m.nav) return;
     if (!isNavItemInScope(workspace, m.scopeGroup, view)) {
+      // A view resolved from a workbench alias under a scope that was not yet final (the boot reads the role-scope
+      // fallback before the ROLE_WORKSPACE master arrives) re-resolves the alias under this scope first: the reader
+      // lands on a tab of that workbench they CAN open. Only when there is none does the bounce below apply.
+      const alias = aliasRef.current;
+      const retry = alias && alias.view === view ? resolveAlias(alias.wb) : undefined;
+      if (retry && retry !== view && canOpenView(retry)) {
+        aliasRef.current = { wb: alias!.wb, view: retry };
+        lastUrlView.current = retry;   // replace, never a Back target
+        setView(retry);
+        return;
+      }
       // The bounce REPLACES the out-of-scope entry (never a Back target) and drops its filter/focus.
       lastUrlView.current = workspace.landing;
       setView(workspace.landing);
       setFilterState(undefined);
       setFocus(undefined);
     }
-  }, [workspace, view, hashSeq]);
+  }, [workspace, view, hashSeq, resolveAlias, canOpenView]);
 
   // ---- navigation mode (contract §2.7): explicit per-actor choice > ROLE_WORKSPACE navMode > lane default
   const navRes = useMemo(() => resolveNavMode(actor, roles, roleWorkspace, actor ? navChoices[actor] : undefined),
@@ -1012,19 +1081,21 @@ function InternalApp() {
   const showDealChip = !!ref && dealBars === 0 && view !== "workspace";
   const chipTarget = navMode === "case" ? stageHubKey(caseState?.state.active ?? "request") : "workspace";
 
-  // Quick access (docs/NAV-REDESIGN.md §2.1): the screens the held roles use every day, above the case and the
-  // full index. A shortcut only: canOpen filters it exactly like the tree.
+  // Quick access (docs/NAV-REDESIGN.md §2.1): the workbenches of the screens the held roles use every day, above the
+  // case and the full index. A shortcut only: the role's screens are filtered by canOpen exactly like the tree, THEN
+  // mapped to their workbenches (deduplicated, order kept) and capped, so a shortcut never widens what the reader
+  // may open. Each opens at the tab last used there, else at the role's own screen (workbenches.ts shortcutTarget).
   const quick = useMemo(
-    () => quickAccessKeys(actor, roles).filter((k) => k !== "home" && canOpenView(k)).slice(0, QUICK_ACCESS_MAX),
+    () => workbenchShortcuts(quickAccessKeys(actor, roles).filter((k) => k !== "home" && canOpenView(k))).slice(0, QUICK_ACCESS_MAX),
     [actor, roles, canOpenView]);
   // "+ New deal" for the holders of an originating role (ProtectedAction.ORIGINATE) — a hint; the server decides.
   const showNewDeal = mayOriginate(roles) && canOpenView("deals");
   // "All screens" (docs/NAV-REDESIGN.md §2.5): the full index lives in a panel beside the rail — a flyout that opens
   // from the rail and closes on a choice, Escape or a click outside, unless the person pinned it open. The rail's All
-  // screens item is current while the open screen lives only in the index (not My Workspace, quick access or a stage
-  // hub), so the rail always says where you are without the panel opening by itself.
+  // screens item is current while the open screen lives only in the index (not My Workspace, a quick-access workbench
+  // or a stage hub), so the rail always says where you are without the panel opening by itself.
   const allModulesOpen = panelPinned || panelOpen;
-  const shownOnRail = view === "home" || quick.includes(view) || isHubKey(view) || framed;
+  const shownOnRail = view === "home" || quick.some((q) => q.wb.key === currentWb?.key) || isHubKey(view) || framed;
   const indexCurrent = !shownOnRail && view !== "notfound";
   const toggleAllModules = () => {
     if (panelPinned) return;
@@ -1047,6 +1118,13 @@ function InternalApp() {
           : meta?.label ? `${term(meta.label)} · Helix` : "Helix";
     } catch { /* no document */ }
   }, [token, view, meta?.label, nomVersion]);
+  // The command palette over TABS (workbenches.ts paletteEntries): the stage hubs, the sixteen workbenches (their
+  // alias), every screen as "<Workbench> › <Tab>" at its canonical route, and Credit Intel under Assistant — in the
+  // bank's nomenclature. A workbench row is offered when any of its tabs opens for this reader.
+  const paletteRows = useMemo(() => paletteEntries(SCREENS, { caseGroup: CASE_GROUP, label: term }),
+    [nomVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  const canOpenTarget = useCallback((v: string) => (isWorkbenchKey(v) ? workbenchTabs(v, canOpenView).length > 0 : canOpenView(v)),
+    [canOpenView]);
   // The Credit Intel launcher lives in the top bar (a portal target the dock renders its launcher into).
   const [intelSlot, setIntelSlot] = useState<HTMLElement | null>(null);
 
@@ -1079,56 +1157,66 @@ function InternalApp() {
   /**
    * The frame wrapper is ALWAYS mounted (contract §2.7): CaseFrame returns [frame head | null, page], so
    * the page keeps one tree position and turning the frame on or off never remounts it. Unframed, the
-   * wrapper adds no DOM node — module mode renders exactly as before. The ONE Suspense boundary holds the page
-   * area while a page's chunk loads; the frame head stays painted above it.
+   * wrapper adds no DOM node — module mode renders exactly as before.
+   *
+   * Beside it, slot 0 holds the workbench tab strip in MODULE navigation (a view that is a workbench tab and is
+   * not framed), else null; the frame wrapper stays slot 1 either way, so the strip appearing or going never
+   * remounts the page, and the page keeps its own single PageHeader. Case navigation renders no strip: the case
+   * frame owns that mode. The ONE Suspense boundary holds the page area while a page's chunk loads; the frame head
+   * and the strip stay painted above it.
    */
+  const showWorkbenchTabs = navMode !== "case" && !framed && !!currentWb;
   const renderView = () => (
     <CaseFrameContext.Provider value={frameValue}>
+      {showWorkbenchTabs ? <WorkbenchTabs view={view} /> : null}
       <CaseFrame>
         <Suspense fallback={<PageLoading />}>{renderPage()}</Suspense>
       </CaseFrame>
     </CaseFrameContext.Provider>
   );
 
-  /** Today's module tree (same canOpen filter, per-group collapse state and hrefs) — both modes use it. */
-  const moduleTree = () => navGroups().map((g) => {
-    const groupCollapsed = isGroupCollapsed(g.title);
-    // canOpen: hides only a WHOLLY-AI screen when its capability is off (critic 18 — Risk
-    // Lab, Pricing Lab, Document Intelligence, CPT and Proposal Commentary host human gates
-    // and stay reachable), plus the role scope on each item's LEGACY scopeGroup.
-    const items = g.items.filter((n) => canOpen(n.key, { aiEnabled, workspace }));
-    if (items.length === 0) return null;
-    const groupId = `navgrp-${g.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`;
+  /**
+   * The screens panel's index (both modes): the sixteen workbenches grouped by tier (workbenches.ts), each listed
+   * when the reader can open at least one of its tabs — canOpen per TAB: it hides only a WHOLLY-AI screen when its
+   * capability is off (critic 18) plus the role scope on each screen's LEGACY scopeGroup, so a workbench never
+   * reaches a screen the reader's scope excludes. A click opens the workbench's alias (#/wb-<key>), which the shell
+   * resolves to the reader's tab of it. `data-tabs` states the tabs the item reaches for this reader.
+   */
+  const moduleTree = () => workbenchesByTier(canOpenView).map(({ tier, items }) => {
+    const groupCollapsed = isGroupCollapsed(tier);
+    const groupId = `navgrp-${tier.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`;
     return (
-      <div key={g.title} className={`nav-group${groupCollapsed ? " collapsed" : ""}`}>
+      <div key={tier} className={`nav-group${groupCollapsed ? " collapsed" : ""}`} data-tier={tier}>
         <button
           className="nav-group-title"
-          onClick={() => toggleGroup(g.title)}
+          onClick={() => toggleGroup(tier)}
           aria-expanded={!groupCollapsed}
           aria-controls={groupId}
         >
-          <span>{term(g.title)}</span>
+          <span>{term(tier)}</span>
           <span className="chev" aria-hidden="true">▾</span>
         </button>
         <div className="nav-group-items" id={groupId}>
-          {items.map((n) => (
-            <a
-              key={n.key}
-              href={buildHash(n.key, ref)}
-              className={`nav-item${view === n.key ? " active" : ""}`}
-              onClick={(e) => {
-                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                e.preventDefault();
-                nav(n.key);
-              }}
-              title={term(n.label)}
-              data-glyph={n.label.charAt(0)}
-              data-view={n.key}
-              aria-current={view === n.key ? "page" : undefined}
-            >
-              <span className="dot" aria-hidden="true" /> <span className="nav-label">{term(n.label)}</span>
-            </a>
-          ))}
+          {items.map((wb) => {
+            const label = term(wb.label);
+            const active = currentWb?.key === wb.key;
+            return (
+              <a
+                key={wb.key}
+                href={aliasHash(wb.key, ref)}
+                className={`nav-item nav-workbench${active ? " active" : ""}`}
+                onClick={navClick(wb.key)}
+                title={label}
+                data-glyph={wb.label.charAt(0)}
+                data-view={wb.key}
+                data-workbench={wb.key}
+                data-tabs={workbenchTabs(wb, canOpenView).map((t) => t.key).join(" ")}
+                aria-current={active ? "page" : undefined}
+              >
+                <span className="dot" aria-hidden="true" /> <span className="nav-label">{label}</span>
+              </a>
+            );
+          })}
         </div>
       </div>
     );
@@ -1153,11 +1241,25 @@ function InternalApp() {
       </a>
     );
   };
-  /** The quick-access block (both modes): the screens the held roles use every day. */
+  /** A quick-access rail item: a workbench, drawn with the icon of the role's screen that named it. */
+  const railWorkbench = (wb: Workbench, via: string) => {
+    const label = term(wb.label);
+    const target = shortcutTarget(wb, via, canOpenView, lastTab(wb.key));
+    const active = currentWb?.key === wb.key;
+    return (
+      <a key={wb.key} href={buildHash(target, ref)} className={`nav-item rail-item nav-quick-item nav-workbench${active ? " active" : ""}`}
+        onClick={navClick(target)} title={label} data-glyph={label.charAt(0)} data-view={wb.key} data-workbench={wb.key}
+        data-tabs={workbenchTabs(wb, canOpenView).map((t) => t.key).join(" ")} aria-current={active ? "page" : undefined}>
+        <ShellIcon name={via} label={label} />
+        <span className="nav-label">{label}</span>
+      </a>
+    );
+  };
+  /** The quick-access block (both modes): the workbenches of the screens the held roles use every day. */
   const quickAccess = () => quick.length === 0 ? null : (
     <div className="nav-quick" role="group" aria-label="Quick access">
       <div className="nav-quick-title sr-only">Quick access</div>
-      {quick.map((k) => railLink(k, " nav-quick-item"))}
+      {quick.map((q) => railWorkbench(q.wb, q.via))}
     </div>
   );
   const panelShown = allModulesOpen || navOpen;
@@ -1261,8 +1363,8 @@ function InternalApp() {
           </div>
         </main>
       </div>
-      <CommandPalette open={cmdkOpen} onClose={() => setCmdkOpen(false)} screens={PALETTE_SCREENS} onPick={nav}
-        canOpen={canOpenView} />
+      <CommandPalette open={cmdkOpen} onClose={() => setCmdkOpen(false)} screens={paletteRows} onPick={nav}
+        canOpen={canOpenTarget} />
       {/* Credit Intel is the one wholly-AI capability (contract §3.7): its launcher follows the same
           gate as its nav entry, so switching `copilot` off on AI Governance removes it everywhere —
           not only from the sidebar. Hidden on the Credit Intel screen itself. */}

@@ -1,10 +1,13 @@
 /**
- * Universal search palette (⌘K / Ctrl-K). Fuzzy jump across every screen plus
- * live directory data — counterparties, deals, borrower groups, jurisdictions /
- * rule packs, country limits and portfolio exposures. Keyboard-first: arrows to
- * move, Enter to go, Esc to close. Directory data is fetched lazily on first
- * open and cached for the session. The last few chosen targets are persisted to
- * localStorage and surfaced as a "Recent" section when the query is empty.
+ * Universal search palette (⌘K / Ctrl-K). Fuzzy jump across every workbench and every screen
+ * — each screen listed as the workbench tab it is ("<Workbench> › <Tab>", matched on its
+ * registry label too), the stage hubs under Case and Credit Intel under Assistant (rows from
+ * workbenches.ts paletteEntries) — plus live directory data: counterparties, deals, borrower
+ * groups, jurisdictions / rule packs, country limits and portfolio exposures. A screen row opens
+ * its canonical route; a workbench row opens its alias (`wb-…`), which the shell resolves to the
+ * reader's tab. Keyboard-first: arrows to move, Enter to go, Esc to close. Directory data is
+ * fetched lazily on first open and cached for the session. The last few chosen targets are
+ * persisted to localStorage and surfaced as a "Recent" section when the query is empty.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { config, counterparty, initiation, limits, origination, portfolio } from "./api";
@@ -16,11 +19,25 @@ export type NavTarget = { key: string; label: string };
 /** The registry group of the five stage hubs (screens.ts CASE_GROUP); the palette lists them as "Case". */
 const CASE_SECTION = "Case";
 
+/** A navigation row's kind (workbenches.ts PaletteKind). */
+type NavKind = "screen" | "case" | "workbench" | "assistant";
+
+/**
+ * One navigation row the shell hands in. `kind` defaults from the section (Case → case, else screen); `meta` is the
+ * grey text beside the label (default: the section); `terms` are extra strings a query matches.
+ */
+export type PaletteNavRow = { section: string; key: string; label: string; kind?: NavKind; meta?: string; terms?: string[] };
+
 type Row =
   | { kind: "recent"; view: string; label: string; meta: string; ref?: string; opts?: NavOpts }
-  | { kind: "screen"; key: string; label: string; section: string }
+  /** A workbench tab (a screen, at its canonical route). */
+  | { kind: "screen"; key: string; label: string; section: string; meta: string }
   /** A stage hub (registry group "Case"): listed in its own Case section, ahead of the screens. */
-  | { kind: "case"; key: string; label: string; section: string }
+  | { kind: "case"; key: string; label: string; section: string; meta: string }
+  /** A workbench (its key is the alias the shell resolves to the reader's tab). */
+  | { kind: "workbench"; key: string; label: string; section: string; meta: string }
+  /** A navigation screen in no workbench (Credit Intel, whose home is the dock). */
+  | { kind: "assistant"; key: string; label: string; section: string; meta: string }
   | { kind: "counterparty"; label: string; meta: string; ref?: string }
   | { kind: "deal"; label: string; meta: string; ref: string }
   | { kind: "group"; label: string; meta: string; ref?: string }
@@ -37,7 +54,9 @@ function toTarget(row: Row): Target {
   switch (row.kind) {
     case "recent": return { view: row.view, ref: row.ref, opts: row.opts, label: row.label, meta: row.meta };
     case "screen":
-    case "case": return { view: row.key, label: row.label, meta: row.section };
+    case "case":
+    case "workbench":
+    case "assistant": return { view: row.key, label: row.label, meta: row.meta };
     case "counterparty": return { view: "counterparties", opts: row.ref ? { cp: row.ref } : undefined, label: row.label, meta: row.meta };
     case "deal": return { view: "workspace", ref: row.ref, label: row.label, meta: row.meta };
     case "group": return { view: "groups", opts: row.ref ? { focus: `group:${row.ref}` } : undefined, label: row.label, meta: row.meta };
@@ -75,13 +94,14 @@ export default function CommandPalette({
 }: {
   open: boolean;
   onClose: () => void;
-  screens: { section: string; key: string; label: string }[];
+  screens: PaletteNavRow[];
   /** The shell's nav(view, ref?, opts?). */
   onPick: (view: string, ref?: string, opts?: NavOpts) => void;
   /**
-   * The identity's canOpen (role scope + wholly-AI capability gate). Screen rows, recent targets
-   * and directory hits whose landing screen the identity cannot open are not offered at all —
-   * picking one used to bounce silently to the landing screen.
+   * The identity's canOpen (role scope + wholly-AI capability gate; a workbench key opens when any
+   * of its tabs does). Screen rows, recent targets and directory hits whose landing screen the
+   * identity cannot open are not offered at all — picking one used to bounce silently to the
+   * landing screen.
    */
   canOpen?: (view: string) => boolean;
 }) {
@@ -147,10 +167,15 @@ export default function CommandPalette({
     const may = (view: string) => canOpen(view);
     const screenRows: Row[] = screens
       .filter((s) => canOpen(s.key))
-      .filter((s) => matchAny(s.label, s.section))
-      .map((s) => ({ kind: s.section === CASE_SECTION ? "case" : "screen", key: s.key, label: s.label, section: s.section }));
+      .filter((s) => matchAny(s.label, s.section, ...(s.terms ?? [])))
+      .map((s) => ({
+        kind: s.kind ?? (s.section === CASE_SECTION ? "case" : "screen"),
+        key: s.key, label: s.label, section: s.section, meta: s.meta ?? s.section,
+      }));
     const caseRows = screenRows.filter((r) => r.kind === "case");
+    const workbenchRows = screenRows.filter((r) => r.kind === "workbench");
     const plainScreenRows = screenRows.filter((r) => r.kind === "screen");
+    const assistantRows = screenRows.filter((r) => r.kind === "assistant");
 
     const cpRows: Row[] = (may("counterparties") ? cps ?? [] : [])
       .filter((c) => matchAny(c.legalName, c.reference, c.recordType))
@@ -214,7 +239,9 @@ export default function CommandPalette({
     return [
       ...recentRows,
       ...caseRows,
+      ...workbenchRows,
       ...plainScreenRows,
+      ...assistantRows,
       ...cpRows,
       ...dealRows,
       ...groupRows,
@@ -262,7 +289,7 @@ export default function CommandPalette({
   // Render with section headers, preserving a flat index for arrow-nav. The
   // render order below MUST match the concatenation order of `rows` above.
   let idx = -1;
-  const metaOf = (row: Row) => (row.kind === "screen" || row.kind === "case" ? row.section : row.meta);
+  const metaOf = (row: Row) => row.meta;
   const renderRow = (row: Row) => {
     idx += 1;
     const i = idx;
@@ -316,7 +343,9 @@ export default function CommandPalette({
           )}
           {section("Recent", "recent")}
           {section("Case", "case")}
+          {section("Workbenches", "workbench")}
           {section("Screens", "screen")}
+          {section("Assistant", "assistant")}
           {section("Counterparties", "counterparty")}
           {section("Deals", "deal")}
           {section("Borrower groups", "group")}

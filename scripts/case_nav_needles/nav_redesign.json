@@ -34,8 +34,8 @@
     ],
     [
       "App.tsx",
-      "quickAccessKeys(actor, roles).filter((k) => k !== \"home\" && canOpenView(k)).slice(0, QUICK_ACCESS_MAX)",
-      "Quick access is filtered by canOpen exactly like the tree, and capped"
+      "workbenchShortcuts(quickAccessKeys(actor, roles).filter((k) => k !== \"home\" && canOpenView(k))).slice(0, QUICK_ACCESS_MAX)",
+      "Quick access is filtered by canOpen exactly like the tree (per screen, before it is mapped to its workbench), and capped"
     ],
     [
       "App.tsx",
@@ -120,7 +120,7 @@
     [
       "screens.ts",
       "  \"Overview\",\n  \"Counterparties\",\n  \"Origination\",\n  \"Credit Analysis\",\n  \"Credit Decision\",",
-      "the index reads as the credit lifecycle (nine groups)"
+      "the display groups read as the credit lifecycle (nine groups; the Deal Workspace modules row — the screens panel lists the workbenches, needles workbench.json)"
     ],
     [
       "ui.tsx",

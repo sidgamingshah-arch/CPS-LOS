@@ -3098,5 +3098,26 @@ body { background: var(--surface-soft); }
 .redline-del { color: var(--muted); text-decoration: line-through; }
 .doc-viewer { width: 100%; min-height: 520px; border: 1px solid var(--line, #d9dde3); border-radius: 6px; }
 
+/* ---- the workbench tab strip (workbench-tabs.tsx): module navigation, above the routed page ----
+   The workbench's name, then the tabs the reader can open; the row scrolls on its own, the page never sideways. */
+.wb-tabs {
+  display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; min-width: 0;
+  margin: -10px 0 16px; padding-bottom: 4px; border-bottom: 1px solid var(--hairline-soft);
+}
+.wb-tabs-title { color: var(--muted); font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.wb-tabs-row { display: flex; align-items: stretch; gap: 2px; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.wb-tab {
+  display: inline-flex; align-items: center; white-space: nowrap; padding: 4px 10px; border-radius: var(--r-sm);
+  color: var(--body); font-size: 13px; font-weight: 500; text-decoration: none; border-bottom: 2px solid transparent;
+}
+.wb-tab:hover { background: var(--canvas); color: var(--ink); text-decoration: none; }
+.wb-tab.current { color: var(--ocean-8); font-weight: 600; border-bottom-color: var(--ocean-8); background: var(--canvas); }
+@media (max-width: 980px) {
+  .wb-tab { min-height: 40px; }
+}
+@media (max-width: 640px) {
+  .wb-tabs { margin-top: -4px; }
+  .wb-tabs-row { mask-image: linear-gradient(to right, #000 88%, transparent); -webkit-mask-image: linear-gradient(to right, #000 88%, transparent); }
+}
 /* The page area while a page's chunk loads (App.tsx PageLoading): holds the page's place, says nothing. */
 .page-loading { min-height: 60vh; }
