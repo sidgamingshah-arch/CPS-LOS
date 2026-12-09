@@ -57,16 +57,17 @@ gateway the pill itself reads *No token required*).
 - **Anyone who works a deal** — rm.user, analyst.user, credit.officer, credit.committee, credit.ops,
   cad.maker, loan.ops, treasury.ops, lie.engineer, demo.user, cro, and the collections roles — signs
   in **By case** and lands on **My Workspace**. The rail reads *+ New deal* (originating roles) *· My
-  Workspace · Quick access* (the two to five screens that role uses daily) *· All screens*, which opens the
+  Workspace · Quick access* (up to five workbenches holding the screens that role uses daily) *· All screens*, which opens the
   screens panel: *Case* (the open deal and its five stages; with none open, the last cases opened and *Find a
-  deal in the pipeline →*), then the screen tree. The pin keeps the panel open.
+  deal in the pipeline →*), then the workbenches by tier. The pin keeps the panel open.
   **portfolio.manager**, **compliance.officer**, the rule-pack signers and administrators sign in
-  **By module** (Quick access, then the screen tree).
-- **Every screen path in this script** (*Section → Item*) is the module tree. In both modes it is
-  under **All screens** — the same tree, the same items, nothing removed — or switch with the
+  **By module** (Quick access, then the workbenches; a workbench's screens are a tab strip above the page).
+- **Every screen path in this script** (*Workbench → Tab*) names a workbench under **All screens** (since
+  2026-12-09 the screens are grouped into sixteen workbenches, not the old menu groups) and one of its tabs. By
+  module, the tabs are the strip above the page; in either mode ⌘K finds *<Workbench> › <Tab>*. Or switch with the
   **By case / By module** buttons in the account menu (your initials, top right). The choice is remembered **per login**
   (not shared with the next presenter) until **Reset to my role's default**.
-- **To present exactly as before** (module navigation), open the UI with `?nav=modules`, e.g.
+- **To present by module** (module navigation), open the UI with `?nav=modules`, e.g.
   `http://localhost:5173/?nav=modules` — on the Login screen it applies to whoever signs in next;
   `?nav=case` does the reverse. The parameter is removed from the address bar once applied.
 - Every deep link (`#/<screen>/<deal>`) keeps its meaning in both modes; in case mode a deal screen
@@ -88,8 +89,9 @@ deal) for stages 3–5 and any SPREADING-stage deal from the seeded funnel for s
 2. **The case frame** (on every case screen, above the page):
    - the **case head** — counterparty, deal ref and the **case status** pill (e.g. *Sanctioned ·
      documentation pending*, *Facility released · not drawn*), then *Deal status (origination)*,
-     proposal version, group, structure and KYC as facts on line 2; **Full case file →**,
-     **Customer-360** and **Switch deal** (the only deal picker in a case);
+     proposal version, group, structure and KYC as facts on line 2; **Customer-360**, the case-wide links
+     **Deal file · Workflow & SLA · Notings** (on every stage) and **Switch deal** (the only deal picker in a
+     case);
    - the **case facts** cards — *Existing → proposed*, *Current owner · task*, *Rating · validity*;
    - the **stage bar** — *1 Request & structure · 2 Evidence & appraisal · 3 Review & sanction ·
      4 Documentation & release · 5 Monitoring*, each with its status (DONE, IN PROGRESS, BLOCKED,
@@ -98,12 +100,17 @@ deal) for stages 3–5 and any SPREADING-stage deal from the seeded funnel for s
      **RULE-DERIVED · NOT A RECORD**; it never acts. Its one button opens the owning screen, where the
      human gate and the server decide. A role the server does not gate reads *(by convention; the
      server does not gate this role)*.
-   - the **stage tabs** — the stage's screens the viewer may open, *More (n)* for the rest, then
-     *Deal Workspace*.
-3. **Stage hubs** (click a stage on the stepper, or in the screens panel). Each hub shows four figures
-   (each opens its screen), one **Status** line beside **Case readiness** — four ticks: *Request definition ·
-   Financial verification · Sanction · Facility release*, each opening its facts and sources — and **Show the
-   full … record**, which holds the summary below.
+   - the **stage summary strip** — one line above the page title: the stage's **Status** beside **Case
+     readiness** (four ticks: *Request definition · Financial verification · Sanction · Facility release*,
+     each opening its facts and sources);
+   - the **stage tabs** on the page title's row — the stage's screens the viewer may open, grouped by
+     workbench (each group named when the stage has two), *More (n)* for the rest of each group. *Borrower*,
+     *Collateral*, *Source feeds*, *Limits tree* and *Customer-360* are Counterparty & Group 360 screens shown
+     in their stage.
+3. **Stage summaries** (since 2026-12-09 there are no stage hub pages). Click a stage on the stepper, or in
+   the screens panel: it opens the stage's landing — *Deal Structuring · Document Intelligence · Decision
+   Cockpit · CAD Checklist · Covenants*. Click **Stage summary** on the strip: four figures (each opens its
+   screen) and **Show the full … record**, which holds the summary below.
    - **Request & structure** — *Request definition*, *Proposed total and structure*, *Security offered*,
      *Counterparty* ("KYC is not a routing precondition in this deployment").
    - **Evidence & appraisal** — *Documents and spread*, *Rating* (grade of record vs model grade),
@@ -117,15 +124,17 @@ deal) for stages 3–5 and any SPREADING-stage deal from the seeded funnel for s
      to draw and drawn are five different facts, and the screen never merges them.
    - **Monitoring** — *Obligations*: covenants of record and their tests, MER items, conditions of
      sanction, collections, rating reviews, early-warning signals.
-4. **Scope is honest.** Sign in as **rm.user** and open Showcase-1's *Documentation & release* stage:
-   the status shows, the details do not — "Details are on …, outside your workspace scope". As
+4. **Scope is honest.** Sign in as **rm.user** and open Showcase-1. rm.user can open none of the
+   *Documentation & release* screens, so that stage on the stepper (hover it) and the *Facility release*
+   readiness row show the status, not the details — "Details are on …, outside your workspace scope". As
    **treasury.ops** on a sanctioned deal with no CAD case the next action reads "You hold the
    authority …; your workspace scope does not include CAD Checklist".
-5. **Nothing is lost.** Open **All screens ▸**: the module tree is unchanged, and any screen opened
-   from it that belongs to a stage opens inside the case.
+5. **Nothing is lost.** Open **All screens**: every workbench the viewer can open is there, by tier, and
+   any screen opened from it that belongs to a stage opens inside the case.
 6. **A case opens where its work is.** From **Deal Pipeline**, click a sanctioned deal: the case opens
-   on its active stage (e.g. *Documentation & release*), not on a generic workspace, and **Back**
-   returns to the pipeline. Close it with **×** in the sidebar; it is then listed under *Recent*.
+   on its active stage (e.g. *Documentation & release*, on the CAD Checklist or the screen its next action
+   names), not on a generic workspace, and **Back** returns to the pipeline. Close it with **×** in the
+   screens panel's *Case* section; it is then listed under *Recent*.
 
 *Verified, read-only, by* `node frontend/e2e/case_nav.mjs` (every stage status, pill, readiness row and
 next action against the suite's own re-derivation from the records, per persona), `node frontend/e2e/ui_chains.mjs --nav=case`
@@ -135,14 +144,14 @@ and `node frontend/e2e/case_header.mjs --nav=case,modules`.
 
 ## The 10 client capabilities
 
-Each capability below gives the **screen path** (left-nav *Section → Item*), **what to click**,
+Each capability below gives the **screen path** (*Workbench → Tab*, under **All screens** or ⌘K), **what to click**,
 **what the client sees**, and **what seeded data backs it**.
 
 ---
 
 ### 1. Customer Onboarding & Auto Data Fetch
 
-- **Screen:** *Counterparties → Counterparties* (then *Counterparties → Borrower Groups*).
+- **Screen:** *Counterparty & Group 360 → Counterparties* (then *→ Borrower Groups*).
 - **Click:** Open the counterparties list; pick **Showcase-1**. Show the KYC status, CDD tier and
   dispositioned screening hits. Then open the **Auto Data Fetch** panel on the obligor and show
   the **credit-bureau** and **CRM** cards.
@@ -156,8 +165,9 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 2. Configurable Workflow & Delegation
 
-- **Screen:** *Overview → My Workspace* (Role Dashboard), plus *Reports & Operations → Workflow
-  Tracker* and *Turnaround (TAT) Reports*, and *Administration → Master Data*.
+- **Screen:** *My Workspace → My Workspace* (Role Dashboard), plus *Pipeline & RM Book → Workflow & SLA*
+  (the Workflow Tracker), *Portfolio Analytics & MIS → Turnaround (TAT) Reports*, and *Credit Policy & Rules
+  Studio → Master Data*.
 - **Click:** Log in as **rm.user** (then **analyst.user**) and open **My Workspace** → *My Tasks*.
   Then open *Master Data* and filter to **ASSIGNMENT_POOL** and **OOO_CALENDAR** to show routing
   is **config-as-data**, not code.
@@ -172,7 +182,7 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 3. Intelligent Document Capture
 
-- **Screen:** *Credit Analysis → Document Intelligence*.
+- **Screen:** *Evidence & Financials → Document Intelligence*.
 - **Click:** Select **Showcase-1** (or -2/-3). Show the **extraction** with suggested fields, per-field
   **confidence** and the page or line each was read from, then the flow badge: **PARSER EXTRACTS →
   HUMAN CONFIRMS** on the shipped no-model default, **MODEL-ENHANCED EXTRACTION** when a provider
@@ -186,7 +196,7 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 4. Integration Hub
 
-- **Screen:** *Reports & Operations → Downstream Exports* (outbound) and the *Auto Data Fetch*
+- **Screen:** *Portfolio Analytics & MIS → Downstream Exports* (outbound) and the *Auto Data Fetch*
   panel from capability 1 (inbound).
 - **Click:** Open **Downstream Exports** and show the batches for **ERM**, **Finance-GL**, **CPR**
   and **CRILC**. Re-run one to show it returns the **same batch** (idempotent per as-of day).
@@ -198,7 +208,7 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 5. AI-Powered Financial Spreading
 
-- **Screen:** *Credit Analysis → Financial Spreading* (and *Credit Analysis → Account Statement Review*).
+- **Screen:** *Evidence & Financials → Financial Spreading* (and *→ Account Statement Review*).
 - **Click:** Open **Financial Spreading** for **Showcase-1**; show the two-period **IND_AS / INR**
   spread with **cell-level provenance** (source document / page) and the engine-computed
   **ratios and trends**. Then open **Account Statement Review** to show the account-conduct review.
@@ -211,8 +221,8 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 6. Security / Compliance / Audit
 
-- **Screen:** *Administration → Audit Trail*, *Administration → AI Governance*, and
-  *Credit Decision → Conflict of Interest*.
+- **Screen:** *Audit & Data Protection → Audit Trail*, *AI Governance & Telemetry → AI Governance*, and
+  *Decision & Committee → Conflict of Interest*.
 - **Click:** In **Audit Trail**, filter by **actorType = AI**, then **HUMAN**, then **SYSTEM**.
   In **AI Governance**, show the capability toggles. In **Conflict of Interest**, show the
   attestation on **Showcase-1**.
@@ -225,8 +235,8 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 7. GenAI Borrower Summarization
 
-- **Screen:** *Credit Decision → Proposal Commentary* and *→ Credit Proposal*; *Monitoring →
-  Global Cash-flow*; *Counterparties → Borrower Groups* → group decisioning.
+- **Screen:** *CAM Authoring Studio → Proposal Commentary* and *→ Credit Proposal*; *Counterparty & Group
+  360 → Global Cash-flow* and *→ Borrower Groups* → group decisioning.
 - **Click:** Open **AI Commentary** for **Showcase-1** and show the drafted *financial commentary*
   section with the **AI drafts → human reviews/confirms** gate. Open **Credit Proposal** to show
   the generated proposal. Then open **Global Cash-flow** for the borrower group and the
@@ -241,7 +251,7 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 8. Explainable AI
 
-- **Screen:** *Credit Analysis → Risk Lab* (the signature screen).
+- **Screen:** *Risk, Rating & Pricing → Risk Lab* (the signature screen).
 - **Click:** Open **Risk Lab** for **Showcase-1**. Show the **GovSplit**: on the left the AI
   **ADVISORY** statistical **RAG band** with its factor **breakdown**; on the right the
   **AUTHORITATIVE grade** carrying the green **● UNCHANGED** tag. Run/inspect the **macro-impact**
@@ -255,9 +265,10 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 9. Approver Decision Cockpit
 
-- **Screen:** *Credit Decision* (Committee Room, CAM Annexures, Notings), *Credit Analysis* (Risk Notes),
-  *Documentation & Disbursement* (CAD Checklist, Security Perfection (MOE), Disbursement & CPs) and
-  *Monitoring* (Deferrals & Conditions (MER), Visits & Monitoring Reports, Escrow Monitoring, Exceptions & Reminders).
+- **Screen:** *Decision & Committee* (Committee Room, Notings), *CAM Authoring Studio* (CAM Annexures),
+  *Risk, Rating & Pricing* (Risk Notes), *Docs, CAD & Release* (CAD Checklist, Security Perfection (MOE),
+  Disbursement & CPs), *Covenants & Monitoring* (Deferrals & Conditions (MER), Visits & Monitoring Reports,
+  Escrow Monitoring, Exceptions & Reminders) and *Pipeline & RM Book* (Supply-Chain Finance, In-Principle Notes).
 - **Click:** Walk the approver's world:
   - *Deal Pipeline* / *Committee Room* — the **DECISIONED** cohort shows a mix of APPROVE / CONDITIONAL /
     REFER / DECLINE outcomes with named-human decisions. A committee tier takes **two distinct
@@ -281,8 +292,8 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ### 10. Demo-Ready Data
 
-- **Screen:** *Overview → Portfolio Dashboard*, *Reports & Operations → Portfolio MIS* and
-  *Monitoring → Customer-360*.
+- **Screen:** *Portfolio Analytics & MIS → Portfolio Dashboard* and *→ Portfolio MIS*, and
+  *Counterparty & Group 360 → Customer-360*.
 - **Click:** Open the **Portfolio Dashboard** and **MIS** to show the aggregate book; open
   **Customer-360** for **Showcase-1** to show one obligor's full 360 (exposure, rating, artifacts).
 - **Client sees:** A believable, fully-populated India wholesale book — 100+ obligors across every

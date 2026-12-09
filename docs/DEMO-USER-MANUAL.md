@@ -17,6 +17,12 @@ The same manual works in two places:
 Every step was checked by running it, in both places: `docs/demo-case/manual_walkthrough.mjs` walks this
 manual through the real UI (§9).
 
+> **Navigation changed on 2026-12-09** (the consolidated workbenches, `docs/WORKBENCH-IA-PLAN.md`). The steps
+> below name where each screen is now: a workbench and its tab, the stage tabs, and the stage summary line where the
+> stage pages used to be. The offline copy and `manual_walkthrough.mjs` date from 2026-12-01 and have not been
+> re-run since. The offline copy still shows the earlier menu groups and stage pages, and the walkthrough still
+> expects a new deal to open on the old stage page. The actions and the figures are unchanged.
+
 ---
 
 ## 0. Before you start
@@ -50,25 +56,29 @@ python3 scripts/seed_demo_data.py`.
 The platform ships with **stub AI** (model provider `none`): every AI-assisted step runs its built-in,
 deterministic path (a parser, a template, a rules engine) and the screen labels it as such — for example
 **PARSER · DETERMINISTIC** or **TEMPLATE RENDERS**. To use a live model on the live stack, sign in as
-`demo.user` and set the provider under **All screens → Administration → LLM Configuration**. The steps are
-the same; the drafted text and the extracted values then come from the model. The figures of record
-(spread, ratios, grade, price, capital, ECL) do not change, because no model is ever in the figure path.
+`demo.user` and set the provider on **LLM Configuration**: press ⌘K and pick *AI Governance & Telemetry › LLM
+Configuration*, or open **All screens → Administration → AI Governance & Telemetry** and use the **LLM
+Configuration** link in its header. The steps are the same; the drafted text and the extracted values then come
+from the model. The figures of record (spread, ratios, grade, price, capital, ECL) do not change, because no model
+is ever in the figure path.
 
 ### 0.4 Signing in and getting around
 
 - **Sign in:** pick the persona in the list; the demo password `Helix@2026` is filled in. To change person,
   open your account menu (your initials, top right) → **Logout**, and sign in again. Each step names its persona.
-- **The rail (left edge):** **+ New deal**, **My Workspace**, **Quick access** (your daily screens) and, at the
-  foot, **All screens** — it opens a panel with the **Case** you have open (its five stages) and every screen by
-  group; the pin keeps that panel open. People who do not work deals (compliance, portfolio) see the screens by
-  module; **By case / By module** is in the account menu.
+- **The rail (left edge):** **+ New deal**, **My Workspace**, **Quick access** (the workbenches of your daily
+  screens) and, at the foot, **All screens** — it opens a panel with the **Case** you have open (its five stages) and
+  every workbench, by tier; the pin keeps that panel open. A workbench groups related screens as tabs; **By module**
+  they are a strip above the page, and ⌘K finds any tab by its screen's name. People who do not work deals
+  (compliance, portfolio) see the screens by module; **By case / By module** is in the account menu.
 - **The top bar:** search (⌘K), the **DEMO** pill (click it for the demo notice; on this stack it also reads
   *No token required*), **Credit Intel**, the bell and your account menu.
 - **A case** has five stages — *Request & structure · Evidence & appraisal · Review & sanction ·
   Documentation & release · Monitoring*, shown as the stepper under the borrower's name; the stage's screens
-  are the tabs beside the page title. The **Next on this case** callout tells you what the case needs next and
-  opens the screen for it. Each stage page is four figures, one status line with the case-readiness ticks, and
-  **Show the full … record** for everything else.
+  are the tabs beside the page title, grouped by workbench, the rest under **More**. The **Next on this case**
+  callout tells you what the case needs next and opens the screen for it. Above the page title, the stage summary
+  line gives the stage's status and the case-readiness ticks; **Stage summary** opens its four figures and the full
+  record. **Deal file**, **Workflow & SLA** and **Notings** are links beside the borrower's name on every stage.
 - **Segregation of duties is real:** where a step needs a different person, the button is disabled for
   the first person and says why. That is the point of switching personas.
 
@@ -77,7 +87,7 @@ the same; the drafted text and the extracted values then come from the model. Th
 ## 1. Onboarding
 
 ### Step 1 — Onboard the borrower · `rm.user`
-1. **Quick access → Counterparties**, then **+ New counterparty**.
+1. **Quick access → Counterparty & Group 360** (it opens on **Counterparties**), then **+ New counterparty**.
 2. Under *Autofill from a document*, **Choose documents** → `02_Certificate_of_Incorporation_and_KYC.pdf`.
    - Expect: the **legal name** (Kestrel Auto Forgings Pvt Ltd) and **CIN** (`U29300MH2011PTC219877`) fill
      in from the document — PARSER EXTRACTS → HUMAN CONFIRMS; nothing is saved yet.
@@ -94,7 +104,8 @@ the same; the drafted text and the extracted values then come from the model. Th
    - Expect: *Borrower profile saved*; **Constitution ✓** and **Compliance ✓**.
 
 ### Step 3 — Due diligence: screening and KYC sign-off · `compliance.officer`
-1. **Quick access → Counterparties**, pick Kestrel in the *Counterparty* picker.
+1. **Quick access → Counterparty & Group 360** (it opens on **Counterparties**), pick Kestrel in the *Counterparty*
+   picker.
 2. **Run screening.** Expect one **LOW** advisory hit (self-screening on the borrower's own name); LOW does
    not block sign-off.
 3. Back on **KYC & CDD**, click **Sign off CDD / Verify KYC** → **Sign off**.
@@ -108,8 +119,9 @@ the same; the drafted text and the extracted values then come from the model. Th
 2. **Counterparty** Kestrel Auto Forgings · **Facility type** Term loan · **Facility amount** 1500000000 ·
    **Currency** Indian Rupee · **Tenor (months)** 84 · **Collateral type** Property · **Collateral value**
    2250000000 · **Purpose** Term loan / capex. Click **Create & open**.
-   - Expect: the deal opens **as a case** at **Evidence & appraisal** (Request & structure is already DONE:
-     the facility and the collateral are captured). **Next action:** *Attach the financial documents*.
+   - Expect: the deal opens **as a case** at **Evidence & appraisal**, on its **Document Intelligence** tab
+     (Request & structure is already DONE: the facility and the collateral are captured). **Next action:**
+     *Attach the financial documents*.
 
 ## 3. Evidence & appraisal
 
@@ -138,35 +150,38 @@ the same; the drafted text and the extracted values then come from the model. Th
      interest cover 5.0x**.
 
 ### Step 8 — Rate the deal · `analyst.user`
-1. Open the case → tab **Deal Workspace** → the **Rating** section → **Rate**.
+1. Open the case → **Deal file** (a link beside the borrower's name; the page is titled Deal Workspace) → the
+   **Rating** section → **Rate**.
    - Expect: *Rating produced* — proposed grade **AA**, **PD 0.05%**, LGD 15%, EAD ₹150 Cr (a deterministic
      scorecard; no model).
 
 ### Step 9 — Confirm the rating and compute capital · `credit.officer`
-1. **Deal Workspace → Rating → Confirm rating → Confirm rating.** Expect *Rating confirmed*: AA is the grade
+1. **Deal file → Rating → Confirm rating → Confirm rating.** Expect *Rating confirmed*: AA is the grade
    of record.
 2. **Capital → Compute capital.** Expect *Capital computed*.
 
 ### Step 10 — Price the deal · `rm.user`
-1. **Deal Workspace → Pricing → Compute price.**
+1. **Deal file → Pricing → Compute price.**
    - Expect: *Pricing computed* — recommended rate **8.61%**, **RAROC 15.0%** at the 15% hurdle. (Pricing Lab
      can now goal-seek a higher RAROC; the price of record stays **PRESERVED**.)
 
 ## 4. Review & sanction
 
 ### Step 11 — Extract the covenants from the term sheet · `credit.officer`
-1. Open the case → **Monitoring** stage → **Covenants** (covenants are set before sanction and tested after).
+1. Open the case → the **Monitoring** stage, which opens on **Covenants** (covenants are set before sanction and
+   tested after).
 2. Paste `paste/covenants.txt` into **Covenant clauses (free text from the CP)** → **Extract covenants**.
    - Expect four candidates: **DSCR ≥ 1.30 · net leverage ≤ 3.0 · current ratio ≥ 1.25 · interest cover ≥ 3.0**.
 3. **Confirm…** each → **Confirm covenant**. Each becomes a covenant of record.
 
 ### Step 12 — Route for approval · `credit.ops`
-1. Open the case → **Deal Workspace → Approval → Route for approval → Route for approval.**
+1. Open the case → **Deal file → Approval → Route for approval → Route for approval.**
    - Expect: routed to the **BOARD COMMITTEE**, a committee with a **quorum of 2**: ₹150 Cr is above the
      ₹100 Cr credit-committee ceiling. The person who routed it (credit.ops) cannot vote.
 
 ### Step 13 — Committee: first vote · `cro`
-1. Open the case → **Review & sanction → Committee Room** → **Approve with conditions**.
+1. Open the case → **Review & sanction** (it opens on the Decision Cockpit) → tab **Committee Room** → **Approve
+   with conditions**.
 2. **Rationale:** *Strong coverage (DSCR 4.57x) and low leverage; secured on the Chakan plant.*
    **Conditions** (one per line): *First pari passu charge on the Chakan plant* · *DSCR to be maintained at
    or above 1.30x*. Click **Cast vote: Approve with conditions**.
@@ -180,9 +195,9 @@ the same; the drafted text and the extracted values then come from the model. Th
 ## 5. Documentation & release
 
 ### Step 15 — Draft the sanction letter · `credit.officer`
-1. Open the case → **Documentation & release → Document Generation** → **Template** SANCTION_LETTER →
-   **Generate draft**. Expect a draft rendered from the template and the T&C library (TEMPLATE RENDERS → HUMAN
-   CONFIRMS; no model).
+1. Open the case → **Documentation & release** (it opens on the CAD Checklist) → tab **Document Generation** →
+   **Template** SANCTION_LETTER → **Generate draft**. Expect a draft rendered from the template and the T&C library
+   (TEMPLATE RENDERS → HUMAN CONFIRMS; no model).
 
 ### Step 16 — Confirm and lock the sanction letter · `cad.maker`
 1. **Document Generation** → select the sanction letter → **Confirm…** → **Confirm and lock**.
@@ -199,7 +214,8 @@ the same; the drafted text and the extracted values then come from the model. Th
 ### Step 18 — Complete CAD and release the limit · `demo.user`
 1. **CAD Checklist → Complete checklist → Complete checklist.** Expect *Checklist completed* (a second CAD
    officer; `demo.user` holds CAD_OPS for the demo).
-2. **Limits → Build tree → Build tree.** Expect the limit tree built from the deal's facilities.
+2. Tab **Limits tree** (the Limits screen) **→ Build tree → Build tree.** Expect the limit tree built from the deal's
+   facilities.
 3. **CAD Checklist → Trigger limit release…** — tick *Processing fee amortised*, *Lien marked*, *Cash margin
    captured*, add a comment → **Trigger limit release**.
 4. **Build monitoring register.** Expect the deferred documents and renewals (insurance, valuation, annual
@@ -233,9 +249,10 @@ the same; the drafted text and the extracted values then come from the model. Th
 ## 7. Close
 
 ### Step 23 — The audit trail · `compliance.officer`
-1. **Quick access → Audit Trail** (tab **All services**). Type the deal's reference (`HLX-2026-…`, in the case
-   head) into **Counterparty / text** → **Apply filters**. Expect every act on the case, across the services,
-   each stamped **HUMAN**, **AI** or **SYSTEM** with the person's name — from the onboarding to the release.
+1. **Quick access → Audit & Data Protection** (it opens on **Audit Trail**; tab **All services**). Type the deal's
+   reference (`HLX-2026-…`, in the case head) into **Counterparty / text** → **Apply filters**. Expect every act on
+   the case, across the services, each stamped **HUMAN**, **AI** or **SYSTEM** with the person's name — from the
+   onboarding to the release.
 
 ### Then explore
 Sign in as `demo.user` and open anything: **Deal Pipeline**, **Portfolio Dashboard**, **Portfolio MIS**,
@@ -279,7 +296,7 @@ Only the deal's own RM may withdraw it. That is the borrower's **Owning RM** on 
 ## 9. How this manual is verified
 
 `docs/demo-case/manual_walkthrough.mjs` signs in as each persona and clicks through steps 1–23 exactly as
-written, checking every "Expect". Run it against the live stack (it creates the case) or against the
+written, checking every "Expect". It was written for the navigation before 2026-12-09 (see the note at the top). Run it against the live stack (it creates the case) or against the
 offline copy (it writes nothing):
 
 ```bash
