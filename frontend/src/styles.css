@@ -3097,3 +3097,6 @@ body { background: var(--surface-soft); }
 .redline-ins { background: var(--human-soft); text-decoration: none; border-bottom: 1px solid var(--human); }
 .redline-del { color: var(--muted); text-decoration: line-through; }
 .doc-viewer { width: 100%; min-height: 520px; border: 1px solid var(--line, #d9dde3); border-radius: 6px; }
+
+/* The page area while a page's chunk loads (App.tsx PageLoading): holds the page's place, says nothing. */
+.page-loading { min-height: 60vh; }

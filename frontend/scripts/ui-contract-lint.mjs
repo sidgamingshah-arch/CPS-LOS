@@ -263,6 +263,8 @@ function routedFiles() {
   const s = fs.readFileSync(app, "utf8");
   const imports = new Map();
   for (const m of s.matchAll(/import\s+(\w+)\s+from\s+"\.\/pages\/(\w+)"/g)) imports.set(m[1], `src/pages/${m[2]}.tsx`);
+  // A page loaded on first use: `const X = lazy(() => import("./pages/Y"))` (App.tsx, plan wave W0).
+  for (const m of s.matchAll(/const\s+(\w+)\s*=\s*(?:React\.)?lazy\(\s*\(\)\s*=>\s*import\(\s*"\.\/pages\/(\w+)"\s*\)\s*\)/g)) imports.set(m[1], `src/pages/${m[2]}.tsx`);
   const out = new Set();
   const block = /const ROUTES\b[\s\S]*?=\s*\{\s*\n([\s\S]*?)\n\};/.exec(s);
   if (block) for (const m of block[1].matchAll(/<(\w+)\b/g)) if (imports.has(m[1])) out.add(imports.get(m[1]));

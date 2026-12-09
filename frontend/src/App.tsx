@@ -1,6 +1,6 @@
 import { loadNomenclature, term, useNomenclature } from "./nomenclature";
 import { prefetchFieldPolicies, refreshFieldPolicies } from "./field-policy";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AppContext, canOpen, cannotOpenReason, buildHash, parseHash, isFilterShaped,
   type AppCtx, type NavOpts, type NotifyKind,
@@ -22,97 +22,104 @@ import {
 import { useCaseState } from "./case-state";
 import { CaseFrameContext, type CaseFrameValue } from "./case-frame-context";
 import { CaseFrame, CaseNavSection } from "./case-frame";
-import StageHub from "./pages/StageHub";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
 import Login from "./pages/Login";
-import Dashboard from "./pages/Dashboard";
 import RoleDashboard from "./pages/RoleDashboard";
-import RulePacks from "./pages/RulePacks";
-import CalibrationPreview from "./pages/CalibrationPreview";
-import Governance from "./pages/Governance";
-import Disbursement from "./pages/Disbursement";
-import Counterparties from "./pages/Counterparties";
-import Deals from "./pages/Deals";
-import DealWorkspace from "./pages/DealWorkspace";
-import DecisionCockpit from "./pages/DecisionCockpit";
-import AuditLog from "./pages/AuditLog";
-import Copilot from "./pages/Copilot";
-import Mis from "./pages/Mis";
-import Customer360 from "./pages/Customer360";
-import Exposures from "./pages/Exposures";
-import Cad from "./pages/Cad";
-import Perfection from "./pages/Perfection";
-import Monitoring from "./pages/Monitoring";
-import MonitoringArtifacts from "./pages/MonitoringArtifacts";
-import Escrow from "./pages/Escrow";
-import GlobalCashflow from "./pages/GlobalCashflow";
-import Exceptions from "./pages/Exceptions";
-import Srm from "./pages/Srm";
-import Limits from "./pages/Limits";
-import Masters from "./pages/Masters";
-import MemoTemplates from "./pages/MemoTemplates";
-import PolicyLibrary from "./pages/PolicyLibrary";
-import DataProtection from "./pages/DataProtection";
-import DecisionMemory from "./pages/DecisionMemory";
-import CompanyIntel from "./pages/CompanyIntel";
-import Opportunities from "./pages/Opportunities";
-import DataConnectors from "./pages/DataConnectors";
-import ThirdPartyReports from "./pages/ThirdPartyReports";
-import BorrowerProfilePolicy from "./pages/BorrowerProfilePolicy";
-import LlmConfig from "./pages/LlmConfig";
-import LlmUsage from "./pages/LlmUsage";
-import Structuring from "./pages/Structuring";
-import Scf from "./pages/Scf";
-import Syndication from "./pages/Syndication";
-import SyndicationIm from "./pages/SyndicationIm";
 import Portal from "./pages/Portal";
-import DocIntel from "./pages/DocIntel";
-import RiskLab from "./pages/RiskLab";
-import RiskNotes from "./pages/RiskNotes";
-import CreditProposal from "./pages/CreditProposal";
-import DocCompare from "./pages/DocCompare";
-import ApprovalRules from "./pages/ApprovalRules";
-import DocGen from "./pages/DocGen";
-import Execution from "./pages/Execution";
-import Commentary from "./pages/Commentary";
-import Covenants from "./pages/Covenants";
-import PricingLab from "./pages/PricingLab";
-import RarocCase from "./pages/RarocCase";
-import Spreading from "./pages/Spreading";
-import Exports from "./pages/Exports";
-import IntegrationHub from "./pages/IntegrationHub";
-import Groups from "./pages/Groups";
-import Cpt from "./pages/Cpt";
-import WorkflowTracker from "./pages/WorkflowTracker";
-import Casework from "./pages/Casework";
-import TatReports from "./pages/TatReports";
-import ReportBuilder from "./pages/ReportBuilder";
-import RatingTransitions from "./pages/RatingTransitions";
-import RarocRollup from "./pages/RarocRollup";
-import CompanyRating from "./pages/CompanyRating";
-import ModelBuilder from "./pages/ModelBuilder";
-import FormulaBuilder from "./pages/FormulaBuilder";
-import Projections from "./pages/Projections";
-import Assessment from "./pages/Assessment";
-import Committee from "./pages/Committee";
-import Coi from "./pages/Coi";
-import DrawingPower from "./pages/DrawingPower";
-import Notifications from "./pages/Notifications";
-import Notings from "./pages/Notings";
-import Annexures from "./pages/Annexures";
-import IpNotes from "./pages/IpNotes";
-import BankingAsr from "./pages/BankingAsr";
 import PostureChip from "./pages/PostureChip";
-import SourceFeeds from "./pages/SourceFeeds";
-import IcrCountryReview from "./pages/IcrCountryReview";
 import NotificationBell from "./notification-center";
 import { ShellIcon } from "./shell-icons";
 import { prefetchAllCodes } from "./code-values";
-import RatingQuestionnaire from "./pages/RatingQuestionnaire";
-import CollateralJourney from "./pages/CollateralJourney";
-import DocVersions from "./pages/DocVersions";
-import RatingModifiers from "./pages/RatingModifiers";
+
+/*
+ * Pages load on first use (docs/WORKBENCH-IA-PLAN.md wave W0). Every page below is its own chunk, fetched the
+ * first time its route renders, behind the ONE Suspense boundary around the page area (renderView). The shell
+ * stays in the entry chunk: Login, My Workspace (RoleDashboard, the landing), the counterparty portal, the case
+ * frame, the rail and screens panel, the palette, the notification bell and the Credit Intel dock.
+ */
+const StageHub = lazy(() => import("./pages/StageHub"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const RulePacks = lazy(() => import("./pages/RulePacks"));
+const CalibrationPreview = lazy(() => import("./pages/CalibrationPreview"));
+const Governance = lazy(() => import("./pages/Governance"));
+const Disbursement = lazy(() => import("./pages/Disbursement"));
+const Counterparties = lazy(() => import("./pages/Counterparties"));
+const Deals = lazy(() => import("./pages/Deals"));
+const DealWorkspace = lazy(() => import("./pages/DealWorkspace"));
+const DecisionCockpit = lazy(() => import("./pages/DecisionCockpit"));
+const AuditLog = lazy(() => import("./pages/AuditLog"));
+const Copilot = lazy(() => import("./pages/Copilot"));
+const Mis = lazy(() => import("./pages/Mis"));
+const Customer360 = lazy(() => import("./pages/Customer360"));
+const Exposures = lazy(() => import("./pages/Exposures"));
+const Cad = lazy(() => import("./pages/Cad"));
+const Perfection = lazy(() => import("./pages/Perfection"));
+const Monitoring = lazy(() => import("./pages/Monitoring"));
+const MonitoringArtifacts = lazy(() => import("./pages/MonitoringArtifacts"));
+const Escrow = lazy(() => import("./pages/Escrow"));
+const GlobalCashflow = lazy(() => import("./pages/GlobalCashflow"));
+const Exceptions = lazy(() => import("./pages/Exceptions"));
+const Srm = lazy(() => import("./pages/Srm"));
+const Limits = lazy(() => import("./pages/Limits"));
+const Masters = lazy(() => import("./pages/Masters"));
+const MemoTemplates = lazy(() => import("./pages/MemoTemplates"));
+const PolicyLibrary = lazy(() => import("./pages/PolicyLibrary"));
+const DataProtection = lazy(() => import("./pages/DataProtection"));
+const DecisionMemory = lazy(() => import("./pages/DecisionMemory"));
+const CompanyIntel = lazy(() => import("./pages/CompanyIntel"));
+const Opportunities = lazy(() => import("./pages/Opportunities"));
+const DataConnectors = lazy(() => import("./pages/DataConnectors"));
+const ThirdPartyReports = lazy(() => import("./pages/ThirdPartyReports"));
+const BorrowerProfilePolicy = lazy(() => import("./pages/BorrowerProfilePolicy"));
+const LlmConfig = lazy(() => import("./pages/LlmConfig"));
+const LlmUsage = lazy(() => import("./pages/LlmUsage"));
+const Structuring = lazy(() => import("./pages/Structuring"));
+const Scf = lazy(() => import("./pages/Scf"));
+const Syndication = lazy(() => import("./pages/Syndication"));
+const SyndicationIm = lazy(() => import("./pages/SyndicationIm"));
+const DocIntel = lazy(() => import("./pages/DocIntel"));
+const RiskLab = lazy(() => import("./pages/RiskLab"));
+const RiskNotes = lazy(() => import("./pages/RiskNotes"));
+const CreditProposal = lazy(() => import("./pages/CreditProposal"));
+const DocCompare = lazy(() => import("./pages/DocCompare"));
+const ApprovalRules = lazy(() => import("./pages/ApprovalRules"));
+const DocGen = lazy(() => import("./pages/DocGen"));
+const Execution = lazy(() => import("./pages/Execution"));
+const Commentary = lazy(() => import("./pages/Commentary"));
+const Covenants = lazy(() => import("./pages/Covenants"));
+const PricingLab = lazy(() => import("./pages/PricingLab"));
+const RarocCase = lazy(() => import("./pages/RarocCase"));
+const Spreading = lazy(() => import("./pages/Spreading"));
+const Exports = lazy(() => import("./pages/Exports"));
+const IntegrationHub = lazy(() => import("./pages/IntegrationHub"));
+const Groups = lazy(() => import("./pages/Groups"));
+const Cpt = lazy(() => import("./pages/Cpt"));
+const WorkflowTracker = lazy(() => import("./pages/WorkflowTracker"));
+const Casework = lazy(() => import("./pages/Casework"));
+const TatReports = lazy(() => import("./pages/TatReports"));
+const ReportBuilder = lazy(() => import("./pages/ReportBuilder"));
+const RatingTransitions = lazy(() => import("./pages/RatingTransitions"));
+const RarocRollup = lazy(() => import("./pages/RarocRollup"));
+const CompanyRating = lazy(() => import("./pages/CompanyRating"));
+const ModelBuilder = lazy(() => import("./pages/ModelBuilder"));
+const FormulaBuilder = lazy(() => import("./pages/FormulaBuilder"));
+const Projections = lazy(() => import("./pages/Projections"));
+const Assessment = lazy(() => import("./pages/Assessment"));
+const Committee = lazy(() => import("./pages/Committee"));
+const Coi = lazy(() => import("./pages/Coi"));
+const DrawingPower = lazy(() => import("./pages/DrawingPower"));
+const Notifications = lazy(() => import("./pages/Notifications"));
+const Notings = lazy(() => import("./pages/Notings"));
+const Annexures = lazy(() => import("./pages/Annexures"));
+const IpNotes = lazy(() => import("./pages/IpNotes"));
+const BankingAsr = lazy(() => import("./pages/BankingAsr"));
+const SourceFeeds = lazy(() => import("./pages/SourceFeeds"));
+const IcrCountryReview = lazy(() => import("./pages/IcrCountryReview"));
+const RatingQuestionnaire = lazy(() => import("./pages/RatingQuestionnaire"));
+const CollateralJourney = lazy(() => import("./pages/CollateralJourney"));
+const DocVersions = lazy(() => import("./pages/DocVersions"));
+const RatingModifiers = lazy(() => import("./pages/RatingModifiers"));
 
 /**
  * The shell. Navigation, the breadcrumb, the command palette and every page title are derived from
@@ -215,6 +222,9 @@ const ROUTES: Record<string, () => React.ReactElement> = {
   "stage-release": () => <StageHub stage="release" />,
   "stage-monitoring": () => <StageHub stage="monitoring" />,
 };
+
+/** The page area while a page's chunk loads: an empty, busy block that holds the page's place (no text). */
+const PageLoading = () => <div className="page-loading" aria-busy="true" />;
 
 /** The command palette's screen list, derived from the registry (nav screens only). */
 const PALETTE_SCREENS = SCREENS.filter((s) => s.nav).map((s) => ({ section: s.group, key: s.key, label: s.label }));
@@ -1069,11 +1079,14 @@ function InternalApp() {
   /**
    * The frame wrapper is ALWAYS mounted (contract §2.7): CaseFrame returns [frame head | null, page], so
    * the page keeps one tree position and turning the frame on or off never remounts it. Unframed, the
-   * wrapper adds no DOM node — module mode renders exactly as before.
+   * wrapper adds no DOM node — module mode renders exactly as before. The ONE Suspense boundary holds the page
+   * area while a page's chunk loads; the frame head stays painted above it.
    */
   const renderView = () => (
     <CaseFrameContext.Provider value={frameValue}>
-      <CaseFrame>{renderPage()}</CaseFrame>
+      <CaseFrame>
+        <Suspense fallback={<PageLoading />}>{renderPage()}</Suspense>
+      </CaseFrame>
     </CaseFrameContext.Provider>
   );
 
