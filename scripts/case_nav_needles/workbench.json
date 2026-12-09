@@ -17,7 +17,7 @@
     ["workbench-tabs.tsx", "<nav className=\"wb-tabs\" data-workbench={wb.key} aria-label={`${name} screens`}>", "the module-mode workbench tab strip"],
     ["workbench-tabs.tsx", "{term(workbenchTabLabel(t))}", "tab labels go through the nomenclature"],
     ["workbench-tabs.tsx", "href={buildHash(t.key, ctx.ref, { cp })}", "a tab carries the active deal and counterparty like a sidebar link"],
-    ["App.tsx", "const showWorkbenchTabs = navMode !== \"case\" && !framed && !!currentWb;", "the strip shows in module navigation only, never in a case frame"],
+    ["App.tsx", "const showWorkbenchTabs = !framed && !!currentWb;", "the strip shows on every screen the case frame does not frame (module mode, and case mode outside a framed case: Administration, the book), never inside a case frame"],
     ["App.tsx", "{showWorkbenchTabs ? <WorkbenchTabs view={view} /> : null}", "...in a slot of its own beside the always-mounted frame wrapper (the page never remounts)"],
     ["App.tsx", "<Suspense key={view} fallback={<PageLoading />}>{renderPage()}</Suspense>", "one Suspense boundary around the page area, keyed by the view (a page whose chunk has not arrived shows the placeholder, never the previous page under the new title)"],
     ["App.tsx", "const PageLoading = () => <div className=\"page-loading\" aria-busy=\"true\" />;", "...whose fallback holds the page's place and says nothing"],

@@ -31,9 +31,9 @@ tab, see below), and W0 shipped first.
   It is offered only from 1280 px, when the page area holds two 520 px panes, and when the reader can open a tab on
   the other side. The second pane's tab is never in the URL (W4).
 - **The workbench strip is hidden for a lone tab.** It renders only when the reader can open two or more of the
-  workbench's tabs, and only in module navigation. In case navigation the case frame's stage tabs take its place,
-  so an unframed screen there (an Administration screen, or a stage screen with no deal open) has no tab row; the
-  palette reaches the workbench's other tabs (the screens panel opens its last-used or first tab only).
+  workbench's tabs, on any screen the case frame does not frame — module navigation, and case navigation outside a
+  framed case (an Administration screen, a book screen, a stage screen with no deal open). On a framed screen the
+  case frame's stage tabs take its place.
 - **The page Suspense is keyed by view, and page chunks are warmed while the browser is idle.** A page whose chunk has
   not arrived shows an empty placeholder, never the previous page under the new title. After sign-in every page
   chunk is fetched in idle time, except under Save-Data.

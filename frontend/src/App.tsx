@@ -240,6 +240,9 @@ let pagesWarmed = false;
 function warmPageChunks() {
   if (pagesWarmed) return;
   pagesWarmed = true;
+  // The dev server serves pages unbundled: warming every page there means thousands of module requests per load.
+  // Production builds (one chunk per page) are what warming is for.
+  if (import.meta.env.DEV) return;
   const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection;
   if (conn?.saveData) return;
   const queue = Object.values(PAGE_CHUNKS);
@@ -1243,7 +1246,7 @@ function InternalApp() {
    * the routed page, which keeps its tree position — so side by side on or off never remounts it; on any other
    * screen it renders the page exactly as before.
    */
-  const showWorkbenchTabs = navMode !== "case" && !framed && !!currentWb;
+  const showWorkbenchTabs = !framed && !!currentWb;
   const renderView = () => (
     <CaseFrameContext.Provider value={frameValue}>
       {showWorkbenchTabs ? <WorkbenchTabs view={view} /> : null}

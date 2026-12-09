@@ -57,8 +57,8 @@ The platform ships with **stub AI** (model provider `none`): every AI-assisted s
 deterministic path (a parser, a template, a rules engine) and the screen labels it as such — for example
 **PARSER · DETERMINISTIC** or **TEMPLATE RENDERS**. To use a live model on the live stack, sign in as
 `demo.user` and set the provider on **LLM Configuration**: press ⌘K and pick *AI Governance & Telemetry › LLM
-Configuration*, or open **All screens → Administration → AI Governance & Telemetry** and use the **LLM
-Configuration** link in its header. The steps are the same; the drafted text and the extracted values then come
+Configuration*, or open **All screens → Administration → AI Governance & Telemetry** and pick the **LLM
+Configuration** tab. The steps are the same; the drafted text and the extracted values then come
 from the model. The figures of record (spread, ratios, grade, price, capital, ECL) do not change, because no model
 is ever in the figure path.
 
