@@ -1234,6 +1234,8 @@ tr.inline-panel-row > td { padding: 6px 6px 10px; }
   .nav .nav-item { min-height: 42px; }
   .topbar-actor select { min-height: 40px; }
   .notif-item { padding-top: 13px; padding-bottom: 13px; }
+  /* A row's own link in a data table ("Open", "View") is a tap target too (contract §14, sweep P6). */
+  .dt-table td a { display: inline-flex; align-items: center; min-height: 40px; }
 }
 
 /* ---- Phone (≤ 640px): tighter chrome, full-width search, stacked form rows ---- */
