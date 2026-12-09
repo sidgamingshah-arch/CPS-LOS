@@ -100,6 +100,8 @@ const NAVS = (opt("nav") || "modules").split(",").filter((x) => x === "case" || 
 const FOUNDATION_FILES = new Set(["src/ui.tsx", "src/App.tsx", "src/app-context.tsx", "src/screens.ts", "src/governed.tsx",
   "src/api.ts", "src/xai.tsx", "src/PeerBenchmark.tsx", "src/CommandPalette.tsx", "src/CopilotDock.tsx", "src/CopilotPanel.tsx",
   "src/notification-center.tsx", "src/pages/PostureChip.tsx", "src/role-scope.ts", "src/authz.ts", "src/main.tsx",
+  // the workbenches (the screens panel's index, the alias routes and the module-mode tab strip)
+  "src/workbenches.ts", "src/workbench-tabs.tsx",
   // the case navigator (foundation-owned)
   "src/case-stages.ts", "src/case-rules.ts", "src/case-state.ts", "src/case-next-action.tsx", "src/case-frame.tsx",
   "src/case-frame-context.ts", "src/case-header.ts", "src/pages/StageHub.tsx"]);
@@ -254,8 +256,11 @@ async function sidebarBaseline() {
       try {
         await login(page, persona, { nav: "modules" });
         await page.waitForTimeout(1200);
+        // The tree lists workbenches; each states the screens it reaches for this persona in data-tabs, so the
+        // persona's sidebar is compared screen by screen against the baseline, as before the tree was grouped.
         const got = await page.evaluate(() => ({
-          items: Array.from(document.querySelectorAll(".sidebar .nav-group a.nav-item[data-view]")).map((a) => a.getAttribute("data-view")),
+          items: Array.from(document.querySelectorAll(".sidebar .nav-group a.nav-item[data-view]"))
+            .flatMap((a) => (a.hasAttribute("data-tabs") ? (a.getAttribute("data-tabs") || "").split(/\s+/).filter(Boolean) : [a.getAttribute("data-view")])),
           landing: document.querySelector(".content")?.getAttribute("data-view"),
           roles: localStorage.getItem("helix.roles"),
         }));
@@ -322,9 +327,14 @@ for (const width of WIDTHS) {
     if (navMode === "case") await page.evaluate(() => { try { localStorage.setItem("helix.case.cards", "closed"); } catch { /* none */ } });
     // The viewer's workspace scope, as the shell itself states it: every nav screen the sidebar lists passes
     // canOpen (the module tree is rendered — collapsed — in case mode too); hubs are always openable.
+    // A workbench item (the tree, quick access) states the screens it reaches in data-tabs; Credit Intel is in no
+    // workbench, and the shell shows its launcher exactly when the viewer can open it (App.tsx, canOpen("copilot")).
     await page.waitForSelector(".sidebar a.nav-item[data-view]", { timeout: 15000 }).catch(() => {});
-    const scopeViews = new Set(await page.evaluate(() =>
-      Array.from(document.querySelectorAll(".sidebar a.nav-item[data-view]")).map((a) => a.getAttribute("data-view"))));
+    const scopeViews = new Set(await page.evaluate(() => [
+      ...Array.from(document.querySelectorAll(".sidebar a.nav-item[data-view]"))
+        .flatMap((a) => (a.hasAttribute("data-tabs") ? (a.getAttribute("data-tabs") || "").split(/\s+/).filter(Boolean) : [a.getAttribute("data-view")])),
+      ...(document.querySelector(".copilot-fab") ? ["copilot"] : []),
+    ]));
     if (!scopeViews.size) console.log(`WARN  ${width}  ${navMode}: the sidebar lists no screen — scope not read, every route is swept`);
     const inScope = (key) => !scopeViews.size || ST.isHubKey(key) || !SCREEN[key]?.nav || scopeViews.has(key);
     // Seed the active deal once through a deep link; every later deal-scoped route is opened WITHOUT

@@ -259,10 +259,11 @@ async function findLink(page, { href, text, scope = ".content", nth = 0, timeout
       document.querySelectorAll("[data-chain-pick]").forEach((e) => e.removeAttribute("data-chain-pick"));
       const hre = new RegExp(hs, hf); const tre = ts ? new RegExp(ts, tf) : null;
       const dec = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
-      // Never the case frame's own links (its stage bar, stage tabs [data-case-nav], next action, head): a chain
-      // tests the PAGE's link, and the frame above the page would otherwise answer the same href first. A chain's
+      // Never the case frame's own links (its stage bar, stage tabs [data-case-nav], next action, head) nor the
+      // module-mode workbench tab strip's (.content > .wb-tabs, workbench-tabs.tsx): a chain tests the PAGE's link,
+      // and the shell's navigation above the page would otherwise answer the same href first. A chain's
       // `caseLink` may name a link the frame itself carries in case mode (`frame: true`, e.g. the head's Customer-360).
-      const pageLink = (a) => frame || !a.closest("[data-case-nav], .content > .case-frame");
+      const pageLink = (a) => frame || !a.closest("[data-case-nav], .content > .case-frame, .content > .wb-tabs");
       const all = Array.from(document.querySelectorAll(`${scope} a[href^="#/"]`)).filter((a) => {
         const r = a.getBoundingClientRect();
         return pageLink(a) && (r.width > 0 || r.height > 0) && hre.test(dec(a.getAttribute("href") || "")) && (!tre || tre.test((a.textContent || "").trim()));

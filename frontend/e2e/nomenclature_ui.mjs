@@ -77,15 +77,20 @@ try {
   await login(page, "demo.user", { nav: "modules" });
 
   console.log("== 1. Navigation, the browser tab and page title ==");
-  const nav = await settle(page, ".nav-label, .nav-group-title span, .nav-group > button span", (t) => t.includes("Customers"));
-  check("the navigation says 'Customers' and no longer 'Counterparties'",
-    nav.includes("Customers") && !nav.some((t) => /Counterpart/.test(t)), nav.filter((t) => /Counterpart|Customer/.test(t)));
+  // The screens panel lists workbenches: "Counterparty & Group 360" reads "Customer & Group 360".
+  const nav = await settle(page, ".nav-label, .nav-group-title span, .nav-group > button span", (t) => t.includes("Customer & Group 360"));
+  check("the navigation says 'Customer & Group 360' and no longer 'Counterpart…'",
+    nav.includes("Customer & Group 360") && !nav.some((t) => /Counterpart/.test(t)), nav.filter((t) => /Counterpart|Customer/.test(t)));
   await page.goto(`${BASE}/#/counterparties`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(".content .page-header h1", { timeout: 15000 });
   const h1 = (await settle(page, ".content .page-header h1", (t) => t[0] === "Customers"))[0];
   let tab = await shellScreen(page);
   for (let i = 0; i < 20 && tab !== "Customers"; i++) { await page.waitForTimeout(250); tab = await shellScreen(page); }
   check("the page title and the browser tab say 'Customers'", h1 === "Customers" && tab === "Customers", `${h1} / ${tab}`);
+  // The workbench tab strip above the page names the workbench and its tabs through the same rule.
+  const strip = await settle(page, ".content .wb-tabs .wb-tabs-title, .content .wb-tabs .wb-tab", (t) => t.includes("Customers"));
+  check("the workbench strip says 'Customer & Group 360' › 'Customers' and no longer 'Counterpart…'",
+    strip.includes("Customer & Group 360") && strip.includes("Customers") && !strip.some((t) => /Counterpart/.test(t)), strip);
 
   console.log("== 2. A table header and the new-deal form ==");
   await page.goto(`${BASE}/#/deals`, { waitUntil: "domcontentloaded" });

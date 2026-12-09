@@ -7,31 +7,59 @@
     "height": 900
   },
   "deltas": {
-    "_about": "Owner defaults decided by the integrator (reversible), each a stated change to the role-scope FALLBACK (role-scope.ts FALLBACK items) since the baseline was captured. (1) Disbursement & CPs joins the CREDIT_OFFICER and CREDIT_OPS scopes because those roles hold DISBURSEMENT_AUTHORIZE / DISBURSEMENT_REQUEST (ProtectedAction.java:18,21). (2) docs/NAV-REDESIGN.md §2.2: the Deal Pipeline (deals) joins the CREDIT_OFFICER, CREDIT_COMMITTEE, CAD_OPS and LEGAL scopes (the list is how a case worker finds a case; originating stays refused to them), and Proposal Commentary (commentary) leaves the always-in-scope set for the credit roles' scope (Assess & Decide; RM and RM_HEAD keep it as an item), so the portfolio, compliance, loan / treasury ops and LIE identities no longer meet a lone Proposal Commentary. add = keys the live sidebar holds beyond items; remove = keys of items it no longer holds. (3) Counterparties joins the COMPLIANCE scope: screening dispositions and the CDD / KYC sign-off are compliance's acts, and they live on that screen.",
+    "_about": "Owner defaults decided by the integrator (reversible), each a stated change to the role-scope FALLBACK (role-scope.ts FALLBACK items) since the baseline was captured. (1) Disbursement & CPs joins the CREDIT_OFFICER and CREDIT_OPS scopes because those roles hold DISBURSEMENT_AUTHORIZE / DISBURSEMENT_REQUEST (ProtectedAction.java:18,21). (2) docs/NAV-REDESIGN.md §2.2: the Deal Pipeline (deals) joins the CREDIT_OFFICER, CREDIT_COMMITTEE, CAD_OPS and LEGAL scopes (the list is how a case worker finds a case; originating stays refused to them), and Proposal Commentary (commentary) leaves the always-in-scope set for the credit roles' scope (Assess & Decide; RM and RM_HEAD keep it as an item), so the portfolio, compliance, loan / treasury ops and LIE identities no longer meet a lone Proposal Commentary. add = keys the live sidebar holds beyond items; remove = keys of items it no longer holds. (3) Counterparties joins the COMPLIANCE scope: screening dispositions and the CDD / KYC sign-off are compliance's acts, and they live on that screen. (4) docs/WORKBENCH-IA-PLAN.md (unit A): the screens panel lists the sixteen workbenches, each item stating the screens it reaches for the persona in data-tabs (the sweep reads those, so the comparison stays screen by screen); Credit Intel (copilot) is in no workbench and leaves the tree: its home is the CopilotDock, the command palette still lists it and its route is unchanged.",
+    "rm.user": {
+      "remove": [
+        "copilot"
+      ]
+    },
+    "analyst.user": {
+      "remove": [
+        "copilot"
+      ]
+    },
     "credit.officer": {
       "add": [
         "disbursement",
         "deals"
+      ],
+      "remove": [
+        "copilot"
       ]
     },
     "credit.committee": {
       "add": [
         "deals"
+      ],
+      "remove": [
+        "copilot"
       ]
     },
     "cad.maker": {
       "add": [
         "deals"
+      ],
+      "remove": [
+        "copilot"
+      ]
+    },
+    "demo.user": {
+      "remove": [
+        "copilot"
       ]
     },
     "portfolio.manager": {
       "remove": [
-        "commentary"
+        "commentary",
+        "copilot"
       ]
     },
     "credit.ops": {
       "add": [
         "disbursement"
+      ],
+      "remove": [
+        "copilot"
       ]
     },
     "compliance.officer": {
@@ -39,22 +67,36 @@
         "counterparties"
       ],
       "remove": [
-        "commentary"
+        "commentary",
+        "copilot"
       ]
     },
     "loan.ops": {
       "remove": [
-        "commentary"
+        "commentary",
+        "copilot"
       ]
     },
     "treasury.ops": {
       "remove": [
-        "commentary"
+        "commentary",
+        "copilot"
       ]
     },
     "lie.engineer": {
       "remove": [
-        "commentary"
+        "commentary",
+        "copilot"
+      ]
+    },
+    "cro": {
+      "remove": [
+        "copilot"
+      ]
+    },
+    "policy.officer": {
+      "remove": [
+        "copilot"
       ]
     }
   },

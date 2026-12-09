@@ -26,7 +26,7 @@
     ["../e2e/case_oracle.mjs", "export function stanceFor(step, v)", "oracle: the viewer stance"],
     ["../e2e/case_view_fixture.mjs", "function lockingDecision(hist)", "fixture: origination's own lock rule (a REFER does not lock)"],
     ["../e2e/case_view_fixture.mjs", "FIXTURE (SYNTHETIC: ", "fixture: synthetic shapes are labelled"],
-    ["../e2e/ui_chains.mjs", "const pageLink = (a) => frame || !a.closest(\"[data-case-nav], .content > .case-frame\");", "ui_chains: link finders skip the case frame's own links"],
+    ["../e2e/ui_chains.mjs", "const pageLink = (a) => frame || !a.closest(\"[data-case-nav], .content > .case-frame, .content > .wb-tabs\");", "ui_chains: link finders skip the case frame's own links (and the module-mode workbench tab strip's)"],
     ["../e2e/ui_chains.mjs", "function framingError(st, cpOf)", "ui_chains: the case pass asserts the landing's framing"],
     ["../e2e/ui_chains.mjs", "await login(page, actor, { nav: NAV });", "ui_chains: personas sign in per navigation mode"],
     ["../e2e/ui_chains.mjs", "s.nav && s.group !== CASE_GROUP &&", "ui_chains: S.modules never lists a hub"],

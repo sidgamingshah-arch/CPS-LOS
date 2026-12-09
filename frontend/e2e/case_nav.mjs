@@ -258,9 +258,14 @@ function readCase(page) {
   });
 }
 
-/** Sidebar keys: module mode = the whole tree; case mode = the All-screens tree. */
+/**
+ * Sidebar keys: module mode = the whole tree; case mode = the All-screens tree. The tree lists workbenches
+ * (workbenches.ts); each item states the screens it reaches for this viewer in `data-tabs`, so the keys are those
+ * screens — the viewer's module scope, screen by screen, exactly as before the tree was grouped.
+ */
 const sidebarKeys = (page, scope) => page.evaluate((scope) =>
-  [...document.querySelectorAll(`${scope} .nav-group a.nav-item[data-view]`)].map((a) => a.getAttribute("data-view")), scope);
+  [...document.querySelectorAll(`${scope} .nav-group a.nav-item[data-view]`)]
+    .flatMap((a) => (a.hasAttribute("data-tabs") ? (a.getAttribute("data-tabs") || "").split(/\s+/).filter(Boolean) : [a.getAttribute("data-view")])), scope);
 
 /* ================================================================== discovery */
 
