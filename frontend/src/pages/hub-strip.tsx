@@ -77,7 +77,7 @@ export default function StageSummaryStrip({ stage, reference, cs }: { stage: Sta
     <button type="button" className="stage-strip-toggle" aria-expanded={expanded}
       title={expanded ? "Hide the stage's figures and its full record" : `Show the ${label} figures and the full record`}
       onClick={() => { const next = !expanded; setExpanded(next); writeExpanded(next); }}>
-      {expanded ? "Less" : "Stage summary"}
+      {expanded ? "Hide summary" : "Stage summary"}
     </button>
   );
   return (
