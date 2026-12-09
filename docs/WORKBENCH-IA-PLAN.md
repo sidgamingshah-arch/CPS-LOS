@@ -8,7 +8,8 @@ code is in `frontend/src/workbenches.ts`, `case-stages.ts`, `workbench-tabs.tsx`
 `pane-context.ts`, `case-frame.tsx`, `pages/hub-strip.tsx`, `pages/coi-prompt.tsx` and `App.tsx`.
 
 **§8 decisions 1–5 took the recommended answers:** the stage embeds, Quick price in Pipeline & RM Book, Country FI
-Review beside the limit tree, Notings case-wide, and W0 shipped first.
+Review beside the limit tree, Notings case-wide (a case-band link, not a drawer; it also stays a Decision & Committee
+tab, see below), and W0 shipped first.
 
 | Wave | What was built |
 |---|---|
@@ -30,7 +31,9 @@ Review beside the limit tree, Notings case-wide, and W0 shipped first.
   It is offered only from 1280 px, when the page area holds two 520 px panes, and when the reader can open a tab on
   the other side. The second pane's tab is never in the URL (W4).
 - **The workbench strip is hidden for a lone tab.** It renders only when the reader can open two or more of the
-  workbench's tabs, and only in module navigation. In case navigation the case frame's stage tabs take its place.
+  workbench's tabs, and only in module navigation. In case navigation the case frame's stage tabs take its place,
+  so an unframed screen there (an Administration screen, or a stage screen with no deal open) has no tab row; the
+  palette reaches the workbench's other tabs (the screens panel opens its last-used or first tab only).
 - **The page Suspense is keyed by view, and page chunks are warmed while the browser is idle.** A page whose chunk has
   not arrived shows an empty placeholder, never the previous page under the new title. After sign-in every page
   chunk is fetched in idle time, except under Save-Data.
