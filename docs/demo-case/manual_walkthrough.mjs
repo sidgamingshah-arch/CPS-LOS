@@ -262,11 +262,14 @@ step(4, "Open the credit application", "rm.user", async () => {
   await field("Collateral value", modal).fill("2250000000");
   await selectByLabel("Purpose", "TERM_LOAN_CAPEX", modal);
   await click("Create & open", modal);
-  await page.waitForFunction(() => /^#\/stage-[a-z]+\/HLX-/.test(location.hash), null, { timeout: 30000 });
+  // The case opens on its ACTIVE stage's landing (or the tab its next action targets) — the stage hubs are retired
+  // (docs/WORKBENCH-IA-PLAN.md): wait for a framed deal route, then read the stage from the case frame.
+  await page.waitForFunction(() => /^#\/[a-z0-9]+\/HLX-/.test(location.hash) && !!document.querySelector(".case-frame[data-stage]"), null, { timeout: 30000 });
   await settle(1500);
   state.dealRef = await page.evaluate(() => /HLX-[0-9]{4}-[A-Z0-9]+/.exec(location.hash)?.[0] ?? null);
   const hash = await page.evaluate(() => location.hash);
-  check("the new deal opens as a case at its active stage — Evidence & appraisal (Request & structure is DONE)", hash.startsWith(`#/stage-evidence/${state.dealRef}`), hash);
+  const framedStage = await page.evaluate(() => document.querySelector(".case-frame")?.getAttribute("data-stage") ?? null);
+  check("the new deal opens as a case at its active stage — Evidence & appraisal (Request & structure is DONE)", framedStage === "evidence" && hash.includes(`/${state.dealRef}`), `${framedStage} ${hash}`);
   const nba = await text("[data-nba-step]");
   check("…and Next action says: attach the financial documents", /Attach the financial documents/i.test(nba), nba.slice(0, 120));
   const head = await text(".case-head");
@@ -590,7 +593,7 @@ step(23, "Close: the audit trail", "compliance.officer", async () => {
 
 step(24, "Explore (read-only): the book and the other screens", "demo.user", async () => {
   current = "explore";
-  const dealScreens = ["workspace", "stage-request", "stage-evidence", "stage-review", "stage-release", "stage-monitoring",
+  const dealScreens = ["workspace",
     "risklab", "pricinglab", "cockpit", "creditproposal", "commentary", "limits", "monitoring", "exceptions", "customer360",
     "structuring", "collateraljourney", "projections", "ratingquestionnaire", "annexures", "notings", "docversions", "workflowtracker"];
   const book = ["home", "dashboard", "deals", "counterparties", "exposures", "mis", "ratingtransitions", "rarocrollup",
