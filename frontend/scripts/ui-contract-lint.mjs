@@ -304,6 +304,7 @@ const RULES = {
   "inline-style-count": "inline-style count rose above scripts/inline-style-baseline.json",
   "no-raw-json": "JSON.stringify / a <pre> dump in a read view (§8A) — render with ValueView / plainText / formatScalar; JSON text only in a raw-JSON editor tab or a labelled download",
   "journey-place": "every registry key (screens.ts S()) has exactly one JOURNEY place in case-stages.ts and vice versa; every stage tab's place is its stage (Deal Workspace is case-wide); every hub maps to its own stage (§12.1, §17)",
+  "workbench-place": "every nav screen (screens.ts S()) but Credit Intel and the stage hubs is a tab of exactly one workbench in workbenches.ts; every tab is a nav registry key; no workbench is empty (docs/WORKBENCH-IA-PLAN.md §4, §5)",
   "nba-no-write": "the case navigator never writes (§7.2a, §17 d): no useAction( / useConfirm( / <GateButton / a POST|PUT|PATCH|DELETE literal / the acting identity passed as a call argument in the case files",
 };
 
@@ -359,6 +360,51 @@ async function journeyProblems() {
   return out;
 }
 const JOURNEY_PROBLEMS = (fileArgs.length === 0 || fileArgs.some((f) => /(^|\/)(case-stages|screens)\.ts$/.test(f))) ? await journeyProblems() : [];
+
+/**
+ * workbench-place: the registry keys of screens.ts (parsed, like journey-place) against workbenches.ts (loaded
+ * directly: it has no imports). Every nav screen except the keys workbenches.ts names OUTSIDE_WORKBENCHES (Credit
+ * Intel; the shell routes are not nav) and the stage hubs (case-stages.ts) is a tab of exactly one workbench; every
+ * tab is a nav registry key and never a hub; every workbench has a tab, a unique `wb-` key and a declared tier.
+ */
+async function workbenchProblems() {
+  const out = [];
+  try {
+    const src = fs.readFileSync(path.join(SRC, "screens.ts"), "utf8");
+    const reg = new Map();
+    const re = /\bS\(\s*"([\w-]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(\w+),\s*"([\w-]+)",[\s\S]*?\)(?=,\s*\n)/g;
+    for (let m; (m = re.exec(src));) reg.set(m[1], { key: m[1], group: m[3], nav: !/nav:\s*false/.test(m[0]) });
+    process.removeAllListeners("warning");
+    const W = await import(path.join(SRC, "workbenches.ts"));
+    const S = await import(path.join(SRC, "case-stages.ts"));
+    const homes = new Map();
+    const seenWb = new Set();
+    for (const w of W.WORKBENCHES) {
+      if (seenWb.has(w.key)) out.push(`workbench ${w.key} is declared twice`);
+      seenWb.add(w.key);
+      if (!String(w.key).startsWith(W.WORKBENCH_PREFIX)) out.push(`workbench ${w.key} does not start with "${W.WORKBENCH_PREFIX}"`);
+      if (reg.has(w.key)) out.push(`workbench ${w.key} collides with a registry key`);
+      if (!W.WORKBENCH_TIERS.includes(w.tier)) out.push(`workbench ${w.key} has tier "${w.tier}", not one of WORKBENCH_TIERS`);
+      if (!w.tabs.length) out.push(`workbench ${w.key} has no tab`);
+      for (const t of w.tabs) {
+        const r = reg.get(t.key);
+        if (!r) out.push(`workbench ${w.key} tab ${t.key} is not a registry key`);
+        else if (!r.nav) out.push(`workbench ${w.key} tab ${t.key} is not a nav screen`);
+        else if (S.isHubKey(t.key)) out.push(`workbench ${w.key} tab ${t.key} is a stage hub (the case navigator owns the hubs)`);
+        homes.set(t.key, [...(homes.get(t.key) ?? []), w.key]);
+      }
+    }
+    for (const r of reg.values()) {
+      if (!r.nav || S.isHubKey(r.key) || W.OUTSIDE_WORKBENCHES.has(r.key)) continue;
+      const h = homes.get(r.key) ?? [];
+      if (h.length !== 1) out.push(`nav screen ${r.key} is a tab of ${h.length} workbenches${h.length ? ` (${h.join(", ")})` : ""}`);
+    }
+  } catch (e) {
+    out.push(`workbenches.ts could not be loaded (${String(e?.message ?? e).slice(0, 160)})`);
+  }
+  return out;
+}
+const WORKBENCH_PROBLEMS = (fileArgs.length === 0 || fileArgs.some((f) => /(^|\/)(workbenches|screens)\.ts$/.test(f))) ? await workbenchProblems() : [];
 /**
  * WARNINGS — reported, never counted in the violation total and never failing --strict. A nudge toward a
  * contract rule whose detection is too loose to fail a build on.
@@ -585,6 +631,9 @@ function lintFile(abs) {
   // ---- case navigator: journey-place (reported on case-stages.ts, else on screens.ts) and nba-no-write
   const journeyHost = files.some((f) => rel(f) === "src/case-stages.ts") ? "src/case-stages.ts" : "src/screens.ts";
   if (file === journeyHost) for (const p of JOURNEY_PROBLEMS) found.push({ line: 1, rule: "journey-place", msg: `${RULES["journey-place"]} — ${p}` });
+  // ---- workbenches: workbench-place (reported on workbenches.ts, else on screens.ts)
+  const workbenchHost = files.some((f) => rel(f) === "src/workbenches.ts") ? "src/workbenches.ts" : "src/screens.ts";
+  if (file === workbenchHost) for (const p of WORKBENCH_PROBLEMS) found.push({ line: 1, rule: "workbench-place", msg: `${RULES["workbench-place"]} — ${p}` });
   if (NBA_FILES.test(file)) {
     each(/\buseAction\s*\(/g, (m) => add(m.index, "nba-no-write", "useAction("));
     each(/\buseConfirm\s*\(/g, (m) => add(m.index, "nba-no-write", "useConfirm("));

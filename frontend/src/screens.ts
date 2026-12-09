@@ -1,24 +1,30 @@
 /**
  * screens.ts — the single screen registry (docs/UI-CONTRACT.md §1, §12).
  *
- * Every routed view is declared here ONCE: its nav label (which is also the page title), the
- * display group it sits under in the sidebar, the LEGACY role-scope group it had before the
- * redesign (role-scope.ts FALLBACK and the seeded ROLE_WORKSPACE master records are keyed by
- * those old titles, so RBAC-shaped navigation is evaluated against `scopeGroup`, never against
- * the display group), the context it carries (deal / counterparty / record / book / config),
- * a one-line purpose, the longer `info` text that sits behind the page header's single InfoDot,
- * and the AI capability the screen hosts.
+ * Every routed view is declared here ONCE: its nav label (which is also the page title), its
+ * display group (the lifecycle section the Deal Workspace "Modules for this deal" row groups it
+ * under), the LEGACY role-scope group it had before the redesign (role-scope.ts FALLBACK and the
+ * seeded ROLE_WORKSPACE master records are keyed by those old titles, so RBAC-shaped navigation is
+ * evaluated against `scopeGroup`, never against the display group or the workbench), the context
+ * it carries (deal / counterparty / record / book / config), a one-line purpose, the longer `info`
+ * text that sits behind the page header's single InfoDot, and the AI capability the screen hosts.
  *
- * The sidebar, the topbar breadcrumb, the command palette, the page header title, the
- * Deal Workspace "Modules for this deal" row and the contract sweep are all derived from this
- * file, so they cannot drift from one another.
+ * The screen key is the canonical route. The sidebar's module tree is NOT built from the display
+ * groups: it lists the sixteen workbenches of workbenches.ts by tier, each a named set of these
+ * screens shown as its tabs (a tab keeps its screen's key, label and scopeGroup). The page header
+ * title, the browser tab, the command palette (every screen as "<Workbench> › <Tab>"), the
+ * workbench tab strip, the Deal Workspace "Modules for this deal" row and the contract sweep are
+ * all derived from this file and workbenches.ts, so they cannot drift from one another.
  */
 import { GROUP_ASSESS, GROUP_CONFIG, GROUP_LIMITS, GROUP_ORIGINATE, GROUP_OVERVIEW, GROUP_PORTFOLIO } from "./role-scope";
 import { CASE_GROUP, CASE_WIDE, JOURNEY, STAGES, isHubKey, journeyOf } from "./case-stages";
+import { OUTSIDE_WORKBENCHES, WORKBENCHES } from "./workbenches";
 
-/* The case navigator's stage map is declared once in the dependency-free case-stages.ts and re-exported
-   here, so a page imports the registry and the stage map from one module. */
+/* The case navigator's stage map and the workbenches are each declared once in a dependency-free module
+   (case-stages.ts, workbenches.ts) and re-exported here, so a page imports the registry, the stage map and the
+   workbenches from one module. */
 export * from "./case-stages";
+export * from "./workbenches";
 
 /**
  * What a screen is scoped to.
@@ -35,7 +41,7 @@ export type ScreenContext = "deal" | "record-deal" | "record" | "counterparty" |
 export type ScreenMeta = {
   key: string;
   label: string;
-  /** Display group (sidebar section) per contract §12. */
+  /** Display group per contract §12: the lifecycle section of the Deal Workspace modules row (the sidebar lists workbenches). */
   group: string;
   /** The legacy role-scope group title the item had before the redesign. */
   scopeGroup: string;
@@ -55,11 +61,11 @@ export type ScreenMeta = {
    * open it for a given deal.
    */
   dealModule?: boolean;
-  /** Shown in the sidebar / command palette. */
+  /** A navigation screen: a workbench tab (or a stage hub, or Credit Intel), listed by the command palette. */
   nav: boolean;
 };
 
-/** Display groups in lifecycle order (contract §12). */
+/** Display groups in lifecycle order (contract §12): the Deal Workspace modules row; the sidebar lists workbenches. */
 export const DISPLAY_GROUPS = [
   "Overview",
   "Counterparties",
@@ -418,6 +424,31 @@ const BY_KEY: Record<string, ScreenMeta> = Object.fromEntries(SCREENS.map((s) =>
   if (problems.length) console.error(`[ui-contract] case-stages JOURNEY disagrees with screens.ts: ${problems.join("; ")}`);
 })();
 
+/**
+ * Dev self-check of the workbenches against the registry (lint `workbench-place` enforces the same in CI): every
+ * nav screen but Credit Intel and the stage hubs is a tab of exactly one workbench, every tab is a registry key,
+ * no workbench is empty. A mismatch is a console.error at module load, never a thrown error that blanks the app.
+ */
+(function selfCheckWorkbenches() {
+  if (!(import.meta as any).env?.DEV) return;
+  const problems: string[] = [];
+  const homes = new Map<string, string[]>();
+  for (const w of WORKBENCHES) {
+    if (w.tabs.length === 0) problems.push(`workbench ${w.key} has no tab`);
+    for (const t of w.tabs) {
+      if (!BY_KEY[t.key]) problems.push(`workbench ${w.key} tab ${t.key} is not a registry key`);
+      homes.set(t.key, [...(homes.get(t.key) ?? []), w.key]);
+    }
+  }
+  for (const s of SCREENS) {
+    if (!s.nav || isHubKey(s.key) || OUTSIDE_WORKBENCHES.has(s.key)) continue;
+    const n = homes.get(s.key)?.length ?? 0;
+    if (n !== 1) problems.push(`${s.key} is a tab of ${n} workbenches`);
+  }
+  // eslint-disable-next-line no-console
+  if (problems.length) console.error(`[ui-contract] workbenches.ts disagrees with screens.ts: ${problems.join("; ")}`);
+})();
+
 /** The registry entry for a view key, or undefined when the key is not a screen. */
 export function screenMeta(key: string | undefined | null): ScreenMeta | undefined {
   return key ? BY_KEY[key] : undefined;
@@ -428,7 +459,10 @@ export function isScreen(key: string | undefined | null): boolean {
   return !!screenMeta(key);
 }
 
-/** Sidebar groups in display order, nav items only. */
+/**
+ * Display groups in order, nav items only. No longer the sidebar (it lists the workbenches by tier,
+ * workbenchesByTier); kept for a caller that wants the registry by lifecycle section.
+ */
 export function navGroups(): { title: string; items: ScreenMeta[] }[] {
   return DISPLAY_GROUPS
     .map((title) => ({ title, items: SCREENS.filter((s) => s.nav && s.group === title) }))
@@ -482,7 +516,7 @@ export function dealModuleRoute(s: ScreenMeta, deal: { reference: string; counte
   return { to: s.key, deal: deal.reference };
 }
 
-/** Display groups whose items include the view (for the sidebar's default expansion). */
+/** The display group of a view (the sidebar's default expansion follows the view's workbench tier instead). */
 export function groupOf(key: string | undefined | null): string | undefined {
   return screenMeta(key)?.group;
 }
