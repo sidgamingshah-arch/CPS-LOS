@@ -3121,3 +3121,48 @@ body { background: var(--surface-soft); }
 }
 /* The page area while a page's chunk loads (App.tsx PageLoading): holds the page's place, says nothing. */
 .page-loading { min-height: 60vh; }
+
+/* ---- split-pane workbenches (workbench-split.tsx; docs/WORKBENCH-IA-PLAN.md W4) ----
+   Off: the routed page renders in its pane exactly as a single page (no box, no padding). On (≥ 1280 px and room for
+   two 520 px panes): two panes of at least 520 px each, each scrolling on its own within the viewport; the page area
+   drops its 1240 px cap so the two panes share the full width. The second pane carries its own tab selector and the
+   compact pane header (ui.tsx PageHeader), never a second .page-header. */
+.wb-split { min-width: 0; }
+.wb-split-bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; margin: -6px 0 10px; }
+button.btn.wb-split-toggle { display: inline-flex; align-items: center; gap: 7px; }
+button.btn.wb-split-toggle::before {
+  content: ""; flex: 0 0 auto; width: 14px; height: 11px; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 2px;
+  background: linear-gradient(currentColor, currentColor) center / 1.5px 100% no-repeat;
+}
+button.btn.wb-split-toggle[aria-pressed="true"] { background: var(--light-blue-soft); color: var(--ocean-8); border-color: var(--ocean-8); }
+.wb-panes, .wb-pane { min-width: 0; }
+.wb-split[data-split="on"] > .wb-panes {
+  display: grid; grid-template-columns: minmax(520px, 1fr) minmax(520px, 1fr); gap: 16px;
+  height: max(480px, calc(100vh - 112px));
+}
+.wb-split[data-split="on"] > .wb-panes > .wb-pane {
+  min-height: 0; overflow: auto; overscroll-behavior-x: contain; scrollbar-gutter: stable;
+  padding: 14px 16px 24px; background: var(--surface-soft); border: 1px solid var(--hairline); border-radius: var(--r-md);
+}
+.content:has(> .wb-split[data-split="on"]) { max-width: none; }
+/* the second pane's own tabs: only the tabs of its side the reader can open; a choice, not a route */
+.wb-pane-tabs {
+  display: flex; flex-wrap: wrap; gap: 2px; min-width: 0;
+  margin: -4px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--hairline-soft);
+}
+.wb-pane-tab {
+  font: inherit; font-size: 12.5px; font-weight: 500; color: var(--body); white-space: nowrap; cursor: pointer;
+  padding: 4px 10px; background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: var(--r-sm) var(--r-sm) 0 0;
+}
+.wb-pane-tab:hover { background: var(--canvas); color: var(--ink); }
+.wb-pane-tab[aria-pressed="true"] { color: var(--ocean-8); font-weight: 600; border-bottom-color: var(--ocean-8); background: var(--canvas); }
+.wb-pane-tab:focus-visible { outline: 2px solid var(--ocean-6); outline-offset: 1px; }
+/* the second pane's compact header: its screen's title and its own actions — no context bar, no purpose, no stage tabs */
+.pane-header { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; min-width: 0; padding: 0 0 2px; }
+.pane-title { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.25; color: var(--ink); overflow-wrap: anywhere; }
+.pane-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+@media print {
+  .wb-split-bar, .wb-pane[data-pane="secondary"] { display: none !important; }
+  .wb-split[data-split="on"] > .wb-panes { display: block; height: auto; }
+  .wb-split[data-split="on"] > .wb-panes > .wb-pane { overflow: visible; padding: 0; border: 0; background: none; }
+}

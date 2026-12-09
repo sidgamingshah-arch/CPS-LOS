@@ -14,6 +14,10 @@
  * owned by the case navigator, case-stages.ts). The lint rule `workbench-place` and the selftest
  * (scripts/workbench-selftest.mjs) enforce it.
  *
+ * Two workbenches are SPLIT-PANE (wave W4, `split`): Evidence & Financials and CAM Authoring Studio name which tabs
+ * sit on each side, and workbench-split.tsx shows the routed tab beside a tab of the other side on a wide screen. The
+ * second pane's tab and the on / off switch are a per-browser preference (SPLIT_PREFS_KEY), never part of the URL.
+ *
  * DEPENDENCY-FREE BY CONSTRUCTION, like case-stages.ts: this module has no import statement, so the node selftest
  * and the lint load it directly with node's type stripping. Callers pass the reader's `canOpen` (app-context
  * canOpen: the wholly-AI gate plus isNavItemInScope on the screen's scopeGroup) and, for labels, the registry.
@@ -30,7 +34,19 @@ export const WORKBENCH_TIERS: readonly WorkbenchTier[] = [
 /** One tab: an existing screen key. `label` names the tab when it differs from the screen's registry label. */
 export type WorkbenchTab = { key: string; label?: string };
 
-export type Workbench = { key: string; label: string; tier: WorkbenchTier; tabs: readonly WorkbenchTab[] };
+/**
+ * A split-pane workbench (docs/WORKBENCH-IA-PLAN.md wave W4): which of its tabs sit on each side when the reader
+ * shows them side by side. Each side names tabs of THIS workbench (screen keys), the two sides never share one, and
+ * a tab on neither side opens single-pane only. The routed tab renders on its own side; the other side shows a tab
+ * the reader picked there (workbench-split.tsx). The selftest and the lint (workbench-place) check the shape.
+ */
+export type WorkbenchSplitConfig = { left: readonly string[]; right: readonly string[] };
+
+export type Workbench = {
+  key: string; label: string; tier: WorkbenchTier; tabs: readonly WorkbenchTab[];
+  /** Optional: the two panes of a split-pane workbench (source on the left, its figures / diff on the right). */
+  split?: WorkbenchSplitConfig;
+};
 
 /** Every workbench key starts with this prefix; `#/wb-<key>` is the alias route. */
 export const WORKBENCH_PREFIX = "wb-";
@@ -63,12 +79,19 @@ export const WORKBENCHES: readonly Workbench[] = [
   {
     key: "wb-evidence", label: "Evidence & Financials", tier: "Deal Stages",
     tabs: [T("docintel"), T("thirdpartyreports"), T("bankingasr"), T("spreading"), T("projections"), T("assessment")],
+    // Source documents on the left, the figures read from them on the right.
+    split: { left: ["docintel", "thirdpartyreports", "bankingasr"], right: ["spreading", "projections", "assessment"] },
   },
   {
     key: "wb-risk", label: "Risk, Rating & Pricing", tier: "Deal Stages",
     tabs: [T("risklab"), T("ratingquestionnaire"), T("ratingmodifiers"), T("risknotes"), T("companyrating"), T("pricinglab")],
   },
-  { key: "wb-cam", label: "CAM Authoring Studio", tier: "Deal Stages", tabs: [T("creditproposal"), T("commentary"), T("annexures"), T("doccompare")] },
+  {
+    key: "wb-cam", label: "CAM Authoring Studio", tier: "Deal Stages",
+    tabs: [T("creditproposal"), T("commentary"), T("annexures"), T("doccompare")],
+    // The memo on the left, its version diff on the right.
+    split: { left: ["creditproposal", "commentary", "annexures"], right: ["doccompare"] },
+  },
   { key: "wb-decision", label: "Decision & Committee", tier: "Deal Stages", tabs: [T("cockpit"), T("committee"), T("coi"), T("notings")] },
   {
     key: "wb-release", label: "Docs, CAD & Release", tier: "Deal Stages",
@@ -289,4 +312,117 @@ export function rememberTab(screenKey: string): void {
     if (cur[wb.key] === screenKey) return;
     localStorage.setItem(LAST_TAB_KEY, JSON.stringify({ ...cur, [wb.key]: screenKey }));
   } catch { /* best-effort */ }
+}
+
+/* ---------------------------------------------------------------- split-pane workbenches (wave W4) */
+
+/** The two sides of a split-pane workbench. */
+export type PaneSide = "left" | "right";
+
+/** The viewport width (px) from which a split-pane workbench offers "Side by side"; below it the view is single-pane. */
+export const SPLIT_MIN_VIEWPORT = 1280;
+/** The narrowest a pane may be (px): side by side needs room for two of them and the gap between. */
+export const SPLIT_MIN_PANE = 520;
+/** The gap between the two panes (px; styles.css `.wb-split[data-split="on"] .wb-panes`). */
+export const SPLIT_GAP = 16;
+
+/** True when a page area this wide (px) holds two panes of SPLIT_MIN_PANE and the gap between them. */
+export function splitFits(width: number | null | undefined): boolean {
+  return typeof width === "number" && Number.isFinite(width) && width >= 2 * SPLIT_MIN_PANE + SPLIT_GAP;
+}
+
+/** The other side. */
+export function otherSide(side: PaneSide): PaneSide {
+  return side === "left" ? "right" : "left";
+}
+
+/**
+ * The split-pane workbench a screen key belongs to and its side, or undefined: a screen in no workbench, in one
+ * without a split, or on neither side of its workbench's split.
+ */
+export function splitOf(screenKey: string | null | undefined): { wb: Workbench; side: PaneSide } | undefined {
+  if (!screenKey) return undefined;
+  const wb = BY_SCREEN.get(screenKey);
+  if (!wb?.split) return undefined;
+  if (wb.split.left.includes(screenKey)) return { wb, side: "left" };
+  if (wb.split.right.includes(screenKey)) return { wb, side: "right" };
+  return undefined;
+}
+
+/**
+ * One side's tabs the reader can open, in the side's order. A key the side names that is not a tab of the workbench
+ * is dropped (the selftest and the lint fail on it), so a side never reaches a screen outside its workbench.
+ */
+export function splitSideTabs(wb: Workbench | string, side: PaneSide, canOpen: CanOpen): WorkbenchTab[] {
+  const w = wbOf(wb);
+  if (!w?.split) return [];
+  const out: WorkbenchTab[] = [];
+  for (const k of w.split[side]) {
+    const tab = w.tabs.find((t) => t.key === k);
+    if (tab && canOpen(k)) out.push(tab);
+  }
+  return out;
+}
+
+/**
+ * The tab the SECOND pane shows beside the routed screen `primary`: the tab remembered on the other side when it is
+ * still one of that side's tabs and the reader can open it, else that side's first tab they can open; undefined when
+ * `primary` is on no split side or the reader can open nothing on the other side (no side by side for them).
+ */
+export function splitSecondary(primary: string, canOpen: CanOpen, remembered?: string | null): string | undefined {
+  const at = splitOf(primary);
+  if (!at) return undefined;
+  const tabs = splitSideTabs(at.wb, otherSide(at.side), canOpen);
+  if (remembered && tabs.some((t) => t.key === remembered)) return remembered;
+  return tabs[0]?.key;
+}
+
+/** One workbench's split preference: side by side on or off (off by default), and the tab last shown on each side. */
+export type SplitPref = { on: boolean; left?: string; right?: string };
+
+/**
+ * localStorage key of {workbenchKey: SplitPref}. A per-browser layout preference (like the pinned screens panel), not
+ * a session key: the second pane's tab lives here ONLY — the URL is always the routed tab's canonical route. Every
+ * read and write is best-effort and never throws (a blocked store, a non-browser runtime).
+ */
+export const SPLIT_PREFS_KEY = "helix.wb.split";
+
+/** Every split workbench's stored preference (junk, an unknown or unsplit workbench, a tab on no side are dropped). */
+export function loadSplitPrefs(): Record<string, SplitPref> {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(SPLIT_PREFS_KEY) ?? "{}");
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    const out: Record<string, SplitPref> = {};
+    for (const [k, raw] of Object.entries(v as Record<string, unknown>)) {
+      const split = BY_KEY.get(k)?.split;
+      if (!split || !raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const r = raw as Record<string, unknown>;
+      const pref: SplitPref = { on: r.on === true };
+      for (const side of ["left", "right"] as const) {
+        const t = r[side];
+        if (typeof t === "string" && split[side].includes(t)) pref[side] = t;
+      }
+      out[k] = pref;
+    }
+    return out;
+  } catch { return {}; }
+}
+
+/** Store the preferences (best-effort: a blocked store keeps them for this page's life only). */
+export function saveSplitPrefs(prefs: Record<string, SplitPref>): void {
+  try { localStorage.setItem(SPLIT_PREFS_KEY, JSON.stringify(prefs)); } catch { /* best-effort */ }
+}
+
+/** The preferences with side by side turned on or off for a split workbench (pure; any other key: unchanged). */
+export function withSplitOn(prefs: Record<string, SplitPref>, key: string, on: boolean): Record<string, SplitPref> {
+  if (!BY_KEY.get(key)?.split) return prefs;
+  const cur = prefs[key] ?? { on: false };
+  return cur.on === on ? prefs : { ...prefs, [key]: { ...cur, on } };
+}
+
+/** The preferences with `screenKey` remembered on one side of a split workbench (pure; a key not on that side: unchanged). */
+export function withPaneTab(prefs: Record<string, SplitPref>, key: string, side: PaneSide, screenKey: string): Record<string, SplitPref> {
+  if (!BY_KEY.get(key)?.split?.[side].includes(screenKey)) return prefs;
+  const cur = prefs[key] ?? { on: false };
+  return cur[side] === screenKey ? prefs : { ...prefs, [key]: { ...cur, [side]: screenKey } };
 }

@@ -14,6 +14,7 @@ import {
   type CaseFigure,
 } from "./case-header";
 import { useCaseFrame, useCaseTabs } from "./case-frame-context";
+import { usePane } from "./pane-context";
 
 /** The governance lanes (contract §3.1). One type for every lane prop (critic correction 17). */
 export type Lane = "ai" | "human" | "det" | "source";
@@ -3457,6 +3458,16 @@ export function useConfirm(): (spec: AskSpec) => Promise<AskResult | null> {
   return useCallback((spec: AskSpec) => askStore.push(spec), []);
 }
 
+/**
+ * Cancel the dialog on screen exactly as its Cancel button would (the caller's await resolves null, so NO request
+ * is sent). For a link inside a dialog's body that leaves the screen — e.g. the pre-vote conflict-of-interest
+ * prompt's link to the Conflict of Interest tab — so the dialog does not stay open over the next screen.
+ */
+export function dismissConfirm(): void {
+  const cur = askStore.current();
+  if (cur) askStore.settle(cur.id, null);
+}
+
 function fieldError(f: AskField, v: string | boolean, all: AskResult): string | null {
   const kind = f.kind ?? "text";
   if (kind === "checkbox") {
@@ -4131,12 +4142,19 @@ export type PageHeaderProps = {
 /**
  * Exactly one per routed screen, first child of its root (contract §1.1). Title, purpose and info
  * default to the screen registry, so a page that passes nothing still reads its own name.
+ *
+ * In the SECOND pane of a split-pane workbench (pane-context.ts, workbench-split.tsx) the same call renders a
+ * compact pane header instead — `header.pane-header[data-pane="secondary"]`: the pane's own screen title (an h2,
+ * never the page's h1) and the page's own actions, with no purpose, no context bar (the routed screen's header
+ * beside it shows the deal), no stage tabs and no `.page-header` class, so exactly ONE page header is on screen.
  */
 export function PageHeader({
   lanes, aiCapability, title, purpose, info, context, dealFilter, dealFilterLabel, cpFilter, actions, status,
 }: PageHeaderProps) {
   const ctx = useApp();
-  const meta = screenMeta(ctx.view);
+  const pane = usePane();
+  const viewKey = pane?.view ?? ctx.view;
+  const meta = screenMeta(viewKey);
   useNomenclature();
   // Framed (case navigator): the stage's screens sit on the title row, as one row of tabs beside the title.
   const stageTabs = useCaseTabs();
@@ -4146,6 +4164,14 @@ export function PageHeader({
   const cap = aiCapability ?? meta?.aiCapability;
   const laneSet = new Set(lanes.map((l) => normLane(l as LaneProp) as Lane));
   const laneData = LANE_ORDER.filter((l) => laneSet.has(l)).join(" ");
+  if (pane?.role === "secondary") {
+    return (
+      <header className="pane-header" data-pane="secondary" data-view={viewKey} data-lanes={laneData || undefined}>
+        <h2 className="pane-title">{t}</h2>
+        {actions && <div className="pane-actions">{actions}</div>}
+      </header>
+    );
+  }
   const aiOff = laneSet.has("ai") ? <AiOffStatus capability={cap} /> : null;
   let contextNode: React.ReactNode = null;
   if (context === "deal") contextNode = <DealContextBar filter={dealFilter} filterLabel={dealFilterLabel} />;

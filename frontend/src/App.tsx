@@ -25,6 +25,7 @@ import { useCaseState } from "./case-state";
 import { CaseFrameContext, type CaseFrameValue } from "./case-frame-context";
 import { CaseFrame, CaseNavSection } from "./case-frame";
 import WorkbenchTabs from "./workbench-tabs";
+import WorkbenchPanes from "./workbench-split";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
 import Login from "./pages/Login";
@@ -1154,6 +1155,8 @@ function InternalApp() {
     if (view === "portal") return <PortalScreen />;
     return ROUTES[view]();
   };
+  /** A split-pane workbench's second pane renders its tab's page by key (workbench-split.tsx); only routed screens. */
+  const renderPane = (key: string) => ROUTES[key]?.() ?? null;
   /**
    * The frame wrapper is ALWAYS mounted (contract §2.7): CaseFrame returns [frame head | null, page], so
    * the page keeps one tree position and turning the frame on or off never remounts it. Unframed, the
@@ -1162,15 +1165,22 @@ function InternalApp() {
    * Beside it, slot 0 holds the workbench tab strip in MODULE navigation (a view that is a workbench tab and is
    * not framed), else null; the frame wrapper stays slot 1 either way, so the strip appearing or going never
    * remounts the page, and the page keeps its own single PageHeader. Case navigation renders no strip: the case
-   * frame owns that mode. The ONE Suspense boundary holds the page area while a page's chunk loads; the frame head
+   * frame owns that mode. The Suspense boundary holds the page area while a page's chunk loads; the frame head
    * and the strip stay painted above it.
+   *
+   * Inside the frame wrapper, WorkbenchPanes (workbench-split.tsx) holds the page area in BOTH modes: on a tab of a
+   * split-pane workbench it adds the "Side by side" toolbar and a second pane (its own Suspense, same fallback) beside
+   * the routed page, which keeps its tree position — so side by side on or off never remounts it; on any other
+   * screen it renders the page exactly as before.
    */
   const showWorkbenchTabs = navMode !== "case" && !framed && !!currentWb;
   const renderView = () => (
     <CaseFrameContext.Provider value={frameValue}>
       {showWorkbenchTabs ? <WorkbenchTabs view={view} /> : null}
       <CaseFrame>
-        <Suspense fallback={<PageLoading />}>{renderPage()}</Suspense>
+        <WorkbenchPanes view={view} renderScreen={renderPane} fallback={<PageLoading />}>
+          <Suspense fallback={<PageLoading />}>{renderPage()}</Suspense>
+        </WorkbenchPanes>
       </CaseFrame>
     </CaseFrameContext.Provider>
   );

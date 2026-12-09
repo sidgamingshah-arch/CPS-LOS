@@ -304,7 +304,7 @@ const RULES = {
   "inline-style-count": "inline-style count rose above scripts/inline-style-baseline.json",
   "no-raw-json": "JSON.stringify / a <pre> dump in a read view (§8A) — render with ValueView / plainText / formatScalar; JSON text only in a raw-JSON editor tab or a labelled download",
   "journey-place": "every registry key (screens.ts S()) has exactly one JOURNEY place in case-stages.ts and vice versa; every stage tab's place is its stage (Deal Workspace is case-wide); every hub maps to its own stage (§12.1, §17)",
-  "workbench-place": "every nav screen (screens.ts S()) but Credit Intel and the stage hubs is a tab of exactly one workbench in workbenches.ts; every tab is a nav registry key; no workbench is empty (docs/WORKBENCH-IA-PLAN.md §4, §5)",
+  "workbench-place": "every nav screen (screens.ts S()) but Credit Intel and the stage hubs is a tab of exactly one workbench in workbenches.ts; every tab is a nav registry key; no workbench is empty; a split-pane workbench's two sides name only its own tabs, each on one side (docs/WORKBENCH-IA-PLAN.md §4, §5, W4)",
   "nba-no-write": "the case navigator never writes (§7.2a, §17 d): no useAction( / useConfirm( / <GateButton / a POST|PUT|PATCH|DELETE literal / the acting identity passed as a call argument in the case files",
 };
 
@@ -365,7 +365,8 @@ const JOURNEY_PROBLEMS = (fileArgs.length === 0 || fileArgs.some((f) => /(^|\/)(
  * workbench-place: the registry keys of screens.ts (parsed, like journey-place) against workbenches.ts (loaded
  * directly: it has no imports). Every nav screen except the keys workbenches.ts names OUTSIDE_WORKBENCHES (Credit
  * Intel; the shell routes are not nav) and the stage hubs (case-stages.ts) is a tab of exactly one workbench; every
- * tab is a nav registry key and never a hub; every workbench has a tab, a unique `wb-` key and a declared tier.
+ * tab is a nav registry key and never a hub; every workbench has a tab, a unique `wb-` key and a declared tier; a
+ * split-pane workbench's left and right are non-empty, name only its own tabs, and share none (wave W4).
  */
 async function workbenchProblems() {
   const out = [];
@@ -392,6 +393,15 @@ async function workbenchProblems() {
         else if (!r.nav) out.push(`workbench ${w.key} tab ${t.key} is not a nav screen`);
         else if (S.isHubKey(t.key)) out.push(`workbench ${w.key} tab ${t.key} is a stage hub (the case navigator owns the hubs)`);
         homes.set(t.key, [...(homes.get(t.key) ?? []), w.key]);
+      }
+      // a split-pane workbench (wave W4): each side non-empty, only its own tabs, no tab on both sides
+      if (w.split) {
+        const own = new Set(w.tabs.map((t) => t.key));
+        const left = Array.isArray(w.split.left) ? w.split.left : [];
+        const right = Array.isArray(w.split.right) ? w.split.right : [];
+        if (!left.length || !right.length) out.push(`workbench ${w.key} split needs a non-empty left and right`);
+        for (const k of [...left, ...right]) if (!own.has(k)) out.push(`workbench ${w.key} split names ${k}, which is not one of its tabs`);
+        for (const k of left) if (right.includes(k)) out.push(`workbench ${w.key} split puts ${k} on both sides`);
       }
     }
     for (const r of reg.values()) {

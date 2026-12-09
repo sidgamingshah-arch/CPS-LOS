@@ -21,7 +21,12 @@
  *      than canOpen, and where each opens;
  *   7. the palette entries: every nav screen exactly once ("<Workbench> › <Tab>", Case for the hubs, Assistant for
  *      Credit Intel), the sixteen workbenches, the registry label still matched under a renamed tab, nomenclature;
- *   8. the last-used store (a session key, best-effort, junk ignored) and the "no runtime import" rule.
+ *   8. the last-used store (a session key, best-effort, junk ignored) and the "no runtime import" rule;
+ *   9. the split-pane workbenches (wave W4): Evidence & Financials and CAM Authoring Studio only; every split key a tab
+ *      of its own workbench, left and right disjoint and covering only that workbench's tabs; splitOf / splitSideTabs
+ *      (canOpen-filtered, a tab the reader cannot open absent) / splitSecondary (remembered, else the first openable
+ *      tab of the other side, else none); splitFits (two 520 px panes and the gap); the preference store (off by
+ *      default, pure updates, junk dropped, best-effort, never throws).
  *
  * Exit 0 when every case passes and at least MIN_CASES ran; 1 otherwise.
  */
@@ -281,6 +286,101 @@ t("the last-used store is a session key (wiped at logout with the working set)",
 const wbSrc = fs.readFileSync(path.join(SRC, "workbenches.ts"), "utf8");
 t("workbenches.ts has no import statement (dependency-free: the selftest and the lint load it directly)",
   !/^\s*import\s/m.test(wbSrc) && !/\brequire\(/.test(wbSrc));
+
+/* ================================================================== 9. split-pane workbenches */
+console.log("== 9. split-pane workbenches ==");
+const SPLITS = W.WORKBENCHES.filter((w) => w.split);
+t("two split-pane workbenches: Evidence & Financials and CAM Authoring Studio", eq(SPLITS.map((w) => w.key), ["wb-evidence", "wb-cam"]),
+  SPLITS.map((w) => w.key).join(", "));
+t("Evidence & Financials: source documents left (Document Intelligence, Third-party reports, ASR), figures right (Spreading, Projections, Assessment)",
+  eq(W.workbenchMeta("wb-evidence")?.split, { left: ["docintel", "thirdpartyreports", "bankingasr"], right: ["spreading", "projections", "assessment"] }),
+  JSON.stringify(W.workbenchMeta("wb-evidence")?.split));
+t("CAM Authoring Studio: the memo left (Credit Proposal, Commentary, Annexures), the version diff right (Document Compare)",
+  eq(W.workbenchMeta("wb-cam")?.split, { left: ["creditproposal", "commentary", "annexures"], right: ["doccompare"] }),
+  JSON.stringify(W.workbenchMeta("wb-cam")?.split));
+for (const w of SPLITS) {
+  const tabKeys = keys(w.tabs);
+  const { left, right } = w.split;
+  const both = [...left, ...right];
+  t(`${w.key}: every split key is a tab of its own workbench (and of no other)`,
+    both.every((k) => tabKeys.includes(k) && W.workbenchOf(k)?.key === w.key), both.filter((k) => !tabKeys.includes(k)).join(", "));
+  t(`${w.key}: left and right are disjoint, neither repeats a key, neither is empty`,
+    left.length > 0 && right.length > 0 && left.every((k) => !right.includes(k)) && new Set(left).size === left.length && new Set(right).size === right.length);
+  t(`${w.key}: the two sides cover only the workbench's tabs — here every one of them`,
+    both.every((k) => tabKeys.includes(k)) && eq([...both].sort(), [...tabKeys].sort()), `${both.join(", ")} vs ${tabKeys.join(", ")}`);
+}
+t("splitOf: docintel → wb-evidence/left, assessment → wb-evidence/right, commentary → wb-cam/left, doccompare → wb-cam/right",
+  eq([["docintel"], ["assessment"], ["commentary"], ["doccompare"]].map(([k]) => { const s = W.splitOf(k); return s && [s.wb.key, s.side]; }),
+    [["wb-evidence", "left"], ["wb-evidence", "right"], ["wb-cam", "left"], ["wb-cam", "right"]]));
+t("splitOf: a tab of an unsplit workbench, Credit Intel, a hub, an unknown key, null → undefined",
+  [W.splitOf("risklab"), W.splitOf("copilot"), W.splitOf("stage-evidence"), W.splitOf("nope"), W.splitOf(null)].every((x) => x === undefined));
+t("otherSide: left ↔ right", W.otherSide("left") === "right" && W.otherSide("right") === "left");
+t("splitSideTabs(wb-evidence, right) for a see-all reader: spreading, projections, assessment (a key or the workbench itself)",
+  eq(keys(W.splitSideTabs("wb-evidence", "right", ALL)), ["spreading", "projections", "assessment"])
+  && eq(keys(W.splitSideTabs(W.workbenchMeta("wb-evidence"), "right", ALL)), ["spreading", "projections", "assessment"]));
+t("splitSideTabs for an RM: Projections (outside their scope) is ABSENT from the figures side, never disabled",
+  eq(keys(W.splitSideTabs("wb-evidence", "right", rm)), ["spreading", "assessment"]) && W.splitSideTabs("wb-evidence", "right", rm).every((x) => !("disabled" in x)),
+  keys(W.splitSideTabs("wb-evidence", "right", rm)).join(", "));
+t("splitSideTabs of an unsplit or unknown workbench → []",
+  eq(W.splitSideTabs("wb-risk", "left", ALL), []) && eq(W.splitSideTabs("wb-nope", "right", ALL), []));
+let sideWider = [];
+for (const [who, can] of [["rm", rm], ["portfolio", portfolio], ["compliance", compliance], ["treasury", treasury], ["demo", demo]]) {
+  for (const w of SPLITS) for (const side of ["left", "right"]) {
+    for (const x of W.splitSideTabs(w, side, can)) if (!can(x.key) || !w.split[side].includes(x.key)) sideWider.push(`${who}:${w.key}/${side}/${x.key}`);
+  }
+}
+t("five readers: a pane's tabs are only its side's tabs the reader can open", sideWider.length === 0, sideWider.join(", "));
+t("splitSecondary(docintel): the figures side's first tab, spreading", W.splitSecondary("docintel", ALL) === "spreading");
+t("...the remembered tab of the other side wins while the reader can open it", W.splitSecondary("docintel", ALL, "projections") === "projections");
+t("...a remembered tab from the SAME side, a stale key or another workbench's tab is ignored",
+  W.splitSecondary("docintel", ALL, "bankingasr") === "spreading" && W.splitSecondary("docintel", ALL, "nosuch") === "spreading"
+  && W.splitSecondary("docintel", ALL, "doccompare") === "spreading");
+t("...a remembered tab the reader can no longer open falls back to the first one they can (RM: projections → spreading)",
+  W.splitSecondary("docintel", rm, "projections") === "spreading");
+t("splitSecondary(doccompare) → creditproposal; remembered annexures → annexures; from the memo side → doccompare",
+  W.splitSecondary("doccompare", ALL) === "creditproposal" && W.splitSecondary("doccompare", ALL, "annexures") === "annexures"
+  && W.splitSecondary("commentary", ALL) === "doccompare" && W.splitSecondary("creditproposal", ALL, "doccompare") === "doccompare");
+t("splitSecondary: nothing openable on the other side → undefined (no side by side for that reader)",
+  W.splitSecondary("creditproposal", (k) => k !== "doccompare") === undefined && W.splitSecondary("spreading", (k) => k === "spreading") === undefined);
+t("splitSecondary of a screen on no split side → undefined", W.splitSecondary("risklab", ALL) === undefined && W.splitSecondary("nope", ALL) === undefined);
+t("side by side from 1280 px, panes at least 520 px, a 16 px gap", W.SPLIT_MIN_VIEWPORT === 1280 && W.SPLIT_MIN_PANE === 520 && W.SPLIT_GAP === 16);
+t("splitFits: 1056 px holds two panes and the gap, 1055 does not; null / NaN / a string never fit",
+  W.splitFits(1056) && W.splitFits(1600) && !W.splitFits(1055) && !W.splitFits(null) && !W.splitFits(NaN) && !W.splitFits("2000"));
+
+const splitStore = new Map();
+Object.defineProperty(globalThis, "localStorage", {
+  configurable: true, writable: true,
+  value: { getItem: (k) => (splitStore.has(k) ? splitStore.get(k) : null), setItem: (k, v) => splitStore.set(k, String(v)), removeItem: (k) => splitStore.delete(k) },
+});
+t("the preference key is helix.wb.split; nothing stored reads as {} (side by side OFF by default)",
+  W.SPLIT_PREFS_KEY === "helix.wb.split" && eq(W.loadSplitPrefs(), {}) && W.loadSplitPrefs()["wb-evidence"] === undefined);
+const p0 = {};
+const p1 = W.withSplitOn(p0, "wb-evidence", true);
+t("withSplitOn turns one workbench on, purely (the input object is untouched)", eq(p1, { "wb-evidence": { on: true } }) && eq(p0, {}));
+t("...unchanged input comes back as the same object; an unsplit / unknown workbench is ignored",
+  W.withSplitOn(p1, "wb-evidence", true) === p1 && W.withSplitOn(p1, "wb-risk", true) === p1 && W.withSplitOn(p1, "wb-nope", true) === p1);
+const p2 = W.withPaneTab(p1, "wb-evidence", "right", "projections");
+t("withPaneTab remembers a side's tab and keeps the switch", eq(p2, { "wb-evidence": { on: true, right: "projections" } }));
+t("...a key on the other side, outside the workbench, or unknown is ignored (same object)",
+  W.withPaneTab(p2, "wb-evidence", "right", "docintel") === p2 && W.withPaneTab(p2, "wb-evidence", "left", "doccompare") === p2
+  && W.withPaneTab(p2, "wb-evidence", "left", "nosuch") === p2 && W.withPaneTab(p2, "wb-risk", "left", "risklab") === p2);
+t("...the same tab again is a no-op (same object)", W.withPaneTab(p2, "wb-evidence", "right", "projections") === p2);
+t("...turning OFF a workbench that was never on is a no-op (off is the default)", W.withSplitOn(p2, "wb-cam", false) === p2);
+W.saveSplitPrefs(W.withSplitOn(W.withSplitOn(p2, "wb-cam", true), "wb-evidence", false));
+t("saveSplitPrefs → loadSplitPrefs round-trips, per workbench (turning off keeps the remembered tab)",
+  eq(W.loadSplitPrefs(), { "wb-evidence": { on: false, right: "projections" }, "wb-cam": { on: true } }), JSON.stringify(W.loadSplitPrefs()));
+splitStore.set(W.SPLIT_PREFS_KEY, JSON.stringify({
+  "wb-evidence": { on: "yes", left: "spreading", right: "projections" }, "wb-cam": [1], "wb-risk": { on: true }, "wb-nope": { on: true },
+}));
+t("junk is dropped: a non-boolean switch reads OFF, a tab on the wrong side, an array, an unsplit or unknown workbench",
+  eq(W.loadSplitPrefs(), { "wb-evidence": { on: false, right: "projections" } }), JSON.stringify(W.loadSplitPrefs()));
+splitStore.set(W.SPLIT_PREFS_KEY, "{not json");
+t("an unreadable store reads as {} and never throws", eq(W.loadSplitPrefs(), {}));
+Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("blocked"); } });
+let splitThrew = false;
+try { W.saveSplitPrefs({ "wb-cam": { on: true } }); W.loadSplitPrefs(); } catch { splitThrew = true; }
+t("a blocked store never throws (best-effort): the page keeps its own state", !splitThrew && eq(W.loadSplitPrefs(), {}));
+if (hadLs) Object.defineProperty(globalThis, "localStorage", hadLs); else delete globalThis.localStorage;
 
 const total = pass + fail;
 console.log(`\nworkbench selftest: ${pass} passed, ${fail} failed (${total} cases; minimum ${MIN_CASES})`);
