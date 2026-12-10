@@ -13,4 +13,12 @@ public interface CreditDecisionRepository extends JpaRepository<CreditDecision, 
 
     /** Book-wide queue of decisions awaiting an approver / committee (the copilot's "pending approvals"). */
     List<CreditDecision> findByStatusOrderByCreatedAtDesc(String status);
+
+    /**
+     * Every decision of the given applications, newest first (ties by id) — ONE query for the obligor aggregate's
+     * siblings, read when a route is formed and again when it is written; the first row per reference is that
+     * application's latest decision.
+     */
+    List<CreditDecision> findByApplicationReferenceInOrderByCreatedAtDescIdDesc(
+            java.util.Collection<String> applicationReferences);
 }

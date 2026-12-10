@@ -1,8 +1,10 @@
 package com.helix.workflow.api;
 
 import com.helix.common.web.ApiException;
+import com.helix.workflow.entity.WorkflowApproval;
 import com.helix.workflow.entity.WorkflowInstance;
 import com.helix.workflow.entity.WorkflowStageState;
+import com.helix.workflow.service.ActorTypeResolver;
 import com.helix.workflow.service.WorkflowEngine;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,14 +23,22 @@ import java.util.Map;
 public class WorkflowController {
 
     private final WorkflowEngine engine;
+    private final ActorTypeResolver actorTypes;
 
-    public WorkflowController(WorkflowEngine engine) {
+    public WorkflowController(WorkflowEngine engine, ActorTypeResolver actorTypes) {
         this.engine = engine;
+        this.actorTypes = actorTypes;
     }
 
     public record MaterialiseRequest(String applicationReference, String jurisdiction, String segment) {
     }
 
+    /**
+     * {@code actorType} is accepted for BACKWARD COMPATIBILITY and as a cross-check only — it is
+     * never persisted. The engine derives the type from the request's principal
+     * ({@link ActorTypeResolver}); a declaration that contradicts that derivation is refused with
+     * 403 rather than silently ignored, so a forgery attempt is loud instead of invisible.
+     */
     public record AdvanceRequest(String stageKey, String actorType, String note) {
     }
 
@@ -39,6 +49,24 @@ public class WorkflowController {
     }
 
     public record WithdrawRequest(String note) {
+    }
+
+    /**
+     * Convene a multi-actor approval gate on a stage. {@code actorType} is accepted only as the same
+     * cross-check {@link AdvanceRequest} takes — it is never persisted; the engine derives the type
+     * from the principal.
+     */
+    public record OpenGateRequest(String stageKey, Integer quorum, String excludedActor,
+                                  String note, String actorType) {
+    }
+
+    /**
+     * Record one actor's approval / dissent on a gate. There is deliberately NO "approving" or
+     * "counts toward quorum" field: the engine derives that from {@code outcome} against the
+     * canonical outcome enum, so a caller cannot tally a DECLINE toward a quorum.
+     */
+    public record ApprovalRequest(String outcome, String approverRole, String rationale,
+                                  List<String> conditions, String note, String actorType) {
     }
 
     @PostMapping("/instances")
@@ -67,8 +95,13 @@ public class WorkflowController {
         if (body == null || body.stageKey() == null) {
             throw ApiException.badRequest("stageKey is required");
         }
-        return engine.advance(applicationReference, body.stageKey(),
-                body.actorType(), body.note(), actor);
+        // THE FORGERY VECTOR, CLOSED. body.actorType() used to be passed straight through and
+        // persisted onto completedByType / the transition row / the audit trail, so any caller
+        // could stamp "AI" on an ordinary (non-gated) stage with no credential and no model. The
+        // body no longer reaches the trail at all: the engine derives the type from the principal,
+        // and a declaration that disagrees is refused here.
+        actorTypes.rejectUnprovenClaim(body.actorType(), actor);
+        return engine.advance(applicationReference, body.stageKey(), body.note(), actor);
     }
 
     @PostMapping("/instances/{ref}/stages/{key}/record")
@@ -76,9 +109,23 @@ public class WorkflowController {
                                     @PathVariable("key") String stageKey,
                                     @RequestBody(required = false) AdvanceRequest body,
                                     @RequestHeader(value = "X-Actor", required = false) String actor) {
-        String actorType = body == null ? null : body.actorType();
+        // Same rule as advance(): the declared actorType is cross-checked and discarded, never
+        // persisted. The field stays on the request record for BACKWARD COMPATIBILITY with any
+        // out-of-tree caller; helix-common's WorkflowClient.record(..) no longer has an actorType
+        // parameter at all, precisely because that client swallows-and-logs — a caller sending a
+        // type that disagreed with its own principal got a 403 it logged and skipped, so the stage
+        // went UNRECORDED while the call returned normally. The server derives the type; nobody
+        // needs to send it.
+        //
+        // Role-gated exactly like advance() (WorkflowEngine.requireMayAdvance): a WORKFLOW_ADVANCE
+        // holder, or the stage's ROUTED OWNER on that stage alone (its queueKey's ASSIGNMENT_POOL —
+        // e.g. the analyst on SPREAD_CONFIRM), and the routed owner only while the stage is the
+        // IN_PROGRESS cursor and, on a humanGate stage, never as the maker of what it checks. This
+        // comment used to say record() was NOT gated; the engine has gated it since the
+        // record()/advance() twin was closed.
         String note = body == null ? null : body.note();
-        return engine.record(applicationReference, stageKey, actorType, note, actor);
+        actorTypes.rejectUnprovenClaim(body == null ? null : body.actorType(), actor);
+        return engine.record(applicationReference, stageKey, note, actor);
     }
 
     @PostMapping("/instances/{ref}/stages/{key}/block")
@@ -110,12 +157,61 @@ public class WorkflowController {
         return engine.sendBack(applicationReference, body.toStageKey(), body.note(), actor);
     }
 
+    /**
+     * The Workflow Tracker's process-level "Withdraw case": ends the workflow (terminal) without touching the
+     * application's status. The owning RM's act (owner decision 2026-12-03) — see {@link WorkflowEngine#withdraw}.
+     */
     @PostMapping("/instances/{ref}/withdraw")
     public WorkflowInstance withdraw(@PathVariable("ref") String applicationReference,
                                      @RequestBody(required = false) WithdrawRequest body,
                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
         String note = body == null ? null : body.note();
         return engine.withdraw(applicationReference, note, actor);
+    }
+
+    // ---- multi-actor approval gates (committee / DoA ladder) ----
+
+    @PostMapping("/instances/{ref}/approval-gates")
+    public WorkflowEngine.GateView openApprovalGate(
+            @PathVariable("ref") String applicationReference,
+            @RequestBody OpenGateRequest body,
+            @RequestHeader(value = "X-Actor", required = false) String actor) {
+        if (body == null || body.stageKey() == null || body.stageKey().isBlank()) {
+            throw ApiException.badRequest("stageKey is required to open an approval gate");
+        }
+        if (body.quorum() == null) {
+            throw ApiException.badRequest("quorum is required to open an approval gate");
+        }
+        actorTypes.rejectUnprovenClaim(body.actorType(), actor);
+        return engine.openApprovalGate(applicationReference, body.stageKey(), body.quorum(),
+                body.excludedActor(), body.note(), actor);
+    }
+
+    @PostMapping("/instances/{ref}/approval-gates/{key}/record")
+    public WorkflowEngine.GateView recordApproval(
+            @PathVariable("ref") String applicationReference,
+            @PathVariable("key") String stageKey,
+            @RequestBody ApprovalRequest body,
+            @RequestHeader(value = "X-Actor", required = false) String actor) {
+        if (body == null || body.outcome() == null || body.outcome().isBlank()) {
+            throw ApiException.badRequest("outcome is required to record an approval");
+        }
+        actorTypes.rejectUnprovenClaim(body.actorType(), actor);
+        return engine.recordApproval(applicationReference, stageKey, body.outcome(),
+                body.approverRole(), body.rationale(), body.conditions(), body.note(), actor);
+    }
+
+    @GetMapping("/instances/{ref}/approval-gates/{key}")
+    public WorkflowEngine.GateView approvalGate(@PathVariable("ref") String applicationReference,
+                                                @PathVariable("key") String stageKey) {
+        return engine.approvalGate(applicationReference, stageKey);
+    }
+
+    /** Append-only history of every approval round on this gate (superseded rounds included). */
+    @GetMapping("/instances/{ref}/approval-gates/{key}/history")
+    public List<WorkflowApproval> approvalHistory(@PathVariable("ref") String applicationReference,
+                                                  @PathVariable("key") String stageKey) {
+        return engine.approvalHistory(applicationReference, stageKey);
     }
 
     @GetMapping("/sla-breaches")

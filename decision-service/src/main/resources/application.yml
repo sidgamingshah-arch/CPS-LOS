@@ -48,6 +48,12 @@ spring:
         # Extract column metadata per-table so ddl-auto=update stays under the limit.
         hbm2ddl.jdbc_metadata_extraction_strategy: individually
     show-sql: false
+  # F1: a policy or circular PDF uploaded to the policy library (Spring's 1MB default is too small for a
+  # master direction). The text kept is capped in-service regardless.
+  servlet:
+    multipart:
+      max-file-size: 25MB
+      max-request-size: 30MB
 
 management:
   endpoints:
@@ -59,6 +65,50 @@ management:
       show-details: always
 
 helix:
+  # Built-in module: AI CAM, the credit-memo narrative drafter (modules/ai-cam, gateway :8092). Called
+  # server-to-server, never through the browser. Unreachable -> the memo endpoints answer 502 and name the
+  # built-in drafter as the offline fallback.
+  aicam:
+    base-url: ${AICAM_SERVICE_URL:http://localhost:8092}
+    template-key: ${AICAM_TEMPLATE_KEY:ca-full-review}
+    read-timeout-seconds: 60
+    segment-map:
+      LARGE_CORPORATE: corporate
+      MID_CORPORATE: corporate
+      SME: corporate
+      WHOLESALE: corporate
+      PROJECT_FINANCE: corporate
+      TRADE_FINANCE: corporate
+      FINANCIAL_INSTITUTION: institutional
+    product-map:
+      TERM_LOAN: term_loan
+      WORKING_CAPITAL: working_capital
+      REVOLVING_CREDIT: rcf
+    # Theme A1: the counterparty's CPS industry (sub-industry, industry, then sector — the first with a mapping)
+    # -> AI CAM's industry taxonomy code. Only equivalents are mapped; a CPS code with no entry is sent EMPTY
+    # with a stated warning, never the nearest guess.
+    industry-map:
+      MANUFACTURING: manufacturing
+      REAL_ESTATE: real_estate
+      SERVICES: services
+      TRADING: trading
+      METALS_MINING: metals_mining
+      HOSPITALITY: hospitality
+      TELECOM: telecom
+      CHEMICALS: chemicals
+      TEXTILES: textiles
+      FINANCIAL_SERVICES: fi
+    # Theme A2: origination's document classification -> the AI CAM document type the module case is tagged with,
+    # so the sections that read that type are drafted from the deal's own pages. A class with no entry is sent
+    # untagged (the module's own tagger decides) and the memo says so.
+    doctype-map:
+      FINANCIAL_STATEMENT: annual_report
+      FACILITY_DOC: offer_letter
+      VALUATION_REPORT: valuation_report
+      INSURANCE_POLICY: insurance_report
+      BUREAU_REPORT: cbrb_report
+  portfolio-service:
+    base-url: ${PORTFOLIO_SERVICE_URL:http://localhost:8086}
   config-service:
     base-url: ${CONFIG_SERVICE_URL:http://localhost:8081}
   counterparty-service:
@@ -71,3 +121,25 @@ helix:
     base-url: ${LIMIT_SERVICE_URL:http://localhost:8088}
   workflow-service:
     base-url: ${WORKFLOW_SERVICE_URL:http://localhost:8089}
+  # Theme C4: the AI telemetry reads every service's usage ledger, copilot's included (read-only).
+  copilot-service:
+    base-url: ${COPILOT_SERVICE_URL:http://localhost:8087}
+  decision:
+    # The WORKFLOW_DEFINITION stage that hosts a committee tier's multi-actor approval gate. Both
+    # seeded packs ship APPROVAL ("DoA routing & named-human decision", humanGate=true); a bank whose
+    # pack names it differently points this at their key rather than editing code.
+    approval-gate-stage: ${DECISION_APPROVAL_GATE_STAGE:APPROVAL}
+    # LIFECYCLE-PLAN §4.1 / §9: after a route / decide / CAD completion / limit release commits, tell
+    # origination (POST /api/applications/{ref}/lifecycle {event, decisionId}) and workflow (evidence) THAT the
+    # act happened, as system.decision-service — fail-loud in the X-Helix-Lifecycle header, never a rollback.
+    # false = the pre-round behaviour: no emission, and no WITHDRAWN guard on route / decide.
+    lifecycle-sync:
+      enabled: ${HELIX_DECISION_LIFECYCLE_SYNC_ENABLED:true}
+      # Every emitter / guard client is BOUNDED; a timeout is FAILED(502 ...) in X-Helix-Lifecycle plus
+      # LIFECYCLE_SYNC_FAILED, never a hang and never a rollback. Defaults (ms) are in code:
+      #   origination-connect-timeout-ms 3000 / origination-read-timeout-ms 10000   (lifecycle post)
+      #   guard-connect-timeout-ms 3000 / guard-read-timeout-ms 5000                 (route / decide WITHDRAWN guard)
+      #   withdrawn-reread-connect-timeout-ms 1000 / withdrawn-reread-read-timeout-ms 3000
+      #   withdrawn-close-connect-timeout-ms 1000 / withdrawn-close-read-timeout-ms 3000
+      #     (the withdrawn callback: re-read + approval-row close answer within 8 s, inside origination's wait)
+      # Workflow evidence: helix.workflow-service.evidence-read-timeout-ms 20000 (connect-timeout-ms 3000).

@@ -34,8 +34,29 @@ import java.util.Set;
  *       token is rejected with {@code 401}.</li>
  * </ul>
  *
- * <p>Auth endpoints and actuator are always open. The gateway is the single ingress, so
- * service-to-service calls (inside the trust boundary) are unaffected.</p>
+ * <p>A short list of EXACT paths is open: the login, the gateway's own mode endpoint, and a read
+ * ({@code GET} / {@code HEAD}) of a routed service's {@code /actuator/health} or {@code /actuator/info}
+ * — see {@link #isOpen}. Nothing is open by a prefix or a path fragment. The gateway is the single
+ * ingress, so service-to-service calls (inside the trust boundary) are unaffected.</p>
+ *
+ * <h2>The customer portal ({@value #PORTAL_PREFIX})</h2>
+ * <p>An external party answering an RFI never authenticates: the one-time token in the PATH is the
+ * only credential, and counterparty-service permits {@code /api/portal/**} on that basis
+ * (helix-common {@code PortalController} / {@code HelixSecurityConfig}). Under {@code ENFORCED}
+ * every token-less portal write used to be 401 here, so the portal could not be used at all. Exactly
+ * that prefix is now exempt from the token-less-write rule, with two conditions:</p>
+ * <ul>
+ *   <li>the RAW path must already be normal — only unreserved characters, no {@code %}-escape, no
+ *       {@code ;} path parameter, no backslash, no empty / {@code .} / {@code ..} segment — or it is
+ *       refused {@code 400} before any routing. A raw prefix test alone would let
+ *       {@code /counterparty/api/portal/../../api/counterparties} (or {@code ..;}, or {@code %2e%2e})
+ *       pass token-less and be resolved downstream to an unexempt endpoint;</li>
+ *   <li>{@code X-Actor} and {@code Authorization} are STRIPPED before forwarding, so a portal caller
+ *       can neither assert an internal identity nor carry one; the path token is all that reaches
+ *       the service.</li>
+ * </ul>
+ * <p>Every other token-less write is still 401 under {@code ENFORCED}. The oidc/ldap
+ * resource-server branch is unchanged (the resource server itself permits the portal path).</p>
  */
 @Component
 public class AuthGlobalFilter implements GlobalFilter, Ordered {
@@ -43,6 +64,24 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     private static final Logger log = LoggerFactory.getLogger(AuthGlobalFilter.class);
     private static final Set<HttpMethod> WRITE_METHODS =
             Set.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH, HttpMethod.DELETE);
+    /** The one token-scoped external surface exempt from the token-less-write rule. */
+    static final String PORTAL_PREFIX = "/counterparty/api/portal/";
+    /** RFC 3986 unreserved characters plus '/': all a URL-safe-base64 portal token and its suffix need. */
+    private static final java.util.regex.Pattern PORTAL_RAW_PATH =
+            java.util.regex.Pattern.compile("[A-Za-z0-9._~/-]+");
+    /** The same character class: an open path is never escaped, parameterised or back-slashed. */
+    private static final java.util.regex.Pattern SAFE_RAW_PATH = PORTAL_RAW_PATH;
+    /** Login: the one write that is open, because it is how a caller gets a token. */
+    static final String LOGIN_PATH = "/config/api/auth/login";
+    /** The gateway's own mode endpoint ({@link GatewayAuthController}). */
+    static final String MODE_PATH = "/auth/mode";
+    /**
+     * The probe reads that are open: one route segment, then exactly {@code /actuator/health} or
+     * {@code /actuator/info} (the only actuator endpoints the services expose). No sub-path, no
+     * trailing slash, no other endpoint.
+     */
+    private static final java.util.regex.Pattern OPEN_PROBE_PATH =
+            java.util.regex.Pattern.compile("/[A-Za-z0-9-]+/actuator/(?:health|info)");
 
     private final String secret;
     private final boolean enforced;
@@ -63,8 +102,7 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest req = exchange.getRequest();
-        String path = req.getURI().getPath();
-        if (isOpen(path)) {
+        if (isOpen(req.getMethod(), req.getURI().getRawPath(), req.getURI().getPath())) {
             return chain.filter(exchange);
         }
 
@@ -81,6 +119,23 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
             }
             // No token: let the resource server enforce (401 on protected paths).
             return chain.filter(exchange);
+        }
+
+        String rawPath = req.getURI().getRawPath();
+        if (rawPath != null && rawPath.startsWith(PORTAL_PREFIX)) {
+            if (!isNormalPortalPath(rawPath)) {
+                return respond(exchange, HttpStatus.BAD_REQUEST, "Bad Request",
+                        "Malformed portal path: dot-segments, escapes and path parameters are refused");
+            }
+            // The path token is the ONLY credential: no client identity and no bearer token is
+            // carried to the service, whatever the caller sent.
+            ServerWebExchange mutated = exchange.mutate()
+                    .request(r -> r.headers(h -> {
+                        h.remove("X-Actor");
+                        h.remove("Authorization");
+                    }))
+                    .build();
+            return chain.filter(mutated);
         }
 
         if (authz != null && authz.startsWith("Bearer ")) {
@@ -108,22 +163,81 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     }
 
     /**
-     * Only login (no token yet), the gateway's own mode endpoint, and actuator bypass
-     * the filter. {@code /me} and {@code /whoami} deliberately flow THROUGH it so an
-     * invalid token is rejected and a valid one drives the injected {@code X-Actor}.
+     * The paths that bypass this filter, matched EXACTLY on the path that is forwarded:
+     *
+     * <ul>
+     *   <li>{@value #LOGIN_PATH} — login, which has no token yet;</li>
+     *   <li>{@value #MODE_PATH} — the gateway's own mode endpoint (served by the gateway itself, so in
+     *       practice no routed request carries it; listed so the rule states the whole open set);</li>
+     *   <li>{@code GET} / {@code HEAD} of {@code /<route>/actuator/health} or
+     *       {@code /<route>/actuator/info} — the probes the launchers, the compose health checks and the
+     *       suites read. The gateway's OWN {@code /actuator/health} is served by the gateway's actuator,
+     *       not routed, and never reaches this filter.</li>
+     * </ul>
+     *
+     * <p>{@code /me} and {@code /whoami} deliberately flow THROUGH the filter so an invalid token is
+     * rejected and a valid one drives the injected {@code X-Actor}.</p>
+     *
+     * <p>Nothing is open by prefix or fragment. The rule used to open ANY path containing an
+     * {@code /actuator/} segment, so {@code POST /config/api/masters/actuator/bulk} — the master
+     * engine's bulk upsert for a master type named "actuator" — passed an {@code ENFORCED} gateway
+     * token-less with its client {@code X-Actor} intact and persisted PENDING masters under a forged
+     * maker. A write to an actuator path is not open either: only the two reads above are.</p>
+     *
+     * <p>The match is on the RAW path, and only a raw path that is already its own decoded form is
+     * considered: an escape ({@code %2F}, {@code %2e}), a {@code ;} path parameter, a backslash or a
+     * dot-segment makes a path not open, whatever it decodes or normalises to. The path forwarded
+     * downstream is the raw path ({@code StripPrefix} works on it), so what is opened is exactly what
+     * the service receives. No legitimate login, mode or probe path carries any of those.</p>
      */
-    private boolean isOpen(String path) {
-        return path.equals("/config/api/auth/login")
-                || path.startsWith("/auth/")
-                || path.contains("/actuator/");
+    static boolean isOpen(HttpMethod method, String rawPath, String decodedPath) {
+        if (rawPath == null || decodedPath == null || !rawPath.equals(decodedPath)) return false;
+        if (!SAFE_RAW_PATH.matcher(rawPath).matches() || hasDotSegment(rawPath)) return false;
+        if (rawPath.equals(LOGIN_PATH) || rawPath.equals(MODE_PATH)) return true;
+        return (HttpMethod.GET.equals(method) || HttpMethod.HEAD.equals(method))
+                && OPEN_PROBE_PATH.matcher(rawPath).matches();
+    }
+
+    /** True when any segment of the (decoded) path is {@code .} or {@code ..}, ignoring {@code ;} parameters. */
+    static boolean hasDotSegment(String path) {
+        if (path == null) return false;
+        for (String seg : path.split("/", -1)) {
+            int semi = seg.indexOf(';');
+            String s = semi >= 0 ? seg.substring(0, semi) : seg;
+            if (s.equals(".") || s.equals("..")) return true;
+        }
+        return false;
+    }
+
+    /**
+     * True when a portal-prefixed RAW path is already in normal form: unreserved characters only (so
+     * no {@code %}-escape can smuggle a dot or a slash, no {@code ;} path parameter can make a
+     * {@code ..;} segment, no backslash), and no segment after the prefix is empty, {@code .} or
+     * {@code ..}. A trailing slash is allowed. Such a path is its own {@code URI.normalize()}, so
+     * the path forwarded IS the normalised path.
+     */
+    static boolean isNormalPortalPath(String rawPath) {
+        if (!rawPath.startsWith(PORTAL_PREFIX) || !PORTAL_RAW_PATH.matcher(rawPath).matches()) return false;
+        String rest = rawPath.substring(PORTAL_PREFIX.length());
+        if (rest.endsWith("/")) rest = rest.substring(0, rest.length() - 1);
+        if (rest.isEmpty()) return false;
+        for (String seg : rest.split("/", -1)) {
+            if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) return false;
+        }
+        return java.net.URI.create(rawPath).normalize().getRawPath().equals(rawPath);
     }
 
     private Mono<Void> reject(ServerWebExchange exchange, String message) {
-        exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-        exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
-        String body = "{\"status\":401,\"error\":\"Unauthorized\",\"message\":\"" + message + "\"}";
-        DataBuffer buf = exchange.getResponse().bufferFactory().wrap(body.getBytes(StandardCharsets.UTF_8));
         log.debug("auth rejected: {} {}", exchange.getRequest().getMethod(), message);
+        return respond(exchange, HttpStatus.UNAUTHORIZED, "Unauthorized", message);
+    }
+
+    private Mono<Void> respond(ServerWebExchange exchange, HttpStatus status, String error, String message) {
+        exchange.getResponse().setStatusCode(status);
+        exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        String body = "{\"status\":" + status.value() + ",\"error\":\"" + error + "\",\"message\":\""
+                + message + "\"}";
+        DataBuffer buf = exchange.getResponse().bufferFactory().wrap(body.getBytes(StandardCharsets.UTF_8));
         return exchange.getResponse().writeWith(Mono.just(buf));
     }
 

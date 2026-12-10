@@ -20,7 +20,11 @@ notification transport all existed separately:
      changed-field list names exactly what moved. A CONFIRM-LOCKED version is never silently
      superseded: regenerating over it is 409 without an explicit reason, 403 (SoD) when the person
      who signed it off tries to unwind their own lock, and only then a governed supersede that
-     leaves the locked version intact and lands the replacement as a fresh DRAFT.
+     leaves the locked version intact and lands the replacement as a fresh DRAFT. Each version
+     records its OWN authorship (KNOWN-DEFECTS D7 residue): modelDrafted is the producing
+     document's modelAuthored at commit, draftedByCapability names doc-generator, and both are
+     immutable content (a legacy NULL reads PROVENANCE NOT STATED — proved over populated rows by
+     `scripts/e2e_flyway_migration.py --service decision-service --version 99.7.47`).
 
   3. PER-STAGE E-MAIL TEMPLATES. An EMAIL_TEMPLATE bound to a lifecycle stage as master DATA
      (payload `stage`) is rendered and sent by a stage transition with the same exact
@@ -61,6 +65,51 @@ def call(method, path, body=None, actor="test.user"):
             return e.code, (json.loads(txt) if txt else None)
         except json.JSONDecodeError:
             return e.code, txt
+
+
+# ---- committee-aware decide (P0-3a) -------------------------------------------------------------
+# A CREDIT_COMMITTEE / BOARD_COMMITTEE route is a COMMITTEE: it is decided by a quorum of distinct
+# members, the router excluded (the engine's gate refuses the router's vote). A single-signatory tier
+# (RM_HEAD / CREDIT_OFFICER) keeps its one named decider. Members are cro first (then credit.committee
+# on a CREDIT_COMMITTEE tier); any further member is whichever seeded identity ACTOR_ROLE says holds
+# the rank at run time, with demo.user only as the last resort (owner decision (h)7 is open).
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+_SEEDED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+
+
+def committee_members(authority, router, quorum):
+    """`quorum` distinct seeded members holding `authority`'s rank, never the router."""
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + _SEEDED_MEMBERS
+    out = []
+    for a in order:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def decide_routed(ref, body, single_actor):
+    """Decide a routed deal the way its routing requires: one named decider on a single-signatory
+    tier, else one vote from each of `quorumRequired` distinct eligible members until DECIDED.
+    Returns (status, last decision body) like call()."""
+    st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    if st != 200 or not isinstance(d, dict) or not d.get("committeeMode"):
+        return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=single_actor)
+    out = d
+    for m in committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+        if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+            break
+    return st, out
+
 
 
 def call_raw(path, actor="test.user"):
@@ -161,7 +210,7 @@ def period(label):
 st, _ = call("POST", f"/origination/api/applications/{ref}/spread",
              {"periods": [period("FY2025"), period("FY2024")]}, actor="analyst.user")
 check("spread generated", st == 200, f"{st}")
-st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 check("spread confirmed", st == 200, f"{st}")
 
 st, _ = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
@@ -181,11 +230,10 @@ check("covenant of record created (DSCR >= 1.35)", cov1.get("threshold") == 1.35
 st, dec = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
 dec = must(st, dec, "route")
 required = dec["requiredAuthority"]
-st, dec = call("POST", f"/decision/api/decisions/{ref}/decide",
-               {"outcome": "CONDITIONAL_APPROVE", "role": required,
-                "rationale": "Adequate coverage; standard security and covenant package.",
-                "conditions": ["Maintain DSCR >= 1.35x", "First charge over the rolling mill"]},
-               actor="cro")
+st, dec = decide_routed(ref, {"outcome": "CONDITIONAL_APPROVE", "role": required,
+                              "rationale": "Adequate coverage; standard security and covenant package.",
+                              "conditions": ["Maintain DSCR >= 1.35x", "First charge over the rolling mill"]},
+                       "cro")
 dec = must(st, dec, "decide")
 check("decision recorded (DECIDED)", dec.get("status") == "DECIDED", str(dec.get("status")))
 
@@ -260,6 +308,31 @@ check("the editable source document is a DRAFT (clause surgery + confirm-lock st
       str(c1["document"].get("status")))
 check("version snapshot carries a SHA-256 and a DMS row", bool(v1.get("contentSha256"))
       and v1.get("storedDocumentId") is not None, str(v1.get("storedDocumentId")))
+
+# D7 residue (KNOWN-DEFECTS D7, decision V99.7.47): a committed version records its OWN authorship,
+# read at commit off the producing GeneratedDocument's own flag. Before it, the version published no
+# such field at all (`.get()` -> None), so the `is False` / key-present checks below fail on the old
+# code rather than passing on an absent value.
+doc1 = c1["document"]
+check("D7: the producing document publishes its own modelAuthored flag (generation calls no model -> False)",
+      doc1.get("modelAuthored") is False, str(doc1.get("modelAuthored")))
+check("D7: version 1 carries the generator's OWN flag (modelDrafted == document.modelAuthored, published)",
+      "modelDrafted" in v1 and v1.get("modelDrafted") is doc1.get("modelAuthored")
+      and v1.get("modelDrafted") is False, f"{v1.get('modelDrafted')!r} vs {doc1.get('modelAuthored')!r}")
+check("D7: version 1 names the capability that produced it (doc-generator)",
+      v1.get("draftedByCapability") == "doc-generator", str(v1.get("draftedByCapability")))
+st, v1_read = call("GET", f"/decision/api/doc-versions/chains/{chain}/versions/1")
+check("D7: the version read endpoint serves the same persisted flag (not a commit-response echo)",
+      st == 200 and (v1_read or {}).get("version", {}).get("modelDrafted") is False
+      and (v1_read or {}).get("version", {}).get("draftedByCapability") == "doc-generator",
+      f"{st} {str((v1_read or {}).get('version', {}).get('modelDrafted'))}")
+aud_c1 = [e for e in (call("GET", f"/decision/api/audit/subject?type=DocumentVersion&id={chain}")[1] or [])
+          if isinstance(e, dict) and e.get("eventType") == "DOCUMENT_VERSION_COMMITTED"]
+check("D7: the DOCUMENT_VERSION_COMMITTED stamp carries the same authorship it persisted",
+      any(isinstance(e.get("detail"), dict) and e["detail"].get("version") == 1
+          and e["detail"].get("modelDrafted") is False
+          and e["detail"].get("draftedByCapability") == "doc-generator" for e in aud_c1),
+      str([e.get("detail") for e in aud_c1][:1])[:240])
 
 fields = v1["prepopulatedFields"]
 sources = v1["fieldSources"]
@@ -434,6 +507,13 @@ check("only version 1's supersede POINTER moved (no longer current, points at v2
       and v1_after["version"]["supersededByVersion"] == 2
       and v1_after["version"]["supersededBy"] == "cad.officer",
       str({k: v1_after["version"].get(k) for k in ("current", "supersededByVersion", "supersededBy")}))
+check("D7: version 1's authorship record is part of its immutable content (unchanged after v2)",
+      v1_after["version"].get("modelDrafted") is False
+      and v1_after["version"].get("draftedByCapability") == "doc-generator",
+      str({k: v1_after["version"].get(k) for k in ("modelDrafted", "draftedByCapability")}))
+check("D7: version 2 records its own generator's flag (modelDrafted == its document.modelAuthored)",
+      v2.get("modelDrafted") is c2["document"].get("modelAuthored") and v2.get("modelDrafted") is False,
+      f"{v2.get('modelDrafted')!r} vs {c2['document'].get('modelAuthored')!r}")
 st, v1_bytes_after, _ = call_raw(f"/decision/api/doc-versions/chains/{chain}/versions/1/download",
                                  actor="auditor.user")
 check("version 1's DMS bytes are byte-identical after the regeneration",
@@ -536,6 +616,13 @@ check("the superseded locked version records who superseded it, when, why, and w
            ("supersededBy", "supersedeReason", "supersededLockConfirmedBy")}))
 check("the superseded version's DMS bytes still verify (nothing rewritten)",
       v3_after["bytesIntact"] is True, str(v3_after.get("sha256Recomputed")))
+check("D7: the confirm-locked, superseded version keeps the authorship it was committed with",
+      v3_after["version"].get("modelDrafted") is v3.get("modelDrafted") is False
+      and v3_after["version"].get("draftedByCapability") == "doc-generator",
+      str({k: v3_after["version"].get(k) for k in ("modelDrafted", "draftedByCapability")}))
+check("D7: the governed replacement records its own generator's flag",
+      v4.get("modelDrafted") is c4["document"].get("modelAuthored") and v4.get("modelDrafted") is False,
+      f"{v4.get('modelDrafted')!r} vs {c4['document'].get('modelAuthored')!r}")
 st, doc3_now = call("GET", f"/decision/api/docs/{doc3_id}")
 check("the overridden confirm-lock itself is NOT unwound (source doc still CONFIRMED)",
       st == 200 and doc3_now["status"] == "CONFIRMED", str(doc3_now.get("status")))

@@ -18,8 +18,11 @@ import java.time.LocalDate;
  * One revaluation of a collateral — captures the previous and new market value,
  * the LTV that results, and whether the LTV breaches the configured threshold.
  * Advisory; the human still confirms whether to overwrite the live collateral
- * value. Alerts are stamped as {@code audit.ai("collateral-monitor", ...)} so
- * the trail records the source of the LTV change.
+ * value. Alerts are stamped through
+ * {@code audit.advisory(llmDrafted, "collateral-monitor", ...)}, so the trail records the source of
+ * the LTV change AND whether a model actually drafted the alert narrative on that run: AI only when
+ * one did, otherwise SYSTEM/engine with {@code modelCall: false}. A feed-driven revaluation is
+ * {@code audit.engine} outright — its figure comes from the source system, not from a model.
  */
 @Entity
 @Table(name = "collateral_revaluations", indexes = {

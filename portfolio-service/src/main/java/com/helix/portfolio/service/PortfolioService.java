@@ -2,6 +2,8 @@ package com.helix.portfolio.service;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.portfolio.client.BookFxClient;
+import com.helix.portfolio.client.BookFxClient.FxSnapshot;
 import com.helix.portfolio.client.PortfolioUpstreamClient;
 import com.helix.portfolio.client.PortfolioUpstreamClient.CreditInputsDto;
 import com.helix.portfolio.client.PortfolioUpstreamClient.RiskSummaryDto;
@@ -36,6 +38,14 @@ import java.util.TreeMap;
 @Service
 public class PortfolioService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(PortfolioService.class);
 
     private final ExposureRecordRepository exposures;
@@ -46,10 +56,16 @@ public class PortfolioService {
     private final RarocTrackingService raroc;
     private final PortfolioUpstreamClient upstream;
     private final AuditService audit;
+    private final BookFxClient fx;
+    /** The reporting currency and jurisdiction currencies every book aggregate states its figures in. */
+    private final BookCurrencyPolicy currencies;
 
     public PortfolioService(ExposureRecordRepository exposures, EclResultRepository eclResults,
                             EwsSignalRepository signals, EclEngine eclEngine, EwsService ews,
-                            RarocTrackingService raroc, PortfolioUpstreamClient upstream, AuditService audit) {
+                            RarocTrackingService raroc, PortfolioUpstreamClient upstream, AuditService audit,
+                            BookFxClient fx, BookCurrencyPolicy currencies) {
+        this.fx = fx;
+        this.currencies = currencies;
         this.exposures = exposures;
         this.eclResults = eclResults;
         this.signals = signals;
@@ -69,6 +85,7 @@ public class PortfolioService {
         if (risk.rating() == null) {
             throw ApiException.conflict("Cannot book exposure: no rating exists for " + reference);
         }
+        keyedLock.lock("exposure-booking", reference);   // G1: one exposure row per deal (unique index backstop)
         ExposureRecord e = exposures.findByApplicationReference(reference).orElseGet(ExposureRecord::new);
         e.setApplicationReference(reference);
         e.setCounterpartyRef(inputs.counterpartyRef());
@@ -163,29 +180,65 @@ public class PortfolioService {
 
     @Transactional
     public PortfolioSummary summary() {
+        return summary(null);
+    }
+
+    /**
+     * The book summary. Every money aggregate is kept per currency first. The single figures (totalEad,
+     * totalRwa, totalReportedProvision, provisionByStage) are then stated in one currency under
+     * {@link BookMoney}'s rule: the book's own currency when it holds one, else {@code reportingCurrency}
+     * (the request's, or the configured {@code helix.portfolio.reporting-currency}) at limit-service's
+     * governed FX, else null with a warning. They used to add INR, AED and USD amounts as if they were one unit.
+     */
+    @Transactional
+    public PortfolioSummary summary(String requestedReportingCurrency) {
+        String reporting = currencies.reporting(requestedReportingCurrency);
         List<ExposureRecord> all = exposures.findAll();
-        double totalEad = 0;
-        double totalRwa = 0;
-        double totalProvision = 0;
+        Map<String, Long> countByCcy = new TreeMap<>();
+        Map<String, Double> eadByCcy = new TreeMap<>();
+        Map<String, Double> rwaByCcy = new TreeMap<>();
+        Map<String, Double> provisionByCcy = new TreeMap<>();
         Map<String, Long> byStage = new TreeMap<>();
-        Map<String, Double> provisionByStage = new TreeMap<>();
+        Map<String, Map<String, Double>> provisionByStageCcy = new TreeMap<>();
 
         for (ExposureRecord e : all) {
-            totalEad += e.getEad();
-            totalRwa += e.getRwa();
+            String ccy = BookMoney.ccyOf(e);
+            countByCcy.merge(ccy, 1L, Long::sum);
+            eadByCcy.merge(ccy, e.getEad(), Double::sum);
+            rwaByCcy.merge(ccy, e.getRwa(), Double::sum);
             RulePackDto pack = upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning(e.getJurisdiction()));
             EclResult ecl = eclEngine.compute(e, pack);
-            totalProvision += ecl.getReportedProvision();
+            provisionByCcy.merge(ccy, ecl.getReportedProvision(), Double::sum);
             byStage.merge(ecl.getStage(), 1L, Long::sum);
-            provisionByStage.merge(ecl.getStage(), ecl.getReportedProvision(), Double::sum);
+            provisionByStageCcy.computeIfAbsent(ecl.getStage(), k -> new TreeMap<>())
+                    .merge(ccy, ecl.getReportedProvision(), Double::sum);
         }
+        BookMoney.Basis basis = BookMoney.basis(countByCcy.keySet(), reporting, fx::snapshot);
+        Map<String, Double> provisionByStage = new TreeMap<>();
+        provisionByStageCcy.forEach((stage, byCcy) -> provisionByStage.put(stage, basis.total(byCcy)));
         long openSignals = signals.findByStatusOrderByScoreDesc("OPEN").size();
-        return new PortfolioSummary(all.size(), round(totalEad), round(totalRwa), round(totalProvision),
-                byStage, provisionByStage, openSignals);
+        return new PortfolioSummary(all.size(), basis.total(eadByCcy), basis.total(rwaByCcy),
+                basis.total(provisionByCcy), byStage, provisionByStage, openSignals,
+                reporting, basis.totalsCurrency(), basis.basis(), countByCcy,
+                BookMoney.rounded(eadByCcy), BookMoney.rounded(rwaByCcy), BookMoney.rounded(provisionByCcy),
+                BookMoney.roundedNested(provisionByStageCcy), basis.evidence(),
+                basis.warnings(countByCcy, "the book total"));
     }
 
     // ----------------------------------------------------------- concentration
 
+    /**
+     * Name / sector / segment concentration against the jurisdiction's EXPOSURE_LIMITS. The pack's
+     * {@code capital_base} is a figure in the jurisdiction's currency ({@link BookCurrencyPolicy#jurisdictionCurrency}), so each
+     * exposure's EAD is converted into that currency at limit-service's governed FX BEFORE anything is
+     * aggregated. Shares, utilisations and breaches are then computed in one unit, and the breach text is
+     * written in that currency. An exposure whose currency has no governed rate is excluded and named in
+     * {@code warnings} / {@code excludedExposures}. It is never added as if it were in the jurisdiction's
+     * currency, which is what the old sum did (a USD 5 M deal counted as 5 M rupees).
+     *
+     * <p>Scope is unchanged: every booked exposure is considered, whatever its jurisdiction. Whether a
+     * jurisdiction's view should cover only its own exposures is a policy question for the owner.</p>
+     */
     @Transactional(readOnly = true)
     public ConcentrationView concentration(String jurisdiction) {
         List<ExposureRecord> all = exposures.findAll();
@@ -194,23 +247,32 @@ public class PortfolioService {
         double singleNamePct = limits.number("single_name_pct_capital", 0.15);
         double sectorPct = limits.number("sector_cap_pct_portfolio", 0.20);
 
-        double total = all.stream().mapToDouble(ExposureRecord::getEad).sum();
+        java.util.function.Supplier<FxSnapshot> snap = currencies.lazySnapshot();
+        BookCurrencyPolicy.Resolved resolved = currencies.jurisdictionCurrency(limits, jurisdiction, snap);
+        String ccy = resolved.currency();
+        BookConversion conv = currencies.convertEad(all, ccy, snap);
+        List<ExposureRecord> covered = conv.covered();
 
-        Map<String, Double> byName = aggregate(all, ExposureRecord::getCounterpartyName);
-        Map<String, Double> bySector = aggregate(all, ExposureRecord::getSector);
-        Map<String, Double> bySegment = aggregate(all, ExposureRecord::getSegment);
+        double total = covered.stream().mapToDouble(conv::ead).sum();
+        Map<String, Double> byName = aggregate(covered, conv, ExposureRecord::getCounterpartyName);
+        Map<String, Double> bySector = aggregate(covered, conv, ExposureRecord::getSector);
+        Map<String, Double> bySegment = aggregate(covered, conv, ExposureRecord::getSegment);
 
         List<String> breaches = new ArrayList<>();
-        List<ConcentrationLine> nameLines = limitLines(byName, total, capitalBase, singleNamePct, true, breaches, "Single-name");
-        List<ConcentrationLine> sectorLines = limitLines(bySector, total, total, sectorPct, false, breaches, "Sector");
-        List<ConcentrationLine> segmentLines = limitLines(bySegment, total, total, sectorPct, false, breaches, "Segment");
+        List<ConcentrationLine> nameLines = limitLines(byName, total, capitalBase, singleNamePct, true, breaches, "Single-name", ccy);
+        List<ConcentrationLine> sectorLines = limitLines(bySector, total, total, sectorPct, false, breaches, "Sector", ccy);
+        List<ConcentrationLine> segmentLines = limitLines(bySegment, total, total, sectorPct, false, breaches, "Segment", ccy);
 
         return new ConcentrationView(jurisdiction, round(total), capitalBase,
-                nameLines, sectorLines, segmentLines, breaches);
+                nameLines, sectorLines, segmentLines, breaches,
+                ccy, resolved.source(), conv.basis(), conv.rawEadByCurrency(), conv.coveredCount(),
+                conv.excluded().size(), conv.excluded(), conv.evidence(),
+                conv.warnings(jurisdiction + " concentration"));
     }
 
     private List<ConcentrationLine> limitLines(Map<String, Double> agg, double total, double base,
-                                               double limitPct, boolean vsCapital, List<String> breaches, String dim) {
+                                               double limitPct, boolean vsCapital, List<String> breaches, String dim,
+                                               String ccy) {
         double limitAmount = base * limitPct;
         List<ConcentrationLine> lines = new ArrayList<>();
         agg.forEach((key, exp) -> {
@@ -218,7 +280,8 @@ public class PortfolioService {
             double utilisation = limitAmount > 0 ? exp / limitAmount : 0;
             boolean breach = exp > limitAmount;
             if (breach) {
-                breaches.add("%s limit breached: %s at %s vs limit %s".formatted(dim, key, inr(exp), inr(limitAmount)));
+                breaches.add("%s limit breached: %s at %s vs limit %s".formatted(dim, key,
+                        BookMoney.money(ccy, exp), BookMoney.money(ccy, limitAmount)));
             }
             String band = utilisation > 1.0 + 1e-6 ? "BREACH"
                     : utilisation >= 0.90 ? "WARNING"
@@ -230,10 +293,12 @@ public class PortfolioService {
         return lines;
     }
 
-    private Map<String, Double> aggregate(List<ExposureRecord> all, java.util.function.Function<ExposureRecord, String> key) {
+    /** Sum of each exposure's EAD already converted into the view's one currency, by {@code key}. */
+    private Map<String, Double> aggregate(List<ExposureRecord> all, BookConversion conv,
+                                          java.util.function.Function<ExposureRecord, String> key) {
         Map<String, Double> m = new LinkedHashMap<>();
         for (ExposureRecord e : all) {
-            m.merge(key.apply(e) == null ? "UNKNOWN" : key.apply(e), e.getEad(), Double::sum);
+            m.merge(key.apply(e) == null ? "UNKNOWN" : key.apply(e), conv.ead(e), Double::sum);
         }
         return m;
     }
@@ -242,28 +307,59 @@ public class PortfolioService {
 
     @Transactional(readOnly = true)
     public StressResult stress() {
+        return stress(null);
+    }
+
+    /**
+     * Book stress, per currency first. Each scenario's baseline / stressed ECL and stressed RWA is computed
+     * over each currency's exposures alone ({@code outcomesByCurrency}). The book-level {@code outcomes} are
+     * then stated in one currency under {@link BookMoney}'s rule (null when a rate is missing). They used to
+     * add INR, AED and USD amounts as one unit.
+     */
+    @Transactional(readOnly = true)
+    public StressResult stress(String requestedReportingCurrency) {
+        String reporting = currencies.reporting(requestedReportingCurrency);
         List<ExposureRecord> all = exposures.findAll();
         List<StressScenario> scenarios = List.of(
                 new StressScenario("BASELINE", 1.0, 0.0),
                 new StressScenario("ADVERSE", 1.8, 0.05),
                 new StressScenario("SEVERE", 3.0, 0.12));
 
-        double baselineEcl = all.stream().mapToDouble(e -> e.getPd() * e.getLgd() * e.getEad()).sum();
+        Map<String, Long> countByCcy = new TreeMap<>();
+        Map<String, Double> baselineByCcy = new TreeMap<>();
+        for (ExposureRecord e : all) {
+            String c = BookMoney.ccyOf(e);
+            countByCcy.merge(c, 1L, Long::sum);
+            baselineByCcy.merge(c, e.getPd() * e.getLgd() * e.getEad(), Double::sum);
+        }
+        BookMoney.Basis basis = BookMoney.basis(countByCcy.keySet(), reporting, fx::snapshot);
+
         List<StressOutcome> outcomes = new ArrayList<>();
+        Map<String, List<StressOutcome>> byCurrency = new TreeMap<>();
         for (StressScenario s : scenarios) {
-            double stressedEcl = 0;
-            double stressedRwa = 0;
+            Map<String, Double> stressedEclByCcy = new TreeMap<>();
+            Map<String, Double> stressedRwaByCcy = new TreeMap<>();
             for (ExposureRecord e : all) {
+                String c = BookMoney.ccyOf(e);
                 double pd = Math.min(1.0, e.getPd() * s.pdMultiplier());
                 double lgd = Math.min(1.0, e.getLgd() + s.lgdAddOn());
-                stressedEcl += pd * lgd * e.getEad();
+                stressedEclByCcy.merge(c, pd * lgd * e.getEad(), Double::sum);
                 // crude RWA sensitivity: scale with PD multiplier, capped.
-                stressedRwa += e.getRwa() * Math.min(2.5, Math.sqrt(s.pdMultiplier()));
+                stressedRwaByCcy.merge(c, e.getRwa() * Math.min(2.5, Math.sqrt(s.pdMultiplier())), Double::sum);
             }
-            outcomes.add(new StressOutcome(s.name(), round(baselineEcl), round(stressedEcl),
-                    round(stressedEcl - baselineEcl), round(stressedRwa)));
+            Map<String, Double> increaseByCcy = new TreeMap<>();
+            for (String c : countByCcy.keySet()) {
+                double base = baselineByCcy.getOrDefault(c, 0.0);
+                double stressed = stressedEclByCcy.getOrDefault(c, 0.0);
+                increaseByCcy.put(c, stressed - base);
+                byCurrency.computeIfAbsent(c, k -> new ArrayList<>()).add(new StressOutcome(s.name(), round(base),
+                        round(stressed), round(stressed - base), round(stressedRwaByCcy.getOrDefault(c, 0.0))));
+            }
+            outcomes.add(new StressOutcome(s.name(), basis.total(baselineByCcy), basis.total(stressedEclByCcy),
+                    basis.total(increaseByCcy), basis.total(stressedRwaByCcy)));
         }
-        return new StressResult(outcomes);
+        return new StressResult(outcomes, reporting, basis.totalsCurrency(), basis.basis(), byCurrency,
+                basis.evidence(), basis.warnings(countByCcy, "the book's stressed ECL and RWA"));
     }
 
     // --------------------------------------------------------------- EWS proxy
@@ -389,24 +485,4 @@ public class PortfolioService {
         return Math.round(v * 10000.0) / 10000.0;
     }
 
-    /**
-     * Compact rupee for human-facing breach messages (India book): crore / lakh
-     * scale with the ₹ symbol so "at ₹1,029.1 Cr vs limit ₹750 Cr" reads cleanly
-     * instead of a 10-digit run. The structured amounts on ConcentrationLine are
-     * unchanged — this is display text only.
-     */
-    private String inr(double v) {
-        double abs = Math.abs(v);
-        String sign = v < 0 ? "-" : "";
-        if (abs >= 1e7) return sign + "₹" + trimAmt(abs / 1e7) + " Cr";
-        if (abs >= 1e5) return sign + "₹" + trimAmt(abs / 1e5) + " L";
-        return sign + "₹" + String.format(Locale.UK, "%,.0f", abs);
-    }
-
-    /** Group with up to two decimals, dropping trailing zeros ("1,029.10" -> "1,029.1"). */
-    private String trimAmt(double v) {
-        String s = String.format(Locale.UK, "%,.2f", v);
-        if (s.contains(".")) s = s.replaceAll("0+$", "").replaceAll("\\.$", "");
-        return s;
-    }
 }

@@ -1,0 +1,24 @@
+{
+  "_about": "posture-lanes-banner (KNOWN-DEFECTS refute minors 9 and 12). (9) ROLE_LANES had no CREDIT_HEAD entry, so credit.head got no lane on My Workspace (and defaulted to module navigation) while pricing concessions, notings and re-rates route to CREDIT_HEAD; it now holds the CREDIT lane, so it defaults to case navigation like the other credit roles, and the case-nav oracle's lane mirror agrees. (12) The DEMO ENVIRONMENT banner hid whenever the gateway reported securityMode oidc / ldap - the gateway's own property, which needs no identity provider; it now hides only when GET /auth/mode states identityProvider.configured AND identityProvider.enforced (the live half is e2e_governance_posture section 8, two private gateways). Paths are relative to frontend/src. Every REQUIRED needle fails on 1c51135 (checked with --expect-fail).",
+  "min": 7,
+  "required": [
+    ["role-scope.ts", "  CREDIT_HEAD: [\"CREDIT\"],",
+     "ROLE_LANES maps CREDIT_HEAD to the CREDIT lane, where the concession / noting / re-rate queues routed to it render"],
+    ["../scripts/case-rules-selftest.mjs", "nm(\"credit.head\", [\"CREDIT_HEAD\"]) === \"case\"",
+     "the pure selftest pins credit.head: CREDIT lane, case navigation by default"],
+    ["../e2e/case_oracle.mjs", "CREDIT_OFFICER: [\"CREDIT\"], CREDIT_HEAD: [\"CREDIT\"],",
+     "the case-nav oracle's lane mirror carries CREDIT_HEAD too, so its viewer stance agrees with the shell"],
+    ["App.tsx", "const idpEnforced = (sec === \"oidc\" || sec === \"ldap\") && idp?.configured === true && idp?.enforced === true;",
+     "the DEMO ENVIRONMENT banner hides only when the gateway states an identity provider is configured AND enforced"],
+    ["App.tsx", "if (idpEnforced) return null;",
+     "...and that is the banner's only way out"],
+    ["App.tsx", "the gateway does not confirm an enforced identity provider",
+     "a declared oidc / ldap mode without a confirmed, enforced IdP keeps the banner and says so"],
+    ["../../gateway-service/src/main/java/com/helix/gateway/GatewayAuthController.java", "out.put(\"identityProvider\", idp);",
+     "GET /auth/mode states the identity-provider fact the banner reads (configured, enforced, probe, reason)"]
+  ],
+  "banned": [
+    ["App.tsx", "if (sec === \"oidc\" || sec === \"ldap\") return null;",
+     "the gateway's securityMode property alone never hides the DEMO ENVIRONMENT banner"]
+  ]
+}

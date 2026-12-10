@@ -62,7 +62,14 @@ public class EwsService {
             if (!cov.active()) {
                 continue;
             }
-            double observed = ratios.getOrDefault(cov.metric(), 0.0);
+            // A metric missing from the latest ratios is NOT TESTABLE: reading it as 0.0 made every '<='
+            // covenant look COMPLIANT and every '>=' covenant look BREACHED. Skip it rather than invent a
+            // figure (the decision-service tracking sweep records the same case as NOT_TESTABLE).
+            Double observedOrNull = ratios.get(cov.metric());
+            if (observedOrNull == null) {
+                continue;
+            }
+            double observed = observedOrNull;
             if (!satisfies(observed, cov.operator(), cov.threshold())) {
                 raised.add(build(exp, "COVENANT_BREACH", mapSeverity(cov.breachSeverity()), "INTERNAL", 0.85,
                         "Covenant %s %s %.2f breached — observed %.2f (source: management accounts)"
@@ -111,6 +118,14 @@ public class EwsService {
                     "Watchlist candidate; review remediation options"));
         }
 
+        // 5) Account conduct (internal / core-banking, roadmap D2): every EWS_TRIGGER record that names a governed
+        //    ACCOUNT_CONDUCT_METRIC is evaluated on each of the obligor's accounts' LATEST delivered period; the worst
+        //    account per trigger raises one signal (red HIGH, amber MEDIUM). No delivered value: no signal — a
+        //    missing metric is never read as a clean (or a breaching) zero. Flags only, like every rule above.
+        if (conduct != null && exp.getCounterpartyRef() != null) {
+            raised.addAll(conductSignals(exp));
+        }
+
         // Optional advisory LLM narrative: when a bank has configured an external model, it redrafts each
         // signal's rationale as a richer context summary grounded in the SAME deterministic facts (type,
         // severity, source, score, deterministic rationale, proposed action). It only rewrites the advisory
@@ -138,7 +153,13 @@ public class EwsService {
         } else {
             detail = Map.of("signalCount", saved.size());
         }
-        audit.ai("ews-agent", "EWS_SCAN", "Application", exp.getApplicationReference(),
+        // ATTRIBUTION: two-branch. Which signals fire, their type, severity, score and proposed
+        // action are all decided by the deterministic rules above against the EWS_TRIGGER master;
+        // a configured model only REWRITES each signal's rationale prose. `llmDrafted` is this
+        // run's own observation (set true only when llmEwsNarrative returned a narrative for at
+        // least one signal), so a scan on the shipped `provider: none` default — which is every
+        // scan in the regression and the demo — is stamped SYSTEM/engine, not AI.
+        audit.advisory(llmDrafted, "ews-agent", "EWS_SCAN", "Application", exp.getApplicationReference(),
                 "Scan raised %d signal(s); flags only — no autonomous reclassification".formatted(saved.size()),
                 detail);
         // A SEVERE/HIGH signal is worth notifying the desk about — deterministic, SYSTEM-actor
@@ -184,6 +205,94 @@ public class EwsService {
                 "Signal %s (%s) marked %s".formatted(s.getSignalType(), s.getSeverity(), target),
                 Map.of("signalType", s.getSignalType(), "status", target));
         return signals.save(s);
+    }
+
+    /** The core-banking account-conduct feed (roadmap D2); absent in a slice without it (no conduct rule runs). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AccountConductService conduct;
+
+    private List<EwsSignal> conductSignals(ExposureRecord exp) {
+        List<EwsSignal> out = new ArrayList<>();
+        List<PortfolioUpstreamClient.ConductTriggerDto> triggers = upstream.conductTriggers();
+        if (triggers.isEmpty()) return out;
+        Map<String, Map<String, com.helix.portfolio.entity.AccountConductValue>> latest =
+                conduct.latestFor(exp.getCounterpartyRef());
+        if (latest.isEmpty()) return out;
+        for (PortfolioUpstreamClient.ConductTriggerDto t : triggers) {
+            if (!t.enabled()) continue;
+            com.helix.portfolio.entity.AccountConductValue worst = null;
+            int worstBand = 0;   // 0 none, 1 amber, 2 red
+            for (Map<String, com.helix.portfolio.entity.AccountConductValue> byMetric : latest.values()) {
+                com.helix.portfolio.entity.AccountConductValue v = byMetric.get(t.metric());
+                if (v == null) continue;
+                int band = band(t, v);
+                if (band > worstBand || (band == worstBand && band > 0 && worse(v, worst))) {
+                    worstBand = band;
+                    worst = v;
+                }
+            }
+            if (worst == null || worstBand == 0) continue;
+            boolean red = worstBand == 2;
+            String shown = worst.getCodeValue() != null ? worst.getCodeValue()
+                    : stripZero(worst.getNumericValue()) + unitSuffix(worst);
+            String bounds = !t.amberCodes().isEmpty() || !t.redCodes().isEmpty()
+                    ? "amber " + com.helix.common.web.HumanText.list(t.amberCodes()) + ", red "
+                            + com.helix.common.web.HumanText.list(t.redCodes())
+                    : "amber " + (t.amber() == null ? "not set" : t.amberOp() + stripZero(t.amber()))
+                            + ", red " + (t.red() == null ? "not set" : t.redOp() + stripZero(t.red()));
+            out.add(build(exp, "CONDUCT_" + t.metric(), red ? SignalSeverity.HIGH : SignalSeverity.MEDIUM,
+                    "CORE_BANKING", red ? 0.8 : 0.6,
+                    "Account conduct %s = %s on account %s for %s..%s (EWS_TRIGGER %s: %s; core-banking delivery %s)"
+                            .formatted(t.metric(), shown, worst.getAccountRef(), worst.getPeriodStart(),
+                                    worst.getPeriodEnd(), t.key(), bounds, worst.getIngestionKey()),
+                    "Review the account's conduct with the RM; any watchlist or review decision is human-decided"));
+        }
+        return out;
+    }
+
+    private static int band(PortfolioUpstreamClient.ConductTriggerDto t, com.helix.portfolio.entity.AccountConductValue v) {
+        if (v.getCodeValue() != null) {
+            if (t.redCodes().contains(v.getCodeValue())) return 2;
+            if (t.amberCodes().contains(v.getCodeValue())) return 1;
+            return 0;
+        }
+        Double x = v.getNumericValue();
+        if (x == null) return 0;
+        if (t.red() != null && conductSatisfies(x, t.redOp(), t.red())) return 2;
+        if (t.amber() != null && conductSatisfies(x, t.amberOp(), t.amber())) return 1;
+        return 0;
+    }
+
+    private static boolean worse(com.helix.portfolio.entity.AccountConductValue v,
+                                 com.helix.portfolio.entity.AccountConductValue than) {
+        if (than == null) return true;
+        if (v.getNumericValue() != null && than.getNumericValue() != null) {
+            return v.getNumericValue() > than.getNumericValue();
+        }
+        return false;
+    }
+
+    private static boolean conductSatisfies(double observed, String op, double bound) {
+        return switch (op == null ? ">=" : op) {
+            case ">" -> observed > bound;
+            case "<" -> observed < bound;
+            case "<=" -> observed <= bound;
+            default -> observed >= bound;
+        };
+    }
+
+    private static String stripZero(Double d) {
+        if (d == null) return "not stated";
+        return d == Math.rint(d) ? String.valueOf(d.longValue()) : String.valueOf(d);
+    }
+
+    private static String unitSuffix(com.helix.portfolio.entity.AccountConductValue v) {
+        return switch (v.getUnit()) {
+            case "PERCENT" -> "%";
+            case "DAYS" -> " day(s)";
+            case "AMOUNT" -> v.getCurrency() == null ? "" : " " + v.getCurrency();
+            default -> "";
+        };
     }
 
     private EwsSignal build(ExposureRecord exp, String type, SignalSeverity severity, String source,

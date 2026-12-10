@@ -56,9 +56,17 @@ public class HttpLlmClient implements LlmClient {
     private final LlmProperties props;
     private final RestClient http;
     private final String provider;
+    /** The governed egress allow-list (Theme C2), checked again here before every call; never null. */
+    private final LlmEgressPolicy egress;
 
+    /** A client outside the governed boundary: loopback-only egress (see {@link LlmEgressPolicy#bootOnly()}). */
     public HttpLlmClient(LlmProperties props) {
+        this(props, null);
+    }
+
+    public HttpLlmClient(LlmProperties props, LlmEgressPolicy egress) {
         this.props = props;
+        this.egress = egress == null ? LlmEgressPolicy.bootOnly() : egress;
         this.provider = props.normalisedProvider();
 
         Duration timeout = Duration.ofMillis(props.getTimeoutMs() <= 0 ? 20_000L : props.getTimeoutMs());
@@ -81,6 +89,9 @@ public class HttpLlmClient implements LlmClient {
         // the JDK HttpClient does NOT pick up system proxies unless a selector is set explicitly.
         HttpClient.Builder hcb = HttpClient.newBuilder()
                 .connectTimeout(timeout)
+                // Never follow a redirect: an approved host must not be able to bounce a call (and the
+                // prompt it carries) to a host the egress allow-list never approved (Theme C2).
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .proxy(java.net.ProxySelector.getDefault());
         try {
             SSLContext ssl = buildSslContext(props);   // null → keep the JVM default trust (unchanged)
@@ -281,6 +292,12 @@ public class HttpLlmClient implements LlmClient {
         if (props.getBaseUrl() == null || props.getBaseUrl().isBlank()) {
             log.warn("LLM provider={} but no helix.llm.base-url configured — deterministic fallback", provider);
             return LlmResult.failed("no base-url configured");
+        }
+        // Second guard (GovernedLlmClient checks first): no byte leaves for a host the allow-list never approved.
+        LlmEgressPolicy.Decision egressDecision = egress.check(LlmEgressPolicy.Channel.LLM, props.getBaseUrl());
+        if (!egressDecision.allowed()) {
+            log.warn("LLM call refused (provider={}, capability={}): {}", provider, req.capability(), egressDecision.reason());
+            return LlmResult.failed("EGRESS_REFUSED: " + egressDecision.reason());
         }
         String model = props.modelFor(req.capability(), req.modelOverride());
         int maxTokens = req.maxTokens() != null ? req.maxTokens() : props.getMaxTokens();

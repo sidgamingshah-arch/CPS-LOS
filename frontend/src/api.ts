@@ -46,6 +46,93 @@ function fail(status: number, message: string): never {
   throw err;
 }
 
+/* ---- human error messages (contract §8A: no JSON body and no HTML ever reaches an Error message) ----
+   A failed response's body is usually the services' ApiError JSON ({timestamp, status, error, message,
+   details}); its `message` is the human sentence the refusal classifier reads. But a body can also be a
+   Tomcat / Netty / proxy HTML page (an illegal character in the request target → HTML 400, a gateway
+   timeout → HTML 502 / 504), or plain text. None of that may surface as "Unexpected token '<'…" or as a
+   pasted JSON / HTML body: the message names the HTTP status instead. */
+const MARKUP_RE = /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|<\/?(div|p|h1|h2|pre|title|center|hr)[\s>]/i;
+const PLAIN_TEXT_MAX = 300;
+
+/** The body parsed as JSON, or `undefined` when it is not JSON (empty → null). */
+function parseJsonBody(text: string): { json: true; data: any } | { json: false } {
+  if (!text) return { json: true, data: null };
+  try { return { json: true, data: JSON.parse(text) }; } catch { return { json: false }; }
+}
+
+/** "The server returned an unexpected response (HTTP 502 Bad Gateway)". */
+function unexpectedResponse(status: number, statusText?: string): string {
+  return `The server returned an unexpected response (HTTP ${status}${statusText ? ` ${statusText}` : ""})`;
+}
+
+/**
+ * A message that quotes an upstream's raw body ('origination-service unavailable: 409 Conflict:
+ * "{"timestamp":…,"message":"Deal is locked"}"') keeps its own words and the upstream's message only:
+ * '… 409 Conflict: Deal is locked'. An embedded HTML page is cut at its first tag.
+ */
+function stripEmbeddedBody(message: string): string {
+  let m = message;
+  const j = m.search(/[{[]\s*"[^"\n]{1,60}"\s*:/);
+  if (j >= 0) {
+    const inner = /"(?:message|detail|error_description)"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(m.slice(j));
+    let quoted = "";
+    if (inner) { try { quoted = JSON.parse(`"${inner[1]}"`); } catch { quoted = inner[1]; } }
+    m = `${m.slice(0, j).replace(/[\s:"'(]+$/, "")}${quoted ? `: ${stripEmbeddedBody(quoted)}` : ""}`;
+  }
+  const h = m.search(MARKUP_RE);
+  if (h >= 0) m = m.slice(0, h).replace(/[\s:"'(]+$/, "");
+  return m.trim();
+}
+
+/** The human sentence a parsed error body states: ApiError.message, else detail / title / error. */
+function messageOfBody(data: any): string | undefined {
+  if (typeof data === "string") return data.trim() || undefined;
+  if (!data || typeof data !== "object") return undefined;
+  for (const k of ["message", "detail", "error_description", "title", "error"]) {
+    const v = data[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return undefined;
+}
+
+/**
+ * The human message for a failed response: the ApiError's own `message` (what the refusal classifier
+ * reads — unchanged), any raw upstream body it quotes reduced to that body's message; a short plain-text
+ * body as is; an HTML page or any other non-JSON body → "The server returned an unexpected response
+ * (HTTP n …)". An empty body or a JSON body with no message → the status text, else "Request failed
+ * (HTTP n)". Never a JSON body, never HTML.
+ */
+export function errorMessageFrom(status: number, statusText: string | undefined, text: string | null | undefined): string {
+  const t = String(text ?? "").trim();
+  const st = String(statusText ?? "").trim();
+  const parsed = parseJsonBody(t);
+  if (parsed.json) {
+    const m = messageOfBody(parsed.data);
+    const clean = m ? stripEmbeddedBody(m) : "";
+    if (clean) return clean;
+  } else if (!MARKUP_RE.test(t) && t.length <= PLAIN_TEXT_MAX && !/^[<{[]/.test(t)) {
+    const clean = stripEmbeddedBody(t);
+    if (clean) return clean;
+  } else {
+    return unexpectedResponse(status, st);
+  }
+  return st || `Request failed (HTTP ${status})`;
+}
+
+/** Read a response: a failure throws the human message with its status; a 2xx that is not JSON throws
+ *  a friendly message rather than a SyntaxError ("Unexpected token '<'…"). */
+async function readJson<T>(res: Response, onFail?: () => void): Promise<T> {
+  const text = await res.text();
+  if (!res.ok) {
+    onFail?.();
+    fail(res.status, errorMessageFrom(res.status, res.statusText, text));
+  }
+  const parsed = parseJsonBody(text);
+  if (!parsed.json) throw new Error(unexpectedResponse(res.status, res.statusText));
+  return parsed.data as T;
+}
+
 async function call<T>(path: string, method: Method, body?: unknown, actor = ""): Promise<T> {
   const hadToken = !!authToken;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -57,13 +144,7 @@ async function call<T>(path: string, method: Method, body?: unknown, actor = "")
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!res.ok) {
-    if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized();
-    fail(res.status, data?.message || res.statusText || "Request failed");
-  }
-  return data as T;
+  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(); });
 }
 
 // Multipart POST for real file uploads. Deliberately does NOT set Content-Type — the browser sets
@@ -74,13 +155,24 @@ async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T>
   if (actor) headers["X-Actor"] = actor;
   if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, { method: "POST", headers, body: form });
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!res.ok) {
-    if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized();
-    fail(res.status, data?.message || res.statusText || "Request failed");
-  }
-  return data as T;
+  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(); });
+}
+
+// ANONYMOUS calls for the external counterparty portal (critic correction 3). The one-time token
+// in the PATH is the only credential: an internal user's Bearer token (restored from localStorage
+// on a shared browser) and X-Actor must never ride along on a portal request, so these two never
+// read `authToken` or take an actor. A 401 here is a bad/expired token, never a session to tear down.
+async function callAnon<T>(path: string, method: Method, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const res = await fetch(GATEWAY + path, {
+    method, headers, credentials: "omit",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return readJson<T>(res);
+}
+async function postFormAnon<T>(path: string, form: FormData): Promise<T> {
+  const res = await fetch(GATEWAY + path, { method: "POST", body: form, credentials: "omit" });
+  return readJson<T>(res);
 }
 
 // ---- authentication ----
@@ -186,6 +278,8 @@ export type LlmConfig = {
   provider: string;
   baseUrl: string;
   model: string;
+  /** Theme C4: the operator's label for the model — LLM_PRICE prices calls by provider + this label. */
+  modelLabel?: string;
   timeoutMs: number;
   maxTokens: number;
   temperature: number;
@@ -194,7 +288,18 @@ export type LlmConfig = {
   capabilityModels: Record<string, string>;
   apiKeySet: boolean;
 };
-export type LlmUsageCapability = {
+/**
+ * The Theme C safety outcomes the ledger counts APART from answers (helix-common LlmUsageController): a model
+ * abstention is a safe outcome, never a figure; a withheld answer, an egress refusal and a call whose case data
+ * carried instruction-like text are counted too. Optional: a service on an older build does not report them.
+ */
+export type LlmSafetyCounts = {
+  abstainedCalls?: number;
+  quarantinedCalls?: number;
+  egressRefusedCalls?: number;
+  injectionFlaggedCalls?: number;
+};
+export type LlmUsageCapability = LlmSafetyCounts & {
   capability: string;
   calls: number;
   promptTokens: number;
@@ -202,7 +307,7 @@ export type LlmUsageCapability = {
   totalTokens: number;
   configuredCalls: number;
 };
-export type LlmUsageSummary = {
+export type LlmUsageSummary = LlmSafetyCounts & {
   calls: number;
   promptTokens: number;
   completionTokens: number;
@@ -224,14 +329,109 @@ export type LlmUsageRow = {
   latencyMs: number;
   error: string | null;
   occurredAt: string;
+  /** ANSWERED | ABSTAINED | QUARANTINED | EGRESS_REFUSED | FAILED | NOT_CONFIGURED; null on an older row (Theme C). */
+  outcome?: string | null;
+  /** The boundary's safety flags for the call (injection signals, abstention, egress), comma-joined; null when none. */
+  safetyFlags?: string | null;
+  /** Theme C4: whether a model was called (false: provider none, egress refused, a no-call abstention); null on older rows. */
+  modelCall?: boolean | null;
+  /** Theme C4: the operator's label for the model (the price key with the provider); null when none was declared. */
+  modelLabel?: string | null;
+  /** Theme C4: the kind of an ABSTAINED outcome. */
+  abstentionKind?: string | null;
+  /** Theme C4: the confidence the capability reported for this call's output; null when it states none. */
+  confidence?: number | null;
+  id?: number;
 };
+
+// ---- Theme C4: AI telemetry (decision-service /api/ai/telemetry — every service's ledger, one period) ----
+/** Cost of a set of calls in ONE currency with a basis; amount is null unless basis is SINGLE_CURRENCY. */
+export type AiCost = {
+  basis: "SINGLE_CURRENCY" | "NOT_STATED" | "NO_MODEL_CALL" | "FX_UNAVAILABLE";
+  amount: number | null;
+  currency: string | null;
+  byCurrency: Record<string, number>;
+  pricedModelCalls: number;
+  unpricedModelCalls: number;
+  unpriced: { provider: string | null; modelLabel: string | null; modelCalls: number; reason: string }[];
+  note: string | null;
+};
+export type AiGateTally = { decided: number; confirmed: number; rejected: number; editedBeforeConfirm: number | null };
+export type AiHumanGate = {
+  capability: string;
+  gate: string;
+  editGate: boolean;
+  modelDrafted: AiGateTally;
+  deterministic: AiGateTally;
+  provenanceNotStated: number;
+  editRate: number | null;
+  editRateBasis: string;
+  rejectionRate: number | null;
+  rejectionRateBasis: string;
+};
+export type AiConfidence = {
+  n: number; min?: number; median?: number; max?: number; note?: string;
+  buckets?: { from: number; to: number; count: number }[];
+};
+export type AiTelemetryRow = {
+  capability: string;
+  service: string;
+  serviceKey: string;
+  gatewayPrefix: string;
+  calls: number;
+  modelCalls: number;
+  outcomes: Record<string, number>;
+  noCallAbstentions: number;
+  abstentionsByKind: Record<string, number>;
+  injectionFlagged: number;
+  modelAnswers: number;
+  withheldRate: number | null;
+  latency: { basis: string; n: number; p50Ms: number | null; p95Ms: number | null };
+  tokens: { prompt: number; completion: number; total: number };
+  unlabelledModelCalls: number;
+  confidence: AiConfidence;
+  trend: Record<"calls" | "modelCalls" | "failed" | "withheld" | "abstained" | "tokens" | "p50Ms", (number | null)[]>;
+  humanGate: AiHumanGate | null;
+  cost: AiCost;
+};
+export type AiTelemetry = {
+  from: string; to: string; bucket: string; buckets: string[]; generatedAt: string;
+  sources: { service: string; status: "OK" | "NOT_STATED"; reason: string | null; humanGates: string; humanGatesReason: string | null }[];
+  prices: { master: string; status: string; reason: string | null; records: number };
+  totals: {
+    calls: number; modelCalls: number; noCallAbstentions: number; outcomes: Record<string, number>;
+    injectionFlagged: number; tokens: { prompt: number; completion: number; total: number }; cost: AiCost;
+  };
+  hallucinationProxy: {
+    withheld: number; modelAnswers: number; withheldRate: number | null; basis: string;
+    aicam: {
+      status: "OK" | "NOT_STATED"; reason: string | null; windowDays: number; windowNote: string; source: string;
+      runs?: number; blocksDrafted?: number; blocksFailed?: number; untraceableFigures?: number;
+      untraceablePerBlock?: number | null;
+    };
+  };
+  rows: AiTelemetryRow[];
+};
+
+/**
+ * Fired on window after a successful LLM-config save (detail: {provider}). The shell listens and
+ * refreshes ctx.llmProvider, so every PageHeader AI lane follows a provider switch at once — a
+ * switch to `none` must never leave "AI · ADVISORY" on screen until a reload (contract §16.2).
+ */
+export const LLM_CHANGED_EVENT = "helix:llm-changed";
 
 export const llm = {
   // Masked config — the api key is NEVER returned (apiKeySet flags whether one is stored).
   getConfig: () => call<LlmConfig>("/config/api/governance/llm/config", "GET"),
   // Persist any subset of the fields (+ optional apiKey; blank/omitted keeps the stored key).
-  saveConfig: (body: Partial<LlmConfig> & { apiKey?: string }, actor: string) =>
-    call<LlmConfig>("/config/api/governance/llm/config", "PUT", body, actor),
+  // On success it signals LLM_CHANGED_EVENT so the shell's provider read can never go stale.
+  saveConfig: async (body: Partial<LlmConfig> & { apiKey?: string }, actor: string) => {
+    const saved = await call<LlmConfig>("/config/api/governance/llm/config", "PUT", body, actor);
+    try {
+      window.dispatchEvent(new CustomEvent(LLM_CHANGED_EVENT, { detail: { provider: (saved as any)?.provider ?? null } }));
+    } catch { /* no window (tests) — the shell also re-reads on focus */ }
+    return saved;
+  },
   // Drop every service's cached effective config so a save is live immediately. Best-effort per
   // service — a down service must not fail the fan-out (mirrors governance.invalidateCaches).
   invalidateCaches: () =>
@@ -245,7 +445,9 @@ export const llm = {
     const merged: LlmUsageSummary = {
       calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0,
       configuredCalls: 0, byCapability: [],
+      abstainedCalls: 0, quarantinedCalls: 0, egressRefusedCalls: 0, injectionFlaggedCalls: 0,
     };
+    const SAFETY: (keyof LlmSafetyCounts)[] = ["abstainedCalls", "quarantinedCalls", "egressRefusedCalls", "injectionFlaggedCalls"];
     const byCap = new Map<string, LlmUsageCapability>();
     for (const r of results) {
       if (r.status !== "fulfilled" || !r.value) continue;
@@ -255,16 +457,19 @@ export const llm = {
       merged.completionTokens += s.completionTokens ?? 0;
       merged.totalTokens += s.totalTokens ?? 0;
       merged.configuredCalls += s.configuredCalls ?? 0;
+      for (const k of SAFETY) merged[k] = (merged[k] ?? 0) + (s[k] ?? 0);
       for (const c of s.byCapability ?? []) {
         const cur = byCap.get(c.capability) ?? {
           capability: c.capability, calls: 0,
           promptTokens: 0, completionTokens: 0, totalTokens: 0, configuredCalls: 0,
+          abstainedCalls: 0, quarantinedCalls: 0, egressRefusedCalls: 0, injectionFlaggedCalls: 0,
         };
         cur.calls += c.calls ?? 0;
         cur.promptTokens += c.promptTokens ?? 0;
         cur.completionTokens += c.completionTokens ?? 0;
         cur.totalTokens += c.totalTokens ?? 0;
         cur.configuredCalls += c.configuredCalls ?? 0;
+        for (const k of SAFETY) cur[k] = (cur[k] ?? 0) + (c[k] ?? 0);
         byCap.set(c.capability, cur);
       }
     }
@@ -272,6 +477,15 @@ export const llm = {
     return merged;
   },
   // Recent LlmUsage rows for a single service (default decision), optionally filtered.
+  /** Theme C4: one period across every service's ledger, priced and joined to the human gates (read-only). */
+  telemetry: (from: string, to: string, bucket: string) =>
+    call<AiTelemetry>(`/decision/api/ai/telemetry?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&bucket=${encodeURIComponent(bucket)}`, "GET"),
+  /** Theme C4 drill-down: one capability's calls in a period, through its own service's ledger (newest first). */
+  usageCalls: (gatewayPrefix: string, capability: string, from: string, to: string, outcome?: string) => {
+    const q = new URLSearchParams({ capability, from, to, limit: "500" });
+    if (outcome) q.set("outcome", outcome);
+    return call<LlmUsageRow[]>(`/${gatewayPrefix}/api/llm/usage/calls?${q.toString()}`, "GET");
+  },
   usageRecent: (service = "decision", params?: { capability?: string; subjectRef?: string }) => {
     const q = new URLSearchParams();
     if (params?.capability) q.set("capability", params.capability);
@@ -309,6 +523,7 @@ export const counterparty = {
   setRationale: (hitId: number, rationale: string, actor: string) =>
     call<any>(`/counterparty/api/counterparties/screening/${hitId}/rationale`, "POST", { rationale }, actor),
   // Config-driven RISK_FLAG catalogue (label / cddImpact / screening severity+score / blocksKyc).
+  // ui-contract: allow optional-read — legacy helper: the risk-flag catalogue is an optional enrichment
   riskFlags: () => call<any[]>("/config/api/masters/RISK_FLAG", "GET").catch(() => []),
   resolveUbo: (id: number, body: any, actor: string) =>
     call<any[]>(`/counterparty/api/counterparties/${id}/ubo`, "POST", body, actor),
@@ -371,6 +586,208 @@ export const documents = {
   },
 };
 
+// ---- E1 document integrity (helix-common /api/documents/*/integrity, on every service's own DMS) ----
+// `svc` is the gateway prefix of the service whose store holds the document ("origination" for deal and
+// collateral documents, "counterparty" for counterparty documents). Findings are ADVISORY; a named person who
+// is not the uploader dispositions one (ACCEPT with a reason, or REJECT_DOCUMENT). A quarantined / rejected
+// document is not served. The watermarked copy is a blob URL the caller revokes.
+export type IntegritySvc = "origination" | "counterparty" | "decision";
+export const integrity = {
+  forSubject: (svc: IntegritySvc, subjectRef: string, subjectType?: string) => {
+    const q = new URLSearchParams({ subjectRef });
+    if (subjectType) q.set("subjectType", subjectType);
+    return call<any[]>(`/${svc}/api/documents/integrity?${q.toString()}`, "GET");
+  },
+  byIds: (svc: IntegritySvc, ids: number[]) =>
+    ids.length === 0 ? Promise.resolve([] as any[])
+      : call<any[]>(`/${svc}/api/documents/integrity?ids=${ids.join(",")}`, "GET"),
+  report: (svc: IntegritySvc, storedId: number) => call<any>(`/${svc}/api/documents/${storedId}/integrity`, "GET"),
+  gaps: (svc: IntegritySvc, subjectRef: string, subjectType?: string, asOf?: string) => {
+    const q = new URLSearchParams({ subjectRef });
+    if (subjectType) q.set("subjectType", subjectType);
+    if (asOf) q.set("asOf", asOf);
+    return call<any>(`/${svc}/api/documents/integrity/gaps?${q.toString()}`, "GET");
+  },
+  providers: (svc: IntegritySvc) => call<any>(`/${svc}/api/documents/integrity/providers`, "GET"),
+  disposition: (svc: IntegritySvc, findingId: number, decision: "ACCEPT" | "REJECT_DOCUMENT", reason: string, actor: string) =>
+    call<any>(`/${svc}/api/documents/integrity/findings/${findingId}/disposition`, "POST", { decision, reason }, actor),
+  /** A blob URL of the stored document (`watermarked`: the controlled copy of a PDF). The caller revokes it. */
+  fileUrl: async (svc: IntegritySvc, storedId: number, actor: string, watermarked: boolean): Promise<string> => {
+    const headers: Record<string, string> = {};
+    if (actor) headers["X-Actor"] = actor;
+    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    const res = await fetch(`${GATEWAY}/${svc}/api/documents/${storedId}${watermarked ? "/watermarked" : ""}`, { headers });
+    if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()));
+    return URL.createObjectURL(await res.blob());
+  },
+  /** Store one file on a service's DMS against a subject (collateral documents: origination, subject Collateral). */
+  store: (svc: IntegritySvc, subjectType: string, subjectRef: string, file: File, actor: string) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    form.append("subjectType", subjectType);
+    form.append("subjectRef", subjectRef);
+    return postForm<any>(`/${svc}/api/documents/multipart`, form, actor);
+  },
+  list: (svc: IntegritySvc, subjectType: string, subjectRef: string) =>
+    call<any[]>(`/${svc}/api/documents?${new URLSearchParams({ subjectType, subjectRef }).toString()}`, "GET"),
+};
+
+// ---- F1 policy and circular library (decision-service /api/policy-library) ----
+// Versioned policies and circulars, published by a second governor (policy-library-govern). Questions are
+// answered ONLY from published, in-force documents: DRAFTED (every sentence cites a retrieved passage),
+// PASSAGES_ONLY (no model / capability off / answer withheld) or ABSTAINED. Advisory; nothing moves a figure.
+export const policyLibrary = {
+  status: (actor: string) => call<any>("/decision/api/policy-library/status", "GET", undefined, actor),
+  list: (asOf?: string) => call<any[]>(`/decision/api/policy-library/documents${asOf ? `?asOf=${asOf}` : ""}`, "GET"),
+  get: (id: number) => call<any>(`/decision/api/policy-library/documents/${id}`, "GET"),
+  passages: (id: number) => call<any[]>(`/decision/api/policy-library/documents/${id}/passages`, "GET"),
+  upload: (meta: Record<string, string>, file: File, actor: string) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    for (const [k, v] of Object.entries(meta)) if (v) form.append(k, v);
+    return postForm<any>("/decision/api/policy-library/documents", form, actor);
+  },
+  publish: (id: number, note: string, actor: string) =>
+    call<any>(`/decision/api/policy-library/documents/${id}/publish`, "POST", { note }, actor),
+  reject: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/policy-library/documents/${id}/reject`, "POST", { reason }, actor),
+  ask: (question: string, asOf: string | undefined, actor: string) =>
+    call<any>("/decision/api/policy-library/ask", "POST", { question, asOf: asOf || undefined }, actor),
+  answers: (askedBy?: string) =>
+    call<any[]>(`/decision/api/policy-library/answers${askedBy ? `?askedBy=${encodeURIComponent(askedBy)}` : ""}`, "GET"),
+  policyItems: (country: string, actor: string) =>
+    call<any>(`/decision/api/policy-library/policy-items?country=${encodeURIComponent(country)}`, "GET", undefined, actor),
+  /** The version's file as a blob URL (an <iframe> cannot send X-Actor). The caller revokes it. */
+  fileUrl: async (id: number, actor: string): Promise<string> => {
+    const headers: Record<string, string> = {};
+    if (actor) headers["X-Actor"] = actor;
+    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    const res = await fetch(`${GATEWAY}/decision/api/policy-library/documents/${id}/file`, { headers });
+    if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()));
+    return URL.createObjectURL(await res.blob());
+  },
+};
+
+// ---- decision memory (F2): search, precedents, related entities, analytics, cited questions — within the reader's scope ----
+export type MemoryFilters = {
+  q?: string; kind?: string; outcome?: string; segment?: string; sector?: string; grade?: string; authority?: string;
+  requestType?: string; counterpartyRef?: string; from?: string; to?: string; minAmount?: string; maxAmount?: string;
+  currency?: string; limit?: number;
+};
+const memoryQuery = (f: Record<string, unknown>) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(f)) if (v !== undefined && v !== null && String(v).trim() !== "") p.set(k, String(v).trim());
+  const s = p.toString();
+  return s ? `?${s}` : "";
+};
+export const decisionMemory = {
+  status: (actor: string) => call<any>("/decision/api/decision-memory/status", "GET", undefined, actor),
+  reindex: (full: boolean, actor: string) => call<any>(`/decision/api/decision-memory/index?full=${full}`, "POST", undefined, actor),
+  search: (f: MemoryFilters, actor: string) => call<any>(`/decision/api/decision-memory/search${memoryQuery(f)}`, "GET", undefined, actor),
+  entry: (key: string, actor: string) => call<any>(`/decision/api/decision-memory/entries/${encodeURIComponent(key)}`, "GET", undefined, actor),
+  related: (counterpartyRef: string, actor: string) =>
+    call<any>(`/decision/api/decision-memory/related${memoryQuery({ counterpartyRef })}`, "GET", undefined, actor),
+  precedents: (ref: string, actor: string) => call<any>(`/decision/api/decision-memory/precedents/${encodeURIComponent(ref)}`, "GET", undefined, actor),
+  analytics: (f: { from?: string; to?: string; period?: string; segment?: string; authority?: string }, actor: string) =>
+    call<any>(`/decision/api/decision-memory/analytics${memoryQuery(f)}`, "GET", undefined, actor),
+  narrative: (f: { from?: string; to?: string; period?: string; segment?: string; authority?: string }, actor: string) =>
+    call<any>("/decision/api/decision-memory/analytics/narrative", "POST", f, actor),
+  ask: (question: string, f: MemoryFilters, actor: string) =>
+    call<any>("/decision/api/decision-memory/ask", "POST", { ...f, question, q: undefined, limit: undefined }, actor),
+  answers: (actor: string) => call<any[]>("/decision/api/decision-memory/answers", "GET", undefined, actor),
+};
+
+// ---- company and industry intelligence (F3): assembled from what Helix holds; NOT STATED where it holds nothing ----
+export const companyIntel = {
+  profile: (cpRef: string, actor: string) => call<any>(`/decision/api/company-intel/${encodeURIComponent(cpRef)}`, "GET", undefined, actor),
+  industry: (sector: string, jurisdiction: string | undefined, segment: string | undefined, actor: string) =>
+    call<any>(`/decision/api/company-intel/industry/${encodeURIComponent(sector)}${memoryQuery({ jurisdiction, segment })}`, "GET", undefined, actor),
+  narrative: (cpRef: string, includeIndustry: boolean, actor: string) =>
+    call<any>(`/decision/api/company-intel/${encodeURIComponent(cpRef)}/narrative?includeIndustry=${includeIndustry}`, "POST", undefined, actor),
+  narratives: (cpRef: string, actor: string) =>
+    call<any[]>(`/decision/api/company-intel/${encodeURIComponent(cpRef)}/narratives`, "GET", undefined, actor),
+  review: (id: number, decision: "CONFIRM" | "REJECT", note: string, actor: string) =>
+    call<any>(`/decision/api/company-intel/narratives/${id}/review`, "POST", { decision, note }, actor),
+};
+
+// ---- book-level RM next-best-action (F4): deterministic, governed scoring; never contacts anyone ----
+export const opportunities = {
+  policy: () => call<any>("/decision/api/opportunities/policy", "GET"),
+  book: (rm: string | undefined, actor: string) => call<any>(`/decision/api/opportunities/book${memoryQuery({ rm })}`, "GET", undefined, actor),
+  act: (body: { counterpartyRef: string; opportunityType: string; action: "TAKEN" | "DISMISSED"; reason: string }, actor: string) =>
+    call<any>("/decision/api/opportunities/actions", "POST", body, actor),
+  actions: (rm: string | undefined, actor: string) => call<any[]>(`/decision/api/opportunities/actions${memoryQuery({ rm })}`, "GET", undefined, actor),
+  convert: (id: number, applicationReference: string, note: string, actor: string) =>
+    call<any>(`/decision/api/opportunities/actions/${id}/convert`, "POST", { applicationReference, note }, actor),
+  leads: (rm: string | undefined, actor: string) => call<any>(`/decision/api/opportunities/leads${memoryQuery({ rm })}`, "GET", undefined, actor),
+  proposeLead: (body: { sourceCounterpartyRef: string; leadName: string; relation: string; note?: string }, actor: string) =>
+    call<any>("/decision/api/opportunities/leads", "POST", body, actor),
+  decideLead: (id: number, approve: boolean, note: string, actor: string) =>
+    call<any>(`/decision/api/opportunities/leads/${id}/decision`, "POST", { approve, note }, actor),
+};
+
+// ---- D3: the external data connector hub (counterparty-service; GSTN / AA land in origination-service) ----
+// Every provider is a governed EXTERNAL_DATA_PROVIDER record (maker-checker; Master Data) whose host must also be
+// on the DATA egress allow-list. A domain that could not be read is NOT_STATED, never an empty "clean" list.
+export const externalData = {
+  domains: () => call<any[]>("/counterparty/api/external-data/domains", "GET"),
+  providers: () => call<any[]>("/counterparty/api/external-data/providers", "GET"),
+  routing: () => call<any[]>("/counterparty/api/external-data/routing", "GET"),
+  usage: () => call<any>("/counterparty/api/external-data/usage", "GET"),
+  freshness: (asOf?: string) => call<any>(`/counterparty/api/external-data/freshness${asOf ? `?asOf=${asOf}` : ""}`, "GET"),
+  calls: (q: { providerCode?: string; counterpartyRef?: string } = {}) => {
+    const p = new URLSearchParams();
+    if (q.providerCode) p.set("providerCode", q.providerCode);
+    if (q.counterpartyRef) p.set("counterpartyRef", q.counterpartyRef);
+    const s = p.toString();
+    return call<any[]>(`/counterparty/api/external-data/calls${s ? `?${s}` : ""}`, "GET");
+  },
+  overrides: () => call<any[]>("/counterparty/api/external-data/quota/overrides", "GET"),
+  grantOverride: (providerCode: string, extraCalls: number, reason: string, actor: string) =>
+    call<any>("/counterparty/api/external-data/quota/overrides", "POST", { providerCode, extraCalls, reason }, actor),
+  counterparty: (id: number, asOf?: string) =>
+    call<any>(`/counterparty/api/external-data/counterparties/${id}${asOf ? `?asOf=${asOf}` : ""}`, "GET"),
+  history: (id: number, domain?: string) =>
+    call<any[]>(`/counterparty/api/external-data/counterparties/${id}/history${domain ? `?domain=${domain}` : ""}`, "GET"),
+  /** Counterparty-owned domains (MCA, CIBIL, CRILC, LITIGATION, RATING, NEWS). */
+  fetch: (id: number, domain: string, body: { force?: boolean; providerCode?: string }, actor: string) =>
+    call<any>(`/counterparty/api/external-data/counterparties/${id}/${domain}/fetch`, "POST", body, actor),
+  /** GSTN / AA land beside the spread, in origination-service (AA needs the customer's consent handle). */
+  fetchFinancial: (cpRef: string, domain: string, body: { force?: boolean; consentHandle?: string; applicationRef?: string },
+    actor: string) =>
+    call<any>(`/origination/api/external-data/counterparties/${encodeURIComponent(cpRef)}/${domain}/fetch`, "POST", body, actor),
+};
+
+// ---- E2: third-party report intelligence (origination-service) ----
+// Findings carry their page and verbatim quote; a model finding is kept only when its quote is on its page. A
+// person other than the analyst confirms or rejects; only a confirmed other-lender facility creates a record row.
+export const thirdPartyReports = {
+  list: (ref: string) => call<any[]>(`/origination/api/applications/${ref}/third-party-reports`, "GET"),
+  candidates: (ref: string) => call<any>(`/origination/api/applications/${ref}/third-party-reports/candidates`, "GET"),
+  analyse: (ref: string, body: { documentId?: number; storedDocumentId?: number; reportKind?: string; collateralId?: number;
+    reanalyse?: boolean }, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/third-party-reports`, "POST", body, actor),
+  get: (id: number) => call<any>(`/origination/api/third-party-reports/${id}`, "GET"),
+  comparisons: (ref: string, collateralId?: number) =>
+    call<any>(`/origination/api/applications/${ref}/third-party-reports/comparisons${collateralId ? `?collateralId=${collateralId}` : ""}`, "GET"),
+  observations: (ref: string, collateralId?: number) =>
+    call<any[]>(`/origination/api/applications/${ref}/third-party-reports/observations${collateralId ? `?collateralId=${collateralId}` : ""}`, "GET"),
+  raise: (ref: string, body: { observation: string; severity: string; collateralId?: number }, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/third-party-reports/observations`, "POST", body, actor),
+  exposures: (ref: string) => call<any[]>(`/origination/api/applications/${ref}/other-lender-exposures`, "GET"),
+  forCollateral: (collateralId: number) => call<any>(`/origination/api/third-party-reports/by-collateral/${collateralId}`, "GET"),
+  confirm: (findingId: number, note: string, actor: string) =>
+    call<any>(`/origination/api/third-party-reports/findings/${findingId}/confirm`, "POST", { note }, actor),
+  reject: (findingId: number, reason: string, actor: string) =>
+    call<any>(`/origination/api/third-party-reports/findings/${findingId}/reject`, "POST", { reason }, actor),
+  respond: (id: number, response: string, actor: string) =>
+    call<any>(`/origination/api/third-party-reports/observations/${id}/respond`, "POST", { response }, actor),
+  close: (id: number, note: string, actor: string) =>
+    call<any>(`/origination/api/third-party-reports/observations/${id}/close`, "POST", { note }, actor),
+  sendBack: (id: number, note: string, actor: string) =>
+    call<any>(`/origination/api/third-party-reports/observations/${id}/send-back`, "POST", { note }, actor),
+};
+
 // ---- inbound source-system auto data fetch (credit bureau + CRM) ----
 // Simulated PULLs by default (no external system needed). Every pulled record carries
 // provenance (source / vendor / retrieved-at) and is flagged advisory — an INPUT that
@@ -390,8 +807,12 @@ export const origination = {
   list: () => call<any[]>("/origination/api/applications", "GET"),
   get: (ref: string) => call<any>(`/origination/api/applications/${ref}`, "GET"),
   create: (body: any, actor: string) => call<any>("/origination/api/applications", "POST", body, actor),
-  status: (ref: string, status: string, actor: string) =>
-    call<any>(`/origination/api/applications/${ref}/status`, "PATCH", { status }, actor),
+  // The status of record is DERIVED from the decision of record (LIFECYCLE-PLAN §2): the only status a person
+  // may type is WITHDRAWN (origination's PATCH runs WITHDRAW_ONLY by default; 409 STATUS_IS_DERIVED otherwise).
+  withdraw: (ref: string, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/status`, "PATCH", { status: "WITHDRAWN" }, actor),
+  /** Origination's own lifecycle verdict (GET /lifecycle): the status of record, its basis and the derived status. */
+  lifecycle: (ref: string) => call<ApplicationLifecycle>(`/origination/api/applications/${ref}/lifecycle`, "GET"),
   uploadDoc: (ref: string, body: any, actor: string) =>
     call<any>(`/origination/api/applications/${ref}/documents`, "POST", body, actor),
   // REAL file upload: sends the actual bytes as multipart/form-data. The server stores them in the
@@ -469,6 +890,9 @@ export const origination = {
     call<any[]>(`/origination/api/collateral-intel/${ref}/revaluations`, "GET"),
   chargeExcelUrl: (ref: string) =>
     `/origination/api/collateral-intel/${ref}/charge-excel`,
+  /** [UI foundation] Bind a holding to a market instrument (ISIN / ticker / commodity code). */
+  colBindInstrument: (collateralId: number, body: { instrumentRef: string; quantity?: number }, actor: string) =>
+    call<any>(`/origination/api/collateral-intel/collaterals/${collateralId}/instrument`, "POST", body, actor),
 };
 
 // ---- config-driven dynamic screen behaviour (FIELD_POLICY, helix-common auto-exposed) ----
@@ -502,6 +926,10 @@ export const risk = {
   capital: (ref: string, actor: string) => call<any>(`/risk/api/risk/${ref}/capital`, "POST", undefined, actor),
   explainCapital: (ref: string) => call<any>(`/risk/api/risk/${ref}/capital/explain`, "GET"),
   pricing: (ref: string, actor: string) => call<any>(`/risk/api/risk/${ref}/pricing`, "POST", undefined, actor),
+  // A named person accepts the price of record (D-L2 (d)): records acceptedBy / acceptedAt on that pricing row, moves
+  // no figure. `pricingId` is the row the person reviewed (409 PRICING_SUPERSEDED when a re-price replaced it).
+  acceptPricing: (ref: string, pricingId: number | undefined, actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/pricing/accept`, "POST", pricingId != null ? { pricingId } : undefined, actor),
   overrideStats: (segment: string) => call<any>(`/risk/api/risk/override-stats?segment=${segment}`, "GET"),
   // ---- advisory overlays (non-binding) ----
   assessRag: (ref: string, actor: string) => call<any>(`/risk/api/risk/${ref}/rag`, "POST", undefined, actor),
@@ -523,6 +951,22 @@ export const risk = {
   // tolerate a 404/500 while that endpoint is absent — see RiskLab's RatingTrail panel.
   ratingTrail: (ref: string) => call<any>(`/risk/api/risk/${ref}/rating/trail`, "GET"),
   // ---- [C1b] end
+  // ---- roadmap D1: the bank's own rating system (rating of record when the jurisdiction says EXTERNAL_OF_RECORD).
+  // Helix's own rating row, whatever the mode (the challenger when the bank system's grade is of record).
+  helixRating: (ref: string) => call<any>(`/risk/api/risk/${ref}/rating`, "GET"),
+  ratingOfRecord: (ref: string) => call<any>(`/risk/api/risk/${ref}/rating-of-record`, "GET"),
+  externalReadiness: (ref: string) => call<any>(`/risk/api/risk/${ref}/external-rating/readiness`, "GET"),
+  externalRequest: (ref: string, actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/external-rating/request`, "POST", undefined, actor),
+  externalRequests: (ref: string) => call<any[]>(`/risk/api/risk/${ref}/external-rating/requests`, "GET"),
+  proposeExternal: (ref: string, body: { kind: string; proposedGrade?: string; reasonCode: string; reason: string },
+                    actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/external-rating/authorisations`, "POST", body, actor),
+  decideExternal: (id: number, approve: boolean, note: string | undefined, actor: string) =>
+    call<any>(`/risk/api/risk/external-rating/authorisations/${id}/decision`, "POST", { approve, note }, actor),
+  externalMigration: (counterpartyRef?: string) =>
+    call<any>("/risk/api/risk/external-ratings/migration"
+      + (counterpartyRef ? `?counterpartyRef=${encodeURIComponent(counterpartyRef)}` : ""), "GET"),
 };
 
 // ---- independent risk note (risk-function opinion record; advisory, own lifecycle) ----
@@ -561,6 +1005,12 @@ export const models = {
     call<any>(`/risk/api/risk/${ref}/model/answer`, "POST", { answers }, actor),
   suggest: (ref: string, actor: string) =>
     call<any>(`/risk/api/risk/${ref}/model/suggest`, "POST", undefined, actor),
+  // The named-human gate on the AI pre-fill. A suggested value is a RECOMMENDATION: it is not
+  // scored and the composite stays withheld until a human adopts it here (or discards it).
+  adopt: (ref: string, questionKeys: string[], actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/model/adopt`, "POST", { questionKeys }, actor),
+  discard: (ref: string, questionKeys: string[], reason: string, actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/model/discard`, "POST", { questionKeys, reason }, actor),
   confirm: (ref: string, actor: string) =>
     call<any>(`/risk/api/risk/${ref}/model/confirm`, "POST", undefined, actor),
   // resolve a definition by selector (config-service), for the builder's preview/test
@@ -619,8 +1069,10 @@ export const docs = {
     call<any>(`/decision/api/docs/${id}/clauses/${encodeURIComponent(clauseRef)}/edit`, "POST", body, actor),
   confirm: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/docs/${id}/confirm`, "POST", body, actor),
-  withdraw: (id: number, actor: string) =>
-    call<any>(`/decision/api/docs/${id}/withdraw`, "POST", undefined, actor),
+  // A confirm-locked document needs a reason (>= 10 chars) and a third named human —
+  // neither its generator nor its confirmer may unwind the sign-off. A DRAFT needs neither.
+  withdraw: (id: number, body: any, actor: string) =>
+    call<any>(`/decision/api/docs/${id}/withdraw`, "POST", body, actor),
 };
 
 // ---- AI narrative commentary ----
@@ -667,11 +1119,106 @@ export const docIntel = {
   normalise: (body: any, actor: string) => call<any>("/origination/api/doc-intel/normalise-language", "POST", body, actor),
   translate: (body: any, actor: string) => call<any>("/origination/api/doc-intel/translate", "POST", body, actor),
   checks: (docId: number) => call<any>(`/origination/api/doc-intel/documents/${docId}/checks`, "GET"),
+  // E3 — cross-lingual document AI: pages with layout + language, side-by-side translations and their human gate
+  pages: (docId: number) => call<any>(`/origination/api/doc-intel/documents/${docId}/pages`, "GET"),
+  translateDocument: (docId: number, body: { targetLanguage: string; pages?: number[] }, actor: string) =>
+    call<any>(`/origination/api/doc-intel/documents/${docId}/translations`, "POST", body, actor),
+  translations: (docId: number) => call<any[]>(`/origination/api/doc-intel/documents/${docId}/translations`, "GET"),
+  verifyTranslation: (id: number, note: string, actor: string) =>
+    call<any>(`/origination/api/doc-intel/translations/${id}/verify`, "POST", { note }, actor),
+  rejectTranslation: (id: number, note: string, actor: string) =>
+    call<any>(`/origination/api/doc-intel/translations/${id}/reject`, "POST", { note }, actor),
+  languages: (target = "en") => call<any>(`/origination/api/doc-intel/languages?target=${encodeURIComponent(target)}`, "GET"),
+};
+
+/** E3 — questions across one deal's documents, cited to document / page / block or abstained (decision-service). */
+export const dealDocuments = {
+  ask: (ref: string, question: string, actor: string) =>
+    call<any>(`/decision/api/deal-documents/${encodeURIComponent(ref)}/ask`, "POST", { question }, actor),
+  answers: (ref: string) => call<any[]>(`/decision/api/deal-documents/${encodeURIComponent(ref)}/answers`, "GET"),
+};
+
+/** G3 — the data-protection hub (counterparty-service /api/privacy) over every service's /api/data-protection. */
+export const privacy = {
+  overview: () => call<any>("/counterparty/api/privacy/overview", "GET"),
+  masking: (actor: string) => call<any>(`/counterparty/api/privacy/masking?actor=${encodeURIComponent(actor)}`, "GET"),
+  consents: (subjectRef?: string) =>
+    call<any[]>(`/counterparty/api/privacy/consents${subjectRef ? `?subjectRef=${encodeURIComponent(subjectRef)}` : ""}`, "GET"),
+  sweeps: () => call<any[]>("/counterparty/api/privacy/sweeps", "GET"),
+  requestSweep: (body: { asOf?: string; note?: string; subjectRef?: string }, actor: string) =>
+    call<any>("/counterparty/api/privacy/sweeps", "POST", body, actor),
+  approveSweep: (id: number, note: string, actor: string) =>
+    call<any>(`/counterparty/api/privacy/sweeps/${id}/approve`, "POST", { note }, actor),
+  rejectSweep: (id: number, note: string, actor: string) =>
+    call<any>(`/counterparty/api/privacy/sweeps/${id}/reject`, "POST", { note }, actor),
+  requests: () => call<any[]>("/counterparty/api/privacy/requests", "GET"),
+  register: (body: any, actor: string) => call<any>("/counterparty/api/privacy/requests", "POST", body, actor),
+  assign: (id: number, handler: string, actor: string) =>
+    call<any>(`/counterparty/api/privacy/requests/${id}/assign`, "POST", { handler }, actor),
+  exportData: (id: number, actor: string) => call<any>(`/counterparty/api/privacy/requests/${id}/export`, "GET", undefined, actor),
+  erasureAssessment: (id: number) => call<any>(`/counterparty/api/privacy/requests/${id}/erasure-assessment`, "GET"),
+  proposeErasure: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/privacy/requests/${id}/erasure`, "POST", undefined, actor),
+  approveErasure: (id: number, note: string, actor: string) =>
+    call<any>(`/counterparty/api/privacy/requests/${id}/erasure/approve`, "POST", { note }, actor),
+  complete: (id: number, outcome: string, note: string, actor: string) =>
+    call<any>(`/counterparty/api/privacy/requests/${id}/complete`, "POST", { outcome, note }, actor),
 };
 
 // ---- decision ----
+/**
+ * GET /api/decisions/doa/ladder — the active DOA_MATRIX as decision-service routes on it. `matrixCurrency` /
+ * `matrixCurrencySource` are the currency the tiers are compared in, resolved by routing's own
+ * DoaExposure.matrixCurrency (PACK · JURISDICTION_DEFAULT · FX_BASE; UNRESOLVED with `matrixCurrencyProblem` when
+ * the FX base cannot be read). Other pack fields pass through as the pack states them.
+ */
+export type DoaLadder = {
+  jurisdiction: string; pack: string | null; tiers: Record<string, any>[]; committeeLadder: Record<string, any>[];
+  escalationMatrix: Record<string, any>[]; linesOfDefence: Record<string, any>; hurdleGrade?: string | null;
+  deviationEscalatesOneLevel: boolean; belowHurdleRequiresEscalation: boolean;
+  matrixCurrency: string | null;
+  matrixCurrencySource: "PACK" | "JURISDICTION_DEFAULT" | "FX_BASE" | "UNRESOLVED";
+  matrixCurrencyProblem?: string;
+};
+
+/**
+ * One exposure norm as limit-service evaluates it (B4, POST /limits/api/limits/norms/evaluate). Every figure is in the
+ * evaluation's own `currency`; a NOT_APPLICABLE / NOT_EVALUATED norm carries no figures, only its `reason`.
+ */
+export type ExposureNormRow = {
+  norm: string; status: "WITHIN" | "BREACH" | "NOT_APPLICABLE" | "NOT_EVALUATED" | string;
+  key?: string | number | null; limit?: number | null; limitRule?: string | null;
+  existingExposure?: number | null; pipelineExposure?: number | null; dealExposure?: number | null;
+  exposureAfter?: number | null; headroom?: number | null; breached: boolean;
+  breachAuthority?: string | null; breachAuthoritySource?: string | null; scope?: string | null; reason?: string | null;
+};
+/** limit-service's evaluation, quoted verbatim by decision-service. */
+export type ExposureNormEvaluation = {
+  source?: string; deterministic?: boolean; currency?: string | null; currencySource?: string | null;
+  basis?: string | null; fx?: { snapshotVersion?: number | null } | null;
+  pack?: { type?: string; code?: string; version?: number } | null;
+  norms: ExposureNormRow[]; breached: string[]; withinNorms: boolean; notEvaluated?: string[]; summary?: string;
+};
+/** What a breach did to the routing (decision-service's ExposureNormEscalation). */
+export type ExposureNormEscalation = {
+  breached: string[]; requiredByNorms?: string | null; baseAuthority?: string | null;
+  requiredAuthority?: string | null; lifted?: boolean | null; note?: string | null;
+};
+/** routingBasis.exposureNorms (recorded) or the preview's exposureNorms. */
+export type ExposureNormsSection = {
+  source?: string; evaluation?: ExposureNormEvaluation; escalation?: ExposureNormEscalation;
+  collateralCurrencyBasis?: string | null;
+};
+/** GET /decision/api/decisions/{ref}/exposure-norms — read-only; nothing is recorded. */
+export type ExposureNormsPreview = {
+  applicationReference: string; preview: true; note?: string; exposureNorms: ExposureNormsSection;
+  requiredAuthority?: string | null; committeeMode?: boolean | null; quorumRequired?: number | null;
+};
+
 export const decision = {
   route: (ref: string, actor: string) => call<any>(`/decision/api/decisions/${ref}/route`, "POST", undefined, actor),
+  /** Read-only preview of the exposure norms a route would evaluate now (B4). */
+  exposureNorms: (ref: string) => call<ExposureNormsPreview>(`/decision/api/decisions/${ref}/exposure-norms`, "GET"),
   decide: (ref: string, body: any, actor: string) =>
     call<any>(`/decision/api/decisions/${ref}/decide`, "POST", body, actor),
   latest: (ref: string) => call<any>(`/decision/api/decisions/${ref}`, "GET"),
@@ -706,6 +1253,10 @@ export const decision = {
       format ? { format } : undefined, actor),
   latestProposal: (ref: string) => call<any>(`/decision/api/decisions/${ref}/credit-proposal`, "GET"),
   proposalVersions: (ref: string) => call<any[]>(`/decision/api/decisions/${ref}/credit-proposal/versions`, "GET"),
+  // A named person signs off the credit proposal of record — its latest version (D-L2 (d)); never its generator.
+  signOffProposal: (ref: string, version: number | undefined, actor: string) =>
+    call<any>(`/decision/api/decisions/${ref}/credit-proposal/sign-off`, "POST",
+      version != null ? { version } : undefined, actor),
   // committee / quorum voting (D9/committee mode) + sanction letter (P1 decisioning loop)
   votes: (ref: string) => call<any[]>(`/decision/api/decisions/${ref}/votes`, "GET"),
   sanctionLetter: (ref: string, actor: string) =>
@@ -721,6 +1272,11 @@ export const decision = {
       applicationReference: string; format: string; label: string; sections: string[];
       markdown: string; html: string; citations: Record<string, any>; llmDrafted: boolean;
     }>(`/decision/api/decisions/${ref}/credit-proposal/preview${format ? `?format=${encodeURIComponent(format)}` : ""}`, "GET"),
+  // ---- [UI foundation] decision history + DoA ladder ----
+  history: (ref: string) => call<any[]>(`/decision/api/decisions/${ref}/history`, "GET"),
+  /** The DoA ladder for a jurisdiction (server default IN-RBI when omitted), with the currency its tiers are in. */
+  doaLadder: (jurisdiction?: string) =>
+    call<DoaLadder>(`/decision/api/decisions/doa/ladder${jurisdiction ? `?jurisdiction=${encodeURIComponent(jurisdiction)}` : ""}`, "GET"),
 };
 
 // ---- conflict-of-interest (COI) attestations ----
@@ -808,6 +1364,93 @@ export const notings = {
     call<any>(`/decision/api/notings/${ref}/withdraw`, "POST", undefined, actor),
 };
 
+// ---- portfolio book currency (portfolio-service BookMoney / BookConversion) ----
+// Every book aggregate states the ONE currency its single figures are in and how it got there:
+//   SINGLE_CURRENCY — every exposure is in that currency (no FX read; fxSnapshot null)
+//   FX_CONVERTED    — each currency converted into it at limit-service's governed FX (fxSnapshot = evidence)
+//   FX_UNAVAILABLE  — some currency has no governed rate: the book's single figures are NULL (not stated),
+//                     a limit view's figures cover the convertible exposures only and the rest are excluded
+// A response from a service that predates this names no basis at all (every field below is optional, so a
+// legacy response still type-checks and renders as "currency basis not stated by the service").
+export type BookCurrencyBasis = "SINGLE_CURRENCY" | "FX_CONVERTED" | "FX_UNAVAILABLE" | string;
+/** The FX evidence of a converted aggregate: the governed table, its snapshot and the rates used / missing. */
+export type BookFxEvidence = {
+  source?: string | null; available?: boolean | null; base?: string | null;
+  asOf?: string | null; snapshotVersion?: number | string | null; into?: string | null;
+  ratesUsed?: Record<string, number> | null; missingRates?: string[] | null; unavailableReason?: string | null;
+};
+/** The currency truth fields every book aggregate carries (totals responses). */
+export type BookTotalsTruth = {
+  reportingCurrency?: string | null; totalsCurrency?: string | null; basis?: BookCurrencyBasis | null;
+  fxSnapshot?: BookFxEvidence | null; warnings?: string[] | null;
+};
+/** amount per currency, unconverted (a bucket with no stated currency is keyed "UNSTATED"). */
+export type ByCurrency = Record<string, number>;
+export type PortfolioSummary = BookTotalsTruth & {
+  exposureCount: number;
+  totalEad: number | null; totalRwa: number | null; totalReportedProvision: number | null;
+  byStage: Record<string, number>; provisionByStage: Record<string, number | null>; openSignals: number;
+  exposureCountByCurrency?: Record<string, number>; eadByCurrency?: ByCurrency; rwaByCurrency?: ByCurrency;
+  provisionByCurrency?: ByCurrency; provisionByStageCurrency?: Record<string, ByCurrency>;
+};
+export type StressOutcome = {
+  scenario: string; baselineEcl: number | null; stressedEcl: number | null;
+  eclIncrease: number | null; stressedRwa: number | null;
+};
+export type StressResult = BookTotalsTruth & {
+  outcomes: StressOutcome[]; outcomesByCurrency?: Record<string, StressOutcome[]>;
+};
+/** Composition (also the `composition` block of /mis/dashboard): bucket figures in totalsCurrency, or null. */
+export type BookComposition = BookTotalsTruth & {
+  exposureCount: number; totalEad: number | null;
+  bySegment: Record<string, number | null>; byGrade: Record<string, number | null>;
+  byJurisdiction: Record<string, number | null>; byStatus: Record<string, number | null>;
+  exposureCountByCurrency?: Record<string, number>; eadByCurrency?: ByCurrency;
+  bySegmentCurrency?: Record<string, ByCurrency>; byGradeCurrency?: Record<string, ByCurrency>;
+  byJurisdictionCurrency?: Record<string, ByCurrency>; byStatusCurrency?: Record<string, ByCurrency>;
+};
+export type Portfolio360 = BookTotalsTruth & {
+  exposureCount: number; totalEad: number | null; totalRwa: number | null; openSignals: number;
+  byInternalRating: Record<string, number | null>; bySegment: Record<string, number | null>;
+  byJurisdiction: Record<string, number | null>; byStatus: Record<string, number>;
+  byVintageYear: Record<string, number | null>;
+  exposureCountByCurrency?: Record<string, number>; eadByCurrency?: ByCurrency; rwaByCurrency?: ByCurrency;
+  byInternalRatingCurrency?: Record<string, ByCurrency>; bySegmentCurrency?: Record<string, ByCurrency>;
+  byJurisdictionCurrency?: Record<string, ByCurrency>; byVintageYearCurrency?: Record<string, ByCurrency>;
+};
+export type EclByStage = BookTotalsTruth & {
+  byJurisdictionStage: Record<string, Record<string, number | null>>;
+  byJurisdictionStageCurrency?: Record<string, Record<string, ByCurrency>>;
+};
+/**
+ * A limit view (name / sector / segment concentration, the multi-dimensional view, the correlation stress):
+ * every amount is in `currency` (the jurisdiction's: PACK / JURISDICTION_DEFAULT / FX_BASE), each EAD converted
+ * before aggregating. Under FX_UNAVAILABLE the figures still stand, over `coveredExposureCount` exposures; the
+ * rest are listed in `excludedExposures`. NB a dimension's own `basis` (CAPITAL / PORTFOLIO) is its LIMIT basis.
+ */
+export type BookLimitTruth = {
+  currency?: string | null; currencySource?: string | null; basis?: BookCurrencyBasis | null;
+  exposureByCurrency?: ByCurrency | null; coveredExposureCount?: number | null;
+  excludedExposureCount?: number | null; excludedExposures?: string[] | null;
+  fxSnapshot?: BookFxEvidence | null; warnings?: string[] | null;
+};
+export type ConcentrationLine = {
+  key: string; label?: string | null; exposure: number; share: number; limitAmount?: number;
+  utilisation: number; breach?: boolean; band?: string | null;
+};
+export type ConcentrationView = BookLimitTruth & {
+  jurisdiction: string; totalExposure: number; capitalBase: number;
+  singleName: ConcentrationLine[]; sector: ConcentrationLine[]; segment: ConcentrationLine[]; breaches: string[];
+};
+export type MultiDimConcentrationView = BookLimitTruth & {
+  jurisdiction: string; totalExposure: number; capitalBase: number; dimensionCount: number; totalBreaches: number;
+  dimensions: any[]; breaches: string[];
+};
+export type ConcentrationStressResult = BookLimitTruth & {
+  shockedSector?: string; baseExpectedLoss: number; stressedExpectedLoss: number; incrementalLoss: number;
+  stressedLossPctOfCapital: number; capitalBreach: boolean; sectors: any[]; alerts: string[];
+};
+
 // ---- portfolio ----
 export const portfolio = {
   exposures: () => call<any[]>("/portfolio/api/portfolio/exposures", "GET"),
@@ -815,12 +1458,12 @@ export const portfolio = {
     call<any>(`/portfolio/api/portfolio/exposures/${ref}/register`, "POST", { daysPastDue }, actor),
   ecl: (ref: string, actor: string) =>
     call<any>(`/portfolio/api/portfolio/exposures/${ref}/ecl`, "POST", undefined, actor),
-  summary: () => call<any>("/portfolio/api/portfolio/summary", "GET"),
-  concentration: (j: string) => call<any>(`/portfolio/api/portfolio/concentration?jurisdiction=${j}`, "GET"),
-  concentrationMulti: (j: string) => call<any>(`/portfolio/api/portfolio/concentration/multi?jurisdiction=${j}`, "GET"),
+  summary: () => call<PortfolioSummary>("/portfolio/api/portfolio/summary", "GET"),
+  concentration: (j: string) => call<ConcentrationView>(`/portfolio/api/portfolio/concentration?jurisdiction=${j}`, "GET"),
+  concentrationMulti: (j: string) => call<MultiDimConcentrationView>(`/portfolio/api/portfolio/concentration/multi?jurisdiction=${j}`, "GET"),
   concentrationStress: (j: string, body: any, actor: string) =>
-    call<any>(`/portfolio/api/portfolio/concentration/stress?jurisdiction=${j}`, "POST", body, actor),
-  stress: () => call<any>("/portfolio/api/portfolio/stress", "GET"),
+    call<ConcentrationStressResult>(`/portfolio/api/portfolio/concentration/stress?jurisdiction=${j}`, "POST", body, actor),
+  stress: () => call<StressResult>("/portfolio/api/portfolio/stress", "GET"),
   scan: (ref: string, actor: string) =>
     call<any[]>(`/portfolio/api/portfolio/exposures/${ref}/ews/scan`, "POST", undefined, actor),
   scanAll: (actor: string) => call<any[]>("/portfolio/api/portfolio/ews/scan-all", "POST", undefined, actor),
@@ -829,6 +1472,8 @@ export const portfolio = {
     call<any[]>("/portfolio/api/portfolio/monitoring/sweep", "POST", undefined, actor),
   disposition: (id: number, status: string, actor: string) =>
     call<any>(`/portfolio/api/portfolio/ews/${id}/disposition`, "POST", { status }, actor),
+  /** [UI foundation] READ the deal's EWS signals (no scan — opening a screen must not POST). */
+  signals: (ref: string) => call<any[]>(`/portfolio/api/portfolio/exposures/${ref}/ews`, "GET"),
   ingestCoreBanking: (ref: string, envelope: any, actor: string) =>
     call<any>(`/portfolio/api/portfolio/exposures/${ref}/ingest/core-banking`, "POST", envelope, actor),
   rarocSnapshot: (ref: string, actor: string) =>
@@ -864,6 +1509,14 @@ export type PeerBenchmarkView = {
   gradeMix: PeerGradeShare[];
   metrics: PeerMetricStat[];
   advisory: boolean; note: string;
+  /**
+   * The EAD metric's ONE currency (the subject's own, else the book reporting currency), each peer's EAD
+   * converted at limit-service's governed FX (`eadBasis`, `fxSnapshot`); a peer with no governed rate is left
+   * out of that metric. Its `subjectPercentile` is null when the subject's currency is unknown, and
+   * `warnings` says why. Absent on a service that predates the rule (currency basis not stated).
+   */
+  eadCurrency?: string | null; eadBasis?: BookCurrencyBasis | null;
+  fxSnapshot?: BookFxEvidence | null; warnings?: string[] | null;
 };
 // Subject metrics for a PRE-BOOKING (ad-hoc) benchmark. Segment is the only hard requirement;
 // null / undefined / blank / non-finite values are omitted from the query string.
@@ -909,13 +1562,16 @@ export const peers = {
 // ---- mis / reports / 360 dashboards ----
 export const mis = {
   dashboard: () => call<any>("/portfolio/api/mis/dashboard", "GET"),
-  composition: () => call<any>("/portfolio/api/mis/composition", "GET"),
+  composition: () => call<BookComposition>("/portfolio/api/mis/composition", "GET"),
   rarocVariance: () => call<any>("/portfolio/api/mis/raroc-variance", "GET"),
   pipelineAgeing: () => call<any>("/portfolio/api/mis/pipeline-ageing", "GET"),
-  eclByStage: () => call<any>("/portfolio/api/mis/ecl-by-stage", "GET"),
+  eclByStage: () => call<EclByStage>("/portfolio/api/mis/ecl-by-stage", "GET"),
   watchlist: () => call<any>("/portfolio/api/mis/watchlist", "GET"),
   customer360: (ref: string) => call<any>(`/portfolio/api/mis/customer360/${ref}`, "GET"),
-  portfolio360: () => call<any>("/portfolio/api/mis/portfolio360", "GET"),
+  // Roadmap D2: the obligor's core-banking account conduct (every account / period verbatim; stated:false when none).
+  accountConduct: (counterpartyRef: string) =>
+    call<any>(`/portfolio/api/portfolio/conduct/obligors/${encodeURIComponent(counterpartyRef)}`, "GET"),
+  portfolio360: () => call<Portfolio360>("/portfolio/api/mis/portfolio360", "GET"),
 };
 
 // ---- corrective action plan (CAP) ----
@@ -1015,6 +1671,18 @@ export const cad = {
   complete: (id: number, actor: string) => call<any>(`/decision/api/cad/cases/${id}/complete`, "POST", undefined, actor),
   limitRelease: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/cad/cases/${id}/limit-release`, "POST", body, actor),
+  // ---- [UI foundation] CAD document verification (capability cad-doc-ai; no SoD server-side) ----
+  verifyDoc: (caseId: number, itemId: number,
+              body: { verificationType?: string; docText?: string; claimedSignatory?: string;
+                      specimenSignatory?: string; mandatoryFields?: string[] },
+              actor: string) =>
+    call<any>(`/decision/api/cad/cases/${caseId}/items/${itemId}/verify-doc`, "POST", body, actor),
+  docVerifications: (caseId: number) => call<any[]>(`/decision/api/cad/cases/${caseId}/doc-verifications`, "GET"),
+  docVerification: (id: number) => call<any>(`/decision/api/cad/doc-verifications/${id}`, "GET"),
+  acceptVerification: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/decision/api/cad/doc-verifications/${id}/accept`, "POST", { note }, actor),
+  rejectVerification: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/decision/api/cad/doc-verifications/${id}/reject`, "POST", { note }, actor),
 };
 
 // ---- MOE / mortgage security perfection ----
@@ -1086,8 +1754,46 @@ export const srm = {
 };
 
 // ---- limit management ----
+/**
+ * GET /limits/api/limits/by-application/{ref}/release-status (LimitService.releaseStatus): the
+ * release posture of a deal's limit tree. `releaseRequiredNodes` > 0 only when the tree was built
+ * SANCTIONED because the limit pack's release_required_for_utilisation was on; with it off (the
+ * default) every node is built ACTIVE and utilisation is not gated by a release. `releasedBy` lists
+ * the distinct releasers. limit-service now also returns `releasedAt` (the LATEST node release instant,
+ * NULL when nothing was released — always so on a tree built ACTIVE) and `nodes` (each node's own
+ * releaseRequired / releasedBy / releasedAt as stored); both are optional here, so a read from an older
+ * limit-service — which carries no release time — still types, and a reader must treat an absent key as
+ * NOT STATED, never as "never released".
+ */
+export type LimitReleaseStatus = {
+  applicationRef: string;
+  totalNodes: number;
+  releaseRequiredNodes: number;
+  awaitingRelease: number;
+  /** True only when release was required and nothing still awaits it. */
+  released: boolean;
+  byStatus: Record<string, number>;
+  releasedBy: string[];
+  /** ISO-8601 latest node release; null = no node released; absent = not stated by this limit-service. */
+  releasedAt?: string | null;
+  /** Per node, as stored (null where not stored); absent = not stated by this limit-service. */
+  nodes?: LimitReleaseNode[];
+};
+/** One node of the release-status read's `nodes` (LimitService.releaseStatus). */
+export type LimitReleaseNode = {
+  reference: string;
+  level: number;
+  code: string;
+  status: string;
+  releaseRequired: boolean | null;
+  releasedBy: string | null;
+  releasedAt: string | null;
+};
+
 export const limits = {
   build: (ref: string, actor: string) => call<any>(`/limits/api/limits/build/${ref}`, "POST", undefined, actor),
+  releaseStatus: (ref: string) =>
+    call<LimitReleaseStatus>(`/limits/api/limits/by-application/${ref}/release-status`, "GET"),
   view: (cif: string) => call<any>(`/limits/api/limits/view?cif=${cif}`, "GET"),
   exposure: (cif: string) => call<any>(`/limits/api/limits/${cif}/exposure`, "GET"),
   ledger: (cif: string) => call<any[]>(`/limits/api/limits/${cif}/ledger`, "GET"),
@@ -1118,6 +1824,8 @@ export const tracking = {
   list: (ref: string) => call<any[]>(`/decision/api/covenants/tracking/${ref}`, "GET"),
   runDue: (ref: string, actor: string) => call<any[]>(`/decision/api/covenants/tracking/${ref}/run-due`, "POST", undefined, actor),
   upcoming: (days: number) => call<any[]>(`/decision/api/covenants/tracking/upcoming?days=${days}`, "GET"),
+  /** Book-wide BREACHED / OVERDUE schedules (read-only; remediation stays human-gated). */
+  breaches: () => call<any[]>("/decision/api/covenants/tracking/breaches", "GET"),
   sendAlerts: (days: number, actor: string) => call<any>(`/decision/api/covenants/tracking/alerts/send?days=${days}`, "POST", undefined, actor),
   requestExtension: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/covenants/tracking/schedules/${id}/request/extension`, "POST", body, actor),
@@ -1131,6 +1839,24 @@ export const tracking = {
 };
 
 // ---- credit-initiation (prospect lifecycle) ----
+export type OwnershipMode = "ASSIGN" | "CLAIM" | "REASSIGN";
+/** A pending ownership transfer and who may decide it (counterparty-service PendingTransferView). */
+export type PendingTransfer = {
+  id: number; counterpartyId: number; counterpartyReference?: string | null; legalName?: string | null;
+  mode: OwnershipMode; fromRm?: string | null; toRm: string; reason?: string | null; batchRef?: string | null;
+  requestedBy?: string | null; requestedAt?: string | null; note?: string | null;
+  deciderActors: string[]; deciderRoles: string[]; barredActors: string[]; decider: string;
+};
+export type BookReassignResult = {
+  batchRef: string; fromRm: string; toRm: string; reason: string; count: number; assignments: any[]; superseded: number[];
+};
+/** Plain words for a reassignment reason code. */
+export const OWNERSHIP_REASONS: Record<string, string> = {
+  RM_UNAVAILABLE: "The RM is unavailable",
+  RM_LEFT_ORGANISATION: "The RM has left the organisation",
+  PORTFOLIO_REBALANCE: "Portfolio rebalance",
+};
+
 export const initiation = {
   createProspect: (body: any, actor: string) => call<any>("/counterparty/api/initiation/prospects", "POST", body, actor),
   dedup: (id: number) => call<any>(`/counterparty/api/initiation/prospects/${id}/dedup`, "GET"),
@@ -1158,7 +1884,29 @@ export const initiation = {
   tagToGroup: (counterpartyId: number, groupId: number, actor: string) =>
     call<any>(`/counterparty/api/initiation/counterparties/${counterpartyId}/group/${groupId}`,
               "POST", undefined, actor),
+  // ui-contract: allow optional-read — legacy helper kept for its callers; new code reads groups and renders AsyncState
   listGroups: () => call<any[]>("/counterparty/api/initiation/groups", "GET").catch(() => []),
+  // ---- RM ownership. ASSIGN: the owning RM hands over, the receiving RM accepts. CLAIM: an RM asks to take over,
+  // the owning RM or an RM head accepts (never the claimer). REASSIGN: an RM head moves it (owner unavailable / left,
+  // reason required), the receiving RM accepts. The RM of record is who may withdraw the counterparty's deals.
+  requestOwnership: (counterpartyId: number, body: { toRm: string; mode?: OwnershipMode; note?: string; reason?: string }, actor: string) =>
+    call<any>(`/counterparty/api/initiation/counterparties/${counterpartyId}/ownership/request`, "POST", body, actor),
+  /** Accept or reject one pending transfer. The server takes no note on this decision. */
+  decideOwnership: (assignmentId: number, accept: boolean, actor: string) =>
+    call<any>(`/counterparty/api/initiation/ownership/${assignmentId}/decision?accept=${accept}`, "POST", undefined, actor),
+  ownership: (counterpartyId: number) =>
+    call<any[]>(`/counterparty/api/initiation/counterparties/${counterpartyId}/ownership`, "GET"),
+  /** An RM head moves every counterparty of an unavailable / departed RM to another RM, as one batch. */
+  reassignBook: (body: { fromRm: string; toRm: string; reason: string; note?: string; counterpartyIds?: number[] }, actor: string) =>
+    call<BookReassignResult>("/counterparty/api/initiation/ownership/reassign-book", "POST", body, actor),
+  /** The receiving RM accepts or rejects a whole book reassignment. */
+  decideOwnershipBatch: (batchRef: string, accept: boolean, actor: string) =>
+    call<any>(`/counterparty/api/initiation/ownership/batch/${encodeURIComponent(batchRef)}/decision?accept=${accept}`, "POST", undefined, actor),
+  /** Pending transfers — all, or only those `rm` may decide. */
+  pendingOwnership: (rm?: string) =>
+    call<PendingTransfer[]>(`/counterparty/api/initiation/ownership/pending${rm ? `?rm=${encodeURIComponent(rm)}` : ""}`, "GET"),
+  ownershipPolicy: () =>
+    call<{ reassignRoles: string[]; reasons: string[]; modes: string[] }>("/counterparty/api/initiation/ownership/policy", "GET"),
 };
 
 // ---- syndication agency: book · fee waterfall · agency reconciliation · feed ----
@@ -1181,6 +1929,41 @@ export const cps = {
     call<any>(`/decision/api/cps/${id}/waive`, "POST", body, actor),
   reject: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/cps/${id}/reject`, "POST", body, actor),
+  // The declared CP configuration behind a facility's register (screens, sections, the four
+  // per-condition axes) plus the resolution trace — LITERAL vs CANONICAL, jurisdiction row,
+  // narrowing counterparty type. Pairs with cpConfig.screens below: one is what the template
+  // DECLARES, the other is what the deal's register was SEEDED from, and they must agree.
+  config: (ref: string, facilityRef: string) =>
+    call<any>(`/decision/api/cps/${ref}/config?facilityRef=${facilityRef}`, "GET"),
+  // Amend is refused 403 when the template declared editable=false; withdraw is refused 403 for a
+  // mandatory or non-editable condition, and for a withdrawer who authored it or who requested an
+  // in-flight drawdown on the facility. A screen should render those as server answers, never
+  // pre-empt them with a disabled button alone.
+  amend: (id: number, body: any, actor: string) =>
+    call<any>(`/decision/api/cps/${id}/amend`, "POST", body, actor),
+  withdraw: (id: number, body: any, actor: string) =>
+    call<any>(`/decision/api/cps/${id}/withdraw`, "POST", body, actor),
+  /** [UI foundation] Nudge the owners of open conditions. Returns { nudged }. */
+  nudge: (ref: string, actor: string) =>
+    call<{ nudged: number }>(`/decision/api/cps/${ref}/nudge`, "POST", undefined, actor),
+};
+
+// ---- CP_MASTER authoring: the maker's preview and the CHECKER's finding list ----
+// `review` is the reason this exists: approving a pre-disbursement control from a raw JSON payload
+// is not a control. It returns the same findings the submit gate computed, so a checker sees that
+// two conditions share a code rather than diffing the payload by eye.
+export const cpConfig = {
+  analyse: (body: any) =>
+    call<any>(`/config/api/cp-config/analyse`, "POST", body),
+  review: (id: number) =>
+    call<any>(`/config/api/cp-config/review/${id}`, "GET"),
+  screens: (facilityType: string, counterpartyType?: string, jurisdiction?: string) => {
+    const q = new URLSearchParams();
+    if (counterpartyType) q.set("counterpartyType", counterpartyType);
+    if (jurisdiction) q.set("jurisdiction", jurisdiction);
+    const qs = q.toString();
+    return call<any>(`/config/api/cp-config/screens/${facilityType}${qs ? `?${qs}` : ""}`, "GET");
+  },
 };
 
 // ---- project-finance post-drawdown mechanics: milestones + reserves ----
@@ -1334,15 +2117,18 @@ function normCtx(c: any): PortalContext {
     messages: ((c && c.messages) || []).map((m: any) => ({ author: m.from ?? m.author ?? "BANK", body: m.body, at: m.at })),
   };
 }
+// The token is the ONLY credential: every portal call goes out with neither Authorization nor
+// X-Actor (callAnon), even when an internal session exists in this browser. The `actor` params are
+// kept (and ignored) so existing callers compile unchanged.
 export const portal = {
   context: (token: string) =>
-    call<any>(`/counterparty/api/portal/${encodeURIComponent(token)}`, "GET").then(normCtx),
-  respond: (token: string, message: string, actor: string) =>
-    call<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/respond`, "POST", { message }, actor).then(normCtx),
-  upload: (token: string, file: File, actor: string) => {
+    callAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}`, "GET").then(normCtx),
+  respond: (token: string, message: string, _actor?: string) =>
+    callAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/respond`, "POST", { message }).then(normCtx),
+  upload: (token: string, file: File, _actor?: string) => {
     const form = new FormData();
     form.append("file", file, file.name);
-    return postForm<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/documents`, form, actor)
+    return postFormAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/documents`, form)
       .then((r) => ({ storedDocId: r?.storedDocId, fileName: r?.filename ?? r?.fileName }));
   },
 };
@@ -1362,8 +2148,13 @@ export const amendments = {
 export const cpt = {
   generate: (ref: string, body: any, actor: string) =>
     call<any>(`/decision/api/cpt/${ref}/generate`, "POST", body, actor),
+  // ui-contract: allow optional-read — legacy helpers kept for Cpt.tsx until cpt-alignment moves it onto latestRaw / versionsRaw
   latest: (ref: string) => call<any>(`/decision/api/cpt/${ref}`, "GET").catch(() => null),
+  // ui-contract: allow optional-read — see latest
   versions: (ref: string) => call<any[]>(`/decision/api/cpt/${ref}/versions`, "GET").catch(() => [] as any[]),
+  /** The raw reads (errors propagate, so AsyncState can tell "none yet" from "couldn't load"). */
+  latestRaw: (ref: string) => call<any>(`/decision/api/cpt/${ref}`, "GET"),
+  versionsRaw: (ref: string) => call<any[]>(`/decision/api/cpt/${ref}/versions`, "GET"),
   review: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/cpt/templates/${id}/review`, "POST", body, actor),
 };
@@ -1388,10 +2179,16 @@ export const groups = {
 // ---- master data (generic, maker-checker) ----
 export const masters = {
   list: (type: string) => call<any[]>(`/config/api/masters/${type}`, "GET"),
+  /** The ACTIVE record of one key (404 when there is none). */
+  active: (type: string, key: string) => call<any>(`/config/api/masters/${type}/${encodeURIComponent(key)}`, "GET"),
   submit: (type: string, body: any, actor: string) => call<any>(`/config/api/masters/${type}`, "POST", body, actor),
   pending: () => call<any[]>("/config/api/masters/queue/pending", "GET"),
-  approve: (id: number, actor: string) => call<any>(`/config/api/masters/records/${id}/approve`, "POST", undefined, actor),
-  reject: (id: number, actor: string) => call<any>(`/config/api/masters/records/${id}/reject`, "POST", undefined, actor),
+  // The checker's note travels as ?comment= (MasterController takes it on both decisions and puts
+  // it on the audit trail); before, the note typed into the queue never left the browser.
+  approve: (id: number, actor: string, comment?: string) =>
+    call<any>(`/config/api/masters/records/${id}/approve${comment ? `?comment=${encodeURIComponent(comment)}` : ""}`, "POST", undefined, actor),
+  reject: (id: number, actor: string, comment?: string) =>
+    call<any>(`/config/api/masters/records/${id}/reject${comment ? `?comment=${encodeURIComponent(comment)}` : ""}`, "POST", undefined, actor),
 };
 
 // ---- copilot ----
@@ -1407,14 +2204,50 @@ export type WorkflowStage = {
   status: string; enteredAt?: string; completedAt?: string;
   completedBy?: string; completedByType?: string; note?: string;
   slaDueAt?: string; slaBreached: boolean; blockedReason?: string;
+  /** LIFECYCLE-PLAN §5: the stage's lifecycle role and how it was closed (null on a legacy row). */
+  lifecycleRole?: string | null;
+  completionBasis?: "MANUAL" | "GATE" | "CARRIED" | "JOIN" | "SWEEP" | "EVIDENCED" | "NOT_RECORDED" | string | null;
+  /** The domain human the close is attributed to (distinct from completedBy, the SYSTEM recorder). */
+  attributedTo?: string | null; attributedToKind?: "HUMAN" | "AI" | "SYSTEM" | string | null;
+  evidenceKind?: string | null; evidenceRef?: string | null; evidencedAt?: string | null; rearmedAt?: string | null;
+  slaBasis?: string | null;
+};
+/** workflow-service's owner verdict (LIFECYCLE-PLAN §5.11): computed there, quoted everywhere else. */
+export type WorkflowOwnerVerdict = {
+  basis: "NOT_TRACKED" | "CLOSED" | "LIVE_GATE" | "DOMAIN_ROW" | "STAGE_ROW" | "STAGE_QUEUE" | "NONE" | string;
+  assignee?: string | null; queueKey?: string | null; taskRef?: string | null; taskType?: string | null;
+  subjectType?: string | null; dedupeKey?: string | null; stageKey?: string | null; lifecycleRole?: string | null;
+  gate?: { mode?: string | null; quorum?: number | null; votesCast?: number | null } | null;
+  reason?: string | null;
+};
+/** The stage SLA workflow-service states for the current stage, with its basis. */
+export type WorkflowStageSla = {
+  stageKey?: string | null; lifecycleRole?: string | null; enteredAt?: string | null; slaHours?: number | null;
+  slaDueAt?: string | null; slaBreached?: boolean | null; slaBasis?: "DECLARED" | "NO_SLA" | "GAP_BEHIND_ACT" | string | null;
+};
+/** GET /workflow/api/workflow/instances/{ref} `tracking`: whether the tracker follows the deal's evidence. */
+export type WorkflowTracking = {
+  followsEvidence: boolean; gapStageKey?: string | null; gapReason?: string | null;
+  lastEvidenceAct?: string | null; lastEvidenceAt?: string | null; catchUpMode?: string | null;
+  stageSla?: WorkflowStageSla | null; owner?: WorkflowOwnerVerdict | null;
+};
+/** GET /origination/api/applications/{ref}/lifecycle (LIFECYCLE-PLAN §3.2). */
+export type ApplicationLifecycle = {
+  applicationRef?: string; status: string; statusBasis?: string | null; statusDecisionId?: number | null;
+  statusChangedAt?: string | null; statusAttributedTo?: string | null; derivedStatus?: string | null;
+  derivedBasisDecisionId?: number | null; expectedEvent?: string | null; derivation?: string | null;
+  derivationReason?: string | null; inSync?: boolean | null; rule?: string | null;
 };
 export type WorkflowInstance = {
   id: number; applicationReference: string; definitionCode?: string; definitionVersion?: number;
   jurisdiction?: string; segment?: string; currentStageKey?: string; status: string;
   startedAt?: string; completedAt?: string; slaBreached: boolean;
+  lastEvidenceAct?: string | null; lastEvidenceAt?: string | null;
 };
 export type WorkflowView = {
   instance: WorkflowInstance; stages: WorkflowStage[]; transitions: any[];
+  /** Absent on a pre-evidence workflow-service. */
+  tracking?: WorkflowTracking | null;
 };
 export const workflow = {
   materialise: (applicationReference: string, jurisdiction: string, segment: string, actor: string) =>
@@ -1435,6 +2268,34 @@ export const workflow = {
     call<WorkflowStage>(`/workflow/api/workflow/instances/${ref}/stages/${stageKey}/unblock`,
                         "POST", undefined, actor),
   slaBreaches: () => call<any[]>("/workflow/api/workflow/sla-breaches", "GET"),
+  // ---- [UI foundation] governed transitions + committee gate (WorkflowController) ----
+  /** Committee / approval gate state. stageKey defaults to decision-service's APPROVAL gate. */
+  gate: (ref: string, stageKey = "APPROVAL") =>
+    call<WorkflowGateView>(`/workflow/api/workflow/instances/${ref}/approval-gates/${stageKey}`, "GET"),
+  /** Append-only history of every approval round on the gate (superseded rounds included). */
+  gateHistory: (ref: string, stageKey = "APPROVAL") =>
+    call<WorkflowApproval[]>(`/workflow/api/workflow/instances/${ref}/approval-gates/${stageKey}/history`, "GET"),
+  sendBack: (ref: string, body: { toStageKey: string; note: string }, actor: string) =>
+    call<WorkflowInstance>(`/workflow/api/workflow/instances/${ref}/send-back`, "POST", body, actor),
+  withdraw: (ref: string, body: { note?: string }, actor: string) =>
+    call<WorkflowInstance>(`/workflow/api/workflow/instances/${ref}/withdraw`, "POST", body, actor),
+  /** Returns { flagged }. */
+  slaSweep: (actor: string) =>
+    call<{ flagged: number }>("/workflow/api/workflow/sla-sweep", "POST", undefined, actor),
+  /** Returns { moved }. */
+  autoMovementSweep: (actor: string) =>
+    call<{ moved: number }>("/workflow/api/workflow/auto-movement/sweep", "POST", undefined, actor),
+};
+export type WorkflowApproval = {
+  id: number; stageKey: string; entryStamp: number; approver: string; approverRole?: string;
+  outcome: string; rationale?: string; conditions?: string; recordedAt?: string; superseded?: boolean;
+  [k: string]: any;
+};
+export type WorkflowGateView = {
+  applicationReference: string; stageKey: string; stageStatus: string; instanceStatus: string;
+  armed: boolean; quorum: number; approvals: number; dissents: number; satisfied: boolean;
+  excludedActor?: string | null; entryStamp?: number | null; slaDueAt?: string | null;
+  slaBreached: boolean; blockedReason?: string | null; recordedApprovals: WorkflowApproval[];
 };
 
 // ---- self-service reporting (ad-hoc query builder over the book) ----
@@ -1469,7 +2330,7 @@ export type TransitionRow = {
   upgradedCount: number; stableCount: number; downgradedCount: number; stableRate: number;
 };
 export type TransitionGradeTotal = { grade: string; count: number; exposure: number };
-export type TransitionExcluded = { reason: string; label: string; count: number; exposure: number };
+export type TransitionExcluded = { reason: string; label: string; count: number; exposure: number | null };
 export type RatingTransitionMatrix = {
   /**
    * ORIGINATION_TO_CURRENT (booked exposure rows, undated) or PERIOD_OVER_PERIOD (risk-service's
@@ -1482,7 +2343,7 @@ export type RatingTransitionMatrix = {
   jurisdiction: string | null; segment: string | null;
   windowOpen: string | null; windowClose: string | null;
   grades: string[]; rows: TransitionRow[]; columnTotals: TransitionGradeTotal[];
-  scannedCount: number; scannedExposure: number;
+  scannedCount: number; scannedExposure: number | null;
   totalCount: number; totalExposure: number; stableShare: number;
   notchSummary: {
     upgradedCount: number; stableCount: number; downgradedCount: number;
@@ -1491,8 +2352,16 @@ export type RatingTransitionMatrix = {
     averageNotchMovement: number; maxDowngradeNotches: number; maxUpgradeNotches: number;
   };
   notableMigrations: TransitionCell[];
-  excluded: TransitionExcluded[]; excludedCount: number; excludedExposure: number;
+  excluded: TransitionExcluded[]; excludedCount: number; excludedExposure: number | null;
   deterministic: boolean; computedAt: string;
+  /**
+   * ORIGINATION_TO_CURRENT: every amount is in `currency` (the book reporting currency, each EAD converted at
+   * governed FX); an exposure with no rate sits in the NO_GOVERNED_FX_RATE excluded bucket, whose exposure is
+   * null, and scanned / excluded exposure are then null (FX_UNAVAILABLE). PERIOD_OVER_PERIOD: `currency` null,
+   * `currencyBasis` CURRENCY_NOT_CARRIED (the history names no currency). Absent on a legacy service.
+   */
+  currency?: string | null; currencyBasis?: BookCurrencyBasis | "CURRENCY_NOT_CARRIED" | null;
+  exposureByCurrency?: ByCurrency | null; fxSnapshot?: BookFxEvidence | null; warnings?: string[] | null;
 };
 export const ratingTransitions = {
   // A named actor is REQUIRED (the run is stamped into the audit trail) and must hold a
@@ -1531,10 +2400,44 @@ export const projections = {
     call<any>(`/risk/api/risk/${ref}/projection/sensitivity`, "POST", { driver, delta }, actor),
   confirm: (ref: string, actor: string) =>
     call<any>(`/risk/api/risk/${ref}/projection/confirm`, "POST", undefined, actor),
+  // ---- [UI foundation] projection depth + version chain (ProjectionController) ----
+  /** The append-only version chain, oldest first. */
+  versions: (ref: string) => call<any>(`/risk/api/risk/${ref}/projection/versions`, "GET"),
+  /** Capture the current projection as the next version. Superseding a CONFIRMED one needs a
+   *  reason (409 without) and a human other than its confirmer (403). */
+  captureVersion: (ref: string, reason: string | undefined, actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/projection/versions`, "POST", { reason }, actor),
+  /** LIKELY / BEST / WORST; 409 when no scenario set is configured (never a defaulted downside). */
+  scenarios: (ref: string) => call<any>(`/risk/api/risk/${ref}/projection/scenarios`, "GET"),
+  /** Rolling TTM; refusals are named buckets (INCOMPLETE_WINDOW / MIXED_CURRENCY / …). */
+  ttm: (ref: string) => call<any>(`/risk/api/risk/${ref}/projection/ttm`, "GET"),
+  /** Group consolidation (UN_ELIMINATED_AGGREGATION); 409 no financials, 502 upstream unreadable. */
+  consolidated: (ref: string) => call<any>(`/risk/api/risk/${ref}/projection/consolidated`, "GET"),
+  /** Monte Carlo DSCR distribution (capability monte-carlo-projection). */
+  simulate: (ref: string, iterations: number | undefined, actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/projection/simulate${iterations ? `?iterations=${iterations}` : ""}`,
+      "POST", undefined, actor),
+};
+
+// ---- facility assessments (Theme B1–B3, risk-service AssessmentController) ----
+export const assessments = {
+  /** The version chain, oldest first. */
+  history: (ref: string) => call<any[]>(`/risk/api/assessments/${encodeURIComponent(ref)}`, "GET"),
+  /** The active pack's method per facility and why, each method's parameters, and why a run would be refused now. */
+  preview: (ref: string) => call<any>(`/risk/api/assessments/${encodeURIComponent(ref)}/preview`, "GET"),
+  /** The assessment of record (the latest CONFIRMED version); 404 when none is confirmed. */
+  ofRecord: (ref: string) => call<any>(`/risk/api/assessments/${encodeURIComponent(ref)}/of-record`, "GET"),
+  /** Run the engine: the active ASSESSMENT_METHOD pack, or with rerunOf the pack that version was pinned to.
+   *  409 SIMULATED_SPREAD / SPREAD_NOT_CONFIRMED / PROJECTIONS_REQUIRED / ASSESSMENT_CURRENCY_MISMATCH. */
+  run: (ref: string, body: { facilities?: Record<string, Record<string, unknown>>; rerunOf?: number; note?: string }, actor: string) =>
+    call<any>(`/risk/api/assessments/${encodeURIComponent(ref)}/run`, "POST", body, actor),
+  /** Confirm the latest DRAFT as the assessment of record — a person holding assessment-confirm, not its runner. */
+  confirm: (ref: string, versionNo: number, actor: string) =>
+    call<any>(`/risk/api/assessments/${encodeURIComponent(ref)}/versions/${versionNo}/confirm`, "POST", undefined, actor),
 };
 
 // ---- code values (the generic dropdown source of truth) ----
-export type CodeValue = { code: string; label: string; score?: number; sortOrder?: number; isDefault?: boolean };
+export type CodeValue ={ code: string; label: string; score?: number; sortOrder?: number; isDefault?: boolean };
 export type CodeValueSet = { domain: string; label: string; values: CodeValue[] };
 export const codeValues = {
   get: (domain: string) => call<CodeValueSet>(`/config/api/code-values/${domain}`, "GET"),
@@ -1716,7 +2619,7 @@ export const ipNotes = {
     call<any>(`/origination/api/ip-notes/${ref}/convert`, "POST", undefined, actor),
 };
 
-// ---- Banking ASR (account statement review) — deterministic conduct metrics + advisory summary ----
+// ---- Account Statement Review (Banking ASR) — deterministic conduct metrics + advisory summary ----
 export const bankingAsr = {
   list: (applicationRef?: string) =>
     call<any[]>(`/origination/api/banking-asr${applicationRef ? `?applicationRef=${encodeURIComponent(applicationRef)}` : ""}`, "GET"),
@@ -1821,7 +2724,9 @@ async function fetchText(path: string, actor = ""): Promise<string> {
   if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, { method: "GET", headers });
   const text = await res.text();
-  if (!res.ok) throw new Error(text || res.statusText || "Print render failed");
+  // The error body is the ApiError JSON (or a proxy's HTML) — its message, with the status attached so
+  // a caller can tell "no proposal yet" (404) from a refusal (403); never the body itself.
+  if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, text) || "Print render failed");
   return text;
 }
 
@@ -1835,12 +2740,15 @@ export const printing = {
   // Open a loaded standalone-HTML string in a new window; the page auto-invokes the
   // browser print dialog so the user can "Save as PDF". Pop-up-blocker aware.
   //
-  // Security: the HTML is served from a Blob URL opened with `noopener`, so the new
-  // window gets NO `window.opener` handle back to this app (no reverse-tabnabbing) and
-  // is NOT same-origin with us. We never `document.write` fetched HTML into a live,
-  // opener-retaining, same-origin window. The blob page still auto-prints via its own
-  // embedded <script>. The object URL is revoked after a short delay so the browser has
-  // time to load it.
+  // Security: the HTML is served from a Blob URL opened with `noopener`, so the new window
+  // gets NO `window.opener` handle back to this app (no reverse-tabnabbing). It IS, however,
+  // same-origin with us — a blob URL inherits the origin of the page that created it — so a
+  // script in it could read this app's storage (the signed-in user's token). Two layers keep
+  // that from happening: every producer HTML-escapes the values it weaves in (server
+  // DocGen / credit proposal, client company-rating print), and every print page carries a
+  // Content-Security-Policy that runs only its own nonce'd auto-print script. Never open
+  // HTML here that lacks that policy. The object URL is revoked after a short delay so the
+  // browser has time to load it.
   openHtmlWindow: (html: string, notify?: (m: string, err?: boolean) => void): boolean => {
     const blobUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
     const w = window.open(blobUrl, "_blank", "noopener");
@@ -1879,7 +2787,7 @@ export const printing = {
       const headers: Record<string, string> = { "X-Actor": actor };
       if (authToken) headers["Authorization"] = "Bearer " + authToken;
       const res = await fetch(GATEWAY + path, { method: "GET", headers });
-      if (!res.ok) throw new Error((await res.text()) || res.statusText || "Download failed");
+      if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()) || "Download failed");
       const blob = await res.blob();
       const cd = res.headers.get("Content-Disposition") || "";
       const m = /filename="?([^"]+)"?/.exec(cd);
@@ -2128,8 +3036,8 @@ export const financialTemplates = {
     body: { recordKey: string; payload: FinancialTemplatePayload; jurisdiction?: string; comment?: string },
     actor: string,
   ) => masters.submit("FINANCIAL_TEMPLATE", body, actor) as Promise<FinancialTemplateRecord>,
-  approve: (id: number, actor: string) => masters.approve(id, actor) as Promise<FinancialTemplateRecord>,
-  reject: (id: number, actor: string) => masters.reject(id, actor) as Promise<FinancialTemplateRecord>,
+  approve: (id: number, actor: string, comment?: string) => masters.approve(id, actor, comment) as Promise<FinancialTemplateRecord>,
+  reject: (id: number, actor: string, comment?: string) => masters.reject(id, actor, comment) as Promise<FinancialTemplateRecord>,
 };
 // ---- [R9-E] end
 // ---- [R9-F] Guided rating questionnaire · ETB auto-fill · rating explainability ----
@@ -2881,3 +3789,582 @@ export const modelRepo = {
   scales: () => call<ModelScales>("/config/api/models/scales", "GET"),
 };
 // ---- end [R10-J] --------------------------------------------------------------------------
+
+// ---- FinExtract (built-in module: financial-statement extraction) --------------------------------
+// Origination pulls the module's run server-side; the browser never posts figures. A READY run is an
+// advisory snapshot; adopting it (one batch, basis chosen per deal) drafts an UNCONFIRMED spread that
+// a second human confirms.
+export const finExtract = {
+  status: () => call<{ module: string; available: boolean; primaryPath: string; message: string }>(
+    "/origination/api/fin-extract/status", "GET"),
+  list: (ref: string) => call<any[]>(`/origination/api/applications/${ref}/fin-extract`, "GET"),
+  get: (ref: string, id: number, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/fin-extract/${id}`, "GET", undefined, actor),
+  start: (ref: string, file: File, actor: string) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    return postForm<any>(`/origination/api/applications/${ref}/fin-extract`, form, actor);
+  },
+  refresh: (ref: string, id: number, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/fin-extract/${id}/refresh`, "POST", {}, actor),
+  adopt: (ref: string, id: number, body: { basis: string; note?: string }, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/fin-extract/${id}/adopt`, "POST", body, actor),
+  reject: (ref: string, id: number, reason: string, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/fin-extract/${id}/reject`, "POST", { reason }, actor),
+  // The source page as a blob URL (an <img> cannot send X-Actor). The caller revokes it.
+  pageImage: async (ref: string, id: number, page: number, actor: string): Promise<string> => {
+    const headers: Record<string, string> = {};
+    if (actor) headers["X-Actor"] = actor;
+    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    const res = await fetch(`${GATEWAY}/origination/api/applications/${ref}/fin-extract/${id}/pages/${page}`, { headers });
+    // The module's own reason (ApiError.message) when it states one — never its raw body.
+    if (!res.ok) fail(res.status, `Source page ${page} unavailable — ${errorMessageFrom(res.status, res.statusText, await res.text())}`);
+    return URL.createObjectURL(await res.blob());
+  },
+};
+
+// ---- [unit 3b-config] PD calibration import (Auto-scoring → governed RATING_PD_MAP draft) ----
+// config-service pulls a PUBLISHED Auto-scoring revision's grade → PD calibration server-side; the
+// browser never posts a PD. The import lands an INACTIVE, UNSIGNED RATING_PD_MAP draft that a
+// POLICY_APPROVER and a MODEL_RISK approver must both sign (neither the importer nor the revision's
+// upstream authors). Nothing on this path is AI: no model is called, and the screens use no AI chip.
+export type PdCalibrationGrade = { grade: string; pd: number | null; minScore?: number | null };
+export type PdCalibrationPackage = {
+  modelCode: string; revisionId: string; revision: number; revisionHash: string; calibrationHash: string;
+  status: string; superseded: boolean; supersededBy?: string | null; latestCalibrationHash?: string | null;
+  publishesPd: boolean; grades: PdCalibrationGrade[]; entityTypes: string[];
+  createdBy?: string | null; publishedBy?: string | null; publishedAt?: string | null;
+};
+export type PdCalibrationRevision = {
+  revisionId: string; revision: number; configHash: string; createdBy?: string; createdAt?: string;
+  publishedBy?: string; publishedAt?: string; superseded: boolean;
+};
+export type PdCalibrationStatus = {
+  module: string; available: boolean; servesCalibration: boolean | null; baseUrl: string;
+  primaryPath: "AUTOSCORING_IMPORT" | "HAND_AUTHORED_FALLBACK"; message: string;
+  ladder: string[]; governedLadder: string[]; ladderDrift: string[];
+};
+export type RulePackControlReadiness = { signedBy?: string | null; eligible: boolean; reasons: string[] };
+export type RulePackReadiness = {
+  packId: number; code: string; type: string; jurisdiction: string; version: number; active: boolean;
+  fullySignedOff: boolean; basedOnVersion: number | null; headVersion: number; stale: boolean;
+  staleBasis?: "RECORDED" | "VERSION_ORDER_LEGACY" | null; staleReason?: string | null; imported: boolean;
+  calibration?: any; ladder: string[]; validatorProblems: string[]; previewRequired: boolean;
+  previewAckBy?: string | null; previewAckAt?: string | null; previewSha256?: string | null;
+  actor?: string | null; note?: string | null;
+  policy: RulePackControlReadiness; modelRisk: RulePackControlReadiness;
+};
+export type PdCalibrationImportBody = {
+  modelCode: string; revisionId: string; gradeMap: Record<string, string>; jurisdiction: string;
+  expectedRevisionHash?: string; effectiveFrom?: string; code?: string; rationale?: string;
+};
+export type PdCalibrationModel = {
+  modelCode: string; revision: number | null; source: string; gradeCount: number; entityTypes: string[];
+};
+export type PdCalibrationPkg = {
+  calibration: PdCalibrationPackage; ladder: string[]; jurisdictionWide: string;
+  eligibility: { importable: boolean; problems: string[] };
+};
+export const pdCalibration = {
+  status: () => call<PdCalibrationStatus>("/config/api/rulepacks/import/autoscoring/status", "GET"),
+  models: (actor: string) =>
+    call<PdCalibrationModel[]>("/config/api/rulepacks/import/autoscoring/models", "GET", undefined, actor),
+  revisions: (model: string, actor: string) =>
+    call<PdCalibrationRevision[]>(
+      `/config/api/rulepacks/import/autoscoring/models/${encodeURIComponent(model)}/revisions`, "GET", undefined, actor),
+  pkg: (model: string, revisionId: string, actor: string) =>
+    call<PdCalibrationPkg>(
+      `/config/api/rulepacks/import/autoscoring/models/${encodeURIComponent(model)}/revisions/${encodeURIComponent(revisionId)}`,
+      "GET", undefined, actor),
+  importDraft: (body: PdCalibrationImportBody, actor: string) =>
+    call<any>("/config/api/rulepacks/import/autoscoring", "POST", body, actor),
+  readiness: (id: number, actor: string) =>
+    call<RulePackReadiness>(`/config/api/rulepacks/${id}/readiness`, "GET", undefined, actor),
+  // risk-service's read-only Calibration Impact Preview (built by the risk half of step 3b).
+  preview: (packCode: string, version: number, actor: string) =>
+    call<any>(`/risk/api/risk/calibration/preview?packCode=${encodeURIComponent(packCode)}&version=${version}`,
+      "GET", undefined, actor),
+  previewAck: (id: number, actor: string) =>
+    call<any>(`/config/api/rulepacks/${id}/preview-ack`, "POST", undefined, actor),
+  pdStatus: (jurisdiction: string) =>
+    call<{ jurisdiction: string; packCode: string | null; version: number | null; valid: boolean;
+           problems: string[]; calibration?: any }>(
+      `/config/api/rulepacks/pd-calibration/status?jurisdiction=${encodeURIComponent(jurisdiction)}`, "GET"),
+  lookup: (code: string, version: number) =>
+    call<any>(`/config/api/rulepacks/lookup?code=${encodeURIComponent(code)}&version=${version}`, "GET"),
+};
+// ---- end [unit 3b-config]
+
+// ---- [unit 3a] Auto-scoring answers behind /model/suggest ---------------------------------------
+// risk-service calls the Auto-scoring module server-to-server with the deal's own documents; the
+// browser never posts a package to the module (the gateway refuses /autoscoring/api/cps/**). These
+// two reads drive the Risk Lab ModelCard's status chip and its run history; the recommendations
+// themselves arrive on models.render/suggest, each with its own origin, evidence and fallback reason.
+export interface AutoscoringStatus {
+  module: string;
+  available: boolean;
+  answerable: boolean;
+  primaryPath: "AUTOSCORING" | "BUILT_IN_FALLBACK";
+  assessmentClient: string | null;
+  clientCallsAModel: boolean | null;
+  message: string;
+}
+export const autoscoringAnswers = {
+  status: () => call<AutoscoringStatus>("/risk/api/risk/autoscoring/status", "GET"),
+  runs: (ref: string) => call<any[]>(`/risk/api/risk/${ref}/model/autoscoring`, "GET"),
+};
+// ---- end [unit 3a] ------------------------------------------------------------------------------
+
+// ---- [unit 3b-risk] rating calibration pins + RATING_PD_MAP impact preview (read-only) ----
+// Deterministic reads only: nothing here is produced by a model. The preview writes nothing.
+export type CalibrationPackSide = {
+  id: number; code: string; version: number; jurisdiction: string; active: boolean; fullySignedOff: boolean;
+  status: string; createdBy?: string; calibrationSource: string; calibrationRef?: string | null; coverage: string;
+  missingGrades: string[]; pds: Record<string, number | null>; calibration: Record<string, any>;
+};
+export type CalibrationGradeImpact = {
+  grade: string; ratings: number; ead: number; activePd: number | null; activePdServedBy: string;
+  candidatePd: number | null; pdDelta: number | null; pdDeltaBps: number | null; elOfRecord: number;
+  elActive: number | null; elCandidate: number | null; elDelta: number | null; byPinnedPack: Record<string, number>;
+};
+export type CalibrationPreview = {
+  jurisdiction: string; packType: string; packId: number; packCode: string; version: number;
+  candidate: CalibrationPackSide; active: CalibrationPackSide | null; activeBasis?: string;
+  perGrade: CalibrationGradeImpact[];
+  totals: {
+    ratings: number; ead: number; elOfRecord: number; elActive: number | null; elCandidate: number | null;
+    elDelta: number | null; gradesWithPdChange: string[]; gradesNotInCandidate: string[]; amountBasis?: string;
+  };
+  routing: {
+    tierChanges: number; tierBasis: string;
+    belowHurdleIndicative: {
+      computed: boolean; basis: string; pricedRatings: number; notComputable: number; newlyBelowHurdle: number;
+      newlyAboveHurdle: number; deviationEscalatesOneLevel: boolean | null; indicativeRoutingChanges: number | null;
+      note?: string;
+    };
+  };
+  noRetroactiveMovement: string;
+  evidence: { outcomeBasedDiscriminatoryEvidence: boolean; statement: string };
+  bookAsOf: { ratingsConsidered: number; maxRatingId: number | null; excludedNoJurisdiction: number; excludedOtherJurisdiction: number };
+  previewHash: string; generatedAt: string;
+};
+export type CalibrationCoverageRow = {
+  jurisdiction: string; packId: number | null; packCode: string | null; packVersion: number | null; coverage: string;
+  missingGrades: string[]; calibrationSource: string | null; calibrationRef: string | null; behaviour: string;
+};
+export type CalibrationStatus = {
+  startup: { result: string; scannedAt: string | null; rows: CalibrationCoverageRow[]; message?: string };
+  live: { result: string; scannedAt: string | null; rows: CalibrationCoverageRow[]; message?: string };
+};
+export const calibration = {
+  preview: (q: { packId?: number; packCode?: string; version?: number }) => {
+    const p = new URLSearchParams();
+    if (q.packId != null) p.set("packId", String(q.packId));
+    if (q.packCode) p.set("packCode", q.packCode);
+    if (q.version != null) p.set("version", String(q.version));
+    return call<CalibrationPreview>(`/risk/api/risk/calibration/preview?${p}`, "GET");
+  },
+  status: () => call<CalibrationStatus>("/risk/api/risk/calibration/status", "GET"),
+  pdPackHistory: (j: string) =>
+    call<any[]>(`/config/api/rulepacks/history?jurisdiction=${encodeURIComponent(j)}&type=RATING_PD_MAP`, "GET"),
+};
+// ---- end [unit 3b-risk] ----
+
+// ---- [unit 4] AI CAM memo narrative (CPS figures go in as input) ----
+// decision-service calls AI CAM server-to-server with CPS's figures package as a structured input;
+// figure sections are CPS's own deterministic render, AI CAM writes only the narrative, and each
+// narrative section waits for a named person other than the requester (and other than its editor).
+export interface AiCamStatus {
+  module: string; available: boolean; primaryPath: "AICAM" | "BUILT_IN_FALLBACK";
+  templateKey: string; baseUrl?: string; message: string;
+}
+export const aicam = {
+  status: () => call<AiCamStatus>("/decision/api/aicam/status", "GET"),
+  figuresPackage: (ref: string) => call<any>(`/decision/api/aicam/applications/${ref}/figures-package`, "GET"),
+  listMemos: (ref: string) => call<any[]>(`/decision/api/aicam/applications/${ref}/memos`, "GET"),
+  getMemo: (ref: string, id: number) => call<any>(`/decision/api/aicam/applications/${ref}/memos/${id}`, "GET"),
+  requestMemo: (ref: string, body: AiCamMemoRequest, actor: string) =>
+    call<any>(`/decision/api/aicam/applications/${ref}/memos`, "POST", body, actor),
+  refreshMemo: (ref: string, id: number, actor: string) =>
+    call<any>(`/decision/api/aicam/applications/${ref}/memos/${id}/refresh`, "POST", {}, actor),
+  cancelMemo: (ref: string, id: number, actor: string) =>
+    call<any>(`/decision/api/aicam/applications/${ref}/memos/${id}/cancel`, "POST", {}, actor),
+  // Theme A3: an edit needs a reason (400 without one) and appends a MANUAL version; the AI draft is kept.
+  editNarrative: (id: number, narrative: string, reason: string, actor: string) =>
+    call<any>(`/decision/api/aicam/narratives/${id}/edit`, "POST", { narrative, reason }, actor),
+  versions: (id: number) => call<any[]>(`/decision/api/aicam/narratives/${id}/versions`, "GET"),
+  redline: (id: number) => call<AiCamRedline>(`/decision/api/aicam/narratives/${id}/redline`, "GET"),
+  // Theme A4: a named person releases a HELD narrative over the checks it failed, with a reason.
+  releaseNarrative: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/aicam/narratives/${id}/release`, "POST", { reason }, actor),
+  // Theme A2: the figures with their document / page / paragraph anchors.
+  evidence: (id: number, actor: string) => call<any>(`/decision/api/aicam/narratives/${id}/evidence`, "GET", undefined, actor),
+  // Theme A2: the deal's document as a blob URL (an <iframe> cannot send X-Actor). The caller revokes it.
+  documentUrl: async (ref: string, memoId: number, docId: number, actor: string): Promise<string> => {
+    const headers: Record<string, string> = {};
+    if (actor) headers["X-Actor"] = actor;
+    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    const res = await fetch(`${GATEWAY}/decision/api/aicam/applications/${ref}/memos/${memoId}/documents/${docId}/file`, { headers });
+    if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()));
+    return URL.createObjectURL(await res.blob());
+  },
+  // Theme A6: AI CAM's Word / PDF export (draft banner, memo and template version on it).
+  exportPath: (ref: string, memoId: number, format: "docx" | "pdf") =>
+    `/decision/api/aicam/applications/${ref}/memos/${memoId}/export.${format}`,
+  reviewNarrative: (id: number, approve: boolean, note: string | undefined, actor: string) =>
+    call<any>(`/decision/api/aicam/narratives/${id}/review`, "POST", { approve, note }, actor),
+  fallbackDrafts: (ref: string, body: { sections?: string[]; hint?: string }, actor: string) =>
+    call<any[]>(`/decision/api/aicam/applications/${ref}/fallback-drafts`, "POST", body, actor),
+  figureCheck: (applicationReference: string, text: string) =>
+    call<any>("/decision/api/aicam/figure-check", "POST", { applicationReference, text }),
+  narratives: (ref: string) => call<any[]>(`/decision/api/commentary/applications/${ref}`, "GET"),
+};
+// ---- end [unit 4] ----
+
+// ---- [Theme A] memo template studio, request types, redline ----
+// decision-service is CPS's governed door to AI CAM's memo formats (templates, section prompts, code lists): server to
+// server with the named X-Actor, never the browser to /aicam/**. A write needs a person holding memo-template-govern,
+// and maker-checker (the maker / submitter never approves) is checked before the module's own.
+export interface AiCamMemoRequest {
+  templateKey?: string;
+  requestType?: string;
+  proceedWithGaps?: boolean;
+  gapsReason?: string;
+  sendDocuments?: boolean;
+  documentIds?: number[];
+}
+export interface AiCamRedlineSegment { op: "EQUAL" | "INSERT" | "DELETE"; text: string; author: string | null }
+export interface AiCamRedline {
+  narrativeId: number; section: string; sectionName: string; status: string; versions: number; aiAuthor: string;
+  segments: AiCamRedlineSegment[]; wordsKeptFromDraft: number; wordsAddedByPeople: number; wordsRemovedFromDraft: number;
+  humanAuthors: string[]; disclaimer: string;
+}
+export type MemoMasterType = "templates" | "prompts" | "codelists";
+export const memoStudio = {
+  catalog: (actor: string) => call<any>("/decision/api/aicam/studio/catalog", "GET", undefined, actor),
+  requestTypes: (actor: string) => call<any[]>("/decision/api/aicam/studio/request-types", "GET", undefined, actor),
+  item: (type: MemoMasterType, key: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}`, "GET", undefined, actor),
+  version: (type: MemoMasterType, key: string, no: number, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions/${no}`, "GET", undefined, actor),
+  diff: (type: MemoMasterType, key: string, from: number, to: number, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/diff?from=${from}&to=${to}`, "GET", undefined, actor),
+  impact: (type: MemoMasterType, key: string, version: number | null, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/impact${version != null ? `?version=${version}` : ""}`,
+      "GET", undefined, actor),
+  draft: (type: MemoMasterType, key: string, payload: object, changeNote: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions`, "POST", { payload, changeNote }, actor),
+  submit: (type: MemoMasterType, key: string, no: number, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions/${no}/submit`, "POST", {}, actor),
+  approve: (type: MemoMasterType, key: string, no: number, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions/${no}/approve`, "POST", {}, actor),
+  reject: (type: MemoMasterType, key: string, no: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions/${no}/reject`, "POST", { reason }, actor),
+  rollback: (type: MemoMasterType, key: string, no: number, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/versions/${no}/rollback`, "POST", {}, actor),
+  retire: (type: MemoMasterType, key: string, reason: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/retire`, "POST", { reason }, actor),
+  approveRetire: (type: MemoMasterType, key: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/retire/approve`, "POST", {}, actor),
+  cancelRetire: (type: MemoMasterType, key: string, actor: string) =>
+    call<any>(`/decision/api/aicam/studio/masters/${type}/${encodeURIComponent(key)}/retire/cancel`, "POST", {}, actor),
+};
+// ---- end [Theme A] ----
+
+// ============================================================================================
+// [UI foundation] backend surfaces that had no screen. Paths and request bodies are verified
+// against the controllers named on each block; responses are typed `any` unless a page needs a
+// field contract (see docs/UI-CONTRACT.md §16). Every write takes the verified actor.
+// ============================================================================================
+
+/** A source connector's LIVE / SIMULATED posture (GET …/mode on each connector). */
+export type ConnectorMode = { mode?: string; live?: boolean; simulated?: boolean; source?: string; [k: string]: any };
+
+// ---- inbound e-mail capture (origination InboundMailController, /api/inbound-mail) ----
+// Mail subject and body are DATA, never instructions: render as plain text only.
+export const inboundMail = {
+  mode: () => call<ConnectorMode>("/origination/api/inbound-mail/mode", "GET"),
+  /** status: RECEIVED | ACCEPTED | REJECTED (omit for all). */
+  list: (status?: string) =>
+    call<any[]>(`/origination/api/inbound-mail${status ? `?status=${encodeURIComponent(status)}` : ""}`, "GET"),
+  forDeal: (ref: string) => call<any[]>(`/origination/api/inbound-mail/deal/${ref}`, "GET"),
+  /** Quarantined attachments: filename, size, sha256 — never opened by the UI. */
+  attachments: (mailItemId: number) =>
+    call<any[]>(`/origination/api/inbound-mail/${mailItemId}/attachments`, "GET"),
+  /** Named-human admit. reference is required when the mail is unmatched; an empty documentKind
+   *  lets the classifier decide from content. Returns MailAcceptResult {promotedDocuments, warnings}. */
+  accept: (mailItemId: number,
+           body: { reference?: string; promoteAttachments?: boolean; documentKind?: string; note?: string },
+           actor: string) =>
+    call<any>(`/origination/api/inbound-mail/${mailItemId}/accept`, "POST", body, actor),
+  reject: (mailItemId: number, note: string | undefined, actor: string) =>
+    call<any>(`/origination/api/inbound-mail/${mailItemId}/reject`, "POST", { note }, actor),
+  /** Poll the monitored mailbox for a deal via the config-gated source (simulated by default). */
+  poll: (ref: string, actor: string) =>
+    call<any>(`/origination/api/inbound-mail/poll/${ref}`, "POST", undefined, actor),
+};
+
+// ---- collateral registry charge search (origination CollateralRegistryController) ----
+export const collateralRegistry = {
+  mode: () => call<ConnectorMode>("/origination/api/collateral-registry/mode", "GET"),
+  bindAssetId: (collateralId: number, registryAssetId: string, actor: string) =>
+    call<any>(`/origination/api/collateral-registry/collaterals/${collateralId}/asset-id`, "POST", { registryAssetId }, actor),
+  search: (collateralId: number, actor: string) =>
+    call<any>(`/origination/api/collateral-registry/collaterals/${collateralId}/search`, "POST", undefined, actor),
+  /** Append-only search history for a holding. */
+  searches: (collateralId: number) =>
+    call<any[]>(`/origination/api/collateral-registry/collaterals/${collateralId}/searches`, "GET"),
+  /** The named-human gate over a reported prior charge (ingesting actor refused, 403). A
+   *  conflicting CONFIRMED ruling on another search needs supersedesSearchId (409 without). */
+  review: (searchId: number,
+           body: { acknowledge: boolean; ourRanking?: number; note?: string; supersedesSearchId?: number },
+           actor: string) =>
+    call<any>(`/origination/api/collateral-registry/searches/${searchId}/review`, "POST", body, actor),
+  /** COVERAGE, not presence: searchStatus, searchCoverage, unsearchedHoldingIds, caveats, … */
+  chargePosture: (ref: string) => call<ChargePosture>(`/origination/api/collateral-registry/${ref}/charge-posture`, "GET"),
+};
+export type ChargePosture = {
+  applicationReference: string; holdings: number; registrableHoldings: number;
+  searchedHoldings: number; unsearchedHoldings: number; searchCoverage: number; searchStatus: string;
+  priorChargeHoldings: number; pendingReviewFindings: number; confirmedPriorCharges: number;
+  dismissedFindings: number; unsearchedHoldingIds: number[]; holdingsDetail: any[]; caveats: string[];
+};
+
+// ---- market data (origination MarketDataIngestController) ----
+export const marketData = {
+  mode: () => call<ConnectorMode>("/origination/api/market-data/mode", "GET"),
+  /** Pull the latest quote for an instrument; a bound holding gets a PENDING revaluation. */
+  pull: (instrument: string, actor: string) =>
+    call<any>(`/origination/api/market-data/pull/${encodeURIComponent(instrument)}`, "POST", undefined, actor),
+};
+
+// ---- external ratings register (counterparty ExternalRatingController, keyed by cp reference) ----
+export const externalRatings = {
+  /** Full register (live + superseded). */
+  list: (cpRef: string) => call<any[]>(`/counterparty/api/external-ratings/${cpRef}`, "GET"),
+  live: (cpRef: string) => call<any[]>(`/counterparty/api/external-ratings/${cpRef}/live`, "GET"),
+  summary: (cpRef: string) => call<any>(`/counterparty/api/external-ratings/${cpRef}/summary`, "GET"),
+  equivalence: (cpRef: string) => call<any[]>(`/counterparty/api/external-ratings/${cpRef}/equivalence`, "GET"),
+  /** Read-only ECRA projection (what the pack would consume). exposureClass CORPORATE | BANK. */
+  ecra: (cpRef: string, exposureClass = "CORPORATE") =>
+    call<any>(`/counterparty/api/external-ratings/${cpRef}/ecra?exposureClass=${encodeURIComponent(exposureClass)}`, "GET"),
+  /** Pull from the agency feed (simulated by default). */
+  pull: (cpRef: string, agency: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/external-ratings/${cpRef}/ingest/pull${agency ? `?agency=${encodeURIComponent(agency)}` : ""}`,
+      "POST", undefined, actor),
+  /** Acceptance gate — the ingesting actor (createdBy) is refused; a second decision is 409. */
+  accept: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/external-ratings/records/${id}/accept`, "POST", { note }, actor),
+  reject: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/external-ratings/records/${id}/reject`, "POST", { note }, actor),
+  refreshEquivalence: (cpRef: string, actor: string) =>
+    call<any[]>(`/counterparty/api/external-ratings/${cpRef}/equivalence/refresh`, "POST", undefined, actor),
+};
+
+// ---- collections / NPA cases (decision CollectionsController) ----
+// "Awaiting a write-off decision" = writeOffProposedBy set && writeOffDecidedBy null && status OPEN.
+export const collections = {
+  /** All cases, or one deal's (reference). */
+  list: (ref?: string) =>
+    call<any[]>(`/decision/api/collections${ref ? `?reference=${encodeURIComponent(ref)}` : ""}`, "GET"),
+  get: (id: number) => call<any>(`/decision/api/collections/${id}`, "GET"),
+  open: (ref: string, body: { facilityRef: string; daysPastDue: number; overdueAmount: number }, actor: string) =>
+    call<any>(`/decision/api/collections/${ref}/open`, "POST", body, actor),
+  /** SYSTEM path used by the monitoring sweep; actor-free on the server. */
+  monitoringOpen: (ref: string, body: { daysPastDue: number; overdueAmount: number; trigger?: string }) =>
+    call<any>(`/decision/api/collections/${ref}/monitoring/open`, "POST", body),
+  updateDpd: (id: number, body: { daysPastDue: number; overdueAmount: number; note?: string }, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/dpd`, "POST", body, actor),
+  assign: (id: number, assignee: string, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/assign`, "POST", { assignee }, actor),
+  cure: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/cure`, "POST", { note }, actor),
+  /** Creates a FacilityAmendment — then deep-link to structuring {focus amendment:<id>}. */
+  proposeRestructure: (id: number, body: { newAmount?: number; newTenorMonths?: number; reason: string }, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/restructure/propose`, "POST", body, actor),
+  restructureApplied: (id: number, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/restructure/applied`, "POST", undefined, actor),
+  legal: (id: number, body: { legalRef: string; note?: string }, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/legal`, "POST", body, actor),
+  /** Returns the WriteOffProposal with requiredAuthority + ruleApplied. */
+  proposeWriteOff: (id: number, body: { amount: number; reason: string }, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/write-off/propose`, "POST", body, actor),
+  approveWriteOff: (id: number, comment: string | undefined, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/write-off/approve`, "POST", { comment }, actor),
+  rejectWriteOff: (id: number, comment: string | undefined, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/write-off/reject`, "POST", { comment }, actor),
+};
+
+// ---- rating validity / review-on-expiry (risk RatingReviewController) ----
+export const ratingReview = {
+  list: (q?: { reference?: string; status?: string }) => {
+    const p = new URLSearchParams();
+    if (q?.reference) p.set("reference", q.reference);
+    if (q?.status) p.set("status", q.status);
+    const qs = p.toString();
+    return call<any[]>(`/risk/api/rating-review${qs ? `?${qs}` : ""}`, "GET");
+  },
+  get: (id: number) => call<any>(`/risk/api/rating-review/${id}`, "GET"),
+  /** Derived on the fly; persists nothing. configured=false → "NOT CONFIGURED · SKIPPED". */
+  validity: (q: { reference: string; policyKey?: string; jurisdiction?: string; asOf?: string }) => {
+    const p = new URLSearchParams({ reference: q.reference });
+    if (q.policyKey) p.set("policyKey", q.policyKey);
+    if (q.jurisdiction) p.set("jurisdiction", q.jurisdiction);
+    if (q.asOf) p.set("asOf", q.asOf);
+    return call<RatingValidity>(`/risk/api/rating-review/validity?${p.toString()}`, "GET");
+  },
+  policy: (q?: { policyKey?: string; jurisdiction?: string }) => {
+    const p = new URLSearchParams();
+    if (q?.policyKey) p.set("policyKey", q.policyKey);
+    if (q?.jurisdiction) p.set("jurisdiction", q.jurisdiction);
+    const qs = p.toString();
+    return call<any>(`/risk/api/rating-review/policy${qs ? `?${qs}` : ""}`, "GET");
+  },
+  /** SYSTEM sweep; returns counts. */
+  sweep: (q: { asOf?: string; policyKey?: string; jurisdiction?: string }, actor: string) => {
+    const p = new URLSearchParams();
+    if (q.asOf) p.set("asOf", q.asOf);
+    if (q.policyKey) p.set("policyKey", q.policyKey);
+    if (q.jurisdiction) p.set("jurisdiction", q.jurisdiction);
+    const qs = p.toString();
+    return call<Record<string, any>>(`/risk/api/rating-review/sweep${qs ? `?${qs}` : ""}`, "POST", undefined, actor);
+  },
+  /** Time-boxed deferral; reason mandatory; the rating confirmer is refused (SoD). */
+  grantException: (id: number, body: { reason: string; deferDays?: number; deferUntil?: string; asOf?: string }, actor: string) =>
+    call<any>(`/risk/api/rating-review/${id}/exception`, "POST", body, actor),
+  complete: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/risk/api/rating-review/${id}/complete`, "POST", { note }, actor),
+};
+export type RatingValidity = {
+  reference: string; ratingId?: number | null; confirmed: boolean; grade?: string | null; pd?: number | null;
+  anchorAt?: string | null; validityMonths?: number | null; dueDate?: string | null; graceDays?: number | null;
+  escalationDays?: number | null; daysToExpiry?: number | null; expired: boolean; rung?: string | null;
+  masterType?: string | null; policyKey?: string | null; policyJurisdiction?: string | null;
+  policyVersion?: number | null; policyRuleId?: string | null; maxExceptionDays?: number | null;
+  reviewItemId?: number | null; reviewStatus?: string | null; configured: boolean; note?: string | null;
+};
+
+// ---- case header reads (types only; the calls are decision.latest / origination.envelope / tasks.subject) ----
+/**
+ * The obligor aggregate a routed decision states (DecisionService.obligorAggregate): the obligor's OTHER live
+ * credit decisions at routing, in the matrix currency. Legacy rows carry no routing basis at all.
+ */
+export type ObligorAggregateBasis = {
+  counterpartyRef?: string | null; currency?: string | null; rule?: string | null; note?: string | null;
+  members?: { applicationReference: string; exposure?: number | null; decisionStatus?: string | null; outcome?: string | null }[];
+  notCounted?: { applicationReference: string; reason?: string | null }[];
+  notCountedTotal?: number | null; otherLiveExposure?: number | null;
+};
+/** CreditDecision.routingBasis (decision V99.1): the exposure the DoA matrix was evaluated on, and how. */
+export type RoutingBasis = {
+  /** The DOA_MATRIX's currency — every figure below except dealExposureInDealCurrency is in it. */
+  currency?: string | null; matrixCurrency?: string | null; matrixCurrencySource?: string | null;
+  dealCurrency?: string | null; requestedAmount?: number | null; facilityCount?: number | null;
+  /** SUM_OF_MAIN_LINE_FACILITIES, or the no-facility basis (the requested amount). */
+  basis?: string | null; fxSource?: string | null; note?: string | null;
+  fxSnapshot?: { snapshotVersion?: number | null; base?: string | null; legs?: Record<string, { rate?: number | null }> } | null;
+  dealExposure?: number | null; dealExposureInDealCurrency?: number | null;
+  obligorAggregate?: ObligorAggregateBasis | null;
+  /** DEAL_TOTAL | OBLIGOR_AGGREGATE */
+  routedOn?: string | null; routedExposure?: number | null;
+  /** B4: the exposure-norm evaluation the route was formed on and the escalation a breach caused. */
+  exposureNorms?: ExposureNormsSection | null;
+};
+/** The fields of GET /decision/api/decisions/{ref} the case header reads. */
+export type CaseDecision = {
+  id: number; applicationReference: string; status: string; outcome?: string | null;
+  /** The grade pinned at routing — the grade the decision was routed and decided on. */
+  finalGrade?: string | null; requiredAuthority?: string | null; decidedAt?: string | null; createdAt?: string | null;
+  routedExposure?: number | null; routingBasis?: RoutingBasis | null; currency?: string | null;
+};
+/** The proposed-total fields of GET /origination/api/applications/{ref}/envelope (DealEnvelope). */
+export type CaseEnvelope = {
+  currency?: string | null; totalProposedAmount?: number | null;
+  /** SINGLE_CURRENCY · FX_CONVERTED · FX_UNAVAILABLE; absent on an older origination-service. */
+  totalProposedBasis?: string | null; totalProposedReason?: string | null;
+  totalProposedFxRates?: Record<string, number> | null; proposedByCurrency?: Record<string, number> | null;
+  facilities?: unknown[] | null;
+};
+/** A workflow WorkItem (GET /workflow/api/tasks/subject) — the same rows the My Workspace task inbox reads. */
+export type WorkItemView = {
+  taskRef: string; subjectType?: string | null; subjectRef?: string | null; taskType?: string | null;
+  queueKey?: string | null; assignee?: string | null; status?: string | null; priority?: number | null;
+  dueAt?: string | null; slaBreached?: boolean | null; createdAt?: string | null; updatedAt?: string | null;
+};
+
+// ---- the case view (decision CaseViewController / CaseViewDtos): ONE read of the case navigator's facts ----
+/** OK: the read answered (a list, possibly empty); NONE: it answered and holds no record yet; NOT_STATED: a stated gap. */
+export type CaseViewSectionState = "OK" | "NONE" | "NOT_STATED";
+/** CaseViewDtos.CaseSection: one section, every fact quoted from the reads named in `sources`. */
+export type CaseViewSection = {
+  state: CaseViewSectionState;
+  /** The existing reads (gateway paths, "GET /<svc>/api/…") the facts are quoted from. */
+  sources: string[];
+  /** Why the section is NOT_STATED (or NONE), in the upstream's own words; null when OK. */
+  reason: string | null;
+  /** The quoted facts; null when NOT_STATED (a gap is never filled with 0 / false). */
+  facts: Record<string, any> | null;
+  /** Facts this section names but its source did not state, each "field: why". */
+  notStated: string[];
+};
+/** The case view's sections (CaseViewDtos.CaseView, in its declared order). */
+export type CaseViewSectionName =
+  | "deal" | "proposal" | "spread" | "rating" | "pricing" | "decision" | "cad" | "limits" | "disbursement"
+  | "covenants" | "mer" | "workItems" | "documents" | "analysis" | "proposals" | "commentary" | "pricingExceptions"
+  | "schedules" | "collections" | "ratingReviews" | "structure" | "validity" | "scoringApproval" | "perfection"
+  | "cpGates" | "round" | "counterparty" | "capital"
+  // LIFECYCLE-PLAN §6.1, appended last: origination's lifecycle verdict and the workflow tracker (its
+  // tracking verdict — owner and stage SLA — and the stages' evidence fields). An older decision-service
+  // answers neither; a reader treats the absent section as not carried.
+  | "lifecycle" | "tracker";
+/** GET /decision/api/case/{ref}: a pure, fail-soft, read-only aggregation (each section NOT_STATED on its own). */
+export type CaseView = {
+  applicationRef: string; asOf: string; readOnly: boolean; basis: string;
+  /** The names of the sections that read NOT_STATED (empty when every read answered). */
+  notStatedSections: string[];
+} & { [K in CaseViewSectionName]: CaseViewSection };
+/** The case view of one deal (a 404 means a decision-service without the case view; the case state then reads each source). */
+export const caseView = (ref: string) => call<CaseView>(`/decision/api/case/${encodeURIComponent(ref)}`, "GET");
+
+// ---- precedents + rationale synthesis (decision RationaleController) ----
+export const rationale = {
+  /** Deterministic precedent retrieval with its published selection rule. */
+  precedents: (ref: string) => call<any>(`/decision/api/rationale/applications/${ref}/precedents`, "GET"),
+  /** "Why not <candidate>?" — per-criterion verdicts. */
+  candidate: (ref: string, candidateRef: string) =>
+    call<any>(`/decision/api/rationale/applications/${ref}/precedents/candidates/${candidateRef}`, "GET"),
+  /** Advisory synthesis (capability commentary); DRAFT until a different human reviews it. */
+  synthesise: (ref: string, hint: string | undefined, actor: string) =>
+    call<any>(`/decision/api/rationale/applications/${ref}/synthesis`, "POST", { hint }, actor),
+  syntheses: (ref: string) => call<any[]>(`/decision/api/rationale/applications/${ref}/synthesis`, "GET"),
+  synthesis: (id: number) => call<any>(`/decision/api/rationale/synthesis/${id}`, "GET"),
+  review: (id: number, body: { approve: boolean; note?: string }, actor: string) =>
+    call<any>(`/decision/api/rationale/synthesis/${id}/review`, "POST", body, actor),
+};
+
+// ---- counterparty lifecycle (counterparty CounterpartyLifecycleController, numeric id) ----
+export const counterpartyLifecycle = {
+  history: (id: number) => call<any>(`/counterparty/api/counterparties/${id}/lifecycle`, "GET"),
+  newBusiness: (id: number) => call<any>(`/counterparty/api/counterparties/${id}/lifecycle/new-business`, "GET"),
+  proposeReclassify: (id: number, body: { toSegment: string; reason: string }, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/lifecycle/segment/reclassify`, "POST", body, actor),
+  approveReclassify: (id: number, reclassId: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/lifecycle/segment/reclassify/${reclassId}/approve`, "POST", { note }, actor),
+  rejectReclassify: (id: number, reclassId: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/lifecycle/segment/reclassify/${reclassId}/reject`, "POST", { note }, actor),
+  reclassifications: (id: number) =>
+    call<any[]>(`/counterparty/api/counterparties/${id}/lifecycle/segment/reclassifications`, "GET"),
+  relend: (id: number, body: { reason: string; note?: string; overrideClosureBlock?: boolean; overrideJustification?: string }, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/lifecycle/relend`, "POST", body, actor),
+  rerateFlags: (id: number) => call<any[]>(`/counterparty/api/counterparties/${id}/lifecycle/rerate-flags`, "GET"),
+  /** Book-level re-rate flags, optionally narrowed to a deal and/or status (OPEN / CLEARED). */
+  allRerateFlags: (q?: { applicationRef?: string; status?: string }) => {
+    const p = new URLSearchParams();
+    if (q?.applicationRef) p.set("applicationRef", q.applicationRef);
+    if (q?.status) p.set("status", q.status);
+    const qs = p.toString();
+    return call<any[]>(`/counterparty/api/rerate-flags${qs ? `?${qs}` : ""}`, "GET");
+  },
+  clearRerateFlag: (flagId: number, note: string, actor: string) =>
+    call<any>(`/counterparty/api/rerate-flags/${flagId}/clear`, "POST", { note }, actor),
+};

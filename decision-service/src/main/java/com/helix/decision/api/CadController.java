@@ -14,6 +14,8 @@ import com.helix.decision.entity.ChecklistItem;
 import com.helix.decision.entity.Deviation;
 import com.helix.decision.service.CadDocAiService;
 import com.helix.decision.service.CadService;
+import com.helix.decision.service.LifecycleNotifier;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -33,21 +35,39 @@ public class CadController {
 
     private final CadService cad;
     private final CadDocAiService docAi;
+    /** Mirrors case open / complete into cad.queue — after the service's transaction, fail-soft. */
+    private final com.helix.decision.service.DecisionQueueMirror queue;
+    /** Workflow evidence for CAD_COMPLETED / CAD_LIMIT_RELEASED — after the commit, fail-loud (LIFECYCLE-PLAN §4.1). */
+    private final LifecycleNotifier lifecycle;
 
-    public CadController(CadService cad, CadDocAiService docAi) {
+    public CadController(CadService cad, CadDocAiService docAi, com.helix.decision.service.DecisionQueueMirror queue,
+                         LifecycleNotifier lifecycle) {
+        this.lifecycle = lifecycle;
         this.cad = cad;
         this.docAi = docAi;
+        this.queue = queue;
     }
 
     @PostMapping("/cases")
     public CadCaseView initiate(@Valid @RequestBody InitiateCadRequest req,
-                                @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
-        return cad.initiate(req, actor);
+                                @RequestHeader(value = "X-Actor", required = false) String actor) {
+        CadCaseView v = cad.initiate(req, actor);
+        // The case is persisted (CadService.initiate's short transaction has committed): now the queue item.
+        if (v != null && v.cadCase() instanceof CadCase c) {
+            queue.onCadOpened(c.getId(), c.getApplicationRef(), c.getChecklistKey(),
+                    v.items() == null ? 0 : v.items().size(), actor);
+        }
+        return v;
     }
 
+    /**
+     * CAD cases: book-wide (optionally by {@code status}), or — with {@code applicationRef} — only that
+     * deal's cases, oldest first. Without {@code applicationRef} the answer is byte-identical to before.
+     */
     @GetMapping("/cases")
-    public List<CadCase> inbox(@RequestParam(required = false) String status) {
-        return cad.inbox(status);
+    public List<CadCase> inbox(@RequestParam(required = false) String status,
+                               @RequestParam(required = false) String applicationRef) {
+        return cad.inbox(status, applicationRef);
     }
 
     @GetMapping("/cases/{id}")
@@ -57,32 +77,57 @@ public class CadController {
 
     @PostMapping("/items/{itemId}")
     public ChecklistItem updateItem(@PathVariable Long itemId, @Valid @RequestBody UpdateItemRequest req,
-                                    @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.updateItem(itemId, req.status(), req.docRef(), req.comment(), actor);
     }
 
     @PostMapping("/items/{itemId}/deviation")
     public Deviation raiseDeviation(@PathVariable Long itemId, @Valid @RequestBody RaiseDeviationRequest req,
-                                    @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.raiseDeviation(itemId, req, actor);
     }
 
     @PostMapping("/deviations/{devId}/decision")
     public Deviation decideDeviation(@PathVariable Long devId, @Valid @RequestBody DeviationDecisionRequest req,
-                                     @RequestHeader(value = "X-Actor", defaultValue = "cad.checker") String actor) {
+                                     @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.decideDeviation(devId, req.approve(), req.comment(), actor);
     }
 
     @PostMapping("/cases/{id}/complete")
     public CadCaseView complete(@PathVariable Long id,
-                                @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
-        return cad.complete(id, actor);
+                                @RequestHeader(value = "X-Actor", required = false) String actor,
+                                HttpServletResponse response) {
+        CadCaseView v = cad.complete(id, actor);
+        // complete()'s transaction has committed: the cad.queue row closes as this service, on behalf of
+        // the checker (who is never the cad.queue maker the pool assigned it to).
+        queue.onCadClosed(id, applicationRefOf(v), "CAD_COMPLETED", actor);
+        if (hasStatus(v, "COMPLETED")) {
+            DecisionController.lifecycleHeader(response, lifecycle.onCad(id, applicationRefOf(v), "CAD_COMPLETED"));
+        }
+        return v;
     }
 
     @PostMapping("/cases/{id}/limit-release")
     public CadCaseView limitRelease(@PathVariable Long id, @Valid @RequestBody LimitReleaseRequest req,
-                                    @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
-        return cad.limitRelease(id, req, actor);
+                                    @RequestHeader(value = "X-Actor", required = false) String actor,
+                                    HttpServletResponse response) {
+        CadCaseView v = cad.limitRelease(id, req, actor);
+        // Idempotent backstop: a LIMIT_RELEASED case must never leave its documentation row open.
+        queue.onCadClosed(id, applicationRefOf(v), "CAD_LIMIT_RELEASED", actor);
+        if (hasStatus(v, "LIMIT_RELEASED")) {
+            DecisionController.lifecycleHeader(response,
+                    lifecycle.onCad(id, applicationRefOf(v), "CAD_LIMIT_RELEASED"));
+        }
+        return v;
+    }
+
+    private static String applicationRefOf(CadCaseView v) {
+        return v != null && v.cadCase() instanceof CadCase c ? c.getApplicationRef() : null;
+    }
+
+    /** The act is evidenced only when the case actually reached it (the service committed that status). */
+    private static boolean hasStatus(CadCaseView v, String status) {
+        return v != null && v.cadCase() instanceof CadCase c && status.equals(c.getStatus());
     }
 
     // ---- CAD document-AI (advisory signature + title/property-doc verification) ----

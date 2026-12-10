@@ -1,0 +1,106 @@
+# Helix on PostgreSQL 16 — primary + streaming replica, WAL archiving for point-in-time recovery (G1).
+#
+# An OVERRIDE of docker-compose.yml: SQLite stays the default for `docker compose up`. To run on PostgreSQL:
+#
+#   export HELIX_DB_PASSWORD=...            # the application role's password (never committed)
+#   export HELIX_PG_REPLICATION_PASSWORD=... # the streaming-replication role's password (never committed)
+#   docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
+#
+# What it adds (docs/DEPLOYMENT-HA-DR.md):
+#   pg-primary  PostgreSQL 16, wal_level=replica, WAL archived to the pg-wal-archive volume every <= 60 s
+#               (archive_timeout), one database `helix` with the C collation and one schema per service
+#   pg-replica  a hot standby streaming from pg-primary (pg_basebackup -R on first start), read-only until promoted
+#   every data service: HELIX_DB=postgres and a MULTI-HOST URL (primary, replica; targetServerType=primary), so after
+#               a failover (`pg_ctl promote` on the replica, docs §6) each pool reconnects to whichever node accepts
+#               writes — no service config change, no restart
+# Health checks gate the services on a primary that answers pg_isready. This is a reference topology for one host;
+# a bank runs the same settings on its managed PostgreSQL / Patroni cluster (docs §5).
+
+x-postgres-service: &postgres-service
+  HELIX_DB: postgres
+  HELIX_DB_URL: jdbc:postgresql://pg-primary:5432,pg-replica:5432/helix?targetServerType=primary
+  HELIX_DB_USER: helix
+  HELIX_DB_PASSWORD: ${HELIX_DB_PASSWORD:?set HELIX_DB_PASSWORD (the helix role's password)}
+  HELIX_DB_POOL_SIZE: "10"
+
+x-pg-depends: &pg-depends
+  pg-primary:
+    condition: service_healthy
+
+services:
+  pg-primary:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: helix
+      POSTGRES_PASSWORD: ${HELIX_DB_PASSWORD:?set HELIX_DB_PASSWORD}
+      POSTGRES_DB: postgres
+      HELIX_PG_REPLICATION_PASSWORD: ${HELIX_PG_REPLICATION_PASSWORD:?set HELIX_PG_REPLICATION_PASSWORD}
+    command: ["postgres", "-c", "config_file=/etc/helix/postgresql.conf", "-c", "hba_file=/etc/helix/pg_hba.conf"]
+    volumes:
+      - pg-primary-data:/var/lib/postgresql/data
+      - pg-wal-archive:/archive
+      - ./docker/postgres/postgresql.conf:/etc/helix/postgresql.conf:ro
+      - ./docker/postgres/pg_hba.conf:/etc/helix/pg_hba.conf:ro
+      - ./docker/postgres/primary-init.sh:/docker-entrypoint-initdb.d/10-helix-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U helix -d helix -h 127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  pg-replica:
+    image: postgres:16
+    environment:
+      PGPASSWORD: ${HELIX_PG_REPLICATION_PASSWORD:?set HELIX_PG_REPLICATION_PASSWORD}
+      HELIX_PG_PRIMARY_HOST: pg-primary
+    entrypoint: ["bash", "/etc/helix/replica-entrypoint.sh"]
+    volumes:
+      - pg-replica-data:/var/lib/postgresql/data
+      - pg-wal-archive:/archive:ro
+      - ./docker/postgres/postgresql.conf:/etc/helix/postgresql.conf:ro
+      - ./docker/postgres/pg_hba.conf:/etc/helix/pg_hba.conf:ro
+      - ./docker/postgres/replica-entrypoint.sh:/etc/helix/replica-entrypoint.sh:ro
+    depends_on: *pg-depends
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U helix -d helix -h 127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  config-service:
+    environment: *postgres-service
+    depends_on: *pg-depends
+  counterparty-service:
+    environment: *postgres-service
+    depends_on: *pg-depends
+  origination-service:
+    environment: *postgres-service
+    depends_on: *pg-depends
+  risk-service:
+    environment: *postgres-service
+    depends_on:
+      pg-primary: { condition: service_healthy }
+      config-service: { condition: service_started }
+      origination-service: { condition: service_started }
+  decision-service:
+    environment: *postgres-service
+    depends_on:
+      pg-primary: { condition: service_healthy }
+      workflow-service: { condition: service_started }
+  portfolio-service:
+    environment: *postgres-service
+    depends_on: *pg-depends
+  copilot-service:
+    environment: *postgres-service
+    depends_on: *pg-depends
+  limit-service:
+    environment: *postgres-service
+    depends_on: *pg-depends
+  workflow-service:
+    environment: *postgres-service
+    depends_on: *pg-depends
+
+volumes:
+  pg-primary-data:
+  pg-replica-data:
+  pg-wal-archive:

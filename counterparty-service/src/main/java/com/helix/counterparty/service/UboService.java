@@ -1,9 +1,11 @@
 package com.helix.counterparty.service;
 
+import com.helix.common.audit.AuditEvent;
 import com.helix.common.audit.AuditService;
 import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
 import com.helix.common.llm.LlmResult;
+import com.helix.counterparty.client.ConfigMasterClient.UboThreshold;
 import com.helix.counterparty.dto.Dtos.UboEdgeView;
 import com.helix.counterparty.dto.Dtos.UboGraph;
 import com.helix.counterparty.dto.Dtos.UboStructureRequest;
@@ -29,12 +31,16 @@ import java.util.Set;
  * summing the product of edge percentages along every path (PRD §1, US-1.1).
  * Persons at/above the UBO threshold are flagged; circular references and
  * low-confidence nodes are surfaced for human review — never silently dropped.
+ *
+ * <p>The threshold is the active CDD_TIERS pack's {@code ubo_threshold_pct} for the
+ * counterparty's jurisdiction ({@link com.helix.counterparty.client.ConfigMasterClient#uboThreshold}),
+ * resolved by the CALLER before the transaction opens — an HTTP read inside a transaction would hold
+ * the single SQLite connection for the whole round trip. When config cannot supply it the built-in
+ * 10% is used, labelled {@code BUILT_IN} on the audit detail and on the graph read model.</p>
  */
 @Service
 public class UboService {
 
-    /** From the active CDD rule pack (rbi_kyc_md_tiers: ubo_threshold_pct = 10%). */
-    private static final double UBO_THRESHOLD = 0.10;
     private static final double REVIEW_CONFIDENCE = 0.80;
 
     private final UboNodeRepository nodes;
@@ -50,7 +56,9 @@ public class UboService {
     }
 
     @Transactional
-    public List<UboNode> resolve(Long counterpartyId, String reference, UboStructureRequest req, String actor) {
+    public List<UboNode> resolve(Long counterpartyId, String reference, UboStructureRequest req, String actor,
+                                 UboThreshold threshold) {
+        final double uboThreshold = threshold.fraction();
         nodes.deleteByCounterpartyId(counterpartyId);
         edges.deleteByCounterpartyId(counterpartyId);
 
@@ -92,7 +100,7 @@ public class UboService {
                     ? effectiveOwnership(n.key(), rootKey, outgoing, hasCycle)
                     : 0.0;
             node.setEffectiveOwnership(effective);
-            boolean isUbo = "PERSON".equalsIgnoreCase(n.type()) && effective >= UBO_THRESHOLD;
+            boolean isUbo = "PERSON".equalsIgnoreCase(n.type()) && effective >= uboThreshold;
             node.setUbo(isUbo);
             // Route to a reviewer when identity confidence is low or the graph has gaps.
             node.setNeedsReview(node.getConfidence() < REVIEW_CONFIDENCE || hasCycle);
@@ -104,13 +112,17 @@ public class UboService {
         }
 
         // Deterministic resolution summary is always the fallback (byte-identical when provider=none).
-        String template = "Resolved %d nodes; %d UBO(s) >= %.0f%%%s".formatted(
-                result.size(), flaggedUbos, UBO_THRESHOLD * 100,
+        // The threshold is quoted as the pack states it (pct), never re-derived from the fraction.
+        String template = "Resolved %d nodes; %d UBO(s) >= %s%%%s".formatted(
+                result.size(), flaggedUbos, pctText(threshold.pct()),
                 hasCycle ? "; CIRCULAR ownership flagged for review" : "");
         String message = template;
 
         Map<String, Object> detail = new LinkedHashMap<>();
-        detail.put("uboThreshold", UBO_THRESHOLD);
+        detail.put("uboThreshold", uboThreshold);
+        detail.put("uboThresholdPct", threshold.pct());
+        detail.put("uboThresholdSource", threshold.source());
+        detail.put("jurisdiction", threshold.jurisdiction());
         detail.put("hasCycle", hasCycle);
         detail.put("uboCount", flaggedUbos);
 
@@ -119,14 +131,24 @@ public class UboService {
         // (node/UBO counts, threshold, cycle flag, per-UBO effective ownership). The ownership
         // maths, UBO flags and the graph are authoritative and untouched — only the accompanying
         // explanation text changes. Provider 'none' (default) → the deterministic message.
-        LlmResult r = llmNarrative(result.size(), flaggedUbos, hasCycle, uboFacts, template, reference);
-        if (r.usable()) {
+        LlmResult r = llmNarrative(result.size(), flaggedUbos, hasCycle, uboFacts, template, reference,
+                threshold.pct());
+        // ATTRIBUTION: r.usable() is this run's OWN observation — llmNarrative returns a non-usable
+        // result when the provider is not configured, the call failed, or the text came back empty,
+        // and the summary then stays the deterministic `template`. Read AFTER the call, never
+        // inferred from configuration. The event's summary IS the drafted narrative on the model
+        // branch, so the two agree about the same output; on the fallback branch the summary is
+        // deterministic Java and SYSTEM/engine is the honest stamp. Either way the ownership maths,
+        // UBO flags and the graph itself are authoritative and were never model-touched.
+        boolean modelDrafted = r.usable();
+        if (modelDrafted) {
             message = r.text().strip();
             detail.put("llmDrafted", true);
             detail.put("llmModel", r.model());
         }
 
-        audit.ai("ubo-graph-resolver", "UBO_RESOLVED", "Counterparty", reference, message, detail);
+        audit.advisory(modelDrafted, "ubo-graph-resolver", "UBO_RESOLVED", "Counterparty", reference,
+                message, detail);
         return result;
     }
 
@@ -138,7 +160,8 @@ public class UboService {
      * when not configured / failed / empty so the caller keeps the deterministic message.
      */
     private LlmResult llmNarrative(int nodeCount, int uboCount, boolean hasCycle,
-                                   List<String> uboFacts, String deterministic, String subjectRef) {
+                                   List<String> uboFacts, String deterministic, String subjectRef,
+                                   double thresholdPct) {
         String system = "You are drafting an ADVISORY, plain-prose explanation that accompanies a resolved "
                 + "beneficial-ownership (UBO) graph in a wholesale-credit KYC workflow. capability=ubo-narrative. "
                 + "In 2-3 sentences, summarise the resolution outcome using ONLY the facts supplied. Reuse the node "
@@ -147,7 +170,7 @@ public class UboService {
                 + "fixed; this narrative is explanatory only and a named human reviews the graph.";
         String user = "Nodes resolved: " + nodeCount
                 + "\nUBOs at/above threshold: " + uboCount
-                + "\nUBO threshold: " + String.format(Locale.UK, "%.0f%%", UBO_THRESHOLD * 100)
+                + "\nUBO threshold: " + pctText(thresholdPct) + "%"
                 + "\nCircular ownership detected: " + hasCycle
                 + "\nPer-UBO effective ownership (nodeKey=pct — do not change): "
                 + (uboFacts.isEmpty() ? "none at/above threshold" : String.join(", ", uboFacts))
@@ -235,11 +258,85 @@ public class UboService {
      * effective-ownership maths are untouched; {@link #graph(Long)} stays as the node-only view.
      */
     @Transactional(readOnly = true)
-    public UboGraph graphDetail(Long counterpartyId) {
+    public UboGraph graphDetail(Long counterpartyId, String reference, UboThreshold threshold) {
         List<UboNode> nodeList = nodes.findByCounterpartyId(counterpartyId);
         List<UboEdgeView> edgeList = edges.findByCounterpartyId(counterpartyId).stream()
                 .map(e -> new UboEdgeView(e.getParentKey(), e.getChildKey(), e.getOwnershipPct()))
                 .toList();
-        return new UboGraph(nodeList, edgeList);
+        // The last resolve's narrative and ITS OWN provenance, read back from the UBO_RESOLVED event
+        // that resolve stamped (newest first). audit.advisory records modelCall = r.usable() — the
+        // run's own observation — on every such event, so the flag is the trail's, never re-derived
+        // from configuration. An event without a boolean modelCall states nothing: null, which the
+        // screen renders as PROVENANCE NOT STATED.
+        AuditEvent last = reference == null ? null : audit.forSubject("Counterparty", reference).stream()
+                .filter(e -> "UBO_RESOLVED".equals(e.getEventType()))
+                .findFirst().orElse(null);
+        String narrative = last == null ? null : last.getSummary();
+        Boolean narrativeLlmDrafted = last != null && last.getDetail() != null
+                && last.getDetail().get("modelCall") instanceof Boolean b ? b : null;
+        String narrativeAt = last == null || last.getOccurredAt() == null ? null : last.getOccurredAt().toString();
+
+        // The threshold the STORED flags were classified at — the last resolve's own record of it. The
+        // threshold above is the one in force NOW; a pack change since the resolve does not re-classify
+        // the flags, so stating only the current one would misdescribe them.
+        Map<String, Object> d = last == null || last.getDetail() == null ? Map.of() : last.getDetail();
+        // A resolve stamped before the pack-driven threshold recorded only the fraction (uboThreshold), with no
+        // pct and no source: its percentage is that fraction restated exactly, and its source stays unstated.
+        Double statedPct = d.get("uboThresholdPct") instanceof Number n ? n.doubleValue() : null;
+        Double statedFraction = d.get("uboThreshold") instanceof Number n ? n.doubleValue() : null;
+        Double classifiedPct = statedPct != null ? statedPct
+                : statedFraction == null ? null
+                : java.math.BigDecimal.valueOf(statedFraction).movePointRight(2).doubleValue();
+        Double classifiedFraction = statedFraction != null ? statedFraction
+                : classifiedPct == null ? null
+                : java.math.BigDecimal.valueOf(classifiedPct).movePointLeft(2).doubleValue();
+        String classifiedSource = d.get("uboThresholdSource") instanceof String x ? x : null;
+        String classifiedJurisdiction = d.get("jurisdiction") instanceof String x ? x : null;
+        String basis;
+        Boolean changed;
+        String note;
+        if (nodeList.isEmpty()) {
+            basis = "NOT_RESOLVED";
+            changed = null;
+            note = "No ownership structure has been resolved, so no UBO flag has been classified.";
+        } else if (last == null) {
+            basis = "NO_RESOLVE_EVENT";
+            changed = null;
+            note = "The stored UBO flags carry no resolve record on the trail, so the threshold they were classified "
+                    + "at is not stated; they may predate a threshold change.";
+        } else if (classifiedPct == null) {
+            basis = "RESOLVE_EVENT_NO_THRESHOLD";
+            changed = null;
+            note = ("The stored UBO flags were classified at the resolve of %s, which recorded no threshold; they "
+                    + "may predate a threshold change. The threshold in force now is %s%%.")
+                    .formatted(narrativeAt, pctText(threshold.pct()));
+        } else {
+            basis = "RESOLVE_EVENT";
+            changed = Math.abs(classifiedPct - threshold.pct()) > 1e-9
+                    || (classifiedJurisdiction != null && threshold.jurisdiction() != null
+                        && !classifiedJurisdiction.equalsIgnoreCase(threshold.jurisdiction()));
+            String at = "The stored UBO flags were classified at %s%% (%s%s) at the resolve of %s"
+                    .formatted(pctText(classifiedPct), classifiedSource == null ? "source not stated" : classifiedSource,
+                            classifiedJurisdiction == null ? "" : ", " + classifiedJurisdiction, narrativeAt);
+            note = changed
+                    ? at + "; the threshold in force now is %s%% (%s) — the flags were NOT re-classified, re-resolve the structure to classify them at it."
+                            .formatted(pctText(threshold.pct()), threshold.source())
+                    : at + "; the threshold in force now is the same %s%%%s.".formatted(pctText(threshold.pct()),
+                            classifiedSource != null && !classifiedSource.equals(threshold.source())
+                                    ? " (now from " + threshold.source() + ")" : "");
+        }
+        return new UboGraph(nodeList, edgeList, threshold.fraction(), threshold.pct(), threshold.source(),
+                threshold.jurisdiction(), narrative, narrativeLlmDrafted, narrativeAt,
+                classifiedFraction, classifiedPct, classifiedSource, classifiedJurisdiction,
+                last == null ? null : narrativeAt, basis, changed, note);
+    }
+
+    /**
+     * A threshold percentage as text: whole numbers without decimals ("10"), anything else with the
+     * precision the pack stated ("7.5"), so the summary never rounds 7.5% up to "8%". Locale-fixed.
+     */
+    private static String pctText(double pct) {
+        if (pct == Math.rint(pct)) return String.format(Locale.UK, "%.0f", pct);
+        return java.math.BigDecimal.valueOf(pct).stripTrailingZeros().toPlainString();
     }
 }

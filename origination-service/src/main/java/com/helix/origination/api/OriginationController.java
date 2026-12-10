@@ -49,17 +49,30 @@ import java.util.Map;
 @RequestMapping("/api/applications")
 public class OriginationController {
 
+    /** FIELD_POLICY for this controller's create forms (absent with no config-service URL: no-op). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
+
+    private void enforceForm(String formKey, Object request) {
+        com.helix.common.fieldpolicy.FieldPolicyService fp = fieldPolicy.getIfAvailable();
+        if (fp != null) fp.enforceRecord(formKey, request);
+    }
+
+
     private static final Logger log = LoggerFactory.getLogger(OriginationController.class);
 
     private final OriginationService origination;
     private final DocIntelligenceService docIntel;
     private final com.helix.common.rbac.ActorDirectory roles;
+    private final com.helix.origination.service.ApplicationLifecycleService lifecycle;
 
     public OriginationController(OriginationService origination, DocIntelligenceService docIntel,
-                                 com.helix.common.rbac.ActorDirectory roles) {
+                                 com.helix.common.rbac.ActorDirectory roles,
+                                 com.helix.origination.service.ApplicationLifecycleService lifecycle) {
         this.origination = origination;
         this.docIntel = docIntel;
         this.roles = roles;
+        this.lifecycle = lifecycle;
     }
 
     /**
@@ -102,10 +115,37 @@ public class OriginationController {
         return origination.get(reference);
     }
 
+    /**
+     * Origination's own verdict of the deal's STRUCTURE and FINANCIALS locks — whether a structure / financials
+     * write would be refused now, and the guards' own reasons — computed by the code the write guards run
+     * (one owner of the rule). Read-only; no X-Actor. 404 for an unknown deal; 502 when the status alone
+     * does not lock and decision-service's history cannot be read (the guards fail closed the same way).
+     */
+    @GetMapping("/{reference}/locks")
+    public com.helix.origination.dto.LockVerdict locks(@PathVariable String reference) {
+        return origination.locks(reference);
+    }
+
+    /**
+     * The narrowed status PATCH (LIFECYCLE-PLAN §2.4, §3.4). Mode {@code WITHDRAW_ONLY} (default): only WITHDRAWN,
+     * by a HUMAN holding {@code application-withdraw}; a same-status PATCH is a 200 no-op; any other value is 409
+     * {@code STATUS_IS_DERIVED}; a binding decision is 409 {@code DECIDED_CANNOT_WITHDRAW}. Mode {@code ADMIN}
+     * (test-stack fixture, fenced at boot unless {@code helix.security.mode=none}): today's typed write for the
+     * statuses the lifecycle does not own, audited by the caller's REAL kind; never over a LIFECYCLE basis.
+     * After a WITHDRAWN commit the engine and decision-service are told, and the outcome is stated in the
+     * {@code X-Helix-Lifecycle} response header.
+     */
     @PatchMapping("/{reference}/status")
-    public LoanApplication updateStatus(@PathVariable String reference, @Valid @RequestBody StatusUpdateRequest req,
-                                        @RequestHeader(value = "X-Actor", defaultValue = "system") String actor) {
-        return origination.updateStatus(reference, req.status(), actor);
+    public org.springframework.http.ResponseEntity<LoanApplication> updateStatus(
+            @PathVariable String reference, @Valid @RequestBody StatusUpdateRequest req,
+            @RequestHeader(value = "X-Actor", defaultValue = "system") String actor) {
+        com.helix.origination.service.ApplicationLifecycleService.PatchResult r =
+                lifecycle.patchStatus(reference, req.status(), actor);
+        org.springframework.http.ResponseEntity.BodyBuilder ok = org.springframework.http.ResponseEntity.ok();
+        if (r.lifecycleHeader() != null) {
+            ok.header(com.helix.origination.service.ApplicationLifecycleService.HEADER, com.helix.common.workflow.WorkflowClient.printableAscii(r.lifecycleHeader()));
+        }
+        return ok.body(r.application());
     }
 
     // ---- documents ----
@@ -195,11 +235,18 @@ public class OriginationController {
         return origination.creditInputs(reference);
     }
 
+    /** The spread of record + proposed facilities as risk-service's facility assessment engine reads them (read-only). */
+    @GetMapping("/{reference}/spread-of-record")
+    public com.helix.origination.dto.Dtos.SpreadOfRecord spreadOfRecord(@PathVariable String reference) {
+        return origination.spreadOfRecord(reference);
+    }
+
     // ---- proposed facilities (multi) ----
 
     @PostMapping("/{reference}/facilities")
     public ProposedFacility addFacility(@PathVariable String reference, @Valid @RequestBody AddFacilityRequest req,
                                         @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
+        enforceForm("FACILITY", req);   // the form's FIELD_POLICY, before anything is written
         return origination.addFacility(reference, req, actor);
     }
 
@@ -249,6 +296,7 @@ public class OriginationController {
     @PostMapping("/{reference}/collaterals")
     public Collateral addCollateral(@PathVariable String reference, @Valid @RequestBody AddCollateralRequest req,
                                     @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
+        enforceForm("COLLATERAL", req);   // the form's FIELD_POLICY, before anything is written
         return origination.addCollateral(reference, req, actor);
     }
 

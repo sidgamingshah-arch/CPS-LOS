@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useApp } from "./app-context";
+import { useApp, routeFor, canOpen, type Route } from "./app-context";
 import { fmt, notifications } from "./api";
+import { subjectTypeLabel } from "./screens";
 
 /**
  * Notification center — the live counterpart to the full-page outbox viewer.
@@ -25,29 +26,55 @@ type Item = {
   renderedSubject?: string;
   createdAt?: string;
   readAt?: string | null;
+  renderedBody?: string;
 };
 
-/** eventType → screen (most specific). Falls back to subjectType, then the Notifications page. */
-const EVENT_VIEW: Record<string, string> = {
-  COVENANT_BREACH: "monitoring",
-  COVENANT_DUE: "monitoring",
-  MER_DUE: "monitoring",
-  MER_OVERDUE: "monitoring",
-  MER_ESCALATED: "monitoring",
-  CP_NUDGE: "disbursement",
-  COMMITTEE_QUORUM_PENDING: "committee",
-  EWS_BREACH: "customer360",
-  CRILC_REPORT_DUE: "exports",
-  REKYC_DUE: "counterparties",
-};
-const SUBJECT_VIEW: Record<string, string> = {
-  Counterparty: "counterparties",
+/**
+ * eventType → the screen that resolves it (most specific; contract §13.2). The subject ref is the
+ * deal for every Application-subject event here, so it rides as the active deal.
+ */
+const EVENT_VIEW: Record<string, { view: string; focus?: string }> = {
+  COVENANT_BREACH: { view: "covenants" },
+  COVENANT_DUE: { view: "covenants" },
+  MER_DUE: { view: "monitoring" },
+  MER_OVERDUE: { view: "monitoring" },
+  MER_ESCALATED: { view: "monitoring" },
+  CP_NUDGE: { view: "disbursement" },
+  COMMITTEE_QUORUM_PENDING: { view: "committee" },
+  EWS_BREACH: { view: "workspace", focus: "section:monitor" },
+  CRILC_REPORT_DUE: { view: "exports" },
+  REKYC_DUE: { view: "counterparties" },
 };
 
-function routeFor(n: Item): { view: string; ref?: string } {
-  const view = EVENT_VIEW[n.eventType] || SUBJECT_VIEW[n.subjectType || ""] || "notifications";
-  // Deal-scoped screens seed their own selector from ref; the Notifications page ignores it.
-  return { view, ref: n.subjectRef || undefined };
+/**
+ * Event-specific screen first — only when the subject IS the deal, so the screen opens on THAT
+ * deal; then the subject's resolver (routeFor, which never falls back to the active deal); then
+ * the outbox row itself. A notification never opens the active deal's screen for another deal.
+ * Each candidate must be a screen the identity can OPEN (`may`): a role-scoped user is never sent
+ * to a screen that would bounce them to their landing. null → no openable screen; the bell then
+ * shows the message in place instead of navigating.
+ */
+function routeForItem(n: Item, may: (view: string) => boolean): Route | null {
+  const ev = EVENT_VIEW[n.eventType];
+  const isDeal = /^(application|deal)$/i.test(n.subjectType || "") && !!n.subjectRef;
+  if (ev && isDeal && may(ev.view)) {
+    return { view: ev.view, ref: n.subjectRef, opts: ev.focus ? { focus: ev.focus } : undefined };
+  }
+  const r = routeFor(n.subjectType, n.subjectRef);
+  if (r && may(r.view)) return r;
+  if (may("notifications")) return { view: "notifications", opts: { focus: `message:${n.id}` } };
+  return null;
+}
+
+/** Plain text of a rendered (HTML) notification body — parsed inert, never injected as HTML. */
+function bodyText(html?: string): string {
+  if (!html) return "";
+  try {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    return (doc.body.textContent || "").replace(/\s+/g, " ").trim();
+  } catch {
+    return html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  }
 }
 
 /**
@@ -63,8 +90,12 @@ function addressedToActor(n: any, actor: string): boolean {
 }
 
 export default function NotificationBell() {
-  const { actor, nav } = useApp();
+  const { actor, nav, aiEnabled, workspace } = useApp();
+  const may = useCallback((v: string) => canOpen(v, { aiEnabled, workspace }), [aiEnabled, workspace]);
   const [open, setOpen] = useState(false);
+  // The item shown in place (no openable screen for this identity), keyed svc:id.
+  const [shown, setShown] = useState<string | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
   const [count, setCount] = useState(0);
   const [items, setItems] = useState<Item[]>([]);
   const [loading, setLoading] = useState(false);
@@ -117,7 +148,12 @@ export default function NotificationBell() {
     const onDown = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      setOpen(false);
+      if (wrapRef.current?.contains(document.activeElement)) btnRef.current?.focus();
+    };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
@@ -129,20 +165,32 @@ export default function NotificationBell() {
   const toggle = useCallback(() => {
     setOpen((o) => {
       const next = !o;
-      if (next) { loadItems(); refreshCount(); }
+      if (next) { setShown(null); loadItems(); refreshCount(); }
       return next;
     });
   }, [loadItems, refreshCount]);
 
   const onOpenItem = useCallback(async (n: Item) => {
-    const { view, ref } = routeFor(n);
+    const route = routeForItem(n, may);
+    const key = `${n.svc}:${n.id}`;
+    if (!route) {
+      // No screen this identity can open: read the message HERE (the panel stays open).
+      const opening = shown !== key;
+      setShown(opening ? key : null);
+      if (opening && !n.readAt) {
+        try { await notifications.markRead(n.svc, n.id, actor); } catch { /* best-effort */ }
+        setItems((prev) => prev.map((x) => (x.svc === n.svc && x.id === n.id ? { ...x, readAt: x.readAt ?? "now" } : x)));
+        refreshCount();
+      }
+      return;
+    }
     try { await notifications.markRead(n.svc, n.id, actor); } catch { /* best-effort */ }
     setOpen(false);
-    nav(view, ref);
+    nav(route.view, route.ref, route.opts);
     // Reflect the read locally, then reconcile with the server.
     setItems((prev) => prev.filter((x) => !(x.svc === n.svc && x.id === n.id)));
     refreshCount();
-  }, [actor, nav, refreshCount]);
+  }, [actor, nav, refreshCount, may, shown]);
 
   const onMarkAll = useCallback(async () => {
     // Clear only the actor's own notifications (recipient=actor); the backend's read-all is
@@ -158,6 +206,7 @@ export default function NotificationBell() {
   return (
     <div className="notif-bell" ref={wrapRef}>
       <button
+        ref={btnRef}
         className={`notif-bell-btn${count > 0 ? " has-unread" : ""}`}
         onClick={toggle}
         aria-label={count > 0 ? `Notifications (${count} unread)` : "Notifications"}
@@ -173,7 +222,7 @@ export default function NotificationBell() {
       </button>
 
       {open && (
-        <div className="notif-panel" role="menu">
+        <div className="notif-panel" role="dialog" aria-label="Notifications">
           <div className="notif-panel-head">
             <span className="notif-panel-title">Notifications{count > 0 ? ` · ${count} unread` : ""}</span>
             <button className="notif-markall" onClick={onMarkAll} disabled={count === 0}>
@@ -186,28 +235,45 @@ export default function NotificationBell() {
             ) : items.length === 0 ? (
               <div className="notif-empty">You&apos;re all caught up.</div>
             ) : (
-              items.map((n) => (
-                <button key={`${n.svc}:${n.id}`} className="notif-item" onClick={() => onOpenItem(n)}
-                        title="Open subject and mark read">
-                  <span className="notif-dot" />
-                  <span className="notif-item-body">
-                    <span className="notif-item-title">{n.renderedSubject || n.eventType.replace(/_/g, " ")}</span>
-                    <span className="notif-item-meta">
-                      <span className="notif-item-subject mono">
-                        {[n.subjectType, n.subjectRef].filter(Boolean).join(" ") || n.svc}
+              items.map((n) => {
+                const key = `${n.svc}:${n.id}`;
+                const inPlace = routeForItem(n, may) === null;
+                const expanded = inPlace && shown === key;
+                const text = expanded ? bodyText(n.renderedBody) : "";
+                return (
+                  <button key={key} className="notif-item" onClick={() => onOpenItem(n)}
+                          data-inplace={inPlace ? "1" : "0"}
+                          aria-expanded={inPlace ? expanded : undefined}
+                          title={inPlace ? "Show this message here and mark it read" : "Open subject and mark read"}>
+                    <span className="notif-dot" />
+                    <span className="notif-item-body">
+                      <span className="notif-item-title">{n.renderedSubject || n.eventType.replace(/_/g, " ")}</span>
+                      <span className="notif-item-meta">
+                        <span className="notif-item-subject mono">
+                          {[subjectTypeLabel(n.subjectType), n.subjectRef].filter(Boolean).join(" ") || n.svc}
+                        </span>
+                        <span className="notif-item-time">{fmt.dateTime(n.createdAt)}</span>
                       </span>
-                      <span className="notif-item-time">{fmt.dateTime(n.createdAt)}</span>
+                      {expanded && (
+                        <span className="notif-item-detail">
+                          {text || "This notification carries no message body."}
+                          <span className="notif-item-note">Its screen is outside your role&apos;s scope, so it is shown here.</span>
+                        </span>
+                      )}
                     </span>
-                  </span>
-                </button>
-              ))
+                  </button>
+                );
+              })
             )}
           </div>
-          <div className="notif-panel-foot">
-            <button className="notif-viewall" onClick={() => { setOpen(false); nav("notifications"); }}>
-              View all notifications →
-            </button>
-          </div>
+          {/* The full outbox is a Configure & Govern screen: offered only when this identity can open it. */}
+          {may("notifications") && (
+            <div className="notif-panel-foot">
+              <button className="notif-viewall" onClick={() => { setOpen(false); nav("notifications"); }}>
+                View all notifications →
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

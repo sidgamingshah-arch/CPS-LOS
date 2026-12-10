@@ -36,7 +36,14 @@ public class RbacOutageSimulationController {
         this.serviceName = serviceName;
     }
 
-    public record SimulateRequest(boolean enabled) {
+    /**
+     * {@code enabled}: the ACTOR_ROLE-only outage (the posture master stays readable).
+     * {@code configUnreachable} (optional, default false): every config read the directory makes fails,
+     * the posture's included — a real config-service outage, with the genuine stale-serving branches.
+     * {@code coldStart} (optional, one-shot): first return the directory to its boot state, nothing ever
+     * read, so the cold-start answer (the deployment property) can be observed on a running service.
+     */
+    public record SimulateRequest(boolean enabled, Boolean configUnreachable, Boolean coldStart) {
     }
 
     @PostMapping("/api/governance/rbac/_simulate-outage")
@@ -45,7 +52,13 @@ public class RbacOutageSimulationController {
         if (dir == null) {
             throw ApiException.notFound("No ActorDirectory on this service — nothing to simulate");
         }
+        boolean coldStart = Boolean.TRUE.equals(req.coldStart());
+        if (coldStart) {
+            dir.forgetEverything();
+        }
         dir.setSimulateOutage(req.enabled());
-        return Map.of("service", serviceName, "simulateOutage", dir.isSimulateOutage());
+        dir.setSimulateConfigUnreachable(Boolean.TRUE.equals(req.configUnreachable()));
+        return Map.of("service", serviceName, "simulateOutage", dir.isSimulateOutage(),
+                "simulateConfigUnreachable", dir.isSimulateConfigUnreachable(), "coldStart", coldStart);
     }
 }

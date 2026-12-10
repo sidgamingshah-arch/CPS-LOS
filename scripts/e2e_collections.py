@@ -11,6 +11,12 @@ or CURE. Asserts:
   3. Write-off is DoA-routed on the write-off amount + grade; approval needs
      rank >= required authority and a different human than the opener; on
      approval the limit ledger releases the written-off amount.
+     (5b) A write-off whose stored authority is OFF the Authorities ladder (planted in the live
+     decision.db, as e2e_decisioning 0k does — the router can no longer produce one) is refused
+     409 UNKNOWN_AUTHORITY naming it — approve AND reject, for an actor holding no ladder role and
+     a CRO alike — with nothing recorded and nothing released; re-proposing routes it onto the
+     ladder again. (rank -1 used to let ANY actor through.) SKIPPED, and said so, when
+     decision.db is not reachable.
   4. Legal needs COLLECTIONS_HEAD or LEGAL, not COLLECTIONS_OPS.
   5. Cure only when DPD = 0 and overdue = 0.
 """
@@ -18,6 +24,8 @@ import json
 import sys
 import urllib.error
 import urllib.request
+
+import off_ladder_plant as offl
 
 GW = "http://localhost:8080"
 PASS, FAIL = 0, 0
@@ -64,8 +72,8 @@ cp = must(st, cp, "cp")
 st, app = call("POST", "/origination/api/applications", {
     "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
     "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
-    "requestedAmount": 400_000_000, "currency": "INR", "tenorMonths": 60, "purpose": "Capex",
-    "collateralType": "PROPERTY", "collateralValue": 400_000_000, "secured": True}, actor="rm.user")
+    "requestedAmount": 250_000_000, "currency": "INR", "tenorMonths": 60, "purpose": "Capex",
+    "collateralType": "PROPERTY", "collateralValue": 250_000_000, "secured": True}, actor="rm.user")
 app = must(st, app, "app")
 ref = app["reference"]
 st, facs = call("GET", f"/origination/api/applications/{ref}/facilities")
@@ -88,7 +96,7 @@ call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
         "NET_WORTH": {"value": 2.3e9, "sourceDocument": "m", "confidence": 1.0},
         "CFO": {"value": 0.55e9, "sourceDocument": "m", "confidence": 1.0}}}]},
      actor="analyst.user")
-call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
 st, tree = call("POST", f"/limits/api/limits/build/{ref}", actor="credit.ops")
 cif = must(st, tree, "limit tree")["cif"]
@@ -151,9 +159,12 @@ st, am = call("POST", f"/decision/api/collections/{c1['id']}/restructure/propose
 am = must(st, am, "propose restructure")
 check("restructure created an amendment in the FacilityAmendment lane",
       am["status"] == "PROPOSED" and am["amendmentType"] == "TENOR_EXTENSION", str(am))
-check("amendment routed via DoA (committee/board)",
-      am["requiredAuthority"] in ("CREDIT_OFFICER", "CREDIT_COMMITTEE", "BOARD_COMMITTEE"),
-      str(am["requiredAuthority"]))
+# The deal is sized at 250M — the top of the seeded IN-RBI CREDIT_OFFICER band — so the restructure routes to
+# an INDIVIDUAL tier: a committee-class amendment (CREDIT_COMMITTEE / BOARD_COMMITTEE) is refused 409 to a
+# single signature (facility amendments have no committee gate yet), so it could not exercise this lane.
+check("amendment routed via DoA to an individual tier (CREDIT_OFFICER on the 250M deal total)",
+      am["requiredAuthority"] == "CREDIT_OFFICER" and abs(am["routedExposure"] - 250_000_000) < 1,
+      str((am["requiredAuthority"], am.get("routedExposure"))))
 # Approve through the existing amendment endpoint, with a different human + authority rank.
 st, body = call("POST", f"/decision/api/amendments/{am['id']}/approve", {},
                 actor="collections.ops")
@@ -169,7 +180,10 @@ check("case flips to RESTRUCTURED", cR["status"] == "RESTRUCTURED", str(cR))
 print("\n== 5. Write-off: DoA-routed on the write-off amount, limit ledger releases ==")
 # Open a fresh case to run write-off — restructured cases are terminal for new actions.
 st, d2 = call("POST", f"/decision/api/disbursement/{ref}/request",
-              {"facilityRef": fref, "amount": 100_000_000, "currency": "INR",
+              # 30M: the facility is 250M and drawdown headroom counts GROSS drawdowns (200M so far),
+              # so 50M is the room left — 30M here plus §6's 20M cure tranche fills it exactly; the
+              # write-off below needs only a larger outstanding.
+              {"facilityRef": fref, "amount": 30_000_000, "currency": "INR",
                "purpose": "tranche 2"}, actor="credit.ops")
 d2 = must(st, d2, "request d2")
 call("POST", f"/decision/api/disbursement/{d2['id']}/authorize", {}, actor="credit.officer")
@@ -202,6 +216,51 @@ st, body = call("POST", f"/decision/api/collections/{c4['id']}/write-off/approve
                 {}, actor="collections.head")
 check("write-off proposer cannot also approve (403 SoD)", st == 403, f"{st} {body}")
 
+print("\n== 5b. A write-off whose stored authority is OFF the Authorities ladder is refused for everybody ==")
+OFF = offl.OFF_LADDER
+if not offl.available():
+    offl.skip("5b", "a proposed write-off")
+else:
+    st, view_b = call("GET", f"/limits/api/limits/view?cif={cif}")
+    planted = offl.execute("UPDATE collections_cases SET write_off_authority = ? WHERE id = ? AND status IN ('OPEN', 'LEGAL')"
+                           " AND write_off_decided_by IS NULL AND write_off_authority = ?",
+                           (OFF, c4["id"], prop["requiredAuthority"]))
+    held = offl.actor_roles(call)
+    st, cb = call("GET", f"/decision/api/collections/{c4['id']}")
+    check(f"5b non-vacuity: the proposed write-off now requires '{OFF}' and is undecided; collections.ops holds no"
+          " ladder role at all and cro outranks every real tier, so no refusal below is a rank refusal",
+          planted == 1 and st == 200 and cb["writeOffAuthority"] == OFF and cb.get("writeOffDecidedBy") is None
+          and not any(r in ("RM_HEAD", "CREDIT_OFFICER", "CREDIT_COMMITTEE", "CRO", "BOARD_COMMITTEE")
+                      for r in held.get("collections.ops") or [])
+          and "BOARD_COMMITTEE" in (held.get("cro") or []),
+          str((planted, cb.get("writeOffAuthority"), held.get("collections.ops"), held.get("cro"))))
+    for verb, who in (("approve", "collections.ops"), ("approve", "cro"), ("reject", "cro")):
+        st, body = call("POST", f"/decision/api/collections/{c4['id']}/write-off/{verb}",
+                        {"comment": f"5b {verb} by {who}"}, actor=who)
+        check(f"5b '{who}' cannot {verb} a write-off requiring '{OFF}' -> 409 UNKNOWN_AUTHORITY naming it"
+              " (rank -1 used to let ANY actor through, even one holding no ladder role)",
+              offl.refused(st, body), f"{st} {body}")
+    st, cb2 = call("GET", f"/decision/api/collections/{c4['id']}")
+    st2, view_b2 = call("GET", f"/limits/api/limits/view?cif={cif}")
+    check("5b ...and nothing was recorded or released: the case's status is unchanged, undecided, the proposal still parked,"
+          " and the limit ledger's outstanding is unchanged",
+          st == 200 and cb2["status"] == cb["status"] and cb2.get("writeOffDecidedBy") is None
+          and cb2["writeOffAuthority"] == OFF and abs((cb2.get("writeOffAmount") or 0) - 20_000_000) < 1
+          and st2 == 200 and view_b2["totalOutstandingBase"] == view_b["totalOutstandingBase"],
+          str((cb2.get("status"), cb2.get("writeOffDecidedBy"), view_b.get("totalOutstandingBase"),
+               (view_b2 or {}).get("totalOutstandingBase"))))
+    # The way out: proposing again routes the write-off under the governed pack (the router refuses an
+    # off-ladder authority), which replaces the parked proposal — the rest of §5 then decides THAT one.
+    st, prop = call("POST", f"/decision/api/collections/{c4['id']}/write-off/propose",
+                    {"amount": 20_000_000, "reason": "collateral realised, balance unrecoverable (re-proposed)"},
+                    actor="collections.head")
+    prop = must(st, prop, "re-propose the write-off under the governed pack")
+    st, cb3 = call("GET", f"/decision/api/collections/{c4['id']}")
+    check("5b BOTH DIRECTIONS: re-proposed, the write-off routes onto the ladder again and replaces the planted one",
+          prop["requiredAuthority"] in ("RM_HEAD", "CREDIT_OFFICER", "CREDIT_COMMITTEE", "BOARD_COMMITTEE")
+          and st == 200 and cb3["writeOffAuthority"] == prop["requiredAuthority"],
+          str((prop.get("requiredAuthority"), cb3.get("writeOffAuthority"))))
+
 # Rank check: credit.officer either approves at-rank (CREDIT_OFFICER) or is blocked
 # for higher routings. Either way, the routed authority gates the decision.
 expected_auth = prop["requiredAuthority"]
@@ -229,7 +288,7 @@ check("limit ledger dropped by the written-off amount",
 
 print("\n== 6. Cure: only when DPD = 0 and overdue = 0 ==")
 st, d3 = call("POST", f"/decision/api/disbursement/{ref}/request",
-              {"facilityRef": fref, "amount": 30_000_000, "currency": "INR",
+              {"facilityRef": fref, "amount": 20_000_000, "currency": "INR",
                "purpose": "tranche 3 (for cure test)"}, actor="credit.ops")
 d3 = must(st, d3, "request d3")
 call("POST", f"/decision/api/disbursement/{d3['id']}/authorize", {}, actor="credit.officer")

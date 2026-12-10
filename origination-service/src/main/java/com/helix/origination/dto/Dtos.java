@@ -180,7 +180,15 @@ public final class Dtos {
     // ---- responses ----
 
     public record CellView(Long id, String taxonomyKey, String label, boolean derived, double value,
-                           double extractedValue, double confidence, String sourceDocument, String sourcePage,
+                           double extractedValue,
+                           /** The extraction confidence a human or an extractor STATED for this cell,
+                            *  or {@code null} when none was ever stated — which is the case for every
+                            *  DERIVED line (a deterministic computation is not a measurement) and for
+                            *  any input line whose caller omitted it. Boxed on purpose: publishing a
+                            *  stand-in number here would present an unmeasured cell as a measured one
+                            *  in the grid and in the CSV's "Confidence" column. {@code 0.0} is a
+                            *  stated confidence, not an absent one. */
+                           Double confidence, String sourceDocument, String sourcePage,
                            String sourceCoordinates, boolean overridden, Double overrideValue,
                            String overrideReason, boolean materialOverride, String overriddenBy) {
     }
@@ -264,6 +272,33 @@ public final class Dtos {
                                Integer latestPeriodMonths, Double latestAnnualisationFactor) {
     }
 
+    /**
+     * The deal's SPREAD OF RECORD as the facility assessment engine reads it (roadmap Theme B1–B3): whether a
+     * spread is confirmed and which version that is, how many cells still carry the SIMULATED demo marker, every
+     * period's values on the annual footing the rating path reads, and the proposed facilities. A read, never a
+     * judgement: the consumer decides what it refuses. {@code confirmedVersionNo} is null unless the spread is
+     * confirmed now.
+     */
+    public record SpreadOfRecord(String applicationReference, String jurisdiction, String segment, String sector,
+                                 String currency, String status, boolean spreadConfirmed,
+                                 Integer latestVersionNo, String latestVersionCreatedBy, Integer confirmedVersionNo,
+                                 String confirmedBy, java.time.Instant confirmedAt,
+                                 int simulatedCellCount, List<String> simulatedLines,
+                                 List<SpreadOfRecordPeriod> periods, List<SpreadOfRecordFacility> facilities,
+                                 String basis) {
+    }
+
+    /** One period of the spread of record: its native currency and its annualised values (flows restated, stocks as reported). */
+    public record SpreadOfRecordPeriod(String label, int ordinal, String currency, String periodEnd,
+                                       Integer periodMonths, Double annualisationFactor, Map<String, Double> values) {
+    }
+
+    /** One proposed facility, with the fields a facility assessment reads. */
+    public record SpreadOfRecordFacility(Long id, String reference, int ordinal, String facilityType, double amount,
+                                         String currency, int tenorMonths, boolean primary, Double indicativeRate,
+                                         String purpose) {
+    }
+
     /** One proposed facility in the credit-inputs snapshot (ref/type/amount + linkage id). */
     public record CreditFacility(Long id, String reference, String facilityType, double amount,
                                  String currency, int tenorMonths, boolean primary) {
@@ -276,7 +311,10 @@ public final class Dtos {
     /** Full deal envelope used by credit proposal generation (decision-service). */
     public record DealEnvelope(
             String applicationReference, String counterpartyName, String jurisdiction, String segment,
-            double totalProposedAmount, String currency, int tenorMonths,
+            /** The main-line facilities' total IN THE DEAL CURRENCY ({@code currency}). Never a raw
+             *  cross-currency sum: {@code null} when {@code totalProposedBasis} is FX_UNAVAILABLE (see
+             *  {@code totalProposedReason}); {@code proposedByCurrency} always holds the native totals. */
+            Double totalProposedAmount, String currency, int tenorMonths,
             List<FacilityView> facilities, List<CollateralView> collaterals, double totalCollateralCover,
             Map<String, Double> latestFinancials, Map<String, Double> ratios,
             /** Multi-period spread financials (latest first), so a CAM can render a MULTI-YEAR trend
@@ -295,7 +333,16 @@ public final class Dtos {
              *  ×2.0 for the ratios" — instead of printing a reported revenue beside a ratio it
              *  cannot be divided into. Each {@link PeriodFinancials} row carries the same pair, so
              *  a multi-year table can label every column. */
-            Integer latestPeriodMonths, Double latestAnnualisationFactor) {
+            Integer latestPeriodMonths, Double latestAnnualisationFactor,
+            /** Facility totals per facility currency, native amounts (the deal currency included). */
+            Map<String, Double> proposedByCurrency,
+            /** SINGLE_CURRENCY (plain sum) · FX_CONVERTED (limit-service FX into the deal currency) ·
+             *  FX_UNAVAILABLE (a rate is unknown — the total is null). */
+            String totalProposedBasis,
+            /** Why the total is not stated (FX_UNAVAILABLE only); null otherwise. */
+            String totalProposedReason,
+            /** The cross-rates used, foreign currency → deal currency (FX_CONVERTED / partial). */
+            Map<String, Double> totalProposedFxRates) {
     }
 
     /**

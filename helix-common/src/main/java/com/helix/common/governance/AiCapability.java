@@ -33,7 +33,33 @@ public enum AiCapability {
     CAD_DOC_AI("cad-doc-ai",
             "CAD document verification — advisory signature-specimen match + title/property-document "
             + "field extraction and completeness check over a checklist item. Never auto-complies an "
-            + "item: it produces an advisory finding a named human confirms and then sets the status");
+            + "item: it produces an advisory finding a named human confirms and then sets the status"),
+    POLICY_ANSWER("policy-answer",
+            "Policy and circular library answers — retrieval over published, in-force documents only; the model drafts "
+            + "an answer in which every sentence cites a retrieved passage, else it abstains. Advisory; never changes a "
+            + "rule pack, a figure or a status"),
+    DECISION_MEMORY_ANSWER("decision-memory-answer",
+            "Decision memory answers and analytics narrative — retrieval over the decisions the reader's scope may "
+            + "read; the model drafts from the retrieved passages (decisions, proposal versions, conditions, "
+            + "deviations, covenants) or the deterministic counts, every sentence cited, else it abstains. Advisory; "
+            + "never changes a decision, a figure or a status"),
+    COMPANY_INTEL("company-intel",
+            "Company and industry intelligence narrative — drafted only from the facts Helix holds (counterparty "
+            + "master, ownership, screening, ratings, book concentration, EWS, value chain, project milestones), each "
+            + "fenced and every sentence cited, else it abstains. Advisory; never changes a figure or a status"),
+    REPORT_INTEL("report-intel",
+            "Third-party report intelligence — findings from valuation, legal / title, stock-audit, inspection, LIE and "
+            + "other lenders' sanction reports, each anchored to its page and quote; a model finding is kept only when "
+            + "its quote is on the cited page. Advisory; a named human confirms, and no figure of record moves"),
+    DOC_TRANSLATION("doc-translation",
+            "Cross-lingual document translation (E3) — a deal document translated page by page and block by block "
+            + "beside its original, the governed TRANSLATION_GLOSSARY applied before and after, figures checked "
+            + "verbatim, a deterministic confidence and a 'machine translation — verify' label; a named person "
+            + "verifies it. With no model the original only is shown, never a fabricated translation. Advisory"),
+    DOCUMENT_QA("document-qa",
+            "Cross-document questions over one deal's documents (E3) — retrieval over every page and table of the "
+            + "deal's documents (and their machine translations), the model drafts from the fenced passages, every "
+            + "sentence cited to a document, page and block, else it abstains. Advisory; never changes a figure");
 
     private final String key;
     private final String description;

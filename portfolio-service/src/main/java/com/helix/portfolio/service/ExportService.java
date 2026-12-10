@@ -88,6 +88,13 @@ public class ExportService {
      * sees the committed row instead of writing a duplicate batch for the same as-of day.</p>
      */
     private final TransactionTemplate txTemplate;
+    /** G1: the (feed, as-of day) lock on PostgreSQL; uq_export_idem is the database backstop. */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
 
     public ExportService(ExposureRecordRepository exposures, EclResultRepository ecls, MisService mis,
                          ExportBatchRepository batches, AuditService audit, ObjectMapper mapper,
@@ -111,6 +118,7 @@ public class ExportService {
     public ExportBatch generateErm(String actor) {
         String asOf = LocalDate.now().toString();
         String key = "ERM:OBLIGOR_RISK:" + asOf;
+        keyedLock.lock("export-batch", key);   // G1: one batch per feed and as-of day, on PostgreSQL too
         ExportBatch existing = batches.findByIdempotencyKey(key).orElse(null);
         if (existing != null) return existing;
 
@@ -133,6 +141,7 @@ public class ExportService {
     public ExportBatch generateFinanceGl(String actor) {
         String asOf = LocalDate.now().toString();
         String key = "FINANCE_GL:PROVISION_ENTRY:" + asOf;
+        keyedLock.lock("export-batch", key);   // G1: one batch per feed and as-of day, on PostgreSQL too
         ExportBatch existing = batches.findByIdempotencyKey(key).orElse(null);
         if (existing != null) return existing;
 
@@ -156,10 +165,12 @@ public class ExportService {
     public ExportBatch generateCpr(String actor) {
         String asOf = LocalDate.now().toString();
         String key = "CPR:PORTFOLIO_COMPOSITION:" + asOf;
+        keyedLock.lock("export-batch", key);   // G1: one batch per feed and as-of day, on PostgreSQL too
         ExportBatch existing = batches.findByIdempotencyKey(key).orElse(null);
         if (existing != null) return existing;
 
-        Map<String, Object> comp = mis.bookComposition();
+        // The feed contract's own shape (unconverted, cross-currency): see MisService.feedCompositionUnconverted.
+        Map<String, Object> comp = mis.feedCompositionUnconverted();
         double totalEad = coerce(comp.get("totalEad"));
         List<CprPortfolioLine> recs = new ArrayList<>();
         for (String[] dim : new String[][]{{"segment", "bySegment"}, {"grade", "byGrade"},
@@ -196,6 +207,7 @@ public class ExportService {
     public ExportBatch generateCrilc(String actor) {
         String asOf = LocalDate.now().toString();
         String key = "CRILC:LARGE_CREDIT:" + asOf;
+        keyedLock.lock("export-batch", key);   // G1: one batch per feed and as-of day, on PostgreSQL too
 
         Map<String, List<ExposureRecord>> byBorrower = new LinkedHashMap<>();
         for (ExposureRecord e : exposures.findAll()) {
@@ -478,8 +490,11 @@ public class ExportService {
      * {@code findByIdempotencyKey} returns an {@code Optional}, 500 every later call that day.
      */
     private ExportBatch persistInOwnTx(Export.Envelope<?> env, String asOf, String actor) {
-        return txTemplate.execute(status -> batches.findByIdempotencyKey(env.idempotencyKey())
-                .orElseGet(() -> persist(env, asOf, actor)));
+        return txTemplate.execute(status -> {
+            // G1: on PostgreSQL the pool is not the write mutex; the (feed, as-of) lock is. No-op on SQLite.
+            keyedLock.lock("export-batch", env.idempotencyKey());
+            return batches.findByIdempotencyKey(env.idempotencyKey()).orElseGet(() -> persist(env, asOf, actor));
+        });
     }
 
     // --------------------------------------------------- reads

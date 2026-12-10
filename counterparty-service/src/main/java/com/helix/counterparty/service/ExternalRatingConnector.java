@@ -1,6 +1,7 @@
 package com.helix.counterparty.service;
 
 import com.helix.common.ingest.Canonical;
+import com.helix.common.web.HumanText;
 import com.helix.common.ingest.Ingestion.Connector;
 import com.helix.common.ingest.Ingestion.Provenance;
 import com.helix.common.ingest.SourceSystem;
@@ -52,7 +53,7 @@ public class ExternalRatingConnector implements Connector<RawExternalRatingPaylo
         }
         String scope = SourceValues.upper(raw.ratingScope());
         if (scope != null && !RATING_TYPES.contains(scope)) {
-            warnings.add("unsupported ratingScope '%s' — must be one of %s".formatted(scope, RATING_TYPES));
+            warnings.add("unsupported ratingScope '%s' — must be one of %s".formatted(scope, HumanText.list(RATING_TYPES)));
         }
         if (SourceValues.blank(raw.ratingDate())) {
             warnings.add("payload missing ratingDate");

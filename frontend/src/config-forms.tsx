@@ -2,29 +2,50 @@
  * Schema-aware config UX — shared building blocks for the config screens
  * (Masters · RulePacks · ModelBuilder).
  *
- * Everything here is additive to the existing raw-JSON flows. The raw-JSON
- * textarea is preserved as an escape hatch on every editor (PayloadEditor keeps
- * a "Raw JSON" mode), so an operator can always fall back to hand-editing a
- * payload for a master/pack type that has no curated schema.
+ * Every editor opens in a FORM (contract §8A): a curated schema when one exists, otherwise a form
+ * INFERRED from the payload and its sibling records (config-value-editor.tsx). The raw-JSON textarea
+ * survives only as an explicit, non-default "Advanced · raw JSON" tab whose container carries
+ * data-raw-json-editor — an operator can still hand-edit anything the form cannot.
  *
  * Components:
- *  - PayloadEditor  — Form (schema-driven) ↔ Raw JSON toggle over one payload.
- *  - SchemaForm     — typed inputs (text/number/select/checkbox/textarea/tags/json)
- *                     built from a field descriptor list, with inline validation.
+ *  - PayloadEditor  — Form (schema or inferred) ↔ Advanced · raw JSON over one payload.
+ *  - SchemaForm     — typed inputs (text/number/select/checkbox/textarea/tags/list) built from a
+ *                     field descriptor list, with inline validation; a structured ("json") field is a
+ *                     key-value map / table / chip editor, never a JSON textarea.
  *  - JsonDiff       — before/after key-level diff for the "diff on submit" gate.
  *  - PayloadView    — full, collapsible, pretty-printed payload (replaces the old
  *                     truncated 4-key preview).
  *  - RationaleBox   — a required-rationale field with inline error.
  *  - BulkUpload     — CSV / JSON bulk-load of master rows through the existing
  *                     master maker-checker path, with per-row preview + results.
- *  - useSearchPaginate / PagerBar — inline search + pagination for long lists.
+ *  - masterDecision — approve / reject a pending master record with the checker's note.
  *
  * Schemas are a curated map (no backend schema endpoint exists for masters); any
- * type not in the map falls back to raw JSON automatically.
+ * type not in the map gets the inferred form.
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { masters } from "./api";
-import { Badge, Button, CodeSelect, Field, Select } from "./ui";
+import {
+  Button, CodeSelect, DataTable, Field, MultiFileInput, Select, StatusChip, Tabs, ValueView,
+  formatScalar, humanizeKey, plainText,
+} from "./ui";
+import { ADVANCED_RAW_TAB, InferredForm, JsonValueField, RawJsonEditor } from "./config-value-editor";
+import { JError, JNode, ValueKind, decode as decodeNode, encode as encodeNode } from "./config-value-model";
+
+export { RawJsonEditor, ADVANCED_RAW_TAB } from "./config-value-editor";
+export { shapeOf } from "./config-value-model";
+
+/* ============================ checker decisions ============================
+   The config-service approve / reject endpoints take the checker's note as `?comment=`
+   (MasterController.approve / reject), and api.ts's masters.approve / reject forward it, so the note
+   reaches the audit trail. Every config screen decides through this one helper. */
+type MasterDecisionFn = (id: number, actor: string, comment?: string) => Promise<any>;
+export const masterDecision = {
+  approve: (id: number, actor: string, note?: string) =>
+    (masters.approve as MasterDecisionFn)(id, actor, note?.trim() || undefined),
+  reject: (id: number, actor: string, reason: string) =>
+    (masters.reject as MasterDecisionFn)(id, actor, reason.trim()),
+};
 
 /* =============================== schema model ============================== */
 
@@ -50,6 +71,9 @@ export type SchemaField = {
   /** For a checkbox sub-field inside a `list`: radio-like "at most one row true".
    *  Toggling it ON in one row clears it on every other row. */
   exclusive?: boolean;
+  /** For type "json" (a structured value — a key-value map, a table of rows, a chip list): the kind
+   *  a newly added map entry starts as when the map is empty (default text). */
+  mapValue?: ValueKind;
 };
 
 export type MasterSchema = {
@@ -58,7 +82,7 @@ export type MasterSchema = {
 };
 
 /* ---- curated schemas for the common master types (shape mirrors the seed data).
-   Anything not listed falls back to the raw-JSON editor. ---- */
+   Anything not listed gets the form inferred from its records (InferredForm). ---- */
 export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
   FACILITY_MASTER: {
     keyHint: "e.g. TERM_LOAN, WORKING_CAPITAL, LETTER_OF_CREDIT",
@@ -103,8 +127,8 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
       { name: "criticality", label: "Criticality", type: "select", required: true,
         enum: ["HIGH", "MEDIUM", "LOW"] },
       { name: "nature", label: "Nature", type: "select", enum: ["REAL_TIME", "LAGGING"] },
-      { name: "thresholds", label: "Thresholds (JSON)", type: "json",
-        hint: 'e.g. {"red":">=90","amber":">=30","green":"<30"}' },
+      { name: "thresholds", label: "Thresholds", type: "json",
+        hint: "One entry per band: the band (red, amber, green) and its condition, e.g. red → >=90, amber → >=30, green → <30." },
     ],
   },
   EMAIL_TEMPLATE: {
@@ -189,10 +213,11 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
         type: "json",
         required: true,
         hint:
-          'Each rule: {"id","when":{...},"requireApproval":true,"approverAuthority":"CREDIT_OFFICER|CREDIT_COMMITTEE|CRO"}. ' +
-          "when keys (all optional, ALL must hold): exposureGte / exposureLte, gradeIn (list) / gradeWorseThan (BB), " +
-          "scoreBandIn (STRONG/ADEQUATE/WEAK), overrideNotchesGte, overriddenEq, segmentIn, jurisdictionIn. " +
-          "An empty when {} is the catch-all default.",
+          "One row per rule, in order — the first rule that matches wins. Each rule has an id, its conditions, whether " +
+          "approval is required and the approver authority (Credit officer, Credit committee or CRO). Conditions are all " +
+          "optional and must ALL hold: exposure at or above / at or below, grade in a list or worse than a grade, score " +
+          "band in (Strong, Adequate, Weak), override notches at or above, overridden, segment in, jurisdiction in. A rule " +
+          "with no conditions is the catch-all default. The Approval Rules screen is the guided editor for this policy.",
         default: [
           { id: "large-exposure", when: { exposureGte: 10000000000 }, requireApproval: true, approverAuthority: "CREDIT_COMMITTEE" },
           { id: "deep-override", when: { overrideNotchesGte: 2 }, requireApproval: true, approverAuthority: "CRO" },
@@ -269,6 +294,41 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
   },
 
   /* ---- Reference / Generic ---- */
+  NOMENCLATURE: {
+    keyHint: "any stable id for this rename, e.g. counterparty, facility-amount",
+    fields: [
+      { name: "term", label: "Term (as shipped)", type: "text", required: true,
+        hint: "The platform's own name, exactly as screens show it, e.g. Counterparty, Facility amount" },
+      { name: "label", label: "Your name for it", type: "text", required: true,
+        hint: "Shown instead of the term on every screen, e.g. Customer, Limit amount" },
+      { name: "termPlural", label: "Plural term (optional)", type: "text", hint: "e.g. Counterparties — give both plurals or neither" },
+      { name: "labelPlural", label: "Your plural (optional)", type: "text", hint: "e.g. Customers" },
+      { name: "active", label: "Active", type: "checkbox", default: true,
+        hint: "Untick to retire the rename (the shipped term comes back)" },
+    ],
+  },
+  FIELD_POLICY: {
+    keyHint: "the form: ORIGINATION_APPLICATION, COUNTERPARTY_ONBOARDING, FACILITY, COLLATERAL, DRAWDOWN_REQUEST",
+    fields: [
+      {
+        name: "fields", label: "Fields of the form", type: "list", required: true, itemLabel: "field",
+        hint: "One row per field (its request key). Leave a row's rules empty to keep the field as shipped.",
+        itemFields: [
+          { name: "field", label: "Field (request key)", type: "text", required: true, hint: "e.g. purpose, location" },
+          { name: "label", label: "Label on this form", type: "text", hint: "Optional — to rename a term everywhere use Nomenclature" },
+          { name: "help", label: "Help text", type: "text" },
+          { name: "hidden", label: "Hidden", type: "checkbox" },
+          { name: "required", label: "Required", type: "checkbox" },
+          { name: "requiredSeverity", label: "If missing", type: "select", enum: ["ERROR", "WARN"],
+            hint: "ERROR blocks the submit; WARN only records it" },
+          { name: "visibleWhen", label: "Show only when", type: "json",
+            hint: "{field, op, value} — op PRESENT, BLANK, EQ, NE or IN (values: [...])" },
+          { name: "requiredWhen", label: "Required when", type: "json",
+            hint: "{field, op, value} — same ops" },
+        ],
+      },
+    ],
+  },
   CODE_VALUE: {
     keyHint: "domain key, e.g. GRADE_SCALE, SECTOR, FACILITY_TYPE",
     fields: [
@@ -316,8 +376,8 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
     fields: [
       { name: "templateKey", label: "Template key", type: "text", required: true },
       { name: "displayName", label: "Display name", type: "text", required: true },
-      { name: "selector", label: "Selector (JSON)", type: "json", default: {},
-        hint: 'most-specific match wins, e.g. {"segment":"SME"} — {} matches all' },
+      { name: "selector", label: "Selector", type: "json", default: {},
+        hint: "The most specific match wins, e.g. segment → SME. With no entries the template matches every deal." },
       { name: "horizonYears", label: "Horizon (years)", type: "number", required: true },
       {
         name: "drivers", label: "Drivers", type: "list", itemLabel: "driver",
@@ -347,8 +407,8 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
     fields: [
       { name: "templateKey", label: "Template key", type: "text", required: true },
       { name: "displayName", label: "Display name", type: "text", required: true },
-      { name: "selector", label: "Selector (JSON)", type: "json", default: {},
-        hint: 'most-specific match wins, e.g. {"sector":"MANUFACTURING"} — {} matches all' },
+      { name: "selector", label: "Selector", type: "json", default: {},
+        hint: "The most specific match wins, e.g. sector → MANUFACTURING. With no entries the template matches every deal." },
       {
         name: "extraInputLines", label: "Extra input lines", type: "list", itemLabel: "line",
         itemFields: [
@@ -372,8 +432,93 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
           { name: "formula", label: "Formula", type: "text", required: true },
         ],
       },
-      { name: "extractionMap", label: "Extraction map (JSON)", type: "json",
-        hint: "extraction-field → canonical taxonomy key mapping" },
+      { name: "extractionMap", label: "Extraction map", type: "json",
+        hint: "Extraction field → canonical taxonomy key, e.g. turnover → REVENUE." },
+    ],
+  },
+
+  /* ---- governed policy masters (shapes mirror the config-service seeds) ---- */
+  RATING_VALIDITY_POLICY: {
+    keyHint: "policy key, e.g. default (jurisdiction-overridable)",
+    fields: [
+      { name: "label", label: "Label", type: "text", required: true },
+      { name: "graceDays", label: "Grace (days)", type: "number", required: true,
+        hint: "days after expiry before the review escalates" },
+      { name: "escalationDays", label: "Escalation (days)", type: "number", required: true },
+      { name: "maxExceptionDays", label: "Max exception deferral (days)", type: "number" },
+      { name: "maxExceptions", label: "Max exceptions per rating", type: "number" },
+      {
+        name: "rules", label: "Validity rules (ordered · first match wins)", type: "list", required: true,
+        itemLabel: "rule",
+        hint: "A rule with no conditions is the catch-all. Condition keys include gradeWorseThan, pdGte and segmentIn.",
+        itemFields: [
+          { name: "id", label: "Rule id", type: "text", required: true },
+          { name: "validityMonths", label: "Validity (months)", type: "number", required: true },
+          { name: "graceDays", label: "Grace (days)", type: "number", hint: "overrides the policy default" },
+          { name: "escalationDays", label: "Escalation (days)", type: "number" },
+          { name: "when", label: "When", type: "json", default: {},
+            hint: "Conditions that must all hold, e.g. gradeWorseThan → BBB. No entries matches every rating." },
+        ],
+      },
+    ],
+  },
+  EXTERNAL_RATING_EQUIVALENCE: {
+    keyHint: "agency code, e.g. FITCH, MOODYS, SP",
+    fields: [
+      { name: "agencyName", label: "Agency name", type: "text", required: true },
+      { name: "scaleType", label: "Scale type", type: "text", required: true, hint: "e.g. LONG_TERM_ISSUER" },
+      { name: "internalLadder", label: "Internal ladder (best → worst)", type: "tags", required: true,
+        hint: "comma-separated master-ladder grades" },
+      { name: "scaleMap", label: "Agency value → internal grade", type: "json", required: true,
+        hint: "One entry per agency value, e.g. AA+ → AA. A value missing here resolves UNMAPPED, never approximated." },
+      { name: "note", label: "Note", type: "textarea" },
+    ],
+  },
+  EXTERNAL_RATING_POLICY: {
+    keyHint: "policy key, e.g. DEFAULT",
+    fields: [
+      { name: "label", label: "Label", type: "text", required: true },
+      { name: "requireHumanAcceptance", label: "A named human accepts each pulled rating", type: "checkbox", default: true },
+      { name: "selection", label: "Selection rule", type: "select", required: true,
+        enum: ["MOST_CONSERVATIVE", "BEST", "HIGHEST_PRIORITY_AGENCY"],
+        hint: "an unknown rule falls back to MOST_CONSERVATIVE on the server" },
+      { name: "ratingTypePreference", label: "Rating-type preference", type: "text", hint: "e.g. ISSUER" },
+      { name: "agencyPriority", label: "Agency priority", type: "tags", hint: "comma-separated agency codes, highest first" },
+      { name: "internalLadder", label: "Internal ladder (best → worst)", type: "tags", required: true },
+    ],
+  },
+  RELEND_POLICY: {
+    keyHint: "policy key, e.g. DEFAULT",
+    fields: [
+      { name: "label", label: "Label", type: "text", required: true },
+      { name: "reopenableLifecycleStatuses", label: "Re-openable lifecycle statuses", type: "tags", required: true },
+      { name: "forbiddenClosureCategories", label: "Closure categories that forbid relending", type: "tags", required: true },
+      { name: "closureCategoryKeywords", label: "Closure category → keywords", type: "json", mapValue: "list",
+        hint: "One entry per closure category with its keywords, e.g. FRAUD → fraud, forgery." },
+      { name: "uncategorisedClosureReopenable", label: "An uncategorised closure is re-openable", type: "checkbox" },
+      { name: "requireKycVerified", label: "Require KYC verified", type: "checkbox", default: true },
+      { name: "requireReKycCurrent", label: "Require re-KYC current", type: "checkbox", default: true },
+      { name: "requireProfileComplete", label: "Require a complete profile", type: "checkbox", default: true },
+      { name: "requireCloserDistinctFromReopener", label: "Re-opener must differ from the closer (SoD)", type: "checkbox", default: true },
+      { name: "approverRoles", label: "Approver roles", type: "tags" },
+      { name: "overrideAuthorityRoles", label: "Closure-block override roles", type: "tags" },
+    ],
+  },
+  PROJECTION_SCENARIO_SET: {
+    keyHint: "projection template key, e.g. proj-corp-v1",
+    fields: [
+      { name: "templateKey", label: "Template key", type: "text", required: true },
+      { name: "displayName", label: "Display name", type: "text" },
+      {
+        name: "scenarios", label: "Scenarios", type: "list", required: true, itemLabel: "scenario",
+        hint: "Deltas are ADDITIVE on the analyst's effective drivers, not on the template default.",
+        itemFields: [
+          { name: "code", label: "Code", type: "text", required: true, hint: "LIKELY / BEST / WORST" },
+          { name: "label", label: "Label", type: "text", required: true },
+          { name: "deltas", label: "Driver deltas", type: "json", default: {}, mapValue: "num",
+            hint: "Driver → additive delta, e.g. revenue_growth → 0.05, ebitda_margin → 0.02." },
+        ],
+      },
     ],
   },
 };
@@ -396,9 +541,8 @@ function encodeFieldValue(f: SchemaField, v: any): any {
     case "tags":
       return Array.isArray(v) ? v.join(", ") : (v != null ? String(v) : (f.default ?? ""));
     case "json":
-      return v != null
-        ? JSON.stringify(v, null, 2)
-        : (f.default != null ? JSON.stringify(f.default, null, 2) : "");
+      // A structured value is edited as a node tree (map / table / chips) — never as JSON text.
+      return encodeJsonField(f, v);
     case "number":
       return v != null ? String(v) : (f.default != null ? String(f.default) : "");
     case "list": {
@@ -408,6 +552,14 @@ function encodeFieldValue(f: SchemaField, v: any): any {
     default:
       return v != null ? String(v) : (f.default != null ? String(f.default) : "");
   }
+}
+
+/** A structured field's editing node: its value, else its default, else an empty map (stored only once
+ *  an entry is added). The default is also the shape that names an empty table's columns. */
+function encodeJsonField(f: SchemaField, v: any): JNode {
+  if (v != null) return encodeNode(v, f.default ?? undefined, 1);
+  if (f.default != null) return encodeNode(f.default, undefined, 1);
+  return { t: "obj", entries: [], flat: true, omitEmpty: true, mapKind: f.mapValue ?? "str" };
 }
 
 function encodeRow(itemFields: SchemaField[], row: any): Record<string, any> {
@@ -440,10 +592,13 @@ function decodeFieldValue(f: SchemaField, raw: any): Decoded {
       return { present: false, error: f.required ? "Required" : undefined };
     }
     case "json": {
-      const s = raw == null ? "" : String(raw).trim();
-      if (!s.length) return { present: false, error: f.required ? "Required" : undefined };
-      try { return { present: true, value: JSON.parse(s) }; }
-      catch { return { present: false, error: "Invalid JSON" }; }
+      const n = raw as JNode | undefined;
+      if (!n || typeof n !== "object" || !("t" in n)) return { present: false, error: f.required ? "Required" : undefined };
+      const errs: JError[] = [];
+      const d = decodeNode(n, errs, "");
+      if (errs.length) return { present: false, error: `${errs[0].path ? `${errs[0].path}: ` : ""}${errs[0].message}` };
+      if (!d.present) return { present: false, error: f.required ? "Required" : undefined };
+      return { present: true, value: d.value };
     }
     case "list": {
       const rows: any[] = Array.isArray(raw) ? raw : [];
@@ -490,7 +645,7 @@ function toPayload(schema: MasterSchema, form: Record<string, any>, extra: Recor
   return { payload, errors };
 }
 
-/* One leaf control (text / number / select / checkbox / textarea / tags / json).
+/* One leaf control (text / number / select / checkbox / textarea / tags / structured).
    Shared by the top-level SchemaForm and each list-row cell so both look/behave
    identically. `list` is handled separately by ListField. */
 function FieldInput({ f, value, onChange }: {
@@ -513,11 +668,13 @@ function FieldInput({ f, value, onChange }: {
   }
   if (f.type === "checkbox") {
     return (
-      <label className="inline" style={{ padding: "6px 0" }}>
-        <input type="checkbox" checked={!!value} style={{ width: "auto" }}
-          onChange={(e) => onChange(e.target.checked)} />
-        <span className="muted" style={{ fontSize: 12 }}>{value ? "true" : "false"}</span>
-      </label>
+      <span className="ask-check">
+        <label>
+          <input type="checkbox" checked={!!value} aria-label={f.label}
+            onChange={(e) => onChange(e.target.checked)} />
+          <span className="muted small">{value ? "true" : "false"}</span>
+        </label>
+      </span>
     );
   }
   if (f.type === "textarea") {
@@ -525,9 +682,7 @@ function FieldInput({ f, value, onChange }: {
       onChange={(e) => onChange(e.target.value)} />;
   }
   if (f.type === "json") {
-    return <textarea rows={5} value={value ?? ""} placeholder={f.placeholder}
-      style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }}
-      onChange={(e) => onChange(e.target.value)} />;
+    return <JsonValueField node={value} label={f.label} onChange={onChange} />;
   }
   if (f.type === "number") {
     return <input type="number" value={value ?? ""} placeholder={f.placeholder}
@@ -573,7 +728,7 @@ function ListField({ f, rows, showErrors, onChange }: {
         <span className="cfgform-list-label">
           {f.label}{f.required && <span className="req" aria-hidden="true"> *</span>}
         </span>
-        <button type="button" className="btn subtle cfgform-addbtn" onClick={add}>+ Add {noun}</button>
+        <Button kind="subtle" size="sm" className="cfgform-addbtn" onClick={add}>+ Add {noun}</Button>
       </div>
       {f.hint && <div className="cfgform-list-hint">{f.hint}</div>}
       {list.length === 0 && (
@@ -598,12 +753,12 @@ function ListField({ f, rows, showErrors, onChange }: {
             })}
           </div>
           <div className="cfgform-row-ctrls">
-            <button type="button" className="cfgform-move" title="Move up" aria-label="Move up"
-              disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
-            <button type="button" className="cfgform-move" title="Move down" aria-label="Move down"
-              disabled={i === list.length - 1} onClick={() => move(i, 1)}>↓</button>
-            <button type="button" className="cfgform-del" title={`Remove ${noun}`}
-              aria-label={`Remove ${noun}`} onClick={() => remove(i)}>✕</button>
+            <Button kind="subtle" size="sm" title="Move up" ariaLabel="Move up"
+              disabled={i === 0} onClick={() => move(i, -1)}>↑</Button>
+            <Button kind="subtle" size="sm" title="Move down" ariaLabel="Move down"
+              disabled={i === list.length - 1} onClick={() => move(i, 1)}>↓</Button>
+            <Button kind="danger" size="sm" title={`Remove ${noun}`}
+              ariaLabel={`Remove ${noun}`} onClick={() => remove(i)}>✕</Button>
           </div>
         </div>
       ))}
@@ -663,9 +818,9 @@ export function SchemaForm({ schema, initial, resetKey, showErrors, onChange }: 
         })}
       </div>
       {extraNames.length > 0 && (
-        <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
-          + {extraNames.length} unmodelled field(s) preserved: <span className="mono">{extraNames.join(", ")}</span>
-          {" "}(edit via Raw JSON)
+        <div className="muted small mt-4">
+          {extraNames.length} field{extraNames.length === 1 ? "" : "s"} this form does not model {extraNames.length === 1 ? "is" : "are"} kept
+          as stored: {extraNames.map((k) => humanizeKey(k)).join(", ")} — edit {extraNames.length === 1 ? "it" : "them"} on the {ADVANCED_RAW_TAB} tab.
         </div>
       )}
     </div>
@@ -678,13 +833,16 @@ export function SchemaForm({ schema, initial, resetKey, showErrors, onChange }: 
    (or undefined when cleared) to the parent. It initialises from the prop ONCE
    and never re-syncs — callers that reorder rows must remount it via a key that
    changes on the structural op (see ModelBuilder / RulePacks workflow editor). */
-export function NumberInput({ value, onChange, placeholder, step, className }: {
+/** id / aria-* are forwarded so a wrapping <Field> (which clones them onto its child) labels it. */
+export function NumberInput({ value, onChange, placeholder, step, className, id, ...aria }: {
   value: any; onChange: (n: number | undefined) => void;
-  placeholder?: string; step?: string; className?: string;
+  placeholder?: string; step?: string; className?: string; id?: string;
+  "aria-label"?: string; "aria-describedby"?: string; "aria-invalid"?: boolean | "true" | "false";
 }) {
   const [txt, setTxt] = useState<string>(value == null ? "" : String(value));
   return (
-    <input type="number" className={className} value={txt} placeholder={placeholder} step={step}
+    <input type="number" className={className} value={txt} placeholder={placeholder} step={step} id={id}
+      aria-label={aria["aria-label"]} aria-describedby={aria["aria-describedby"]} aria-invalid={aria["aria-invalid"]}
       onChange={(e) => {
         const s = e.target.value;
         setTxt(s);
@@ -696,18 +854,21 @@ export function NumberInput({ value, onChange, placeholder, step, className }: {
 }
 
 /* ============================== PayloadEditor =============================
-   Form (schema) ↔ Raw JSON, over one payload. Raw JSON is always available so
-   the escape hatch is never removed; when no schema exists it is the only mode. */
-export function PayloadEditor({ schema, initial, resetKey, onChange }: {
+   Form ↔ Advanced · raw JSON, over one payload (contract §8A.3). The FORM is always the default: the
+   curated SchemaForm when the type has a schema, otherwise the form inferred from the payload plus
+   `shape` (merged from the type's active records — see shapeOf). The raw-JSON textarea lives only on
+   the explicit, non-default Advanced tab, inside a data-raw-json-editor container. */
+export function PayloadEditor({ schema, initial, resetKey, onChange, shape }: {
   schema?: MasterSchema | null;
   initial: any;
   resetKey?: any;
   onChange: (payload: any, errors: Record<string, string>) => void;
+  /** Sibling payloads merged (shapeOf) — names the fields / columns a no-schema form offers. */
+  shape?: unknown;
 }) {
-  const [mode, setMode] = useState<"form" | "raw">(schema ? "form" : "raw");
+  const [mode, setMode] = useState<"form" | "raw">("form");
   const [payload, setPayload] = useState<any>(initial ?? {});
-  const [rawText, setRawText] = useState<string>(() => JSON.stringify(initial ?? {}, null, 2));
-  const [rawError, setRawError] = useState<string>("");
+  const [rawValid, setRawValid] = useState(true);
   const [formResetKey, setFormResetKey] = useState(0);
   const [showErrors, setShowErrors] = useState(false);
 
@@ -720,99 +881,172 @@ export function PayloadEditor({ schema, initial, resetKey, onChange }: {
     if (first.current) { first.current = false; return; }
     const base = initial ?? {};
     setPayload(base);
-    setRawText(JSON.stringify(base, null, 2));
-    setRawError("");
+    setRawValid(true);
     setShowErrors(false);
-    setMode(schema ? "form" : "raw");
+    setMode("form");
     setFormResetKey((k) => k + 1);
     onChangeRef.current(base, {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetKey]);
 
+  // The raw tab reports every parse; leaving it carries the last good payload back into the form.
   function toForm() {
-    // parse the raw buffer into the form so edits carry across
-    try {
-      const p = JSON.parse(rawText);
-      setPayload(p);
-      setRawError("");
-      onChangeRef.current(p, {});
-    } catch { /* keep last good payload */ }
+    if (!rawValid) onChangeRef.current(payload, {});
+    setRawValid(true);
     setFormResetKey((k) => k + 1);
     setMode("form");
-  }
-  function toRaw() {
-    setRawText(JSON.stringify(payload ?? {}, null, 2));
-    setMode("raw");
   }
 
   return (
     <div>
-      <div className="btnrow" style={{ marginBottom: 8, gap: 6 }}>
-        {schema && (
-          <>
-            <button className={`btn ${mode === "form" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-              onClick={() => (mode === "form" ? undefined : toForm())}>Form</button>
-            <button className={`btn ${mode === "raw" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-              onClick={() => (mode === "raw" ? undefined : toRaw())}>Raw JSON</button>
-            <span className="muted" style={{ fontSize: 11 }}>
-              {mode === "form" ? "schema-guided" : "escape hatch — hand-edit"}
-            </span>
-          </>
-        )}
-        {!schema && <Badge>no schema — raw JSON</Badge>}
+      <div className="row mb-8 gap-6">
+        <Tabs active={mode} onChange={(k) => (k === mode ? undefined : k === "form" ? toForm() : setMode("raw"))}
+          tabs={[{ key: "form", label: "Form" }, { key: "raw", label: ADVANCED_RAW_TAB }]} />
+        <span className="muted small">
+          {mode === "raw" ? "hand-edit the full payload"
+            : schema ? "schema-guided" : "fields inferred from the active records"}
+        </span>
       </div>
 
-      {mode === "form" && schema ? (
-        <div onBlur={() => setShowErrors(true)}>
-          <SchemaForm schema={schema} initial={payload} resetKey={formResetKey} showErrors={showErrors}
+      {mode === "form" ? (
+        schema ? (
+          <div onBlur={() => setShowErrors(true)}>
+            <SchemaForm schema={schema} initial={payload} resetKey={formResetKey} showErrors={showErrors}
+              onChange={(p, errs) => { setPayload(p); onChangeRef.current(p, errs); }} />
+          </div>
+        ) : (
+          <InferredForm initial={payload} shape={shape} resetKey={formResetKey}
             onChange={(p, errs) => { setPayload(p); onChangeRef.current(p, errs); }} />
-        </div>
+        )
       ) : (
-        <Field label="Payload (JSON)" error={rawError || undefined}>
-          <textarea rows={12} value={rawText}
-            style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }}
-            onChange={(e) => {
-              setRawText(e.target.value);
-              try {
-                const p = JSON.parse(e.target.value);
-                setPayload(p); setRawError("");
-                onChangeRef.current(p, {});
-              } catch (err: any) {
-                setRawError("Invalid JSON: " + err.message);
-                onChangeRef.current(payload, { _raw: "Invalid JSON" });
-              }
-            }} />
-        </Field>
+        <RawJsonEditor initial={payload} editorId="payload"
+          onChange={(p, errs) => {
+            const ok = !errs._raw;
+            setRawValid(ok);
+            if (ok) setPayload(p);
+            onChangeRef.current(p, errs);
+          }} />
       )}
     </div>
   );
 }
 
-/* ================================ JsonDiff ================================ */
+/* ================================ JsonDiff ================================
+   A LEAF-PATH diff for the diff-on-submit gate (contract §8A — never a JSON cell): nested objects are
+   flattened to their leaves; an array of objects is matched item by item on its id / code / key / name /
+   field (else by position); an array of scalars is compared as a set (added / removed chips, a pure
+   re-order is its own CHANGED). One row per path, labelled with humanised segments joined by " · " —
+   the technical path rides in the row's title. Before / after render through ValueView. */
 
-type DiffRow = { key: string; status: "added" | "removed" | "changed" | "same"; before?: any; after?: any };
+type DiffStatus = "added" | "removed" | "changed" | "same";
+type DiffRow = {
+  id: string; path: string; status: DiffStatus; before?: unknown; after?: unknown;
+  /** Scalar-set rows: the members only in `after` / only in `before`, and whether only the order moved. */
+  added?: unknown[]; removed?: unknown[]; reordered?: boolean;
+};
 
-function diffRows(before: any, after: any): DiffRow[] {
-  const b = before && typeof before === "object" ? before : {};
-  const a = after && typeof after === "object" ? after : {};
-  const keys = Array.from(new Set([...Object.keys(b), ...Object.keys(a)])).sort();
-  return keys.map((key) => {
-    const inB = key in b, inA = key in a;
-    const bs = JSON.stringify(b[key]);
-    const as = JSON.stringify(a[key]);
-    let status: DiffRow["status"] = "same";
-    if (inB && !inA) status = "removed";
-    else if (!inB && inA) status = "added";
-    else if (bs !== as) status = "changed";
-    return { key, status, before: b[key], after: a[key] };
-  });
+const isObj = (v: unknown): v is Record<string, unknown> => v != null && typeof v === "object" && !Array.isArray(v);
+const isScalar = (v: unknown) => v == null || typeof v !== "object";
+const ITEM_KEYS = ["id", "code", "key", "name", "field"];
+
+/** The identity field shared by every item on BOTH sides (scalar, unique within each side), or null. */
+function itemKeyField(before: unknown[], after: unknown[]): string | null {
+  const all = [...before, ...after];
+  if (!all.length || !all.every(isObj)) return null;
+  for (const k of ITEM_KEYS) {
+    const ok = [before, after].every((side) => {
+      const vals = side.map((x) => (x as Record<string, unknown>)[k]);
+      return vals.every((v) => v != null && v !== "" && typeof v !== "object") && new Set(vals.map(String)).size === vals.length;
+    });
+    if (ok) return k;
+  }
+  return null;
 }
 
-function cell(v: any): string {
-  if (v === undefined) return "—";
-  if (v === null) return "null";
-  if (typeof v === "object") return JSON.stringify(v);
-  return String(v);
+function diffRows(before: unknown, after: unknown): DiffRow[] {
+  const out: DiffRow[] = [];
+  const walk = (b: unknown, a: unknown, id: string, label: string[]) => {
+    if (b === undefined && a === undefined) return;
+    const push = (row: Omit<DiffRow, "id" | "path">) =>
+      out.push({ id: id || "(payload)", path: label.join(" · ") || "Payload", ...row });
+    const oneSided: DiffStatus | null = b === undefined ? "added" : a === undefined ? "removed" : null;
+    if (isObj(b) || isObj(a)) {
+      if ((isObj(b) || b === undefined) && (isObj(a) || a === undefined)) {
+        const bo = (b ?? {}) as Record<string, unknown>, ao = (a ?? {}) as Record<string, unknown>;
+        const keys = [...Object.keys(bo), ...Object.keys(ao).filter((k) => !(k in bo))];
+        if (!keys.length) { push({ status: oneSided ?? "same", before: b, after: a }); return; }
+        for (const k of keys) walk(bo[k], ao[k], id ? `${id}.${k}` : k, [...label, humanizeKey(k)]);
+        return;
+      }
+      push({ status: "changed", before: b, after: a });   // the shape changed (object <-> list / value)
+      return;
+    }
+    if (Array.isArray(b) || Array.isArray(a)) {
+      if ((Array.isArray(b) || b === undefined) && (Array.isArray(a) || a === undefined)) {
+        const bl = (b ?? []) as unknown[], al = (a ?? []) as unknown[];
+        if ([...bl, ...al].every(isScalar)) {
+          const tag = (x: unknown) => `${typeof x}:${String(x)}`;
+          const minus = (xs: unknown[], ys: unknown[]) => {
+            const left = new Map<string, number>();
+            for (const y of ys) left.set(tag(y), (left.get(tag(y)) ?? 0) + 1);
+            return xs.filter((x) => {
+              const n = left.get(tag(x)) ?? 0;
+              if (n > 0) { left.set(tag(x), n - 1); return false; }
+              return true;
+            });
+          };
+          const added = minus(al, bl), removed = minus(bl, al);
+          const reordered = !added.length && !removed.length && bl.some((x, i) => tag(x) !== tag(al[i]));
+          push({
+            status: oneSided ?? (added.length || removed.length || reordered ? "changed" : "same"),
+            before: b, after: a, added, removed, reordered,
+          });
+          return;
+        }
+        const kf = itemKeyField(bl, al);
+        if (kf) {
+          const bm = new Map(bl.map((x) => [String((x as Record<string, unknown>)[kf]), x] as const));
+          const am = new Map(al.map((x) => [String((x as Record<string, unknown>)[kf]), x] as const));
+          for (const ident of [...bm.keys(), ...[...am.keys()].filter((k) => !bm.has(k))]) {
+            walk(bm.get(ident), am.get(ident), `${id}[${kf}=${ident}]`, [...label, ident]);
+          }
+          return;
+        }
+        const n = Math.max(bl.length, al.length);
+        if (n === 0) { push({ status: oneSided ?? "same", before: b, after: a }); return; }
+        for (let i = 0; i < n; i++) {
+          walk(i < bl.length ? bl[i] : undefined, i < al.length ? al[i] : undefined, `${id}[${i}]`, [...label, `#${i + 1}`]);
+        }
+        return;
+      }
+      push({ status: "changed", before: b, after: a });
+      return;
+    }
+    push({ status: oneSided ?? (b === a ? "same" : "changed"), before: b, after: a });
+  };
+  // No active version (null) diffs as "everything added", as before.
+  walk(before == null ? undefined : before, after == null ? undefined : after, "", []);
+  return out;
+}
+
+function DiffValue({ v }: { v: unknown }) {
+  return v === undefined ? <span className="muted">—</span> : <ValueView value={v} compact />;
+}
+
+function DiffAfter({ r }: { r: DiffRow }) {
+  const moved = (r.added?.length ?? 0) + (r.removed?.length ?? 0) > 0;
+  return (
+    <div className="vv-diff-after">
+      <DiffValue v={r.after} />
+      {r.status === "changed" && (moved || r.reordered) && (
+        <span className="vv-chips">
+          {(r.added ?? []).map((x, i) => <StatusChip key={`a${i}`} status="ADDED" label={`+ ${formatScalar(x)}`} />)}
+          {(r.removed ?? []).map((x, i) => <StatusChip key={`r${i}`} status="REMOVED" label={`− ${formatScalar(x)}`} />)}
+          {r.reordered && <span className="muted small">Same items, new order</span>}
+        </span>
+      )}
+    </div>
+  );
 }
 
 export function JsonDiff({ before, after }: { before: any; after: any }) {
@@ -820,53 +1054,43 @@ export function JsonDiff({ before, after }: { before: any; after: any }) {
   const rows = useMemo(() => diffRows(before, after), [before, after]);
   const changed = rows.filter((r) => r.status !== "same");
   const shown = showAll ? rows : changed;
-  const tone: Record<DiffRow["status"], string> = {
-    added: "ok", removed: "bad", changed: "warn", same: "",
-  };
   return (
     <div>
-      <div className="flexbetween" style={{ marginBottom: 6 }}>
-        <span className="muted" style={{ fontSize: 12 }}>
+      <div className="flexbetween mb-8">
+        <span className="muted small">
           {changed.length === 0 ? "No changes vs the active version." : `${changed.length} field(s) changed`}
         </span>
-        <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-          onClick={() => setShowAll((s) => !s)}>{showAll ? "Only changes" : "Show all fields"}</button>
+        <Button kind="subtle" size="sm" onClick={() => setShowAll((s) => !s)}>{showAll ? "Only changes" : "Show all fields"}</Button>
       </div>
       {shown.length > 0 && (
-        <div className="table-scroll">
-          <table>
-            <thead><tr><th>Field</th><th>Change</th><th>Before</th><th>After</th></tr></thead>
-            <tbody>
-              {shown.map((r) => (
-                <tr key={r.key}>
-                  <td className="mono">{r.key}</td>
-                  <td><Badge kind={tone[r.status]}>{r.status.toUpperCase()}</Badge></td>
-                  <td className="mono cfg-cell">{cell(r.before)}</td>
-                  <td className="mono cfg-cell">{cell(r.after)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable<DiffRow> id="cfg-json-diff" minimal={shown.length <= 12} rows={shown} rowKey={(r) => r.id}
+          initialPageSize={25}
+          columns={[
+            { key: "path", header: "Field", render: (r) => <span title={r.id}>{r.path}</span> },
+            // added → ok, removed → bad, changed → warn (statusTone); an unchanged field is neutral
+            { key: "status", header: "Change", render: (r) => <StatusChip status={r.status === "same" ? "UNCHANGED" : r.status.toUpperCase()} /> },
+            { key: "before", header: "Before", sortable: false, value: (r) => plainText(r.before, { full: true }), render: (r) => <DiffValue v={r.before} /> },
+            { key: "after", header: "After", sortable: false, value: (r) => plainText(r.after, { full: true }), render: (r) => <DiffAfter r={r} /> },
+          ]} />
       )}
     </div>
   );
 }
 
 /* =============================== PayloadView ==============================
-   Full, collapsible, pretty-printed payload (replaces the truncated preview). */
+   A full, collapsible payload rendered for a human through ValueView (labels, chips, nested sections,
+   small tables) — never pretty-printed JSON (contract §8A). */
 export function PayloadView({ payload, defaultOpen = false }: { payload: any; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
   if (!payload || typeof payload !== "object") return <span className="muted">—</span>;
   const keys = Object.keys(payload);
   return (
     <div>
-      <button className="btn subtle" style={{ fontSize: 11, padding: "2px 8px" }}
-        onClick={() => setOpen((o) => !o)}>
+      <Button kind="subtle" size="sm" onClick={() => setOpen((o) => !o)}>
         {open ? "▾" : "▸"} {keys.length} field{keys.length === 1 ? "" : "s"}
-      </button>
+      </Button>
       {open && (
-        <pre className="trace" style={{ marginTop: 6, maxHeight: 260 }}>{JSON.stringify(payload, null, 2)}</pre>
+        <div className="vv-panel mt-8"><ValueView value={payload} /></div>
       )}
     </div>
   );
@@ -884,61 +1108,6 @@ export function RationaleBox({ value, onChange, show, required = true, label = "
       <textarea rows={2} value={value} onChange={(e) => onChange(e.target.value)}
         placeholder="Why is this change being made?" />
     </Field>
-  );
-}
-
-/* ============================ search + pagination ========================= */
-export function useSearchPaginate<T>(rows: T[], textOf: (row: T) => string, pageSize = 10) {
-  const [query, setQuery] = useState("");
-  const [page, setPage] = useState(0);
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter((r) => textOf(r).toLowerCase().includes(q));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, query]);
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const safePage = Math.min(page, pageCount - 1);
-  useEffect(() => { if (page !== safePage) setPage(safePage); }, [page, safePage]);
-  const start = safePage * pageSize;
-  const pageRows = filtered.slice(start, start + pageSize);
-  return {
-    query, setQuery: (q: string) => { setQuery(q); setPage(0); },
-    page: safePage, setPage, pageCount,
-    total: rows.length, filteredTotal: filtered.length,
-    pageRows, start,
-  };
-}
-
-export function PagerBar({ page, pageCount, setPage, start, shown, filteredTotal, total }: {
-  page: number; pageCount: number; setPage: (n: number) => void;
-  start: number; shown: number; filteredTotal: number; total: number;
-}) {
-  if (total === 0) return null;
-  return (
-    <div className="table-more">
-      <span>
-        {filteredTotal === 0 ? "0 matches"
-          : `${start + 1}–${start + shown} of ${filteredTotal}`}
-        {filteredTotal !== total && ` (filtered from ${total})`}
-      </span>
-      {pageCount > 1 && (
-        <div className="btnrow" style={{ gap: 6 }}>
-          <button disabled={page <= 0} onClick={() => setPage(page - 1)}>‹ Prev</button>
-          <span className="mono" style={{ fontSize: 11.5 }}>{page + 1}/{pageCount}</span>
-          <button disabled={page >= pageCount - 1} onClick={() => setPage(page + 1)}>Next ›</button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function SearchBox({ value, onChange, placeholder = "Search…" }: {
-  value: string; onChange: (v: string) => void; placeholder?: string;
-}) {
-  return (
-    <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
-      style={{ maxWidth: 280 }} />
   );
 }
 
@@ -1026,8 +1195,8 @@ export function BulkUpload({ type, actor, notify, onDone }: {
   const [results, setResults] = useState<RowResult[] | null>(null);
   const [busy, setBusy] = useState(false);
 
-  function onFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+  function onFile(files: File[]) {
+    const file = files[0];
     if (!file) return;
     const isJson = file.name.toLowerCase().endsWith(".json");
     setMode(isJson ? "json" : "csv");
@@ -1067,66 +1236,82 @@ export function BulkUpload({ type, actor, notify, onDone }: {
     if (ok > 0) onDone();
   }
 
+  // The sample is example text for the paste box only (placeholder + an explicit "Load sample"); it is
+  // never submitted unless the human loads it, reads the preview and submits it themselves.
   const csvSample = `recordKey,jurisdiction,criticality,enabled\nCHEQUE_RETURNS,,HIGH,true\nGST_MISMATCH,IN-RBI,MEDIUM,true`;
   const jsonSample = `[\n  { "recordKey": "CHEQUE_RETURNS", "payload": { "enabled": true, "criticality": "HIGH" } }\n]`;
+  const indexed = rows.map((r, i) => ({ ...r, _i: i }));
+  const payloadKeys = useMemo(() => {
+    const ks: string[] = [];
+    for (const r of rows) if (isObj(r.payload)) for (const k of Object.keys(r.payload)) if (!ks.includes(k)) ks.push(k);
+    return ks;
+  }, [rows]);
+  const oddPayload = rows.some((r) => r.payload != null && !isObj(r.payload));
 
   return (
     <div>
-      <div className="btnrow" style={{ marginBottom: 8, gap: 6 }}>
-        <button className={`btn ${mode === "csv" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-          onClick={() => setMode("csv")}>CSV</button>
-        <button className={`btn ${mode === "json" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-          onClick={() => setMode("json")}>JSON</button>
-        <label className="btn subtle" style={{ fontSize: 11, cursor: "pointer" }}>
-          Choose file…
-          <input type="file" accept=".csv,.json,text/csv,application/json" style={{ display: "none" }} onChange={onFile} />
-        </label>
-        <button className="btn subtle" style={{ fontSize: 11 }}
+      <div className="row mb-8 gap-6">
+        <Tabs active={mode} onChange={(k) => setMode(k as "csv" | "json")}
+          tabs={[{ key: "csv", label: "CSV" }, { key: "json", label: "JSON" }]} />
+        <MultiFileInput multiple={false} accept=".csv,.json,text/csv,application/json"
+          buttonLabel="Choose file…" ariaLabel="Bulk upload file" onChange={onFile} />
+        <Button kind="subtle" size="sm"
           onClick={() => { setText(mode === "csv" ? csvSample : jsonSample); setRows([]); setResults(null); }}>
           Load sample
-        </button>
+        </Button>
       </div>
 
       <Field label={mode === "csv" ? "Paste CSV (header row + rows; a recordKey column is required, other columns become payload keys)"
         : "Paste JSON (array of { recordKey, payload, jurisdiction?, comment? })"}
         error={parseError || undefined}>
-        <textarea rows={7} value={text} onChange={(e) => setText(e.target.value)}
-          placeholder={mode === "csv" ? csvSample : jsonSample}
-          style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }} />
+        {/* The JSON paste box is the explicit, non-default raw-JSON input of this admin editor (§8A). */}
+        <div data-raw-json-editor={mode === "json" ? "bulk-upload" : undefined}>
+          <textarea rows={7} className="mono small" value={text} onChange={(e) => setText(e.target.value)}
+            placeholder={mode === "csv" ? csvSample : jsonSample} />
+        </div>
       </Field>
 
       <div className="btnrow">
         <Button kind="ghost" onClick={preview}>Parse &amp; preview</Button>
-        <Button kind="primary" busy={busy} disabled={!canSubmit}
+        <Button busy={busy} disabled={!canSubmit}
           onClick={submitAll}>Submit {rows.length || ""} row(s) for approval</Button>
-        {invalidRows.length > 0 && <Badge kind="bad">{invalidRows.length} row(s) missing recordKey</Badge>}
+        {invalidRows.length > 0 && <StatusChip status="BLOCKED" label={`${invalidRows.length} ROW(S) MISSING RECORDKEY`} />}
       </div>
 
       {rows.length > 0 && (
-        <div className="table-scroll" style={{ marginTop: 10 }}>
-          <table>
-            <thead><tr><th>#</th><th>Record key</th><th>Juris.</th><th>Payload</th><th>Rationale</th>{results && <th>Result</th>}</tr></thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <tr key={i}>
-                  <td className="mono">{i + 1}</td>
-                  <td className="mono">{r.recordKey || <Badge kind="bad">missing</Badge>}</td>
-                  <td className="mono"><small>{r.jurisdiction || "—"}</small></td>
-                  <td><PayloadView payload={r.payload} /></td>
-                  <td><small className="muted">{r.comment || "—"}</small></td>
-                  {results && (
-                    <td>
-                      {results[i]
-                        ? (results[i].ok
-                          ? <Badge kind="ok">#{results[i].id} {results[i].status}</Badge>
-                          : <Badge kind="bad" >{results[i].error}</Badge>)
-                        : "—"}
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="mt-12">
+          <DataTable<BulkRow & { _i: number }> id="cfg-bulk-preview" rows={indexed} rowKey={(r) => String(r._i)}
+            initialPageSize={10}
+            columns={[
+              { key: "_i", header: "#", align: "right", value: (r) => r._i + 1, render: (r) => <span className="mono">{r._i + 1}</span> },
+              { key: "recordKey", header: "Record key", nowrap: true,
+                render: (r) => r.recordKey ? <span className="ref">{r.recordKey}</span> : <StatusChip status="BLOCKED" label="MISSING" /> },
+              { key: "jurisdiction", header: "Juris.", render: (r) => <span className="mono small">{r.jurisdiction || "—"}</span> },
+              // One column per payload key, each value through ValueView (contract §8A — no JSON cell);
+              // the raw key is the header's title. A payload that is not an object keeps one column.
+              ...payloadKeys.map((k) => ({
+                key: `payload.${k}`, header: humanizeKey(k), title: `payload.${k}`, sortable: false,
+                value: (r: BulkRow & { _i: number }) => plainText(r.payload?.[k], { full: true }),
+                render: (r: BulkRow & { _i: number }) => <ValueView value={r.payload?.[k]} compact />,
+              })),
+              ...(oddPayload ? [{
+                key: "payload", header: "Payload", sortable: false,
+                value: (r: BulkRow & { _i: number }) => plainText(r.payload, { full: true }),
+                render: (r: BulkRow & { _i: number }) => (isObj(r.payload) ? <span className="muted">—</span> : <ValueView value={r.payload} compact />),
+              }] : []),
+              { key: "comment", header: "Rationale", render: (r) => <span className="muted small">{r.comment || "—"}</span> },
+              ...(results ? [{
+                key: "result", header: "Result", sortable: false,
+                value: (r: BulkRow & { _i: number }) => (results[r._i]?.ok ? "ok" : results[r._i]?.error ?? ""),
+                render: (r: BulkRow & { _i: number }) => {
+                  const res = results[r._i];
+                  if (!res) return "—";
+                  return res.ok
+                    ? <StatusChip status={res.status ?? "SUBMITTED"} label={`#${res.id} ${(res.status ?? "SUBMITTED").replace(/_/g, " ")}`} />
+                    : <StatusChip status="FAILED" label={res.error} title={res.error} />;
+                },
+              }] : []),
+            ]} />
         </div>
       )}
     </div>

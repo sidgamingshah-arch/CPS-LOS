@@ -1,0 +1,10 @@
+package com.helix.decision.repo;
+
+import com.helix.decision.entity.DecisionMemoryAnswer;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.List;
+
+public interface DecisionMemoryAnswerRepository extends JpaRepository<DecisionMemoryAnswer, Long> {
+    List<DecisionMemoryAnswer> findTop50ByAskedByOrderByIdDesc(String askedBy);
+}

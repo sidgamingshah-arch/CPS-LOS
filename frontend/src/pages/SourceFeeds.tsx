@@ -1,32 +1,24 @@
-import { useState } from "react";
-import { counterparty, sourceFeeds, fmt } from "../api";
-import { useApp } from "../app-context";
-import {
-  AiBadge, Badge, Button, Card, type Col, DataTable, DeterministicBadge, EmptyState, Field,
-  GovFlow, HumanBadge, Select, Stat, Toast, Unchanged, useAsync,
-} from "../ui";
-
 /**
- * Source Feeds — auto-populate the borrower profile from external source systems, land source
- * documents in the governed DMS, and review news / adverse-media signals.
+ * Source Feeds — auto-populate the counterparty profile from external source systems, land source
+ * documents in the governed DMS, and review news / adverse-media signals (contract §2.3: a
+ * counterparty-scoped screen; lanes source · det · human).
  *
  * Every feed rides the canonical ingestion contract (Envelope → validate/map → idempotency guard)
- * and is SIMULATED by default, so the whole screen is demoable with no external system.
- *
- * The governance is the screen: an ingested value is ADVISORY with per-field provenance and is
- * NOT the borrower profile until a named human accepts it. The authoritative profile completeness
- * is shown beside the pending queue with an UNCHANGED tag precisely so the "an ingest moved
- * nothing" claim is visible, not just asserted in a test. A news signal is advisory too — it
- * raises an item for review and can never create, clear or reopen a screening hit.
+ * and is SIMULATED by default. An ingested value is admitted DATA with per-field provenance — not a
+ * model's output — and it is NOT the profile until a named human accepts it. The profile
+ * completeness of record is shown beside the pending queue as UNCHANGED, so "an ingest moved
+ * nothing" is visible. A news signal is advisory: it can never create, clear or reopen a screening
+ * hit.
  */
-
-const DOC_TYPES = [
-  "CERTIFICATE_OF_INCORPORATION",
-  "GST_RETURN",
-  "BUREAU_REPORT",
-  "SHAREHOLDING_PATTERN",
-  "AUDITED_FINANCIALS",
-];
+import { useState } from "react";
+import { counterparty, fmt, sourceFeeds } from "../api";
+import { useApp } from "../app-context";
+import {
+  AsyncState, Button, Card, CodeSelect, type Col, DataTable, EmptyState, Field, Fold, GovFlow, GovSplit,
+  HumanBadge, NavLink, Notice, PageHeader, RefusalNotice, RequireCounterparty, SourceBadge, Stat, StatGrid,
+  StatusChip, Tabs, useAction, useAsync,
+} from "../ui";
+import { sizeLabel } from "./onboarding-shared";
 
 const NEWS_DISPOSITIONS = [
   { code: "NOTED", label: "Note it" },
@@ -34,152 +26,174 @@ const NEWS_DISPOSITIONS = [
   { code: "REFERRED_TO_COMPLIANCE", label: "Refer to compliance" },
 ];
 
-function fieldTone(status?: string): string {
-  if (status === "ACCEPTED") return "ok";
-  if (status === "REJECTED") return "bad";
-  if (status === "SUPERSEDED") return "";
-  return "warn";
-}
-
-function newsTone(status?: string): string {
-  if (status === "NOT_RELEVANT") return "";
-  if (status === "REFERRED_TO_COMPLIANCE") return "bad";
-  if (status === "NOTED") return "ok";
-  return "warn";
-}
-
-function categoryTone(category?: string): string {
-  if (category === "GENERAL") return "";
-  if (category === "CREDIT_EVENT" || category === "ADVERSE_MEDIA") return "bad";
-  return "warn";
-}
-
 export default function SourceFeeds() {
+  return (
+    <div className="grid">
+      <PageHeader lanes={["human", "det", "source"]} context="counterparty" />
+      <RequireCounterparty sub="Choose the counterparty whose profile you want to auto-populate from source systems.">
+        {(cpRef, cp) => <SourceFeedsBody key={cpRef} cpId={Number(cp.id)} cpRef={String(cp.reference ?? cpRef)} />}
+      </RequireCounterparty>
+    </div>
+  );
+}
+
+function SourceFeedsBody({ cpId, cpRef }: { cpId: number; cpRef: string }) {
   const { actor } = useApp();
-  const cps = useAsync<any[]>(() => counterparty.list(), []);
-  const [id, setId] = useState<string>("");
-  const [docType, setDocType] = useState(DOC_TYPES[0]);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
-  const [showClosed, setShowClosed] = useState(false);
+  const { run, busy, refusal } = useAction();
+  const [docKind, setDocKind] = useState("");
+  const [fieldView, setFieldView] = useState("pending");
+  // A fetch / pull opens its list, so the person sees what landed.
+  const [docsOpen, setDocsOpen] = useState(false);
+  const [newsOpen, setNewsOpen] = useState(false);
 
-  const cpId = id ? Number(id) : 0;
+  const profile = useAsync<any>(() => counterparty.profile(cpId), [cpId]);
+  const fields = useAsync<any[]>(() => sourceFeeds.fields(cpId, true), [cpId]);
+  const docs = useAsync<any[]>(() => sourceFeeds.sourceDocuments(cpId), [cpId]);
+  const news = useAsync<any[]>(() => sourceFeeds.news(cpId, true), [cpId]);
 
-  const profile = useAsync<any>(async () => (cpId ? counterparty.profile(cpId) : null), [cpId]);
-  const fields = useAsync<any[]>(async () => (cpId ? sourceFeeds.fields(cpId, true) : []), [cpId]);
-  const docs = useAsync<any[]>(async () => (cpId ? sourceFeeds.sourceDocuments(cpId) : []), [cpId]);
-  const news = useAsync<any[]>(async () => (cpId ? sourceFeeds.news(cpId, true) : []), [cpId]);
-
-  const fieldRows = (fields.data ?? []).filter((f: any) => showClosed || f.status === "PENDING");
+  const allFields = fields.data ?? [];
+  const fieldRows = fieldView === "pending" ? allFields.filter((f: any) => f.status === "PENDING") : allFields;
+  const pendingCount = allFields.filter((f: any) => f.status === "PENDING").length;
   const newsRows = news.data ?? [];
-  const docRows = docs.data ?? [];
-  const completeness = profile.data?.completeness;
-  const pendingCount = (fields.data ?? []).filter((f: any) => f.status === "PENDING").length;
   const pendingNews = newsRows.filter((n: any) => n.reviewStatus === "PENDING_REVIEW").length;
+  const completeness = profile.data?.completeness;
 
-  // `key` drives the per-control busy state (it must match the button's own `busy === …` test);
-  // `label` is only the human-readable text for the toast.
-  const act = async (key: string, label: string, fn: () => Promise<any>, after: Array<() => void>) => {
-    setBusy(key);
-    try {
-      const out = await fn();
-      const msg = Array.isArray(out?.results)
-        ? `${label} — ${out.pendingFields} advisory field(s) pending, ${out.profileFieldsWritten} profile field(s) written`
-        : `${label} — ${out?.message ?? "done"}`;
-      setToast({ text: msg });
-      after.forEach((r) => r());
-    } catch (e: any) {
-      setToast({ text: e.message, err: true });
-    } finally {
-      setBusy(null);
-    }
-  };
+  const ingestMsg = (label: string) => (out: any) => (Array.isArray(out?.results)
+    ? `${label} — ${out.pendingFields ?? 0} sourced field(s) pending, ${out.profileFieldsWritten ?? 0} profile field(s) written`
+    : `${label} — ${out?.message ?? "done"}`);
+  const ingest = (label: string, fn: () => Promise<any>, reload: () => void) =>
+    run(fn, { success: ingestMsg(label), reload });
+  const reloadFields = () => { fields.reload(); profile.reload(); };
+
+  const accept = (f: any) => run((input) => sourceFeeds.acceptField(f.id, (input?.note as string)?.trim() || undefined, actor), {
+    confirm: {
+      title: `Accept ${f.fieldKey}?`,
+      body: `Writes "${f.suggestedValue ?? ""}" onto the counterparty profile under your name — the only authoritative write on this screen.`,
+      confirmLabel: "Accept",
+      fields: [{ name: "note", label: "Note (optional)", kind: "textarea" }],
+    },
+    success: `Accepted ${f.fieldKey}`,
+    reload: reloadFields,
+  });
+  const reject = (f: any) => run((input) => sourceFeeds.rejectField(f.id, String(input?.reason ?? "").trim(), actor), {
+    confirm: {
+      title: `Reject ${f.fieldKey}?`,
+      body: "Nothing is written to the profile; the sourced value stays in the register as rejected.",
+      confirmLabel: "Reject", tone: "danger",
+      fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }],
+    },
+    success: `Rejected ${f.fieldKey}`,
+    reload: fields.reload,
+  });
+  const disposition = (n: any, d: { code: string; label: string }) => run(
+    (input) => sourceFeeds.reviewNews(n.id, d.code, (input?.note as string)?.trim() || undefined, actor), {
+      confirm: {
+        title: `${d.label}: "${n.headline}"?`,
+        body: d.code === "REFERRED_TO_COMPLIANCE"
+          ? "A referral note only. If a screening hit is warranted, a named human raises it on the counterparty's Screening tab."
+          : "Records your disposition of this signal. No screening hit, rating or KYC state moves.",
+        confirmLabel: d.label,
+        fields: [{ name: "note", label: "Note (optional)", kind: "textarea" }],
+      },
+      success: `News signal #${n.id}: ${d.label.toLowerCase()}`,
+      reload: news.reload,
+    });
 
   const fieldCols: Col<any>[] = [
-    { key: "fieldKey", header: "Profile field", render: (f) => <span className="mono">{f.fieldKey}</span>, value: (f) => f.fieldKey ?? "" },
-    { key: "suggestedValue", header: "Sourced value", render: (f) => <b>{f.suggestedValue ?? "—"}</b>, value: (f) => f.suggestedValue ?? "" },
-    { key: "evidence", header: "Evidence", render: (f) => <span className="muted">{f.evidence ?? "—"}</span>, value: (f) => f.evidence ?? "" },
+    { key: "fieldKey", header: "Profile field", nowrap: true, render: (f) => <span className="ref">{f.fieldKey}</span> },
+    { key: "suggestedValue", header: "Sourced value", value: (f) => f.suggestedValue ?? "", render: (f) => <b>{f.suggestedValue ?? "—"}</b> },
+    { key: "evidence", header: "Evidence", value: (f) => f.evidence ?? "", render: (f) => <span className="small muted">{f.evidence ?? "—"}</span> },
     {
-      key: "sourceSystem", header: "Source", value: (f) => f.sourceSystem ?? "",
+      key: "sourceSystem", header: "Source", value: (f) => `${f.sourceSystem ?? ""} ${f.sourceVendor ?? ""}`,
       render: (f) => (
         <span>
-          <span className="mono">{f.sourceSystem}</span>
-          <br />
-          <span className="muted">{f.sourceVendor}{f.simulated ? " · simulated" : ""}</span>
+          <SourceBadge source={f.sourceSystem || "SOURCE SYSTEM"} simulated={!!f.simulated} />
+          {f.sourceVendor && <div className="small muted">{f.sourceVendor}</div>}
         </span>
       ),
     },
-    { key: "sourceReference", header: "Source ref", render: (f) => <span className="mono">{f.sourceReference ?? "—"}</span>, value: (f) => f.sourceReference ?? "" },
-    { key: "retrievedAt", header: "Retrieved", render: (f) => <span className="mono">{fmt.dateTime(f.retrievedAt)}</span>, value: (f) => f.retrievedAt ?? "" },
+    { key: "sourceReference", header: "Source ref", nowrap: true, value: (f) => f.sourceReference ?? "", render: (f) => <span className="ref">{f.sourceReference ?? "—"}</span> },
+    { key: "retrievedAt", header: "Retrieved", nowrap: true, value: (f) => f.retrievedAt ?? "", render: (f) => fmt.dateTime(f.retrievedAt) },
     {
       key: "status", header: "Status", value: (f) => f.status ?? "",
       render: (f) => (
         <span>
-          <Badge kind={fieldTone(f.status)}>{f.status}</Badge>
-          {f.reviewedBy && <span className="muted"> by {f.reviewedBy}</span>}
+          <StatusChip status={f.status} />
+          {f.reviewedBy && <div className="small muted">by {f.reviewedBy}</div>}
+          {f.status === "ACCEPTED" && (
+            <div><NavLink to="counterparties" opts={{ cp: cpRef, focus: "tab:profile" }}>On the profile</NavLink></div>
+          )}
         </span>
       ),
     },
     {
-      key: "act", header: "Human gate", value: () => "",
+      key: "act", header: "Human gate", sortable: false, filterable: false, csv: false,
       render: (f) => f.status !== "PENDING" ? <span className="muted">—</span> : (
-        <div className="btnrow">
-          <Button busy={busy === `accept-${f.id}`}
-            onClick={() => act(`accept-${f.id}`, `Accepted ${f.fieldKey}`,
-              () => sourceFeeds.acceptField(f.id, undefined, actor),
-              [fields.reload, profile.reload])}>Accept</Button>
-          <Button kind="ghost" busy={busy === `reject-${f.id}`}
-            onClick={() => act(`reject-${f.id}`, `Rejected ${f.fieldKey}`,
-              () => sourceFeeds.rejectField(f.id, undefined, actor),
-              [fields.reload])}>Reject</Button>
+        <div className="row gap-6">
+          <Button size="sm" busy={busy} onClick={() => accept(f)}>Accept</Button>
+          <Button size="sm" kind="ghost" busy={busy} onClick={() => reject(f)}>Reject</Button>
         </div>
       ),
     },
   ];
 
   const docCols: Col<any>[] = [
-    { key: "docType", header: "Doc type", render: (d) => <span className="mono">{d.docType}</span>, value: (d) => d.docType ?? "" },
-    { key: "filename", header: "Filename", render: (d) => d.filename, value: (d) => d.filename ?? "" },
-    { key: "storedDocumentId", header: "DMS id", render: (d) => <span className="mono">#{d.storedDocumentId}</span>, value: (d) => d.storedDocumentId ?? 0 },
-    { key: "sizeBytes", header: "Bytes", align: "right", render: (d) => d.sizeBytes, value: (d) => d.sizeBytes ?? 0 },
-    { key: "sha256", header: "SHA-256", render: (d) => <span className="mono">{String(d.sha256 ?? "").slice(0, 16)}…</span>, value: (d) => d.sha256 ?? "" },
+    { key: "docType", header: "Document kind", nowrap: true, render: (d) => <span className="ref">{d.docType}</span> },
+    { key: "filename", header: "Filename", render: (d) => d.filename ?? "—" },
+    { key: "storedDocumentId", header: "DMS id", nowrap: true, value: (d) => d.storedDocumentId ?? 0, render: (d) => <span className="ref">#{d.storedDocumentId}</span> },
+    { key: "sizeBytes", header: "Size", align: "right", nowrap: true, value: (d) => d.sizeBytes ?? 0, render: (d) => sizeLabel(d.sizeBytes) },
+    { key: "sha256", header: "SHA-256", nowrap: true, value: (d) => d.sha256 ?? "", render: (d) => <span className="ref" title={d.sha256}>{String(d.sha256 ?? "").slice(0, 16)}…</span> },
     {
-      key: "source", header: "Provenance", value: (d) => d.sourceVendor ?? "",
+      key: "source", header: "Provenance", value: (d) => `${d.sourceSystem ?? ""} ${d.sourceVendor ?? ""}`,
       render: (d) => (
         <span>
-          <span className="mono">{d.sourceSystem}</span>
-          <br />
-          <span className="muted">{d.sourceVendor}{d.simulated ? " · simulated" : ""}</span>
+          <SourceBadge source={d.sourceSystem || "SOURCE SYSTEM"} simulated={!!d.simulated} />
+          {d.sourceVendor && <div className="small muted">{d.sourceVendor}</div>}
         </span>
       ),
     },
-    { key: "retrievedAt", header: "Retrieved", render: (d) => <span className="mono">{fmt.dateTime(d.retrievedAt)}</span>, value: (d) => d.retrievedAt ?? "" },
+    { key: "retrievedAt", header: "Retrieved", nowrap: true, value: (d) => d.retrievedAt ?? "", render: (d) => fmt.dateTime(d.retrievedAt) },
   ];
 
   const newsCols: Col<any>[] = [
-    { key: "headline", header: "Headline", render: (n) => <b>{n.headline}</b>, value: (n) => n.headline ?? "" },
-    { key: "publisher", header: "Publisher", render: (n) => <span className="muted">{n.publisher ?? "—"}</span>, value: (n) => n.publisher ?? "" },
-    { key: "publishedOn", header: "Published", render: (n) => fmt.date(n.publishedOn), value: (n) => n.publishedOn ?? "" },
-    { key: "category", header: "Category", render: (n) => <Badge kind={categoryTone(n.category)}>{n.category}</Badge>, value: (n) => n.category ?? "" },
-    { key: "sentiment", header: "Sentiment", render: (n) => <span className="mono">{n.sentiment}</span>, value: (n) => n.sentiment ?? "" },
-    { key: "relevance", header: "Relevance", align: "right", render: (n) => (n.relevance ?? 0).toFixed(2), value: (n) => n.relevance ?? 0 },
+    {
+      key: "headline", header: "Headline", value: (n) => n.headline ?? "",
+      render: (n) => (
+        <span>
+          <b>{n.headline}</b>
+          {n.simulated && <div><SourceBadge source={n.publisher || "NEWS FEED"} simulated /></div>}
+        </span>
+      ),
+    },
+    { key: "publisher", header: "Publisher", render: (n) => <span className="muted">{n.publisher ?? "—"}</span> },
+    { key: "publishedOn", header: "Published", nowrap: true, value: (n) => n.publishedOn ?? "", render: (n) => fmt.date(n.publishedOn) },
+    {
+      key: "category", header: "Category", value: (n) => n.category ?? "",
+      // Context override (§5): a news category is not a workflow status; adverse categories read bad.
+      render: (n) => <StatusChip status={n.category} tone={/CREDIT_EVENT|ADVERSE_MEDIA/.test(String(n.category ?? "")) ? "bad" : "neutral"} />,
+    },
+    { key: "sentiment", header: "Sentiment", render: (n) => <span className="ref">{n.sentiment ?? "—"}</span> },
+    { key: "relevance", header: "Relevance", align: "right", value: (n) => n.relevance ?? 0, render: (n) => (n.relevance ?? 0).toFixed(2) },
     {
       key: "reviewStatus", header: "Review", value: (n) => n.reviewStatus ?? "",
       render: (n) => (
         <span>
-          <Badge kind={newsTone(n.reviewStatus)}>{n.reviewStatus}</Badge>
-          {n.reviewedBy && <span className="muted"> by {n.reviewedBy}</span>}
+          {/* Context override (§5): PENDING_REVIEW awaits a human (warn); a referral is open work (warn); NOTED is done (ok). */}
+          <StatusChip status={n.reviewStatus}
+            tone={n.reviewStatus === "NOTED" ? "ok" : n.reviewStatus === "PENDING_REVIEW" || n.reviewStatus === "REFERRED_TO_COMPLIANCE" ? "warn" : undefined} />
+          {n.reviewedBy && <div className="small muted">by {n.reviewedBy}</div>}
+          {n.reviewStatus === "REFERRED_TO_COMPLIANCE" && (
+            <div><NavLink to="counterparties" opts={{ cp: cpRef, focus: "tab:screening" }}>Screening</NavLink></div>
+          )}
         </span>
       ),
     },
     {
-      key: "act", header: "Human gate", value: () => "",
+      key: "act", header: "Human gate", sortable: false, filterable: false, csv: false,
       render: (n) => n.reviewStatus !== "PENDING_REVIEW" ? <span className="muted">—</span> : (
-        <div className="btnrow">
+        <div className="row gap-6">
           {NEWS_DISPOSITIONS.map((d) => (
-            <Button key={d.code} kind={d.code === "NOTED" ? "" : "ghost"} busy={busy === `news-${n.id}-${d.code}`}
-              onClick={() => act(`news-${n.id}-${d.code}`, `News signal #${n.id} ${d.code}`,
-                () => sourceFeeds.reviewNews(n.id, d.code, undefined, actor), [news.reload])}>
+            <Button key={d.code} size="sm" kind={d.code === "NOTED" ? undefined : "ghost"} busy={busy} onClick={() => disposition(n, d)}>
               {d.label}
             </Button>
           ))}
@@ -189,178 +203,132 @@ export default function SourceFeeds() {
   ];
 
   return (
-    <div className="stack">
-      <Toast msg={toast} onClose={() => setToast(null)} />
+    <>
+      {refusal && <RefusalNotice message={refusal} />}
 
       <Card
-        title="Source Feeds"
-        sub="Auto-populate the borrower profile from source systems, land source documents in the governed DMS, and review news / adverse-media signals. Every feed rides the canonical ingestion contract and is SIMULATED by default — no external system required."
-        right={<DeterministicBadge label="DETERMINISTIC FEEDS" />}
+        title="Auto-populate from source systems"
+        sub="Corporate registry, GST / tax registration and credit bureau — each over its own connector."
+        right={
+          <GovFlow lane="source" ai="SOURCE FEED PROPOSES" human="NAMED HUMAN DECIDES"
+            note="ACCEPT = AUTHORITATIVE WRITE — an ingest writes zero profile fields" />
+        }
       >
-        <GovFlow
-          ai="SOURCE FEED SUGGESTS · ADVISORY"
-          human="NAMED HUMAN ACCEPTS"
-          note="An ingested value carries per-field provenance and is never the authoritative profile value until accepted. An ingest writes zero profile fields."
-        />
-        <Field label="Counterparty">
-          <Select
-            value={id}
-            onChange={setId}
-            placeholder="— select counterparty —"
-            options={(cps.data ?? []).map((c: any) => ({
-              code: String(c.id),
-              label: `${c.reference} · ${c.legalName} · ${c.jurisdiction ?? "—"}`,
-            }))}
+        <div className="row">
+          <Button busy={busy} onClick={() => ingest("Auto-populate", () => sourceFeeds.run(cpId, actor), reloadFields)}>
+            Auto-populate (registry + tax + bureau)
+          </Button>
+          <Button kind="ghost" busy={busy} onClick={() => ingest("Registry pull", () => sourceFeeds.pullRegistry(cpId, actor), fields.reload)}>
+            Pull registry record
+          </Button>
+          <Button kind="ghost" busy={busy} onClick={() => ingest("GST / tax pull", () => sourceFeeds.pullGst(cpId, actor), fields.reload)}>
+            Pull GST / tax record
+          </Button>
+          <Button kind="ghost" busy={busy} onClick={() => ingest("Bureau derive", () => sourceFeeds.deriveBureau(cpId, actor), fields.reload)}>
+            Derive from bureau report
+          </Button>
+        </div>
+
+        <div className="mt-12">
+          <GovSplit
+            advisoryLane="source"
+            advisoryLabel="SOURCED · PENDING ACCEPT"
+            advisory={
+              <StatGrid>
+                <Stat label="Sourced fields pending" value={fields.data ? pendingCount : "—"} tone={pendingCount > 0 ? "warn" : undefined} />
+              </StatGrid>
+            }
+            authLabel="COUNTERPARTY PROFILE · OF RECORD"
+            authBadgeLabel="OF RECORD"
+            auth={
+              <AsyncState q={profile} what="the profile completeness">
+                {() => (
+                  <StatGrid>
+                    <Stat label="Profile complete" value={completeness ? `${completeness.overallPct}%` : "—"} />
+                    <Stat label="CDD sign-off" value={completeness ? (completeness.signOffBlocked ? "Blocked" : "Clear") : "—"}
+                      tone={completeness?.signOffBlocked ? "bad" : undefined} />
+                  </StatGrid>
+                )}
+              </AsyncState>
+            }
           />
-        </Field>
-        {cps.error && <div className="alert err">{cps.error}</div>}
+        </div>
+        {completeness?.blockingTabs?.length ? (
+          <div className="small mt-8">Outstanding mandatory tab(s): <b>{completeness.blockingTabs.join(", ")}</b>.</div>
+        ) : null}
+        <Fold label="Show how an ingest is governed">
+          <Notice kind="info">
+            An ingest never moves the profile figures of record — only Accept below does, and only for the field accepted. Fields a
+            source feed may never propose (identity, statutory identifiers, risk flags) are excluded by a closed whitelist, so the
+            completeness gate can never be satisfied entirely by an external system. Each connector carries its own idempotency
+            key: a replay of the same key is recognised and not applied twice.
+          </Notice>
+        </Fold>
       </Card>
 
-      {!cpId && (
-        <Card>
-          <EmptyState glyph="⇩" title="Select a counterparty"
-            sub="Pick the borrower whose profile you want to auto-populate from source systems." />
-        </Card>
-      )}
+      <Card
+        title="Sourced profile fields"
+        sub="Each row is one sourced value with its own provenance. Accept writes it onto the profile under your name; Reject writes nothing."
+        right={<HumanBadge label="NAMED HUMAN DECIDES" />}
+      >
+        <Fold label="Show the sourced fields" count={fields.data ? allFields.length : null} defaultOpen={pendingCount > 0 || !!fields.error}>
+          <Tabs active={fieldView} onChange={setFieldView}
+            tabs={[{ key: "pending", label: `Pending (${pendingCount})` }, { key: "all", label: `All (${allFields.length})` }]} />
+          <DataTable id="sf-sourced-fields" columns={fieldCols} rows={fieldRows} rowKey={(f: any) => String(f.id)}
+            loading={fields.loading} error={fields.error} initialPageSize={15}
+            empty={<EmptyState glyph="◇" title={fieldView === "pending" ? "Nothing pending" : "Nothing sourced yet"}
+              sub="Run an auto-populate above. Every sourced value lands here, pending your Accept." />} />
+        </Fold>
+      </Card>
 
-      {cpId > 0 && (
-        <Card
-          title="Auto-populate from source systems"
-          sub="Corporate registry + GST/tax registration + credit bureau, each over its own connector and its own idempotency key. A replay of the same key is recognised and not applied twice."
-          right={<AiBadge label="ADVISORY UNTIL ACCEPTED" />}
-        >
-          <div className="btnrow">
-            <Button busy={busy === "run"}
-              onClick={() => act("run", "Auto-populate", () => sourceFeeds.run(cpId, actor),
-                [fields.reload, profile.reload])}>
-              Auto-populate (registry + tax + bureau)
-            </Button>
-            <Button kind="ghost" busy={busy === "registry"}
-              onClick={() => act("registry", "Registry pull",
-                () => sourceFeeds.pullRegistry(cpId, actor), [fields.reload])}>
-              Registry pull
-            </Button>
-            <Button kind="ghost" busy={busy === "gst"}
-              onClick={() => act("gst", "GST / tax pull",
-                () => sourceFeeds.pullGst(cpId, actor), [fields.reload])}>
-              GST / tax pull
-            </Button>
-            <Button kind="ghost" busy={busy === "bureau"}
-              onClick={() => act("bureau", "Bureau derive",
-                () => sourceFeeds.deriveBureau(cpId, actor), [fields.reload])}>
-              Derive from bureau report
-            </Button>
-          </div>
+      <Card
+        title="Source documents → governed DMS"
+        sub="A document fetched from a source system lands in the same DMS lane as a human upload — same index, same store, same SHA-256 — with its provenance recorded. Evidence only: it moves no figure and satisfies no gate."
+      >
+        <div className="form-grid">
+          <Field label="Document kind">
+            <CodeSelect domain="DOC_KIND" value={docKind} onChange={setDocKind} placeholder="Select a document kind" ariaLabel="Document kind" />
+          </Field>
+        </div>
+        <div className="row">
+          <Button busy={busy} disabled={!docKind}
+            onClick={() => ingest("Document fetch", () => sourceFeeds.pullDocument(cpId, docKind, actor), () => { docs.reload(); setDocsOpen(true); })}>
+            Fetch from source system
+          </Button>
+          <span className="small muted">
+            Fetched documents also appear on the counterparty's{" "}
+            <NavLink to="counterparties" opts={{ cp: cpRef, focus: "tab:documents" }}>Documents tab</NavLink>.
+          </span>
+        </div>
+        <Fold label="Show the source documents" count={docs.data ? docs.data.length : null} forceOpen={docsOpen || !!docs.error}>
+          <DataTable id="sf-source-documents" columns={docCols} rows={docs.data ?? []} rowKey={(d: any) => String(d.id)}
+            loading={docs.loading} error={docs.error} initialPageSize={10}
+            empty={<EmptyState glyph="▤" title="No source documents yet"
+              sub="Fetch one above — it lands in the DMS with its provenance attached." />} />
+        </Fold>
+      </Card>
 
-          <div className="ih-stats" style={{ marginTop: 12 }}>
-            <Stat label="Advisory fields pending accept" value={pendingCount} />
-            <Stat label="Authoritative profile complete"
-              value={completeness ? `${completeness.overallPct}%` : "—"} />
-            <Stat label="CDD sign-off"
-              value={completeness ? (completeness.signOffBlocked ? "Blocked" : "Clear") : "—"} />
-          </div>
-          <div className="ih-note" style={{ marginTop: 10 }}>
-            The profile figures above are the AUTHORITATIVE ones. An ingest never moves them —{" "}
-            <Unchanged label="UNCHANGED BY INGEST" /> — only the Accept gate below does, and only for the
-            field accepted. Fields a source feed may never propose (identity, statutory identifiers,
-            risk flags) are excluded by a closed whitelist, so the completeness gate can never be
-            satisfied entirely by an external system.
-            {completeness?.blockingTabs?.length ? (
-              <> Outstanding mandatory tab(s): <b>{completeness.blockingTabs.join(", ")}</b>.</>
-            ) : null}
-          </div>
-        </Card>
-      )}
-
-      {cpId > 0 && (
-        <Card
-          title="Sourced profile fields"
-          sub="Each row is one advisory value with its own provenance — source system, vendor, source reference and retrieved-at. Accept writes it onto the borrower profile under your name; Reject writes nothing."
-          right={
-            <div className="btnrow">
-              <HumanBadge label="ACCEPT = AUTHORITATIVE WRITE" />
-              <Button kind="ghost" onClick={() => setShowClosed(!showClosed)}>
-                {showClosed ? "Hide closed" : "Show closed"}
-              </Button>
-            </div>
-          }
-        >
-          {fields.error && <div className="alert err">{fields.error}</div>}
-          <DataTable
-            id="sf-sourced-fields"
-            columns={fieldCols}
-            rows={fieldRows}
-            rowKey={(f) => String(f.id)}
-            initialPageSize={15}
-            empty={fields.loading
-              ? <div className="loading">Loading…</div>
-              : <EmptyState glyph="◇" title="Nothing sourced yet"
-                  sub="Run an auto-populate above. Every sourced value lands here as advisory, pending your accept." />}
-          />
-        </Card>
-      )}
-
-      {cpId > 0 && (
-        <Card
-          title="Source documents → governed DMS"
-          sub="A document fetched from a source system is stored in the SAME DMS lane as a human upload — same index, same backend, same SHA-256 — with its provenance recorded beside the obligor. Evidence only: it moves no figure and satisfies no gate."
-          right={<DeterministicBadge label="ONE DOCUMENT STORE" />}
-        >
-          <div className="btnrow">
-            <div style={{ minWidth: 260 }}>
-              <Select value={docType} onChange={setDocType} options={DOC_TYPES} ariaLabel="Document type" />
-            </div>
-            <Button busy={busy === "document"}
-              onClick={() => act("document", "Document fetch",
-                () => sourceFeeds.pullDocument(cpId, docType, actor), [docs.reload])}>
-              Fetch from source system
-            </Button>
-          </div>
-          {docs.error && <div className="alert err">{docs.error}</div>}
-          <DataTable
-            id="sf-source-documents"
-            columns={docCols}
-            rows={docRows}
-            rowKey={(d) => String(d.id)}
-            initialPageSize={10}
-            empty={docs.loading
-              ? <div className="loading">Loading…</div>
-              : <EmptyState glyph="▤" title="No source documents yet"
-                  sub="Fetch one above — it lands in the DMS with its provenance attached." />}
-          />
-        </Card>
-      )}
-
-      {cpId > 0 && (
-        <Card
-          title="News / adverse media"
-          sub="Advisory signals raised for named-human review. Deliberately NOT screening: a news item can never create, clear or reopen a screening hit, and it moves no rating, grade or KYC state. A 'refer to compliance' disposition is a referral note — the screening hit, if warranted, is still raised by a named human on the screening path."
-          right={<AiBadge label="ADVISORY SIGNAL" />}
-        >
-          <GovFlow ai="FEED RAISES A SIGNAL" human="NAMED HUMAN DISPOSITIONS"
-            note="No screening hit is created or resolved by this lane." />
-          <div className="btnrow" style={{ marginTop: 8 }}>
-            <Button busy={busy === "news"}
-              onClick={() => act("news", "News pull",
-                () => sourceFeeds.pullNews(cpId, actor), [news.reload])}>
-              Pull news
-            </Button>
-            <span className="muted">{pendingNews} item(s) awaiting review</span>
-          </div>
-          {news.error && <div className="alert err">{news.error}</div>}
-          <DataTable
-            id="sf-news-signals"
-            columns={newsCols}
-            rows={newsRows}
-            rowKey={(n) => String(n.id)}
-            initialPageSize={10}
-            empty={news.loading
-              ? <div className="loading">Loading…</div>
-              : <EmptyState glyph="≋" title="No news signals yet"
-                  sub="Pull the news feed above. Items land as advisory, pending your review." />}
-          />
-        </Card>
-      )}
-    </div>
+      <Card
+        title="News and adverse media"
+        sub="Signals raised for a named human's review. Deliberately not screening: a news item never creates, clears or reopens a screening hit, and moves no rating, grade or KYC state."
+        right={<GovFlow lane="source" ai="FEED RAISES A SIGNAL" human="NAMED HUMAN DECIDES" note="no screening hit is created or resolved here" />}
+      >
+        <div className="row">
+          <Button busy={busy} onClick={() => ingest("News pull", () => sourceFeeds.pullNews(cpId, actor), () => { news.reload(); setNewsOpen(true); })}>Pull news</Button>
+          <span className="small muted">{news.data ? `${pendingNews} item(s) awaiting review` : ""}</span>
+        </div>
+        <Fold label="Show the news signals" count={news.data ? newsRows.length : null}
+          defaultOpen={pendingNews > 0 || !!news.error} forceOpen={newsOpen}>
+          <Notice kind="info">
+            "Refer to compliance" is a referral note. If a screening hit is warranted, a named human raises it on the{" "}
+            <NavLink to="counterparties" opts={{ cp: cpRef, focus: "tab:screening" }}>Screening tab</NavLink>.
+          </Notice>
+          <DataTable id="sf-news-signals" columns={newsCols} rows={newsRows} rowKey={(n: any) => String(n.id)}
+            loading={news.loading} error={news.error} initialPageSize={10}
+            empty={<EmptyState glyph="≋" title="No news signals yet"
+              sub="Pull the news feed above. Items land pending your review." />} />
+        </Fold>
+      </Card>
+    </>
   );
 }

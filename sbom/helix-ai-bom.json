@@ -1,0 +1,884 @@
+{
+ "bomFormat": "Helix-AI-BOM",
+ "specVersion": "1",
+ "generatedAt": "2026-12-04T07:27:59+00:00",
+ "generatedFrom": "the repository's own configuration (scripts/ai_bom.py); no model identifier is recorded",
+ "boundary": {
+  "client": "helix-common GovernedLlmClient (the one LLM boundary: fence, egress allow-list, answer screen, ledger)",
+  "defaultProvider": "none",
+  "egressDefault": "localhost,127.0.0.1,::1",
+  "providersSupported": [
+   "none",
+   "openai (OpenAI-compatible base-url, e.g. a local open-weight model server)",
+   "anthropic",
+   "azure-openai",
+   "recorded (test-only cassette replay)"
+  ]
+ },
+ "models": [
+  {
+   "source": "config/llm.yml helix.llm.model-label",
+   "label": null,
+   "boundBy": "HELIX_LLM_MODEL_LABEL",
+   "note": "the deployment's label for the model it serves; empty = unlabelled"
+  }
+ ],
+ "capabilities": [
+  {
+   "enum": "DOC_INTEL",
+   "key": "doc-intel",
+   "description": "Document classification + structured extraction",
+   "humanGate": null
+  },
+  {
+   "enum": "COLLATERAL_INTEL",
+   "key": "collateral-intel",
+   "description": "Type-aware collateral data extraction",
+   "humanGate": null
+  },
+  {
+   "enum": "RAG_OVERLAY",
+   "key": "rag-overlay",
+   "description": "Statistical RAG band over the deterministic rating",
+   "humanGate": null
+  },
+  {
+   "enum": "MACRO_IMPACT",
+   "key": "macro-impact",
+   "description": "Macro directional impact on PD",
+   "humanGate": null
+  },
+  {
+   "enum": "PRICING_OPTIMISER",
+   "key": "pricing-optimiser",
+   "description": "Goal-seek pricing scenario optimiser",
+   "humanGate": null
+  },
+  {
+   "enum": "PRICING_EXCEPTION",
+   "key": "pricing-exception",
+   "description": "Concession-approval sub-workflow optimiser",
+   "humanGate": null
+  },
+  {
+   "enum": "COMMENTARY",
+   "key": "commentary",
+   "description": "Narrative commentary drafter",
+   "humanGate": "ProposalCommentary"
+  },
+  {
+   "enum": "COVENANT_INTEL",
+   "key": "covenant-intel",
+   "description": "Covenant extraction + compliance assessment",
+   "humanGate": null
+  },
+  {
+   "enum": "CPT",
+   "key": "cpt",
+   "description": "Client Planning Template (wallet sizing + nudges)",
+   "humanGate": null
+  },
+  {
+   "enum": "GROUP_SUGGEST",
+   "key": "group-suggest",
+   "description": "Group identification advisory match",
+   "humanGate": null
+  },
+  {
+   "enum": "COPILOT",
+   "key": "copilot",
+   "description": "Conversational read-only copilot",
+   "humanGate": null
+  },
+  {
+   "enum": "MODEL_SCORING",
+   "key": "model-scoring",
+   "description": "Configurable scoring-model engine — advisory section/question suggestion, human-confirmed",
+   "humanGate": null
+  },
+  {
+   "enum": "FINANCIAL_EXTRACTION",
+   "key": "financial-extraction",
+   "description": "Financial-statement spreading extraction — AI drafts figures from documents into the spread grid; the analyst confirms the authoritative spread (deterministic figures unchanged)",
+   "humanGate": null
+  },
+  {
+   "enum": "MONTE_CARLO",
+   "key": "monte-carlo-projection",
+   "description": "Monte-Carlo financial projections — stochastic simulation over per-line driver distributions calibrated from industry / peer / historical inputs (advisory P10/P50/P90 bands + breach probability; never moves the authoritative rating/capital/pricing)",
+   "humanGate": null
+  },
+  {
+   "enum": "CAD_DOC_AI",
+   "key": "cad-doc-ai",
+   "description": "CAD document verification — advisory signature-specimen match + title/property-document field extraction and completeness check over a checklist item. Never auto-complies an item: it produces an advisory finding a named human confirms and then sets the status",
+   "humanGate": null
+  },
+  {
+   "enum": "POLICY_ANSWER",
+   "key": "policy-answer",
+   "description": "Policy and circular library answers — retrieval over published, in-force documents only; the model drafts an answer in which every sentence cites a retrieved passage, else it abstains. Advisory; never changes a rule pack, a figure or a status",
+   "humanGate": null
+  },
+  {
+   "enum": "DECISION_MEMORY_ANSWER",
+   "key": "decision-memory-answer",
+   "description": "Decision memory answers and analytics narrative — retrieval over the decisions the reader's scope may read; the model drafts from the retrieved passages (decisions, proposal versions, conditions, deviations, covenants) or the deterministic counts, every sentence cited, else it abstains. Advisory; never changes a decision, a figure or a status",
+   "humanGate": null
+  },
+  {
+   "enum": "COMPANY_INTEL",
+   "key": "company-intel",
+   "description": "Company and industry intelligence narrative — drafted only from the facts Helix holds (counterparty master, ownership, screening, ratings, book concentration, EWS, value chain, project milestones), each fenced and every sentence cited, else it abstains. Advisory; never changes a figure or a status",
+   "humanGate": null
+  },
+  {
+   "enum": "REPORT_INTEL",
+   "key": "report-intel",
+   "description": "Third-party report intelligence — findings from valuation, legal / title, stock-audit, inspection, LIE and other lenders' sanction reports, each anchored to its page and quote; a model finding is kept only when its quote is on the cited page. Advisory; a named human confirms, and no figure of record moves",
+   "humanGate": null
+  },
+  {
+   "enum": "DOC_TRANSLATION",
+   "key": "doc-translation",
+   "description": "Cross-lingual document translation (E3) — a deal document translated page by page and block by block beside its original, the governed TRANSLATION_GLOSSARY applied before and after, figures checked verbatim, a deterministic confidence and a 'machine translation — verify' label; a named person verifies it. With no model the original only is shown, never a fabricated translation. Advisory",
+   "humanGate": "DocumentTranslation"
+  },
+  {
+   "enum": "DOCUMENT_QA",
+   "key": "document-qa",
+   "description": "Cross-document questions over one deal's documents (E3) — retrieval over every page and table of the deal's documents (and their machine translations), the model drafts from the fenced passages, every sentence cited to a document, page and block, else it abstains. Advisory; never changes a figure",
+   "humanGate": null
+  }
+ ],
+ "humanGates": [
+  {
+   "capability": "collateral-extract",
+   "subjectType": "Application"
+  },
+  {
+   "capability": "commentary",
+   "subjectType": "ProposalCommentary"
+  },
+  {
+   "capability": "covenant-certificate",
+   "subjectType": "Application"
+  },
+  {
+   "capability": "covenant-extract",
+   "subjectType": "Application"
+  },
+  {
+   "capability": "doc-extract",
+   "subjectType": "Application"
+  },
+  {
+   "capability": "doc-translation",
+   "subjectType": "DocumentTranslation"
+  },
+  {
+   "capability": "report-extract",
+   "subjectType": "Application"
+  }
+ ],
+ "prompts": {
+  "normaliserVersion": "pn-3",
+  "standingRules": "helix-common PromptFence.govern (appended to every system prompt)",
+  "sites": [
+   {
+    "file": "copilot-service/src/main/java/com/helix/copilot/service/CopilotService.java",
+    "capabilities": [
+     "copilot"
+    ],
+    "sha256": "4ebba048746ce24f097fa731bf2206f3abf0cc351c00ccb94172949ceba1bd3b",
+    "fencesDocuments": false
+   },
+   {
+    "file": "counterparty-service/src/main/java/com/helix/counterparty/service/GroupIdentificationService.java",
+    "capabilities": [
+     "group-identification"
+    ],
+    "sha256": "545a77ca748c64d7747b4e7c2bb36ad297f25f8d6f7acbb1d29b8f1eb5de6cfb",
+    "fencesDocuments": false
+   },
+   {
+    "file": "counterparty-service/src/main/java/com/helix/counterparty/service/ScreeningService.java",
+    "capabilities": [
+     "screening-rationale"
+    ],
+    "sha256": "2583a47f61d2a063014968a2db86fd3e8c882cf85d3f1966b220ffe019794d86",
+    "fencesDocuments": false
+   },
+   {
+    "file": "counterparty-service/src/main/java/com/helix/counterparty/service/UboService.java",
+    "capabilities": [
+     "ubo-narrative"
+    ],
+    "sha256": "76dc803061ab554c958a7e3bb6ad07a55d09cd04a7acff8c9a9d368fb542b34e",
+    "fencesDocuments": false
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/AnnexureService.java",
+    "capabilities": [
+     "annexure"
+    ],
+    "sha256": "7defa2308d9772ec3eee7a55090a51ba1b406fbb22a427cbd6c46c0535222f96",
+    "fencesDocuments": false
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/CadDocAiService.java",
+    "capabilities": [
+     "cad-doc-ai"
+    ],
+    "sha256": "9f5e47e9d38b63d1a746f479f05595450ae8717cf49b578bf9f8cf76983ed80e",
+    "fencesDocuments": true
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/ClientPlanningTemplateService.java",
+    "capabilities": [
+     "cpt-draft"
+    ],
+    "sha256": "9b1c29dabac44c1c85e148ba0024a23b77d08d6409e4f9b4cf4a9a34701b3e3f",
+    "fencesDocuments": false
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/CommentaryService.java",
+    "capabilities": [
+     "commentary"
+    ],
+    "sha256": "65e7097d42a9fba9aad543838613157c201f79c2b67e0ab26b00c73ed08e85d4",
+    "fencesDocuments": false
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/CompanyIntelService.java",
+    "capabilities": [
+     "company-intel"
+    ],
+    "sha256": "77b19c91a24c28f89a30dd7e8f3692743baf9e359128bf8cc44e70585d32fa98",
+    "fencesDocuments": true
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/CovenantIntelligenceService.java",
+    "capabilities": [
+     "covenant-certificate",
+     "covenant-extract"
+    ],
+    "sha256": "bad1f861070c130ca9e28fabdbe80d64f2c9b2f8aad0b5c7c61f0bae471843aa",
+    "fencesDocuments": true
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/CreditProposalService.java",
+    "capabilities": [
+     "proposal-draft"
+    ],
+    "sha256": "0324520969c8208c2a34036674e6a73b54a1fd4472813cc1391a1a6048c3f107",
+    "fencesDocuments": false
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/DealDocumentQaService.java",
+    "capabilities": [
+     "document-qa"
+    ],
+    "sha256": "d20720947e3da4ab18e510b7cf7a61bd0cd0f2e54763a695fc87163a5eef9dd0",
+    "fencesDocuments": true
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/DecisionMemoryAnswerService.java",
+    "capabilities": [
+     "decision-memory-answer"
+    ],
+    "sha256": "95ec17646b4f087688c60699137f7f6b8e46748691bcf3ab8ce5353ab4c1bd67",
+    "fencesDocuments": true
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/DocGenService.java",
+    "capabilities": [
+     "docgen-clause"
+    ],
+    "sha256": "8b720db0dfd125cbfe468347adbeb5308cdb8cbf822fb075d1f55ba0f93c88fd",
+    "fencesDocuments": true
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/GroupInsightsService.java",
+    "capabilities": [
+     "group-insights"
+    ],
+    "sha256": "499ca428cd173a92bee541b859a79ec2e95c216179680b699736718d964ae0b8",
+    "fencesDocuments": false
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/PolicyAnswerService.java",
+    "capabilities": [
+     "policy-answer"
+    ],
+    "sha256": "05828a392f3d5313923a4f4bd3dd12f92cd54f46bf20f664685fcbfc6dfdb642",
+    "fencesDocuments": true
+   },
+   {
+    "file": "decision-service/src/main/java/com/helix/decision/service/RationaleSynthesisService.java",
+    "capabilities": [],
+    "sha256": "ab133689d29051c30dcdb949082cd9bb690ffde8ee9b5c4bc4c6af2e4cfad97d",
+    "fencesDocuments": false
+   },
+   {
+    "file": "helix-common/src/main/java/com/helix/common/llm/LlmRequest.java",
+    "capabilities": [],
+    "sha256": "19add2e772dc335770eb6f3cd5553307b5afdfa5d7647a35b828a0327ddcdc7a",
+    "fencesDocuments": false
+   },
+   {
+    "file": "helix-common/src/main/java/com/helix/common/llm/PromptFence.java",
+    "capabilities": [],
+    "sha256": "dd7892b2bb8b9a68ec3bd754a6c061e825650f8d6148e7423cb269f5ef03a411",
+    "fencesDocuments": false
+   },
+   {
+    "file": "origination-service/src/main/java/com/helix/origination/service/BankingAsrService.java",
+    "capabilities": [
+     "banking-asr-summary"
+    ],
+    "sha256": "5c2ed824ac38d3a1f9594b7cda5e5149182a7f94747ad6e0003eb71a68673247",
+    "fencesDocuments": false
+   },
+   {
+    "file": "origination-service/src/main/java/com/helix/origination/service/CollateralIntelligenceService.java",
+    "capabilities": [
+     "collateral-extract",
+     "collateral-monitor"
+    ],
+    "sha256": "995594c4887aa4e36248bf7d26248a6bab984aaafb20a9734863e03b5e4c51cb",
+    "fencesDocuments": true
+   },
+   {
+    "file": "origination-service/src/main/java/com/helix/origination/service/CrossLingualService.java",
+    "capabilities": [
+     "doc-translation"
+    ],
+    "sha256": "842c5f786decebe16493a01b91acb1565dff05e04bcc92d2864639e2d9413fd4",
+    "fencesDocuments": true
+   },
+   {
+    "file": "origination-service/src/main/java/com/helix/origination/service/DocIntelligenceService.java",
+    "capabilities": [
+     "doc-checks",
+     "doc-extract",
+     "language-normalise",
+     "translation"
+    ],
+    "sha256": "8529bedef676e0efb3bc15d93263b748d2e58085d7f668a7bf57c9321d2595a2",
+    "fencesDocuments": true
+   },
+   {
+    "file": "origination-service/src/main/java/com/helix/origination/service/OriginationService.java",
+    "capabilities": [
+     "doc-classify",
+     "spreading-extract"
+    ],
+    "sha256": "a30afd100402a9f718bd04d0f7fe9ecf9b8309b6403bf42d1a3fa8a7099fc794",
+    "fencesDocuments": false
+   },
+   {
+    "file": "origination-service/src/main/java/com/helix/origination/reports/ReportIntelligenceService.java",
+    "capabilities": [
+     "report-extract"
+    ],
+    "sha256": "6955552d5ca6cc5d20958d3f85d44e126d104ff6f36e9a76597ce6e98da73da3",
+    "fencesDocuments": true
+   },
+   {
+    "file": "portfolio-service/src/main/java/com/helix/portfolio/service/EwsService.java",
+    "capabilities": [
+     "ews-narrative"
+    ],
+    "sha256": "bed972fdaef6fd9391f98f6b5a4bc185fd098321be4120ee1d94e437a89db8bd",
+    "fencesDocuments": false
+   },
+   {
+    "file": "risk-service/src/main/java/com/helix/risk/service/AdvisoryRiskService.java",
+    "capabilities": [
+     "macro-narrative",
+     "rag-narrative"
+    ],
+    "sha256": "d89ec647e2c9a725fef4599d055746e10efd95e37185ad2836139678483b1538",
+    "fencesDocuments": false
+   },
+   {
+    "file": "risk-service/src/main/java/com/helix/risk/service/PricingOptimiser.java",
+    "capabilities": [
+     "pricing-narrative"
+    ],
+    "sha256": "7da37a8b5dde72aee3166e8977c276dd6a3380321146365ef69fd3412436f177",
+    "fencesDocuments": false
+   },
+   {
+    "file": "risk-service/src/main/java/com/helix/risk/service/RatingExplainService.java",
+    "capabilities": [
+     "rating-explain"
+    ],
+    "sha256": "9703790166ced699bd191e30a5ecf4977e03a2321c5f33c8d63a7449d3ca0ac1",
+    "fencesDocuments": false
+   },
+   {
+    "file": "risk-service/src/main/java/com/helix/risk/service/RiskNoteService.java",
+    "capabilities": [
+     "risk-note"
+    ],
+    "sha256": "17532057e6e37f4d33f4da927c13ed8af3f31fefcee48aab774df92f96c4fa14",
+    "fencesDocuments": false
+   }
+  ]
+ },
+ "templates": [
+  {
+   "file": "modules/ai-cam/seed/README.md",
+   "sha256": "bfe18bbace29d4f3409fbb9111b0213349ce8ac38405b86fdba51e24f6d0f4b2"
+  },
+  {
+   "file": "modules/ai-cam/seed/agent-rules/consistency.md",
+   "sha256": "3956ec6b15e85574935149f5bffe868ef75d41f7e55917fe488ebbc78c28e413"
+  },
+  {
+   "file": "modules/ai-cam/seed/agent-rules/copilot.md",
+   "sha256": "199f5379e2dc5d23722acc2f5adb67282f96fd5e00ad27db21e7dcc3d339e548"
+  },
+  {
+   "file": "modules/ai-cam/seed/agent-rules/deviation.md",
+   "sha256": "8450ea01c949302af7da6d8a4f312e4b12c59b29ffcfa6e96814eeb96f9f1499"
+  },
+  {
+   "file": "modules/ai-cam/seed/agent-rules/extraction.md",
+   "sha256": "5fcffa58d62cf90d0dd9dbcffc29e156a5ddb6f642994c43fd6fc112823c605f"
+  },
+  {
+   "file": "modules/ai-cam/seed/agent-rules/materiality.md",
+   "sha256": "baa78fd3ecdd7a16708ed4909f78c1c6b5673aa1fb6b6128731f46efc7ebd228"
+  },
+  {
+   "file": "modules/ai-cam/seed/agent-rules/rac_extraction.md",
+   "sha256": "763995f42804d018157269ff3e044be8d6b58d4ab1b61483b6339a3265f525f5"
+  },
+  {
+   "file": "modules/ai-cam/seed/agent-rules/summarisation.md",
+   "sha256": "0732d44e3da80e2d44981d20b8f775844f0877cf2e0512219ff3b08e3f8ee757"
+  },
+  {
+   "file": "modules/ai-cam/seed/codelists.json",
+   "sha256": "729c7f9ea1b937aee19aab8d161363bb0435859b84be73da61f8851b9617cc30"
+  },
+  {
+   "file": "modules/ai-cam/seed/doctypes.json",
+   "sha256": "a293795b1d7b3a6d33b3401e2ff544213bed814e94a60b0651a9a6fc92689401"
+  },
+  {
+   "file": "modules/ai-cam/seed/house-style.md",
+   "sha256": "8c49c0f54c6728a24a0c33b22c3491be54b0ea0922a218294f569d1272dc72be"
+  },
+  {
+   "file": "modules/ai-cam/seed/industries.json",
+   "sha256": "6edb661b7590ef9410160bfb6becdd18068904ec21c49302a98bdff1ad5c6bc3"
+  },
+  {
+   "file": "modules/ai-cam/seed/kpis.json",
+   "sha256": "769cae1e1abadb18b2e642ecce5b1db7324904fc8d5f9b62bc873a6e1248be44"
+  },
+  {
+   "file": "modules/ai-cam/seed/policies/generic.json",
+   "sha256": "83393fe3f7d5a748e34c0996ebfe11acd801c53755c34b3fee9300806ea10da1"
+  },
+  {
+   "file": "modules/ai-cam/seed/policies/uae.json",
+   "sha256": "e9e290eabed9651addaf8e617e7f481c88327d3164b9bb5f0438d70210bc313f"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompt-variants.json",
+   "sha256": "b856f21c671350541cbd64bbcea1b13f4f6bc244f909ce6ab98cfa353edf83a0"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p1_credit_summary.md",
+   "sha256": "50a561dd648a399dcc03274e13dba0dd01715d7e248ad6dd424b24d582e46b04"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p1_financials_at_a_glance.md",
+   "sha256": "d6608358babcc42e7ef93bbfdecc9e914601aa15a435ec973850e4eae6159448"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p1_glcms_facts.md",
+   "sha256": "2f9c1be9f4fe21e0231400e86fa4226e3fc4b417997f68b8fbc82dd3363bd4c0"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p1_group_credit_appetite.md",
+   "sha256": "d1749067b71bc9b7460583c06b83f4a13f73162f8950a296c6318d8646847947"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p1_material_exceptions.md",
+   "sha256": "3ae0674a5b06f4933503c4d2862e06f8bc12577a50bd246b8d8775403dcf5c52"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p1_proposal_request.md",
+   "sha256": "29f16489156726885dcc602f98c4fe05e547ca63cb4427017dc1c436e32a80b5"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p1_recommendation.md",
+   "sha256": "a12e7bf0e6ab8250c9362c760d3eb994fbd714a10d4d0df74101819dfe37c35d"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p1_relationship_economics.md",
+   "sha256": "2c9ba704a6a2fdc610e68a6c4f63c7bdc5a0123a30d6931f4b48652159d0589f"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p1_relationship_strategy.md",
+   "sha256": "1c2839365415944067a31c86308c38b4347fa475c58131929904508b0b99950c"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p1_security_collateral_summary.md",
+   "sha256": "1545998fcee3a687bcb53e3545fff6098e8a7f1bcc96419ca0a21fc61baf01d5"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p1_signoff.md",
+   "sha256": "3c535667669d08ba66316d81598098962d4a55731fdb094d20b3db0840a6bce9"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_account_conduct.md",
+   "sha256": "21a6eaab4ad1d79e2ea9e1f80b2030b30ae102c5fc9125492d47c1dafa58ba13"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_banking_relationships.md",
+   "sha256": "a2a9e2e893314f95d4ef2900eb25003893ea4071b7e7add96a6a018a0580e009"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_business_assessment.md",
+   "sha256": "be713dd3feaf3b0a5e677563e80bfaf929496ceef8185fe95388c9011081b555"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_cashflow_projections.md",
+   "sha256": "0115202a77ef74c746c161ea02154ba527f37d9695fac08d5689cc4c34407ca4"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_credit_structure.md",
+   "sha256": "6e8006d189ff7c139ead748280bb607fc0df86d918a1de9f610450cee8613d2f"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_esg_assessment.md",
+   "sha256": "4b0fa2da9ad6807b12aab2d280115d71afb276ae78909d4e0448883183149457"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_financial_analysis.md",
+   "sha256": "644eccaa1f32203203ffa5e963b0f469bf797299dd2d85c794f4cc0acdfbbc0f"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_group_strategy.md",
+   "sha256": "d0b91873ca55b9bdfd55750543a3e39406b33c3f32150392001d8ac3342256d2"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_key_risks_mitigants.md",
+   "sha256": "8794c3ccd70d7218c6a365a70df7718a47f844c96967c0c2a8a6064bdf2770c7"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_ownership_management.md",
+   "sha256": "37ec5a15a7db961a725511a0ff6483554c533a27e782ec5bb01bc5714eb5632b"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_policy_exceptions.md",
+   "sha256": "5cae981aefa8be480ce7086f740ad32ad10e94f454b7d4423bbe64c00da7dbd1"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_risk_rating.md",
+   "sha256": "11d429e2e436feaa4dbbc3c5d247f76760fc5d402ef2564022c2d74d1ba61745"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_security_collateral.md",
+   "sha256": "dd3239dca599c77835784c0fcfc75a9a0952be5af2a5842df14c2b1b0d068bcb"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p2_transaction_summary.md",
+   "sha256": "724308f12e2376c13ae5562ec399b8d6086e12f56faf7edd0fa0711cf140ff94"
+  },
+  {
+   "file": "modules/ai-cam/seed/prompts/p3_attachments.md",
+   "sha256": "9fb95340c2b90d7b385512430aa73d03d90f9dab3de482e07ee87fd59da76ee0"
+  },
+  {
+   "file": "modules/ai-cam/seed/sections.json",
+   "sha256": "e0e508d37671188cc17a25b068d4b99384ead71487eabb6d0303ecf27def7890"
+  },
+  {
+   "file": "modules/ai-cam/seed/template.json",
+   "sha256": "6504bda230c8f381d8102c17da87ac6aebc2a22a805a61c0305d39157a542945"
+  },
+  {
+   "file": "modules/ai-cam/seed/templates/ca-short-note.json",
+   "sha256": "2b6535b88b0e1df40a2d44c6375c1d712964466902be81204fac8df11579cbdb"
+  },
+  {
+   "file": "modules/ai-cam/seed/validities.json",
+   "sha256": "1a8e9303002ee98fa3d2065f0538975ed7880faa7573dccefae12e38ce016053"
+  }
+ ],
+ "cassettes": [
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/collateral-extract.json",
+   "capability": "collateral-extract",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:18.196006108Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "3744cb4ef7160191c95ca1d3e493b5aadbecc6c49ba4d1e777450f47726c43fd"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/collateral-monitor.json",
+   "capability": "collateral-monitor",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:18.456972832Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "ba8e227ec6ccbe8ef411b6489e22bb15c51d0df6808300d4ecc3d00d833ff10d"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/commentary.json",
+   "capability": "commentary",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:15.362779516Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "80747db7a58b9a3563a6254d9a3c483afae321855767d8a8921356c88a560f9d"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/copilot.json",
+   "capability": "copilot",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:16.020063754Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "3c501d520eb3f81ecc8eb8c88ac9acf0370ed3f5309dd44c08e395abcd2f0877"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/covenant-certificate.json",
+   "capability": "covenant-certificate",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:21.837344166Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "3815bc9166649e7e54446343a1b4b7ba171d63580d276a9478ea0221d3cf613c"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/covenant-extract.json",
+   "capability": "covenant-extract",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:21.597871768Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "075e365bc41b1c6fe7e1607d2aca0b6a0d8abe7dd4e7c8f01a3fd2e76de5b48c"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/cpt-draft.json",
+   "capability": "cpt-draft",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:20.281339814Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "c6ddc79943236ded58fffcdcc296ce2f6c332aee96d882d3058071109481e01e"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/doc-checks.json",
+   "capability": "doc-checks",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:18.143394862Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "41067f24d62399a2d7fe18883af89606d5d2b86322aa62f3de64c9fd9af1a55d"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/doc-classify.json",
+   "capability": "doc-classify",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:17.777104861Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "60c00c8341088986f76a72858ddca390fe814d90c560a0093a69c0a4616fd1f4"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/doc-extract.json",
+   "capability": "doc-extract",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:14.500070913Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "59dffeb9caa888e6c9f73cb385bf701c438984f0bacb04e3572c4f221cdc93e9"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/docgen-clause.json",
+   "capability": "docgen-clause",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:22.067493052Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "b385cca9bcab344b7834bc43f69433340336e7451b34b714a84daace092f37bc"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/ews-narrative.json",
+   "capability": "ews-narrative",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:19.852509666Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "d1d93164eac76a9d1a7ad3bfac77554b1b6b9d116a7531e62ebc0f376088ab94"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/group-identification.json",
+   "capability": "group-identification",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:17.348973365Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 2,
+   "sha256": "9fe63d6f68a343353321e1a1e989b2f161e618bc9c38072650bfe1fbc8f2bff1"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/group-insights.json",
+   "capability": "group-insights",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:21.218656592Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "516a9ff0d3cef2dbab497bade92fed70e9ea8bbaedd678cff4d39df72cf21c55"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/language-normalise.json",
+   "capability": "language-normalise",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:18.002829108Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "9db0fe1b4326de5e3b45e9e8538bbd26a2bf83a57c2e396a9a9186f4e1b8c579"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/macro-narrative.json",
+   "capability": "macro-narrative",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:18.860569281Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "87d9269af28ee69553fe0582a4c9cfa7d81cce73f6e0d62bb7688cf20bbd277c"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/pricing-narrative.json",
+   "capability": "pricing-narrative",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:19.047436029Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "4c51e5418c55ba55895ce8ef95ec251bbc59c311f6d13ba9ff16423eb90dd14e"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/rag-narrative.json",
+   "capability": "rag-narrative",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:18.649571603Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "996e5c511fed7de871f73d7fd57b100c2a6c6bac90b21d49714e98eac8497897"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/screening-rationale.json",
+   "capability": "screening-rationale",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:16.914907305Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 4,
+   "sha256": "94ff647244143676df8182ccb4cdb5a2e1f60f76cb6c62fbe2f91e48a45500f3"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/spreading-extract.json",
+   "capability": "spreading-extract",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:13.266659801Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "f5d864aece72fecd582d8d53a3d615d454f27a0e3027c6d6e210e87d95c5ee4e"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/translation.json",
+   "capability": "translation",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:18.040984Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "d3dad40fdc5c8395fc7961b5ddef861d0692bf1a5a3f2c1a3367247085be51c0"
+  },
+  {
+   "file": "cassettes/synthetic-real-shaped/e2e_llm/ubo-narrative.json",
+   "capability": "ubo-narrative",
+   "origin": "SYNTHETIC_REAL_SHAPED",
+   "providerKind": "openai",
+   "modelLabel": null,
+   "recordedAt": "2026-12-03T19:33:17.604020927Z",
+   "normaliser": "pn-3",
+   "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
+   "entries": 1,
+   "sha256": "553b373a3c9559a72918cd278ded4e834941b19dfa137a3990d93bc593e7ec41"
+  }
+ ],
+ "learning": "No autonomous learning: no model is trained or fine-tuned by the platform; glossaries, templates and thresholds change only through maker-checker masters."
+}

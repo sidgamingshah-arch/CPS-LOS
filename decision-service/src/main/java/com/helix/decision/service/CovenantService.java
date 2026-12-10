@@ -55,6 +55,16 @@ public class CovenantService {
         return saved;
     }
 
+    /**
+     * Stamps a change to an EXISTING covenant ({@code updatedAt} / {@code updatedBy}, decision V99.6.7). Every
+     * write to a covenant after its creation goes through here — today the deactivation — so a reader can mark
+     * a covenant CHANGED after the sanction. The creation itself is not a "change": it is createdAt / createdBy.
+     */
+    private static void stampChange(Covenant c, String actor) {
+        c.setUpdatedAt(java.time.Instant.now());
+        c.setUpdatedBy(actor);
+    }
+
     @Transactional(readOnly = true)
     public List<Covenant> list(String reference) {
         return covenants.findByApplicationReference(reference);
@@ -62,9 +72,23 @@ public class CovenantService {
 
     @Transactional
     public void deactivate(Long id, String actor) {
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.badRequest("X-Actor is required to deactivate a covenant");
+        }
         Covenant c = covenants.findById(id).orElseThrow(() -> ApiException.notFound("No covenant: " + id));
+        if (!c.isActive()) {
+            return;                             // already inactive — idempotent, nothing written
+        }
         c.setActive(false);
+        stampChange(c, actor);
         covenants.save(c);
+        // Every write is audited: deactivating a covenant stops its monitoring (run-due skips it),
+        // so who did it and when must be on the append-only trail.
+        audit.human(actor, "COVENANT_DEACTIVATED", "Application", c.getApplicationReference(),
+                "Deactivated covenant %d: %s %s %.2f".formatted(c.getId(), c.getMetric(), c.getOperator(),
+                        c.getThreshold()),
+                Map.of("covenantId", c.getId(), "metric", String.valueOf(c.getMetric()),
+                        "createdBy", String.valueOf(c.getCreatedBy())));
     }
 
     /**
@@ -81,9 +105,17 @@ public class CovenantService {
                 .filter(Covenant::isActive).toList();
 
         List<CovenantTest> results = new ArrayList<>();
+        List<String> notTestable = new ArrayList<>();
         int breached = 0;
         for (Covenant c : active) {
-            double observed = ratios.getOrDefault(c.getMetric(), 0.0);
+            // A metric absent from the latest ratios is NOT_TESTABLE — never a test row with an
+            // invented 0.0 observation (which passes every '<=' covenant).
+            Double observedOrNull = ratios.get(c.getMetric());
+            if (observedOrNull == null || observedOrNull.isNaN() || observedOrNull.isInfinite()) {
+                notTestable.add(c.getMetric());
+                continue;
+            }
+            double observed = observedOrNull;
             boolean passed = satisfies(observed, c.getOperator(), c.getThreshold());
             if (!passed) breached++;
             CovenantTest t = new CovenantTest();
@@ -99,8 +131,9 @@ public class CovenantService {
             results.add(tests.save(t));
         }
         audit.engine("COVENANTS_TESTED", "Application", reference,
-                "Tested %d covenant(s); %d breached".formatted(active.size(), breached),
-                Map.of("tested", active.size(), "breached", breached));
+                "Tested %d covenant(s); %d breached; %d not testable (no observed metric)".formatted(
+                        results.size(), breached, notTestable.size()),
+                Map.of("tested", results.size(), "breached", breached, "notTestable", notTestable));
         return results;
     }
 

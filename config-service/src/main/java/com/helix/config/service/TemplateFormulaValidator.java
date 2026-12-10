@@ -1,5 +1,6 @@
 package com.helix.config.service;
 
+import com.helix.common.web.HumanText;
 import com.helix.common.formula.FormulaEvaluator;
 import com.helix.common.formula.FormulaGraph;
 import com.helix.common.taxonomy.CanonicalChart;
@@ -11,6 +12,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -80,15 +82,22 @@ public class TemplateFormulaValidator {
      * {@code scripts/e2e_formula_authoring.py} still submits a template referencing every
      * canonical key.
      *
-     * <p>STILL OUTSTANDING (a separate change, deliberately not folded in here): the
-     * extraction-field → canonical-key {@code extractionMap} is a self-declared verbatim copy pair
-     * between {@code MasterSeeder.defaultExtractionMap()} and origination-service's built-in
-     * fallback. Its VALUES are canonical keys with no tie to {@link CanonicalChart}, so a renamed
-     * chart key would leave both maps pointing at a dead key and silently drop the line from the
-     * spread — the same class of defect, in the doc-intel → spread bridge rather than here.
-     * {@link CanonicalChart#isCanonicalLine(String)} is the hook to close it with.
+     * <p>CLOSED (was "still outstanding"): the extraction-field → canonical-key
+     * {@code extractionMap} used to carry VALUES with no tie to {@link CanonicalChart}, so a
+     * renamed chart key left the map pointing at a dead key and silently dropped the line from the
+     * spread — where it then arrived downstream as {@code 0.0}, indistinguishable from a real zero,
+     * on the figure path. Those values are now resolved against the SAME {@link CanonicalChart}
+     * definition the engine spreads, at authoring time: see
+     * {@link #extractionMapErrors(Object, Set, Set, Set)}.
      */
     private static final List<String> CANONICAL_LINES = CanonicalChart.ALL_LINES;
+
+    /**
+     * The canonical lines a figure may be ENTERED on — the only canonical half of the legal target
+     * namespace for an {@code extractionMap} value. Read from the same {@link CanonicalChart} the
+     * engine spreads, so it cannot drift from it.
+     */
+    private static final Set<String> CANONICAL_INPUT_LINES = Set.copyOf(CanonicalChart.INPUT_LINES);
 
     /** Base-year / prior-year variable prefixes constructed by risk-service's ProjectionService. */
     private static final String BASE_PREFIX = "base_";
@@ -209,10 +218,125 @@ public class TemplateFormulaValidator {
         // forward reference is fine; a cycle can never be evaluated and is rejected.
         FormulaGraph.Order order = FormulaGraph.order(deps);
         if (!order.acyclic()) {
-            errors.add("extraDerivedLines " + order.cyclic() + " form a circular dependency — no "
+            errors.add("extraDerivedLines " + HumanText.list(order.cyclic()) + " form a circular dependency — no "
                     + "evaluation order exists, so every line in the cycle would resolve to 0");
         }
+
+        // ---- the doc-intel → spread bridge's extraction map, whose VALUES are spread targets.
+        errors.addAll(extractionMapErrors(payload.get("extractionMap"), inputKeys, derivedKeys, ratioKeys));
         return errors;
+    }
+
+    /**
+     * Resolves every {@code extractionMap} VALUE against the chart the engine actually spreads.
+     *
+     * <p>{@code payload.extractionMap} is {extraction field name → the spread line the extracted
+     * figure is written to}. origination-service merges it over its built-in default and writes
+     * {@code lines.put(value, …)} with no check on the target, so a value naming a line that does
+     * not exist used to be discovered only as a wrong figure: the extracted REVENUE lands on a cell
+     * nothing reads, the REVENUE line stays absent, and {@code CreditInputsDto.financial()} reads an
+     * absent line as {@code 0.0} — a missing figure indistinguishable from a real zero, on the
+     * deterministic path into rating and pricing. The map's values were a self-declared copy of the
+     * chart keys with nothing tying them to the chart; this is that tie, applied where it can still
+     * be refused instead of discovered.
+     *
+     * <p>The legal target namespace is exactly the set of cells a figure may be ENTERED on:
+     * {@link CanonicalChart#INPUT_LINES} plus this template's own {@code extraInputLines}. Each
+     * other case is refused with the specific thing that would go wrong:
+     * <ul>
+     *   <li>a canonical DERIVED or cash-flow line — the engine computes it and
+     *       {@code POST /spread} REJECTS a period that supplies one, so every deal resolving this
+     *       template would fail to draft a spread at all;</li>
+     *   <li>one of this template's own {@code extraDerivedLines} — the entered value wins and the
+     *       declared formula is dropped with only a log line to say so;</li>
+     *   <li>one of its {@code extraRatios} — a ratio is computed from the spread, never a cell in
+     *       it, so the figure goes nowhere;</li>
+     *   <li>anything else — a dead key, the silent-zero defect above.</li>
+     * </ul>
+     *
+     * <p>What is NOT refused, because it is merely unusual rather than provably wrong: many field
+     * names mapping to one line (that is the point — {@code revenue}/{@code sales}/{@code turnover}
+     * all mean REVENUE), a target that is an input line of a DIFFERENT chart than the author
+     * expected, and keys in any case or with surrounding space (the consumer trims and lower-cases
+     * them). An omitted map is not an error either: the consumer then applies its built-in default,
+     * which is the documented behaviour.
+     *
+     * @param raw        the raw {@code payload.extractionMap} value, or null when omitted
+     * @param inputKeys  this template's own extra INPUT line keys (legal targets)
+     * @param derivedKeys this template's own derived line keys (computed, never entered)
+     * @param ratioKeys  this template's own ratio keys (computed over the values, not cells)
+     */
+    private List<String> extractionMapErrors(Object raw, Set<String> inputKeys,
+                                             Set<String> derivedKeys, Set<String> ratioKeys) {
+        List<String> errors = new ArrayList<>();
+        if (raw == null) {
+            return errors;
+        }
+        if (!(raw instanceof Map<?, ?> map)) {
+            errors.add("extractionMap must be an object {extractionFieldName: lineKey} — anything "
+                    + "else is discarded when the template is resolved, so the governed mapping this "
+                    + "master claims to carry would not exist and the consumer's built-in default "
+                    + "would silently apply in its place");
+            return errors;
+        }
+        Map<String, String> byField = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            String field = text(entry.getKey());
+            if (field == null) {
+                errors.add("extractionMap declares an entry with a blank extraction field name — it "
+                        + "can never match an extracted field, so the mapping would be silently ignored");
+                continue;
+            }
+            String target = text(entry.getValue());
+            if (target == null) {
+                errors.add("extractionMap['" + field + "'] names no target line — the extracted "
+                        + "figure would be silently dropped");
+                continue;
+            }
+            // The consumer lower-cases (and trims) the field name before looking it up, so two
+            // entries differing only in case are ONE entry there and one of the two targets is lost.
+            String lookup = field.toLowerCase(Locale.ROOT);
+            String prior = byField.putIfAbsent(lookup, target);
+            if (prior != null && !prior.equals(target)) {
+                errors.add("extractionMap['" + field + "'] maps to '" + target + "' while another "
+                        + "entry maps the same extraction field ('" + lookup + "' once lower-cased) to '"
+                        + prior + "' — the consumer keeps only one of the two, so a figure would land "
+                        + "on an unpredictable line; declare the field once");
+                continue;
+            }
+            if (CANONICAL_INPUT_LINES.contains(target) || inputKeys.contains(target)) {
+                continue;                                   // a cell a figure may be entered on
+            }
+            errors.add("extractionMap['" + field + "'] -> '" + target + "' "
+                    + badTarget(target, derivedKeys, ratioKeys));
+        }
+        return errors;
+    }
+
+    /** Why this extraction target is not a cell an extracted figure can be written to. */
+    private String badTarget(String target, Set<String> derivedKeys, Set<String> ratioKeys) {
+        if (CanonicalChart.isDerived(target)) {
+            return "is a canonical line the engine COMPUTES"
+                    + (CanonicalChart.isCashFlow(target) ? " (cash-flow statement)" : "")
+                    + " — a spread that supplies it is rejected outright, so no deal resolving this "
+                    + "template could draft a spread from an extraction at all; map the input line it "
+                    + "is derived from instead (e.g. total_debt -> LONG_TERM_DEBT)";
+        }
+        if (derivedKeys.contains(target)) {
+            return "is this template's own extraDerivedLines['" + target + "'], which is computed "
+                    + "from its formula — an extracted value for it overrides the formula and the "
+                    + "declared line is dropped; map the input line it is computed from";
+        }
+        if (ratioKeys.contains(target)) {
+            return "is this template's own extraRatios['" + target + "'] — a ratio is computed from "
+                    + "the spread, never a cell in it, so the extracted figure would go nowhere";
+        }
+        return "is not a line of the canonical chart and this template declares no "
+                + "extraInputLines['" + target + "'] — the extracted figure would be written to a "
+                + "cell nothing reads, while the line it was meant to fill stays ABSENT and is read "
+                + "downstream as 0.0, which is indistinguishable from a real zero on the rating and "
+                + "pricing path. Legal targets: " + sample(new LinkedHashSet<>(CanonicalChart.INPUT_LINES))
+                + " plus this template's extraInputLines";
     }
 
     // ============================================================ PROJECTION_TEMPLATE
@@ -280,7 +404,7 @@ public class TemplateFormulaValidator {
         }
         FormulaGraph.Order order = FormulaGraph.order(deps);
         if (!order.acyclic()) {
-            errors.add("lines " + order.cyclic() + " form a circular dependency within the projected "
+            errors.add("lines " + HumanText.list(order.cyclic()) + " form a circular dependency within the projected "
                     + "year — reference '" + PREV_PREFIX + "<LINE>' to depend on the prior year instead");
         }
         return errors;

@@ -38,6 +38,21 @@ public class CovenantWorkflowService {
     private static final String OVERDUE = "OVERDUE";
     private static final String WAIVED = "WAIVED";
     private static final String EXTENDED = "EXTENDED";
+    /**
+     * The metric the covenant is written on is absent from the deal's latest ratios. The period
+     * was NOT tested: no {@link CovenantTest} row is written (there is no observed figure to put in
+     * it — the old code wrote 0.0, which reads as COMPLIANT for every {@code <=} covenant), and the
+     * due date does NOT advance, so the period stays owed until a figure exists.
+     */
+    private static final String NOT_TESTABLE = "NOT_TESTABLE";
+
+    /** G1: the row lock behind this service's human decision gates on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
 
     private final CovenantScheduleRepository schedules;
     private final CovenantActionRepository actions;
@@ -105,7 +120,22 @@ public class CovenantWorkflowService {
         return schedules.findByApplicationReferenceOrderByCurrentDueDateAsc(reference);
     }
 
-    /** Tests every active schedule on the deal against the latest ratios. */
+    /**
+     * Tests every schedule on the deal whose current period is DUE (currentDueDate <= today) against
+     * the latest ratios, once, and advances that schedule by exactly one period. Deterministic date
+     * rules (REVIEW-ASSESSMENT (i)#15):
+     * <ul>
+     *   <li>A schedule not yet due is not tested and its due date does not move — re-running the
+     *       sweep is idempotent until the next period falls due (the old code tested every schedule
+     *       on every call and pushed its due date a period further each time).</li>
+     *   <li>A due date beyond the schedule's {@code endDate} is past the covenant's life: not tested.</li>
+     *   <li>A schedule whose covenant has been deactivated is not tested.</li>
+     *   <li>A missing ratio is {@code NOT_TESTABLE} — never 0.0 — with no test row and no advance.</li>
+     *   <li>A schedule several periods behind is tested for its OLDEST owed period only; each run
+     *       tests one period, because the latest ratios are one observation, not a history.</li>
+     * </ul>
+     * Only the schedules actually evaluated (tested or found NOT_TESTABLE) are returned.
+     */
     @Transactional
     public List<CovenantSchedule> runDue(String reference, String actor) {
         List<CovenantSchedule> ss = schedules.findByApplicationReferenceOrderByCurrentDueDateAsc(reference);
@@ -114,12 +144,39 @@ public class CovenantWorkflowService {
         LocalDate today = LocalDate.now();
         List<CovenantSchedule> updated = new ArrayList<>();
         for (CovenantSchedule s : ss) {
-            if (List.of(WAIVED, EXTENDED).contains(s.getStatus()) && today.isBefore(s.getCurrentDueDate())) {
-                continue;
+            LocalDate due = s.getCurrentDueDate();
+            if (due == null || due.isAfter(today)) {
+                continue;                       // period not yet due — nothing to test, nothing to move
+            }
+            if (s.getEndDate() != null && due.isAfter(s.getEndDate())) {
+                continue;                       // past the covenant's life
             }
             Covenant c = covenants.findById(s.getCovenantId()).orElse(null);
-            if (c == null) continue;
-            double observed = ratios.getOrDefault(s.getMetric(), 0.0);
+            if (c == null || !c.isActive()) continue;
+            Double observedOrNull = ratios.get(s.getMetric());
+            if (observedOrNull == null || observedOrNull.isNaN() || observedOrNull.isInfinite()) {
+                // lastTestedAt is deliberately NOT touched: nothing was tested. The event is written
+                // once per owed period (the due date is held, so a schedule already NOT_TESTABLE is
+                // still on the same period) — a daily sweep must not flood the trail.
+                boolean firstForPeriod = !NOT_TESTABLE.equals(s.getStatus());
+                s.setStatus(NOT_TESTABLE);
+                updated.add(schedules.save(s));
+                if (!firstForPeriod) {
+                    continue;
+                }
+                Map<String, Object> nt = new java.util.LinkedHashMap<>();
+                nt.put("metric", c.getMetric());
+                nt.put("status", NOT_TESTABLE);
+                nt.put("dueDate", due.toString());
+                nt.put("reason", "metric absent from the deal's latest ratios");
+                nt.put("pastGrace", today.isAfter(due.plusDays(s.getGraceDays())));
+                audit.engine("COVENANT_NOT_TESTABLE", "Application", reference,
+                        "%s %s %s due %s: no observed %s on the latest spread -> NOT_TESTABLE (due date held)"
+                                .formatted(c.getMetric(), c.getOperator(), c.getThreshold(), due, c.getMetric()),
+                        nt);
+                continue;
+            }
+            double observed = observedOrNull;
             boolean passed = satisfies(observed, c.getOperator(), c.getThreshold());
             CovenantTest t = new CovenantTest();
             t.setCovenantId(c.getId());
@@ -135,24 +192,26 @@ public class CovenantWorkflowService {
             String newStatus;
             if (passed) {
                 newStatus = COMPLIANT;
-            } else if (today.isAfter(s.getCurrentDueDate().plusDays(s.getGraceDays()))) {
+            } else if (today.isAfter(due.plusDays(s.getGraceDays()))) {
                 newStatus = OVERDUE;
             } else {
                 newStatus = BREACHED;
             }
+            LocalDate next = addPeriod(due, s.getTestFrequency());
             s.setStatus(newStatus);
             s.setLastTestedAt(today);
-            s.setCurrentDueDate(addPeriod(s.getCurrentDueDate(), s.getTestFrequency()));
+            s.setCurrentDueDate(next);
             updated.add(schedules.save(s));
             audit.engine("COVENANT_TESTED", "Application", reference,
-                    "%s %s %s vs observed %.2f -> %s".formatted(c.getMetric(), c.getOperator(),
-                            c.getThreshold(), observed, newStatus),
-                    Map.of("metric", c.getMetric(), "passed", passed, "status", newStatus));
+                    "%s %s %s vs observed %.2f -> %s (period due %s, next %s)".formatted(c.getMetric(),
+                            c.getOperator(), c.getThreshold(), observed, newStatus, due, next),
+                    Map.of("metric", c.getMetric(), "passed", passed, "status", newStatus,
+                            "periodDue", due.toString(), "nextDue", next.toString()));
             if (BREACHED.equals(newStatus) || OVERDUE.equals(newStatus)) {
                 String action = c.getOnBreach() == null || c.getOnBreach().isEmpty()
                         ? "review" : String.join(", ", c.getOnBreach());
                 safeNotify(new NotificationService.Enqueue("COVENANT_BREACH", "COVENANT_BREACH",
-                        "Application", reference, "cov:" + c.getId() + ":test:" + today,
+                        "Application", reference, "cov:" + c.getId() + ":test:" + due,
                         inputs.jurisdiction(), Map.of("borrower", inputs.counterpartyName(),
                         "metric", c.getMetric(), "operator", c.getOperator(), "threshold", c.getThreshold(),
                         "result", observed, "asOf", today.toString(), "action", action), null), actor);
@@ -233,6 +292,8 @@ public class CovenantWorkflowService {
 
     @Transactional
     public CovenantAction decide(Long actionId, boolean approve, String comment, String actor) {
+        // G1: lock BEFORE the first read, so a second concurrent decider re-reads a decided action (409).
+        keyedLock.lock("covenant-action", actionId);
         CovenantAction a = actions.findById(actionId)
                 .orElseThrow(() -> ApiException.notFound("No action: " + actionId));
         if (!"PENDING".equals(a.getStatus())) {

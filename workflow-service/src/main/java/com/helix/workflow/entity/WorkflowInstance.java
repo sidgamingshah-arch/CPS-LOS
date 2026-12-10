@@ -51,7 +51,7 @@ public class WorkflowInstance {
     private String currentStageKey;
 
     @Column(nullable = false, length = 20)
-    private String status = "ACTIVE";   // ACTIVE | COMPLETED | ABANDONED
+    private String status = "ACTIVE";   // ACTIVE | COMPLETED | WITHDRAWN | DECLINED | LAPSED | ABANDONED
 
     private Instant startedAt;
     private Instant completedAt;
@@ -65,4 +65,12 @@ public class WorkflowInstance {
 
     @UpdateTimestamp
     private Instant updatedAt;
+
+    /** The last domain act the evidence path recorded on this instance (V1.20); NULL when none arrived. */
+    @Column(name = "last_evidence_act", length = 40)
+    private String lastEvidenceAct;
+
+    /** When {@link #lastEvidenceAct} was recorded here. */
+    @Column(name = "last_evidence_at")
+    private Instant lastEvidenceAt;
 }

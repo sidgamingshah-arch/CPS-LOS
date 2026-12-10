@@ -33,6 +33,17 @@ Headline assertions:
   5. An ABSENT FX rate fails loudly (400) instead of defaulting to 1.0.
   6. The CSV download returns text/csv with an attachment disposition, and every
      figure in it matches the API's figure.
+  7b. FIGURE HONESTY. (a) confirmSpread — the gate that releases the figures to rating,
+     capital and pricing — now refuses the analyst who ENTERED the spread (403
+     forbiddenAutonomy), keyed off the LATEST spread version's author, so re-spreading
+     swaps maker and checker. (b) A cell confidence is MEASURED or ABSENT and never
+     invented: an omitted one stays absent instead of becoming 0.9, a stated 0.0 stays a
+     zero rather than reading as absence, and no derived line claims a confidence at all
+     (a deterministic computation is not a measurement) — in the API and in the CSV.
+     (c) The annualisation footing survives the origination -> risk boundary: the
+     credit-inputs document risk-service consumes states the stub's 6 months / factor 2.0
+     and a full year's 12 / 1.0, and the figures risk actually scored are the annualised
+     ones.
   7. CLOSING INVARIANTS: rating modelGrade/finalGrade/PD, capital RWA/capitalRequired
      and the whole pricing block are byte-identical across the run for a deal whose
      spread was never touched.
@@ -210,7 +221,7 @@ def det_snapshot(reference):
 
 def rate_and_price(ref):
     must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm",
-               actor="analyst.user"), "confirm spread")
+               actor="credit.officer"), "confirm spread")
     must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), "rate")
     must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer"), "confirm rating")
     must(*call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops"), "capital")
@@ -849,7 +860,7 @@ st, ao = call("POST", f"/origination/api/applications/{ref_o}/spread", {
         period("FY2023", PRIOR, periodStart="2022-04-01", periodEnd="2023-03-31"),
     ]}, actor="analyst.user")
 ao = must(st, ao, "override-probe spread")
-must(*call("POST", f"/origination/api/applications/{ref_o}/spread/confirm", actor="analyst.user"),
+must(*call("POST", f"/origination/api/applications/{ref_o}/spread/confirm", actor="credit.officer"),
      "confirm the override-probe spread")
 check("the spread is confirmed before the override", analysis(ref_o).get("spreadConfirmed") is True)
 p23o = per_label(ao, "FY2023")
@@ -882,6 +893,309 @@ check("and the statement still TIES at the corrected net change in cash",
 check("the material override cleared the spread confirmation (a human must re-confirm before "
       "these figures can reach rating)",
       analysis(ref_o).get("spreadConfirmed") is False)
+
+
+
+
+# ============ 7c. a SUB-THRESHOLD override after confirmation is still a change
+print("\n== 7c. ANY override of a confirmed spread clears the confirmation, material or not ==")
+# THE BYPASS this closes: the gate in confirmSpread asks "is this confirmer also a maker?" at
+# confirm time, which one call order walks straight past -- confirm FIRST, then override. The
+# overriding analyst is by definition a maker, and the confirmation on file was given against
+# different numbers, so leaving the flag set hands one actor both halves of the pair that gate
+# exists to keep apart. Materiality cannot decide it either: it is measured PER CELL against
+# that cell's ORIGINAL extracted value, so it is blind to compounding -- several individually
+# sub-threshold overrides of the INPUTS to a derived line move the derived figure, and the
+# ratios and grade computed from it, without any single edit reading as material. A threshold
+# on the input is not a threshold on the output.
+ref_sub = new_deal("SUBTH")
+st, asub = call("POST", f"/origination/api/applications/{ref_sub}/spread", {"periods": [
+    period("FY2024", statement(), periodStart="2023-04-01", periodEnd="2024-03-31"),
+    period("FY2023", PRIOR, periodStart="2022-04-01", periodEnd="2023-03-31"),
+]}, actor="analyst.user")
+asub = must(st, asub, "sub-threshold-probe spread")
+must(*call("POST", f"/origination/api/applications/{ref_sub}/spread/confirm", actor="credit.officer"),
+     "confirm the sub-threshold-probe spread")
+check("the spread is confirmed before the override",
+      analysis(ref_sub).get("spreadConfirmed") is True,
+      str(analysis(ref_sub).get("spreadConfirmed")))
+
+p24s = per_label(asub, "FY2024")
+rev_s = cell(p24s, "REVENUE")
+base_rev = rev_s["extractedValue"] if "extractedValue" in rev_s else rev_s.get("value")
+# 4% -- comfortably under the 10% materiality threshold, and deliberately posted with NO
+# reason, which the service only demands of a material change. If this were material the
+# request would be refused 400 and the section would prove nothing.
+st, ovr = call("PATCH", f"/origination/api/applications/spread/cells/{rev_s['id']}/override",
+               {"value": base_rev * 1.04}, actor="analyst.user")
+ovr = must(st, ovr, "sub-threshold override with no reason")
+# NON-VACUITY: the service itself must agree this edit was NOT material, or the assertion
+# below would be re-proving the material path section 7 already covers.
+check("the override really is SUB-THRESHOLD (the service recorded material=false)",
+      (ovr or {}).get("materialOverride") is False or (ovr or {}).get("material") is False,
+      f"material={(ovr or {}).get('materialOverride', (ovr or {}).get('material'))!r}")
+# THE ASSERTION. Pre-fix this read True: a 4% edit by the spread's own author left the
+# figures released to rating, capital and pricing still carrying someone else's confirmation.
+check("a SUB-THRESHOLD override of a CONFIRMED spread still clears the confirmation",
+      analysis(ref_sub).get("spreadConfirmed") is False,
+      str(analysis(ref_sub).get("spreadConfirmed")))
+# ...and the consequence: the figures are not quotable until a second human releases them
+# again, with the override's author now inside the maker set that confirmSpread refuses.
+st, self_conf = call("POST", f"/origination/api/applications/{ref_sub}/spread/confirm",
+                     actor="analyst.user")
+check("the overriding analyst cannot re-confirm their own change (403)",
+      st == 403, f"HTTP {st} {self_conf}")
+st, reconf = call("POST", f"/origination/api/applications/{ref_sub}/spread/confirm",
+                  actor="credit.officer")
+check("a second human re-confirms the corrected figures (200)",
+      st == 200 and (reconf or {}).get("spreadConfirmed") is True, f"HTTP {st} {reconf}")
+# The audit trail must SAY the confirmation was cleared, not merely clear it: a reader of the
+# trail has to be able to see why a confirmed spread stopped being confirmed.
+st, oaud = call("GET", f"/origination/api/audit/subject?type=Application&id={ref_sub}")
+oaud = oaud if isinstance(oaud, list) else []
+ovr_evts = [e for e in oaud if e.get("eventType") == "SPREAD_CELL_OVERRIDDEN"]
+st, caud = call("GET", "/origination/api/audit")
+caud = caud if isinstance(caud, list) else []
+cell_evts = [e for e in caud if e.get("eventType") == "SPREAD_CELL_OVERRIDDEN"
+             and (e.get("detail") or {}).get("confirmationCleared") is True]
+check("the override event records that it CLEARED a confirmation",
+      bool(ovr_evts) or bool(cell_evts),
+      f"subject={len(ovr_evts)} global-with-flag={len(cell_evts)}")
+
+
+# ================================================================ 7b. figure honesty
+print("\n== 7b. FIGURE HONESTY — the confirm gate is SEGREGATED, and a confidence is never "
+      "fabricated ==")
+#
+# Three places where the figure path asserted something nobody had established:
+#   A. confirmSpread — the gate that RELEASES figures to rating, capital and pricing — checked
+#      only that a period existed. The analyst who typed the revenue could make it the figure the
+#      grade is computed from, in the very next request. DocGenService.confirm has always refused
+#      maker == checker for a GENERATED DOCUMENT, so the platform guarded a document more strictly
+#      than the inputs to the grade.
+#   B. an omitted cell confidence was stored as 0.9, and EVERY derived line as 1.0 — so an EBITDA
+#      computed out of a 0.31-confidence revenue exported as CERTAIN in the same CSV column as
+#      genuinely measured cells. Nothing gates on confidence, so no figure moves either way; what
+#      changes is that the platform stops claiming a measurement it does not have.
+#   C. origination publishes latestPeriodMonths / latestAnnualisationFactor on /credit-inputs, but
+#      risk-service's CreditInputsDto declared NEITHER and carries
+#      @JsonIgnoreProperties(ignoreUnknown = true) — so the rating path silently dropped both and
+#      could not tell a restated run-rate from the statement's own figures.
+#
+# FIXTURES: this section creates its OWN deals and never re-spreads ref_a, which is the
+# closing-invariant subject in section 8 — it only READS ref_a's credit-inputs. REPEATABILITY:
+# every deal comes from new_deal(), which mints a fresh counterparty and a fresh application
+# reference per call (registration_no is not unique in the schema, which is why the suite's
+# existing fixed suffixes already survive a second run), and this section writes no master record,
+# so nothing it does is visible to the next run.
+
+MAKER_SOD = "analyst.maker.sod"
+CHECKER_SOD = "credit.officer"
+
+# ---- A. the gate that releases the figures refuses the person who entered them --------------
+ref_sod = new_deal("SOD")
+must(*call("POST", f"/origination/api/applications/{ref_sod}/spread",
+           {"periods": [period("FY2024", statement(), periodStart="2023-04-01",
+                               periodEnd="2024-03-31")]},
+           actor=MAKER_SOD), "spread for the SoD probe")
+
+st, body = call("POST", f"/origination/api/applications/{ref_sod}/spread/confirm", actor=MAKER_SOD)
+check("the analyst who ENTERED the spread cannot confirm it — 403 forbiddenAutonomy, not a "
+      "generic 400", st == 403, f"{st} {body}")
+check("...and the refusal states the maker/checker rule rather than failing anonymously",
+      "maker" in json.dumps(body or {}).lower(), str(body))
+gate_after_refusal = analysis(ref_sod).get("spreadConfirmed")
+check("the authoritative gate stayed SHUT after the refusal (spreadConfirmed still false)",
+      gate_after_refusal is False, str(gate_after_refusal))
+st, rsod = call("POST", f"/risk/api/risk/{ref_sod}/rate", actor="analyst.user")
+check("...so the figures genuinely did NOT reach rating (409: spread must be confirmed first)",
+      st == 409, f"{st} {rsod}")
+
+st, appc = call("POST", f"/origination/api/applications/{ref_sod}/spread/confirm",
+                actor=CHECKER_SOD)
+check("a SECOND named human confirms it (200) and the gate opens",
+      st == 200 and (appc or {}).get("spreadConfirmed") is True, f"{st} {appc}")
+st, vs = call("GET", f"/origination/api/applications/{ref_sod}/spread/versions")
+vs = must(st, vs, "spread versions after confirm")
+check("the timeline names BOTH humans — entered by the maker, confirmed by the checker",
+      len(vs) >= 1 and vs[-1]["createdBy"] == MAKER_SOD
+      and vs[-1]["confirmedBy"] == CHECKER_SOD, str(vs[-1] if vs else None))
+
+# The rule keys off the LATEST VERSION'S AUTHOR, not a role allow-list: when the checker
+# re-spreads the deal, the two swap places. That is also why e2e_spread_versions.py — v1 by
+# analyst.one, v2 by analyst.two, confirmed by analyst.one — still passes untouched.
+must(*call("POST", f"/origination/api/applications/{ref_sod}/spread",
+           {"periods": [period("FY2024", statement(REVENUE=5.1e9), periodStart="2023-04-01",
+                               periodEnd="2024-03-31")]},
+           actor=CHECKER_SOD), "resubmitted spread")
+gate_after_resubmit = analysis(ref_sod).get("spreadConfirmed")
+check("the resubmission re-shut the gate (a new version must be checked afresh)",
+      gate_after_resubmit is False, str(gate_after_resubmit))
+st, body2 = call("POST", f"/origination/api/applications/{ref_sod}/spread/confirm",
+                 actor=CHECKER_SOD)
+check("the checker who RE-SPREAD it has become the maker, and is refused in turn (403)",
+      st == 403, f"{st} {body2}")
+st, appc2 = call("POST", f"/origination/api/applications/{ref_sod}/spread/confirm",
+                 actor=MAKER_SOD)
+check("...while the original analyst, who did not enter version 2, may now check it (200)",
+      st == 200 and (appc2 or {}).get("spreadConfirmed") is True, f"{st} {appc2}")
+
+# An OVERRIDE authors a figure just as much as typing it does — it rewrites the effective value
+# every ratio is computed from — and overrideCell records no spread version. Keying the gate on
+# the version alone would therefore have left the override path wide open: the overrider could
+# release their own change. MAKER_SOD is not the author of version 2, so only the override rule
+# can refuse them here, which is what makes this check load-bearing rather than a repeat of the
+# version check above.
+rev_cell = cell(per_label(analysis(ref_sod), "FY2024"), "REVENUE")
+check("the REVENUE cell is addressable for the override probe",
+      rev_cell is not None and rev_cell.get("id") is not None, str(rev_cell))
+must(*call("PATCH", f"/origination/api/applications/spread/cells/{rev_cell['id']}/override",
+           {"value": 6.5e9, "reason": "restated per audited accounts"}, actor=MAKER_SOD),
+     "material override by the maker")
+gate_after_override = analysis(ref_sod).get("spreadConfirmed")
+check("the material override re-shut the gate", gate_after_override is False,
+      str(gate_after_override))
+st, body3 = call("POST", f"/origination/api/applications/{ref_sod}/spread/confirm", actor=MAKER_SOD)
+check("the human who OVERRODE a standing cell cannot release it either (403), even though they "
+      "did not enter this version", st == 403, f"{st} {body3}")
+check("...and the refusal names the override, not the version — the two makers are distinguished",
+      "overrode" in json.dumps(body3 or {}).lower(), str(body3))
+st, appc3 = call("POST", f"/origination/api/applications/{ref_sod}/spread/confirm",
+                 actor="credit.head")
+check("a human who neither entered nor overrode the figures may release them (200)",
+      st == 200 and (appc3 or {}).get("spreadConfirmed") is True, f"{st} {appc3}")
+
+
+# ---- B. a confidence is either MEASURED or ABSENT — never invented ---------------------------
+def cell_conf(v, conf="OMIT"):
+    """One spread line. conf='OMIT' leaves the confidence key OUT of the payload entirely, which
+    is how a caller declines to state one (LineInput.confidence is a boxed Double precisely so
+    that absence is expressible). Any other value is sent verbatim — INCLUDING 0.0, which is a
+    STATED confidence of zero and a different claim from absence."""
+    c = {"value": v, "sourceDocument": "fs.pdf", "sourcePage": "P1", "coordinates": "r1c1"}
+    if conf != "OMIT":
+        c["confidence"] = conf
+    return c
+
+
+CONF = {"REVENUE": "OMIT", "COGS": 0.31, "CASH": 0.0}
+ref_conf = new_deal("CONF")
+st, aconf = call("POST", f"/origination/api/applications/{ref_conf}/spread", {
+    "periods": [{"label": "FY2024", "gaap": "IND_AS", "currency": "INR",
+                 "periodStart": "2023-04-01", "periodEnd": "2024-03-31",
+                 "lines": {k: cell_conf(v, CONF.get(k, 0.95))
+                           for k, v in statement().items()}}]}, actor="analyst.user")
+aconf = must(st, aconf, "confidence-probe spread")
+pconf = per_label(aconf, "FY2024")
+
+c_rev = cell(pconf, "REVENUE")
+check("the omitted-confidence line EXISTS and carries its figure (so the next check cannot be "
+      "satisfied by a missing cell)",
+      c_rev is not None and approx(c_rev["value"], 5.0e9, 1.0), str(c_rev))
+check("an OMITTED confidence stays ABSENT — it is not back-filled with 0.9",
+      c_rev is not None and c_rev.get("confidence") is None,
+      str(None if c_rev is None else c_rev.get("confidence")))
+c_cash = cell(pconf, "CASH")
+check("a STATED 0.0 still reads as 0.0 — a zero is a measurement, and absence is not a zero",
+      c_cash is not None and c_cash.get("confidence") == 0.0,
+      str(None if c_cash is None else c_cash.get("confidence")))
+c_cogs = cell(pconf, "COGS")
+check("a stated LOW confidence round-trips verbatim (0.31): it is neither rounded nor raised",
+      c_cogs is not None and c_cogs.get("confidence") == 0.31,
+      str(None if c_cogs is None else c_cogs.get("confidence")))
+c_nw = cell(pconf, "NET_WORTH")
+check("an ordinary stated confidence still reports (0.95) — absence has not swallowed the "
+      "measured ones",
+      c_nw is not None and c_nw.get("confidence") == 0.95,
+      str(None if c_nw is None else c_nw.get("confidence")))
+
+deriveds = [c for c in pconf["lines"] if c["derived"]]
+dkeys = {c["taxonomyKey"] for c in deriveds}
+check("the period really does carry the 8 canonical derived lines, so the next check is not "
+      "vacuously true over an empty list",
+      len(deriveds) >= 8
+      and {"GROSS_PROFIT", "EBITDA", "EBIT", "PBT", "PAT", "TOTAL_DEBT", "WORKING_CAPITAL",
+           "DEBT_SERVICE"} <= dkeys,
+      str(sorted(dkeys)))
+check("NO derived line claims a confidence — a deterministic computation is not a measurement, "
+      "and an EBITDA built from a 0.31-confidence revenue must not export as CERTAIN",
+      all(c.get("confidence") is None for c in deriveds),
+      str({c["taxonomyKey"]: c.get("confidence") for c in deriveds
+           if c.get("confidence") is not None}))
+c_ebitda = cell(pconf, "EBITDA")
+check("EBITDA is flagged derived, is silent on confidence, and its own FIGURE is unchanged "
+      "(0.9bn) — this change touches the claim, never the number",
+      c_ebitda is not None and c_ebitda["derived"] is True
+      and c_ebitda.get("confidence") is None and approx(c_ebitda["value"], 0.9e9, 1.0),
+      str(c_ebitda))
+
+# The same honesty in the DOWNLOADED file, which is the artefact a credit committee marks up.
+st, _hdr_cf, csv_cf = raw_get(f"/origination/api/applications/{ref_conf}/spread/export")
+must(st, csv_cf, "confidence-probe export")
+rows_cf = {r["Key"]: r for r in csvmod.DictReader(io.StringIO(csv_cf)) if r["Section"] == "LINE"}
+check("CSV: the omitted-confidence row prints an EMPTY Confidence cell, not 0.90",
+      "REVENUE" in rows_cf and rows_cf["REVENUE"]["Confidence"] == "",
+      str(rows_cf.get("REVENUE", {}).get("Confidence")))
+csv_dkeys = ("GROSS_PROFIT", "EBITDA", "EBIT", "PBT", "PAT", "TOTAL_DEBT", "WORKING_CAPITAL",
+             "DEBT_SERVICE")
+check("CSV: every derived row prints an EMPTY Confidence cell, not 1.00",
+      all(k in rows_cf and rows_cf[k]["Confidence"] == "" for k in csv_dkeys),
+      str({k: rows_cf.get(k, {}).get("Confidence") for k in csv_dkeys}))
+check("CSV: a STATED 0.0 prints as 0.00 — visibly different from the empty absent cell",
+      "CASH" in rows_cf and rows_cf["CASH"]["Confidence"] == "0.00",
+      str(rows_cf.get("CASH", {}).get("Confidence")))
+check("CSV: a stated 0.31 prints as 0.31, so the measured ones are still readable",
+      "COGS" in rows_cf and rows_cf["COGS"]["Confidence"] == "0.31",
+      str(rows_cf.get("COGS", {}).get("Confidence")))
+
+
+# ---- C. the annualisation footing survives the service boundary -----------------------------
+# WHAT THIS DOES NOT CLAIM: no risk-service RESPONSE echoes the factor itself today, so these
+# checks assert the wire document risk-service consumes plus the observable consequence of risk
+# having rated on the ANNUALISED footing. Putting the factor on the rating breakdown's
+# quantitativeSource block is the natural next step and is deliberately NOT asserted here,
+# because it is not implemented — RatingEngine is outside this change.
+ref_ann = new_deal("ANN")
+must(*call("POST", f"/origination/api/applications/{ref_ann}/spread", {
+    "periods": [
+        period("H1FY2025", statement(flow_scale=0.5),
+               periodStart="2024-04-01", periodEnd="2024-09-30"),
+        period("FY2024", statement(), periodStart="2023-04-01", periodEnd="2024-03-31"),
+    ]}, actor="analyst.user"), "stub spread for the boundary probe")
+
+ci_ann = credit_inputs(ref_ann)
+check("the document risk-service FETCHES states the stub's own footing (6 months, factor 2.0)",
+      ci_ann.get("latestPeriodMonths") == 6
+      and approx(ci_ann.get("latestAnnualisationFactor"), 2.0, 1e-9),
+      f"{ci_ann.get('latestPeriodMonths')} {ci_ann.get('latestAnnualisationFactor')}")
+ci_full = credit_inputs(ref_a)
+check("...and a FULL-YEAR deal's document says 12 / 1.0, so the two footings are "
+      "DISTINGUISHABLE instead of both reading as 'a year'",
+      ci_full.get("latestPeriodMonths") == 12
+      and approx(ci_full.get("latestAnnualisationFactor"), 1.0, 1e-9),
+      f"{ci_full.get('latestPeriodMonths')} {ci_full.get('latestAnnualisationFactor')}")
+p_ann = per_label(analysis(ref_ann), "H1FY2025")
+check("the stub's own spread still REPORTS the statement's figure (2.5bn) — the footing is "
+      "recorded beside the reported line, never substituted for it",
+      approx(val(p_ann, "REVENUE"), 2.5e9, 1.0), str(val(p_ann, "REVENUE")))
+
+must(*call("POST", f"/origination/api/applications/{ref_ann}/spread/confirm",
+           actor="credit.officer"), "confirm the stub spread")
+st, rating_ann = call("POST", f"/risk/api/risk/{ref_ann}/rate", actor="analyst.user")
+rating_ann = must(st, rating_ann, "rate the stub deal")
+# RatingEngine records the financials it scored under scoreBreakdown.quantitativeSource. For this
+# stub it must be the ANNUALISED 5.0bn, not the reported 2.5bn: had the raw flows reached the
+# scorecard, leverage would be ~2x worse and coverage ~half, on a deal nothing flagged as a stub.
+qs = ((rating_ann.get("scoreBreakdown") or {}).get("quantitativeSource") or {})
+fin_used = qs.get("financialsUsed") or {}
+check("risk-service scored the ANNUALISED revenue (5.0bn), not the reported 2.5bn — the "
+      "annualisation really does reach the grade",
+      approx(fin_used.get("REVENUE"), 5.0e9, 1.0),
+      f"{fin_used.get('REVENUE')} (keys={sorted(fin_used)[:6]})")
+check("...and the unscaled balance-sheet stock went in unscaled (TOTAL_DEBT 1.7bn)",
+      approx(fin_used.get("TOTAL_DEBT"), 1.7e9, 1.0), str(fin_used.get("TOTAL_DEBT")))
+check("the rating names its figures' provenance as the confirmed spread",
+      qs.get("template") == "FINANCIAL_SPREAD" and qs.get("spreadConfirmed") is True, str(qs))
 
 
 # ================================================================ 8. closing invariants

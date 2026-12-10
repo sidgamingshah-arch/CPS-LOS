@@ -1,0 +1,159 @@
+package com.helix.common.policy;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The governed book-opportunity scoring policy (F4): the {@code OPPORTUNITY_SCORING} master in config-service,
+ * record key {@value #RECORD_KEY}, maker-checker like every master. One source of truth for three readers:
+ * config-service's payload gate ({@link #validate}), its seed ({@link #defaults}) and decision-service's scorer,
+ * which falls back to the same defaults — labelled {@code BUILT_IN_DEFAULT} — when the master cannot be read.
+ *
+ * <p>Payload:</p>
+ * <pre>
+ * { factors: {
+ *     RENEWAL_DUE:           {weight, windowDays},          // a limit expires within windowDays
+ *     UTILISATION_HEADROOM:  {weight, minHeadroomPct},      // undrawn share of a sanctioned limit
+ *     CROSS_SELL_WHITESPACE: {weight, fullAtProducts},      // products the client planning template lists unheld
+ *     WALLET_SHARE:          {weight},                      // exposure against the indicative wallet, one currency
+ *     CONDUCT_EWS:           {penalty, severeSeverities[]}  // open early-warning signals SUBTRACT
+ *   },
+ *   bands: {HIGH, MEDIUM},                                  // score thresholds (0..100)
+ *   valueChainLeads: {enabled, approverRole}                // supplier / customer leads: off unless enabled
+ * }
+ * </pre>
+ * <p>The positive weights sum to 100, so a score is out of 100 before the conduct / EWS penalty. Every score is
+ * {@code Σ weight × signal − penalty × signal}, each signal in [0, 1] computed deterministically from a named read.
+ * Nothing here contacts anyone or moves a figure.</p>
+ */
+public final class OpportunityScoringPolicy {
+
+    public static final String MASTER_TYPE = "OPPORTUNITY_SCORING";
+    public static final String RECORD_KEY = "DEFAULT";
+
+    public static final String RENEWAL_DUE = "RENEWAL_DUE";
+    public static final String UTILISATION_HEADROOM = "UTILISATION_HEADROOM";
+    public static final String CROSS_SELL_WHITESPACE = "CROSS_SELL_WHITESPACE";
+    public static final String WALLET_SHARE = "WALLET_SHARE";
+    public static final String CONDUCT_EWS = "CONDUCT_EWS";
+
+    /** The positive factors, in display order. */
+    public static final List<String> POSITIVE_FACTORS = List.of(RENEWAL_DUE, UTILISATION_HEADROOM,
+            CROSS_SELL_WHITESPACE, WALLET_SHARE);
+    public static final List<String> ALL_FACTORS = List.of(RENEWAL_DUE, UTILISATION_HEADROOM, CROSS_SELL_WHITESPACE,
+            WALLET_SHARE, CONDUCT_EWS);
+
+    private OpportunityScoringPolicy() {
+    }
+
+    /** The shipped policy (the seed, and the fallback when the master cannot be read). A fresh copy each call. */
+    public static Map<String, Object> defaults() {
+        Map<String, Object> factors = new LinkedHashMap<>();
+        factors.put(RENEWAL_DUE, map("weight", 30, "windowDays", 90));
+        factors.put(UTILISATION_HEADROOM, map("weight", 25, "minHeadroomPct", 25));
+        factors.put(CROSS_SELL_WHITESPACE, map("weight", 25, "fullAtProducts", 4));
+        factors.put(WALLET_SHARE, map("weight", 20));
+        factors.put(CONDUCT_EWS, map("penalty", 40, "severeSeverities", new ArrayList<>(List.of("HIGH", "SEVERE"))));
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("label", "Book opportunity scoring");
+        p.put("factors", factors);
+        p.put("bands", map("HIGH", 60, "MEDIUM", 30));
+        p.put("valueChainLeads", map("enabled", false, "approverRole", "RM_HEAD"));
+        return p;
+    }
+
+    /** Every reason the payload cannot be used, in a stable order; empty when it can. */
+    public static List<String> validate(Map<String, Object> payload) {
+        List<String> errors = new ArrayList<>();
+        Map<String, Object> p = payload == null ? Map.of() : payload;
+        if (!(p.get("factors") instanceof Map<?, ?> f)) {
+            errors.add("factors is required: " + String.join(", ", ALL_FACTORS));
+            return errors;
+        }
+        for (Object k : f.keySet()) {
+            if (!ALL_FACTORS.contains(String.valueOf(k))) {
+                errors.add("factors." + k + " is not a known factor (one of " + String.join(", ", ALL_FACTORS) + ")");
+            }
+        }
+        double sum = 0;
+        for (String name : POSITIVE_FACTORS) {
+            Map<?, ?> one = f.get(name) instanceof Map<?, ?> m ? m : null;
+            if (one == null) {
+                errors.add("factors." + name + " is required");
+                continue;
+            }
+            Double w = number(one.get("weight"));
+            if (w == null || w < 0 || w > 100) {
+                errors.add("factors." + name + ".weight must be a number from 0 to 100");
+            } else {
+                sum += w;
+            }
+        }
+        if (errors.isEmpty() && Math.abs(sum - 100.0) > 0.0001) {
+            errors.add("the positive factor weights must sum to 100 (they sum to " + trim(sum) + ")");
+        }
+        Map<?, ?> renewal = f.get(RENEWAL_DUE) instanceof Map<?, ?> m ? m : Map.of();
+        Double window = number(renewal.get("windowDays"));
+        if (window == null || window < 1 || window > 730 || window != Math.floor(window)) {
+            errors.add("factors.RENEWAL_DUE.windowDays must be a whole number of days from 1 to 730");
+        }
+        Map<?, ?> head = f.get(UTILISATION_HEADROOM) instanceof Map<?, ?> m ? m : Map.of();
+        Double minHead = number(head.get("minHeadroomPct"));
+        if (minHead == null || minHead < 0 || minHead >= 100) {
+            errors.add("factors.UTILISATION_HEADROOM.minHeadroomPct must be a number from 0 to below 100");
+        }
+        Map<?, ?> cross = f.get(CROSS_SELL_WHITESPACE) instanceof Map<?, ?> m ? m : Map.of();
+        Double full = number(cross.get("fullAtProducts"));
+        if (full == null || full < 1 || full > 50 || full != Math.floor(full)) {
+            errors.add("factors.CROSS_SELL_WHITESPACE.fullAtProducts must be a whole number from 1 to 50");
+        }
+        Map<?, ?> ews = f.get(CONDUCT_EWS) instanceof Map<?, ?> m ? m : null;
+        if (ews == null) {
+            errors.add("factors.CONDUCT_EWS is required (an open early-warning signal must weigh against an approach)");
+        } else {
+            Double pen = number(ews.get("penalty"));
+            if (pen == null || pen < 0 || pen > 100) {
+                errors.add("factors.CONDUCT_EWS.penalty must be a number from 0 to 100");
+            }
+            if (!(ews.get("severeSeverities") instanceof List<?> sev) || sev.isEmpty()) {
+                errors.add("factors.CONDUCT_EWS.severeSeverities must name at least one EWS severity");
+            }
+        }
+        Map<?, ?> bands = p.get("bands") instanceof Map<?, ?> m ? m : null;
+        Double high = bands == null ? null : number(bands.get("HIGH"));
+        Double medium = bands == null ? null : number(bands.get("MEDIUM"));
+        if (high == null || medium == null || medium < 0 || high > 100 || high <= medium) {
+            errors.add("bands needs HIGH and MEDIUM with 0 <= MEDIUM < HIGH <= 100");
+        }
+        Map<?, ?> leads = p.get("valueChainLeads") instanceof Map<?, ?> m ? m : null;
+        if (leads == null || !(leads.get("enabled") instanceof Boolean)) {
+            errors.add("valueChainLeads.enabled must be true or false (supplier / customer leads are a policy choice)");
+        } else if (leads.get("approverRole") == null || String.valueOf(leads.get("approverRole")).isBlank()) {
+            errors.add("valueChainLeads.approverRole must name the role that approves a lead");
+        }
+        return errors;
+    }
+
+    /** A number from a payload value (a Number or a numeric string), else null. */
+    public static Double number(Object v) {
+        if (v instanceof Number n) return n.doubleValue();
+        if (v == null) return null;
+        try {
+            return Double.parseDouble(String.valueOf(v).trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String trim(double d) {
+        return d == Math.floor(d) ? String.valueOf((long) d) : String.valueOf(d);
+    }
+
+    private static Map<String, Object> map(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) m.put(String.valueOf(kv[i]), kv[i + 1]);
+        return m;
+    }
+}

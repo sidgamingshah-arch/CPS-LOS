@@ -1,6 +1,7 @@
 package com.helix.origination.client;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.helix.common.taxonomy.CanonicalChart;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -49,10 +50,14 @@ public class FinancialTemplateClient {
 
     public record FinancialTemplate(String templateKey, List<Line> extraInputs,
                                     List<Formula> extraDerived, List<Formula> extraRatios,
-                                    /** Extraction-field-name (lower-cased) → canonical taxonomy key.
-                                     *  Drives the doc-intel → spread bridge so "extraction happens
-                                     *  against the template master". Empty → the consumer's built-in
-                                     *  default map applies (byte-identical to today). */
+                                    /** Extraction-field-name (trimmed, lower-cased) → the spread line
+                                     *  the extracted figure is written to. Drives the doc-intel →
+                                     *  spread bridge so "extraction happens against the template
+                                     *  master". Empty → the consumer's built-in default map applies
+                                     *  (byte-identical to today). Every VALUE here is a cell a figure
+                                     *  may be entered on — a dead or engine-computed target is
+                                     *  refused at authoring and dropped on parse, so this map can
+                                     *  never place a figure on a line nothing reads. */
                                     Map<String, String> extractionMap) {
         public static final FinancialTemplate EMPTY =
                 new FinancialTemplate("(none)", List.of(), List.of(), List.of(), Map.of());
@@ -92,18 +97,68 @@ public class FinancialTemplateClient {
             }
         }
         return new FinancialTemplate(key, inputs, formulas(p.get("extraDerivedLines")),
-                formulas(p.get("extraRatios")), extractionMap(p.get("extractionMap")));
+                formulas(p.get("extraRatios")), extractionMap(key, p.get("extractionMap"), inputs));
     }
 
-    /** Parses {@code payload.extractionMap} ({extractionFieldName → canonicalKey}); keys are
-     *  lower-cased to match the consumer's lookup. Non-map / null → an empty map (built-in default). */
-    private Map<String, String> extractionMap(Object raw) {
+    /**
+     * Parses {@code payload.extractionMap} ({extraction field name → the spread line the extracted
+     * figure is written to}); keys are trimmed and lower-cased to match the consumer's lookup.
+     * Non-map / null → an empty map, i.e. the consumer's built-in default applies verbatim.
+     *
+     * <p>A mapping whose TARGET is not a cell a figure can be entered on is DROPPED here and logged,
+     * not passed on. It used to be passed on unchecked, and the consumer writes
+     * {@code lines.put(target, value)} without validating it: a target naming a line that does not
+     * exist put the extracted figure on a cell nothing reads, left the line it was meant to fill
+     * ABSENT, and an absent line is read downstream as {@code 0.0} — a missing figure
+     * indistinguishable from a real zero, on the path into rating and pricing. config-service now
+     * REFUSES such a template at maker-submit and checker-approve
+     * ({@code TemplateFormulaValidator}); this is the runtime belt for a master that was seeded or
+     * authored before that gate existed, so a dead key cannot reach the figure path from stored
+     * data either. Dropping the entry falls back to the built-in default for that field — a live
+     * canonical key — which is the conservative reading and never invents a figure.
+     *
+     * <p>Legal targets are exactly the cells a figure may be ENTERED on: the canonical INPUT lines
+     * (read from the one shared {@link CanonicalChart}, so this cannot drift from the chart the
+     * engine spreads) plus this template's own declared {@code extraInputLines}. A canonical
+     * DERIVED or cash-flow line is not one: the engine computes those, and the spread builder
+     * rejects a period that supplies one outright.
+     */
+    private Map<String, String> extractionMap(String templateKey, Object raw, List<Line> declaredInputs) {
         Map<String, String> out = new LinkedHashMap<>();
-        if (raw instanceof Map<?, ?> m) {
-            for (Map.Entry<?, ?> en : m.entrySet()) {
-                if (en.getKey() == null || en.getValue() == null) continue;
-                out.put(String.valueOf(en.getKey()).toLowerCase(Locale.ROOT), String.valueOf(en.getValue()));
+        if (!(raw instanceof Map<?, ?> m)) {
+            return out;
+        }
+        // Keyed on the TRIMMED declared key but carrying the declared key VERBATIM: config-service's
+        // authoring gate trims an authored line key before it resolves anything, while the spread
+        // engine keys the cell on exactly what the payload says. Looking the target up trimmed and
+        // emitting the declared spelling means the figure lands on the line that was declared, and
+        // a padded declaration cannot pass authoring and then be dropped here.
+        Map<String, String> declaredByTrimmedKey = new LinkedHashMap<>();
+        for (Line line : declaredInputs) {
+            if (line.key() != null) declaredByTrimmedKey.putIfAbsent(line.key().trim(), line.key());
+        }
+        for (Map.Entry<?, ?> en : m.entrySet()) {
+            if (en.getKey() == null || en.getValue() == null) continue;
+            String field = String.valueOf(en.getKey()).trim().toLowerCase(Locale.ROOT);
+            String target = String.valueOf(en.getValue()).trim();
+            if (field.isEmpty() || target.isEmpty()) continue;
+            String declaredExtraInput = declaredByTrimmedKey.get(target);
+            if (declaredExtraInput != null) {
+                out.put(field, declaredExtraInput);
+                continue;
             }
+            if (!CanonicalChart.INPUT_LINES.contains(target)) {
+                log.warn("FINANCIAL_TEMPLATE {} maps extraction field '{}' to '{}', which is not a "
+                                + "spread line a figure can be entered on ({}) — dropping that entry so "
+                                + "the figure is not written to a dead cell; the built-in default "
+                                + "applies for this field",
+                        templateKey, field, target,
+                        CanonicalChart.isDerived(target) ? "the engine computes it"
+                                : "it is neither a canonical input line nor one of this template's "
+                                  + "extraInputLines");
+                continue;
+            }
+            out.put(field, target);
         }
         return out;
     }

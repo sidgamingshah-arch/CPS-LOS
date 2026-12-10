@@ -1,0 +1,62 @@
+{
+  "items": [
+    {
+      "category": "accounts",
+      "date": "2026-09-18",
+      "description": "accounts-with-accounts-type-group",
+      "description_values": {
+        "made_up_date": "2025-12-31"
+      },
+      "links": {
+        "self": "/company/04821937/filing-history/MzQ1Njc4OTAxMmFkaXF6a2N4",
+        "document_metadata": "https://frontend-doc-api.company-information.service.gov.uk/document/Hm3QkX9vT0aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1w"
+      },
+      "pages": 212,
+      "paper_filed": false,
+      "transaction_id": "MzQ1Njc4OTAxMmFkaXF6a2N4",
+      "type": "AA",
+      "barcode": "XCMZQ1NJ",
+      "action_date": "2025-12-31"
+    },
+    {
+      "category": "accounts",
+      "date": "2025-09-22",
+      "description": "accounts-with-accounts-type-group",
+      "description_values": {
+        "made_up_date": "2024-12-31"
+      },
+      "links": {
+        "self": "/company/04821937/filing-history/MzQxMjM0NTY3OGFkaXF6a2N4",
+        "document_metadata": "https://frontend-doc-api.company-information.service.gov.uk/document/Pq7Rs8Tu9Vw0Xy1Za2Bc3De4Fg5Hi6Jk7Lm8No9Pq0Rs"
+      },
+      "pages": 198,
+      "paper_filed": false,
+      "transaction_id": "MzQxMjM0NTY3OGFkaXF6a2N4",
+      "type": "AA",
+      "barcode": "XCMZQXMJ",
+      "action_date": "2024-12-31"
+    },
+    {
+      "category": "accounts",
+      "date": "2024-09-20",
+      "description": "accounts-with-accounts-type-full",
+      "description_values": {
+        "made_up_date": "2023-12-31"
+      },
+      "links": {
+        "self": "/company/04821937/filing-history/MzM5ODc2NTQzMmFkaXF6a2N4",
+        "document_metadata": "https://frontend-doc-api.company-information.service.gov.uk/document/Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Yz3Ab4Cd"
+      },
+      "pages": 187,
+      "paper_filed": false,
+      "transaction_id": "MzM5ODc2NTQzMmFkaXF6a2N4",
+      "type": "AA",
+      "barcode": "XCMZM5OD",
+      "action_date": "2023-12-31"
+    }
+  ],
+  "items_per_page": 100,
+  "start_index": 0,
+  "total_count": 3,
+  "filing_history_status": "filing-history-available"
+}

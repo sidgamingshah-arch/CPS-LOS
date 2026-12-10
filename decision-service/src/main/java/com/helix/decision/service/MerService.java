@@ -3,6 +3,7 @@ package com.helix.decision.service;
 import com.helix.common.audit.AuditService;
 import com.helix.common.notify.NotificationService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.CollateralViewDto;
 import com.helix.decision.client.UpstreamClient.DealEnvelopeDto;
@@ -54,6 +55,14 @@ public class MerService {
     private static final List<String> ACTIVE = List.of(OPEN, SUBMITTED, OVERDUE, ESCALATED);
     private static final List<String> PENDING_DUE = List.of(OPEN, SUBMITTED);
 
+    /** G1: the row lock behind this service's human decision gates on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private final MerItemRepository items;
     private final CadCaseRepository cases;
     private final ChecklistItemRepository checklist;
@@ -61,10 +70,16 @@ public class MerService {
     private final UpstreamClient upstream;
     private final AuditService audit;
     private final NotificationService notifications;
+    /** Captured insurance cover per holding — the INSURANCE renewal's real due date. */
+    private final com.helix.decision.client.MerCollateralClient collateralCover;
+    /** The credit decisions of record — the annual review is anchored on the sanction date. */
+    private final com.helix.decision.repo.CreditDecisionRepository decisions;
 
     public MerService(MerItemRepository items, CadCaseRepository cases, ChecklistItemRepository checklist,
                       DeviationRepository deviations, UpstreamClient upstream, AuditService audit,
-                      NotificationService notifications) {
+                      NotificationService notifications,
+                      com.helix.decision.client.MerCollateralClient collateralCover,
+                      com.helix.decision.repo.CreditDecisionRepository decisions) {
         this.items = items;
         this.cases = cases;
         this.checklist = checklist;
@@ -72,6 +87,8 @@ public class MerService {
         this.upstream = upstream;
         this.audit = audit;
         this.notifications = notifications;
+        this.collateralCover = collateralCover;
+        this.decisions = decisions;
     }
 
     private void safeNotify(NotificationService.Enqueue cmd, String actor) {
@@ -112,35 +129,87 @@ public class MerService {
                     LocalDate.now().plusDays(90), false, null, owner, actor));
         }
 
-        // 2. Recurring renewals from collateral (best-effort — origination may be offline).
+        // 2. Recurring renewals from collateral. Origination may be offline: that is LOGGED and
+        //    AUDITED (MER_COLLATERAL_RENEWALS_SKIPPED), never swallowed — the checklist-driven register
+        //    still stands, and a re-run (idempotent per source) adds the renewals once it answers.
+        DealEnvelopeDto env = null;
         try {
-            DealEnvelopeDto env = upstream.envelope(reference);
-            if (env != null && env.collaterals() != null) {
-                for (CollateralViewDto col : env.collaterals()) {
-                    String tag = col.collateralType() == null ? "COLLATERAL" : col.collateralType();
-                    addRenewal(reference, c.getCounterpartyName(), caseId,
-                            "COL:" + col.id() + ":INSURANCE", "INSURANCE", "HIGH",
-                            "Insurance renewal — " + tag + " (" + safe(col.description()) + ")",
-                            LocalDate.now().plusYears(1), "ANNUAL", owner, actor, created);
-                    LocalDate revalDue = parseOrNull(col.valuationDate());
-                    addRenewal(reference, c.getCounterpartyName(), caseId,
-                            "COL:" + col.id() + ":VALUATION", "VALUATION", "MEDIUM",
-                            "Revaluation — " + tag + " (" + safe(col.description()) + ")",
-                            revalDue == null ? LocalDate.now().plusYears(1) : revalDue.plusYears(1),
-                            "ANNUAL", owner, actor, created);
+            env = upstream.envelope(reference);
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(MerService.class)
+                    .warn("MER: collateral renewals skipped for {} — envelope unavailable ({})", reference, e.getMessage());
+            audit.engine("MER_COLLATERAL_RENEWALS_SKIPPED", "Application", reference,
+                    "Collateral renewals NOT seeded for %s: origination envelope unavailable (%s) — re-run to add them"
+                            .formatted(reference, UpstreamErrors.reason("origination-service", e)),
+                    Map.of("cadCaseId", caseId, "reason", String.valueOf(e.getMessage())));
+        }
+        if (env != null && env.collaterals() != null) {
+            for (CollateralViewDto col : env.collaterals()) {
+                String tag = col.collateralType() == null ? "COLLATERAL" : col.collateralType();
+                // INSURANCE falls due on the cover's captured expiry (Collateral.insuranceExpiry) — the
+                // date the cover actually lapses. With no expiry captured there is no truthful due
+                // date, so none is invented: the gap is audited and the item is added on a later run.
+                String insSrc = "COL:" + col.id() + ":INSURANCE";
+                if (!items.existsByApplicationReferenceAndSourceRef(reference, insSrc)) {
+                    var cover = collateralCover.insurance(col.id());
+                    if (cover.outcome() == com.helix.decision.client.MerCollateralClient.Outcome.CAPTURED) {
+                        addRenewal(reference, c.getCounterpartyName(), caseId, insSrc, "INSURANCE", "HIGH",
+                                "Insurance renewal — " + tag + " (" + safe(col.description()) + ")"
+                                        + (cover.policyRef() == null ? "" : " policy " + cover.policyRef()),
+                                cover.expiry(), "ANNUAL", owner, actor, created);
+                    } else {
+                        Map<String, Object> gap = new LinkedHashMap<>();
+                        gap.put("collateralId", col.id());
+                        gap.put("collateralType", tag);
+                        gap.put("outcome", cover.outcome().name());
+                        gap.put("reason", String.valueOf(cover.reason()));
+                        gap.put("cadCaseId", caseId);
+                        audit.engine("MER_INSURANCE_NOT_CAPTURED", "Application", reference,
+                                "No INSURANCE renewal seeded for holding #%d (%s): %s — no due date invented"
+                                        .formatted(col.id(), tag, cover.reason()),
+                                gap);
+                    }
                 }
+                LocalDate revalDue = parseOrNull(col.valuationDate());
+                addRenewal(reference, c.getCounterpartyName(), caseId,
+                        "COL:" + col.id() + ":VALUATION", "VALUATION", "MEDIUM",
+                        "Revaluation — " + tag + " (" + safe(col.description()) + ")",
+                        revalDue == null ? LocalDate.now().plusYears(1) : revalDue.plusYears(1),
+                        "ANNUAL", owner, actor, created);
             }
-        } catch (Exception ignore) {
-            // collateral renewals are optional; the checklist-driven register stands on its own
         }
 
-        // 3. The annual facility review — one per deal.
+        // 3. The annual facility review — one per deal, anchored on a RECORDED date: the approved
+        //    sanction's decision date when there is one, else the day this CAD case was opened. Never
+        //    "now": the register's build time is not a credit event.
+        LocalDate reviewAnchor;
+        String reviewAnchorKind;
+        com.helix.decision.entity.CreditDecision sanction = decisions
+                .findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        String outcome = sanction == null || sanction.getOutcome() == null ? "" : sanction.getOutcome();
+        if (sanction != null && "DECIDED".equals(sanction.getStatus()) && sanction.getDecidedAt() != null
+                && ("APPROVE".equals(outcome) || "CONDITIONAL_APPROVE".equals(outcome))) {
+            reviewAnchor = sanction.getDecidedAt().atZone(java.time.ZoneOffset.UTC).toLocalDate();
+            reviewAnchorKind = "SANCTION_DECIDED";
+        } else if (c.getCreatedAt() != null) {
+            reviewAnchor = c.getCreatedAt().atZone(java.time.ZoneOffset.UTC).toLocalDate();
+            reviewAnchorKind = "CAD_CASE_OPENED";
+        } else {
+            reviewAnchor = LocalDate.now();
+            reviewAnchorKind = "REGISTER_BUILT";
+        }
         addRenewal(reference, c.getCounterpartyName(), caseId, "REVIEW:ANNUAL", "RENEWAL_REVIEW", "HIGH",
-                "Annual facility review", LocalDate.now().plusYears(1), "ANNUAL", owner, actor, created);
+                "Annual facility review", addPeriod(reviewAnchor, "ANNUAL"), "ANNUAL", owner, actor, created);
 
+        Map<String, Object> built = new LinkedHashMap<>();
+        built.put("created", created.size());
+        built.put("cadCaseId", caseId);
+        built.put("reviewAnchor", reviewAnchorKind);
+        built.put("reviewAnchorDate", reviewAnchor.toString());
         audit.engine("MER_REGISTER_BUILT", "Application", reference,
-                "Built %d MER item(s) from CAD case %d".formatted(created.size(), caseId),
-                Map.of("created", created.size(), "cadCaseId", caseId));
+                "Built %d MER item(s) from CAD case %d (annual review anchored on %s %s)".formatted(
+                        created.size(), caseId, reviewAnchorKind, reviewAnchor),
+                built);
         return created;
     }
 
@@ -218,6 +287,7 @@ public class MerService {
     /** Owner submits the document/evidence — fed to the DMS, item moves to SUBMITTED. */
     @Transactional
     public MerItem submit(Long id, String docRef, String comment, String actor) {
+        keyedLock.lock("mer-item", id);   // G1: submit / verify / waive of one item never interleave
         MerItem m = get(id);
         if (!ACTIVE.contains(m.getStatus())) {
             throw ApiException.conflict("Item is " + m.getStatus() + " — nothing to submit");
@@ -240,6 +310,8 @@ public class MerService {
     /** Verifier clears (approve) or returns (reject) a submitted item. SoD enforced. */
     @Transactional
     public MerItem verify(Long id, boolean approve, String comment, String actor) {
+        // G1: lock BEFORE the first read, so a second concurrent verifier re-reads the cleared item (409).
+        keyedLock.lock("mer-item", id);
         MerItem m = get(id);
         if (!SUBMITTED.equals(m.getStatus())) {
             throw ApiException.conflict("Only SUBMITTED items can be verified (is " + m.getStatus() + ")");
@@ -277,6 +349,8 @@ public class MerService {
     /** Documented waiver — closes the exception without a document. Verifier != owner. */
     @Transactional
     public MerItem waive(Long id, String reason, String actor) {
+        // G1: lock BEFORE the first read, so a second concurrent waiver re-reads the WAIVED item (409).
+        keyedLock.lock("mer-item", id);
         MerItem m = get(id);
         if (!ACTIVE.contains(m.getStatus())) {
             throw ApiException.conflict("Item is " + m.getStatus() + " — cannot waive");

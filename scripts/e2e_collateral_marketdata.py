@@ -108,7 +108,7 @@ def rated_deal(suffix):
         per("FY2024", 5e9, 3.0e9, 0.8e9, 0.12e9, 6e9, 2.6e9, 0.7e9, 1.4e9, 0.45e9, 1.1e9, 3.0e9, 0.9e9),
         per("FY2023", 4.5e9, 2.8e9, 0.78e9, 0.13e9, 5.6e9, 2.4e9, 0.6e9, 1.4e9, 0.5e9, 1.15e9, 2.7e9, 0.8e9),
     ]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{reference}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{reference}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{reference}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{reference}/rating/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{reference}/capital", actor="credit.ops")
@@ -460,8 +460,19 @@ st, dead_col = call("POST", f"/origination/api/applications/{dead_ref}/collatera
 dead_col = must(st, dead_col, "collateral on the doomed deal")
 must(*call("POST", f"/origination/api/collateral-intel/collaterals/{dead_col['id']}/instrument",
            {"instrumentRef": dead_instr, "quantity": 10_000}, actor="collateral.analyst"), "bind dead")
-must(*call("PATCH", f"/origination/api/applications/{dead_ref}/status", {"status": "WITHDRAWN"},
-           actor="credit.officer"), "withdraw deal")
+# The withdrawal is the one status a person may still type (P0-2c, WITHDRAW_ONLY — the shipped default,
+# on the test stack too): a HUMAN holding application-withdraw (RM / RM_HEAD / CREDIT_OPS) withdraws the
+# un-routed deal. credit.officer (CREDIT_OFFICER) does not hold it, so the fixture is the deal's own RM.
+st, wd = call("PATCH", f"/origination/api/applications/{dead_ref}/status", {"status": "WITHDRAWN"},
+              actor="rm.user")
+wd = must(st, wd, "withdraw deal (rm.user, application-withdraw)")
+st, wapp = call("GET", f"/origination/api/applications/{dead_ref}")
+check("8e precondition: the un-routed deal is WITHDRAWN by its RM (a person holding application-withdraw), "
+      "never on a decision basis",
+      st == 200 and (wapp or {}).get("status") == "WITHDRAWN"
+      and (wapp or {}).get("statusBasis") in ("ORIGINATION", "ADMIN_PATCH")
+      and (wapp or {}).get("statusAttributedTo") == "rm.user",
+      str({k: (wapp or {}).get(k) for k in ("status", "statusBasis", "statusAttributedTo")}))
 st, dres = push(envelope(dead_instr, f"MKT-{sfx}-DEAD", 500.0))
 dres = must(st, dres, "push against a withdrawn deal")
 check("the observation is accepted (recorded, not dropped)", dres.get("accepted") is True, str(dres))

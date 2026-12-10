@@ -54,6 +54,14 @@ import java.util.Set;
 @Service
 public class CreditProposalService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private final CreditProposalRepository proposals;
     private final CovenantRepository covenants;
     private final CreditDecisionRepository decisions;
@@ -61,6 +69,8 @@ public class CreditProposalService {
     private final GroupInsightsService groupInsights;
     private final AuditService audit;
     private final LlmClient llm;
+    /** 5.8-c: inline model prose on the proposal path is OFF (narrative is human-gated elsewhere). */
+    private static final boolean INLINE_MODEL_PROSE = false;
     // Local grounding sources for the richer bank-CAM sections (all read-only here).
     private final DeviationRepository deviations;
     private final CadCaseRepository cadCases;
@@ -119,6 +129,17 @@ public class CreditProposalService {
      */
     @Transactional
     public CreditProposal generate(String reference, String format, String actor) {
+        return generate(reference, format, actor, com.helix.decision.service.AiCamMemoService.AiCamWeave.empty());
+    }
+
+    /**
+     * Generate with the AI CAM weave computed by the caller OUTSIDE this transaction (module step 4):
+     * only human-approved, still-fresh AI CAM narrative is woven; the weave's freshness reads are HTTP
+     * and must never run while this method holds the single SQLite connection.
+     */
+    @Transactional
+    public CreditProposal generate(String reference, String format, String actor, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
+        keyedLock.lock("credit-proposal", reference);   // G1: the version line of a deal's proposals
         DealEnvelopeDto env = upstream.envelope(reference);
         RiskSummaryDto rs = upstream.riskSummary(reference);
         if (rs == null || rs.rating() == null) {
@@ -139,13 +160,20 @@ public class CreditProposalService {
         // the confirm gate are unchanged. Provider 'none' (default) → no section, markdown/html
         // byte-identical to today.
         LlmResult proposalDraft = llmNarrative(env, rs, covs, dec);
-        boolean llmDrafted = proposalDraft.usable();
+        // The executive narrative is only ONE of the model calls this method can make: the
+        // qualitative section builders (borrower background, industry outlook, key risks, ESG) each
+        // call advisoryNarrative while rendering BELOW. The run's own observation of "did a model
+        // contribute to this document" is therefore collected across all of them, not read off the
+        // executive call alone — otherwise a run whose executive call failed while a section call
+        // succeeded would record model-drafted prose as if no model had run.
+        ModelUse modelUse = new ModelUse();
+        if (proposalDraft.usable()) modelUse.mark(proposalDraft.model());
 
         Md md = new Md();
         md.h1("Credit proposal · " + env.applicationReference());
         md.muted("Prepared by Helix · grounded in platform data · awaiting named human review and sign-off");
         md.spacer();
-        if (llmDrafted) {
+        if (proposalDraft.usable()) {
             md.h2("Executive narrative (AI-drafted, advisory)");
             md.line(proposalDraft.text().strip());
         }
@@ -153,7 +181,10 @@ public class CreditProposalService {
         // Assemble ONLY the resolved format's sections, in that order, via the keyed builders.
         // When the format does not list a standalone `sublimits` section, the sublimits block is
         // rendered inline right after the facilities table — exactly as the universal layout did.
-        Ctx ctx = new Ctx(env, rs, covs, dec, profile);
+        // BEFORE the Ctx is built, so the provenance section and CreditProposal.llmDrafted both see
+        // the commentary that renderConfirmedCommentary folds in after the section loop.
+        markCommentaryModelUse(reference, modelUse, weave);
+        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
         boolean inlineSublimits = !keys.contains("sublimits");
@@ -161,7 +192,8 @@ public class CreditProposalService {
             renderSection(s.key(), md, ctx, inlineSublimits);
         }
         // Fold human-CONFIRMED AI commentary INTO the proposal (no separate module).
-        renderConfirmedCommentary(md, reference);
+        renderConfirmedCommentary(md, reference, weave);
+        if (weave.active()) renderAiCamNarrative(md, weave);
 
         Map<String, Object> citations = new LinkedHashMap<>();
         citations.put("envelope", "origination-service GET /api/applications/" + reference + "/envelope");
@@ -170,6 +202,7 @@ public class CreditProposalService {
         citations.put("pricing",  "risk-service GET /api/risk/" + reference);
         citations.put("covenants","decision-service GET /api/decisions/" + reference + "/covenants");
         citations.put("decision", "decision-service GET /api/decisions/" + reference);
+        if (!weave.woven().isEmpty()) citations.put("aicamNarrative", aiCamCitation(weave));
 
         int version = proposals.findFirstByApplicationReferenceOrderByVersionDesc(reference)
                 .map(p -> p.getVersion() + 1).orElse(1);
@@ -183,17 +216,26 @@ public class CreditProposalService {
         p.setSections(fmt.sections().stream().map(Section::title).toList());
         p.setFormat(fmt.code());
         p.setGeneratedBy(actor);
+        // Every section (and therefore every model call this document can make) has rendered by now,
+        // so ModelUse is final: persist the observation the audit stamp below follows, for the print
+        // / PDF renderer that reads this row later and cannot otherwise know.
+        p.setLlmDrafted(modelUse.used());
         CreditProposal saved = proposals.save(p);
         Map<String, Object> propDetail = new LinkedHashMap<>();
         propDetail.put("version", version);
         propDetail.put("format", fmt.code());
         propDetail.put("facilities", env.facilities() == null ? 0 : env.facilities().size());
         propDetail.put("collaterals", env.collaterals() == null ? 0 : env.collaterals().size());
+        boolean llmDrafted = modelUse.used();
         if (llmDrafted) {
             propDetail.put("llmDrafted", true);
-            propDetail.put("llmModel", proposalDraft.model());
+            propDetail.put("llmModel", modelUse.model());
         }
-        audit.ai("proposal-generator", "CREDIT_PROPOSAL_GENERATED", "Application", reference,
+        // ATTRIBUTION: AI only when a model actually drafted prose into THIS document — the executive
+        // narrative or one of the qualitative sections. Every figure, table and citation is rendered
+        // deterministically in both branches, and on the shipped default (provider 'none') not one
+        // model call succeeds, so the trail records SYSTEM/engine with the capability retained.
+        audit.advisory(llmDrafted, "proposal-generator", "CREDIT_PROPOSAL_GENERATED", "Application", reference,
                 "Generated credit proposal v%d (%s format, %d sections, grounded)"
                         .formatted(version, fmt.code(), p.getSections().size()),
                 propDetail);
@@ -215,8 +257,13 @@ public class CreditProposalService {
      * only the persistence + version bump + audit stamp are skipped. Powers the Credit-Proposal
      * screen's side-by-side format compare so comparing formats never spams proposal versions.
      */
-    @Transactional(readOnly = true)
-    public ProposalPreview preview(String reference, String format) {
+    @Transactional
+    public ProposalPreview preview(String reference, String format, String actor) {
+        return preview(reference, format, actor, com.helix.decision.service.AiCamMemoService.AiCamWeave.empty());
+    }
+
+    @Transactional
+    public ProposalPreview preview(String reference, String format, String actor, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
         DealEnvelopeDto env = upstream.envelope(reference);
         RiskSummaryDto rs = upstream.riskSummary(reference);
         if (rs == null || rs.rating() == null) {
@@ -232,18 +279,24 @@ public class CreditProposalService {
         ResolvedFormat fmt = resolveFormat(format, env.segment());
 
         LlmResult proposalDraft = llmNarrative(env, rs, covs, dec);
-        boolean llmDrafted = proposalDraft.usable();
+        // Same accounting as generate(): the preview's llmDrafted must cover the section builders'
+        // model calls too, not just the executive narrative.
+        ModelUse modelUse = new ModelUse();
+        if (proposalDraft.usable()) modelUse.mark(proposalDraft.model());
 
         Md md = new Md();
         md.h1("Credit proposal · " + env.applicationReference());
         md.muted("Prepared by Helix · grounded in platform data · awaiting named human review and sign-off");
         md.spacer();
-        if (llmDrafted) {
+        if (proposalDraft.usable()) {
             md.h2("Executive narrative (AI-drafted, advisory)");
             md.line(proposalDraft.text().strip());
         }
 
-        Ctx ctx = new Ctx(env, rs, covs, dec, profile);
+        // BEFORE the Ctx is built, so the provenance section and CreditProposal.llmDrafted both see
+        // the commentary that renderConfirmedCommentary folds in after the section loop.
+        markCommentaryModelUse(reference, modelUse, weave);
+        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
         boolean inlineSublimits = !keys.contains("sublimits");
@@ -251,7 +304,8 @@ public class CreditProposalService {
             renderSection(s.key(), md, ctx, inlineSublimits);
         }
         // Fold human-CONFIRMED AI commentary INTO the proposal (no separate module).
-        renderConfirmedCommentary(md, reference);
+        renderConfirmedCommentary(md, reference, weave);
+        if (weave.active()) renderAiCamNarrative(md, weave);
 
         Map<String, Object> citations = new LinkedHashMap<>();
         citations.put("envelope", "origination-service GET /api/applications/" + reference + "/envelope");
@@ -260,11 +314,37 @@ public class CreditProposalService {
         citations.put("pricing",  "risk-service GET /api/risk/" + reference);
         citations.put("covenants","decision-service GET /api/decisions/" + reference + "/covenants");
         citations.put("decision", "decision-service GET /api/decisions/" + reference);
+        if (!weave.woven().isEmpty()) citations.put("aicamNarrative", aiCamCitation(weave));
 
-        // NO proposals.save(...), NO audit.ai(CREDIT_PROPOSAL_GENERATED) — render-only.
+        // NO proposals.save(...) and NO CREDIT_PROPOSAL_GENERATED stamp — this persists no
+        // proposal version, which is the whole point of a preview.
+        //
+        // But it is NOT unaudited. This path makes up to five real model calls against a NAMED
+        // deal's data, and it previously wrote nothing at all — an advisory path with no stamp is
+        // worse than one with a wrong stamp, because a wrong stamp is at least discoverable. The
+        // trail could not answer "was a model ever run against this borrower?", only "was a
+        // proposal generated?", and those are different questions.
+        //
+        // Stamped under its OWN event type so it can never be mistaken for a generate: a reader
+        // counting CREDIT_PROPOSAL_GENERATED events still gets the count of persisted versions.
+        // audit.advisory follows the branch that actually ran, exactly as generate() does, so a
+        // preview on the shipped provider=none default reads SYSTEM/engine with modelCall false.
+        // The method was readOnly; it is now writable solely so this row can commit (AuditService
+        // joins the caller's transaction by design and must not use REQUIRES_NEW on a one-
+        // connection SQLite pool). It still writes no domain row.
+        //
+        // The actor is optional and not defaulted: the frontend deliberately sends no X-Actor when
+        // there is no identity rather than fabricating a principal, and inventing one here to fill
+        // the column would be the same class of lie this round exists to remove.
+        audit.advisory(modelUse.used(), "proposal-generator", "CREDIT_PROPOSAL_PREVIEWED",
+                "Application", reference,
+                ("Previewed the %s credit proposal (render-only — no version persisted)%s")
+                        .formatted(fmt.code(), modelUse.used() ? ", narrative model-drafted" : ""),
+                Map.of("format", fmt.code(), "persisted", false, "advisory", true,
+                        "requestedBy", actor == null || actor.isBlank() ? "unattributed" : actor));
         return new ProposalPreview(reference, fmt.code(), fmt.label(),
                 fmt.sections().stream().map(Section::title).toList(),
-                md.markdown(), md.html(), citations, llmDrafted);
+                md.markdown(), md.html(), citations, modelUse.used());
     }
 
     @Transactional(readOnly = true)
@@ -279,17 +359,88 @@ public class CreditProposalService {
     }
 
     /**
+     * CREDIT PROPOSAL SIGNED OFF — a named person signs off the deal's credit proposal of record, its LATEST version
+     * (owner decision D-L2 (d), 2026-12-03): the act the workflow's CREDIT_PROPOSAL stage closes on. The caller has
+     * already required a named X-Actor and run the person gate OUTSIDE this transaction (the directory is an HTTP read).
+     *
+     * <ul>
+     *   <li>No proposal: 409 {@code NO_CREDIT_PROPOSAL}.</li>
+     *   <li>A stated {@code version} that is not the latest: 409 {@code PROPOSAL_SUPERSEDED} (a re-generate wrote a
+     *       newer one; nobody signs a document that is no longer the proposal of record).</li>
+     *   <li>The latest version already signed: 409 {@code PROPOSAL_ALREADY_SIGNED_OFF}.</li>
+     *   <li>The signer generated that version: 403 {@code forbiddenAutonomy} (maker ≠ checker).</li>
+     * </ul>
+     *
+     * <p>Writes only {@code signedOffBy} / {@code signedOffAt} (a targeted UPDATE); the document is byte-identical.
+     * Stamps {@code audit.human("CREDIT_PROPOSAL_SIGNED_OFF")} on the deal's Application subject.</p>
+     */
+    @Transactional
+    public CreditProposal signOff(String reference, Integer version, String actor) {
+        CreditProposal latest = proposals.findFirstByApplicationReferenceOrderByVersionDesc(reference)
+                .orElseThrow(() -> ApiException.conflict("NO_CREDIT_PROPOSAL: " + reference + " has no credit proposal"
+                        + " to sign off — generate it first (POST /api/decisions/" + reference
+                        + "/credit-proposal/generate)"));
+        if (version != null && version != latest.getVersion()) {
+            throw ApiException.conflict("PROPOSAL_SUPERSEDED: v" + version + " is not the credit proposal of record of "
+                    + reference + "; v" + latest.getVersion() + " (generated " + latest.getGeneratedAt() + " by "
+                    + latest.getGeneratedBy() + ") is. Read the latest version before signing it off");
+        }
+        if (latest.isSignedOff()) {
+            throw ApiException.conflict("PROPOSAL_ALREADY_SIGNED_OFF: v" + latest.getVersion() + " of " + reference
+                    + " was signed off by " + latest.getSignedOffBy() + " at " + latest.getSignedOffAt()
+                    + "; a version is signed once (a re-generate writes a new, unsigned version)");
+        }
+        if (latest.getGeneratedBy() != null && actor.equalsIgnoreCase(latest.getGeneratedBy().strip())) {
+            throw ApiException.forbiddenAutonomy("Signer '" + actor + "' generated v" + latest.getVersion()
+                    + " of this credit proposal — the person who generated a proposal cannot sign it off (maker ≠"
+                    + " checker); a different person signs it");
+        }
+        Long id = latest.getId();
+        if (proposals.markSignedOff(id, actor, java.time.Instant.now()) != 1) {
+            CreditProposal now = proposals.findById(id).orElse(latest);
+            throw ApiException.conflict("PROPOSAL_ALREADY_SIGNED_OFF: v" + latest.getVersion() + " of " + reference
+                    + " was signed off by " + now.getSignedOffBy() + " while this sign-off was being recorded");
+        }
+        CreditProposal saved = proposals.findById(id).orElseThrow();
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("proposalId", saved.getId());
+        detail.put("version", saved.getVersion());
+        detail.put("format", saved.getFormat() == null ? "" : saved.getFormat());
+        detail.put("generatedBy", saved.getGeneratedBy() == null ? "" : saved.getGeneratedBy());
+        detail.put("generatedAt", String.valueOf(saved.getGeneratedAt()));
+        detail.put("llmDrafted", saved.isLlmDrafted());
+        audit.human(actor, "CREDIT_PROPOSAL_SIGNED_OFF", "Application", reference,
+                "Signed off credit proposal v%d (%s format), generated by %s".formatted(saved.getVersion(),
+                        saved.getFormat() == null ? "STANDARD" : saved.getFormat(), saved.getGeneratedBy()),
+                detail);
+        return saved;
+    }
+
+    /**
      * Combined credit proposal across every member of a borrower group (PRD §8,
      * "combining credit proposal of group companies"). Stored as a normal
      * {@link CreditProposal} with {@code applicationReference = "GRP:" + groupRef}
      * so versioning/history reuse the existing repository, and the figures are
      * <em>quoted</em> from each member's upstream services — never invented and
-     * never mutated. Stamped {@code audit.ai("proposal-generator", ...)}.
+     * never mutated.
+     *
+     * <h2>Attribution</h2>
+     * <p>The markdown assembly here calls no model, but the method's FIRST statement does: it
+     * invokes {@code GroupInsightsService.insights(..)} synchronously and then embeds
+     * {@code insights.narrative()} — which that service may have had a model draft — verbatim into
+     * the document this event records. A hard-coded {@code modelCall: false} was therefore a false
+     * NEGATIVE whenever a provider is configured: the artefact carried model prose while its own
+     * generation event denied a model was involved, which hides a real model decision exactly as an
+     * {@code audit.ai} stamp on a no-model run invents one. So the stamp follows
+     * {@code insights.narrativeLlmDrafted()} — that run's own observation — and the provenance block
+     * above follows the same flag, so the trail and the artefact can no longer disagree. The sibling
+     * {@code GROUP_INSIGHTS_GENERATED} event still attributes the drafting itself.</p>
      */
     @Transactional
     public CreditProposal generateForGroup(String groupReference, String actor) {
+        keyedLock.lock("credit-proposal", "group:" + groupReference);
         // The insights service already fetches group + exposure + per-member envelope/risk
-        // and stamps audit.ai("GROUP_INSIGHTS_GENERATED"). Re-fetching them here doubles
+        // and stamps GROUP_INSIGHTS_GENERATED itself. Re-fetching them here doubles
         // the cross-service round-trips AND double-stamps the audit trail, so we read
         // everything we need off the insights record.
         GroupInsights insights = groupInsights.insights(groupReference, actor);
@@ -394,7 +545,17 @@ public class CreditProposalService {
         // Provenance
         md.h2(section + ". Provenance and governance");
         md.bullets(
-                bullet("Generated by", "Helix · proposal-generator (AI-assisted; human signs)"),
+                // Follows the SAME observation as the stamp below: the rollup narrative is the one
+                // string here a model may have written, and GroupInsights carries whether it did.
+                // Claiming "AI-assisted" on every run described deterministic prose as model-written
+                // on the shipped provider=none default; denying it on every run would hide a real
+                // model decision when a provider IS configured. Both are the same defect.
+                bullet("Generated by", insights.narrativeLlmDrafted()
+                        ? "Helix · proposal-generator (deterministic rollup; advisory narrative model-drafted"
+                          + (insights.narrativeLlmModel() == null || insights.narrativeLlmModel().isBlank()
+                                ? "" : " by " + insights.narrativeLlmModel())
+                          + "; human signs)"
+                        : "Helix · proposal-generator (deterministic rollup — no model was called; human signs)"),
                 bullet("Grounding",
                         "Every figure above is quoted verbatim from a platform service — none are invented or "
                                 + "recomputed by this report"),
@@ -435,15 +596,34 @@ public class CreditProposalService {
         // it is stamped STANDARD so the format column is populated without changing that layout.
         p.setFormat("STANDARD");
         p.setGeneratedBy(actor);
+        // Same observation on the row itself, for the print / PDF renderer that reads it later: the
+        // embedded rollup narrative is model-written exactly when the insights run said it was.
+        p.setLlmDrafted(insights.narrativeLlmDrafted());
         CreditProposal saved = proposals.save(p);
-        audit.ai("proposal-generator", "GROUP_CREDIT_PROPOSAL_GENERATED", "Group", insights.groupReference(),
+        // ATTRIBUTION: the markdown/html assembly is deterministic, but this method's own run
+        // causes a model call when one is configured — insights(..) above, whose narrative is then
+        // embedded verbatim in the document saved here. So the stamp follows that run's observation
+        // rather than a constant: AI/modelCall=true when the embedded prose is model-written,
+        // SYSTEM/engine with modelCall=false on the shipped provider=none default, where every
+        // string in this document is deterministic Java. The llm keys appear only on the branch that
+        // earned them, and narrativeSource still points at the sibling GROUP_INSIGHTS_GENERATED
+        // event that attributes the drafting act itself.
+        Map<String, Object> groupDetail = new LinkedHashMap<>();
+        groupDetail.put("version", version);
+        groupDetail.put("memberCount", insights.memberCount());
+        groupDetail.put("membersWithApplication", insights.membersWithApplication());
+        groupDetail.put("membersBelowHurdle", insights.membersBelowHurdle());
+        groupDetail.put("advisory", true);
+        groupDetail.put("narrativeSource", "GROUP_INSIGHTS_GENERATED");
+        if (insights.narrativeLlmDrafted()) {
+            groupDetail.put("llmDrafted", true);
+            groupDetail.put("llmModel", insights.narrativeLlmModel());
+        }
+        audit.advisory(insights.narrativeLlmDrafted(), "proposal-generator",
+                "GROUP_CREDIT_PROPOSAL_GENERATED", "Group", insights.groupReference(),
                 "Generated combined group proposal v%d for %s — %d member(s), %d with application"
                         .formatted(version, nv(insights.groupName()), insights.memberCount(), insights.membersWithApplication()),
-                Map.of("version", version,
-                        "memberCount", insights.memberCount(),
-                        "membersWithApplication", insights.membersWithApplication(),
-                        "membersBelowHurdle", insights.membersBelowHurdle(),
-                        "advisory", true));
+                groupDetail);
         return saved;
     }
 
@@ -453,7 +633,32 @@ public class CreditProposalService {
      *  is DESCRIPTIVE borrower master data (extended profile) — best-effort and may be null; it is
      *  never a figure source and never alters an authoritative value. */
     private record Ctx(DealEnvelopeDto env, RiskSummaryDto rs, List<Covenant> covs, CreditDecision dec,
-                       Map<String, Object> profile) {
+                       Map<String, Object> profile, ModelUse modelUse) {
+    }
+
+    /**
+     * One run's own observation of whether a model actually drafted prose into the document being
+     * assembled. The section builders run AFTER the caller has made the executive-narrative call, so
+     * the caller cannot know the answer up front — it collects it here as each advisory narrative
+     * lands. Deliberately mutable and deliberately not a figure: it carries the attribution the
+     * {@code CREDIT_PROPOSAL_GENERATED} stamp needs and nothing else.
+     */
+    private static final class ModelUse {
+        private boolean used;
+        private String model;
+
+        void mark(String m) {
+            used = true;
+            if (model == null && m != null && !m.isBlank()) model = m;
+        }
+
+        boolean used() {
+            return used;
+        }
+
+        String model() {
+            return model;
+        }
     }
 
     /** Dispatch a stable section key to its builder. Unknown keys are skipped (forward-compatible). */
@@ -467,40 +672,161 @@ public class CreditProposalService {
     }};
 
     /**
-     * Weave any human-CONFIRMED AI commentary for this deal INTO the proposal document, so commentary
-     * is part of the proposal itself (not a separate module). Only CONFIRMED rows flow in (DRAFT /
-     * REJECTED ignored); the newest confirmed row per section wins. No figures are produced — the
-     * narrative is advisory prose. When there is no confirmed commentary this appends nothing, so the
-     * proposal is byte-identical to today.
+     * Weave any human-CONFIRMED advisory commentary for this deal INTO the proposal document, so
+     * commentary is part of the proposal itself (not a separate module). Only CONFIRMED rows flow in
+     * (DRAFT / REJECTED ignored); the newest confirmed row per section wins. No figures are produced
+     * — the narrative is advisory prose. When there is no confirmed commentary this appends nothing,
+     * so the proposal is byte-identical to today.
+     *
+     * <h2>Attribution</h2>
+     * <p>Each block follows {@code ProposalCommentary.llmDrafted} — the drafting run's OWN observation
+     * of whether a model answered, the same flag its {@code COMMENTARY_DRAFTED} stamp follows. It used
+     * to print "Advisory narrative drafted by AI and confirmed by a named human" for every confirmed
+     * row, which on the shipped provider=none default describes deterministically-composed prose as
+     * model-written, inside the document a client and an examiner read. The human-confirmation half
+     * of the claim was always true and is kept verbatim; only the authorship half now follows the
+     * evidence, per row, because a proposal can weave BOTH kinds at once.</p>
      */
-    private void renderConfirmedCommentary(Md md, String reference) {
+    /**
+     * Folds the CONFIRMED commentary's own drafting fact into this run's {@link ModelUse}.
+     *
+     * <p>Called BEFORE the section loop, because {@code provenance} is itself a section and
+     * {@link #renderConfirmedCommentary} runs after the loop — so without this the provenance
+     * bullet and {@code CreditProposal.llmDrafted} would both be computed from a {@code modelUse}
+     * that has never seen the commentary woven into the same document. That is the under-claiming
+     * half of the same defect: the artefact's own chip could read "no model call" over a body whose
+     * commentary block says "model-drafted, confirmed by &lt;name&gt;".</p>
+     *
+     * <p>{@code mark(null)} on purpose — the commentary rows record THAT a model drafted them, not
+     * which, and inventing a model id to fill the field would be the kind of detail this round
+     * exists to remove.</p>
+     */
+    /** Legacy (built-in, source null) and BUILT_IN_FALLBACK rows: what the "human-confirmed" block weaves. */
+    private static boolean builtInRow(com.helix.decision.entity.ProposalCommentary c) {
+        return c.getSource() == null || "BUILT_IN_FALLBACK".equals(c.getSource());
+    }
+
+    private void markCommentaryModelUse(String reference, ModelUse modelUse, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
+        List<com.helix.decision.entity.ProposalCommentary> all =
+                commentary.findByApplicationReferenceOrderByIdDesc(reference);
+        if (all == null) return;
+        boolean drafted = all.stream()
+                .filter(c -> "CONFIRMED".equals(c.getStatus()))
+                .filter(CreditProposalService::builtInRow)
+                .filter(c -> !weave.coveredSlots().contains(c.getSection()))
+                .anyMatch(com.helix.decision.entity.ProposalCommentary::isLlmDrafted);
+        boolean aicam = weave.woven().stream().anyMatch(com.helix.decision.entity.ProposalCommentary::isLlmDrafted);
+        if (drafted || aicam) modelUse.mark(null);
+    }
+
+    private void renderConfirmedCommentary(Md md, String reference, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
         List<com.helix.decision.entity.ProposalCommentary> all =
                 commentary.findByApplicationReferenceOrderByIdDesc(reference);
         if (all == null || all.isEmpty()) return;
         Map<String, com.helix.decision.entity.ProposalCommentary> bySection = new LinkedHashMap<>();
+        List<String> superseded = new java.util.ArrayList<>();
         for (com.helix.decision.entity.ProposalCommentary c : all) {
-            if ("CONFIRMED".equals(c.getStatus())) bySection.putIfAbsent(c.getSection(), c);
+            if (!"CONFIRMED".equals(c.getStatus()) || !builtInRow(c)) continue;
+            if (weave.coveredSlots().contains(c.getSection())) {
+                String t = COMMENTARY_TITLES.getOrDefault(c.getSection(), c.getSection());
+                if (!superseded.contains(t)) superseded.add(t);
+                continue;
+            }
+            bySection.putIfAbsent(c.getSection(), c);
         }
-        if (bySection.isEmpty()) return;
+        if (bySection.isEmpty() && superseded.isEmpty()) return;
+        boolean anyModelDrafted = bySection.values().stream()
+                .anyMatch(com.helix.decision.entity.ProposalCommentary::isLlmDrafted);
         md.spacer();
-        md.h2("AI commentary — human-confirmed");
-        md.muted("Advisory narrative drafted by AI and confirmed by a named human (maker ≠ checker). "
+        md.h2("Advisory commentary — human-confirmed");
+        md.muted((anyModelDrafted
+                        ? "Advisory narrative, model-drafted where marked below, confirmed by a named human "
+                        : "Advisory narrative, composed deterministically — no model was called — confirmed by a named human ")
+                + "(maker ≠ checker). "
                 + "Figures are quoted from the deterministic record; this commentary introduces none.");
+        if (!superseded.isEmpty()) {
+            md.muted("Superseded by human-approved AI CAM narrative: " + String.join(", ", superseded) + ".");
+        }
         for (String key : COMMENTARY_TITLES.keySet()) {
             var c = bySection.remove(key);
-            if (c != null) appendCommentary(md, key, c);
+            if (c != null) appendCommentary(md, key, c, weave.anyMemo());
         }
-        for (var e : bySection.entrySet()) appendCommentary(md, e.getKey(), e.getValue());
+        for (var e : bySection.entrySet()) appendCommentary(md, e.getKey(), e.getValue(), weave.anyMemo());
     }
 
-    private void appendCommentary(Md md, String key, com.helix.decision.entity.ProposalCommentary c) {
-        md.line("**" + COMMENTARY_TITLES.getOrDefault(key, key) + "** — confirmed by "
+    private void appendCommentary(Md md, String key, com.helix.decision.entity.ProposalCommentary c,
+                                  boolean aiCamMemoExists) {
+        String how;
+        if ("BUILT_IN_FALLBACK".equals(c.getSource())) {
+            Object reason = c.getSources() == null ? null : c.getSources().get("fallbackReason");
+            how = "deterministically composed (built-in fallback: "
+                    + ("MODULE_UNREACHABLE".equals(reason) ? "AI CAM was unreachable"
+                    : "MODULE_FAILED".equals(reason) ? "the AI CAM run failed"
+                    : "no AI CAM section covers it") + ")";
+        } else {
+            how = (c.isLlmDrafted() ? "AI-drafted" : "deterministically composed")
+                    + (aiCamMemoExists ? " (built-in drafter, not AI CAM)" : "");
+        }
+        md.line("**" + COMMENTARY_TITLES.getOrDefault(key, key) + "** — " + how + ", confirmed by "
                 + (c.getReviewedBy() == null ? "reviewer" : c.getReviewedBy()));
         if (c.getNarrative() != null && !c.getNarrative().isBlank()) md.line(c.getNarrative().strip());
         List<String> bp = c.getBulletPoints();
         if (bp != null) {
             for (String b : bp) md.line("• " + b);
         }
+    }
+
+    /** Human-approved AI CAM narrative (module step 4): fresh rows woven, stale rows withheld with a note. */
+    private void renderAiCamNarrative(Md md, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
+        md.spacer();
+        md.h2("AI CAM narrative — human-approved");
+        boolean anyLlm = weave.woven().stream().anyMatch(com.helix.decision.entity.ProposalCommentary::isLlmDrafted);
+        java.util.Set<String> memoIds = new java.util.LinkedHashSet<>();
+        java.util.Set<String> pkgs = new java.util.LinkedHashSet<>();
+        for (var c : weave.woven()) {
+            memoIds.add("#" + c.getMemoId());
+            pkgs.add(c.getPackageSha256() == null ? "?" : c.getPackageSha256().substring(0, 12));
+        }
+        if (!weave.woven().isEmpty()) {
+            md.muted("Narrative drafted by AI CAM around CPS's figures of record (package " + String.join(", ", pkgs)
+                    + ", memo " + String.join(", ", memoIds) + ")"
+                    + (anyLlm ? ", model-drafted where marked below"
+                    : ", composed by AI CAM's offline composer — no model was called")
+                    + ". Each section was approved by a named person who did not request it. Every figure in the "
+                    + "sections above is CPS's own deterministic render; a figure in this narrative that is not in "
+                    + "the package is listed beneath its section.");
+        }
+        for (var c : weave.woven()) {
+            md.line("**" + c.getModuleSectionName() + "** — AI CAM narrative ("
+                    + (c.isLlmDrafted() ? "model-drafted" : "offline composer, no model called") + "), requested by "
+                    + c.getDraftedBy() + ", approved by " + c.getReviewedBy()
+                    + (c.getEditedBy() != null ? ", edited by " + c.getEditedBy() : ""));
+            if (c.getNarrative() != null) md.line(c.getNarrative().strip());
+            if (c.getFlaggedCount() != null && c.getFlaggedCount() > 0) {
+                List<String> tokens = new java.util.ArrayList<>();
+                Object fl = c.getFigureCheck() == null ? null : c.getFigureCheck().get("flagged");
+                if (fl instanceof List<?> l) {
+                    for (Object o : l) if (o instanceof Map<?, ?> m) tokens.add(String.valueOf(m.get("token")));
+                }
+                md.muted("Figures not in the CPS figures package (CPS figure check): " + String.join(", ", tokens));
+            }
+        }
+        for (var w : weave.withheld()) {
+            String old12 = w.draftedFiguresSha() == null ? "?" : w.draftedFiguresSha().substring(0, 12);
+            String new12 = w.currentFiguresSha() == null ? "?" : w.currentFiguresSha().substring(0, 12);
+            md.muted("AI CAM narrative for " + w.row().getModuleSectionName() + " withheld from this version: drafted "
+                    + "against figures " + old12 + "; the figures of record are now " + new12
+                    + (w.error() != null ? " (freshness could not be verified: " + w.error() + ")" : "")
+                    + ". Request a new memo and approve it again.");
+        }
+    }
+
+    private static Map<String, Object> aiCamCitation(com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("narrativeIds", weave.woven().stream().map(com.helix.decision.entity.ProposalCommentary::getId).toList());
+        m.put("memoIds", weave.woven().stream().map(com.helix.decision.entity.ProposalCommentary::getMemoId).distinct().toList());
+        m.put("packageSha256s", weave.woven().stream().map(com.helix.decision.entity.ProposalCommentary::getPackageSha256).distinct().toList());
+        return m;
     }
 
     private void renderSection(String key, Md md, Ctx ctx, boolean inlineSublimits) {
@@ -707,7 +1033,17 @@ public class CreditProposalService {
     private void secProvenance(Md md, Ctx ctx) {
         md.h2("10. Provenance and governance");
         md.bullets(
-                bullet("Generated by", "Helix · proposal-generator (AI-assisted, human signs)"),
+                // Follows the run's OWN observation. "(AI-assisted, human signs)" was printed on
+                // every proposal in every format, including the shipped no-model default — in the
+                // most-read artefact this service produces, and on the same page as a print chip
+                // that now says no model was called. One of the two had to be lying, and it was
+                // this one. ctx.modelUse() covers the executive narrative, the section builders AND
+                // the confirmed commentary woven in below (see markCommentaryModelUse), so the
+                // whole document is described by one fact rather than by whichever part a reader
+                // happens to look at.
+                bullet("Generated by", ctx.modelUse().used()
+                        ? "Helix · proposal-generator (AI-assisted narrative, human signs)"
+                        : "Helix · proposal-generator (deterministic — no model was called; human signs)"),
                 bullet("Grounding", "Every figure above is quoted from a platform service; no figure is invented by the model"),
                 bullet("Approval", "AI cannot approve. A named human at the required authority must sign."));
     }
@@ -791,7 +1127,7 @@ public class CreditProposalService {
                         + " / " + nv(env.segment()) + "; proposed exposure "
                         + money(env.totalProposedAmount(), env.currency()) + " over " + env.tenorMonths() + " months.",
                 env.applicationReference());
-        if (n.usable()) md.line(n.text().strip());
+        if (n.usable()) { ctx.modelUse().mark(n.model()); md.line(n.text().strip()); }
         else md.muted("Company & management narrative to be completed by the RM (no AI narrative provider configured).");
     }
 
@@ -813,7 +1149,7 @@ public class CreditProposalService {
                 "Give a brief, balanced sector view (demand-supply, regulation, key headwinds/tailwinds) for the borrower's segment.",
                 "Segment: " + nv(env.segment()) + "; jurisdiction: " + nv(env.jurisdiction()) + ".",
                 env.applicationReference());
-        if (n.usable()) md.line(n.text().strip());
+        if (n.usable()) { ctx.modelUse().mark(n.model()); md.line(n.text().strip()); }
         else md.muted("Sector outlook not available — no SECTOR_OUTLOOK master seeded and no AI narrative provider configured. Attach the industry-scenario annexure manually.");
     }
 
@@ -887,7 +1223,11 @@ public class CreditProposalService {
                 "Given the derived risk flags, suggest standard mitigants (covenants, security, monitoring). Do not add new risks or figures.",
                 "Risk flags: " + (risks.isEmpty() ? "none material" : String.join("; ", risks)) + ".",
                 env.applicationReference());
-        if (n.usable()) { md.line("**Mitigants (advisory):**"); md.line(n.text().strip()); }
+        if (n.usable()) {
+            ctx.modelUse().mark(n.model());
+            md.line("**Mitigants (advisory):**");
+            md.line(n.text().strip());
+        }
     }
 
     /** Perfection / CERSAI detail — envelope collateral perfection status + local perfection cases/steps. */
@@ -1124,7 +1464,7 @@ public class CreditProposalService {
                 "Borrower: " + nv(env.counterpartyName()) + "; segment: " + nv(env.segment())
                         + "; jurisdiction: " + nv(env.jurisdiction()) + ".",
                 env.applicationReference());
-        if (n.usable()) md.line(n.text().strip());
+        if (n.usable()) { ctx.modelUse().mark(n.model()); md.line(n.text().strip()); }
         else md.muted("ESG assessment not available — no ESG annexure attached and no AI narrative provider configured.");
     }
 
@@ -1205,11 +1545,11 @@ public class CreditProposalService {
      * unusable {@link LlmResult}, so the caller falls back to grounded facts or a graceful note.
      */
     private LlmResult advisoryNarrative(String capability, String guidance, String facts, String subjectRef) {
-        String system = "You are drafting an ADVISORY, prose-only section for a wholesale-credit appraisal memo "
-                + "(capability=" + capability + "). " + guidance + " Use ONLY the facts supplied; quote every figure "
-                + "verbatim and never invent, estimate or change a value. Do not approve, reject or recommend a credit "
-                + "decision — a named human at the required authority signs. Reply with 3-5 sentences of plain prose.";
-        return safeComplete(LlmRequest.of(capability, system, facts, subjectRef));
+        // Review item 5.8-c (module step 4): NO inline model call on the proposal path. Model prose used to
+        // reach a persisted proposal version here with no confirm step; narrative now reaches a proposal
+        // only as human-confirmed commentary or human-approved AI CAM narrative. Always unusable, so every
+        // caller keeps the deterministic render it already produced on provider 'none' (byte-identical).
+        return LlmResult.notConfigured();
     }
 
     /** The SECTOR_OUTLOOK master matching the deal segment (by record key or payload segment), or null. */
@@ -1378,6 +1718,11 @@ public class CreditProposalService {
      * the {@link LlmResult} so the caller keeps the deterministic render on {@code none}/failure/empty.
      */
     private LlmResult llmNarrative(DealEnvelopeDto env, RiskSummaryDto rs, List<Covenant> covs, CreditDecision dec) {
+        // Review item 5.8-c (module step 4): the executive narrative is no longer model-drafted inline into
+        // a persisted proposal (no confirm step existed). Narrative reaches a proposal only as human-
+        // confirmed commentary or human-approved AI CAM narrative. The prompt below is kept only until the
+        // dead path is deleted; on provider 'none' this was already unusable, so output is byte-identical.
+        if (!INLINE_MODEL_PROSE) return LlmResult.notConfigured();
         String system = "You are drafting an ADVISORY executive narrative for a wholesale-credit proposal "
                 + "(capability=proposal-draft). Write grounded, professional prose using ONLY the facts supplied. "
                 + "Quote every figure (amount, grade, PD, rate, RAROC, hurdle, ratios) exactly as given and never "
@@ -1429,6 +1774,11 @@ public class CreditProposalService {
 
     private static String[] bullet(String k, String v) {
         return new String[]{k, v};
+    }
+
+    /** A total the envelope could not state (FX_UNAVAILABLE) renders as not stated — never as 0. */
+    private static String money(Double v, String ccy) {
+        return v == null ? "not stated (FX rate unavailable)" : money(v.doubleValue(), ccy);
     }
 
     private static String money(double v, String ccy) {

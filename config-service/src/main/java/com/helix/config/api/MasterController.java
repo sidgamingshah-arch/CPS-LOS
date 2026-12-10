@@ -1,6 +1,8 @@
 package com.helix.config.api;
 
 import com.helix.config.entity.MasterRecord;
+import com.helix.config.service.AutoscoringMapValidator;
+import com.helix.config.service.CpConfigValidator;
 import com.helix.config.service.MasterDataService;
 import com.helix.config.service.ModelDefinitionValidator;
 import com.helix.config.service.TemplateFormulaValidator;
@@ -19,6 +21,13 @@ import java.util.Map;
 /**
  * Generic master-maintenance API (front-end CRUD + maker-checker + bulk).
  * Every "X Master" in the platform is a {@code masterType} over this controller.
+ *
+ * <p><b>X-Actor is REQUIRED on every write, with no default.</b> A header-less submit / bulk /
+ * approve / reject used to be attributed to {@code master.maker} / {@code master.checker} — two names
+ * no directory holds — so two header-less calls satisfied maker != checker on any master, including
+ * the RBAC posture. A missing header is now 400 (Spring), and an invisible-only one is 400 from
+ * {@link MasterDataService}. The governance-control types additionally need a governed human on both
+ * sides ({@link com.helix.config.service.GovernanceControlAuthority}).</p>
  */
 @RestController
 @RequestMapping("/api/masters")
@@ -30,23 +39,80 @@ public class MasterController {
     private final MasterDataService masters;
     private final TemplateFormulaValidator formulas;
     private final ModelDefinitionValidator models;
+    private final CpConfigValidator cpConfig;
+    private final AutoscoringMapValidator autoscoringMaps;
+    private final com.helix.config.service.NomenclatureValidator nomenclature;
+    private final com.helix.config.service.LlmEgressAllowlistValidator egressAllowlist;
+    private final com.helix.config.service.RatingSystemMasterValidator ratingSystems;
+    private final com.helix.config.service.AiMeasurementMasterValidator aiMeasurement;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.DocumentValidityRuleValidator validityRules;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.OpportunityScoringValidator opportunityScoring;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.ExternalDataMasterValidator externalData;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.DataProtectionMasterValidator dataProtection;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
-                            ModelDefinitionValidator models) {
+                            ModelDefinitionValidator models, CpConfigValidator cpConfig,
+                            AutoscoringMapValidator autoscoringMaps,
+                            com.helix.config.service.NomenclatureValidator nomenclature,
+                            com.helix.config.service.LlmEgressAllowlistValidator egressAllowlist,
+                            com.helix.config.service.RatingSystemMasterValidator ratingSystems,
+                            com.helix.config.service.AiMeasurementMasterValidator aiMeasurement) {
         this.masters = masters;
         this.formulas = formulas;
         this.models = models;
+        this.cpConfig = cpConfig;
+        this.autoscoringMaps = autoscoringMaps;
+        this.nomenclature = nomenclature;
+        this.egressAllowlist = egressAllowlist;
+        this.ratingSystems = ratingSystems;
+        this.aiMeasurement = aiMeasurement;
     }
 
     /**
-     * The payload gate for the two master families whose payload IS a deterministic figure path —
-     * formula-carrying templates and scoring-model definitions. Both validators are a no-op for
-     * every other master type, so this is safe to call unconditionally, and both reject (400,
-     * naming the offending key) rather than repair.
+     * The payload gate for the master families whose payload IS a control rather than a label —
+     * formula-carrying templates and scoring-model definitions (the deterministic figure path), and
+     * {@code CP_MASTER} (the pre-disbursement gate's own content: a template that seeds zero
+     * conditions, or two conditions under one code, breaks a drawdown control). Every validator is a
+     * no-op for the types it does not own, so this is safe to call unconditionally, and all of them
+     * reject (400, naming the offending key) rather than repair.
      */
     private void gate(String masterType, String recordKey, Map<String, Object> payload) {
         formulas.validate(masterType, recordKey, payload);
         models.validate(masterType, recordKey, payload);
+        cpConfig.validate(masterType, recordKey, payload);
+        // AUTOSCORING_MAP decides which Auto-scoring answer a human is shown on a scoring-model
+        // question (module step 3a): a map onto a module-sourced figure, a label the question does
+        // not have, or an inverted option order is refused here.
+        autoscoringMaps.validate(masterType, recordKey, payload);
+        // NOMENCLATURE renames a term on every screen: a blank / markup name or a term two records claim is refused.
+        nomenclature.validate(masterType, recordKey, payload);
+        // LLM_EGRESS_ALLOWLIST approves the hosts a model / OCR call may reach (Theme C2): one exact host per
+        // record, a channel list and a purpose — never a pattern, a URL or a wildcard.
+        egressAllowlist.validate(masterType, recordKey, payload);
+        // D1 / D2: the rating system of record, the system definition and its field map, the account-conduct
+        // metric definitions and the EWS triggers that name a conduct metric.
+        ratingSystems.validate(masterType, recordKey, payload);
+        // LLM_PRICE (C4: a governed price per provider + model label) and EVAL_ACCEPTANCE (C5: the harness thresholds).
+        aiMeasurement.validate(masterType, recordKey, payload);
+        // DOCUMENT_VALIDITY_RULE decides when a valuation report is stale, an insurance policy expired or a sanction
+        // letter lapsed (E1 gap report): a basis, its day count and the labels its date is read beside are required.
+        if (validityRules != null) validityRules.validate(masterType, recordKey, payload);
+        // OPPORTUNITY_SCORING weighs the RM book's next-best-action factors (F4): known factors only, positive weights
+        // summing to 100, thresholds in range, a conduct / EWS penalty with its severities, ordered bands, a plain
+        // true / false value-chain lead switch.
+        if (opportunityScoring != null) opportunityScoring.validate(masterType, recordKey, payload);
+        // D3 / E2: EXTERNAL_DATA_PROVIDER (domain, licence, coverage, quota, unit cost, refresh policy, approved, the
+        // exact host the DATA egress channel must also approve), EXTERNAL_DATA_ROUTING (the governed fallback order of
+        // a domain's providers) and REPORT_INTEL_POLICY (third-party report variance thresholds).
+        if (externalData != null) externalData.validate(masterType, recordKey, payload);
+        // G3 / E3: PROCESSING_PURPOSE, CONSENT_RECORD (an ACTIVE purpose, evidence, withdrawal after consent),
+        // RETENTION_RULE (never acting before its own legal obligation ends), LEGAL_HOLD, PII_MASKING_POLICY and the
+        // TRANSLATION_GLOSSARY language pairs.
+        if (dataProtection != null) dataProtection.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")
@@ -77,8 +143,12 @@ public class MasterController {
     /** Maker submits a record for approval. */
     @PostMapping("/{type}")
     public MasterRecord submit(@PathVariable String type, @RequestBody Map<String, Object> body,
-                               @RequestHeader(value = "X-Actor", defaultValue = "master.maker") String actor) {
+                               @RequestHeader("X-Actor") String actor) {
         String key = String.valueOf(body.get("recordKey"));
+        // Identity BEFORE the payload gate: who may make this change is answered first (400 for an
+        // unnamed maker; 403 for an ungoverned one on a governance-control type), so a refused maker
+        // never learns anything from payload validation.
+        masters.requireMaker(type, key, actor);
         String jur = body.get("jurisdiction") == null ? null : String.valueOf(body.get("jurisdiction"));
         // Optional maker rationale ("comment"/"rationale") for the change — persisted &
         // audited, never merged into the payload.
@@ -97,9 +167,10 @@ public class MasterController {
 
     @PostMapping("/{type}/bulk")
     public List<MasterRecord> bulk(@PathVariable String type, @RequestBody List<Map<String, Object>> rows,
-                                   @RequestHeader(value = "X-Actor", defaultValue = "master.maker") String actor) {
-        // Same gate on the spreadsheet path — every row is validated up-front so the whole
-        // bulk fails before a single audit event is written for it.
+                                   @RequestHeader("X-Actor") String actor) {
+        // Same gates on the spreadsheet path — identity, then every row's payload, all up-front so
+        // the whole bulk fails before a single audit event is written for it.
+        for (Map<String, Object> row : rows) masters.requireMaker(type, String.valueOf(row.get("recordKey")), actor);
         for (Map<String, Object> row : rows) {
             @SuppressWarnings("unchecked")
             Map<String, Object> payload = row.get("payload") instanceof Map<?, ?> p
@@ -111,12 +182,14 @@ public class MasterController {
 
     @PostMapping("/records/{id}/approve")
     public MasterRecord approve(@PathVariable Long id, @RequestParam(required = false) String comment,
-                                @RequestHeader(value = "X-Actor", defaultValue = "master.checker") String actor) {
-        // The checker's gate too, not only the maker's: a formula-carrying or model-definition
-        // record that was already sitting in the pending queue (submitted before this validation
-        // existed, or by a path that bypassed it) must not be approvable into ACTIVE with a
-        // formula that would silently resolve to 0, or a scorecard that would silently drop
-        // parameters, on the deterministic figure path. A no-op for every other type.
+                                @RequestHeader("X-Actor") String actor) {
+        // The checker's gate too, not only the maker's: a formula-carrying, model-definition or
+        // CP_MASTER record that was already sitting in the pending queue (submitted before this
+        // validation existed, or by a path that bypassed it) must not be approvable into ACTIVE with
+        // a formula that would silently resolve to 0, a scorecard that would silently drop
+        // parameters, or a CP template that would seed a drawdown gate nothing can satisfy. A no-op
+        // for every other type. The checker's own finding list is GET /api/cp-config/review/{id} —
+        // this refusal is the backstop, not the explanation.
         // Applied only to a record that is genuinely approvable, so the service's own
         // not-pending (409) and maker≠checker (403) answers still take precedence.
         MasterRecord record = masters.get(id);
@@ -129,7 +202,7 @@ public class MasterController {
 
     @PostMapping("/records/{id}/reject")
     public MasterRecord reject(@PathVariable Long id, @RequestParam(required = false) String comment,
-                               @RequestHeader(value = "X-Actor", defaultValue = "master.checker") String actor) {
+                               @RequestHeader("X-Actor") String actor) {
         return masters.reject(id, actor, comment);
     }
 }

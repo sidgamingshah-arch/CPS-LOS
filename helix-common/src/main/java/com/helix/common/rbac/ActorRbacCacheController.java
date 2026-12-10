@@ -48,4 +48,23 @@ public class ActorRbacCacheController {
     public Map<String, Object> actions() {
         return directory.catalogue();
     }
+
+    /**
+     * The principal KIND of an actor on this service (P0-3c): HUMAN / SERVICE / AI_AGENT, the roles it holds,
+     * and which rule decided the kind. Read-only. Under a fail-closed outage this is the posture's 403, under
+     * fail-open the kind is {@code null} (unknown).
+     */
+    @GetMapping("/api/governance/rbac/principal")
+    public Map<String, Object> principal(@org.springframework.web.bind.annotation.RequestParam("actor") String actor) {
+        com.helix.common.actor.PrincipalKind kind = directory.principalKind(actor);
+        boolean byName = com.helix.common.actor.PrincipalKind.byName(actor) != null;
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("actor", actor);
+        out.put("principalKind", kind == null ? null : kind.name());
+        out.put("human", kind != null && kind.isHuman());
+        out.put("roles", byName ? java.util.List.of() : directory.rolesFor(actor));
+        out.put("rule", byName ? "NAME (system / engine / system.* / engine.*)" : "ACTOR_ROLE directory");
+        out.put("service", serviceName);
+        return out;
+    }
 }

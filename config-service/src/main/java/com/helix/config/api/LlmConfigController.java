@@ -1,7 +1,9 @@
 package com.helix.config.api;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.llm.LlmProperties;
 import com.helix.common.util.EncryptedStringConverter;
+import com.helix.common.web.ApiException;
 import com.helix.config.entity.MasterRecord;
 import com.helix.config.service.MasterDataService;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,7 +34,7 @@ public class LlmConfigController {
     private static final String KEY = "DEFAULT";
     // Non-secret, editable fields (apiKey handled separately, write-only).
     private static final List<String> FIELDS = List.of(
-            "provider", "baseUrl", "model", "timeoutMs", "maxTokens", "temperature",
+            "provider", "baseUrl", "model", "modelLabel", "timeoutMs", "maxTokens", "temperature",
             "anthropicVersion", "azureApiVersion", "capabilityModels",
             // Endpoint TLS trust (R6): let admins point the LLM client at a corporate CA at runtime
             // instead of hand-editing the JVM truststore + restarting. trustStorePassword is handled
@@ -64,6 +66,8 @@ public class LlmConfigController {
         out.put("provider", p.getOrDefault("provider", "none"));
         out.put("baseUrl", p.getOrDefault("baseUrl", ""));
         out.put("model", p.getOrDefault("model", ""));
+        // Theme C4: the price label of the model (LLM_PRICE is keyed by provider + this label).
+        out.put("modelLabel", p.getOrDefault("modelLabel", ""));
         out.put("timeoutMs", p.getOrDefault("timeoutMs", 20000));
         out.put("maxTokens", p.getOrDefault("maxTokens", 1024));
         out.put("temperature", p.getOrDefault("temperature", 0.2));
@@ -85,6 +89,15 @@ public class LlmConfigController {
     @PutMapping("/config")
     public Map<String, Object> put(@RequestBody Map<String, Object> body,
                                    @RequestHeader(value = "X-Actor", defaultValue = "config.admin") String actor) {
+        // `recorded` is the TEST-ONLY cassette replay (KNOWN-DEFECTS D5). It is boot-only: selected by
+        // HELIX_LLM_PROVIDER with the HELIX_LLM_CASSETTE_ENABLED fence, never through this master — and
+        // LlmConfigClient ignores a master that names it, so this refusal is the visible half of that rule.
+        Object requested = body.get("provider");
+        if (requested != null && LlmProperties.RECORDED.equalsIgnoreCase(String.valueOf(requested).trim())) {
+            throw ApiException.badRequest("Provider 'recorded' is a test-only cassette replay and can only be set "
+                    + "at boot (HELIX_LLM_PROVIDER=recorded with HELIX_LLM_CASSETTE_ENABLED=true). "
+                    + "It cannot be selected in the LLM configuration.");
+        }
         Map<String, Object> existing = currentPayload();
         Map<String, Object> next = new LinkedHashMap<>(existing);
         for (String f : FIELDS) {

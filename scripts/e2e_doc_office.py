@@ -54,6 +54,51 @@ def call(method, path, body=None, actor="test.user"):
             return e.code, txt
 
 
+# ---- committee-aware decide (P0-3a) -------------------------------------------------------------
+# A CREDIT_COMMITTEE / BOARD_COMMITTEE route is a COMMITTEE: it is decided by a quorum of distinct
+# members, the router excluded (the engine's gate refuses the router's vote). A single-signatory tier
+# (RM_HEAD / CREDIT_OFFICER) keeps its one named decider. Members are cro first (then credit.committee
+# on a CREDIT_COMMITTEE tier); any further member is whichever seeded identity ACTOR_ROLE says holds
+# the rank at run time, with demo.user only as the last resort (owner decision (h)7 is open).
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+_SEEDED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+
+
+def committee_members(authority, router, quorum):
+    """`quorum` distinct seeded members holding `authority`'s rank, never the router."""
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + _SEEDED_MEMBERS
+    out = []
+    for a in order:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def decide_routed(ref, body, single_actor):
+    """Decide a routed deal the way its routing requires: one named decider on a single-signatory
+    tier, else one vote from each of `quorumRequired` distinct eligible members until DECIDED.
+    Returns (status, last decision body) like call()."""
+    st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    if st != 200 or not isinstance(d, dict) or not d.get("committeeMode"):
+        return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=single_actor)
+    out = d
+    for m in committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+        if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+            break
+    return st, out
+
+
+
 def call_text_full(path, actor="test.user"):
     """GET a non-JSON endpoint; returns (status, raw_text, headers). headers.get() is case-insensitive."""
     req = urllib.request.Request(GW + path, method="GET")
@@ -149,7 +194,7 @@ def period(label):
 st, _ = call("POST", f"/origination/api/applications/{ref}/spread",
              {"periods": [period("FY2024"), period("FY2023")]}, actor="analyst.user")
 check("spread generated", st == 200, f"{st}")
-call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
 call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
 call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops")
@@ -161,10 +206,9 @@ call("POST", f"/decision/api/decisions/{ref}/covenants", {
 st, dec = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
 die_if_none("route", dec)
 required = dec["requiredAuthority"]
-st, dec = call("POST", f"/decision/api/decisions/{ref}/decide",
-               {"outcome": "CONDITIONAL_APPROVE", "role": required,
-                "rationale": "Strong coverage; standard conditions.",
-                "conditions": ["Maintain DSCR >= 1.25x"]}, actor="cro")
+st, dec = decide_routed(ref, {"outcome": "CONDITIONAL_APPROVE", "role": required,
+                              "rationale": "Strong coverage; standard conditions.",
+                              "conditions": ["Maintain DSCR >= 1.25x"]}, "cro")
 die_if_none("decide", dec)
 check("decision recorded (DECIDED)", st == 200 and dec.get("status") == "DECIDED", f"{st} {dec}")
 
@@ -313,6 +357,40 @@ check("proposal office-render stamped a DOCUMENT_RENDERED audit event", st == 20
       f"{st} {len(prop_rendered)}")
 check("proposal render audit actorType is HUMAN",
       all(e.get("actorType") == "HUMAN" for e in prop_rendered) if prop_rendered else False, str(prop_rendered[:1]))
+
+# ------------------------------------------------------------------ 5b. the print window cannot run injected script
+# The frontend opens the print HTML as a blob URL, which runs in the APP's own origin (a blob inherits its creator's
+# origin), so a script there could read the signed-in user's token. Two layers, both asserted: every value woven
+# into a generated document is HTML-escaped — the borrower (a counterparty's legal name, or a caller-supplied
+# variable), the currency, the tenor, and a non-numeric amount / rate, which the formatters used to print raw — and
+# the print page carries a nonce Content-Security-Policy, with no inline handler, so nothing unescaped could run.
+print("== doc-office 5b. Values woven into a document are escaped; the print page runs only its own script ==")
+HOSTILE = '<img src=x onerror="alert(1)">'
+st, hd = call("POST", f"/decision/api/docs/applications/{ref}/generate",
+              {"templateKey": "FACILITY_AGREEMENT",
+               "variables": {"borrower": "Acme " + HOSTILE, "currency": HOSTILE, "amount": "<b>9</b>",
+                             "tenorMonths": "<i>7</i>", "jurisdiction": HOSTILE, "rate": "<u>r</u>"}},
+              actor="cad.officer")
+hhtml = (hd or {}).get("html") or ""
+check("a hostile borrower / currency / jurisdiction / amount / tenor is HTML-escaped in the stored document",
+      st == 200 and "<img" not in hhtml and "<b>9</b>" not in hhtml and "<i>7</i>" not in hhtml
+      and "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in hhtml, f"{st} {hhtml[:400]}")
+st, hp, _ = call_text_full(f"/decision/api/docs/{(hd or {}).get('id')}/print", actor="cad.officer")
+check("...and in the print page", st == 200 and "<img" not in hp and "&lt;img" in hp, f"{st}")
+csp = hp.split("<head>", 1)[-1][:400]
+check("the print page's FIRST head element is a nonce Content-Security-Policy (script-src 'nonce-…', default-src 'none')",
+      st == 200 and csp.startswith('<meta http-equiv="Content-Security-Policy"') and "default-src 'none'" in csp
+      and "script-src 'nonce-" in csp, csp[:200])
+nonce = csp.split("'nonce-", 1)[-1].split("'", 1)[0] if "'nonce-" in csp else None
+check("...its only script carries that nonce and there is no inline event handler",
+      nonce and hp.count("<script") == 1 and f'<script nonce="{nonce}">' in hp and "onclick=" not in hp,
+      f"nonce={nonce} scripts={hp.count('<script')}")
+st, hp2, _ = call_text_full(f"/decision/api/docs/{(hd or {}).get('id')}/print", actor="cad.officer")
+nonce2 = hp2.split("'nonce-", 1)[-1].split("'", 1)[0] if "'nonce-" in hp2 else None
+check("...and a fresh nonce on every render", st == 200 and nonce2 and nonce2 != nonce, f"{nonce} {nonce2}")
+st, pp, _ = call_text_full(PP, actor="cad.officer")
+check("the credit-proposal print page carries the same policy and no inline handler",
+      st == 200 and "<head><meta http-equiv=\"Content-Security-Policy\"" in pp and "onclick=" not in pp, f"{st}")
 
 # ------------------------------------------------------------------ 6. unknown id -> 404
 print("== doc-office 6. Unknown artifacts -> 404 ==")

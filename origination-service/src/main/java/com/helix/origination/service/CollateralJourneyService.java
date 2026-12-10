@@ -2,6 +2,7 @@ package com.helix.origination.service;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.origination.client.OriginationMasterClient;
 import com.helix.origination.dto.CollateralJourneyDtos.AllocateRequest;
 import com.helix.origination.dto.CollateralJourneyDtos.AllocationView;
@@ -532,7 +533,7 @@ public class CollateralJourneyService {
             }
         }
         throw ApiException.badRequest("'" + value + "' is not in the governed " + domain
-                + " band set " + governed + " — author the band in the CODE_VALUE master first");
+                + " band set (" + HumanText.list(governed) + ") — author the band in the CODE_VALUE master first");
     }
 
     // ================================================================ 4. insurance cover

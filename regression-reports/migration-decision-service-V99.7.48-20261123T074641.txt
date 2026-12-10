@@ -1,0 +1,92 @@
+NOTE  FIX-UP re-run (verifier defect: a CAD case opened while a re-route is pending was bound to the superseded approval). V99.7.48 has not been applied anywhere outside private test copies, so its backfill rule is corrected in place: the case's binding approval must be the application's NEWEST decision created at or before the case, DECIDED APPROVE / CONDITIONAL_APPROVE by then; else NULL.
+
+== Migration over POPULATED rows: decision-service V99.7.48 ==
+  NOTE  started 2026-11-23T07:46:41Z; tree 33f523a; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/dec-unit/base-r19
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  decision-service.jar carries V99.7.48__cad_case_decision.sql byte-identical to the source tree
+  PASS  decision-service.jar carries exactly the source tree's 18 migration(s)
+  NOTE  V99.7.48 = V99.7.48__cad_case_decision.sql; predecessor V99.7.47; head V99.7.48; sha256 ecb2ad720c5d8267; jar built 2026-11-23T07:41:01Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base decision.db: Flyway head V99.7.47, 17 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V99.7.48 touches: added={'cad_cases': ['decision_id']} updated={'cad_cases': ['decision_id']} created=[] indexes=[]
+  NOTE  scratch /tmp/helix-mig-decision-service-99.7.48-l63fmzwy; private port 60251; every upstream (AICAM_SERVICE_URL, CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, LIMIT_SERVICE_URL, ORIGINATION_SERVICE_URL, RISK_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:44755 (dead)
+  NOTE  rows in the touched table(s) at the base: {'cad_cases': 29}
+  PASS  every table the migration touches is POPULATED in the copy
+
+== V2. Phase 1 — the floor: spring.flyway.target=99.7.47, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V99.7.47
+  PASS  nothing above V99.7.47 is applied (V99.7.48 has NOT run)
+  PASS  cad_cases does not yet carry the column(s) V99.7.48 adds
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=99.7.48: exactly V99.7.48 applies over the rows ==
+  PASS  the service STARTS with V99.7.48 applied over live rows
+  PASS  exactly V99.7.48 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  EVIDENCE  cad_cases: rows_before=29 rows_after=29
+  EVIDENCE  cad_cases: ids_before=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (29 ids)
+  EVIDENCE  cad_cases: ids_after =[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (29 ids)
+  PASS  cad_cases: same row count and the SAME ids (nothing lost, nothing added by the migration)
+  EVIDENCE  cad_cases: 9 pre-existing column(s) compared over 29 row(s); digest before=ee4aba38030ecd003d0ac291 after=ee4aba38030ecd003d0ac291
+  PASS  cad_cases: every pre-existing column of every row is byte-identical (value and storage type), ids included
+  PASS  cad_cases: the column ORDER of the pre-existing columns is unchanged (an ADD COLUMN appends)
+  PASS  cad_cases.decision_id exists after the migration
+  EVIDENCE  cad_cases.decision_id: declared `bigint` -> type=bigint notnull=0 default=None; on the 29 legacy row(s): NULL=16 non-NULL=13
+  NOTE  cad_cases.decision_id is also an UPDATE target: its legacy values are DERIVED (counted below)
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 50 table(s) before, 50 after; 5691 row(s) before, 5691 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  EVIDENCE  indexes on cad_cases: ['idx_cad_app', 'idx_cad_status']
+
+== V5. Phase 3 — the FULL jar (head V99.7.48) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V99.7.48 applied)
+  PASS  the history reaches V99.7.48 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 48/48 entities
+  NOTE  no API profile for decision-service V99.7.48; the schema self-check is the entity-level read
+  NOTE  scratch kept for inspection: /tmp/helix-mig-decision-service-99.7.48-l63fmzwy
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/dec-unit/base-r19
+
+== Migration over populated rows — decision-service V99.7.48: 23 passed, 0 failed ==
+
+== Independent backfill oracle (read-only over the base copy and the harness's kept, migrated copy) ==
+  NOTE  the rule, recomputed in Python from the PRE-migration rows: per case, the newest (created_at, id) credit decision of the case's own application_ref created at or before the case binds it iff it is DECIDED APPROVE / CONDITIONAL_APPROVE with decided_at <= created_at (same storage type); NULL when the case has no created time or any decision of its application has a missing / differently stored created time
+  cases 29; derivable 13; null 16
+  cases where the pre-fix rule (newest approval decided at or before the case) differs: 0
+  ORACLE MATCH every case's decision_id equals the independent rule
+  NOTE  on this base no case was opened during a pending re-route, so the fix-up rule and the pre-fix rule agree on every row (0 differ); the populated synthetic rows below are where they part.
+
+== The populated-rows backfill section of e2e_lifecycle_hardening_emitters (fixed jar, same migration) ==
+  NOTE  the suite boots at spring.flyway.target=99.7.47, inserts the committed fixture plus synthetic cases (902: approval 903, then re-route 906 PENDING at open; 909: approval 914, then re-route 913 PENDING at open, decided after; 910: approval 920 then a later re-route 921), then boots at the head so V99.7.48 applies over them. On the pre-fix migration 902 -> 903 and 909 -> 914 (the superseded approval); now both NULL.
+  PASS private decision-service boots at the V99.7.47 floor
+  PASS fixture + synthetic backfill rows inserted at the floor (49 rows)
+  PASS at the floor cad_cases has no decision_id column yet
+  PASS private decision-service boots at its head
+  PASS V99.7.48 applied over the populated rows (flyway history success)
+  PASS cad_cases gained a nullable decision_id
+  PASS every other column of every pre-existing case is byte-identical (value and storage type)
+  PASS the backfill is the case's own application's newest decision created at or before the case, when that decision was DECIDED APPROVE / CONDITIONAL_APPROVE by then; else null (never borrowed from an older approval a pending re-route superseded, never invented)
+  PASS #303 the backfill gives a case opened while a re-route was PENDING null (cases 902, 909), not the older approval
+  PASS GET /api/cad/cases?applicationRef=HLX-2026-KLDYFR: case #4 decisionId = 10
+  PASS GET /api/cad/cases?applicationRef=HLX-MIG-A: case #901 decisionId = 901
+  PASS GET /api/cad/cases?applicationRef=HLX-MIG-B: case #902 decisionId = None
+  PASS GET /api/cad/cases?applicationRef=HLX-MIG-C: case #903 decisionId = None
+  PASS GET /api/cad/cases?applicationRef=HLX-MIG-D: case #904 decisionId = None
+  PASS GET /api/cad/cases?applicationRef=HLX-MIG-E: case #905 decisionId = None
+  PASS GET /api/cad/cases?applicationRef=HLX-MIG-G: case #906 decisionId = 910
+  PASS GET /api/cad/cases?applicationRef=HLX-MIG-H: case #907 decisionId = None
+  PASS GET /api/cad/cases?applicationRef=HLX-MIG-I: case #908 decisionId = 912
+  PASS GET /api/cad/cases?applicationRef=HLX-MIG-K: case #909 decisionId = None
+  PASS GET /api/cad/cases?applicationRef=HLX-SUP-1: case #910 decisionId = 920
+
+  NOTE  the harness ran on the uncommitted fix-up tree over 33f523a; the migration it applied (sha256 ecb2ad720c5d8267) is byte-identical to V99.7.48__cad_case_decision.sql as committed with this report
+  NOTE  private JVMs ran with JAVA_TOOL_OPTIONS += -Xmx384m -XX:+UseSerialGC; base = a sqlite backup of data-r19/decision.db (+ documents/), never written

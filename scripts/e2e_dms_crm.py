@@ -32,6 +32,15 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+
+def _free_port():
+    """An OS-assigned free port. 8091-8093 and 8101-8110 now belong to the built-in modules
+    (FinExtract, AI CAM, Auto-scoring), so a fixed alt port collides with a running module."""
+    import socket as _s
+    with _s.socket(_s.AF_INET, _s.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
 GW = os.environ.get("HELIX_GW", "http://localhost:8080")
 ROOT = Path(__file__).resolve().parents[1]
 PASS, FAIL = 0, 0
@@ -204,7 +213,7 @@ if not jar.exists():
 else:
     received = []
     mock_port = int(os.environ.get("HELIX_CRM_MOCK_PORT", "8099"))
-    live_port = int(os.environ.get("HELIX_CRM_LIVE_PORT", "8091"))
+    live_port = int(os.environ.get("HELIX_CRM_LIVE_PORT", "0")) or _free_port()
 
     class MockCrm(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"  # JDK HttpClient expects HTTP/1.1 + Content-Length
@@ -291,6 +300,38 @@ else:
                             actor="decision.svc", base=base)
             check("live write-back is idempotent (same row, no second POST)",
                   lwb2.get("id") == lwb.get("id") and len(received) == 1, f"rows={lwb2.get('id')} posts={len(received)}")
+
+            # 12. Integrity check over MISSING bytes is an observation, not an error. This private
+            # service owns its data dir, so the suite can remove a stored file the way an operator
+            # restore that forgot documents/ would. The verify read must say intact=false with no
+            # recomputed digest — before the fix it threw (404 here; a 500 inside a caller's
+            # read-only transaction, which is how GET /api/doc-versions/... broke).
+            print("\n== 12. DMS verify over missing bytes -> intact=false, never an error ==")
+            gone = b"bytes an operator restore will lose " + os.urandom(16)
+            st, gup = call("POST", "/api/documents", {
+                "subjectType": "LoanApplication", "subjectRef": subject_ref,
+                "filename": "lost.pdf", "contentType": "application/pdf",
+                "contentBase64": base64.b64encode(gone).decode()}, actor="rm.alice", base=base)
+            gup = gup or {}
+            check("private store accepts the document", st == 200 and gup.get("id") is not None, f"{st} {gup}")
+            st, v_ok = call("GET", f"/api/documents/{gup.get('id')}/verify", base=base)
+            check("verify on intact bytes -> intact=true", st == 200 and (v_ok or {}).get("intact") is True,
+                  f"{st} {v_ok}")
+            removed = 0
+            docs_root = data_dir / "documents"
+            for f in (docs_root.iterdir() if docs_root.is_dir() else []):
+                if f.is_file() and f.read_bytes() == gone:
+                    f.unlink()
+                    removed += 1
+            check("the stored file was found under the private documents root and removed", removed == 1,
+                  f"removed={removed} root={docs_root}")
+            st, v_gone = call("GET", f"/api/documents/{gup.get('id')}/verify", base=base)
+            v_gone = v_gone or {}
+            check("verify on missing bytes -> 200 intact=false (not 404 / 500)",
+                  st == 200 and v_gone.get("intact") is False, f"{st} {v_gone}")
+            check("missing bytes recompute no digest and size 0 (nothing invented)",
+                  v_gone.get("sha256Actual") is None and v_gone.get("sizeBytesActual") == 0
+                  and v_gone.get("sha256Expected") == hashlib.sha256(gone).hexdigest(), str(v_gone))
     finally:
         proc.send_signal(signal.SIGTERM)
         try:

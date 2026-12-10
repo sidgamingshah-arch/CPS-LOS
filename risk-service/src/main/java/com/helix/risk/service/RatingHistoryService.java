@@ -90,6 +90,9 @@ public class RatingHistoryService {
         h.setModelScore(rating.getModelScore());
         h.setEad(rating.getEad());
         h.setRatingId(rating.getId());
+        // The row's calibration pins at THIS transition (risk V109.15), verbatim — a PROPOSED row keeps
+        // the scoring-time calibration even after a later movement re-stamps the rating row.
+        CalibrationPin.copy(rating, h);
         return history.save(h);
     }
 

@@ -38,13 +38,20 @@ Asserts:
   4. the country-level assessment is quoted verbatim from limit-service's country limit.
   5. THE INVARIANT — running a review (and drafting + confirming its advisory narrative) moves
      NO authoritative figure: every FI's rating, limit tree and exposure are byte-identical.
-  6. the narrative is AI-drafted (actorType AI), advisory, and human-confirmed.
+  6. the narrative is system-assembled (actorType SYSTEM / actor 'engine', modelCall false, with
+     the governed capability named on the detail — NOT actorType AI: nothing on this path calls a
+     model), advisory, and human-confirmed.
   7. a proposal must state an outcome for EVERY reviewed FI (an omission or a stranger is
      refused) and each FI carries its OWN authority band.
   8. ESCALATION — the COMBINED exposure crosses a higher DoA band than any single FI's band.
   9. maker-checker — neither the proposer nor the raiser of the review can sanction it (403).
  10. the authority gate bites — an actor holding only the per-FI band is refused the combined
      band (403), and nothing is half-applied. This is the anti-bypass guarantee.
+ 10b. a COMBINED band OFF the Authorities ladder (planted in the live decision.db on the proposed
+     review, as e2e_decisioning 0k does — the router can no longer produce one) is refused 409
+     UNKNOWN_AUTHORITY naming it, for the lowest role and a CRO alike, with nothing applied; the
+     routed band is then restored and §11 sanctions normally. (rank -1 used to let ANY role
+     through.) SKIPPED, and said so, when decision.db is not reachable.
  11. one governed sanction — a named human decision PER FI, and the renewed lines' expiry
      actually moves on the line of record.
  12. PARTIAL — the HK review blocks the FI whose rating is not approver-confirmed AND the FI
@@ -52,6 +59,10 @@ Asserts:
      renews / re-prices / declines the rest, leaves every blocked and declined line of record
      untouched, and lands PARTIAL (never COMPLETED). A REPRICE states explicitly what it did
      NOT apply, so `applied` can never overstate what moved.
+ 12b. ONE FI's own band OFF the Authorities ladder (planted on its review line in the live
+     decision.db) blocks THAT FI only — BLOCKED on its own line naming UNKNOWN_AUTHORITY, not
+     applied, its line of record untouched — while its sibling renews and the review lands PARTIAL.
+     (rank -1 used to let the CRO renew it.) SKIPPED, and said so, when decision.db is unreachable.
  13. the audit trail is unambiguous PER FI (one ICR_FI_RENEWAL_<status> event per institution)
      and every ICR_* write is stamped HUMAN or AI — never an anonymous SYSTEM.
 """
@@ -61,6 +72,8 @@ import sys
 import urllib.error
 import urllib.request
 from datetime import date, timedelta
+
+import off_ladder_plant as offl
 
 GW = os.environ.get("HELIX_GW", "http://localhost:8080")
 PASS, FAIL = 0, 0
@@ -180,7 +193,7 @@ def make_fi(name, regno, country, confirm_rating=True, tag_fi_icr=True):
     st, _ = call("POST", f"/origination/api/applications/{ref}/spread",
                  {"periods": [period("FY2024"), period("FY2023")]}, actor="analyst.user")
     must(st, _, f"spread for {ref}")
-    st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     must(st, _, f"spread confirm for {ref}")
 
     st, rating = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
@@ -403,6 +416,13 @@ check("the narrative quotes the country and the tagged FI count",
       "SG" in (v1["review"]["commentary"] or "")
       and "3 financial institution" in (v1["review"]["commentary"] or ""),
       (v1["review"]["commentary"] or "")[:200])
+# No model is called anywhere on this path (the service imports no LlmClient), so the narrative
+# must not advertise itself as AI-generated either — the header claimed exactly that while the
+# closing line of the same narrative said no figure was produced by a model.
+check("the narrative makes NO AI-generated claim about itself (it is system-assembled)",
+      "AI-generated" not in (v1["review"]["commentary"] or "")
+      and "no model call" in (v1["review"]["commentary"] or ""),
+      (v1["review"]["commentary"] or "")[:160])
 st, v1 = call("POST", f"/decision/api/icr/reviews/{R1}/commentary/confirm", actor="credit.officer")
 v1 = must(st, v1, "confirm commentary")
 check("the narrative is human-confirmed",
@@ -515,6 +535,44 @@ check("no FI line was touched by the refused attempts",
 for f in SG_FIS:
     check(f"{f['name']}: its line of record still carries the ORIGINAL expiry",
           root_of(f["appRef"])["expiryDate"] == NEAR_EXPIRY, str(root_of(f["appRef"])["expiryDate"]))
+
+print("\n== 10b. A combined band OFF the Authorities ladder is refused for everybody (planted) ==")
+OFF = offl.OFF_LADDER
+if not offl.available():
+    offl.skip("10b", "a proposed country renewal")
+else:
+    planted = offl.execute("UPDATE icr_country_reviews SET required_authority = ? WHERE review_ref = ?"
+                           " AND status = 'RENEWAL_PROPOSED' AND required_authority = ?",
+                           (OFF, R1, combined_authority))
+    try:
+        held = offl.actor_roles(call)
+        st, pv = call("GET", f"/decision/api/icr/reviews/{R1}")
+        check(f"10b non-vacuity: the proposed review's combined band is now '{OFF}' (RENEWAL_PROPOSED); analyst.user"
+              " holds only a rank-0 role and cro outranks every real tier, so neither refusal is a rank refusal",
+              planted == 1 and st == 200 and pv["review"]["requiredAuthority"] == OFF
+              and pv["review"]["status"] == "RENEWAL_PROPOSED"
+              and set(held.get("analyst.user") or []) <= {"ANALYST", "RM"}
+              and "BOARD_COMMITTEE" in (held.get("cro") or []),
+              str((planted, (pv or {}).get("review", {}).get("requiredAuthority"), held.get("analyst.user"))))
+        for who in ("analyst.user", "cro"):
+            st, err = call("POST", f"/decision/api/icr/reviews/{R1}/renewal/decide",
+                           {"note": f"10b sanction by {who}"}, actor=who)
+            check(f"10b '{who}' cannot sanction a combined band of '{OFF}' -> 409 UNKNOWN_AUTHORITY naming it"
+                  " (rank -1 used to let ANY role through)", offl.refused(st, err), f"{st} {err}")
+        st, pv = call("GET", f"/decision/api/icr/reviews/{R1}")
+        check("10b ...and nothing was applied: still RENEWAL_PROPOSED, no decider, every FI line PENDING and unapplied",
+              st == 200 and pv["review"]["status"] == "RENEWAL_PROPOSED" and pv["review"].get("decidedBy") is None
+              and all(l["outcomeStatus"] == "PENDING" and l["applied"] is False for l in pv["lines"]),
+              str((pv["review"].get("status"), [(l["counterpartyRef"], l["outcomeStatus"]) for l in pv["lines"]])))
+        for f in SG_FIS:
+            check(f"10b {f['name']}: its line of record still carries the ORIGINAL expiry",
+                  root_of(f["appRef"])["expiryDate"] == NEAR_EXPIRY, str(root_of(f["appRef"])["expiryDate"]))
+    finally:
+        offl.execute("UPDATE icr_country_reviews SET required_authority = ? WHERE review_ref = ?"
+                     " AND required_authority = ?", (combined_authority, R1, OFF))
+    st, pv = call("GET", f"/decision/api/icr/reviews/{R1}")
+    check(f"10b the routed combined band '{combined_authority}' is restored before §11 sanctions it",
+          st == 200 and pv["review"]["requiredAuthority"] == combined_authority, str(pv.get("review", {})))
 
 
 # =========================================================================== 11. sanction
@@ -674,6 +732,61 @@ check("every FI's rating of record is STILL untouched after the renewal (a renew
       "a rating of record moved during a renewal")
 
 
+# =========================================================================== 12b. one FI's band off the ladder
+
+print("\n== 12b. ONE FI's own band OFF the Authorities ladder blocks THAT FI only — its sibling proceeds (planted) ==")
+if not offl.available():
+    offl.skip("12b", "one FI line of a proposed country renewal")
+else:
+    OFF = offl.OFF_LADDER
+    st, cl = call("POST", "/limits/api/limits/country",
+                  {"country": "MY", "overallLimit": 20_000_000_000, "currency": "INR", "externalRating": "A"},
+                  actor="credit.ops")
+    must(st, cl, "country limit MY")
+    FI_M1 = make_fi("Klang Valley Commercial Bank", "ICR-MY-M01", "MY")
+    FI_M2 = make_fi("Penang Straits Trade Bank", "ICR-MY-M02", "MY")
+    st, v3 = call("POST", "/decision/api/icr/reviews", {"country": "MY"}, actor="credit.ops")
+    v3 = must(st, v3, "create MY review")
+    R3 = v3["review"]["reviewRef"]
+    st, v3 = call("POST", f"/decision/api/icr/reviews/{R3}/renewal/propose", {
+        "lines": outcomes_for(v3, {
+            FI_M1["cpRef"]: {"outcome": "RENEW", "proposedExpiryDate": RENEWAL_EXPIRY},
+            FI_M2["cpRef"]: {"outcome": "RENEW", "proposedExpiryDate": RENEWAL_EXPIRY},
+        }), "note": "MY FI book — 12b"}, actor="rm.head")
+    v3 = must(st, v3, "propose MY renewal")
+    m2 = line_for(v3, FI_M2["cpRef"])
+    planted = offl.execute("UPDATE icr_review_lines SET required_authority = ? WHERE review_ref = ?"
+                           " AND counterparty_ref = ? AND application_reference = ? AND outcome_status = 'PENDING'"
+                           " AND required_authority = ?",
+                           (OFF, R3, FI_M2["cpRef"], FI_M2["appRef"], m2["requiredAuthority"]))
+    st, pv = call("GET", f"/decision/api/icr/reviews/{R3}")
+    pv = must(st, pv, "re-read the MY review after the plant")
+    check(f"12b non-vacuity: {FI_M2['name']}'s OWN band now reads '{OFF}' while the combined band"
+          f" ({pv['review']['requiredAuthority']}) and its sibling's band stay on the ladder",
+          planted == 1 and line_for(pv, FI_M2["cpRef"])["requiredAuthority"] == OFF
+          and rank(pv["review"]["requiredAuthority"]) >= 0
+          and rank(line_for(pv, FI_M1["cpRef"])["requiredAuthority"]) >= 0,
+          str((planted, line_for(pv, FI_M2["cpRef"])["requiredAuthority"], pv["review"]["requiredAuthority"])))
+    m2_expiry_before = root_of(FI_M2["appRef"])["expiryDate"]
+    st, v3 = call("POST", f"/decision/api/icr/reviews/{R3}/renewal/decide",
+                  {"note": "MY FI book renewed — 12b"}, actor="cro")
+    v3 = must(st, v3, "decide MY renewal")
+    l1, l2 = line_for(v3, FI_M1["cpRef"]), line_for(v3, FI_M2["cpRef"])
+    check(f"12b the FI whose own band is '{OFF}' is BLOCKED on its own line, naming UNKNOWN_AUTHORITY and the"
+          " authority, and not applied (rank -1 used to let the CRO renew it)",
+          l2["outcomeStatus"] == "BLOCKED" and "UNKNOWN_AUTHORITY" in (l2["decisionNote"] or "")
+          and OFF in (l2["decisionNote"] or "") and l2["applied"] is False,
+          str((l2["outcomeStatus"], l2["decisionNote"], l2["applied"])))
+    check("12b ...and its line of record is untouched",
+          root_of(FI_M2["appRef"])["expiryDate"] == m2_expiry_before, str(root_of(FI_M2["appRef"])["expiryDate"]))
+    check("12b its sibling proceeds: APPROVED, applied, its line of record rolled to the renewal date",
+          l1["outcomeStatus"] == "APPROVED" and l1["applied"] is True
+          and root_of(FI_M1["appRef"])["expiryDate"] == RENEWAL_EXPIRY,
+          str((l1["outcomeStatus"], l1["applied"], root_of(FI_M1["appRef"])["expiryDate"])))
+    check("12b the review lands PARTIAL, never COMPLETED", v3["review"]["status"] == "PARTIAL",
+          v3["review"]["status"])
+
+
 # =========================================================================== 13. audit
 
 print("\n== 13. The audit trail is unambiguous PER FI ==")
@@ -682,9 +795,21 @@ types1 = [e["eventType"] for e in ev1]
 check("the review run is stamped HUMAN",
       any(e["eventType"] == "ICR_COUNTRY_REVIEW_RUN" and e["actorType"] == "HUMAN" for e in ev1),
       str(types1))
-check("the advisory narrative is stamped AI",
-      any(e["eventType"] == "ICR_COMMENTARY_DRAFTED" and e["actorType"] == "AI" for e in ev1),
-      str(types1))
+# The advisory narrative is assembled by a StringBuilder in IcrCountryReviewService.draftCommentary;
+# that service imports no LlmClient at all, so NO model is called on this path under ANY
+# configuration — the narrative's own closing line already says so. It is therefore stamped
+# SYSTEM/'engine', not AI: stamping AI manufactured evidence of a model decision that cannot occur.
+# What the stamp must still carry is the governed capability, so this SYSTEM event is not anonymous
+# and remains joinable to the AI_GOVERNANCE record; that is asserted by NAME.
+drafted_ev = [e for e in ev1 if e["eventType"] == "ICR_COMMENTARY_DRAFTED"]
+check("the advisory narrative draft is on the trail at all", len(drafted_ev) >= 1, str(types1))
+check("the advisory narrative is stamped SYSTEM/'engine' — never AI, because no model is called",
+      all(e["actorType"] == "SYSTEM" and e.get("actor") == "engine" for e in drafted_ev),
+      str([(e.get("actor"), e["actorType"]) for e in drafted_ev]))
+check("the narrative draft names its governed capability 'icr-country-commentary', modelCall false",
+      all((e.get("detail") or {}).get("capability") == "icr-country-commentary"
+          and (e.get("detail") or {}).get("modelCall") is False for e in drafted_ev),
+      str([(e.get("detail") or {}) for e in drafted_ev][:1]))
 check("the narrative confirmation is stamped HUMAN",
       any(e["eventType"] == "ICR_COMMENTARY_CONFIRMED" and e["actorType"] == "HUMAN" for e in ev1),
       str(types1))
@@ -713,10 +838,22 @@ decided_event = next(e for e in ev2 if e["eventType"] == "ICR_RENEWAL_DECIDED")
 check("the sanction event states the PARTIAL outcome and the per-FI counts",
       "BLOCKED" in decided_event["summary"] and "PARTIAL" in decided_event["summary"],
       decided_event["summary"])
-check("every ICR_* audit event is HUMAN or AI — never an anonymous SYSTEM",
-      all(e["actorType"] in ("HUMAN", "AI") for e in ev1 + ev2
-          if e["eventType"].startswith("ICR_")),
-      str({e["eventType"]: e["actorType"] for e in ev1 + ev2 if e["eventType"].startswith("ICR_")}))
+# The point of this check is that no ICR_* event is an ANONYMOUS act — every one of them is either
+# a named human or a machine act whose governed capability is on the record. Correcting the
+# narrative draft from AI to SYSTEM does not weaken that: a SYSTEM event is allowed here ONLY if it
+# names the capability it ran under, which is strictly more than "actorType in (HUMAN, AI)" asked of
+# an AI-stamped event before. An anonymous SYSTEM event — no capability on its detail — still fails.
+icr_ev = [e for e in ev1 + ev2 if e["eventType"].startswith("ICR_")]
+check("every ICR_* audit event is a named human, or a machine act that names its capability",
+      len(icr_ev) >= 1
+      and all((e["actorType"] == "HUMAN" and bool(e.get("actor")))
+              or (e["actorType"] == "SYSTEM" and bool((e.get("detail") or {}).get("capability")))
+              for e in icr_ev),
+      str({e["eventType"]: (e["actorType"], (e.get("detail") or {}).get("capability"))
+           for e in icr_ev}))
+check("no ICR_* audit event claims AI — nothing on this path calls a model",
+      not any(e["actorType"] == "AI" for e in icr_ev),
+      str({e["eventType"]: e["actorType"] for e in icr_ev if e["actorType"] == "AI"}))
 
 
 print(f"\n== ICR country review: {PASS} passed, {FAIL} failed ==")

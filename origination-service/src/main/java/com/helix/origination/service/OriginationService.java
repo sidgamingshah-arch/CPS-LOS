@@ -39,6 +39,7 @@ import com.helix.origination.dto.Dtos.UpdateCollateralRequest;
 import com.helix.origination.dto.Dtos.UpdateFacilityRequest;
 import com.helix.origination.dto.Dtos.UpdateSublimitRequest;
 import com.helix.origination.dto.Dtos.UploadDocumentRequest;
+import com.helix.origination.dto.LockVerdict;
 import com.helix.origination.entity.Collateral;
 import com.helix.origination.entity.DocExtraction;
 import com.helix.origination.entity.Document;
@@ -62,6 +63,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.helix.common.web.HumanText;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -69,8 +72,14 @@ import java.util.stream.Collectors;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -88,19 +97,83 @@ public class OriginationService {
     private static final double MATERIAL_THRESHOLD = 0.10;
 
     /** Allowed origin markers on the spread version timeline. */
-    private static final Set<String> SPREAD_VERSION_SOURCES = Set.of("MANUAL", "DOC_INTEL", "RESUBMISSION");
+    private static final Set<String> SPREAD_VERSION_SOURCES = Set.of("MANUAL", "DOC_INTEL", "RESUBMISSION", "FINEXTRACT");
+
+    /**
+     * Sentinel written into {@code spread_cells.confidence} for a cell that has NO extraction
+     * confidence at all. It exists because the column is {@code float NOT NULL} (V1 baseline) and
+     * SQLite cannot relax a NOT NULL without a table rebuild, so absence has to be encoded inside
+     * the column's own domain.
+     *
+     * <p>A confidence is a probability in {@code [0, 1]}; {@code -1} is outside that domain and can
+     * therefore never collide with a stated one. In particular {@code 0.0} stays available and keeps
+     * its own meaning — "scored, and all but certainly wrong" — which is NOT the same statement as
+     * "nobody scored this". An absent figure must never read as a zero one, nor a zero as absent.
+     *
+     * <p>Read it through {@link #statedConfidence(SpreadCell)}, never directly: every read boundary
+     * (the {@link CellView} display DTO and the CSV export) must publish {@code null} / an empty
+     * cell for an unscored line rather than a number.
+     */
+    private static final double CONFIDENCE_ABSENT = -1.0;
+
+    /**
+     * The confidence a human or an extractor actually STATED for this cell, or {@code null} when
+     * none was ever stated (see {@link #CONFIDENCE_ABSENT}).
+     *
+     * <p>This is the single reader of the raw column. It exists so that "no confidence" travels to
+     * every consumer as absence instead of being rendered as a plausible-looking measurement.
+     */
+    private static Double statedConfidence(SpreadCell c) {
+        double raw = c.getConfidence();
+        return raw < 0 ? null : raw;
+    }
 
     /**
      * The deal STRUCTURE (facilities / collaterals / sublimits) may be freely edited or deleted only
      * during the pre-sanction structuring phase. Once the proposal is submitted for approval or
      * sanctioned, the structure of record is frozen and any change must go through the governed
      * post-sanction amendment path ({@link #applyAmendment}) — so edits are rejected past these
-     * statuses with a 409. (PENDING_APPROVAL and everything after is out of bounds.)
+     * statuses with a 409. (PENDING_APPROVAL and everything after is out of bounds; RETURNED, a send-back,
+     * is back in.) This is only the STATUS half. Since the lifecycle round a routed / decided deal's status
+     * is DERIVED from the decision of record (basis LIFECYCLE, {@code ApplicationLifecycleService}); for
+     * that basis the decision read in {@link #assertStructureLockOpen} runs FIRST and this half is the
+     * in-transaction race guard behind it, worded from the decision (LIFECYCLE-PLAN §3.5).
      */
     private static final Set<String> STRUCTURE_EDITABLE_STATUSES = Set.of(
             ApplicationStatus.DRAFT.name(), ApplicationStatus.INTAKE.name(),
             ApplicationStatus.SPREADING.name(), ApplicationStatus.RATING.name(),
-            ApplicationStatus.CAPITAL.name(), ApplicationStatus.PRICING.name());
+            ApplicationStatus.CAPITAL.name(), ApplicationStatus.PRICING.name(),
+            // A deal sent back (DECIDED REFER, LIFECYCLE-PLAN §3.5 / Correction #3) is reworked: its
+            // structure and financials are editable again until the re-route.
+            ApplicationStatus.RETURNED.name());
+
+    /** {@code status_basis}: the status was derived from decision-service's history (LIFECYCLE-PLAN §2.1). */
+    public static final String BASIS_LIFECYCLE = "LIFECYCLE";
+    /** {@code status_basis}: origination's own act (create / spread / a human WITHDRAWN). */
+    public static final String BASIS_ORIGINATION = "ORIGINATION";
+    /** {@code status_basis}: the fenced test-stack ADMIN PATCH fixture. */
+    public static final String BASIS_ADMIN_PATCH = "ADMIN_PATCH";
+
+    /** The statuses before a route, from which a ROUTED / DECIDED event may move the deal. */
+    public static boolean isEditableStatus(String status) {
+        return STRUCTURE_EDITABLE_STATUSES.contains(status);
+    }
+
+    private static boolean lifecycleBasis(LoanApplication app) {
+        return app != null && BASIS_LIFECYCLE.equals(app.getStatusBasis()) && app.getStatusDecisionId() != null;
+    }
+
+    /** "PENDING_APPROVAL" / "DECIDED, APPROVE" / … — the decision label a LIFECYCLE status stands for. */
+    private static String lifecycleLabel(String status) {
+        if (status == null) return "not stated";
+        return switch (status) {
+            case "APPROVED" -> "DECIDED, APPROVE";
+            case "CONDITIONALLY_APPROVED" -> "DECIDED, CONDITIONAL_APPROVE";
+            case "DECLINED" -> "DECIDED, DECLINE";
+            case "RETURNED" -> "DECIDED, REFER";
+            default -> status;
+        };
+    }
 
     private final LoanApplicationRepository applications;
     private final DocumentRepository documents;
@@ -135,6 +208,15 @@ public class OriginationService {
     private final ObjectProvider<FieldPolicyService> fieldPolicy;
     /** AI-governance off-switch for the FINANCIAL_EXTRACTION capability (AI-drafted spread). */
     private final com.helix.common.governance.AiGovernanceClient governance;
+    /**
+     * Programmatic transactions for the financials-mutating entry points ({@link #spread},
+     * {@link #spreadFromExtraction}, {@link #overrideCell}). Their decision-service read must run
+     * BEFORE the write transaction opens: the pool holds one SQLite connection, and an HTTP round
+     * trip inside the transaction would hold it — and every other writer — for the call's duration.
+     */
+    private final TransactionTemplate tx;
+    /** decision-service, read for the financials lock (is this deal routed or decided?). */
+    private final RestClient decisionService;
 
     public OriginationService(LoanApplicationRepository applications, DocumentRepository documents,
                               FinancialPeriodRepository periods, SpreadCellRepository cells,
@@ -150,7 +232,21 @@ public class OriginationService {
                               LlmClient llm,
                               ObjectProvider<FieldPolicyService> fieldPolicy,
                               com.helix.common.governance.AiGovernanceClient governance,
+                              PlatformTransactionManager txm,
+                              @Value("${helix.decision-service.base-url:${DECISION_SERVICE_URL:http://localhost:8085}}")
+                              String decisionBaseUrl,
                               @Autowired(required = false) WorkflowClient workflow) {
+        this.tx = new TransactionTemplate(txm);
+        // Explicit timeouts: the lock read is fail-CLOSED, so an unresponsive decision-service must
+        // fail one request quickly (502) rather than stall it on the JDK's effectively-infinite default.
+        JdkClientHttpRequestFactory decisionFactory = new JdkClientHttpRequestFactory(
+                java.net.http.HttpClient.newBuilder()
+                        .version(java.net.http.HttpClient.Version.HTTP_1_1)
+                        .connectTimeout(java.time.Duration.ofSeconds(3))
+                        .build());
+        decisionFactory.setReadTimeout(java.time.Duration.ofSeconds(5));
+        this.decisionService = RestClient.builder()
+                .requestFactory(decisionFactory).baseUrl(decisionBaseUrl).build();
         this.counterparties = counterparties;
         this.llm = llm;
         this.fieldPolicy = fieldPolicy;
@@ -214,6 +310,9 @@ public class OriginationService {
         app.setCollateralValue(req.collateralValue() == null ? 0.0 : req.collateralValue());
         app.setSecured(req.secured());
         app.setStatus(ApplicationStatus.INTAKE.name());
+        app.setStatusBasis(BASIS_ORIGINATION);
+        app.setStatusChangedAt(java.time.Instant.now());
+        app.setStatusAttributedTo(actor);
         LoanApplication saved = applications.save(app);
 
         // The application carries a "primary" proposed facility for backward compatibility.
@@ -287,21 +386,8 @@ public class OriginationService {
                 .orElseThrow(() -> ApiException.notFound("No application: " + reference));
     }
 
-    @Transactional
-    public LoanApplication updateStatus(String reference, String status, String actor) {
-        LoanApplication app = get(reference);
-        ApplicationStatus target;
-        try {
-            target = ApplicationStatus.valueOf(status.toUpperCase());
-        } catch (IllegalArgumentException e) {
-            throw ApiException.badRequest("Unknown status: " + status);
-        }
-        String previous = app.getStatus();
-        app.setStatus(target.name());
-        audit.human(actor, "APPLICATION_STATUS_CHANGED", "Application", reference,
-                "Status %s -> %s".formatted(previous, target), Map.of("from", previous, "to", target.name()));
-        return applications.save(app);
-    }
+    // The status PATCH (WITHDRAW_ONLY / ADMIN modes) and every derived status write live in
+    // ApplicationLifecycleService (LIFECYCLE-PLAN §2.4, §3): no caller types a lifecycle-owned status.
 
     // ---------------------------------------------------------------- documents
 
@@ -346,7 +432,11 @@ public class OriginationService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModel);
         }
-        audit.ai("document-intelligence", "DOCUMENT_CLASSIFIED", "Application", reference,
+        // ATTRIBUTION: llmDrafted is set only inside the r.usable() + parseDocumentType != null
+        // branch, which is itself reached only when the keyword classifier was UNSURE. So it is false
+        // for every auto-routed document even with a provider configured, and false for all of them
+        // with provider=none — the label is then the deterministic keyword classifier's.
+        audit.advisory(llmDrafted, "document-intelligence", "DOCUMENT_CLASSIFIED", "Application", reference,
                 "Classified %s as %s (%.2f)%s".formatted(req.fileName(), classifiedType, c.confidence(),
                         saved.isNeedsReview() ? " — routed to review" : " — auto-routed"),
                 detail);
@@ -364,7 +454,10 @@ public class OriginationService {
      *   <li>classifies from BOTH the filename AND the extracted text (content wins when the name
      *       is unhelpful);</li>
      *   <li>persists the {@link Document} row (classification exactly as the legacy path, plus the
-     *       real-capture columns) and stamps a HUMAN {@code DOCUMENT_UPLOADED} audit event.</li>
+     *       real-capture columns) and stamps TWO events for the two acts that happened: a
+     *       two-branch {@code DOCUMENT_CLASSIFIED} for the classification decision (AI when
+     *       {@code llmClassify} actually relabelled it, SYSTEM/engine otherwise — same shape as the
+     *       sibling {@link #uploadDocument}) and a HUMAN {@code DOCUMENT_UPLOADED} for the upload.</li>
      * </ol>
      * The extracted text is later used by doc-intelligence to derive fields FROM the document; the
      * governance invariant is untouched — extraction stays a SUGGESTED, human-confirmed advisory
@@ -392,8 +485,12 @@ public class OriginationService {
         StoredDocument stored = documentStore.store("Application", reference, fileName, contentType, bytes, actor);
 
         // 2) Extract the document's REAL text (fail-soft: any error -> empty text + a note).
-        TextExtractionService.ExtractedText extracted =
-                textExtraction.extract(fileName, contentType, bytes);
+        //    E1: a document the integrity gate quarantined (a matched malware signature, or unscanned under the
+        //    fail-closed setting) is not read for its content: no text, so doc-intel yields NO_SOURCE_TEXT for it.
+        String quarantined = documentStore.notServedBecause(stored.getId());
+        TextExtractionService.ExtractedText extracted = quarantined != null
+                ? new TextExtractionService.ExtractedText("", 0, "QUARANTINED", false, quarantined)
+                : textExtraction.extract(fileName, contentType, bytes);
 
         // 3) Classify from BOTH the filename AND the extracted content.
         DocumentClassifier.Classification c = classifier.classify(fileName, declaredType, extracted.text());
@@ -443,11 +540,49 @@ public class OriginationService {
         if (extracted.note() != null) {
             detail.put("extractionNote", extracted.note());
         }
-        if (llmDrafted) {
-            detail.put("llmDrafted", true);
-            detail.put("llmModel", llmModel);
+        // The classification DECISION is attributed on its own DOCUMENT_CLASSIFIED event below —
+        // not as an llmDrafted key buried in this human act's detail. This points a reader of the
+        // upload act at the event that carries that attribution.
+        detail.put("classificationEvent", "DOCUMENT_CLASSIFIED");
+
+        // ---- TWO ACTS, TWO EVENTS -------------------------------------------------------------
+        // (a) The CLASSIFICATION. When the keyword classifier was unsure, llmClassify may have
+        //     replaced `classifiedType` above — a routing-consequential value: the classified type
+        //     decides which doc-intel extractor runs (DocIntelligenceService#extract switches on
+        //     doc.getClassifiedType()) and which checks apply. Recording that only as an
+        //     `llmDrafted` key inside the HUMAN upload event UNDER-CLAIMED a real model decision:
+        //     the trail carried no AI attribution for it anywhere. The sibling filename-only path
+        //     (#uploadDocument) already stamps a two-branch DOCUMENT_CLASSIFIED; this path now
+        //     stamps the same one.
+        //
+        //     ATTRIBUTION: llmDrafted is this method's OWN observation — set only inside the
+        //     r.usable() + parseDocumentType != null branch, itself reached only when the keyword
+        //     classifier scored below AUTO_ROUTE_THRESHOLD. So it is false for every auto-routed
+        //     document even with a provider configured, and false for all of them on the shipped
+        //     provider=none default, where the label is the deterministic classifier's.
+        Map<String, Object> classDetail = new LinkedHashMap<>();
+        classDetail.put("documentId", saved.getId());
+        classDetail.put("fileName", fileName);
+        classDetail.put("storedDocId", stored.getId());
+        if (declaredType != null && !declaredType.isBlank()) {
+            classDetail.put("declaredType", declaredType);
         }
-        // HUMAN accountability for the upload action (the DMS store already stamped DOCUMENT_STORED).
+        classDetail.put("type", classifiedType);
+        classDetail.put("deterministicType", c.type().name());
+        classDetail.put("confidence", c.confidence());
+        classDetail.put("needsReview", saved.isNeedsReview());
+        classDetail.put("classifiedFrom", "FILENAME_AND_CONTENT");
+        if (llmDrafted) {
+            classDetail.put("llmDrafted", true);
+            classDetail.put("llmModel", llmModel);
+        }
+        audit.advisory(llmDrafted, "document-intelligence", "DOCUMENT_CLASSIFIED", "Application", reference,
+                "Classified %s as %s (%.2f)%s".formatted(fileName, classifiedType, c.confidence(),
+                        saved.isNeedsReview() ? " — routed to review" : " — auto-routed"),
+                classDetail);
+
+        // (b) HUMAN accountability for the upload action itself (the DMS store already stamped
+        //     DOCUMENT_STORED). The human really did upload this file, whoever classified it.
         audit.human(actor, "DOCUMENT_UPLOADED", "Application", reference,
                 "Uploaded '%s' (%d bytes, %s%s) classified %s (%.2f)%s".formatted(
                         fileName, bytes.length, extracted.method(),
@@ -473,11 +608,373 @@ public class OriginationService {
         return documents.save(doc);
     }
 
+    // ---------------------------------------------------------------- financials lock (5.3.8)
+
+    /**
+     * Why this deal's status forbids rewriting its financials, or {@code null} when it does not.
+     *
+     * <p>The editable set is the structuring set ({@link #STRUCTURE_EDITABLE_STATUSES}, DRAFT ..
+     * PRICING). Past it, the spread is the one rating, capital and pricing were computed from and the
+     * approver saw; a re-spread replaced every period and cell and reset the deal to SPREADING, so one
+     * click on an approved deal wiped its confirmed spread. RETURNED joins the set only once
+     * helix-common carries it (P0-1a).
+     *
+     * <p>CAVEAT, stated rather than hidden: nothing in the product yet MOVES a deal's status past
+     * PRICING (decision route/decide do not write origination, and the status PATCH is an unguarded
+     * administrative write until P0-1a). So this half of the lock engages only on PATCH-typed
+     * statuses; {@link #decisionLockReason} is the half that engages on a real routed deal.
+     */
+    private static String statusLockReason(LoanApplication app) {
+        if (STRUCTURE_EDITABLE_STATUSES.contains(app.getStatus())) {
+            return null;
+        }
+        if (lifecycleBasis(app)) {
+            // A status DERIVED from the decision of record (LIFECYCLE-PLAN §3.5): worded from that decision,
+            // as the decision half words it — this is the in-transaction race guard behind it.
+            return ("FINANCIALS_LOCKED: deal %s has credit decision #%s (%s) — financials are locked once a "
+                    + "deal is routed for approval: the approver is deciding on the spread of record, and it "
+                    + "cannot be replaced, overridden or re-drafted underneath that decision.")
+                    .formatted(app.getReference(), app.getStatusDecisionId(), lifecycleLabel(app.getStatus()));
+        }
+        return ("FINANCIALS_LOCKED: deal %s is %s — financials are locked past PRICING. The spread of "
+                + "record that rating, capital and pricing were computed from cannot be replaced, "
+                + "overridden or re-drafted once the deal is submitted for approval or decided.")
+                .formatted(app.getReference(), app.getStatus());
+    }
+
+    /** 409 unless the deal's status still admits a financials edit (see {@link #statusLockReason}). */
+    private static void assertFinancialsEditable(LoanApplication app) {
+        String reason = statusLockReason(app);
+        if (reason != null) {
+            throw ApiException.conflict(reason);
+        }
+    }
+
+    /**
+     * The credit decision that locks this deal — its financials AND its structure — or {@code null}
+     * when none does. FAIL-CLOSED: when decision-service cannot be read, the lock cannot be verified
+     * and the read throws 502 rather than letting a write through on an unknown state.
+     *
+     * <p>It reads the WHOLE history ({@code GET /api/decisions/{ref}/history}, newest first), not the
+     * latest row. Reading only the latest let a sanction be talked out of existence: decision-service
+     * re-routes a deal that is already DECIDED APPROVE, so re-route + REFER put a DECIDED REFER on top
+     * and the lock read "send-back — editable" over an approval that still stood underneath it. The
+     * approved spread could then be replaced and the approved structure rewritten.
+     *
+     * <p>Locks:
+     * <ul>
+     *   <li>the LATEST decision PENDING_APPROVAL — routed, the approver is looking at THESE figures and
+     *       THIS structure;</li>
+     *   <li>a DECIDED APPROVE / CONDITIONAL_APPROVE / DECLINE ANYWHERE in the history. A sanction (or a
+     *       decline) of record is not lifted by a later route or REFER; nothing in decision-service
+     *       withdraws or supersedes one today, so none is skipped. A post-sanction change goes through
+     *       the governed amendment path ({@link #applyAmendment}), not a re-route;</li>
+     *   <li>any row whose status, or any DECIDED row whose outcome, this reader does not recognise.</li>
+     * </ul>
+     * Does NOT lock: an empty history (nothing routed); a DECIDED REFER with no binding decision beneath
+     * it — today's stand-in for a send-back, which the adopted plan maps to RETURNED, the status that
+     * rejoins the editable set (REVIEW-ASSESSMENT P0-1a, (h) 3 "a returned deal needs a rework path");
+     * and a PENDING_APPROVAL row that is NOT the latest. {@code decide} acts on the latest row only, so
+     * a re-route has orphaned the older one: nobody can decide it, and locking on it would leave a
+     * referred deal locked with no way to rework it.
+     *
+     * <p>Must be called OUTSIDE the write transaction (see {@link #tx}).
+     */
+    private LockingDecision lockingDecision(String reference, String what) {
+        List<?> rows;
+        try {
+            rows = decisionHistory(reference);
+        } catch (DecisionHistoryUnreadable e) {
+            throw lockUnverifiable(reference, what, e.getMessage());
+        }
+        Object latestId = null;
+        for (int i = 0; i < rows.size(); i++) {
+            if (!(rows.get(i) instanceof Map<?, ?> d)) {
+                throw lockUnverifiable(reference, what, "decision history row " + i + " is not an object");
+            }
+            Object id = d.get("id");
+            if (i == 0) {
+                latestId = id;
+            }
+            String status = d.get("status") == null ? null : String.valueOf(d.get("status"));
+            String outcome = d.get("outcome") == null ? null : String.valueOf(d.get("outcome"));
+            LockingDecision row = new LockingDecision(id, status, outcome, d.get("routedExposure"), latestId);
+            if ("PENDING_APPROVAL".equals(status)) {
+                if (i == 0) {
+                    return row;
+                }
+                continue;   // orphaned beneath a re-route: decide() can no longer reach it
+            }
+            if (!"DECIDED".equals(status)) {
+                return row;   // a status this reader does not know: fail closed
+            }
+            String o = outcome == null ? "" : outcome.toUpperCase(Locale.ROOT);
+            if ("REFER".equals(o)) {
+                continue;     // a send-back: look beneath it for a sanction it cannot lift
+            }
+            return row;       // APPROVE / CONDITIONAL_APPROVE / DECLINE, or an outcome not known: locks
+        }
+        return null;
+    }
+
+    /**
+     * decision-service's WHOLE credit-decision history for the deal ({@code GET /api/decisions/{ref}/history},
+     * newest first) — the one read both the lock guards and the lifecycle derivation
+     * ({@code ApplicationLifecycleService}) make. FAIL-CLOSED: any failure, a 404 included (the endpoint
+     * answers an un-routed deal with an EMPTY list, so a 404 there is a mis-pointed base URL), and a null
+     * body are {@link DecisionHistoryUnreadable} carrying the upstream's reason in human words. HTTP: call it
+     * outside any transaction.
+     */
+    public List<?> decisionHistory(String reference) {
+        List<?> rows;
+        try {
+            rows = decisionService.get().uri("/api/decisions/{ref}/history", reference).retrieve().body(List.class);
+        } catch (Exception e) {
+            throw new DecisionHistoryUnreadable(UpstreamErrors.reason("decision-service", e));
+        }
+        if (rows == null) {
+            throw new DecisionHistoryUnreadable("empty response");
+        }
+        return rows;
+    }
+
+    /** decision-service's history could not be read; the message is the reason, in human words. */
+    public static final class DecisionHistoryUnreadable extends RuntimeException {
+        public DecisionHistoryUnreadable(String reason) {
+            super(reason);
+        }
+    }
+
+    /** One row of decision-service's history that locks the deal, and the id of the latest row. */
+    private record LockingDecision(Object id, String status, String outcome, Object routedExposure,
+                                   Object latestId) {
+        String label() {
+            return status + (outcome == null || "null".equals(outcome) ? "" : ", " + outcome);
+        }
+
+        /** Names the later row that does NOT lift this one, when the locking row is not the latest. */
+        String supersededNote() {
+            return latestId == null || String.valueOf(latestId).equals(String.valueOf(id)) ? ""
+                    : " A later decision (#" + latestId + ") does not lift it — a sanction of record is changed "
+                    + "through the approved amendment path, not by a re-route and send-back.";
+        }
+    }
+
+    private static String financialsLockMessage(String reference, LockingDecision d) {
+        return ("FINANCIALS_LOCKED: deal %s has credit decision #%s (%s) — financials are locked once a "
+                + "deal is routed for approval: the approver is deciding on the spread of record, and it "
+                + "cannot be replaced, overridden or re-drafted underneath that decision.%s")
+                .formatted(reference, d.id(), d.label(), d.supersededNote());
+    }
+
+    private static String structureLockMessage(String reference, LockingDecision d) {
+        return ("STRUCTURE_LOCKED: deal %s has credit decision #%s (%s, routed exposure %s) — the facility / "
+                + "collateral / sublimit structure is locked once a deal is routed for approval: the DoA tier "
+                + "was chosen on this structure, so it cannot be added to, edited or removed underneath that "
+                + "decision. Before sanction a change goes back through a send-back (REFER) and a re-route; "
+                + "after sanction, through the approved amendment path.%s")
+                .formatted(reference, d.id(), d.label(),
+                        d.routedExposure() instanceof Number n ? String.format(Locale.ROOT, "%.0f", n.doubleValue())
+                                : d.routedExposure() == null ? "not recorded" : String.valueOf(d.routedExposure()),
+                        d.supersededNote());
+    }
+
+    private static ApiException lockUnverifiable(String reference, String what, String why) {
+        log.warn("The {} lock for {} cannot be verified — decision-service unreadable ({}); refusing the "
+                + "write (fail-closed)", what, reference, why);
+        return new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                ("decision-service is unreachable, so whether deal %s is routed or decided cannot be "
+                + "established — the %s write is refused rather than allowed on an unverified "
+                + "lock (%s)").formatted(reference, what, why));
+    }
+
+    /** Why decision-service's record forbids rewriting this deal's financials, or {@code null}. */
+    private String decisionLockReason(String reference) {
+        LockingDecision d = lockingDecision(reference, "financials");
+        return d == null ? null : financialsLockMessage(reference, d);
+    }
+
+    /** 409 when decision-service records a locking decision; 502 when it cannot be read. */
+    private void assertNoLockingDecision(String reference) {
+        String reason = decisionLockReason(reference);
+        if (reason != null) {
+            throw ApiException.conflict(reason);
+        }
+    }
+
+    /**
+     * The financials lock as a PROBE, for a fail-soft caller that must skip rather than fail (the
+     * confirm-time auto-draft): the reason the deal's financials may not be rewritten now, or
+     * {@code null} when they may. An unreadable decision-service is reported as a reason (fail-closed),
+     * never as "editable". Not transactional — call it outside any write transaction.
+     */
+    public String financialsLockReason(String reference) {
+        LoanApplication app = applications.findByReference(reference).orElse(null);
+        if (app == null) {
+            return "No application: " + reference;
+        }
+        String reason = statusLockReason(app);
+        if (lifecycleBasis(app)) {
+            // LIFECYCLE basis (LIFECYCLE-PLAN §3.5): the decision half first, so its text is today's; the
+            // status half answers only when the history cannot be read (or contradicts the status).
+            try {
+                String byDecision = decisionLockReason(reference);
+                return byDecision != null ? byDecision : reason;
+            } catch (ApiException e) {
+                return reason != null ? reason : "LOCK_UNVERIFIABLE: " + e.getMessage();
+            }
+        }
+        if (reason != null) {
+            return reason;
+        }
+        try {
+            return decisionLockReason(reference);
+        } catch (ApiException e) {
+            return "LOCK_UNVERIFIABLE: " + e.getMessage();
+        }
+    }
+
+    // ---------------------------------------------------------------- the lock verdict (read)
+
+    /** The rule {@link #locks} states, once — the write guards' own. */
+    private static final String LOCK_RULE = "A structure write (facility / collateral / sublimit) and a financials "
+            + "write (spread, override, doc-intel population) are refused 409 when the deal's status is past "
+            + "PRICING, or when decision-service's history holds a locking credit decision: the latest row "
+            + "PENDING_APPROVAL, or a DECIDED APPROVE / CONDITIONAL_APPROVE / DECLINE anywhere beneath later rows "
+            + "(a DECIDED REFER does not lock; a row whose status or outcome is not recognised does). A history "
+            + "that cannot be read refuses the write 502 — the lock is never assumed open.";
+
+    /**
+     * Origination's OWN verdict of this deal's structure and financials locks — the rules the write guards
+     * enforce, evaluated by the SAME code ({@link #statusLockReason} / {@link #structureStatusLockReason} for
+     * the status half, {@link #lockingDecision} with {@link #financialsLockMessage} /
+     * {@link #structureLockMessage} for the decision half), so there is one owner of the rule and a reader
+     * (the case view) never re-derives it. Read-only; writes nothing.
+     *
+     * <p>Fail-closed exactly as the guards are: when the status alone does not lock and decision-service's
+     * history cannot be read, the verdict cannot be stated and the read is the guards' 502 — never "open".
+     * When the status alone locks, the verdict does not depend on the history: it is still read for its
+     * reason, and {@code decisionRecordRead} is false if it could not be. 404 for an unknown deal. Must be
+     * called outside any transaction (the decision read is HTTP).</p>
+     */
+    public LockVerdict locks(String reference) {
+        LoanApplication app = get(reference);
+        String financialsByStatus = statusLockReason(app);
+        String structureByStatus = structureStatusLockReason(app);
+        boolean statusLocks = financialsByStatus != null || structureByStatus != null;
+        LockingDecision d = null;
+        boolean decisionRead = true;
+        try {
+            d = lockingDecision(reference, "structure / financials");
+        } catch (ApiException e) {
+            if (!statusLocks || e.getStatus() != org.springframework.http.HttpStatus.BAD_GATEWAY) {
+                throw e;   // the guards' own fail-closed 502 (or a non-upstream failure): no verdict
+            }
+            decisionRead = false;
+        }
+        List<String> reasons = new ArrayList<>();
+        // A LIFECYCLE status IS the decision of record (LIFECYCLE-PLAN §3.5): when the decision half locks,
+        // the status half adds no second reason and the verdict's basis is DECISION. With no locking row
+        // (a contradiction) or an unreadable history, the status half stands alone as STATUS, worded from
+        // the decision the status was derived from, with decisionRecordRead stated.
+        boolean statusHalfShown = statusLocks && !(lifecycleBasis(app) && d != null);
+        if (statusHalfShown && structureByStatus != null) reasons.add(structureByStatus);
+        if (statusHalfShown && financialsByStatus != null) reasons.add(financialsByStatus);
+        if (d != null) {
+            reasons.add(structureLockMessage(reference, d));
+            reasons.add(financialsLockMessage(reference, d));
+        }
+        String basis = statusHalfShown && d != null ? "STATUS_AND_DECISION"
+                : statusHalfShown ? "STATUS" : d != null ? "DECISION" : "OPEN";
+        return new LockVerdict(app.getReference(), app.getStatus(),
+                structureByStatus != null || d != null, financialsByStatus != null || d != null,
+                List.copyOf(reasons), basis, d == null ? null : d.id(), d == null ? null : d.status(),
+                d == null || d.outcome() == null || "null".equals(d.outcome()) ? null : d.outcome(),
+                decisionRead, LOCK_RULE);
+    }
+
     // ---------------------------------------------------------------- spreading
 
-    @Transactional
+    /**
+     * Builds (replaces) the deal's working spread. Refused with 409 once the financials are locked
+     * (status past PRICING, or a routed / decided credit decision — see {@link #statusLockReason} and
+     * {@link #decisionLockReason}), and with 502 when the decision-side lock cannot be verified.
+     *
+     * <p>The decision read runs BEFORE the write transaction; the status check runs first thing
+     * INSIDE it, before a single period is deleted. A caller that writes the spread inside its OWN
+     * transaction (FinExtract adoption) must not call this from inside it — the decision read would run
+     * with the single SQLite connection held — but {@link #assertFinancialsLockOpenBeforeWrite} first,
+     * outside it, then {@link #spreadAfterLockRead} inside it.
+     */
     public SpreadAnalysis spread(String reference, SpreadRequest req, String actor) {
+        assertFinancialsLockOpen(reference);
+        return tx.execute(s -> spreadUnderLock(reference, req, actor));
+    }
+
+    /**
+     * The pre-transaction half of the financials lock for a caller that writes the spread in its own
+     * transaction (FinExtract adoption): the status check, then the decision-service history read —
+     * an HTTP round trip, so it must run with NO transaction open, or the pool's single SQLite connection
+     * stays checked out for the whole call and every other origination request queues behind it
+     * (refute minor 8: adoption used to call {@link #spread} from inside its write transaction).
+     * 409 / 502 exactly as {@link #spread}.
+     *
+     * @return true when the read ran outside any transaction — MEASURED at the call
+     *         ({@link TransactionSynchronizationManager#isActualTransactionActive}), so a caller's audit
+     *         states it rather than assumes it. A read made inside one still runs (and is logged).
+     */
+    public boolean assertFinancialsLockOpenBeforeWrite(String reference) {
+        boolean inTransaction = TransactionSynchronizationManager.isActualTransactionActive();
+        if (inTransaction) {
+            log.warn("The financials lock read for {} is running INSIDE a transaction — the single SQLite "
+                    + "connection is held for the decision-service round trip", reference);
+        }
+        assertFinancialsLockOpen(reference);
+        return !inTransaction;
+    }
+
+    /**
+     * The spread write, joining the caller's transaction, for a caller that has already made the
+     * decision-side read with {@link #assertFinancialsLockOpenBeforeWrite} OUTSIDE it. The status lock is
+     * re-checked inside, before a single period is deleted, so a PATCH racing in between cannot slip past.
+     */
+    public SpreadAnalysis spreadAfterLockRead(String reference, SpreadRequest req, String actor) {
+        return tx.execute(s -> spreadUnderLock(reference, req, actor));
+    }
+
+    /**
+     * The pre-transaction half of the lock: the cheap status check first (so a status-locked deal is
+     * a 409 even while decision-service is down), then the decision-service read. The status is
+     * checked AGAIN inside the write transaction, so a PATCH racing in between cannot slip past.
+     */
+    private void assertFinancialsLockOpen(String reference) {
+        LoanApplication app = applications.findByReference(reference).orElse(null);
+        if (lifecycleBasis(app)) {
+            // LIFECYCLE basis (LIFECYCLE-PLAN §3.5): the decision half FIRST, so the refusal is today's
+            // decision-worded text byte for byte; on a 502 the status half answers (a status-frozen deal is
+            // still a 409 during a decision-service outage), worded from the decision of record.
+            try {
+                assertNoLockingDecision(reference);
+            } catch (ApiException e) {
+                String byStatus = statusLockReason(app);
+                if (e.getStatus() == org.springframework.http.HttpStatus.BAD_GATEWAY && byStatus != null) {
+                    throw ApiException.conflict(byStatus);
+                }
+                throw e;
+            }
+            assertFinancialsEditable(app);   // the history no longer locks but the status does: still 409
+            return;
+        }
+        if (app != null) {
+            assertFinancialsEditable(app);
+        }
+        assertNoLockingDecision(reference);
+    }
+
+    /** The spread builder proper. The caller has already checked the decision-side lock. */
+    private SpreadAnalysis spreadUnderLock(String reference, SpreadRequest req, String actor) {
         LoanApplication app = get(reference);
+        assertFinancialsEditable(app);
         // Replace any prior spread.
         List<FinancialPeriod> existing = periods.findByApplicationIdOrderByOrdinalAsc(app.getId());
         existing.forEach(p -> cells.deleteAll(cells.findByPeriodId(p.getId())));
@@ -767,7 +1264,26 @@ public class OriginationService {
                 cell.setDerived(false);
                 cell.setExtractedValue(in.value());
                 cell.setValue(in.value());
-                cell.setConfidence(in.confidence() == null ? 0.9 : in.confidence());
+                // ABSENT STAYS ABSENT. LineInput.confidence is a boxed Double precisely so a caller
+                // can decline to state one; substituting 0.9 turned that silence into a
+                // high-looking measurement that nobody made, and printed it in the export's
+                // "Confidence" column beside genuinely measured ones. Nothing gates on confidence,
+                // so this changes no figure — it stops the platform asserting a measurement it does
+                // not have.
+                //
+                // The domain is checked rather than assumed, so CONFIDENCE_ABSENT's "outside [0,1]"
+                // guarantee is STRUCTURAL: without this, a caller-stated -0.5 (or a NaN) would land
+                // in the sentinel's range and a SCORED cell would publish as unscored. Rejected,
+                // never clamped — silently moving a stated confidence is the same class of lie.
+                Double stated = in.confidence();
+                if (stated != null && !(stated >= 0.0 && stated <= 1.0)) {
+                    throw ApiException.badRequest(
+                            ("Line %s on period %s states confidence %s — a confidence is a "
+                            + "probability in 0..1. Omit the field entirely to state none; it is "
+                            + "recorded as absent rather than guessed at.")
+                                    .formatted(key, p.label(), stated));
+                }
+                cell.setConfidence(stated == null ? CONFIDENCE_ABSENT : stated);
                 cell.setSourceDocument(in.sourceDocument());
                 cell.setSourcePage(in.sourcePage());
                 cell.setSourceCoordinates(in.coordinates());
@@ -807,9 +1323,16 @@ public class OriginationService {
                 cell.setTaxonomyKey(d.getKey());
                 cell.setLabel(CanonicalTaxonomy.label(d.getKey()));
                 cell.setDerived(true);
+                // NO CONFIDENCE ON A DERIVED LINE. A derived line is a deterministic computation,
+                // not a measurement, so an extraction confidence is not an attribute it has: EBITDA
+                // built out of a 0.31-confidence revenue used to export as CERTAIN (1.0) in the same
+                // column as measured cells. The alternative — propagating the inputs' confidences
+                // through an invented formula — would still be published as if it were measured, so
+                // absence is the only honest answer. What the engine CAN state about a derived line
+                // (that it is deterministic and reproducible) is already carried by derived = true.
+                cell.setConfidence(CONFIDENCE_ABSENT);
                 cell.setExtractedValue(d.getValue());
                 cell.setValue(d.getValue());
-                cell.setConfidence(1.0);
                 cells.save(cell);
             }
             // Template extra derived lines — formulas over the canonical inputs + derived
@@ -838,12 +1361,26 @@ public class OriginationService {
                 cell.setDerived(true);
                 cell.setExtractedValue(v);
                 cell.setValue(v);
-                cell.setConfidence(1.0);
+                // Same rule as the canonical derived lines above: a template-authored formula is a
+                // deterministic computation over other cells, so it has no measured confidence.
+                cell.setConfidence(CONFIDENCE_ABSENT);
                 cells.save(cell);
             }
         }
         app.setSpreadConfirmed(false);
-        app.setStatus(ApplicationStatus.SPREADING.name());
+        // Reached only inside the editable set (assertFinancialsEditable above), so this can no longer
+        // knock an approved deal back to SPREADING. A RETURNED deal (sent back, LIFECYCLE basis) stays
+        // RETURNED: a re-spread is part of its rework, and only the re-route moves it on.
+        if (!ApplicationStatus.RETURNED.name().equals(app.getStatus())) {
+            if (!ApplicationStatus.SPREADING.name().equals(app.getStatus())
+                    || app.getStatusBasis() == null) {
+                app.setStatusChangedAt(java.time.Instant.now());
+                app.setStatusAttributedTo(actor);
+            }
+            app.setStatus(ApplicationStatus.SPREADING.name());
+            app.setStatusBasis(BASIS_ORIGINATION);
+            app.setStatusDecisionId(null);
+        }
         applications.save(app);
 
         boolean multiCurrency = req.periods().stream()
@@ -883,19 +1420,44 @@ public class OriginationService {
                 detail.put("aiCandidateLines", aiCandidateLines);
             }
         }
-        audit.ai("financial-spreading", "SPREAD_GENERATED", "Application", reference,
+        // ATTRIBUTION: llmDrafted is set from r.usable() AFTER llmSpreadingSuggest returned. The
+        // persisted cells and the returned SpreadAnalysis are deterministic on BOTH branches — the
+        // model only ever contributes the advisory candidate-line count carried on this event's own
+        // detail. With provider=none there is no candidate draft at all, so nothing on this event is
+        // a model output and it must not read AI.
+        audit.advisory(llmDrafted, "financial-spreading", "SPREAD_GENERATED", "Application", reference,
                 "Spread %d period(s), %d source lines into the canonical chart%s%s%s".formatted(
                         req.periods().size(), lineCount,
                         multiCurrency ? " (normalised to " + presentationCurrency + ")" : "",
                         cashFlowPeriods > 0
                                 ? "; cash-flow statement derived for " + cashFlowPeriods + " period(s)" : "",
                         annualisedCount > 0
-                                ? "; " + annualisedCount + " part-year period(s) annualised " + annualisationDetail
+                                ? "; " + annualisedCount + " part-year period(s) annualised ("
+                                        + annualisationSentence(annualisationDetail) + ")"
                                 : ""),
                 detail);
         SpreadAnalysis result = analysis(reference);
         recordSpreadVersion(app, reference, req, result, actor);
         return result;
+    }
+
+    /**
+     * The part-year annualisation for a human reader: {@code "H1-2025 × 2, 9M-2025 × 1.3333"}. The audit
+     * summary used to concatenate the map itself, which printed Java's {@code {H1-2025=2.0}} on the
+     * Audit screen; the structured map is still carried on the event's detail.
+     */
+    static String annualisationSentence(Map<String, ?> annualisationDetail) {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, ?> e : annualisationDetail.entrySet()) {
+            if (!sb.isEmpty()) sb.append(", ");
+            Object f = e.getValue();
+            String factor = f instanceof Number n
+                    ? java.math.BigDecimal.valueOf(n.doubleValue())
+                            .setScale(4, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+                    : String.valueOf(f);
+            sb.append(e.getKey()).append(" × ").append(factor);
+        }
+        return sb.toString();
     }
 
     /**
@@ -922,10 +1484,19 @@ public class OriginationService {
      * {@link #confirmSpread}. Derived lines (EBITDA, TOTAL_DEBT, …) are computed by the engine,
      * never seeded here; fields with no taxonomy match are reported as {@code unmappedFields},
      * not invented. The extraction row itself is left byte-identical.
+     * <p>Refused with 409 once the financials are locked (as {@link #spread}), and with 409
+     * {@code SYNTHETIC_EXTRACTION} for a synthetic placeholder extraction (no source text, or none
+     * recognised): its values were never read off a document, so they cannot seed a figure.
      */
-    @Transactional
     public SpreadAnalysis spreadFromExtraction(String reference, SpreadFromExtractionRequest req, String actor) {
+        assertFinancialsLockOpen(reference);
+        return tx.execute(s -> spreadFromExtractionUnderLock(reference, req, actor));
+    }
+
+    private SpreadAnalysis spreadFromExtractionUnderLock(String reference, SpreadFromExtractionRequest req,
+                                                         String actor) {
         LoanApplication app = get(reference);
+        assertFinancialsEditable(app);
         // Governed AI capability: AI-drafting the spread from an extraction is FINANCIAL_EXTRACTION.
         // When disabled for the jurisdiction, this returns 403 and the analyst must enter figures
         // manually — the authoritative confirmSpread gate is unaffected either way.
@@ -945,6 +1516,16 @@ public class OriginationService {
         if (ext == null) {
             throw ApiException.badRequest(
                     "No confirmed extraction to populate from — extract a document and confirm it first");
+        }
+        // Keyed on the PERSISTED model (DocExtraction.isSynthetic), so it holds on a row reloaded by id
+        // or picked as "latest CONFIRMED" — never on a transient flag that is null on re-read. Checked
+        // ahead of the status: a placeholder may not seed a figure whatever its review state.
+        if (ext.isSynthetic()) {
+            throw ApiException.conflict(("SYNTHETIC_EXTRACTION: extraction #%d (model %s) is a synthetic "
+                    + "placeholder — the document carried no source text, or none the parser recognised, so "
+                    + "none of its values was read off a document and none may pre-fill a spread. Upload the "
+                    + "statement itself (POST /documents/upload) and extract again, or enter the figures.")
+                    .formatted(ext.getId(), ext.getModel()));
         }
         if (!"CONFIRMED".equals(ext.getStatus())) {
             throw ApiException.badRequest("Extraction #" + ext.getId() + " is " + ext.getStatus()
@@ -966,7 +1547,23 @@ public class OriginationService {
         List<String> unmapped = new ArrayList<>();
         String periodLabel = req != null && req.periodLabel() != null && !req.periodLabel().isBlank()
                 ? req.periodLabel() : null;
+        // total_debt seeds LONG_TERM_DEBT only as a stand-in for a statement that gives no split. When
+        // the statement ALSO states short- or long-term borrowings, seeding it would overwrite the real
+        // long-term figure with the total and count the short-term debt twice (TOTAL_DEBT = ST + total).
+        boolean debtSplitStated = false;
         for (var e : exFields.entrySet()) {
+            String k = e.getKey().toLowerCase(Locale.ROOT);
+            String c = mapping.get(k);
+            if (!"total_debt".equals(k) && ("SHORT_TERM_DEBT".equals(c) || "LONG_TERM_DEBT".equals(c))
+                    && extractNumber(e.getValue()) != null) {
+                debtSplitStated = true;
+            }
+        }
+        for (var e : exFields.entrySet()) {
+            if (debtSplitStated && "total_debt".equalsIgnoreCase(e.getKey())) {
+                unmapped.add(e.getKey());   // the engine derives TOTAL_DEBT from the stated split
+                continue;
+            }
             // reporting_period seeds the DRAFT period label (it is not a figure line).
             if (periodLabel == null && "reporting_period".equalsIgnoreCase(e.getKey())) {
                 Object pv = unwrap(e.getValue());
@@ -983,10 +1580,32 @@ public class OriginationService {
                 }
                 continue;
             }
+            // The field's OWN confidence, passed through exactly as the extractor stated it —
+            // including not at all. Substituting the extraction's document-level overallConfidence
+            // for a field the extractor never scored attributes a measurement to a figure that does
+            // not have one (and, since overallConfidence is a primitive, would write a bare 0.0 for
+            // an extraction that states none). The document-level number is already recorded on the
+            // DocExtraction row and on this method's audit detail, where it is true.
             Double conf = extractConfidence(e.getValue());
+            // SOURCE CITATION (5.3.2). The deterministic parser cites the 1-based LINE of the text it
+            // read the value from; no page breaks are recorded, so there is no page to cite. The line
+            // travels in the existing source_coordinates column as "line <n>" with sourcePage null —
+            // it used to be stored under sourcePage, so a line number was published as a page.
+            Integer citedLine = extractLine(e.getValue(), ext);
+            boolean modelDrafted = extractionWasModelDrafted(ext);
+            // Cell-level provenance follows what actually produced the value. It was the literal
+            // "ai-extraction" on every cell, on the very method whose own comment declares it "calls
+            // NO model on any path" — so every drafted spread cell claimed an AI origin for a
+            // deterministic mapping out of a confirmed extraction. The extraction row records who
+            // extracted it; this reads that rather than asserting. A line-cited cell is the
+            // deterministic parser's by construction, so "line <n>" is its whole provenance.
+            String coordinates = citedLine != null
+                    ? "line " + citedLine + (modelDrafted ? " · ai-extraction" : "")
+                    : (modelDrafted ? "ai-extraction" : "engine-extraction");
             lines.put(canonical, new SpreadRequest.LineInput(
-                    value, "extraction#" + ext.getId(), extractPage(e.getValue()), "ai-extraction",
-                    conf == null ? ext.getOverallConfidence() : conf));
+                    value, "extraction#" + ext.getId(),
+                    citedLine != null ? null : extractPage(e.getValue()),
+                    coordinates, conf));
         }
         if (lines.isEmpty()) {
             throw ApiException.badRequest(
@@ -994,7 +1613,13 @@ public class OriginationService {
                             + "(populate from a financial-statement extraction)");
         }
 
-        String label = periodLabel != null ? periodLabel : "AI-DRAFT";
+        // The default period label follows the same flag the cell provenance nine lines above uses.
+        // "AI-DRAFT" was unconditional, on a method whose own comment states it calls no model on
+        // any path — so an analyst opening the spread grid saw a period captioned AI-DRAFT whose
+        // every cell was a deterministic mapping out of a confirmed extraction. The caption is the
+        // first thing read on that screen and was the last thing telling the truth about it.
+        String label = periodLabel != null ? periodLabel
+                : (extractionWasModelDrafted(ext) ? "AI-DRAFT" : "DRAFT-FROM-DOC");
         String gaap = req != null && req.gaap() != null && !req.gaap().isBlank() ? req.gaap() : "IND_AS";
         String ccy = req != null && req.currency() != null && !req.currency().isBlank()
                 ? req.currency()
@@ -1012,7 +1637,8 @@ public class OriginationService {
 
         // Reuse the authoritative spread builder: it persists the cells, records the version
         // (source DOC_INTEL) and — critically — leaves the deal UNCONFIRMED (spreadConfirmed=false).
-        SpreadAnalysis result = spread(reference, spreadReq, actor);
+        // The UNDER-LOCK body: the decision-side lock was read before this transaction opened.
+        SpreadAnalysis result = spreadUnderLock(reference, spreadReq, actor);
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("extractionId", ext.getId());
@@ -1022,7 +1648,17 @@ public class OriginationService {
         detail.put("financialTemplate", tmpl.templateKey());
         detail.put("mappingSource", templateMapped ? "TEMPLATE_MASTER" : "BUILT_IN");
         detail.put("spreadConfirmed", result.spreadConfirmed());   // false — human confirm still required
-        audit.ai("financial-spreading", "SPREAD_DRAFTED_FROM_EXTRACTION", "Application", reference,
+        // ATTRIBUTION: spreadFromExtraction calls NO model on any path. It reads a CONFIRMED
+        // DocExtraction's stored fields and maps them onto canonical taxonomy keys through
+        // EXTRACTION_TO_TAXONOMY overlaid with the FINANCIAL_TEMPLATE master's extractionMap — a
+        // governed lookup table, not a model — then delegates to spread(), which stamps its own
+        // SPREAD_GENERATED carrying that run's model attribution. Whether a model drafted the source
+        // FIELDS is already on the extraction's DOC_EXTRACTED event. So SYSTEM/engine, with the
+        // capability kept on the detail (audit.engine stamps the actor as the literal "engine", which
+        // would otherwise drop the link back to the AI_GOVERNANCE master that permitted the run).
+        detail.put("capability", "financial-spreading");
+        detail.put("modelCall", false);
+        audit.engine("SPREAD_DRAFTED_FROM_EXTRACTION", "Application", reference,
                 "Pre-filled a DRAFT spread from confirmed extraction #%d (%d line(s) mapped) — analyst confirm still required"
                         .formatted(ext.getId(), lines.size()), detail);
         return result;
@@ -1069,7 +1705,7 @@ public class OriginationService {
                 || k.contains("liabilit") || k.contains("cash") || k.contains("worth");
     }
 
-    /** Unwraps the {@code {value,confidence,sourcePage}} extraction cell (or a bare value). */
+    /** Unwraps the {@code {value,confidence,sourcePage,sourceLine}} extraction cell (or a bare value). */
     private static Object unwrap(Object cell) {
         if (cell instanceof Map<?, ?> m && m.containsKey("value")) {
             return m.get("value");
@@ -1106,6 +1742,25 @@ public class OriginationService {
     private static String extractPage(Object cell) {
         if (cell instanceof Map<?, ?> m && m.get("sourcePage") != null) {
             return String.valueOf(m.get("sourcePage"));
+        }
+        return null;
+    }
+
+    /**
+     * The 1-based source LINE an extraction field cites, or {@code null}. Reads {@code sourceLine};
+     * for a content-parser row written before the field existed ({@code doc-intel-ocr-v1}), whose
+     * parser stored the line number under {@code sourcePage}, that number IS the line and is read
+     * as one — it was never a page.
+     */
+    private static Integer extractLine(Object cell, DocExtraction ext) {
+        if (!(cell instanceof Map<?, ?> m)) {
+            return null;
+        }
+        if (m.get("sourceLine") instanceof Number n) {
+            return n.intValue();
+        }
+        if (DocExtraction.MODEL_CONTENT_PARSER.equals(ext.getModel()) && m.get("sourcePage") instanceof Number n) {
+            return n.intValue();
         }
         return null;
     }
@@ -1164,6 +1819,27 @@ public class OriginationService {
         }
     }
 
+    /**
+     * Whether a MODEL actually drafted this extraction's fields, read from the row rather than
+     * assumed.
+     *
+     * <p>{@code DocExtraction.model} is the only persisted signal: the deterministic branches of
+     * {@code DocIntelligenceService.extract} set {@code doc-intel-ocr-v1} / {@code doc-intel-synthetic}
+     * (legacy rows {@code doc-intel-v1}), and the drafted branch sets the LLM's own model id. {@code aiStatus} would be the obvious
+     * field to read and cannot be: it is {@code @Transient}, carried on the response only, so it is
+     * null by the time any other service loads the row.</p>
+     *
+     * <p>A prefix test is admittedly a weak contract for a governance-relevant fact, and it is
+     * recorded here as such: the robust fix is a persisted boolean on the extraction, which belongs
+     * to whoever next touches that entity and its migration. Until then this errs toward
+     * {@code engine}, which under-claims rather than over-claims — the safer direction for a
+     * provenance stamp, and the one that cannot invent a model decision.</p>
+     */
+    private static boolean extractionWasModelDrafted(DocExtraction ext) {
+        String m = ext == null ? null : ext.getModel();
+        return m != null && !m.isBlank() && !m.startsWith("doc-intel");
+    }
+
     @Transactional(readOnly = true)
     public List<SpreadVersionView> spreadVersionsFor(String reference) {
         LoanApplication app = get(reference);
@@ -1190,10 +1866,28 @@ public class OriginationService {
                 v.isConfirmed(), v.getConfirmedBy(), v.getConfirmedAt(), v.getNote(), snapshot);
     }
 
-    @Transactional
+    /**
+     * Overrides one input cell. An override rewrites the effective value of a (possibly confirmed)
+     * spread of record and clears its confirmation — the same harm 5.3.8 describes for a re-spread —
+     * so it honours the same financials lock: 409 past PRICING or on a routed / decided deal, 502
+     * when the decision-side lock cannot be verified. The deal is resolved from the cell first (a
+     * short read, outside any write transaction) so the decision read can precede the transaction.
+     */
     public CellView overrideCell(Long cellId, OverrideRequest req, String actor) {
+        SpreadCell probe = cells.findById(cellId)
+                .orElseThrow(() -> ApiException.notFound("No spread cell: " + cellId));
+        LoanApplication owner = applications.findById(probe.getApplicationId())
+                .orElseThrow(() -> ApiException.notFound("No application for spread cell: " + cellId));
+        assertFinancialsLockOpen(owner.getReference());
+        return tx.execute(s -> overrideCellUnderLock(cellId, req, actor));
+    }
+
+    private CellView overrideCellUnderLock(Long cellId, OverrideRequest req, String actor) {
         SpreadCell cell = cells.findById(cellId)
                 .orElseThrow(() -> ApiException.notFound("No spread cell: " + cellId));
+        LoanApplication app = applications.findById(cell.getApplicationId()).orElseThrow();
+        // Checked before the cell is touched: a locked deal's figures are not rewritten, even briefly.
+        assertFinancialsEditable(app);
         if (cell.isDerived()) {
             throw ApiException.badRequest("Derived lines cannot be overridden directly; override their inputs");
         }
@@ -1212,7 +1906,6 @@ public class OriginationService {
         cell.setValue(req.value());        // effective value used downstream
         cells.save(cell);
 
-        LoanApplication app = applications.findById(cell.getApplicationId()).orElseThrow();
         // True when a derived cell could not be re-derived (template gone / unresolvable /
         // broken formula): the grid can no longer be proven consistent with its inputs, so the
         // confirm gate is cleared exactly as a material change clears it.
@@ -1223,18 +1916,40 @@ public class OriginationService {
         // deterministic figure the template-line refresh above exists to prevent.
         derivedIncomplete |= recomputeSucceedingPeriod(cell.getPeriodId(), app);
 
-        if (material || derivedIncomplete) {
-            // Material change invalidates prior confirmation — re-confirmation required (PRD §4 HITL gate).
+        // ANY override of a confirmed spread clears the confirmation — not only a material one.
+        //
+        // Materiality decides whether a REASON is required. It cannot decide whether a SECOND
+        // HUMAN is required, for two independent reasons:
+        //   * The confirmation on file was given against different numbers. Whoever confirmed
+        //     released THESE figures, and they are no longer these figures. The person overriding
+        //     is by definition a maker, so leaving the flag set hands one actor both halves of the
+        //     pair that confirmSpread's own SoD check exists to keep apart.
+        //   * Materiality cannot see the effect it is supposed to bound. It is measured per-cell
+        //     against that cell's ORIGINAL extracted value, so it is blind to compounding: several
+        //     individually sub-threshold overrides of the INPUTS to a derived line move the derived
+        //     figure — and the ratios and the grade computed from it — without any single edit
+        //     reading as material. A threshold on the input is not a threshold on the output.
+        //
+        // This is the difference between a CHECK and a GUARANTEE. confirmSpread asks "is this
+        // confirmer also a maker?" at confirm time, which a call order walks straight past by
+        // confirming first and overriding second. Clearing the flag here means there is no order
+        // in which a changed figure reaches rating, capital or pricing while still carrying a
+        // confirmation: every downstream read gates on spreadConfirmed, and the only way back to
+        // true runs through confirmSpread, whose maker-set now includes this override's author.
+        boolean wasConfirmed = app.isSpreadConfirmed();
+        if (wasConfirmed) {
             app.setSpreadConfirmed(false);
             applications.save(app);
         }
         audit.human(actor, "SPREAD_CELL_OVERRIDDEN", "SpreadCell", String.valueOf(cellId),
                 "%s overridden %.2f -> %.2f%s".formatted(cell.getTaxonomyKey(), extracted, req.value(),
-                        material ? " (MATERIAL — re-confirmation required)"
+                        wasConfirmed ? (material ? " (MATERIAL — re-confirmation required)"
                                 : derivedIncomplete ? " (derived refresh incomplete — re-confirmation required)"
+                                : " (spread was confirmed — re-confirmation required)")
                                 : ""),
                 Map.of("taxonomyKey", cell.getTaxonomyKey(), "material", material, "from", extracted,
-                        "to", req.value(), "derivedRefreshIncomplete", derivedIncomplete));
+                        "to", req.value(), "derivedRefreshIncomplete", derivedIncomplete,
+                        "confirmationCleared", wasConfirmed));
         return toView(cell);
     }
 
@@ -1521,6 +2236,48 @@ public class OriginationService {
      * always wins (a template can augment, never redefine, the credit ratio language) — a
      * collision is logged rather than left invisible, and config-service now rejects one at
      * authoring time. An unparseable formula fails naming the template and the ratio key.
+     *
+     * <h2>An authored ratio whose denominator is ~0 is ABSENT, not zero</h2>
+     * <p>{@code StandardRatios.undefinedKeys} gave the STANDARD set an undefined-vs-zero story:
+     * a consumer can tell {@code safeDiv}'s fallback from a figure, so a borrower with real debt
+     * and zero EBITDA no longer answers a leverage parameter in the BEST band. An authored ratio
+     * had no such story — {@code FormulaEvaluator} applies the same {@code safeDiv} convention
+     * inside the formula, so {@code "PROMOTER_NET_WORTH / TOTAL_DEBT"} published {@code 0.0} for a
+     * borrower with no debt (cover that is infinite, the strongest case) exactly as it did for one
+     * whose promoter net worth is genuinely nil (no cover at all, the weakest). Indistinguishable,
+     * and in the same direction that made the standard-set defect consequential.
+     *
+     * <p>So {@link com.helix.common.formula.FormulaEvaluator#evalRoundedFigure} is asked whether
+     * the figure it just produced rests on a substitution, and an undefined ratio is simply NOT
+     * PUBLISHED. That lands on the same consumer behaviour as the standard set's {@code null},
+     * through the presence test every consumer already applies — {@code ModuleSourceResolver}
+     * key-tests {@code in.ratios()} and leaves the parameter unanswered, which for a MANDATORY
+     * parameter means a human must answer it before the scorecard can be confirmed. No contract
+     * changed and no configuration was invented to get there.
+     *
+     * <p>Why OMIT here where {@code StandardRatios} keeps publishing: the standard set's key list
+     * is an enforced invariant ({@code StandardRatios.KEYS} is self-checked against what
+     * {@code compute} emits), so dropping a key there would break consumers that rely on the set
+     * being complete — which is the whole reason the answer had to be a separate method. The
+     * authored set has no such invariant: a template's ratios are whatever it declares, already
+     * vary by resolved template, and are already absent for any deal whose template does not
+     * declare them. Absence is therefore already a state every consumer handles.
+     *
+     * <h2>What this does NOT close</h2>
+     * <p>The authored DERIVED LINES evaluated by {@code evaluateTemplateDerived} have the same
+     * exposure and are deliberately left: a derived line goes into the CHART, and every chart
+     * consumer reads it with {@code getOrDefault(key, 0.0)}, so for a derived line "absent" and
+     * "zero" are already the same value downstream by construction. Giving those the distinction
+     * needs an {@code undefinedKeys}-shaped side channel on the chart itself and is a larger,
+     * separate change — not something omission here can buy.
+     *
+     * <p>Nor does it let a template DECLARE its own convention (an authored ratio that wants to
+     * publish, say, 99.0 for an uncapped coverage the way {@code StandardRatios.coverage} does).
+     * That would need a new field on the {@code FINANCIAL_TEMPLATE} payload and so a governed
+     * master change with maker-checker behind it; it is not invented here. An author who wants a
+     * specific value for the zero-denominator case can already write it today, explicitly and
+     * visibly, as {@code IF(TOTAL_DEBT > 0, PROMOTER_NET_WORTH / TOTAL_DEBT, 99)} — which the
+     * evaluator correctly reports as DEFINED, because it discounts the untaken branch.
      */
     private void mergeTemplateRatios(com.helix.origination.client.FinancialTemplateClient.FinancialTemplate tmpl,
                                      Map<String, Double> values, Map<String, Double> ratios, String reference) {
@@ -1536,7 +2293,20 @@ public class OriginationService {
                 continue;
             }
             try {
-                ratios.put(r.key(), com.helix.common.formula.FormulaEvaluator.evalRounded(r.formula(), values));
+                var figure = com.helix.common.formula.FormulaEvaluator
+                        .evalRoundedFigure(r.formula(), values);
+                if (figure.undefined()) {
+                    // Not an anomaly — a sparse early period legitimately has no denominator — so
+                    // debug, for the same reason the collision above is debug: this runs per period
+                    // on every /analysis and /credit-inputs read. The OMISSION is the signal, and
+                    // it is visible in the response itself rather than only in a log.
+                    log.debug("Template {} ratio '{}' is undefined on {} — its formula \"{}\" rests "
+                                    + "on a ~0 denominator for this period, so it is OMITTED rather "
+                                    + "than published as 0.0 (absent, not zero)",
+                            tmpl.templateKey(), r.key(), reference, r.formula());
+                    continue;
+                }
+                ratios.put(r.key(), figure.value());
             } catch (RuntimeException ex) {
                 throw ApiException.badRequest(
                         ("FINANCIAL_TEMPLATE '%s' ratio '%s' has an invalid formula \"%s\" (%s) — fix the "
@@ -1546,31 +2316,127 @@ public class OriginationService {
         }
     }
 
+    /**
+     * The analyst confirm-gate: the single transition that RELEASES a spread's figures to rating,
+     * capital and pricing.
+     *
+     * <p><b>Segregation of duties.</b> The checker must not be a MAKER of any figure standing on
+     * this spread. Until this gate carried that rule, one person could type a revenue and, in the
+     * next request, make it the figure the grade is computed from; the platform guarded a GENERATED
+     * DOCUMENT more strictly than the figures that drive the grade (compare
+     * {@code DocGenService.confirm}, which has always refused maker == checker).
+     *
+     * <p>Two kinds of actor author a figure here, and both count:
+     * <ul>
+     *   <li>the author of the LATEST {@link SpreadVersion} — the version this call stamps as
+     *       confirmed. So re-spreading under a second analyst legitimately lets the first one check
+     *       it, and a resubmission by the checker needs a different checker again.</li>
+     *   <li>every actor who has OVERRIDDEN a cell that is still standing. An override rewrites the
+     *       effective value a ratio is computed from, which is exactly as consequential as typing
+     *       it in the first place, and {@link #overrideCell} records no version row — so keying on
+     *       the version alone would have let an overrider confirm their own figure change. The set
+     *       resets naturally per version: {@link #spread} deletes every period and cell before
+     *       rebuilding, so only overrides made against the CURRENT grid are in it.</li>
+     * </ul>
+     *
+     * <p>A spread with NO version row at all cannot demonstrate segregation (the maker is unknown),
+     * so it is refused rather than waved through: the version timeline is written best-effort inside
+     * {@link #spread}, and treating its absence as "no maker, therefore no conflict" would turn a
+     * failed history write into a way past the gate. Re-posting the spread writes a fresh version
+     * row, so a transient history-write failure is recoverable; a deterministic one leaves the deal
+     * unconfirmable until it is fixed, which the WARN logged below exists to make diagnosable.
+     *
+     * <p><b>Completeness is NOT checked here.</b> The only completeness rule this method could
+     * enforce today is "at least one period exists", which it does. A real one ("the latest period carries the lines this regime requires
+     * before a grade may be computed") needs a governed list of mandatory taxonomy keys, and the
+     * resolved {@code FINANCIAL_TEMPLATE} master has no such entry — it carries extra input lines,
+     * derived formulas, ratio formulas and the extraction map, none of which says what is
+     * mandatory. Hard-coding a list of required keys in Java would put a regime-specific value in
+     * code, which this codebase forbids, and would reject legitimate partial spreads (the doc-intel
+     * DRAFT starts with whatever a statement actually yielded). The honest fix is a
+     * {@code mandatoryLines} entry on the FINANCIAL_TEMPLATE payload plus a reader on
+     * {@code FinancialTemplateClient}; it is proposed, not implemented, because both of those live
+     * outside this change.
+     */
     @Transactional
     public LoanApplication confirmSpread(String reference, String actor) {
         LoanApplication app = get(reference);
         if (periods.findByApplicationIdOrderByOrdinalAsc(app.getId()).isEmpty()) {
             throw ApiException.badRequest("Nothing to confirm — no spread exists for this application");
         }
+        // DEMO DATA NEVER BECOMES A FIGURE OF RECORD. The demo build's "Load demo financials" writes
+        // every sample line with sourceDocument SIMULATED (DealWorkspace); the UI disables Confirm
+        // while any cell says so, and this is the server half of that promise (UI-REDESIGN-PLAN §25
+        // deferred backend item). Checked before segregation of duties: no actor may confirm it.
+        // The marker is matched through SourceMarkers.isSimulated, not trim(): a trailing U+00A0 or
+        // U+200B escaped trim(), so such demo lines could be confirmed as a spread of record.
+        List<SpreadCell> simulated = cells.findByApplicationId(app.getId()).stream()
+                .filter(c -> SourceMarkers.isSimulated(c.getSourceDocument()))
+                .toList();
+        if (!simulated.isEmpty()) {
+            throw ApiException.conflict(("SIMULATED_SPREAD: Demo data cannot become a spread of record — %d "
+                    + "cell(s) of %s's spread carry sourceDocument SIMULATED (e.g. %s). Replace the demo "
+                    + "periods with the borrower's own figures, then confirm.")
+                    .formatted(simulated.size(), reference, simulated.get(0).getTaxonomyKey()));
+        }
+        List<SpreadVersion> all = spreadVersions.findByApplicationIdOrderByVersionNoAsc(app.getId());
+        SpreadVersion latest = all.isEmpty() ? null : all.get(all.size() - 1);
+        String maker = latest == null ? null : latest.getCreatedBy();
+        if (maker == null || maker.isBlank()) {
+            // Not externally triggerable: spread() records the version for every path that creates
+            // periods, and spread_versions has existed since the V1 baseline. It is reachable only
+            // if that best-effort write was swallowed, which is worth seeing in the log.
+            log.warn("Spread confirm refused for {}: periods exist but no spread version records "
+                    + "their author, so segregation of duties cannot be established", reference);
+            throw ApiException.forbiddenAutonomy(
+                    ("Cannot confirm the spread for %s: no spread version records who entered it, so "
+                    + "this confirmation cannot be shown to come from a second human. Re-post the "
+                    + "spread to restore the version timeline, then confirm it.").formatted(reference));
+        }
+        if (maker.equalsIgnoreCase(actor) && "FINEXTRACT".equals(latest.getSource())) {
+            // D-A1: adopting a FinExtract batch makes the adopter this version's maker. Bulk adoption
+            // changes the granularity of the act, not its segregation of duties.
+            throw ApiException.forbiddenAutonomy(
+                    ("Confirmer '%s' adopted the FinExtract batch that drafted spread version %d for %s — "
+                    + "the human who accepted a batch of extracted figures cannot be the human who releases "
+                    + "them to rating, capital and pricing; maker must differ from checker")
+                            .formatted(actor, latest.getVersionNo(), reference));
+        }
+        if (maker.equalsIgnoreCase(actor)) {
+            throw ApiException.forbiddenAutonomy(
+                    ("Confirmer '%s' entered spread version %d for %s — the confirmation that "
+                    + "releases these figures to rating, capital and pricing must come from a "
+                    + "second human; maker must differ from checker")
+                            .formatted(actor, latest.getVersionNo(), reference));
+        }
+        // An override rewrites the effective value downstream reads, so its author is a maker too.
+        for (SpreadCell c : cells.findByApplicationId(app.getId())) {
+            if (c.isOverridden() && c.getOverriddenBy() != null
+                    && c.getOverriddenBy().equalsIgnoreCase(actor)) {
+                throw ApiException.forbiddenAutonomy(
+                        ("Confirmer '%s' overrode %s on this spread of %s — the human who changed a "
+                        + "figure cannot be the human who releases it to rating, capital and "
+                        + "pricing; maker must differ from checker")
+                                .formatted(actor, c.getTaxonomyKey(), reference));
+            }
+        }
+
         app.setSpreadConfirmed(true);
         applications.save(app);
         // Confirmation is a SINGLE authoritative pointer: clear it on every prior version,
         // then stamp only the latest — so the timeline never shows two "confirmed" versions
         // after a re-confirm. History only; the gate itself is the spreadConfirmed flag above.
-        List<SpreadVersion> all = spreadVersions.findByApplicationIdOrderByVersionNoAsc(app.getId());
-        SpreadVersion latest = null;
         for (SpreadVersion v : all) {
             if (v.isConfirmed()) { v.setConfirmed(false); v.setConfirmedBy(null); v.setConfirmedAt(null); }
-            latest = v;
         }
-        if (latest != null) {
-            latest.setConfirmed(true);
-            latest.setConfirmedBy(actor);
-            latest.setConfirmedAt(Instant.now());
-        }
+        latest.setConfirmed(true);
+        latest.setConfirmedBy(actor);
+        latest.setConfirmedAt(Instant.now());
         spreadVersions.saveAll(all);
         audit.human(actor, "SPREAD_CONFIRMED", "Application", reference,
-                "Analyst confirmed the spread; it may now feed rating, capital and pricing", Map.of());
+                "Checker confirmed the spread entered by '%s' (version %d); it may now feed rating, "
+                        .formatted(maker, latest.getVersionNo()) + "capital and pricing",
+                Map.of("maker", maker, "checker", actor, "versionNo", latest.getVersionNo()));
         return app;
     }
 
@@ -1660,6 +2526,55 @@ public class OriginationService {
                 .distinct().count() <= 1;
         return new SpreadAnalysis(reference, app.isSpreadConfirmed(), periodViews, trends, flags,
                 presentationCurrency, currencyConsistent, tmpl.templateKey(), annualisation);
+    }
+
+    /**
+     * The spread of record as the facility assessment engine reads it ({@code GET /api/applications/{ref}/spread-of-record},
+     * roadmap Theme B1–B3). States facts only — confirmed or not, the confirmed version, how many cells carry the
+     * SIMULATED demo marker — and every period's values on the same annual footing {@link #creditInputs} hands
+     * the rating path (flows of a part-year period restated, stocks as reported). The consumer refuses what it
+     * must; this read refuses nothing and writes nothing.
+     */
+    @Transactional(readOnly = true)
+    public com.helix.origination.dto.Dtos.SpreadOfRecord spreadOfRecord(String reference) {
+        LoanApplication app = get(reference);
+        var tmpl = financialTemplates.resolve(app.getJurisdiction(), app.getSector(), app.getSegment());
+        List<com.helix.origination.dto.Dtos.SpreadOfRecordPeriod> out = new ArrayList<>();
+        for (FinancialPeriod p : periods.findByApplicationIdOrderByOrdinalAsc(app.getId())) {
+            Map<String, Double> values = new LinkedHashMap<>();
+            Map<String, Double> entered = new LinkedHashMap<>();
+            for (SpreadCell c : cells.findByPeriodId(p.getId())) {
+                values.put(c.getTaxonomyKey(), c.getValue());
+                if (!c.isDerived()) entered.put(c.getTaxonomyKey(), c.getValue());
+            }
+            out.add(new com.helix.origination.dto.Dtos.SpreadOfRecordPeriod(p.getLabel(), p.getOrdinal(),
+                    p.getCurrency(), p.getPeriodEnd(), p.getPeriodMonths(), p.getAnnualisationFactor(),
+                    annualise(values, entered, p, tmpl, reference)));
+        }
+        List<String> simulated = cells.findByApplicationId(app.getId()).stream()
+                .filter(c -> SourceMarkers.isSimulated(c.getSourceDocument()))
+                .map(SpreadCell::getTaxonomyKey).distinct().sorted().toList();
+        int simulatedCount = (int) cells.findByApplicationId(app.getId()).stream()
+                .filter(c -> SourceMarkers.isSimulated(c.getSourceDocument())).count();
+        List<SpreadVersion> versions = spreadVersions.findByApplicationIdOrderByVersionNoAsc(app.getId());
+        SpreadVersion latest = versions.isEmpty() ? null : versions.get(versions.size() - 1);
+        SpreadVersion confirmed = app.isSpreadConfirmed() && latest != null && latest.isConfirmed() ? latest : null;
+        List<com.helix.origination.dto.Dtos.SpreadOfRecordFacility> fac = facilities
+                .findByApplicationIdOrderByOrdinalAsc(app.getId()).stream()
+                .map(f -> new com.helix.origination.dto.Dtos.SpreadOfRecordFacility(f.getId(), f.getReference(),
+                        f.getOrdinal(), f.getFacilityType(), f.getAmount(), f.getCurrency(), f.getTenorMonths(),
+                        f.isPrimary(), f.getIndicativeRate(), f.getPurpose()))
+                .toList();
+        return new com.helix.origination.dto.Dtos.SpreadOfRecord(app.getReference(), app.getJurisdiction(),
+                app.getSegment(), app.getSector(), app.getCurrency(), app.getStatus(), app.isSpreadConfirmed(),
+                latest == null ? null : latest.getVersionNo(), latest == null ? null : latest.getCreatedBy(),
+                confirmed == null ? null : confirmed.getVersionNo(),
+                confirmed == null ? null : confirmed.getConfirmedBy(),
+                confirmed == null ? null : confirmed.getConfirmedAt(),
+                simulatedCount, simulated, out, fac,
+                "Periods newest first (ordinal 0 = latest); values are the annual footing the rating path reads "
+                        + "(a part-year period's flows restated by its annualisation factor, stocks as reported); "
+                        + "confirmedVersionNo is the spread version confirmed now, null when the spread is not confirmed");
     }
 
     @Transactional(readOnly = true)
@@ -1869,7 +2784,7 @@ public class OriginationService {
 
     private CellView toView(SpreadCell c) {
         return new CellView(c.getId(), c.getTaxonomyKey(), c.getLabel(), c.isDerived(), c.getValue(),
-                c.getExtractedValue(), c.getConfidence(), c.getSourceDocument(), c.getSourcePage(),
+                c.getExtractedValue(), statedConfidence(c), c.getSourceDocument(), c.getSourcePage(),
                 c.getSourceCoordinates(), c.isOverridden(), c.getOverrideValue(), c.getOverrideReason(),
                 c.isMaterialOverride(), c.getOverriddenBy());
     }
@@ -1882,14 +2797,34 @@ public class OriginationService {
      * facility/collateral/sublimit of record is frozen and changes must go through the amendment path.
      */
     private LoanApplication assertStructureEditable(LoanApplication app) {
-        if (!STRUCTURE_EDITABLE_STATUSES.contains(app.getStatus())) {
-            throw ApiException.conflict(
-                    ("Deal %s is %s — the facility / collateral / sublimit structure is frozen after "
-                     + "the structuring phase; a post-sanction change must go through the approved "
-                     + "amendment path (applyAmendment), not a direct edit")
-                            .formatted(app.getReference(), app.getStatus()));
+        String reason = structureStatusLockReason(app);
+        if (reason != null) {
+            throw ApiException.conflict(reason);
         }
         return app;
+    }
+
+    /**
+     * Why this deal's STATUS freezes its structure, or {@code null} when it does not — the status half of the
+     * structure lock, as {@link #assertStructureEditable} refuses it and {@link #locks} reports it.
+     */
+    private static String structureStatusLockReason(LoanApplication app) {
+        if (STRUCTURE_EDITABLE_STATUSES.contains(app.getStatus())) {
+            return null;
+        }
+        if (lifecycleBasis(app)) {
+            // A status DERIVED from the decision of record (LIFECYCLE-PLAN §3.5): worded from that decision.
+            return ("STRUCTURE_LOCKED: deal %s has credit decision #%s (%s) — the facility / collateral / "
+                    + "sublimit structure is locked once a deal is routed for approval: the DoA tier was chosen "
+                    + "on this structure, so it cannot be added to, edited or removed underneath that decision. "
+                    + "Before sanction a change goes back through a send-back (REFER) and a re-route; after "
+                    + "sanction, through the approved amendment path.")
+                    .formatted(app.getReference(), app.getStatusDecisionId(), lifecycleLabel(app.getStatus()));
+        }
+        return ("Deal %s is %s — the facility / collateral / sublimit structure is frozen after "
+                + "the structuring phase; a post-sanction change must go through the approved "
+                + "amendment path (applyAmendment), not a direct edit")
+                .formatted(app.getReference(), app.getStatus());
     }
 
     private LoanApplication assertStructureEditable(Long applicationId) {
@@ -1898,9 +2833,102 @@ public class OriginationService {
         return assertStructureEditable(app);
     }
 
-    @Transactional
+    // ---------------------------------------------------- structure lock (decision half)
+
+    /**
+     * The pre-transaction half of the STRUCTURE lock, for every write that adds to, edits or removes
+     * a deal's facilities, collaterals or sublimits: the cheap status check first (so a status-frozen
+     * deal is a 409 even while decision-service is down), then the decision-service read — 409
+     * {@code STRUCTURE_LOCKED} when a credit decision is routed or decided (see {@link #lockingDecision}),
+     * 502 when that cannot be verified.
+     *
+     * <p>The status half alone never engaged on a real deal: nothing in the product moves a deal's
+     * status past PRICING (decision route/decide do not write origination), so a deal routed to one
+     * signatory on 40M took a 900M facility while PENDING and another 500M after the APPROVE, and the
+     * limit tree was built on 1.44bn against a routed exposure of 40M. The tier the matrix chose has to
+     * bind the structure that gets sanctioned and booked, so the structure is frozen on the same
+     * decision record the financials lock reads.
+     *
+     * <p>The status is checked AGAIN inside each write transaction, so a PATCH racing in between cannot
+     * slip past. Must be called OUTSIDE the write transaction (see {@link #tx}).
+     */
+    void assertStructureLockOpen(String reference) {
+        LoanApplication app = applications.findByReference(reference)
+                .orElseThrow(() -> ApiException.notFound("No application: " + reference));
+        if (lifecycleBasis(app)) {
+            // LIFECYCLE basis (LIFECYCLE-PLAN §3.5): the decision half FIRST (today's text); on a 502 the
+            // status half answers 409, worded from the decision of record.
+            LockingDecision d;
+            try {
+                d = lockingDecision(reference, "structure");
+            } catch (ApiException e) {
+                String byStatus = structureStatusLockReason(app);
+                if (e.getStatus() == org.springframework.http.HttpStatus.BAD_GATEWAY && byStatus != null) {
+                    throw ApiException.conflict(byStatus);
+                }
+                throw e;
+            }
+            if (d != null) {
+                throw ApiException.conflict(structureLockMessage(reference, d));
+            }
+            assertStructureEditable(app);
+            return;
+        }
+        assertStructureEditable(app);
+        LockingDecision d = lockingDecision(reference, "structure");
+        if (d != null) {
+            throw ApiException.conflict(structureLockMessage(reference, d));
+        }
+    }
+
+    /** {@link #assertStructureLockOpen} for a write addressed by its application id. */
+    private void assertStructureLockOpen(Long applicationId) {
+        LoanApplication app = applications.findById(applicationId)
+                .orElseThrow(() -> ApiException.notFound("No application: " + applicationId));
+        assertStructureLockOpen(app.getReference());
+    }
+
+    /**
+     * The structure lock as a PROBE, for a fail-soft caller that must skip rather than fail (the
+     * confirm-time document routing): the reason the deal's structure may not be changed now, or
+     * {@code null} when it may. An unreadable decision-service is reported as a reason prefixed
+     * {@code LOCK_UNVERIFIABLE} (fail-closed), never as "editable". Call it outside any transaction.
+     */
+    public String structureLockReason(String reference) {
+        try {
+            assertStructureLockOpen(reference);
+            return null;
+        } catch (ApiException e) {
+            return e.getStatus() == org.springframework.http.HttpStatus.BAD_GATEWAY
+                    ? "LOCK_UNVERIFIABLE: " + e.getMessage() : e.getMessage();
+        }
+    }
+
+    /**
+     * Adds a proposed facility. Refused with 409 once the structure is locked (status past PRICING, or
+     * a routed / decided credit decision) and with 502 when the decision-side lock cannot be verified.
+     */
     public ProposedFacility addFacility(String reference, AddFacilityRequest req, String actor) {
-        LoanApplication app = get(reference);
+        assertStructureLockOpen(reference);
+        return tx.execute(s -> addFacilityUnderLock(reference, req, actor, null));
+    }
+
+    /**
+     * The facility a CONFIRMED facility document routes to ({@code DocIntelligenceService.routeFacility}).
+     * Same lock and same write as {@link #addFacility}; only the attribution differs. The reviewer
+     * confirmed the EXTRACTION — the facility is created by the routing, so FACILITY_ADDED is stamped
+     * SYSTEM/engine with the reviewer and the extraction named in the detail, never as a HUMAN add the
+     * reviewer did not make.
+     */
+    ProposedFacility addFacilityRoutedFromDocument(String reference, AddFacilityRequest req, Long extractionId,
+                                                   String reviewer) {
+        assertStructureLockOpen(reference);
+        return tx.execute(s -> addFacilityUnderLock(reference, req, reviewer, extractionId));
+    }
+
+    private ProposedFacility addFacilityUnderLock(String reference, AddFacilityRequest req, String actor,
+                                                  Long routedFromExtraction) {
+        LoanApplication app = assertStructureEditable(get(reference));
         List<ProposedFacility> existing = facilities.findByApplicationIdOrderByOrdinalAsc(app.getId());
         ProposedFacility f = new ProposedFacility();
         f.setApplicationId(app.getId());
@@ -1914,10 +2942,23 @@ public class OriginationService {
         f.setPurpose(req.purpose());
         f.setIndicativeRate(req.indicativeRate());
         ProposedFacility saved = facilities.save(f);
-        audit.human(actor, "FACILITY_ADDED", "Application", reference,
-                "Added %s facility %.0f %s, tenor %dm".formatted(req.facilityType(), req.amount(),
-                        req.currency(), req.tenorMonths()),
-                Map.of("facilityType", req.facilityType(), "amount", req.amount()));
+        String summary = "Added %s facility %.0f %s, tenor %dm".formatted(req.facilityType(), req.amount(),
+                req.currency(), req.tenorMonths());
+        if (routedFromExtraction == null) {
+            audit.human(actor, "FACILITY_ADDED", "Application", reference, summary,
+                    Map.of("facilityType", req.facilityType(), "amount", req.amount()));
+        } else {
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("facilityType", req.facilityType());
+            detail.put("amount", req.amount());
+            detail.put("facilityReference", saved.getReference());
+            detail.put("routedFromExtraction", routedFromExtraction);
+            detail.put("extractionConfirmedBy", actor == null ? "" : actor);
+            audit.engine("FACILITY_ADDED", "Application", reference,
+                    summary + " — routed from confirmed extraction #" + routedFromExtraction
+                            + " (the extraction was confirmed by " + actor + "; the facility was created by the routing)",
+                    detail);
+        }
         return saved;
     }
 
@@ -1965,11 +3006,21 @@ public class OriginationService {
      * benchmark code + spread + reset frequency. The actual rate at each reset is
      * resolved at schedule-time against the BENCHMARK master, so a benchmark move
      * (EBLR/SOFR update) flows through to the next period automatically.
+     * <p>The rate terms are terms of the facility the approver saw, so this honours the structure lock
+     * ({@link #assertStructureLockOpen}): 409 once the deal is routed or decided, 502 when unverifiable.
      */
-    @Transactional
     public ProposedFacility setRateType(String reference, String facilityRef, String rateType,
                                         String benchmarkCode, Double spreadBps,
                                         Integer resetFrequencyMonths, String actor) {
+        assertStructureLockOpen(reference);
+        return tx.execute(s -> setRateTypeUnderLock(reference, facilityRef, rateType, benchmarkCode, spreadBps,
+                resetFrequencyMonths, actor));
+    }
+
+    private ProposedFacility setRateTypeUnderLock(String reference, String facilityRef, String rateType,
+                                                  String benchmarkCode, Double spreadBps,
+                                                  Integer resetFrequencyMonths, String actor) {
+        assertStructureEditable(get(reference));
         ProposedFacility f = facilities.findByApplicationIdOrderByOrdinalAsc(get(reference).getId()).stream()
                 .filter(x -> facilityRef.equals(x.getReference())).findFirst()
                 .orElseThrow(() -> ApiException.notFound("No facility " + facilityRef + " on " + reference));
@@ -2002,8 +3053,19 @@ public class OriginationService {
         return saved;
     }
 
-    @Transactional
+    /** Removes a non-primary facility. Honours the structure lock ({@link #assertStructureLockOpen}). */
     public void removeFacility(Long facilityId, String actor) {
+        assertStructureLockOpen(facilityApplicationId(facilityId));
+        tx.executeWithoutResult(s -> removeFacilityUnderLock(facilityId, actor));
+    }
+
+    /** The owning application of a facility — a short read OUTSIDE any write transaction. */
+    private Long facilityApplicationId(Long facilityId) {
+        return facilities.findById(facilityId)
+                .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId)).getApplicationId();
+    }
+
+    private void removeFacilityUnderLock(Long facilityId, String actor) {
         ProposedFacility f = facilities.findById(facilityId)
                 .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId));
         assertStructureEditable(f.getApplicationId());
@@ -2021,9 +3083,15 @@ public class OriginationService {
      * application's headline request); post-sanction changes route through {@link #applyAmendment}.
      * A downward amount change may not fall below what the sublimits already allocate (counting each
      * interchangeable group once at its shared cap), so the structuring cap invariant is preserved.
+     * Honours the structure lock ({@link #assertStructureLockOpen}): an amount raised under a routed
+     * decision would otherwise sanction more than the tier the matrix chose.
      */
-    @Transactional
     public ProposedFacility updateFacility(Long facilityId, UpdateFacilityRequest req, String actor) {
+        assertStructureLockOpen(facilityApplicationId(facilityId));
+        return tx.execute(s -> updateFacilityUnderLock(facilityId, req, actor));
+    }
+
+    private ProposedFacility updateFacilityUnderLock(Long facilityId, UpdateFacilityRequest req, String actor) {
         ProposedFacility f = facilities.findById(facilityId)
                 .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId));
         assertStructureEditable(f.getApplicationId());
@@ -2059,9 +3127,27 @@ public class OriginationService {
 
     // ----------------------------------------------------------- collaterals
 
-    @Transactional
+    /**
+     * Adds a deal-scoped collateral. Collateral cover feeds capital (CRM), LTV and the security the
+     * approver sanctioned, so this honours the structure lock ({@link #assertStructureLockOpen}).
+     */
     public Collateral addCollateral(String reference, AddCollateralRequest req, String actor) {
-        LoanApplication app = get(reference);
+        assertStructureLockOpen(reference);
+        return tx.execute(s -> addCollateralUnderLock(reference, req, actor));
+    }
+
+    /**
+     * For a caller in this package that ran {@link #assertStructureLockOpen} itself BEFORE opening its
+     * own write transaction (the collateral-intelligence confirm), so the decision read is not made
+     * while that transaction holds the pool's one connection. The status half is re-checked here,
+     * inside the caller's transaction.
+     */
+    Collateral addCollateralAfterLockCheck(String reference, AddCollateralRequest req, String actor) {
+        return tx.execute(s -> addCollateralUnderLock(reference, req, actor));
+    }
+
+    private Collateral addCollateralUnderLock(String reference, AddCollateralRequest req, String actor) {
+        LoanApplication app = assertStructureEditable(get(reference));
         Collateral c = new Collateral();
         c.setApplicationId(app.getId());
         c.setFacilityId(req.facilityId());
@@ -2111,9 +3197,24 @@ public class OriginationService {
      * this path — a market-value change must route through the collateral-intel revalue → human
      * apply gate ({@code CollateralIntelligenceService.revalue/review}), which is where the LTV
      * assessment and accountability audit are stamped.
+     * <p>A DEAL-scoped collateral honours the structure lock ({@link #assertStructureLockOpen}); an
+     * obligor-level holding belongs to no deal and is governed by the collateral-journey paths.
      */
-    @Transactional
     public Collateral updateCollateral(Long collateralId, UpdateCollateralRequest req, String actor) {
+        assertCollateralLockOpen(collateralId);
+        return tx.execute(s -> updateCollateralUnderLock(collateralId, req, actor));
+    }
+
+    /** The structure lock for a collateral write: its deal's lock, or none for an obligor-level holding. */
+    private void assertCollateralLockOpen(Long collateralId) {
+        Long applicationId = collaterals.findById(collateralId)
+                .orElseThrow(() -> ApiException.notFound("No collateral: " + collateralId)).getApplicationId();
+        if (applicationId != null) {
+            assertStructureLockOpen(applicationId);
+        }
+    }
+
+    private Collateral updateCollateralUnderLock(Long collateralId, UpdateCollateralRequest req, String actor) {
         Collateral c = collaterals.findById(collateralId)
                 .orElseThrow(() -> ApiException.notFound("No collateral: " + collateralId));
         assertCollateralStructureEditable(c);
@@ -2179,9 +3280,16 @@ public class OriginationService {
         }
     }
 
-    /** Delete a collateral (pre-sanction only) — parity with facility / sublimit delete. */
-    @Transactional
+    /**
+     * Delete a collateral (pre-sanction only) — parity with facility / sublimit delete. A deal-scoped
+     * collateral honours the structure lock ({@link #assertStructureLockOpen}).
+     */
     public void removeCollateral(Long collateralId, String actor) {
+        assertCollateralLockOpen(collateralId);
+        tx.executeWithoutResult(s -> removeCollateralUnderLock(collateralId, actor));
+    }
+
+    private void removeCollateralUnderLock(Long collateralId, String actor) {
         Collateral c = collaterals.findById(collateralId)
                 .orElseThrow(() -> ApiException.notFound("No collateral: " + collateralId));
         if (c.getApplicationId() == null) {
@@ -2207,7 +3315,12 @@ public class OriginationService {
         List<ProposedFacility> fac = facilities.findByApplicationIdOrderByOrdinalAsc(app.getId());
         List<Collateral> cols = collaterals.findByApplicationId(app.getId());
 
-        double totalProposed = fac.stream().mapToDouble(ProposedFacility::getAmount).sum();
+        // The proposed total in the DEAL currency. Facility amounts used to be summed raw across
+        // currencies (USD 2M counted as INR 2M). A single-currency deal is byte-identical (plain sum, no
+        // FX read); a mixed deal is converted at limit-service FX, and an unknown rate makes the total
+        // null with a reason instead of a figure — never an assumed 1.0. Per-currency totals are always
+        // published so a reader can see the native amounts the total came from.
+        ProposedTotal pt = proposedTotal(fac, app.getCurrency());
         double totalCover = cols.stream().mapToDouble(Collateral::effectiveValue).sum();
 
         List<FacilityView> facViews = fac.stream().map(this::toFacilityView).toList();
@@ -2253,9 +3366,93 @@ public class OriginationService {
         Map<String, Double> ratios = ci.ratios();
 
         return new DealEnvelope(reference, app.getCounterpartyName(), app.getJurisdiction(), app.getSegment(),
-                totalProposed, app.getCurrency(), app.getTenorMonths(),
+                pt.amount(), app.getCurrency(), app.getTenorMonths(),
                 facViews, colViews, totalCover, latest, ratios, periodFin,
-                ci.latestPeriodMonths(), ci.latestAnnualisationFactor());
+                ci.latestPeriodMonths(), ci.latestAnnualisationFactor(),
+                pt.byCurrency(), pt.basis(), pt.reason(), pt.fxRates());
+    }
+
+    /** The envelope's proposed total: the amount in the deal currency (null when it cannot be stated). */
+    record ProposedTotal(Double amount, Map<String, Double> byCurrency, String basis, String reason,
+                         Map<String, Double> fxRates) {
+    }
+
+    static final String TOTAL_SINGLE_CURRENCY = "SINGLE_CURRENCY";
+    static final String TOTAL_FX_CONVERTED = "FX_CONVERTED";
+    static final String TOTAL_FX_UNAVAILABLE = "FX_UNAVAILABLE";
+
+    /**
+     * Sums the main-line facilities (sublimits are a separate entity and never in this list) in the
+     * deal currency. A facility with no currency is taken in the deal's own currency, as it is created.
+     * <ul>
+     *   <li>every facility in the deal currency → {@code SINGLE_CURRENCY}, the plain sum (no FX read);</li>
+     *   <li>otherwise each foreign facility amount × the limit-service cross-rate into the deal currency
+     *       (one read of the rate table), rounded to 2 dp per facility as DoaExposure rounds the routed
+     *       exposure → {@code FX_CONVERTED}, with the rates used;</li>
+     *   <li>any rate unknown (or the table unreachable, or the deal has no currency) → {@code FX_UNAVAILABLE}:
+     *       the amount is {@code null} and {@code reason} names what is missing.</li>
+     * </ul>
+     */
+    ProposedTotal proposedTotal(List<ProposedFacility> fac, String dealCurrency) {
+        String deal = dealCurrency == null || dealCurrency.isBlank() ? null : dealCurrency.trim().toUpperCase(Locale.ROOT);
+        Map<String, Double> byCcy = new LinkedHashMap<>();
+        for (ProposedFacility f : fac) {
+            String c = f.getCurrency() == null || f.getCurrency().isBlank()
+                    ? deal : f.getCurrency().trim().toUpperCase(Locale.ROOT);
+            byCcy.merge(c == null ? "UNSTATED" : c, f.getAmount(), Double::sum);
+        }
+        // One currency throughout (or none at all, on both sides) is a plain sum — byte-identical to before.
+        boolean single = byCcy.size() <= 1 && (deal == null || byCcy.isEmpty() || byCcy.containsKey(deal));
+        if (single) {
+            double sum = fac.stream().mapToDouble(ProposedFacility::getAmount).sum();
+            return new ProposedTotal(sum, byCcy, TOTAL_SINGLE_CURRENCY, null, Map.of());
+        }
+        if (deal == null) {
+            return new ProposedTotal(null, byCcy, TOTAL_FX_UNAVAILABLE,
+                    "the application carries no currency, so its facilities in " + HumanText.list(byCcy.keySet())
+                            + " cannot be totalled into one", Map.of());
+        }
+        com.helix.origination.client.FxRatesClient.FxView view = fx.fxView();
+        Map<String, Double> rates = new LinkedHashMap<>();
+        List<String> missing = new ArrayList<>();
+        for (String c : byCcy.keySet()) {
+            if (c.equals(deal)) continue;
+            Double rate = crossRate(view, c, deal);
+            if (rate == null) missing.add(c);
+            else rates.put(c, rate);
+        }
+        // Converted per FACILITY and rounded to 2 dp per line, exactly as decision-service's DoaExposure
+        // converts the same facilities for routing — so the envelope total and the routed exposure of a
+        // mixed deal are one figure, not two roundings of it.
+        double total = 0.0;
+        for (ProposedFacility f : fac) {
+            String c = f.getCurrency() == null || f.getCurrency().isBlank()
+                    ? deal : f.getCurrency().trim().toUpperCase(Locale.ROOT);
+            if (c.equals(deal)) {
+                total += f.getAmount();
+            } else if (rates.containsKey(c)) {
+                total += Math.round(f.getAmount() * rates.get(c) * 100.0) / 100.0;
+            }
+        }
+        if (!missing.isEmpty()) {
+            return new ProposedTotal(null, byCcy, TOTAL_FX_UNAVAILABLE,
+                    (view == null ? "the limit-service FX table is unreachable" : "limit-service FX states no rate")
+                            + " for " + String.join(", ", missing) + " → " + deal
+                            + ", so the proposed total is not stated rather than summed across currencies",
+                    rates);
+        }
+        return new ProposedTotal(Math.round(total * 100.0) / 100.0, byCcy, TOTAL_FX_CONVERTED, null, rates);
+    }
+
+    /** from → to through the INR-base table; null when either leg is unknown or the table is absent. */
+    private static Double crossRate(com.helix.origination.client.FxRatesClient.FxView view, String from, String to) {
+        if (from.equals(to)) return 1.0;
+        if (view == null || view.rates() == null) return null;
+        String base = view.base() == null ? null : view.base().toUpperCase(Locale.ROOT);
+        Double rFrom = from.equals(base) ? Double.valueOf(1.0) : view.rates().get(from);
+        Double rTo = to.equals(base) ? Double.valueOf(1.0) : view.rates().get(to);
+        if (rFrom == null || rTo == null || rTo == 0.0) return null;
+        return rFrom / rTo;
     }
 
     // ----------------------------------------------------- sublimits (multi)
@@ -2266,12 +3463,18 @@ public class OriginationService {
      * (fungible) group counted ONCE at its shared cap (see {@link #effectiveSublimitAllocation});
      * members of a fungible pool share one cap, so summing them would double-count the same headroom.
      */
-    @Transactional
     public Sublimit addSublimit(Long facilityId, AddSublimitRequest req, String actor) {
+        assertStructureLockOpen(facilityApplicationId(facilityId));
+        return tx.execute(s -> addSublimitUnderLock(facilityId, req, actor));
+    }
+
+    private Sublimit addSublimitUnderLock(Long facilityId, AddSublimitRequest req, String actor) {
         ProposedFacility f = facilities.findById(facilityId)
                 .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId));
-        // NB: ADD stays permissive at any status (legacy behaviour — the lifecycle can still bolt on a
-        // sublimit post-sanction). Only in-place EDITS and DELETES are pre-sanction-gated below.
+        // The ADD is gated like every other structure write. It used to stay permissive at any status so
+        // the lifecycle could "bolt on a sublimit post-sanction" — a carve-out the limit tree is built
+        // from, added under a decision that never saw it. A post-sanction change is an amendment.
+        assertStructureEditable(f.getApplicationId());
         if (req.currency() != null && !req.currency().equalsIgnoreCase(f.getCurrency())) {
             // We could support multi-currency sublimits in future; flag rather than allow silent drift.
             throw ApiException.badRequest("Sublimit currency must match the parent facility (" + f.getCurrency() + ")");
@@ -2338,8 +3541,22 @@ public class OriginationService {
         return sublimits.findByFacilityIdOrderByOrdinalAsc(facilityId);
     }
 
-    @Transactional
+    /** Removes a sublimit. Honours the structure lock ({@link #assertStructureLockOpen}). */
     public void removeSublimit(Long id, String actor) {
+        assertStructureLockOpen(sublimitApplicationId(id));
+        tx.executeWithoutResult(s -> removeSublimitUnderLock(id, actor));
+    }
+
+    /** The owning application of a sublimit (via its facility) — a short read OUTSIDE any write tx. */
+    private Long sublimitApplicationId(Long sublimitId) {
+        Sublimit s = sublimits.findById(sublimitId)
+                .orElseThrow(() -> ApiException.notFound("No sublimit: " + sublimitId));
+        return facilities.findById(s.getFacilityId())
+                .orElseThrow(() -> ApiException.notFound("No facility for sublimit " + sublimitId))
+                .getApplicationId();
+    }
+
+    private void removeSublimitUnderLock(Long id, String actor) {
         Sublimit s = sublimits.findById(id)
                 .orElseThrow(() -> ApiException.notFound("No sublimit: " + id));
         ProposedFacility f = facilities.findById(s.getFacilityId())
@@ -2354,10 +3571,15 @@ public class OriginationService {
      * Edit a sublimit in place (pre-sanction only). Partial update — only non-null fields are applied.
      * After the edit the parent facility cap is re-checked with each interchangeable group counted
      * ONCE at its shared cap (fungible members are not summed). Pass a blank {@code interchangeableGroup}
-     * to convert a fungible sublimit back to a hard-cap sublimit.
+     * to convert a fungible sublimit back to a hard-cap sublimit. Honours the structure lock
+     * ({@link #assertStructureLockOpen}).
      */
-    @Transactional
     public Sublimit updateSublimit(Long id, UpdateSublimitRequest req, String actor) {
+        assertStructureLockOpen(sublimitApplicationId(id));
+        return tx.execute(s -> updateSublimitUnderLock(id, req, actor));
+    }
+
+    private Sublimit updateSublimitUnderLock(Long id, UpdateSublimitRequest req, String actor) {
         Sublimit s = sublimits.findById(id)
                 .orElseThrow(() -> ApiException.notFound("No sublimit: " + id));
         ProposedFacility f = facilities.findById(s.getFacilityId())
@@ -2447,8 +3669,10 @@ public class OriginationService {
                 + "This is an advisory suggestion for a human reviewer and never sets a figure, score or "
                 + "decision. Reply with ONLY the single type label from the allowed list, nothing else. "
                 + "capability=doc-classify";
-        String user = "File name: " + nz(fileName)
-                + (declaredType == null || declaredType.isBlank() ? "" : "\nDeclared type hint: " + declaredType)
+        // C1: the file name and the declared type are the uploader's words — one plain line each, fence-neutral.
+        String user = "File name: " + com.helix.common.llm.PromptFence.plain(nz(fileName), 200)
+                + (declaredType == null || declaredType.isBlank() ? ""
+                        : "\nDeclared type hint: " + com.helix.common.llm.PromptFence.plain(declaredType, 80))
                 + "\nDeterministic keyword guess: " + deterministic.name();
         return safeComplete(LlmRequest.of("doc-classify", system, user, subjectRef));
     }

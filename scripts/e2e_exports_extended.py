@@ -73,6 +73,51 @@ def call(method, path, body=None, actor="rm.user", base=GW, timeout=60):
             return e.code, {"raw": txt}
 
 
+# ---- committee-aware decide (P0-3a) -------------------------------------------------------------
+# A CREDIT_COMMITTEE / BOARD_COMMITTEE route is a COMMITTEE: it is decided by a quorum of distinct
+# members, the router excluded (the engine's gate refuses the router's vote). A single-signatory tier
+# (RM_HEAD / CREDIT_OFFICER) keeps its one named decider. Members are cro first (then credit.committee
+# on a CREDIT_COMMITTEE tier); any further member is whichever seeded identity ACTOR_ROLE says holds
+# the rank at run time, with demo.user only as the last resort (owner decision (h)7 is open).
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+_SEEDED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+
+
+def committee_members(authority, router, quorum):
+    """`quorum` distinct seeded members holding `authority`'s rank, never the router."""
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + _SEEDED_MEMBERS
+    out = []
+    for a in order:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def decide_routed(ref, body, single_actor):
+    """Decide a routed deal the way its routing requires: one named decider on a single-signatory
+    tier, else one vote from each of `quorumRequired` distinct eligible members until DECIDED.
+    Returns (status, last decision body) like call()."""
+    st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    if st != 200 or not isinstance(d, dict) or not d.get("committeeMode"):
+        return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=single_actor)
+    out = d
+    for m in committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+        if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+            break
+    return st, out
+
+
+
 def check(name, cond, detail=""):
     global PASS, FAIL
     if cond:
@@ -81,6 +126,18 @@ def check(name, cond, detail=""):
     else:
         FAIL += 1
         print(f"  FAIL  {name}  {detail}")
+
+
+def assert_status_never_typed():
+    """P0-1e: this suite never TYPES the application status — past PRICING it is derived from the decision of
+    record. A status PATCH reintroduced here would be a refused or same-value write that hides whether the
+    lifecycle derived the status, so the suite's own source is checked for one."""
+    import re as _re_p
+    with open(__file__, encoding="utf-8") as fh:
+        src = fh.read()
+    hits = _re_p.findall(r'"PATCH",\s*f"/origination/api/applications/\{[^}]+\}/status"', src)
+    check("P0-1e: the suite sends no application-status PATCH (the status is derived, never typed)",
+          not hits, f"{len(hits)} status PATCH call(s) in {__file__}")
 
 
 def must(st, b, label, status=200):
@@ -139,7 +196,7 @@ must(*call("POST", f"/origination/api/applications/{REF}/spread", {"periods": [
     per("FY2024", 4.0e9, 2.4e9, 0.65e9, 0.10e9, 5.0e9, 2.2e9, 0.6e9, 1.2e9, 0.40e9, 0.9e9, 2.5e9, 0.75e9),
     per("FY2023", 3.6e9, 2.2e9, 0.62e9, 0.11e9, 4.6e9, 2.0e9, 0.5e9, 1.2e9, 0.42e9, 0.95e9, 2.2e9, 0.68e9),
 ]}, actor="analyst.user"), "spread")
-must(*call("POST", f"/origination/api/applications/{REF}/spread/confirm", actor="analyst.user"), "spread confirm")
+must(*call("POST", f"/origination/api/applications/{REF}/spread/confirm", actor="credit.officer"), "spread confirm")
 must(*call("POST", f"/risk/api/risk/{REF}/rate", actor="analyst.user"), "rate")
 call("POST", f"/risk/api/risk/{REF}/rating/confirm", actor="credit.officer")
 must(*call("POST", f"/risk/api/risk/{REF}/capital", actor="credit.ops"), "capital")
@@ -148,17 +205,27 @@ must(*call("POST", f"/risk/api/risk/{REF}/pricing", actor="rm.user"), "pricing")
 st, dec = call("POST", f"/decision/api/decisions/{REF}/route", actor="credit.ops")
 dec = must(st, dec, "route")
 required = dec["requiredAuthority"]
-st, dec = call("POST", f"/decision/api/decisions/{REF}/decide",
-               {"outcome": "APPROVE", "role": required, "rationale": "Downstream feed fixture."},
-               actor="cro")
-check("deal decided by a named human holding the routed authority",
+st, dec = decide_routed(REF, {"outcome": "APPROVE", "role": required, "rationale": "Downstream feed fixture."},
+                       "cro")
+check("deal decided by a named human holding the routed authority (or a committee quorum of them)",
       st == 200 and dec and dec.get("status") == "DECIDED", f"{st} {dec}")
 
 st, prop = call("POST", f"/decision/api/decisions/{REF}/credit-proposal/generate", actor="analyst.user")
 prop = must(st, prop, "credit proposal")
 st, tree = call("POST", f"/limits/api/limits/build/{REF}", actor="credit.ops")
 check("limit tree built from the deal", st == 200, f"{st}")
-call("PATCH", f"/origination/api/applications/{REF}/status", {"status": "APPROVED"}, actor="credit.ops")
+# The status past PRICING is DERIVED from the decision of record (LIFECYCLE-PLAN §3); the PATCH to APPROVED this
+# suite used to send here was a same-value no-op (P0-1e). Assert the derived truth instead: APPROVED on a
+# LIFECYCLE basis naming the decision above, in sync with the evidence.
+st, lv = call("GET", f"/origination/api/applications/{REF}/lifecycle", actor="rm.user")
+lv = lv if isinstance(lv, dict) else {}
+check("the application status is DERIVED from the decision: APPROVED, statusBasis LIFECYCLE, inSync",
+      st == 200 and lv.get("status") == "APPROVED" and lv.get("derivedStatus") == "APPROVED"
+      and lv.get("statusBasis") == "LIFECYCLE" and lv.get("inSync") is True
+      and isinstance(dec, dict) and dec.get("id") is not None and lv.get("statusDecisionId") == dec.get("id"),
+      f"{st} " + str({k: lv.get(k) for k in ("status", "derivedStatus", "statusBasis", "inSync",
+                                             "statusDecisionId", "derivation", "derivationReason")}))
+assert_status_never_typed()
 st, exp = call("POST", f"/portfolio/api/portfolio/exposures/{REF}/register", {"daysPastDue": 0}, actor="credit.ops")
 check("exposure booked into the portfolio book", st == 200, f"{st} {exp}")
 must(*call("POST", f"/portfolio/api/portfolio/exposures/{REF}/ecl", actor="credit.ops"), "ecl")

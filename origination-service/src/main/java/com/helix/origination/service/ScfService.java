@@ -3,6 +3,7 @@ package com.helix.origination.service;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.origination.client.ScfEligibilityClient;
 import com.helix.origination.client.ScfLimitClient;
 import com.helix.origination.client.ScfNotingClient;
@@ -84,7 +85,7 @@ public class ScfService {
         }
         String type = req.programType() == null ? "" : req.programType().toUpperCase();
         if (!PROGRAM_TYPES.contains(type)) {
-            throw ApiException.badRequest("Unknown programType: " + type + " (expected " + PROGRAM_TYPES + ")");
+            throw ApiException.badRequest("Unknown programType: " + type + " (expected one of " + HumanText.sorted(PROGRAM_TYPES) + ")");
         }
         double limit = nz(req.programLimit());
         double cap = nz(req.perSpokeCap());
@@ -168,7 +169,7 @@ public class ScfService {
         List<String> reasons = new ArrayList<>();
         if (!allowed.isEmpty() && !allowed.contains(p.getProgramType())) {
             reasons.add("Programme type %s is not eligible per SCF_ELIGIBILITY (allowed: %s)"
-                    .formatted(p.getProgramType(), allowed));
+                    .formatted(p.getProgramType(), HumanText.list(allowed)));
         }
         if (requested < min) {
             reasons.add("Requested %.0f is below the minimum spoke amount %.0f".formatted(requested, min));
@@ -330,8 +331,8 @@ public class ScfService {
                 .anyMatch(APPROVAL_AUTHORITIES::contains);
         if (!authorised) {
             throw ApiException.forbiddenAutonomy(
-                    "SCF product-paper approval requires one of " + APPROVAL_AUTHORITIES + " — actor '"
-                    + actor + "' holds " + actorRoles + " (insufficient); see the ACTOR_ROLE master");
+                    "SCF product-paper approval requires one of " + HumanText.sorted(APPROVAL_AUTHORITIES) + " — actor '"
+                    + actor + "' holds " + HumanText.sorted(actorRoles) + " (insufficient); see the ACTOR_ROLE master");
         }
     }
 

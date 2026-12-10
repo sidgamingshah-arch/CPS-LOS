@@ -107,6 +107,15 @@ public class CollateralIntelligenceService {
     private final com.helix.common.governance.AiGovernanceClient governance;
     /** Governed LLM SPI (default {@code none} → deterministic fallback everywhere). */
     private final LlmClient llm;
+    /**
+     * Programmatic transaction for {@link #confirm}: its structure-lock read (decision-service) must run
+     * BEFORE the write transaction opens, so the round trip never holds the pool's one SQLite connection.
+     */
+    private final org.springframework.transaction.support.TransactionTemplate tx;
+
+    /** E1: a document the integrity gate quarantined or a person rejected is never read for an extraction. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.dms.integrity.DocumentIntegrityService integrity;
 
     public CollateralIntelligenceService(CollateralExtractionRepository extractions,
                                          CollateralRevaluationRepository revaluations,
@@ -119,7 +128,9 @@ public class CollateralIntelligenceService {
                                          AuditService audit,
                                          OriginationMasterClient masters,
                                          com.helix.common.governance.AiGovernanceClient governance,
-                                         LlmClient llm) {
+                                         LlmClient llm,
+                                         org.springframework.transaction.PlatformTransactionManager txm) {
+        this.tx = new org.springframework.transaction.support.TransactionTemplate(txm);
         this.extractions = extractions;
         this.revaluations = revaluations;
         this.collaterals = collaterals;
@@ -174,6 +185,10 @@ public class CollateralIntelligenceService {
                 throw ApiException.badRequest(
                         "Document " + documentId + " does not belong to application " + reference);
             }
+            if (integrity != null && doc.getStoredDocId() != null) {
+                String refused = integrity.refusalFor(doc.getStoredDocId());
+                if (refused != null) throw ApiException.conflict(refused + " — no extraction is drawn from it");
+            }
             String extracted = doc.getExtractedText();
             if (extracted == null || extracted.isBlank()) {
                 throw ApiException.badRequest("Document " + documentId + " has no extracted text ("
@@ -224,6 +239,18 @@ public class CollateralIntelligenceService {
         if (docSignal != null) {
             signals.add(docSignal);
         }
+        // C1: what the model boundary observed, stated on the extraction's own signals (shown with it).
+        com.helix.common.llm.LlmSafety ls = lr.safetyOrNone();
+        if (ls.injectionSuspected()) {
+            signals.add("AI safety: the document carries instruction-like text (" + String.join(", ", ls.inputSignals())
+                    + ") — treated as data, never as an instruction");
+        }
+        if (ls.quarantined()) {
+            signals.add("AI safety: " + ls.quarantineReason() + " — the regex extraction is shown");
+        }
+        if (ls.egressRefused()) {
+            signals.add("AI safety: the LLM endpoint is not on the egress allow-list — nothing was sent");
+        }
 
         List<String> missing = new ArrayList<>();
         for (String required : MANDATORY.get(kind)) {
@@ -242,7 +269,12 @@ public class CollateralIntelligenceService {
         e.setMissingMandatory(missing);
         e.setSignals(signals);
         e.setOverallConfidence(Math.round(overall * 100.0) / 100.0);
-        e.setExtractedBy("ai:collateral-extraction");
+        // Follows the SAME llmDrafted observation the audit stamp below uses. It was the literal
+        // "ai:collateral-extraction" on every run, including the regex-only one — so the API
+        // response, and anything rendered from it, named an AI as the extractor of fields no model
+        // had seen. Correcting the audit stamp while leaving this hard-coded would have moved the
+        // false claim from the trail to the record the trail is about.
+        e.setExtractedBy(llmDrafted ? "ai:collateral-extraction" : "engine:collateral-extraction");
         CollateralExtraction saved = extractions.save(e);
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("documentKind", kind);
@@ -256,7 +288,14 @@ public class CollateralIntelligenceService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModel);
         }
-        audit.ai("collateral-extraction", "COLLATERAL_EXTRACTED", "Application", reference,
+        if (ls.flagged()) {
+            detail.put("promptSafety", ls.toMap());
+        }
+        // ATTRIBUTION: llmDrafted is set only inside the lr.usable() + non-empty-parse branch above,
+        // AFTER llmExtractCollateral returned — this run's own observation. With provider=none (the
+        // shipped default) the fields are the deterministic per-kind regex parse, so the event is
+        // SYSTEM/engine; the capability stays on the detail either way.
+        audit.advisory(llmDrafted, "collateral-extraction", "COLLATERAL_EXTRACTED", "Application", reference,
                 "Extracted %s from %s — %d field(s), %d missing-mandatory"
                         .formatted(KIND_TO_COLLATERAL_TYPE.get(kind), kind, fields.size(), missing.size()),
                 detail);
@@ -268,8 +307,24 @@ public class CollateralIntelligenceService {
         return extractions.findByApplicationReferenceOrderByIdDesc(reference);
     }
 
-    @Transactional
+    /**
+     * Confirms a SUGGESTED extraction, materialising a real {@link Collateral} on the deal. That is a
+     * change to the deal's collateral of record, so it honours the STRUCTURE lock: 409 once a credit
+     * decision is routed or decided (or the status is past PRICING), 502 when the lock cannot be
+     * verified — and the extraction stays SUGGESTED, so nothing is recorded as confirmed that did not
+     * land. The lock is read before the write transaction opens; the status half is re-checked inside.
+     */
     public Collateral confirm(Long id, ConfirmCollateralExtractionRequest edits, String actor) {
+        CollateralExtraction probe = extractions.findById(id)
+                .orElseThrow(() -> ApiException.notFound("No extraction: " + id));
+        if (!"SUGGESTED".equals(probe.getStatus())) {
+            throw ApiException.conflict("Extraction already " + probe.getStatus());
+        }
+        origination.assertStructureLockOpen(probe.getApplicationReference());
+        return tx.execute(s -> confirmUnderLock(id, edits, actor));
+    }
+
+    private Collateral confirmUnderLock(Long id, ConfirmCollateralExtractionRequest edits, String actor) {
         CollateralExtraction e = extractions.findById(id)
                 .orElseThrow(() -> ApiException.notFound("No extraction: " + id));
         if (!"SUGGESTED".equals(e.getStatus())) {
@@ -284,8 +339,16 @@ public class CollateralIntelligenceService {
             throw ApiException.badRequest("Cannot confirm: marketValue missing — supply one in the confirm body");
         }
         String valuationDate = pick(edits == null ? null : edits.valuationDate(), stringField(f, "valuationDate", null));
+        // valuationSource lands on the AUTHORITATIVE Collateral record, so its default matters more
+        // than the extraction's own: a persisted collateral naming an AI as the source of its
+        // valuation, on a run where only a regex matched a number out of a PDF, is a false
+        // provenance on a figure that feeds LTV and capital. The extraction knows who extracted it
+        // — ask the row rather than assuming — and when no valuer was named the honest answer names
+        // the extraction, not a model.
+        String extractorProvenance = e.getExtractedBy() != null
+                ? e.getExtractedBy() : "engine:collateral-extraction";
         String valuationSource = pick(edits == null ? null : edits.valuationSource(),
-                stringField(f, "valuerName", "ai:collateral-extraction"));
+                stringField(f, "valuerName", extractorProvenance));
         String owner = pick(edits == null ? null : edits.owner(), stringField(f, "registeredOwner", null));
         String location = pick(edits == null ? null : edits.location(), stringField(f, "addressLine", null));
         String perfectionStatus = pick(edits == null ? null : edits.perfectionStatus(), "IN_PROGRESS");
@@ -295,7 +358,7 @@ public class CollateralIntelligenceService {
         AddCollateralRequest req = new AddCollateralRequest(
                 e.getCollateralType(), description, marketValue, valuationDate, valuationSource,
                 haircut, owner, location, perfectionStatus, facilityId);
-        Collateral created = origination.addCollateral(e.getApplicationReference(), req, actor);
+        Collateral created = origination.addCollateralAfterLockCheck(e.getApplicationReference(), req, actor);
 
         e.setStatus("CONFIRMED");
         e.setLinkedCollateralId(created.getId());
@@ -303,9 +366,18 @@ public class CollateralIntelligenceService {
         e.setReviewedAt(Instant.now());
         e.setReviewNote(edits == null ? null : edits.note());
         extractions.save(e);
+        // Theme C4: the gate states whether a model drafted what it decided and whether the person changed a value
+        // in the confirm (the AI telemetry's edit / rejection rates read exactly these keys).
+        boolean edited = edits != null && (changed(edits.description(), stringField(f, "description", null))
+                || (edits.marketValue() != null && !edits.marketValue().equals(doubleField(f, "marketValue")))
+                || changed(edits.valuationDate(), stringField(f, "valuationDate", null))
+                || changed(edits.valuationSource(), stringField(f, "valuerName", null))
+                || changed(edits.owner(), stringField(f, "registeredOwner", null))
+                || changed(edits.location(), stringField(f, "addressLine", null)));
         audit.human(actor, "COLLATERAL_EXTRACTION_CONFIRMED", "Application", e.getApplicationReference(),
                 "Confirmed %s extraction #%d -> collateral #%d".formatted(e.getCollateralType(), id, created.getId()),
-                Map.of("extractionId", id, "collateralId", created.getId()));
+                Map.of("extractionId", id, "collateralId", created.getId(),
+                        "modelDrafted", modelDrafted(e), "edited", edited));
         return created;
     }
 
@@ -322,8 +394,18 @@ public class CollateralIntelligenceService {
         e.setReviewNote(note);
         CollateralExtraction saved = extractions.save(e);
         audit.human(actor, "COLLATERAL_EXTRACTION_REJECTED", "Application", e.getApplicationReference(),
-                "Rejected collateral extraction #" + id, Map.of("extractionId", id));
+                "Rejected collateral extraction #" + id, Map.of("extractionId", id, "modelDrafted", modelDrafted(e)));
         return saved;
+    }
+
+    /** Theme C4: the extraction's own provenance — a model drafted it ({@code ai:} extractor) or the engine did. */
+    private static boolean modelDrafted(CollateralExtraction e) {
+        return e.getExtractedBy() != null && e.getExtractedBy().startsWith("ai:");
+    }
+
+    /** A confirm value that is supplied and differs from the extracted one. */
+    private static boolean changed(String supplied, String extracted) {
+        return supplied != null && !supplied.isBlank() && !supplied.equals(extracted);
     }
 
     // ================================================================ 2. revaluation + LTV alerts
@@ -474,7 +556,12 @@ public class CollateralIntelligenceService {
             // DETERMINISTIC source-system figure, not an AI output -> SYSTEM/engine on the trail.
             audit.engine("COLLATERAL_REVALUED", subjectType(app), subjectId(app, collateralId), summary, detail);
         } else {
-            audit.ai("collateral-monitor", "COLLATERAL_REVALUED", subjectType(app),
+            // ATTRIBUTION: llmDrafted is this run's own observation — false unless narrativeAllowed
+            // AND llmRevalNarrative returned usable text, in which case the summary IS the model's
+            // prose. It is also false when the governed capability is switched off (narrativeAllowed
+            // folds in governance.isEnabled), which is itself a run in which no model executed. The
+            // LTV maths, the severity ladder and the human apply-gate are deterministic either way.
+            audit.advisory(llmDrafted, "collateral-monitor", "COLLATERAL_REVALUED", subjectType(app),
                     subjectId(app, collateralId), summary, detail);
         }
         return saved;
@@ -976,8 +1063,11 @@ public class CollateralIntelligenceService {
         // deeds), not just short pastes — matches the doc-intelligence precedent (6000 chars) so a
         // configured model can see fields that appear past the first page. The deterministic regex
         // parser always runs over the full untruncated text, so no field is missed either way.
+        // C1: the collateral document is untrusted — fenced so nothing in it can close the fence or pass for
+        // an instruction.
         String user = "Document kind: " + kind + "\nExpected fields: " + expected + "\nDocument text:\n"
-                + (text.length() > 6000 ? text.substring(0, 6000) : text);
+                + com.helix.common.llm.PromptFence.document("collateral document (" + kind + ")",
+                        text.length() > 6000 ? text.substring(0, 6000) : text);
         return safeComplete(LlmRequest.of("collateral-extract", system, user, subjectRef));
     }
 

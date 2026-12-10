@@ -26,7 +26,10 @@ import java.util.Map;
  * Advisory risk overlays (PRD ML/statistical RAG + macro directional impact). Both
  * are <b>non-binding</b> — they read the same ratios the deterministic scorecard reads
  * and the authoritative {@link Rating}, but never replace either. Every output is
- * audited as an AI/advisory event so the governance trail is explicit.
+ * audited via {@link AuditService#advisory} so the governance trail is explicit AND
+ * truthful: the band/score/PD-move arithmetic is deterministic and only the prose is
+ * ever model-drafted, so the event is stamped AI only on a run where a model actually
+ * answered, and SYSTEM/engine (carrying the same {@code capability}) otherwise.
  */
 @Service
 public class AdvisoryRiskService {
@@ -127,6 +130,8 @@ public class AdvisoryRiskService {
             factors.put("llmModel", rag.model());
         }
         a.setFactors(factors);
+        // Published beside the prose it describes, from the SAME observation as the stamp below.
+        a.setLlmDrafted(llmDrafted);
         RagAssessment saved = ragRepo.save(a);
 
         Map<String, Object> detail;
@@ -141,7 +146,12 @@ public class AdvisoryRiskService {
         } else {
             detail = Map.of("band", band, "score", score, "advisory", true, "grade", String.valueOf(grade));
         }
-        audit.ai("rag-scoring", "RAG_ASSESSED", "Application", reference,
+        // ATTRIBUTION: two-branch. The band, the 0-100 score and every per-factor contribution are
+        // computed by the deterministic blend above; a model, when one is configured, only drafts
+        // the prose narrative. `llmDrafted` is this run's OWN observation (rag != null, read AFTER
+        // the call), so the trail says AI only when a model actually answered and SYSTEM/engine when
+        // the deterministic path ran alone — which is what the shipped `provider: none` default does.
+        audit.advisory(llmDrafted, "rag-scoring", "RAG_ASSESSED", "Application", reference,
                 "Statistical RAG %s (%.1f/100) — advisory, non-binding".formatted(band, score), detail);
         return saved;
     }
@@ -221,6 +231,8 @@ public class AdvisoryRiskService {
         a.setNotchEstimate(notch);
         a.setRationale(finalRationale);
         a.setAdvisory(true);
+        // Published beside the rationale it describes, from the SAME observation as the stamp below.
+        a.setLlmDrafted(llmDrafted);
         a.setContributions(contributions);
         MacroImpactAssessment saved = macroRepo.save(a);
 
@@ -235,7 +247,11 @@ public class AdvisoryRiskService {
         } else {
             detail = Map.of("direction", direction, "pdDeltaBps", deltaBps, "advisory", true);
         }
-        audit.ai("macro-impact", "MACRO_IMPACT_ASSESSED", "Application", reference,
+        // ATTRIBUTION: two-branch. Every PD, the Δbps, the notch estimate and the direction are
+        // deterministic; a configured model only REWRITES the advisory rationale text (see
+        // finalRationale above). `llmDrafted` is this run's own observation (macro != null, read
+        // after the call), so with the shipped `provider: none` default this stamps SYSTEM/engine.
+        audit.advisory(llmDrafted, "macro-impact", "MACRO_IMPACT_ASSESSED", "Application", reference,
                 "%s: PD %s %+.0fbps (~%.1f notch) — advisory".formatted(a.getScenarioName(), direction, deltaBps, notch),
                 detail);
         return saved;
@@ -262,7 +278,13 @@ public class AdvisoryRiskService {
 
     private double addContribution(Map<String, Object> sink, String key, double delta, String note) {
         if (Math.abs(delta) > 1e-9) {
-            sink.put(key, Map.of("pdMultiplierDelta", round4(delta), "note", note));
+            // A fixed key order, not Map.of: Map.of's iteration order is salted per JVM, and this map is
+            // rendered into the macro-narrative PROMPT, so the model was sent a differently ordered prompt
+            // on every boot (found by the recorded-provider lane: a cassette could never match it).
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("pdMultiplierDelta", round4(delta));
+            row.put("note", note);
+            sink.put(key, row);
         }
         return delta;
     }

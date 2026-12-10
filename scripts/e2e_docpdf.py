@@ -44,6 +44,51 @@ def call(method, path, body=None, actor="test.user"):
             return e.code, txt
 
 
+# ---- committee-aware decide (P0-3a) -------------------------------------------------------------
+# A CREDIT_COMMITTEE / BOARD_COMMITTEE route is a COMMITTEE: it is decided by a quorum of distinct
+# members, the router excluded (the engine's gate refuses the router's vote). A single-signatory tier
+# (RM_HEAD / CREDIT_OFFICER) keeps its one named decider. Members are cro first (then credit.committee
+# on a CREDIT_COMMITTEE tier); any further member is whichever seeded identity ACTOR_ROLE says holds
+# the rank at run time, with demo.user only as the last resort (owner decision (h)7 is open).
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+_SEEDED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+
+
+def committee_members(authority, router, quorum):
+    """`quorum` distinct seeded members holding `authority`'s rank, never the router."""
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + _SEEDED_MEMBERS
+    out = []
+    for a in order:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def decide_routed(ref, body, single_actor):
+    """Decide a routed deal the way its routing requires: one named decider on a single-signatory
+    tier, else one vote from each of `quorumRequired` distinct eligible members until DECIDED.
+    Returns (status, last decision body) like call()."""
+    st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    if st != 200 or not isinstance(d, dict) or not d.get("committeeMode"):
+        return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=single_actor)
+    out = d
+    for m in committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+        if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+            break
+    return st, out
+
+
+
 def call_text(path, actor="test.user"):
     """GET a text/html (non-JSON) endpoint; returns (status, raw_text)."""
     req = urllib.request.Request(GW + path, method="GET")
@@ -142,7 +187,7 @@ def period(label):
 st, _ = call("POST", f"/origination/api/applications/{ref}/spread",
              {"periods": [period("FY2024"), period("FY2023")]}, actor="analyst.user")
 check("spread generated", st == 200, f"{st}")
-st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 check("spread confirmed", st == 200, f"{st}")
 
 st, _ = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
@@ -159,10 +204,9 @@ call("POST", f"/decision/api/decisions/{ref}/covenants", {
 st, dec = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
 die_if_none("route", dec)
 required = dec["requiredAuthority"]
-st, dec = call("POST", f"/decision/api/decisions/{ref}/decide",
-               {"outcome": "CONDITIONAL_APPROVE", "role": required,
-                "rationale": "Strong coverage; standard conditions.",
-                "conditions": ["Maintain DSCR >= 1.25x", "Charge over plant & machinery"]}, actor="cro")
+st, dec = decide_routed(ref, {"outcome": "CONDITIONAL_APPROVE", "role": required,
+                              "rationale": "Strong coverage; standard conditions.",
+                              "conditions": ["Maintain DSCR >= 1.25x", "Charge over plant & machinery"]}, "cro")
 die_if_none("decide", dec)
 check("decision recorded (DECIDED)", st == 200 and dec.get("status") == "DECIDED", f"{st} {dec}")
 
@@ -221,6 +265,20 @@ if p_html:
           prop["html"] in ppage, "proposal body not embedded verbatim")
     check("proposal print carries grounded governance provenance",
           "QUOTED VERBATIM" in ppage and "AI cannot approve" in ppage, "")
+    # ---- ATTRIBUTION: a PDF is the most durable artefact the platform emits ----
+    # The "AI-ASSEMBLED · GROUNDED" chip and the "AI ASSEMBLES (grounded)" flow line were
+    # hard-coded onto every proposal rendering. This stack runs the shipped provider=none default,
+    # so no executive narrative and no qualitative section was model-drafted and the row records
+    # llmDrafted=false; the rendering must say that instead. These fail if the chip is pinned back
+    # to a constant (or to `advisory`, which is true on every artefact and proves nothing).
+    check("proposal print chip follows the row: DETERMINISTICALLY ASSEMBLED / NO MODEL CALL",
+          "NO MODEL CALL" in ppage and "AI-ASSEMBLED" not in ppage
+          and "AI-DRAFTED NARRATIVE" not in ppage, ppage[:1500][-320:])
+    check("proposal print flow names the deterministic assembler, not an AI drafter",
+          "ENGINE ASSEMBLES (grounded, no model call)" in ppage and "AI ASSEMBLES" not in ppage
+          and "AI DRAFTS NARRATIVE" not in ppage, ppage[:1900][-320:])
+    check("the proposal row the rendering follows really records a no-model generation",
+          prop.get("llmDrafted") is False, str(prop.get("llmDrafted")))
 
 # ------------------------------------------------------------------ print: sanction letter (a generated document)
 print("== docpdf 4. Print endpoint — sanction letter ==")
@@ -231,8 +289,25 @@ check("sanction-letter print is a standalone document", spage.startswith("%PDF")
 if s_html:
     check("sanction-letter print reproduces the authoritative letter body verbatim",
           letter["html"] in spage, "letter body not embedded verbatim")
+    # ATTRIBUTION: the chip used to read "AI-DRAFTED · ADVISORY", gated on `advisory` — true on
+    # EVERY generated document, so it asserted model involvement for a letter assembled entirely
+    # from DOC_TEMPLATE_MASTER text by a path that calls no model under any configuration. It now
+    # follows GeneratedDocument.isModelAuthored() (a clause is marked only when an addClause polish
+    # actually answered), so a template-only letter must advertise the deterministic branch while
+    # keeping the advisory / awaiting-confirm half, which is true either way.
     check("DRAFT sanction letter print flags advisory + awaiting-confirm",
-          "AI-DRAFTED" in spage and "awaiting HUMAN CONFIRM" in spage, "")
+          "ADVISORY" in spage and "awaiting HUMAN CONFIRM" in spage, "")
+    check("DRAFT sanction letter print says TEMPLATE-ASSEMBLED / NO MODEL CALL, never AI-DRAFTED",
+          "NO MODEL CALL" in spage and "AI-DRAFTED" not in spage and "AI-POLISHED" not in spage,
+          spage[:1500][-320:])
+    check("sanction-letter print flow names the deterministic assembler, not an AI one",
+          "TEMPLATE ASSEMBLES (no model call)" in spage and "AI ASSEMBLES" not in spage,
+          spage[:1900][-320:])
+    # The persisted body carries the same observation (DocGenService.renderHtml's footer), so the
+    # claim cannot be true on the wrapper and false in the document it wraps.
+    check("the letter body embedded in the print says it was template-assembled with no model call",
+          "no model was called" in spage and "non-binding until human-confirmed" in spage
+          and "AI-drafted document" not in spage, spage[-400:])
 
 # ------------------------------------------------------------------ invariant: render mutates nothing
 print("== docpdf 5. Governance invariant — render does not mutate the source artifact ==")

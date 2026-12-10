@@ -1,0 +1,80 @@
+== Migration over POPULATED rows: decision-service V99.1 ==
+  NOTE  started 2026-11-23T01:04:55Z; tree 7c8a8ff; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-pre-v99
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  decision-service.jar carries V99.1__decision_routing_evidence.sql byte-identical to the source tree
+  PASS  decision-service.jar carries exactly the source tree's 17 migration(s)
+  NOTE  V99.1 = V99.1__decision_routing_evidence.sql; predecessor V99; head V99.7.47; sha256 9d93a91c9b3e0a7b; jar built 2026-11-23T00:55:13Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base decision.db: Flyway head V98.60, 11 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V99.1 touches: added={'credit_decisions': ['routed_exposure', 'routing_basis', 'doa_pack_code', 'doa_pack_version', 'rule_applied', 'decision_mode']} updated={} created=[] indexes=[]
+  NOTE  scratch /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/d7/tmp/helix-mig-decision-service-99.1-lkuqvun9; private port 55273; every upstream (AICAM_SERVICE_URL, CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, LIMIT_SERVICE_URL, ORIGINATION_SERVICE_URL, RISK_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:49965 (dead)
+  NOTE  rows in the touched table(s) at the base: {'credit_decisions': 65}
+  PASS  every table the migration touches is POPULATED in the copy
+
+== V2. Phase 1 — the floor: spring.flyway.target=99, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V99
+  PASS  nothing above V99 is applied (V99.1 has NOT run)
+  PASS  credit_decisions does not yet carry the column(s) V99.1 adds
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=99.1: exactly V99.1 applies over the rows ==
+  PASS  the service STARTS with V99.1 applied over live rows
+  PASS  exactly V99.1 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  NOTE  schema self-check at V99.1 (below head V99.7.47): SCHEMA_DRIFT — 4 probe(s) miss a column a LATER migration adds: ['annexures.section_provenance', 'covenants.updated_at', 'document_versions.drafted_by_capability', 'facility_amendments.fx_snapshot']
+  PASS  no entity probe misses a column V99.1 itself adds
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  EVIDENCE  credit_decisions: rows_before=65 rows_after=65
+  EVIDENCE  credit_decisions: ids_before=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (65 ids)
+  EVIDENCE  credit_decisions: ids_after =[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (65 ids)
+  PASS  credit_decisions: same row count and the SAME ids (nothing lost, nothing added by the migration)
+  EVIDENCE  credit_decisions: 29 pre-existing column(s) compared over 65 row(s); digest before=ea75cb168a8e3f8aaf04e375 after=ea75cb168a8e3f8aaf04e375
+  PASS  credit_decisions: every pre-existing column of every row is byte-identical (value and storage type), ids included
+  PASS  credit_decisions: the column ORDER of the pre-existing columns is unchanged (an ADD COLUMN appends)
+  PASS  credit_decisions.routed_exposure exists after the migration
+  EVIDENCE  credit_decisions.routed_exposure: declared `float` -> type=float notnull=0 default=None; on the 65 legacy row(s): NULL=65 non-NULL=0
+  PASS  credit_decisions.routed_exposure: NULL on every legacy row — not recorded then, so not invented now
+  PASS  credit_decisions.routing_basis exists after the migration
+  EVIDENCE  credit_decisions.routing_basis: declared `clob` -> type=clob notnull=0 default=None; on the 65 legacy row(s): NULL=65 non-NULL=0
+  PASS  credit_decisions.routing_basis: NULL on every legacy row — not recorded then, so not invented now
+  PASS  credit_decisions.doa_pack_code exists after the migration
+  EVIDENCE  credit_decisions.doa_pack_code: declared `varchar(80)` -> type=varchar(80) notnull=0 default=None; on the 65 legacy row(s): NULL=65 non-NULL=0
+  PASS  credit_decisions.doa_pack_code: NULL on every legacy row — not recorded then, so not invented now
+  PASS  credit_decisions.doa_pack_version exists after the migration
+  EVIDENCE  credit_decisions.doa_pack_version: declared `integer` -> type=INTEGER notnull=0 default=None; on the 65 legacy row(s): NULL=65 non-NULL=0
+  PASS  credit_decisions.doa_pack_version: NULL on every legacy row — not recorded then, so not invented now
+  PASS  credit_decisions.rule_applied exists after the migration
+  EVIDENCE  credit_decisions.rule_applied: declared `varchar(500)` -> type=varchar(500) notnull=0 default=None; on the 65 legacy row(s): NULL=65 non-NULL=0
+  PASS  credit_decisions.rule_applied: NULL on every legacy row — not recorded then, so not invented now
+  PASS  credit_decisions.decision_mode exists after the migration
+  EVIDENCE  credit_decisions.decision_mode: declared `varchar(40)` -> type=varchar(40) notnull=0 default=None; on the 65 legacy row(s): NULL=65 non-NULL=0
+  PASS  credit_decisions.decision_mode: NULL on every legacy row — not recorded then, so not invented now
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 50 table(s) before, 50 after; 1071 row(s) before, 1071 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  EVIDENCE  indexes on credit_decisions: ['idx_decision_app']
+
+== V5. Phase 3 — the FULL jar (head V99.7.47) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V99.7.47 applied)
+  PASS  the history reaches V99.7.47 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 48/48 entities
+  PASS  [profile] GET /api/decisions/HLX-2026-2387VR/history reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-2MV7YF/history reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-3G8ZY8/history reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-47QZN9/history reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-4BS6KF/history reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-4HHH5R/history reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-4P8892/history reads 200
+  PASS  [profile] GET /api/decisions/HLX-2026-4RQA4U/history reads 200
+  PASS  [profile] the legacy decisions of 8 deal(s) read every routing-evidence field null (shown LEGACY_SINGLE_SIGNATORY, never a back-dated route)
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-pre-v99
+
+== Migration over populated rows — decision-service V99.1: 43 passed, 0 failed ==

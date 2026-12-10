@@ -104,7 +104,7 @@ def new_deal(suffix, amount):
         healthy_period("FY2023", 4.5e9 * s, 2.8e9 * s, 0.78e9 * s, 0.13e9 * s, 5.6e9 * s, 2.4e9 * s,
                        0.6e9 * s, 1.4e9 * s, 0.5e9 * s, 1.15e9 * s, 2.7e9 * s, 0.8e9 * s)]},
         actor="analyst.user")[:2], "spread")
-    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")[:2], "confirm-spread")
+    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")[:2], "confirm-spread")
     return ref
 
 

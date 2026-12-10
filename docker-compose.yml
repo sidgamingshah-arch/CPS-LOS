@@ -4,6 +4,25 @@
 #
 # UI:      http://localhost:5173
 # Gateway: http://localhost:8080
+#
+# The built-in Python modules (finextract :8091, aicam :8092, autoscoring :8093 — the services
+# scripts/run-all.sh starts from modules/*/cps-run.sh) are built from source by docker/Dockerfile.*,
+# which needs the package index once at build time. They are OPTIONAL: no Java service
+# `depends_on` one, and each owning service falls back to its labelled built-in path while its
+# module is down (origination's Doc Intelligence, decision's built-in CAM narrative, risk's built-in
+# heuristic, config's 502 naming the hand-authored RATING_PD_MAP path). They publish NO host port:
+# CPS's gateway (/finextract/**, /aicam/**, /autoscoring/**) is the way in, as on loopback under
+# run-all.sh, and AI CAM's ten internal services (8101-8110) stay inside its container.
+#
+# Each module is also NOT on the shared `default` network. Embedded in CPS (CPS_EMBEDDED=1) a module
+# authenticates a request by its X-Actor (and X-CPS-Roles) header, as CPS's Java services do, and it
+# binds 0.0.0.0 inside its container so CPS can reach it — so on `default` ANY container of this
+# project (the UI's, every Java service's) could reach it and assert any actor and any role, or use
+# FinExtract's passwordless demo login, none of which the gateway lets through. Each module therefore
+# sits alone on its own `internal` network, shared ONLY with CPS's gateway (which strips a client's
+# X-CPS-Roles and refuses FinExtract's login route) and with the CPS service(s) that call it
+# server-to-server (`networks:` below; scripts/e2e_gateway_module_trust.py pins the membership to
+# the *_SERVICE_URL each service is given).
 
 name: helix
 
@@ -14,9 +33,20 @@ x-service-build: &service-build
 services:
   config-service:
     build: { <<: *service-build, args: { SERVICE: config-service } }
-    environment: { SERVER_PORT: "8081" }
+    environment:
+      LIMIT_SERVICE_URL: http://limit-service:8088
+      SERVER_PORT: "8081"
+      # risk-service's read-only Calibration Impact Preview, recorded before a model-risk sign-off of a
+      # RATING_PD_MAP. Lazy client, no `depends_on` (risk-service reads THIS service).
+      RISK_SERVICE_URL: http://risk-service:8084
+      # The Auto-scoring module (PD calibration import) — the `autoscoring` service below. No
+      # `depends_on`: with the module down the import answers 502 by design and names the
+      # hand-authored RATING_PD_MAP path; the jurisdiction's active pack stays in force.
+      AUTOSCORING_SERVICE_URL: http://autoscoring:8093
     ports: ["8081:8081"]
     volumes: ["config-data:/data"]
+    # autoscoring-net: the only way to the Auto-scoring module (the PD calibration import above).
+    networks: [default, autoscoring-net]
 
   counterparty-service:
     build: { <<: *service-build, args: { SERVICE: counterparty-service } }
@@ -35,23 +65,62 @@ services:
       # origination-service itself reads counterparty-service, so a compose dependency in this
       # direction would invite a cycle the moment that one is declared.
       ORIGINATION_SERVICE_URL: http://origination-service:8083
+      # Lifecycle tracker (declared in this service's application.yml). Best-effort mirror, so
+      # still no `depends_on`.
+      WORKFLOW_SERVICE_URL: http://workflow-service:8089
+      # G3: the data-protection hub reads every service's /api/data-protection (inventory, dry run, subject export,
+      # erasure assessment) and asks each to execute an approved sweep / erasure. A service it cannot reach is
+      # NOT_STATED in the sweep and the export, never zero — so still no `depends_on`.
+      RISK_SERVICE_URL: http://risk-service:8084
+      DECISION_SERVICE_URL: http://decision-service:8085
+      PORTFOLIO_SERVICE_URL: http://portfolio-service:8086
+      COPILOT_SERVICE_URL: http://copilot-service:8087
+      LIMIT_SERVICE_URL: http://limit-service:8088
     ports: ["8082:8082"]
     volumes: ["counterparty-data:/data"]
 
   origination-service:
     build: { <<: *service-build, args: { SERVICE: origination-service } }
-    environment: { SERVER_PORT: "8083" }
+    environment:
+      DECISION_SERVICE_URL: http://decision-service:8085
+      SERVER_PORT: "8083"
+      # HELIX_ORIGINATION_STATUS_PATCH_MODE is deliberately NOT set: compose takes the shipped default
+      # WITHDRAW_ONLY (the status is derived from the decision of record). ADMIN is a fenced test-stack
+      # fixture (run-all.sh only) and origination refuses to start in it unless HELIX_SECURITY_MODE=none.
+      # Every upstream this service's application.yml declares. Without them the container resolved
+      # each one to localhost inside its OWN network namespace — unreachable — so the governed packs
+      # and masters silently degraded to built-in fallbacks and the lifecycle was never materialised
+      # under compose, with no error anywhere. Same defect class the counterparty-service comment
+      # above records; `depends_on` is still omitted because every one of these clients degrades
+      # gracefully and counterparty-service already reads THIS service (a compose dependency in both
+      # directions would be a cycle).
+      CONFIG_SERVICE_URL: http://config-service:8081
+      COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
+      LIMIT_SERVICE_URL: http://limit-service:8088
+      WORKFLOW_SERVICE_URL: http://workflow-service:8089
+      # FinExtract adoption (the `finextract` module below). Optional — no `depends_on`: with the
+      # module down, Doc Intelligence is the labelled offline fallback.
+      FINEXTRACT_SERVICE_URL: http://finextract:8091
     ports: ["8083:8083"]
     volumes: ["origination-data:/data"]
+    # finextract-net: the only way to the FinExtract module (the adoption calls above).
+    networks: [default, finextract-net]
 
   risk-service:
     build: { <<: *service-build, args: { SERVICE: risk-service } }
     environment:
       SERVER_PORT: "8084"
       CONFIG_SERVICE_URL: http://config-service:8081
+      COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
       ORIGINATION_SERVICE_URL: http://origination-service:8083
+      WORKFLOW_SERVICE_URL: http://workflow-service:8089
+      # Auto-scoring answers behind /model/suggest (the `autoscoring` module below). Optional — no
+      # `depends_on`: with the module down every question is the labelled BUILT_IN heuristic.
+      AUTOSCORING_SERVICE_URL: http://autoscoring:8093
     ports: ["8084:8084"]
     volumes: ["risk-data:/data"]
+    # autoscoring-net: the only way to the Auto-scoring module (the /model/suggest answers above).
+    networks: [default, autoscoring-net]
     depends_on: [config-service, origination-service]
 
   decision-service:
@@ -62,9 +131,25 @@ services:
       COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
       ORIGINATION_SERVICE_URL: http://origination-service:8083
       RISK_SERVICE_URL: http://risk-service:8084
+      LIMIT_SERVICE_URL: http://limit-service:8088
+      # Theme A5: the memo's projected-vs-actual RAROC section reads portfolio's tracking (fail-soft: an
+      # outage is a "not stated" row, never a 0).
+      PORTFOLIO_SERVICE_URL: http://portfolio-service:8086
+      # NOT optional for this service any more. A COMMITTEE-tier decision's approval gate — its
+      # membership, its segregation of duties and its quorum — LIVES in workflow-service's
+      # WorkflowEngine, and ApprovalGateClient is deliberately fail-loud: a committee whose gate
+      # cannot be reached refuses to convene rather than tallying votes nobody can read back. Left
+      # unset, the container would resolve localhost:8089 in its own namespace and every committee
+      # routing would 502. Hence the env var AND the depends_on, unlike the best-effort clients.
+      WORKFLOW_SERVICE_URL: http://workflow-service:8089
+      # The AI CAM narrative (the `aicam` module below). Optional — not in `depends_on`: with the
+      # module down the CAM narrative is the labelled built-in path.
+      AICAM_SERVICE_URL: http://aicam:8092
     ports: ["8085:8085"]
     volumes: ["decision-data:/data"]
-    depends_on: [config-service, counterparty-service, origination-service, risk-service]
+    # aicam-net: the only way to the AI CAM module (the CAM narrative above).
+    networks: [default, aicam-net]
+    depends_on: [config-service, counterparty-service, origination-service, risk-service, workflow-service]
 
   portfolio-service:
     build: { <<: *service-build, args: { SERVICE: portfolio-service } }
@@ -75,6 +160,8 @@ services:
       RISK_SERVICE_URL: http://risk-service:8084
       DECISION_SERVICE_URL: http://decision-service:8085
       LIMIT_SERVICE_URL: http://limit-service:8088
+      COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
+      WORKFLOW_SERVICE_URL: http://workflow-service:8089
     ports: ["8086:8086"]
     volumes: ["portfolio-data:/data"]
     depends_on: [config-service, origination-service, risk-service, decision-service]
@@ -89,6 +176,8 @@ services:
       RISK_SERVICE_URL: http://risk-service:8084
       DECISION_SERVICE_URL: http://decision-service:8085
       PORTFOLIO_SERVICE_URL: http://portfolio-service:8086
+      LIMIT_SERVICE_URL: http://limit-service:8088
+      WORKFLOW_SERVICE_URL: http://workflow-service:8089
     ports: ["8087:8087"]
     volumes: ["copilot-data:/data"]
     depends_on: [config-service, counterparty-service, origination-service, risk-service, decision-service, portfolio-service]
@@ -96,9 +185,14 @@ services:
   limit-service:
     build: { <<: *service-build, args: { SERVICE: limit-service } }
     environment:
+      DECISION_SERVICE_URL: http://decision-service:8085
       SERVER_PORT: "8088"
       CONFIG_SERVICE_URL: http://config-service:8081
       ORIGINATION_SERVICE_URL: http://origination-service:8083
+      # READ-ONLY: the obligor classification (sector / country / group) behind the exposure-norm evaluation
+      # (B4, POST /api/limits/norms/evaluate). Unset, the container resolves localhost and every evaluation is a
+      # 502 naming counterparty-service — routing then refuses, nothing is routed.
+      COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
     ports: ["8088:8088"]
     volumes: ["limit-data:/data"]
     depends_on: [config-service, origination-service]
@@ -106,8 +200,20 @@ services:
   workflow-service:
     build: { <<: *service-build, args: { SERVICE: workflow-service } }
     environment:
+      ORIGINATION_SERVICE_URL: http://origination-service:8083
       SERVER_PORT: "8089"
       CONFIG_SERVICE_URL: http://config-service:8081
+      # The read-only OWNERS of the lifecycle acts (LIFECYCLE-PLAN §5.2-§5.4): the evidence endpoint
+      # re-fetches every act and every catch-up fact from them. Left unset, the container resolves
+      # localhost in its own namespace and every evidence post is a 502 (nothing moves, loudly). No
+      # `depends_on`: decision-service already depends on THIS service (a cycle), and an unreachable
+      # owner is a fail-closed 502, never a silent fallback.
+      # HELIX_WORKFLOW_EVIDENCE_CATCH_UP is deliberately NOT set: compose takes the shipped default
+      # OFF (run-all.sh's NOT_RECORDED is test-stack only). D-L2 was decided as option (d): PRICING and
+      # CREDIT_PROPOSAL close on the price accepted / the proposal signed off, so OFF leaves only real gaps.
+      DECISION_SERVICE_URL: http://decision-service:8085
+      RISK_SERVICE_URL: http://risk-service:8084
+      COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
     ports: ["8089:8089"]
     volumes: ["workflow-data:/data"]
     depends_on: [config-service]
@@ -125,7 +231,15 @@ services:
       COPILOT_SERVICE_URL: http://copilot-service:8087
       LIMIT_SERVICE_URL: http://limit-service:8088
       WORKFLOW_SERVICE_URL: http://workflow-service:8089
+      # The module routes (/finextract/**, /aicam/**, /autoscoring/**). Not in `depends_on`: a
+      # module that is down answers 503 on its own route and breaks nothing else.
+      FINEXTRACT_SERVICE_URL: http://finextract:8091
+      AICAM_SERVICE_URL: http://aicam:8092
+      AUTOSCORING_SERVICE_URL: http://autoscoring:8093
     ports: ["8080:8080"]
+    # The UI's way in to every module (the /finextract/**, /aicam/**, /autoscoring/** routes): the
+    # gateway is on each module's private network.
+    networks: [default, finextract-net, aicam-net, autoscoring-net]
     depends_on:
       - config-service
       - counterparty-service
@@ -137,6 +251,54 @@ services:
       - limit-service
       - workflow-service
 
+  # ---- built-in Python modules (modules/*) -------------------------------------------------
+  # Each mirrors its modules/<m>/cps-run.sh (see the Dockerfile's header for the flag-by-flag
+  # mapping); the one difference is binding 0.0.0.0 inside the container so its CPS callers reach
+  # it. No `ports:` — never published to the host — and no `default` network: each is reachable
+  # only on its own private network (see the header), the compose counterpart of cps-run.sh's
+  # loopback-only bind.
+
+  finextract:
+    build: { context: ., dockerfile: docker/Dockerfile.finextract }
+    environment:
+      CPS_EMBEDDED: "1"
+    volumes: ["finextract-data:/data"]
+    # With the gateway and origination-service only: FinExtract trusts X-Actor / X-CPS-Roles when
+    # embedded, and its demo-mode login is passwordless.
+    networks: [finextract-net]
+
+  aicam:
+    build: { context: ., dockerfile: docker/Dockerfile.aicam }
+    environment:
+      CPS_EMBEDDED: "1"
+      CAM_BIND_HOST: 0.0.0.0
+      CAM_GATEWAY_PORT: "8092"
+      CAM_DATA_DIR: /data
+      # AI CAM's gateway honours X-Actor only from these client addresses (default loopback, which
+      # under compose is no CPS caller at all — decision-service and the gateway reach it over
+      # aicam-net). The private ranges Docker allocates bridge networks from: the module publishes no
+      # host port and sits only on aicam-net, so the only containers that can reach it at all are
+      # the gateway and decision-service. Narrow this to aicam-net's subnet in a deployment that
+      # pins one.
+      CAM_CPS_TRUSTED_CLIENTS: "127.0.0.1/32,::1/128,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
+    volumes: ["aicam-data:/data"]
+    # With the gateway and decision-service only.
+    networks: [aicam-net]
+
+  autoscoring:
+    build: { context: ., dockerfile: docker/Dockerfile.autoscoring }
+    environment:
+      CPS_EMBEDDED: "1"
+      # The Host names answered: the compose service name risk-service and config-service call,
+      # and the loopback names the container's own health probe uses.
+      CPS_AUTOSCORING_ALLOWED_HOSTS: autoscoring,localhost,127.0.0.1
+      # The offline scripted client (cps-run.sh's default). `anthropic` needs ANTHROPIC_API_KEY and
+      # egress, which autoscoring-net (internal) does not give: see the networks block below.
+      AUTOSCORING_LLM: fixture
+    volumes: ["autoscoring-data:/data"]
+    # With the gateway, risk-service and config-service only.
+    networks: [autoscoring-net]
+
   frontend:
     build:
       context: ./frontend
@@ -145,6 +307,19 @@ services:
         VITE_GATEWAY_URL: http://localhost:8080
     ports: ["5173:80"]
     depends_on: [gateway-service]
+
+# One private network per built-in module: the module, CPS's gateway and the module's
+# server-to-server CPS callers, nothing else (see the header). `internal: true` also gives the
+# module no egress: each runs offline here (FinExtract's stub LLM and OCR, AI CAM's mock provider,
+# Auto-scoring's fixture client). A hosted model provider needs egress for THAT module alone — attach
+# it to a separate, non-internal network with no other member, never to `default`.
+networks:
+  finextract-net:
+    internal: true
+  aicam-net:
+    internal: true
+  autoscoring-net:
+    internal: true
 
 volumes:
   config-data:
@@ -156,3 +331,6 @@ volumes:
   copilot-data:
   limit-data:
   workflow-data:
+  finextract-data:
+  aicam-data:
+  autoscoring-data:

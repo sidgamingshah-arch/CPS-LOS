@@ -1,138 +1,202 @@
 /**
- * Financial projections — a multi-year proforma (P&L / cashflow / debt-service /
- * projected DSCR) built from the deal's base-year actuals × analyst driver
- * assumptions × the resolved PROJECTION_TEMPLATE. Deterministic + advisory: the
- * grid never moves the authoritative rating/capital/pricing.
+ * Financial projections — a multi-year proforma (P&L / cashflow / debt-service / projected DSCR)
+ * built from the deal's base-year actuals × analyst driver assumptions × the resolved
+ * PROJECTION_TEMPLATE, plus its depth tabs (scenarios, rolling TTM, group consolidation, Monte
+ * Carlo) and its version chain.
+ *
+ * Governance: an analyst (human) sets the drivers; the proforma is deterministic arithmetic; a
+ * named human confirms it. No model is called anywhere on this screen, so it declares no AI lane.
+ * Nothing here moves the rating, capital or pricing of record — every tab shows the rating of
+ * record marked UNCHANGED beside its output.
  */
 import { useEffect, useState } from "react";
-import { origination, projections } from "../api";
+import { fmt, projections } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, InfoDot, Select, useAsync } from "../ui";
+import type { AsyncResult } from "../ui";
+import {
+  Button, Card, DeterministicBadge, EmptyState, ErrorState, Field, GateButton, GovFlow, HumanBadge, LoadingState, NavLink,
+  Notice, PageHeader, RefusalNotice, RequireDeal, Select, Stat, StatGrid, StatusChip, Tabs, useAction,
+  useAiCapability, useAsync, useFocus,
+} from "../ui";
+import { ConsolidatedTab, MonteCarloTab, RatingOfRecord, ScenariosTab, TtmTab, YearGrid, gridNum } from "./ProjectionDepth";
+import { VersionsTab } from "./ProjectionVersions";
 
-const fmtN = (v: any) =>
-  typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : "—";
+const TAB_DEFS = [
+  { key: "base", label: "Base" },
+  { key: "scenarios", label: "Scenarios" },
+  { key: "ttm", label: "Rolling TTM" },
+  { key: "consolidated", label: "Group consolidated" },
+  { key: "montecarlo", label: "Monte Carlo" },
+  { key: "versions", label: "Versions" },
+];
 
 export default function Projections() {
-  const { actor, notify, ref: ctxRef } = useApp();
-  const apps = useAsync(() => origination.list(), []);
-  const [ref, setRef] = useState(ctxRef ?? "");
-  const [view, setView] = useState<any>(null);
-  const [draft, setDraft] = useState<Record<string, number>>({});
-  const [busy, setBusy] = useState(false);
-  const [sens, setSens] = useState<any>(null);
-  const [sensDriver, setSensDriver] = useState("");
-  const [sensDelta, setSensDelta] = useState("-0.05");
-
-  const load = async (r: string) => {
-    if (!r) { setView(null); return; }
-    try {
-      const v = await projections.view(r);
-      setView(v); setSens(null);
-      setDraft(Object.fromEntries(v.drivers.map((d: any) => [d.key, d.value])));
-      if (v.drivers[0]) setSensDriver(v.drivers[0].key);
-    } catch (e: any) { notify(e.message, true); setView(null); }
-  };
-  useEffect(() => { load(ref); /* eslint-disable-next-line */ }, [ref]);
-
-  const applyDrivers = async () => {
-    try { setBusy(true); const v = await projections.setDrivers(ref, draft, actor); setView(v); setSens(null); notify("Projection recomputed"); }
-    catch (e: any) { notify(e.message, true); } finally { setBusy(false); }
-  };
-  const runSensitivity = async () => {
-    try { setBusy(true); setSens(await projections.sensitivity(ref, sensDriver, Number(sensDelta), actor)); }
-    catch (e: any) { notify(e.message, true); } finally { setBusy(false); }
-  };
-  const confirm = async () => {
-    try { setBusy(true); const v = await projections.confirm(ref, actor); setView(v); notify("Projection confirmed"); }
-    catch (e: any) { notify(e.message, true); } finally { setBusy(false); }
-  };
-
+  const [tab, setTab] = useState("base");
+  // Focus `tab:<key>` (contract §2.6) preselects a tab.
+  useFocus("tab", (v) => { if (TAB_DEFS.some((t) => t.key === v)) setTab(v); });
   return (
     <div className="grid">
-      <div className="gov-banner">
-        <strong>FINANCIAL PROJECTIONS <InfoDot text={<>
-          Multi-year proforma from base-year actuals × driver assumptions × a configurable
-          PROJECTION_TEMPLATE. Deterministic and <em>advisory</em> — it never moves the
-          authoritative rating, capital or pricing.
-        </>} /></strong>
-        <span style={{ marginLeft: 16 }}>
-          <GovFlow ai="USER · ASSUMPTIONS" human="HUMAN · CONFIRMS" note="PROFORMA DETERMINISTIC" />
-        </span>
-      </div>
+      <PageHeader context="deal" lanes={["human", "det"]}
+        laneLabels={{ human: "ANALYST DRIVERS · HUMAN CONFIRMS", det: "PROFORMA · DETERMINISTIC" }} />
+      <RequireDeal sub="Choose a deal in the Deal picker above. Its projection seeds from the deal's spread (base-year actuals).">
+        {(ref, deal) => <ProjectionBody key={ref} dealRef={ref} deal={deal} tab={tab} setTab={setTab} />}
+      </RequireDeal>
+    </div>
+  );
+}
 
-      <Card title="Deal">
-        <Field label="Application">
-          <Select value={ref} onChange={setRef} placeholder="— select a deal —"
-            options={(apps.data || []).map((a: any) => ({ code: a.reference, label: `${a.reference} · ${a.counterpartyName}` }))} />
-        </Field>
+function ProjectionBody({ dealRef, deal, tab, setTab }: { dealRef: string; deal: any; tab: string; setTab: (t: string) => void }) {
+  const mcOn = useAiCapability("monte-carlo-projection");
+  const viewQ = useAsync<any>(() => projections.view(dealRef), [dealRef]);
+  const view = viewQ.data;
+  const tabs = TAB_DEFS.filter((t) => t.key !== "montecarlo" || mcOn);
+  const active = tabs.some((t) => t.key === tab) ? tab : "base";
+  return (
+    <>
+      <Tabs tabs={tabs} active={active} onChange={setTab} />
+      {tab === "montecarlo" && !mcOn && (
+        <Notice kind="warn">
+          AI capability monte-carlo-projection is switched off — see <NavLink to="governance" opts={{ focus: "capability:monte-carlo-projection" }}>AI Governance</NavLink>. Showing the base projection.
+        </Notice>
+      )}
+      <div role="tabpanel" id={`tabpanel-${active}`} aria-labelledby={`tab-${active}`} className="stack">
+        {active === "base" && <BaseTab dealRef={dealRef} deal={deal} viewQ={viewQ} />}
+        {active === "scenarios" && <ScenariosTab dealRef={dealRef} grade={view?.authoritativeGrade} gradeUnchanged={view?.gradeUnchanged} />}
+        {active === "ttm" && <TtmTab dealRef={dealRef} grade={view?.authoritativeGrade} gradeUnchanged={view?.gradeUnchanged} />}
+        {active === "consolidated" && <ConsolidatedTab dealRef={dealRef} grade={view?.authoritativeGrade} gradeUnchanged={view?.gradeUnchanged} />}
+        {active === "montecarlo" && <MonteCarloTab dealRef={dealRef} />}
+        {active === "versions" && <VersionsTab dealRef={dealRef} view={view} onCaptured={viewQ.reload} />}
+      </div>
+    </>
+  );
+}
+
+function BaseTab({ dealRef, deal, viewQ }: { dealRef: string; deal: any; viewQ: AsyncResult<any> }) {
+  const { actor } = useApp();
+  const view = viewQ.data;
+  const { run, busy, refusal } = useAction();
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [sens, setSens] = useState<any>(null);
+  const [sensDriver, setSensDriver] = useState("");
+  const [sensDelta, setSensDelta] = useState("");
+
+  useEffect(() => {
+    if (!view) return;
+    setDraft(Object.fromEntries((view.drivers ?? []).map((d: any) => [d.key, String(d.value)])));
+    setSensDriver((cur) => cur || view.drivers?.[0]?.key || "");
+  }, [view]);
+
+  if (viewQ.loading && !view) return <LoadingState label="Loading the projection" />;
+  if (viewQ.error) return <ErrorState what="the projection" error={viewQ.error} status={viewQ.errorStatus} onRetry={viewQ.reload} />;
+  if (!view) return null;
+
+  const baseValues = Object.values(view.baseYear ?? {}) as number[];
+  const noActuals = baseValues.length === 0 || baseValues.every((v) => !v);
+  if (noActuals) {
+    return (
+      <Card title="Proforma">
+        <EmptyState glyph="◴" title={`No base-year actuals for ${dealRef}`}
+          sub="The proforma seeds from the deal's spread, and the spread states no base-year figures yet. Spread the financials first; the projection then computes from them."
+          action={<NavLink to="spreading" kind="button">Open Financial Spreading →</NavLink>} />
+      </Card>
+    );
+  }
+
+  const confirmed = view.status === "CONFIRMED";
+  const driverErr = Object.entries(draft).find(([, v]) => v.trim() === "" || !Number.isFinite(Number(v)));
+  const lockedReason = confirmed ? "This projection is CONFIRMED — capture a new version (Versions tab) to reopen it" : null;
+  const finalYear = view.years?.[view.years.length - 1];
+
+  const recompute = () => run(
+    () => projections.setDrivers(dealRef, Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, Number(v)])), actor),
+    { success: "Projection recomputed", reload: viewQ.reload, onDone: () => setSens(null) },
+  );
+  const confirmProjection = () => run(
+    () => projections.confirm(dealRef, actor),
+    {
+      confirm: {
+        title: "Confirm this projection?",
+        body: <>You (<b>{actor}</b>) confirm the {view.horizonYears}-year proforma on the drivers shown. Once confirmed it cannot be
+          edited; reopening it means a new version, superseded by a different named human with a written reason.</>,
+        confirmLabel: "Confirm projection",
+      },
+      success: "Projection confirmed",
+      reload: viewQ.reload,
+    },
+  );
+  const deltaNum = Number(sensDelta);
+  const sensErr = sensDelta.trim() === "" ? "Enter a delta" : (!Number.isFinite(deltaNum) ? "Enter a number" : null);
+  const runSensitivity = () => run(
+    () => projections.sensitivity(dealRef, sensDriver, deltaNum, actor),
+    { onDone: setSens },
+  );
+
+  return (
+    <>
+      {!deal?.spreadConfirmed && (
+        <Notice kind="warn">
+          The spread behind these base-year actuals is not confirmed — they are working figures. <NavLink to="spreading">Review it in Financial Spreading</NavLink>
+        </Notice>
+      )}
+      <Card title="Driver assumptions"
+        sub={`${view.horizonYears}-year proforma; base year from the spread.`}
+        right={<span className="gov-chips"><StatusChip status={view.status} /><HumanBadge label="NAMED HUMAN CONFIRMS" /></span>}>
+        <GovFlow lane="human" ai="ANALYST SETS DRIVERS" human="NAMED HUMAN CONFIRMS" note="proforma arithmetic is deterministic" />
+        <div className="row mt-8">
+          <span className="small muted">Template</span>
+          <NavLink to="masters" kind="chip" opts={{ focus: "type:PROJECTION_TEMPLATE" }}>{view.templateKey} v{view.templateVersion}</NavLink>
+          {confirmed && view.confirmedBy && <span className="small">Confirmed by <b>{view.confirmedBy}</b></span>}
+        </div>
+        <div className="form-grid mt-8">
+          {(view.drivers ?? []).map((d: any) => (
+            <Field key={d.key} label={d.label} hint={`default ${d.defaultValue}`}>
+              <input type="number" step="0.01" disabled={confirmed} value={draft[d.key] ?? ""}
+                onChange={(e) => setDraft((m) => ({ ...m, [d.key]: e.target.value }))} />
+            </Field>
+          ))}
+        </div>
+        <div className="btnrow">
+          <GateButton allowed={!confirmed} reason={lockedReason} busy={busy} disabled={!!driverErr} onClick={recompute}>Recompute</GateButton>
+          {!confirmed && <GateButton kind="ghost" allowed busy={busy} onClick={confirmProjection}>Confirm projection</GateButton>}
+        </div>
+        {refusal && <div className="mt-8"><RefusalNotice message={refusal} /></div>}
       </Card>
 
-      {!ref && <EmptyState glyph="📈" title="Select a deal" sub="Projections seed from the deal's spread (base-year actuals)." />}
+      <Card title="Proforma" sub="Base year (actuals) then projected years. The projection API states no currency, so lines are unscaled."
+        right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}>
+        <YearGrid lines={view.lineKeys ?? []} labels={view.lineLabels} base={view.baseYear} years={view.years ?? []} />
+      </Card>
 
-      {view && (
-        <>
-          <Card title={`Projection · ${view.templateKey} v${view.templateVersion}`}
-            sub={`${view.horizonYears}-year proforma; base year from the spread.`}
-            right={<span className="btnrow" style={{ gap: 6 }}>
-              <Badge kind={view.status === "CONFIRMED" ? "ok" : "warn"}>{view.status}</Badge>
-              <Badge kind="ok">grade {view.authoritativeGrade ?? "—"} · UNCHANGED</Badge>
-              <DeterministicBadge label="DETERMINISTIC" />
-            </span>}>
-            <div className="grid cols-3">
-              {view.drivers.map((d: any) => (
-                <Field key={d.key} label={`${d.label} (default ${d.defaultValue})`}>
-                  <input type="number" step="0.01" value={draft[d.key] ?? d.value}
-                    onChange={(e) => setDraft({ ...draft, [d.key]: Number(e.target.value) })} />
-                </Field>
-              ))}
-            </div>
-            <div className="btnrow" style={{ marginTop: 8 }}>
-              <Button kind="primary" busy={busy} onClick={applyDrivers}>Recompute</Button>
-              <Button kind="subtle" busy={busy} disabled={view.status === "CONFIRMED"} onClick={confirm}>Confirm projection</Button>
-            </div>
-          </Card>
+      <RatingOfRecord advisoryLabel="Projected DSCR (final year)" grade={view.authoritativeGrade} gradeUnchanged={view.gradeUnchanged}
+        advisory={<span className="num">{finalYear ? `Y${finalYear.year} DSCR ${gridNum(finalYear.values?.DSCR)}` : "—"}</span>} />
 
-          <Card title="Proforma" sub="Base year (actuals) then projected years.">
-            <div style={{ overflowX: "auto" }}>
-              <table>
-                <thead><tr><th>Line</th><th className="num">Base</th>
-                  {view.years.map((y: any) => <th key={y.year} className="num">Y{y.year}</th>)}</tr></thead>
-                <tbody>
-                  {view.lineKeys.map((k: string, i: number) => (
-                    <tr key={k}>
-                      <td>{view.lineLabels[i]} <small className="prov mono">{k}</small></td>
-                      <td className="num">{fmtN(view.baseYear[k])}</td>
-                      {view.years.map((y: any) => (
-                        <td key={y.year} className="num"
-                          style={k === "DSCR" ? { fontWeight: 600 } : undefined}>{fmtN(y.values[k])}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      <Card title="Sensitivity" sub="Flex one driver and see the final-year DSCR move."
+        right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}>
+        <div className="form-grid">
+          <Field label="Driver">
+            <Select value={sensDriver} onChange={setSensDriver} options={(view.drivers ?? []).map((d: any) => ({ code: d.key, label: d.label }))} />
+          </Field>
+          <Field label="Delta (absolute)" hint="e.g. -0.05 takes 5 points off the driver" error={sensDelta.trim() && sensErr ? sensErr : null}>
+            <input type="number" step="0.01" value={sensDelta} onChange={(e) => setSensDelta(e.target.value)} placeholder="-0.05" />
+          </Field>
+        </div>
+        <div className="btnrow">
+          <Button kind="subtle" disabled={!!sensErr || !sensDriver} busy={busy} onClick={runSensitivity}>Run sensitivity</Button>
+        </div>
+        {sens && (
+          <div className="mt-12">
+            <div className="small muted mb-8">
+              <span title={sens.driver}>{(view.drivers ?? []).find((d: any) => d.key === sens.driver)?.label ?? sens.driver}</span>{" "}
+              {fmt.num(sens.baseValue, 3)} → {fmt.num(sens.flexedValue, 3)}
             </div>
-          </Card>
-
-          <Card title="Sensitivity" sub="Flex one driver and see the projected-DSCR move (advisory).">
-            <div className="btnrow" style={{ gap: 6, alignItems: "end" }}>
-              <Field label="Driver">
-                <Select value={sensDriver} onChange={setSensDriver}
-                  options={view.drivers.map((d: any) => ({ code: d.key, label: d.label }))} />
-              </Field>
-              <Field label="Delta (absolute)"><input type="number" step="0.01" value={sensDelta} onChange={(e) => setSensDelta(e.target.value)} /></Field>
-              <Button kind="subtle" busy={busy} onClick={runSensitivity}>Run</Button>
-            </div>
-            {sens && (
-              <div className="prov" style={{ marginTop: 8 }}>
-                {sens.driver} {sens.baseValue} → {sens.flexedValue}: final-year DSCR
-                <b> {fmtN(sens.baseFinalDscr)} → {fmtN(sens.flexedFinalDscr)}</b>
-                {" "}<Badge kind={sens.flexedFinalDscr < sens.baseFinalDscr ? "warn" : "ok"}>
-                  {(sens.flexedFinalDscr - sens.baseFinalDscr >= 0 ? "+" : "")}{fmtN(sens.flexedFinalDscr - sens.baseFinalDscr)}</Badge>
-              </div>
-            )}
-          </Card>
-        </>
-      )}
-    </div>
+            <StatGrid>
+              <Stat label="Base final DSCR" value={gridNum(sens.baseFinalDscr)} />
+              <Stat label="Flexed final DSCR" value={gridNum(sens.flexedFinalDscr)}
+                tone={sens.flexedFinalDscr < sens.baseFinalDscr ? "warn" : "ok"} />
+            </StatGrid>
+          </div>
+        )}
+      </Card>
+    </>
   );
 }

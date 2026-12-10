@@ -70,10 +70,13 @@ def canon(o):
 
 # ---- master helpers (maker-checker; maker != checker for SoD) ----
 def make_pool(queue_key, payload):
+    # ASSIGNMENT_POOL is a governance-control master (membership is an authority grant since the
+    # routed-owner door), so its maker and checker must each hold ACCESS_ADMIN — the seeded access
+    # admins, not two invented names (config-service GovernanceControlAuthority).
     st, rec = call("POST", "/config/api/masters/ASSIGNMENT_POOL",
-                   {"recordKey": queue_key, "payload": payload}, actor="pool.maker")
+                   {"recordKey": queue_key, "payload": payload}, actor="config.admin")
     rec = must(st, rec, f"submit pool {queue_key}")
-    st, rec = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="pool.checker")
+    st, rec = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker")
     must(st, rec, f"approve pool {queue_key}")
 
 
@@ -83,6 +86,15 @@ def make_ooo(actor_key, payload):
     rec = must(st, rec, f"submit ooo {actor_key}")
     st, rec = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="ooo.checker")
     must(st, rec, f"approve ooo {actor_key}")
+
+
+def subject_audit(subject_type, subject_id):
+    # /api/audit/subject queries (subjectType, subjectId) directly and is uncapped; the generic
+    # /api/audit search would scan only the most recent 1000 events of this service, which a long
+    # casework run can overflow.
+    st, a = call("GET", f"/workflow/api/audit/subject?type={subject_type}"
+                        f"&id={urllib.parse.quote(subject_id, safe='')}")
+    return must(st, a, f"audit trail for {subject_type} {subject_id}")
 
 
 _seq = [0]
@@ -184,6 +196,13 @@ check("non-assignee non-supervisor cannot complete (403)", st == 403, f"{st} {er
 st, done = call("POST", f"/workflow/api/tasks/{tref}/complete", {"note": "done"}, actor=alice)
 done = must(st, done, "complete by assignee")
 check("assignee completes the task", done["task"]["status"] == "COMPLETED", f"{done.get('task')}")
+# ATTRIBUTION control arm (pairs with §12): a NAMED HUMAN closing their own task is a human act,
+# and must still read as one after the system-driven paths stopped claiming to be humans.
+cmp_human = [e for e in subject_audit("WorkItem", tref) if e["eventType"] == "TASK_COMPLETED"]
+check("a named human's completion is stamped HUMAN and names them",
+      len(cmp_human) >= 1
+      and all(e["actorType"] == "HUMAN" and e["actor"] == alice for e in cmp_human),
+      str([(e.get("actor"), e.get("actorType")) for e in cmp_human]))
 # Supervisor can also complete another member's task.
 st, mt2 = create_task(queue_key=MAN_Q, task_type="MAN_REVIEW", actor="rm.user")
 mt2 = must(st, mt2, "manual create 2")
@@ -288,10 +307,26 @@ check("TAT rows carry a derived tatMinutes per completed task",
       all("tatMinutes" in row for row in tat["tasks"]), "")
 
 
+def cad_application(tag):
+    """A REAL application origination holds: a CAD case opens only on a deal that exists (404 otherwise)."""
+    st, c = call("POST", "/counterparty/api/counterparties", {
+        "legalName": f"Casework Co {tag} {SUF}", "legalForm": "PRIVATE_LTD", "registrationNo": f"CWK{tag}{SUF}",
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
+        "listedEntity": False, "regulatedFi": False, "pep": False, "adverseMedia": False,
+        "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
+    c = must(st, c, f"casework counterparty {tag}")
+    st, a = call("POST", "/origination/api/applications", {
+        "counterpartyId": c["id"], "counterpartyRef": c["reference"], "counterpartyName": c["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+        "requestedAmount": 40_000_000, "currency": "INR", "tenorMonths": 48, "purpose": "casework CAD",
+        "collateralType": "PROPERTY", "collateralValue": 60_000_000, "secured": True}, actor="rm.user")
+    return must(st, a, f"casework application {tag}")["reference"]
+
+
 print("== 10. Mirror invariant: CAD deviation task leaves the CadCase BYTE-IDENTICAL ==")
-app_ref = f"CAD-CASE-{SUF}"
+app_ref = cad_application("C1")
 st, cad = call("POST", "/decision/api/cad/cases",
-               {"applicationRef": app_ref, "counterpartyName": f"Casework Co {SUF}", "cpType": "NEW"},
+               {"applicationRef": app_ref, "counterpartyName": f"Casework Co C1 {SUF}", "cpType": "NEW"},
                actor="cad.officer")
 cad = must(st, cad, "cad initiate")
 case_id = cad["cadCase"]["id"]
@@ -360,7 +395,7 @@ def fresh_deal_with_pricing(suffix):
         per("FY2024", 5e9, 3.2e9, 0.9e9, 0.15e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 2.8e9, 0.7e9),
         per("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.16e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 2.5e9, 0.6e9),
     ]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/capital", actor="risk.officer")
@@ -400,9 +435,9 @@ print("== 12. Mirror complete by dedupeKey closes the mirrored task (fix #3) =="
 # A real TaskClient-created mirror is completed by its dedupeKey (e.g. "DEV:<id>") — the exact
 # path domain services use (taskClient.complete("DEV:"+id)) that previously always 404'd because
 # the resolver only matched the random TSK- ref.
-app_ref2 = f"CAD-CASE2-{SUF}"
+app_ref2 = cad_application("C2")
 st, cad2 = call("POST", "/decision/api/cad/cases",
-                {"applicationRef": app_ref2, "counterpartyName": f"Casework Co2 {SUF}", "cpType": "NEW"},
+                {"applicationRef": app_ref2, "counterpartyName": f"Casework Co C2 {SUF}", "cpType": "NEW"},
                 actor="cad.officer")
 cad2 = must(st, cad2, "cad2 initiate")
 item2 = cad2["items"][0]["id"]
@@ -428,6 +463,86 @@ check("the mirrored task is now COMPLETED when fetched by its ref", view2["statu
 # Proof it truly closed: a second dedupeKey-complete finds no open task -> 404.
 st, err = call("POST", f"/workflow/api/tasks/{enc}/complete", {"note": "again"}, actor="system")
 check("a second dedupeKey-complete no longer resolves an open mirror (404)", st == 404, f"{st} {err}")
+# ATTRIBUTION (the defect this arm exists to catch): the mirror-complete above ran as the system
+# principal "system" — complete() itself calls that case `systemMirror` and writes SYSTEM onto the
+# WorkItemEvent row — and then stamped audit.human("system", ...), recording a named-human act for
+# work no human did. Reverting that makes the next two checks disagree with each other.
+mirror_cmp = [e for e in subject_audit("WorkItem", tref2) if e["eventType"] == "TASK_COMPLETED"]
+check("the system mirror-complete is stamped SYSTEM/engine, not a human named 'system'",
+      len(mirror_cmp) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == "system" for e in mirror_cmp),
+      str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in mirror_cmp]))
+tl2 = must(*call("GET", f"/workflow/api/tasks/{tref2}/timeline"), "mirror timeline")
+tl2_done = [e for e in tl2 if e["event"] == "COMPLETED"]
+check("the task timeline row and the audit stamp now agree on SYSTEM",
+      len(tl2_done) >= 1 and all(e["actorType"] == "SYSTEM" for e in tl2_done),
+      str([(e.get("event"), e.get("actorType")) for e in tl2_done]))
+
+
+print("== 13. System-driven case paths are stamped SYSTEM, not as named humans ==")
+# fan-out, withdraw and send-back each wrote the derived actorType onto their WorkItemEvent rows
+# and then stamped audit.human unconditionally. Each pair below must agree.
+SYS = "system"
+st, sysfo = call("POST", "/workflow/api/tasks/fanout", {
+    "subjectType": "Deal", "subjectRef": f"SYSFAN-{SUF}", "taskType": "SYS_SIGNOFF",
+    "joinPolicy": "ALL",
+    "members": [{"queueKey": RR_Q}, {"queueKey": RR_Q}]}, actor=SYS)
+sysfo = must(st, sysfo, "fan-out as a system principal")
+fo_ev = [e for e in subject_audit("WorkItemGroup", sysfo["joinGroupId"])
+         if e["eventType"] == "TASK_FANOUT"]
+check("a system-driven fan-out is stamped SYSTEM/engine (was: HUMAN named 'system')",
+      len(fo_ev) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == SYS for e in fo_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in fo_ev]))
+# Control arm: a human-driven fan-out is still a human act.
+st, humfo = call("POST", "/workflow/api/tasks/fanout", {
+    "subjectType": "Deal", "subjectRef": f"HUMFAN-{SUF}", "taskType": "HUM_SIGNOFF",
+    "joinPolicy": "ALL",
+    "members": [{"queueKey": RR_Q}, {"queueKey": RR_Q}]}, actor="rm.user")
+humfo = must(st, humfo, "fan-out as a named human")
+hfo_ev = [e for e in subject_audit("WorkItemGroup", humfo["joinGroupId"])
+          if e["eventType"] == "TASK_FANOUT"]
+check("a human-driven fan-out is still stamped HUMAN and names them",
+      len(hfo_ev) >= 1
+      and all(e["actorType"] == "HUMAN" and e["actor"] == "rm.user" for e in hfo_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in hfo_ev]))
+
+# withdraw: a mirror task opened by the system principal may be withdrawn by its creator.
+st, systask = create_task(assignee=SYS, task_type="SYS_MIRROR",
+                          subject_ref=f"SYSWD-{SUF}", actor=SYS)
+systask = must(st, systask, "system-created task")
+st, wd = call("POST", f"/workflow/api/tasks/{systask['taskRef']}/withdraw",
+              {"note": "mirror closed by its originator"}, actor=SYS)
+must(st, wd, "withdraw as the system creator")
+wd_ev = [e for e in subject_audit("WorkItem", systask["taskRef"])
+         if e["eventType"] == "TASK_WITHDRAWN"]
+check("a system principal's withdraw is stamped SYSTEM/engine",
+      len(wd_ev) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == SYS for e in wd_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in wd_ev]))
+
+# send-back: the same, via the assignee arm (a system-owned task sent back by its owner).
+st, sbsys = create_task(assignee=SYS, task_type="SYS_REWORK",
+                        subject_ref=f"SYSSB-{SUF}", actor=SYS)
+sbsys = must(st, sbsys, "system-owned task for send-back")
+st, sb2 = call("POST", f"/workflow/api/tasks/{sbsys['taskRef']}/send-back",
+               {"note": "returned by the system owner"}, actor=SYS)
+must(st, sb2, "send-back as the system owner")
+sb_ev = [e for e in subject_audit("WorkItem", sbsys["taskRef"])
+         if e["eventType"] == "TASK_SENT_BACK"]
+check("a system principal's send-back is stamped SYSTEM/engine",
+      len(sb_ev) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == SYS for e in sb_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in sb_ev]))
+sb_rows = [e for e in must(*call("GET", f"/workflow/api/tasks/{sbsys['taskRef']}/timeline"),
+                           "system send-back timeline") if e["event"] == "SENT_BACK"]
+check("its timeline row carries the same SYSTEM actorType the stamp now does",
+      len(sb_rows) >= 1 and all(e["actorType"] == "SYSTEM" for e in sb_rows),
+      str([(e.get("event"), e.get("actorType")) for e in sb_rows]))
 
 
 print(f"\n==== casework e2e: {PASS} passed, {FAIL} failed ====")

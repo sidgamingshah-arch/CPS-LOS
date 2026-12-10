@@ -1,0 +1,20 @@
+Audited Financial Statements for the year ended 31 March 2025
+Synthetic Fir Compressors Pvt Ltd - Standalone - Ind AS - amounts in INR (SYNTHETIC SPECIMEN)
+Statement of Profit and Loss
+Revenue from operations: INR 13,680,000,000
+Cost of materials consumed: INR 8,760,000,000
+Other expenses: INR 1,200,000,000
+Finance costs: INR 420,000,000
+Profit before tax: INR 3,300,000,000
+Total tax expense: INR 460,000,000
+Balance Sheet
+Total current assets: INR 6,520,000,000
+Total assets: INR 15,900,000,000
+Cash and cash equivalents: INR 1,080,000,000
+Total equity: INR 7,220,000,000
+Long-term borrowings: INR 2,840,000,000
+Short-term borrowings: INR 1,520,000,000
+Total current liabilities: INR 3,960,000,000
+Statement of Cash Flows
+Net cash from operating activities: INR 1,920,000,000
+Statutory auditor: Synthetic & Co, Chartered Accountants (specimen firm)

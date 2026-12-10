@@ -47,7 +47,8 @@ import java.util.regex.Pattern;
  *
  * <p><b>Governance.</b> {@code governance.enforce(CAD_DOC_AI, jurisdiction)} gates the run;
  * the finding is a separate {@link CadDocVerification} entity ({@code advisory=true}, DRAFT)
- * stamped {@code audit.ai("cad-doc-ai", ...)}; a named human {@code accept}/{@code reject}s it,
+ * stamped {@code audit.advisory(llmDrafted, "cad-doc-ai", ...)} — AI only when a model actually
+ * contributed, SYSTEM/engine for the deterministic default; a named human {@code accept}/{@code reject}s it,
  * stamping {@code audit.human(...)}. The AI <b>never</b> moves the {@link ChecklistItem} to
  * COMPLIED — the human still sets the item status through the existing CAD workflow. It is
  * fail-soft: no LLM configured (the default) → deterministic finding, never a crash.</p>
@@ -74,6 +75,14 @@ public class CadDocAiService {
     private final AuditService audit;
     private final AiGovernanceClient governance;
     private final LlmClient llm;
+
+    /** G1: serialises the check-then-act on one record on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
 
     public CadDocAiService(CadCaseRepository cases, ChecklistItemRepository items,
                            CadDocVerificationRepository verifications, UpstreamClient upstream,
@@ -145,7 +154,13 @@ public class CadDocAiService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", saved.getLlmModel());
         }
-        audit.ai(CAP, "CAD_DOC_VERIFIED", "CadItem", String.valueOf(itemId),
+        // ATTRIBUTION: AI only when a model actually contributed to THIS finding. The signature
+        // comparison and the regex field extraction are deterministic Java; the LLM overlays set
+        // llmDrafted ONLY after a usable model answer changed the output (llmPropertyOverlay leaves
+        // it false when the model answered but filled nothing, which is correct — the recorded
+        // finding is then entirely deterministic). On the shipped default (provider 'none') nothing
+        // but Java runs, so the trail records SYSTEM/engine with the capability on the detail.
+        audit.advisory(saved.isLlmDrafted(), CAP, "CAD_DOC_VERIFIED", "CadItem", String.valueOf(itemId),
                 "%s check on '%s' -> %s (%.2f) — advisory, item status unchanged (%s)".formatted(
                         saved.getVerificationType(), item.getDescription(), saved.getVerdict(),
                         saved.getConfidence(), item.getStatus()),
@@ -276,11 +291,28 @@ public class CadDocAiService {
 
     @Transactional
     public CadDocVerification decide(Long verificationId, boolean accept, String note, String actor) {
+        keyedLock.lock("cad-doc-verification", verificationId);   // G1: the second decider reads the first's status
         CadDocVerification v = verifications.findById(verificationId)
                 .orElseThrow(() -> ApiException.notFound("No doc verification: " + verificationId));
         if (!"DRAFT".equals(v.getStatus())) {
             throw ApiException.conflict("Doc verification already " + v.getStatus());
         }
+        // MAKER != CHECKER. The human who raised the AI verification (its X-Actor, createdBy)
+        // chose the document text and the claimed signatory the finding was computed from, so
+        // the same person cannot also be the one who accepts or rejects that finding. Checked
+        // before any write: a refused decide leaves the finding DRAFT and the trail untouched.
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.badRequest("X-Actor is required to decide a doc verification");
+        }
+        if (actor.equalsIgnoreCase(v.getCreatedBy())) {
+            throw ApiException.forbiddenAutonomy(
+                    "The actor who raised doc verification " + verificationId
+                            + " cannot also accept or reject it (segregation of duties)");
+        }
+        // The checklist item is read only to PROVE, on the trail, that this gate did not move it:
+        // accepting a finding is not a comply. The item status changes only through the CAD
+        // workflow (CadService.updateItem) by a named human.
+        String itemStatus = items.findById(v.getChecklistItemId()).map(ChecklistItem::getStatus).orElse(null);
         v.setStatus(accept ? "ACCEPTED" : "REJECTED");
         v.setReviewedBy(actor);
         v.setReviewedAt(Instant.now());
@@ -292,7 +324,8 @@ public class CadDocAiService {
                         accept ? "Accepted" : "Rejected", v.getVerificationType(), v.getVerdict(),
                         v.getChecklistItemId()),
                 Map.of("verificationId", verificationId, "verdict", String.valueOf(v.getVerdict()),
-                        "accepted", accept));
+                        "accepted", accept, "raisedBy", String.valueOf(v.getCreatedBy()),
+                        "checklistItemStatus", String.valueOf(itemStatus)));
         return saved;
     }
 
@@ -406,7 +439,9 @@ public class CadDocAiService {
                 + "administration (capability=cad-doc-ai). Compare a CLAIMED signatory name against the on-file "
                 + "SPECIMEN name and give a one-sentence rationale for whether they plausibly denote the same person. "
                 + "You do NOT decide document compliance and you never invent a name. Reply with only the sentence.";
-        String user = "Claimed signatory: " + claimed + "\nSpecimen on file: " + specimen;
+        // C1: both names are document words — one plain, fence-neutral line each.
+        String user = "Claimed signatory: " + com.helix.common.llm.PromptFence.plain(claimed, 200)
+                + "\nSpecimen on file: " + com.helix.common.llm.PromptFence.plain(specimen, 200);
         LlmResult r = safeComplete(LlmRequest.of(CAP, system, user, v.getApplicationRef()));
         if (r.usable()) {
             findings.add("AI second opinion: " + clamp(r.text().strip(), 200));
@@ -434,7 +469,8 @@ public class CadDocAiService {
                 + "present in the document text and return ONLY a JSON object mapping the field key to the extracted "
                 + "value (omit a field entirely if it is not present). Never invent a value. Field keys: "
                 + String.join(", ", stillMissing) + ".";
-        String user = "Document text:\n" + text;
+        // C1: the title / property document is untrusted — fenced.
+        String user = "Document text:\n" + com.helix.common.llm.PromptFence.document("title / property document", text);
         LlmResult r = safeComplete(LlmRequest.of(CAP, system, user, v.getApplicationRef()));
         if (!r.usable()) {
             return;

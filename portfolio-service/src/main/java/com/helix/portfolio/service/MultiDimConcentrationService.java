@@ -36,10 +36,13 @@ public class MultiDimConcentrationService {
 
     private final ExposureRecordRepository exposures;
     private final PortfolioUpstreamClient upstream;
+    private final BookCurrencyPolicy currencies;
 
-    public MultiDimConcentrationService(ExposureRecordRepository exposures, PortfolioUpstreamClient upstream) {
+    public MultiDimConcentrationService(ExposureRecordRepository exposures, PortfolioUpstreamClient upstream,
+                                        BookCurrencyPolicy currencies) {
         this.exposures = exposures;
         this.upstream = upstream;
+        this.currencies = currencies;
     }
 
     /** A dimension definition: how to key an exposure, and which limit basis applies. */
@@ -71,6 +74,12 @@ public class MultiDimConcentrationService {
      * names leak into the dimension labels. {@code global=true} is the group-CRO
      * view: the whole book cut with the named jurisdiction's thresholds (this is
      * where the GEOGRAPHY and SECTOR_x_GEOGRAPHY dimensions earn their keep).
+     *
+     * <p>Every amount is in ONE currency: the one the jurisdiction's CONCENTRATION_LIMITS {@code capital_base}
+     * is stated in ({@link BookCurrencyPolicy#jurisdictionCurrency}). Each exposure's EAD is converted into it
+     * at limit-service's governed FX before anything is aggregated, so shares, HHI, utilisations and breaches
+     * are computed in one unit. An exposure with no governed rate is excluded and listed, never mixed in. The
+     * old sum added a USD or AED deal's EAD to rupee amounts as if it were rupees. Scope is unchanged.</p>
      */
     @Transactional(readOnly = true)
     public MultiDimConcentrationView concentration(String jurisdiction, boolean global) {
@@ -83,7 +92,12 @@ public class MultiDimConcentrationService {
         double watchPct = pack.number("watch_pct", 0.80);
         double warningPct = pack.number("warning_pct", 0.90);
 
-        double total = all.stream().mapToDouble(ExposureRecord::getEad).sum();
+        java.util.function.Supplier<com.helix.portfolio.client.BookFxClient.FxSnapshot> snap = currencies.lazySnapshot();
+        BookCurrencyPolicy.Resolved resolved = currencies.jurisdictionCurrency(pack, jurisdiction, snap);
+        String ccy = resolved.currency();
+        BookConversion conv = currencies.convertEad(all, ccy, snap);
+        List<ExposureRecord> covered = conv.covered();
+        double total = covered.stream().mapToDouble(conv::ead).sum();
 
         List<ConcentrationDimension> out = new ArrayList<>();
         List<String> breaches = new ArrayList<>();
@@ -97,7 +111,7 @@ public class MultiDimConcentrationService {
             double base = "CAPITAL".equalsIgnoreCase(basis) ? capitalBase : total;
             double limitAmount = base * limitPct;
 
-            Map<String, Double> agg = aggregate(all, d.key());
+            Map<String, Double> agg = aggregate(covered, conv, d.key());
             List<ConcentrationLine> lines = new ArrayList<>();
             double sumSq = 0;     // for HHI
             double topShare = 0;
@@ -117,8 +131,9 @@ public class MultiDimConcentrationService {
                     default -> nNormal++;
                 }
                 if (breach) {
-                    breaches.add("%s: %s at %.0f exceeds limit %.0f (%.0f%% of basis)".formatted(
-                            d.name(), en.getKey(), exp, limitAmount, limitPct * 100));
+                    breaches.add("%s: %s at %s exceeds limit %s (%.0f%% of basis)".formatted(
+                            d.name(), en.getKey(), BookMoney.money(ccy, exp), BookMoney.money(ccy, limitAmount),
+                            limitPct * 100));
                 } else if ("WARNING".equals(band)) {
                     breaches.add("%s: %s at %.0f%% of limit — WARNING band (approaching %.0f%% cap)".formatted(
                             d.name(), en.getKey(), utilisation * 100, limitPct * 100));
@@ -134,7 +149,10 @@ public class MultiDimConcentrationService {
         }
 
         return new MultiDimConcentrationView(jurisdiction, round(total), capitalBase,
-                out.size(), totalBreaches, out, breaches);
+                out.size(), totalBreaches, out, breaches,
+                ccy, resolved.source(), conv.basis(), conv.rawEadByCurrency(), conv.coveredCount(),
+                conv.excluded().size(), conv.excluded(), conv.evidence(),
+                conv.warnings((jurisdiction == null ? "book" : jurisdiction) + " concentration"));
     }
 
     /** Early-warning band from utilisation: NORMAL < watch ≤ WATCH < warning ≤ WARNING < 1.0 ≤ BREACH. */
@@ -177,26 +195,33 @@ public class MultiDimConcentrationService {
         double capitalBuffer = capitalBase * bufferPct;
         Map<String, Double> corrRow = correlationRow(pack, shocked, correlationOverrides);
 
-        double total = all.stream().mapToDouble(ExposureRecord::getEad).sum();
+        // One unit, as for the concentration view: every EAD in the capital base's currency before any sum.
+        java.util.function.Supplier<com.helix.portfolio.client.BookFxClient.FxSnapshot> snap = currencies.lazySnapshot();
+        BookCurrencyPolicy.Resolved resolved = currencies.jurisdictionCurrency(pack, jurisdiction, snap);
+        String ccy = resolved.currency();
+        BookConversion conv = currencies.convertEad(all, ccy, snap);
+        List<ExposureRecord> covered = conv.covered();
+        double total = covered.stream().mapToDouble(conv::ead).sum();
 
         // Per-sector roll-up of base / stressed expected loss.
         record Acc(double exposure, double baseEl, double stressedEl, double pdWeighted, double stressedPdWeighted) { }
         Map<String, double[]> bySector = new LinkedHashMap<>();   // [exposure, baseEl, stressedEl, pd*ead, spd*ead]
         double baseElTotal = 0, stressedElTotal = 0;
-        for (ExposureRecord e : all) {
+        for (ExposureRecord e : covered) {
             String sector = safe(e.getSector()).toUpperCase();
             double rho = sector.equals(shocked) ? 1.0 : corrRow.getOrDefault(sector, 0.0);
             double stressedPd = Math.min(1.0, Math.max(0.0, e.getPd() * (1.0 + (mult - 1.0) * rho)));
-            double baseEl = e.getEad() * e.getPd() * e.getLgd();
-            double stressedEl = e.getEad() * stressedPd * e.getLgd();
+            double ead = conv.ead(e);
+            double baseEl = ead * e.getPd() * e.getLgd();
+            double stressedEl = ead * stressedPd * e.getLgd();
             baseElTotal += baseEl;
             stressedElTotal += stressedEl;
             double[] a = bySector.computeIfAbsent(sector, k -> new double[5]);
-            a[0] += e.getEad();
+            a[0] += ead;
             a[1] += baseEl;
             a[2] += stressedEl;
-            a[3] += e.getPd() * e.getEad();
-            a[4] += stressedPd * e.getEad();
+            a[3] += e.getPd() * ead;
+            a[4] += stressedPd * ead;
         }
 
         List<SectorStressRow> sectors = new ArrayList<>();
@@ -214,8 +239,9 @@ public class MultiDimConcentrationService {
         boolean capitalBreach = stressedElTotal > capitalBuffer + 1e-6;
         List<String> alerts = new ArrayList<>();
         if (capitalBreach) {
-            alerts.add("Stressed expected loss %.0f exceeds the capital buffer %.0f (%.0f%% of capital base) — a %s shock alone would impair capital"
-                    .formatted(stressedElTotal, capitalBuffer, bufferPct * 100, shocked));
+            alerts.add("Stressed expected loss %s exceeds the capital buffer %s (%.0f%% of capital base) — a %s shock alone would impair capital"
+                    .formatted(BookMoney.money(ccy, stressedElTotal), BookMoney.money(ccy, capitalBuffer),
+                            bufferPct * 100, shocked));
         }
         // Flag any sector whose stressed loss more than doubles — the correlated cluster.
         for (SectorStressRow r : sectors) {
@@ -230,7 +256,10 @@ public class MultiDimConcentrationService {
         return new ConcentrationStressView(jurisdiction, shocked, mult, capitalBase, round(total),
                 round(baseElTotal), round(stressedElTotal), round(incremental),
                 round4(capitalBase > 0 ? stressedElTotal / capitalBase : 0),
-                capitalBreach, sectors, alerts);
+                capitalBreach, sectors, alerts,
+                ccy, resolved.source(), conv.basis(), conv.rawEadByCurrency(), conv.coveredCount(),
+                conv.excluded().size(), conv.excluded(), conv.evidence(),
+                conv.warnings((jurisdiction == null ? "book" : jurisdiction) + " concentration stress"));
     }
 
     @SuppressWarnings("unchecked")
@@ -262,11 +291,13 @@ public class MultiDimConcentrationService {
 
     // ------------------------------------------------------------------ helpers
 
-    private Map<String, Double> aggregate(List<ExposureRecord> all, Function<ExposureRecord, String> key) {
+    /** Sum of each exposure's EAD already converted into the view's one currency, by {@code key}. */
+    private Map<String, Double> aggregate(List<ExposureRecord> all, BookConversion conv,
+                                          Function<ExposureRecord, String> key) {
         Map<String, Double> m = new LinkedHashMap<>();
         for (ExposureRecord e : all) {
             String k = key.apply(e);
-            m.merge(k == null || k.isBlank() ? "UNKNOWN" : k, e.getEad(), Double::sum);
+            m.merge(k == null || k.isBlank() ? "UNKNOWN" : k, conv.ead(e), Double::sum);
         }
         return m;
     }

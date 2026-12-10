@@ -180,6 +180,30 @@ public class LimitController {
         return limits.setApplicationStatus(applicationRef, "ACTIVE", req == null ? null : req.reason(), actor);
     }
 
+    /**
+     * P0-1d release: moves every SANCTIONED node of the deal to ACTIVE so it can be utilised. A named
+     * human (X-Actor required, no default; a system principal is 403), under the credit decision of
+     * record re-read now (409 unless DECIDED APPROVE / CONDITIONAL_APPROVE; 502 when unreadable).
+     */
+    @PostMapping("/by-application/{applicationRef}/release")
+    public ApplicationStatusResult releaseApplication(
+            @PathVariable String applicationRef,
+            @RequestBody(required = false) FreezeRequest req,
+            @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return limits.releaseApplication(applicationRef, req == null ? null : req.reason(), actor);
+    }
+
+    /**
+     * Read-only release posture of a deal's limit tree: nodes awaiting release, by status, released by, the
+     * latest {@code releasedAt}, and a per-node row ({@code releaseRequired} / {@code releasedBy} /
+     * {@code releasedAt}, NULL where not stored). decision-service's CAD limit release reads it to decide
+     * whether there is anything to release.
+     */
+    @GetMapping("/by-application/{applicationRef}/release-status")
+    public java.util.Map<String, Object> releaseStatus(@PathVariable String applicationRef) {
+        return limits.releaseStatus(applicationRef);
+    }
+
     @PostMapping("/{id}/extend")
     public LimitNode extend(@PathVariable Long id, @Valid @RequestBody ExtendRequest req,
                             @RequestHeader(value = "X-Actor", defaultValue = "credit.ops") String actor) {

@@ -61,7 +61,49 @@ management:
 helix:
   config-service:
     base-url: ${CONFIG_SERVICE_URL:http://localhost:8081}
+  # Read-only: who made an application's spread, consulted only when a stage's ROUTED OWNER (not a
+  # workflow-advance holder) would close SPREAD_CONFIRM — the door never admits the spread's maker as
+  # "a second human" (WorkflowEngine.requireRoutedOwnerIsNotMaker). Unreachable -> that door is a 502.
+  origination-service:
+    base-url: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
+  # Read-only OWNERS of the lifecycle acts (LIFECYCLE-PLAN §5.2-§5.4). The evidence path re-fetches every
+  # act and every catch-up fact from these, outside any transaction; an unreachable owner is a 502 and
+  # nothing changes. Explicit env placeholders, so the compose / run-all env names bind to these keys.
+  decision-service:
+    base-url: ${DECISION_SERVICE_URL:http://localhost:8085}
+  risk-service:
+    base-url: ${RISK_SERVICE_URL:http://localhost:8084}
+  counterparty-service:
+    base-url: ${COUNTERPARTY_SERVICE_URL:http://localhost:8082}
   workflow:
+    # The Workflow Tracker's process-level "Withdraw case" (POST /instances/{ref}/withdraw) follows the deal
+    # withdrawal's owner rule (owner decision 2026-12-03, as origination's helix.origination.withdraw.*): only the
+    # deal's owning RM — counterparty-service's RM of record for the application's counterparty — ends its workflow,
+    # and only a named person (a SYSTEM / AI principal is refused). An absent or departed RM is handled by an RM head
+    # REASSIGNING the counterparty, never by widening who withdraws. The owner is read OUTSIDE the write transaction;
+    # an unreadable origination / counterparty-service is a 502 (fail closed).
+    withdraw:
+      owner-only: ${HELIX_WORKFLOW_WITHDRAW_OWNER_ONLY:true}
+      # Roles that may withdraw a workflow they do not own (comma-separated). Empty = the owner decision.
+      override-roles: ${HELIX_WORKFLOW_WITHDRAW_OVERRIDE_ROLES:}
+    evidence:
+      # P0-1b (adopted). false: POST /instances/{ref}/evidence is 409 EVIDENCE_DISABLED (today's engine).
+      enabled: ${HELIX_WORKFLOW_EVIDENCE_ENABLED:true}
+      # OFF: an unevidenced stage behind a later act stays open, the cursor waits at the first gap with no
+      # SLA clock (GAP_BEHIND_ACT). NOT_RECORDED (run-all.sh only): the gap is retired SKIPPED/NOT_RECORDED
+      # behind a re-fetched HUMAN act, labelled as "no completion recorded". D-L2 was decided 2026-12-03 as
+      # option (d): PRICING / CREDIT_PROPOSAL close on the price accepted / the proposal signed off, so this
+      # flag now decides only the gaps that remain (KYC_CDD unverified, an act not yet recorded).
+      catch-up: ${HELIX_WORKFLOW_EVIDENCE_CATCH_UP:OFF}
+      connect-timeout-ms: 3000
+      read-timeout-ms: 5000
+      # The evidence request's TOTAL wall-clock budget before its write transaction. Past it the act is refused
+      # 502 EVIDENCE_DEADLINE with nothing written, so a poster whose own read bound is above it (helix-common
+      # WorkflowClient: 20 s) never reports FAILED an act the engine then applies. Keep it below that bound.
+      deadline-ms: ${HELIX_WORKFLOW_EVIDENCE_DEADLINE_MS:15000}
+      # OWNER CALL (opt-in). Comma-separated roles one of which the caller of POST /evidence/reconcile must hold
+      # (ACTOR_ROLE directory, fail-closed: an outage refuses). Empty (default) = any named X-Actor, as before.
+      reconcile-roles: ${HELIX_WORKFLOW_EVIDENCE_RECONCILE_ROLES:}
     sla-sweep-cron: "0 */5 * * * *"   # every 5 minutes
     auto-movement:
       # Generalized config-driven case movement (auto-advance / auto-lapse). Safe to leave ON:

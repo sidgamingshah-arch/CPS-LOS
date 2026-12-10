@@ -4,6 +4,7 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.query.QueryService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.portfolio.client.MonitoringArtifactMasterClient;
 import com.helix.portfolio.client.MonitoringArtifactMasterClient.ArtifactTypeSpec;
 import com.helix.portfolio.client.MonitoringArtifactMasterClient.Section;
@@ -60,6 +61,14 @@ public class MonitoringArtifactService {
     private final QueryService queries;
     private final ObjectProvider<ActorDirectory> directory;
 
+    /** G1: serialises a transition's check-then-act on one artifact on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public MonitoringArtifactService(MonitoringArtifactRepository repo, MonitoringArtifactMasterClient masters,
                                      AuditService audit, QueryService queries,
                                      ObjectProvider<ActorDirectory> directory) {
@@ -110,6 +119,7 @@ public class MonitoringArtifactService {
 
     @Transactional
     public MonitoringArtifact updateSections(String ref, Map<String, Object> sectionUpdates, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         requireOwner(a, actor, "edit sections");
         if (a.getStatus() != MonitoringArtifactStatus.DRAFT) {
@@ -127,6 +137,7 @@ public class MonitoringArtifactService {
 
     @Transactional
     public MonitoringArtifact submit(String ref, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         requireOwner(a, actor, "submit");
         if (a.getStatus() != MonitoringArtifactStatus.DRAFT) {
@@ -142,6 +153,7 @@ public class MonitoringArtifactService {
 
     @Transactional
     public MonitoringArtifact review(String ref, String notes, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         if (a.getStatus() != MonitoringArtifactStatus.SUBMITTED) {
             throw ApiException.conflict("Only a SUBMITTED artifact can be reviewed; " + ref + " is " + a.getStatus());
@@ -166,6 +178,7 @@ public class MonitoringArtifactService {
 
     @Transactional
     public MonitoringArtifact approve(String ref, String notes, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         if (a.getStatus() != MonitoringArtifactStatus.REVIEWED) {
             throw ApiException.conflict("Only a REVIEWED artifact can be approved; " + ref + " is " + a.getStatus());
@@ -188,6 +201,7 @@ public class MonitoringArtifactService {
 
     @Transactional
     public MonitoringArtifact authorize(String ref, String notes, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         if (!a.isRequiresAuthorize()) {
             throw ApiException.conflict("Artifact type " + a.getArtifactType() + " does not require authorisation");
@@ -219,6 +233,7 @@ public class MonitoringArtifactService {
      */
     @Transactional
     public MonitoringArtifact vendorRfq(String ref, String vendorId, String question, String actor) {
+        keyedLock.lock("monitoring-artifact", ref);
         MonitoringArtifact a = require(ref);
         if (!a.isVendorRfq()) {
             throw ApiException.conflict("Artifact type " + a.getArtifactType() + " does not support a vendor RFQ");
@@ -228,7 +243,7 @@ public class MonitoringArtifactService {
         }
         List<String> vendors = masters.vendorKeys();
         if (!vendors.isEmpty() && !vendors.contains(vendorId)) {
-            throw ApiException.badRequest("Vendor '" + vendorId + "' is not in VENDOR_MASTER " + vendors);
+            throw ApiException.badRequest("Vendor '" + vendorId + "' is not in VENDOR_MASTER (" + HumanText.list(vendors) + ")");
         }
         String q = (question == null || question.isBlank())
                 ? "Please provide the stock-audit report for " + safe(a.getSubjectRef()) + "."
@@ -297,7 +312,7 @@ public class MonitoringArtifactService {
         if (roles == null) return;                     // directory outage — fail open (ActorDirectory logs WARN)
         if (roles.stream().noneMatch(allowed::contains)) {
             throw ApiException.forbiddenAutonomy("Actor '" + actor + "' may not " + what
-                    + " (needs one of " + allowed + ", holds " + roles + ") — see the ACTOR_ROLE master");
+                    + " (needs one of " + HumanText.sorted(allowed) + "; holds " + HumanText.sorted(roles) + ") — see the ACTOR_ROLE master");
         }
     }
 

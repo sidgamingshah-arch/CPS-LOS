@@ -1,0 +1,13 @@
+{
+  "search_metadata": {
+    "id": "6721c9e0d8a4b1f2c3e4a5b6",
+    "status": "Error",
+    "json_endpoint": "https://serpapi.com/searches/1f2e3d4c5b6a7980/6721c9e0d8a4b1f2c3e4a5b6.json",
+    "created_at": "2026-10-27 09:12:44 UTC",
+    "processed_at": "2026-10-27 09:12:44 UTC",
+    "google_url": "https://www.google.com/search?q=%22Halvorsen+Meridian+Holdings+PLC%22&oq=x&num=10&sourceid=chrome&ie=UTF-8",
+    "raw_html_file": "https://serpapi.com/searches/1f2e3d4c5b6a7980/6721c9e0d8a4b1f2c3e4a5b6.html",
+    "total_time_taken": 1.42
+  },
+  "error": "Unsupported `zz` country - gl parameter."
+}

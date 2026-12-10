@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Document generation (PRD: template-driven proposal/facility-letter generation
@@ -36,11 +37,34 @@ import java.util.Map;
  * Confirmation records human accountability for the final wording; the document is
  * never auto-issued and is governance-only — it does <b>not</b> alter spreads,
  * rating, capital, or limits.
+ *
+ * <p>The lifecycle is {@code DRAFT → CONFIRMED → (WITHDRAWN)}. Clause surgery is DRAFT-only;
+ * confirmation is a two-human act (maker &ne; checker); and withdrawal — the only transition that
+ * unwinds that act — is gated to match, see {@link #withdraw}.
  */
 @Service
 public class DocGenService {
 
     private static final List<String> ALLOWED_STATUS = List.of("DRAFT", "CONFIRMED", "ISSUED", "WITHDRAWN");
+
+    /**
+     * Statuses in which the document carries a completed human confirm-lock. Deliberately the same
+     * set as {@code DocumentVersionService.LOCKED_STATUSES} and
+     * {@code DocumentExecutionService.ENROLLABLE_SOURCE_STATUS}: one definition of "this document
+     * has been signed off" across the document lifecycle.
+     */
+    private static final Set<String> CONFIRM_LOCKED_STATUS = Set.of("CONFIRMED", "ISSUED");
+
+    /** Minimum withdrawal reason for a confirm-locked document; mirrors R9-G's supersede reason. */
+    private static final int MIN_WITHDRAW_REASON = 10;
+
+    /** G1: the row lock behind this service's human decision gates on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
 
     private final GeneratedDocumentRepository docs;
     private final UpstreamClient upstream;
@@ -112,8 +136,8 @@ public class DocGenService {
      * authoritative rating / pricing figures — followed by a figure-provenance appendix that names
      * the source of record for every substituted value.
      *
-     * <p>The pack supplies FIGURES only; it never drafts prose. Any AI-drafted clause text keeps
-     * its existing advisory badge, {@code audit.ai} stamp and human-confirm gate, and can neither
+     * <p>The pack supplies FIGURES only; it never drafts prose. Any model-polished clause text keeps
+     * its existing advisory badge, {@code audit.advisory} stamp and human-confirm gate, and can neither
      * supply nor alter one of these figures. Passing {@code pack == null} is exactly
      * {@link #generate}, so every existing caller is byte-identical.</p>
      */
@@ -201,11 +225,21 @@ public class DocGenService {
         detail.put("templateKey", templateKey);
         detail.put("clauses", order.size());
         detail.put("advisory", true);
+        // ATTRIBUTION: generation calls NO model, ever. Every clause body comes from
+        // renderTemplateClause over the DOC_TEMPLATE_MASTER payload with deterministic variable
+        // substitution, and the pre-populated schedules carry the DataPack's own figures; there is
+        // no LlmClient call and no llmDrafted anywhere on this path (the only model call in this
+        // service is llmPolishClause, reached solely from addClause). So this is SYSTEM/engine
+        // outright — audit.ai manufactured evidence of a model decision that cannot occur here under
+        // ANY configuration. The governed capability stays on the detail so the event still joins
+        // back to the AI_GOVERNANCE record that authorises document generation.
+        detail.put("capability", "doc-generator");
+        detail.put("modelCall", false);
         if (pack != null) {
             detail.put("prepopulated", true);
             detail.put("prepopulatedFields", pack.fields().size());
         }
-        audit.ai("doc-generator", "DOCUMENT_GENERATED", "Application", reference,
+        audit.engine("DOCUMENT_GENERATED", "Application", reference,
                 "Generated %s from template %s (%d clauses) — DRAFT, human-confirm required"
                         .formatted(d.getTitle(), templateKey, order.size()),
                 detail);
@@ -258,7 +292,14 @@ public class DocGenService {
         List<String> conditions = new ArrayList<>();
         if (d != null && d.getConditions() != null) conditions.addAll(d.getConditions());
         for (ConditionPrecedent cp : conditionsPrecedent.findByApplicationReferenceOrderByIdAsc(reference)) {
-            if ("SANCTION".equals(cp.getSource())) {
+            // WITHDRAWN excluded for the same reason as DealDataPackService: this list carries NO
+            // status, so a withdrawn condition would be rendered into a generated sanction letter or
+            // facility agreement as a live condition precedent. Swept here because that defect was
+            // reported in ONE of the register's readers and this is the same reader shape — a plain
+            // list a template renders verbatim. CreditProposalService's table is deliberately left
+            // alone: it renders a Status column, so a withdrawn row there reads as WITHDRAWN, which
+            // is true.
+            if ("SANCTION".equals(cp.getSource()) && !"WITHDRAWN".equals(cp.getStatus())) {
                 conditions.add(cp.getCode() + ": " + cp.getTitle());
             }
         }
@@ -273,6 +314,7 @@ public class DocGenService {
 
     @Transactional
     public GeneratedDocument addClause(Long docId, AddClauseRequest req, String actor) {
+        keyedLock.lock("generated-document", docId);   // G1: a clause edit never lands on a document confirmed meanwhile
         GeneratedDocument d = mutable(docId);
         String clauseRef = req.clauseRef() == null ? req.tncRecordKey() : req.clauseRef();
         if (clauseRef == null || clauseRef.isBlank()) {
@@ -315,6 +357,13 @@ public class DocGenService {
         }
         Map<String, Object> row = clauseRow(title, text, source);
         row.put("addedBy", actor);
+        // The run's own observation, persisted on the row so the RENDERED body and the print/PDF
+        // chip can follow it instead of asserting AI unconditionally. Only set when a model really
+        // answered on THIS run; absent otherwise, so an un-polished clause reads as what it is.
+        if (llmDrafted) {
+            row.put("llmDrafted", true);
+            if (llmModel != null) row.put("llmModel", llmModel);
+        }
         d.getClauses().put(clauseRef, row);
         List<String> order = new ArrayList<>(d.getClauseOrder());
         int pos = req.position() == null ? order.size() : Math.max(0, Math.min(order.size(), req.position()));
@@ -329,7 +378,10 @@ public class DocGenService {
             clauseDetail.put("llmDrafted", true);
             clauseDetail.put("llmModel", llmModel);
         }
-        audit.ai("doc-generator", "DOCUMENT_CLAUSE_ADDED", "GeneratedDocument", String.valueOf(docId),
+        // ATTRIBUTION: AI only when the LLM polish actually rewrote the analyst's custom text on
+        // THIS run. A clause taken from TNC_MASTER never reaches a model at all, and on the shipped
+        // default (provider 'none') the custom text is used verbatim — both record SYSTEM/engine.
+        audit.advisory(llmDrafted, "doc-generator", "DOCUMENT_CLAUSE_ADDED", "GeneratedDocument", String.valueOf(docId),
                 "Added clause '%s' from %s".formatted(clauseRef, source),
                 clauseDetail);
         return saved;
@@ -349,7 +401,9 @@ public class DocGenService {
                 + "term exactly as given and never invent, add or remove an obligation or a figure. This is an "
                 + "advisory suggestion inside a DRAFT document that a named human must confirm. Reply with only the "
                 + "revised clause text.";
-        String user = "Clause title: " + (title == null ? "" : title) + "\nClause text to polish:\n" + text;
+        // C1: the analyst's clause is data to polish, never an instruction — fenced.
+        String user = "Clause title: " + com.helix.common.llm.PromptFence.plain(title == null ? "" : title, 200)
+                + "\nClause text to polish:\n" + com.helix.common.llm.PromptFence.document("clause text", text);
         return safeComplete(LlmRequest.of("docgen-clause", system, user, subjectRef));
     }
 
@@ -364,6 +418,7 @@ public class DocGenService {
 
     @Transactional
     public GeneratedDocument removeClause(Long docId, String clauseRef, String actor) {
+        keyedLock.lock("generated-document", docId);   // G1: a clause edit never lands on a document confirmed meanwhile
         GeneratedDocument d = mutable(docId);
         if (!d.getClauses().containsKey(clauseRef)) {
             throw ApiException.notFound("No clause '" + clauseRef + "' on document");
@@ -382,6 +437,7 @@ public class DocGenService {
     @Transactional
     @SuppressWarnings("unchecked")
     public GeneratedDocument editClause(Long docId, String clauseRef, String text, String actor) {
+        keyedLock.lock("generated-document", docId);   // G1: a clause edit never lands on a document confirmed meanwhile
         GeneratedDocument d = mutable(docId);
         Map<String, Object> row = (Map<String, Object>) d.getClauses().get(clauseRef);
         if (row == null) throw ApiException.notFound("No clause '" + clauseRef + "' on document");
@@ -399,8 +455,20 @@ public class DocGenService {
 
     // --------------------------------------------------- lifecycle
 
+    /**
+     * The human confirm-lock: a named human other than the generator accepts the final wording
+     * (maker &ne; checker, {@code 403} otherwise). A BLANK actor is refused — a name-equality SoD
+     * check is satisfied by an unnamed actor ({@code "".equalsIgnoreCase("cad.officer")} is false),
+     * so without this the two-human act could be completed anonymously and {@code audit.human}
+     * would stamp an empty name over it.
+     */
     @Transactional
     public GeneratedDocument confirm(Long docId, String comment, String actor) {
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to confirm a document");
+        }
+        // G1: lock BEFORE the first read, so a second concurrent confirmer re-reads a CONFIRMED document (409).
+        keyedLock.lock("generated-document", docId);
         GeneratedDocument d = get(docId);
         if (!"DRAFT".equals(d.getStatus())) {
             throw ApiException.conflict("Document is " + d.getStatus());
@@ -420,13 +488,107 @@ public class DocGenService {
         return saved;
     }
 
+    /**
+     * Withdraws a document — the one transition that unwinds the confirm-lock.
+     *
+     * <h2>Who may withdraw, and why</h2>
+     * Confirmation is a <b>two-human act</b>: {@link #confirm} refuses a confirmer who is also the
+     * generator ({@code 403}). Withdrawal destroys the product of that joint act, so it may not be
+     * available to <b>either</b> party to it — otherwise the two-human requirement is decorative,
+     * since whichever of the two moves last can unilaterally undo the other. The rule is therefore:
+     *
+     * <ul>
+     *   <li><b>DRAFT</b> — any named actor may withdraw. Nothing human-gated has happened yet; a
+     *       draft is an audited AI-drafted suggestion, and withdrawing a stale one is housekeeping.
+     *       No reason is required.</li>
+     *   <li><b>CONFIRMED / ISSUED</b> — a THIRD named human: neither the confirmer nor the
+     *       generator ({@code 403} {@link ApiException#forbiddenAutonomy} for either), plus a
+     *       {@code reason} of at least {@value #MIN_WITHDRAW_REASON} characters ({@code 409}
+     *       otherwise). Withdrawing a confirmed document needs <b>strictly more</b> authority than
+     *       the confirmation did: the confirmation named two humans, so the unwind brings a third,
+     *       and the whole generate → confirm → withdraw round trip is three distinct names.</li>
+     *   <li><b>WITHDRAWN</b> — terminal ({@code 409}). Re-withdrawing would overwrite the recorded
+     *       withdrawer and reason and stamp a second {@code DOCUMENT_WITHDRAWN}, as if the document
+     *       had been signed off and unwound twice.</li>
+     * </ul>
+     *
+     * <p>A document confirmed in error is <b>not</b> trapped: this is a route out, not a
+     * prohibition — merely a named, reasoned, audited one. The alternative route (R9-G's governed
+     * supersede in {@code DocumentVersionService.commit}, which re-documents the deal under its own
+     * {@code supersedeReason} and its own SoD) is unaffected.</p>
+     *
+     * <p>Authority is checked BEFORE the reason: an actor who may not perform the act at all is told
+     * so whether or not they supplied a justification. (R9-G orders the two the other way round
+     * because there the presence of a reason is what selects the gate.)</p>
+     *
+     * <p>This also gates a lock bypass: a version chain's locked state is read from the LIVE source
+     * document's status, so an ungated withdraw let the GENERATOR flip a CONFIRMED source to
+     * WITHDRAWN alone and then regenerate over it with no {@code supersedeReason} and no second
+     * human — unwinding the R9-G gate from the side. That path now costs a third named human and a
+     * recorded reason. It is <b>gated, not eliminated</b>: a legitimately withdrawn source still
+     * leaves its chain reading unlocked, so a later {@code commit} supersedes it without R9-G's own
+     * reason. Whether a withdrawn source should keep its chain locked is
+     * {@code DocumentVersionService}'s call, not this one's — reported, not silently assumed.</p>
+     *
+     * <p>Nothing here moves an authoritative figure: withdrawal changes a document's status and
+     * writes no rating, pricing, limit or exposure.</p>
+     */
     @Transactional
-    public GeneratedDocument withdraw(Long docId, String actor) {
+    public GeneratedDocument withdraw(Long docId, String reason, String actor) {
+        if (actor == null || actor.isBlank()) {
+            // A human gate must name a human: audit.human with a blank actor makes the trail lie,
+            // and a blank actor also slides past every name-equality SoD check below.
+            throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to withdraw a document");
+        }
+        keyedLock.lock("generated-document", docId);   // G1: confirm / withdraw of one document never interleave
         GeneratedDocument d = get(docId);
+        if ("WITHDRAWN".equals(d.getStatus())) {
+            throw ApiException.conflict("Document " + docId + " is already WITHDRAWN"
+                    + (d.getWithdrawnBy() == null ? "" : " (by " + d.getWithdrawnBy() + ")"));
+        }
+        String trimmed = reason == null || reason.isBlank() ? null : reason.strip();
+        boolean locked = CONFIRM_LOCKED_STATUS.contains(d.getStatus());
+        String priorStatus = d.getStatus();
+        String confirmedBy = d.getConfirmedBy();
+        if (locked) {
+            if (actor.equalsIgnoreCase(confirmedBy)) {
+                throw ApiException.forbiddenAutonomy(("'%s' confirmed document %d (%s) and may not also "
+                        + "withdraw it — reversing a completed sign-off requires a different named human")
+                        .formatted(actor, docId, priorStatus));
+            }
+            if (actor.equalsIgnoreCase(d.getGeneratedBy())) {
+                throw ApiException.forbiddenAutonomy(("'%s' generated document %d, which %s confirmed, and may "
+                        + "not withdraw it — confirmation was a two-human act and neither party may unwind it "
+                        + "alone; a third named human must withdraw a confirmed document")
+                        .formatted(actor, docId, String.valueOf(confirmedBy)));
+            }
+            if (trimmed == null || trimmed.length() < MIN_WITHDRAW_REASON) {
+                throw ApiException.conflict(("Document %d is confirm-LOCKED (%s by %s) and will not be silently "
+                        + "withdrawn — pass a reason of at least %d characters to record why a completed "
+                        + "sign-off is being unwound")
+                        .formatted(docId, priorStatus, String.valueOf(confirmedBy), MIN_WITHDRAW_REASON));
+            }
+        }
         d.setStatus("WITHDRAWN");
+        d.setWithdrawnBy(actor);
+        d.setWithdrawnAt(Instant.now());
+        d.setWithdrawReason(trimmed);
         GeneratedDocument saved = docs.save(d);
+        // Absent facts are OMITTED, never stringified: a draft withdrawal has no confirmer and no
+        // reason, and a trail that said confirmedBy="null" would be asserting one.
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("templateKey", d.getTemplateKey());
+        meta.put("withdrawnFrom", priorStatus);
+        meta.put("unwoundSignOff", locked);
+        if (d.getGeneratedBy() != null) meta.put("generatedBy", d.getGeneratedBy());
+        if (confirmedBy != null) meta.put("confirmedBy", confirmedBy);
+        if (trimmed != null) meta.put("reason", trimmed);
         audit.human(actor, "DOCUMENT_WITHDRAWN", "GeneratedDocument", String.valueOf(docId),
-                "Withdrew " + d.getTitle(), Map.of());
+                locked
+                        ? "Withdrew %s — unwound the %s sign-off by %s".formatted(
+                                d.getTitle(), priorStatus, String.valueOf(confirmedBy))
+                        : "Withdrew draft " + d.getTitle(),
+                meta);
         return saved;
     }
 
@@ -483,14 +645,21 @@ public class DocGenService {
     /** Clause boilerplate, grounded with vars — placeholder for an LLM template engine. */
     @SuppressWarnings("unchecked")
     private String renderTemplateClause(String key, Map<String, Object> vars) {
+        // These clauses are TRUSTED HTML (system-authored markup), so every value woven into them is
+        // HTML-escaped here: the borrower is the counterparty's legal name (typed at onboarding, or prefilled
+        // from the borrower's own KYC document), and a caller may supply any variable in the generate request.
+        // Unescaped, a name such as "Acme <img src=x onerror=...>" ran as script in the print / PDF window,
+        // which is a blob page in the app's own origin and could read the signed-in user's token.
         Object amount = vars.getOrDefault("amount", 0);
-        Object ccy = vars.getOrDefault("currency", "INR");
-        Object tenor = vars.getOrDefault("tenorMonths", 0);
-        Object borrower = vars.getOrDefault("borrower", "the Borrower");
-        Object grade = vars.getOrDefault("grade", "—");
+        Object ccyRaw = vars.getOrDefault("currency", "INR");
+        Object tenorRaw = vars.getOrDefault("tenorMonths", 0);
+        String ccy = h(ccyRaw);
+        String tenor = h(tenorRaw);
+        String borrower = h(vars.getOrDefault("borrower", "the Borrower"));
+        String grade = h(vars.getOrDefault("grade", "—"));
         Object rate = vars.getOrDefault("rate", null);
         Object raroc = vars.getOrDefault("raroc", null);
-        Object jur = vars.getOrDefault("jurisdiction", "India");
+        String jur = h(vars.getOrDefault("jurisdiction", "India"));
         return switch (key.toLowerCase()) {
             case "sanction_summary" -> "Helix Bank is pleased to advise the sanction of credit facilities to " +
                     "<b>" + borrower + "</b> aggregating " + ccy + " " + fmt(amount) + ", on the terms set out below " +
@@ -498,7 +667,7 @@ public class DocGenService {
                     "This letter, once accepted, together with the executed facility documentation, constitutes the " +
                     "agreement between the Borrower and the Lender in respect of the facilities and supersedes all " +
                     "prior term sheets and indicative offers.";
-            case "approved_facilities" -> renderFacilitiesTable(vars, ccy, amount, tenor);
+            case "approved_facilities" -> renderFacilitiesTable(vars, ccyRaw, amount, tenorRaw);
             case "pricing_terms" -> (rate == null
                     ? "Pricing shall be as advised by the Lender in accordance with its schedule of charges."
                     : "Indicative all-in rate: <b>" + percent(rate) + " per annum</b>" +
@@ -646,7 +815,7 @@ public class DocGenService {
             case "governing_law" -> "This Agreement shall be governed by and construed in accordance with the laws of " +
                     jur + ", and the parties submit to the exclusive " +
                     "jurisdiction of the courts at the Lender's head office.";
-            default -> "[Clause '" + key + "' — populate from template].";
+            default -> "[Clause '" + h(key) + "' — populate from template].";
         };
     }
 
@@ -655,7 +824,7 @@ public class DocGenService {
     private String renderFacilitiesTable(Map<String, Object> vars, Object ccy, Object amount, Object tenor) {
         Object raw = vars.get("facilities");
         if (!(raw instanceof List<?> list) || list.isEmpty()) {
-            return "Facility: " + ccy + " " + fmt(amount) + " for a tenor of " + tenor + " months.";
+            return "Facility: " + h(ccy) + " " + fmt(amount) + " for a tenor of " + h(tenor) + " months.";
         }
         StringBuilder sb = new StringBuilder("<table class=\"facilities\"><thead><tr>")
                 .append("<th>Facility</th><th>Type</th><th>Amount</th><th>Tenor (months)</th><th>Indicative rate</th>")
@@ -666,8 +835,8 @@ public class DocGenService {
             Object rate = f.get("indicativeRate");
             sb.append("<tr><td>").append(escape(String.valueOf(f.get("reference"))))
                     .append("</td><td>").append(escape(String.valueOf(f.get("facilityType"))))
-                    .append("</td><td>").append(f.getOrDefault("currency", ccy)).append(" ").append(fmt(f.get("amount")))
-                    .append("</td><td>").append(f.getOrDefault("tenorMonths", tenor))
+                    .append("</td><td>").append(h(f.getOrDefault("currency", ccy))).append(" ").append(fmt(f.get("amount")))
+                    .append("</td><td>").append(h(f.getOrDefault("tenorMonths", tenor)))
                     .append("</td><td>").append(rate == null ? "—" : percent(rate))
                     .append("</td></tr>");
         }
@@ -695,9 +864,9 @@ public class DocGenService {
         StringBuilder sb = new StringBuilder("<article class=\"helix-doc\">")
                 .append("<h1>").append(escape(d.getTitle())).append("</h1>")
                 .append("<p class=\"meta\"><b>Borrower:</b> ").append(escape(String.valueOf(d.getVariables().get("borrower"))))
-                .append(" &middot; <b>Amount:</b> ").append(d.getVariables().get("currency")).append(" ")
+                .append(" &middot; <b>Amount:</b> ").append(h(d.getVariables().get("currency"))).append(" ")
                 .append(fmt(d.getVariables().get("amount")))
-                .append(" &middot; <b>Tenor:</b> ").append(d.getVariables().get("tenorMonths")).append(" months")
+                .append(" &middot; <b>Tenor:</b> ").append(h(d.getVariables().get("tenorMonths"))).append(" months")
                 .append("</p>");
         int i = 1;
         for (String key : d.getClauseOrder()) {
@@ -715,7 +884,18 @@ public class DocGenService {
                     .append(escape(String.valueOf(row.getOrDefault("source", "template"))))
                     .append("</small></p></section>");
         }
-        sb.append("<footer><small>AI-drafted document — non-binding until human-confirmed.</small></footer>");
+        // ATTRIBUTION: generation calls no model (see generate(), above): every clause body is a
+        // DOC_TEMPLATE_MASTER / TNC_MASTER text with deterministic variable substitution. The ONLY
+        // model text that can reach this body is an addClause polish that actually ran, which stamps
+        // llmDrafted on its clause row. The footer follows that observation rather than claiming
+        // "AI-drafted" into the PERSISTED html on every run — the half a client reads. The
+        // non-binding/human-confirm half is true on both branches and stays.
+        sb.append("<footer><small>")
+                .append(d.isModelAuthored()
+                        ? "Contains AI-polished clause text (advisory) — non-binding until human-confirmed."
+                        : "Assembled from the approved template — no model was called — "
+                          + "non-binding until human-confirmed.")
+                .append("</small></footer>");
         sb.append("</article>");
         return sb.toString();
     }
@@ -723,12 +903,12 @@ public class DocGenService {
     private String fmt(Object amount) {
         if (amount == null) return "0";
         try { return String.format("%,.0f", ((Number) amount).doubleValue()); }
-        catch (Exception e) { return String.valueOf(amount); }
+        catch (Exception e) { return h(amount); }   // a caller-supplied non-number is text, escaped
     }
 
     private String percent(Object rate) {
         try { return String.format("%.2f%%", ((Number) rate).doubleValue() * 100); }
-        catch (Exception e) { return String.valueOf(rate); }
+        catch (Exception e) { return h(rate); }
     }
 
     private String humanise(String key) {
@@ -738,7 +918,13 @@ public class DocGenService {
     }
 
     private String escape(String s) {
-        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;");
+    }
+
+    /** Any value woven into document HTML, as escaped text. */
+    private String h(Object v) {
+        return escape(v == null ? "" : String.valueOf(v));
     }
 
     /**

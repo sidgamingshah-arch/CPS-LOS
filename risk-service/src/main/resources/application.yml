@@ -61,7 +61,22 @@ management:
 helix:
   config-service:
     base-url: ${CONFIG_SERVICE_URL:http://localhost:8081}
+  # risk sits UPSTREAM of counterparty in the lifecycle and needed no counterparty read until the
+  # group-CONSOLIDATED projection, which resolves membership from Counterparty.groupId rather than
+  # keeping a parent field of its own. Declared here so a container deployment only has to set the
+  # env var; CounterpartyGroupClient additionally spells the fallback out in its own placeholder,
+  # because relaxed binding would NOT map a bare COUNTERPARTY_SERVICE_URL onto this key.
+  counterparty-service:
+    base-url: ${COUNTERPARTY_SERVICE_URL:http://localhost:8082}
   origination-service:
     base-url: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
   workflow-service:
     base-url: ${WORKFLOW_SERVICE_URL:http://localhost:8089}
+  # The Auto-scoring module (modules/autoscoring), called server-to-server by /model/suggest for the
+  # questions the governed AUTOSCORING_MAP maps (module step 3a). When it is unreachable, times out or
+  # refuses, each mapped question falls back to the built-in heuristic, labelled BUILT_IN (SYSTEM,
+  # modelCall=false); suggest still answers. The read timeout is long because a live model makes one
+  # call per question.
+  autoscoring:
+    base-url: ${AUTOSCORING_SERVICE_URL:http://localhost:8093}
+    read-timeout-seconds: ${AUTOSCORING_READ_TIMEOUT_SECONDS:180}

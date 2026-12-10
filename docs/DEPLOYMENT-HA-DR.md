@@ -1,0 +1,263 @@
+# Deployment on PostgreSQL — high availability and disaster recovery (G1)
+
+Roadmap item G1 (`docs/PRODUCT-ROADMAP.md`, Theme G). SQLite stays the default store for development, tests and the
+demo; this document is the PostgreSQL profile a bank runs in production, and how it meets **99.9 % availability,
+RPO ≤ 15 min and RTO ≤ 4 h**. Everything here is proved by `scripts/e2e_postgres_profile.py` against a private
+PostgreSQL 16 cluster (section numbers in brackets).
+
+## 1. Targets and how the design meets them
+
+| Target | Meaning | How |
+|---|---|---|
+| 99.9 % availability | ≤ 8 h 46 min unplanned downtime a year | a streaming hot standby promoted in minutes (§6); every service reconnects through a multi-host URL with no restart; two or more instances of every service except the ones listed in §8 |
+| RPO ≤ 15 min | at most 15 minutes of committed work lost in a disaster | streaming replication (seconds behind, 0 with a synchronous standby) for the loss of a node; WAL archived at least every 60 s (`archive_timeout`) for the loss of the cluster; base backups daily |
+| RTO ≤ 4 h | service restored within 4 hours | node loss: promote the standby (measured in seconds in the drill [9]); cluster loss: restore the last base backup and replay the archive to a point in time [9] — bounded by the restore of one base backup |
+
+## 2. The profile
+
+`HELIX_DB=postgres` (helix-common `DatabaseProfileEnvironmentPostProcessor`) activates the Spring profile `postgres` in
+every data service. Unset or `sqlite` changes nothing; **any other value refuses to start** [8] — a node must never
+fall back to a local SQLite file while it believes it writes to the cluster.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HELIX_DB` | (unset = SQLite) | `postgres` selects this profile |
+| `HELIX_DB_URL` | `jdbc:postgresql://localhost:5432/helix?targetServerType=primary` | multi-host for failover: `jdbc:postgresql://pg-a:5432,pg-b:5432/helix?targetServerType=primary` |
+| `HELIX_DB_USER` / `HELIX_DB_PASSWORD` | `helix` / empty | from the secret store — never committed |
+| `HELIX_DB_SCHEMA` | the service's short name | the schema this service owns |
+| `HELIX_DB_POOL_SIZE` | **10** (governed default) | Hikari maximum per instance; SQLite stays 1 |
+| `HELIX_DB_KEYED_LOCK_TIMEOUT_MS` | 30000 | bound on a check-then-act lock wait; past it the request is 409 `BUSY`, nothing written |
+
+The shared settings live in helix-common `helix-db-postgres.yml` (imported by each service's
+`application-postgres.yml`, which names only its schema): the PostgreSQL driver, `HelixPostgreSQLDialect`,
+`db/migration-postgres`, `baseline-on-migrate: false`, fail-fast connection settings (`connectTimeout` 5 s,
+`socketTimeout` 120 s, TCP keep-alive, Hikari `keepalive-time`, `initialization-fail-timeout`).
+
+**One database, one schema per service.** The nine services share one database `helix` and each owns one schema:
+`config`, `counterparty`, `origination`, `risk`, `decision`, `portfolio`, `copilot`, **`limits`** (LIMIT is a reserved
+word in PostgreSQL) and `workflow`. Each service's Flyway history lives in its schema, its pool's `search_path` is its
+schema, and no service reads another's tables [1]. Why not a database per service: replication, PITR, failover and
+backups are per CLUSTER anyway, so one database costs no isolation that matters and saves nine connection targets,
+nine sets of grants and nine restore procedures; per-service ownership is kept by the schema and, in production, a
+role per service with rights on its own schema only (`GRANT USAGE, CREATE ON SCHEMA risk TO risk_svc` — the reference
+compose uses one role). The database is created with the **C collation** so strings sort in byte order, as SQLite
+sorts them.
+
+## 3. Two Flyway lines in parity
+
+Each data service carries `db/migration` (SQLite) and `db/migration-postgres` (PostgreSQL).
+
+* The PostgreSQL line STARTS with one generated baseline, `V<b>__postgres_baseline.sql`, where `b` is the SQLite line's
+  highest version when it was cut: the END SHAPE of SQLite V1..b. The SQLite-only table rebuilds need no PostgreSQL
+  counterpart — PostgreSQL starts at the shape they arrive at. `scripts/pg_twin_baseline.py` renders it by applying the
+  SQLite line to a scratch database and translating `sqlite_master`; it is never hand-edited and never regenerated over
+  a different `b`.
+* **Every later migration is a pair**: the same version and description on both lines, each in its store's dialect,
+  strictly above the service's highest (the numbering rule in `CLAUDE.md` applies to the pair).
+* Three checks keep the lines in parity: `scripts/check_migration_parity.py` (static: a SQLite migration above `b`
+  with no twin, a twin with no SQLite migration, or a baseline that no longer equals a fresh render of SQLite V1..b,
+  fails) [0]; `MigrationParity` inside every service before Flyway runs (on the postgres profile a one-line-only
+  migration REFUSES to boot, naming it, nothing migrated [7]; on SQLite it is reported) and
+  `GET /api/schema/database`; and the live **schema-equivalence check** [2], table by table (tables, columns, type
+  families, NOT NULL, defaults, primary / unique keys, index names) and **entity by entity** (every column each entity
+  maps, from `GET /api/schema/entity-columns`, present on both stores in the family it is read as), with
+  `SchemaSelfCheck` probing every entity on PostgreSQL [1].
+
+Translation (SQLite → PostgreSQL), chosen so PostgreSQL behaves like SQLite:
+
+| SQLite | PostgreSQL | Why |
+|---|---|---|
+| `id integer` primary key | `bigint GENERATED BY DEFAULT AS IDENTITY` | explicit ids still insert (copy / rebuild keep ids) |
+| `integer` / `bigint` | `bigint` | SQLite INTEGER is 64-bit |
+| `float` | `double precision` | |
+| `varchar(n)` / `clob` | `text` | SQLite never enforced a length — `varchar(n)` would refuse rows SQLite stores |
+| `numeric(p,s)` | `numeric` | SQLite never rounded to a scale |
+| `timestamp` | `timestamptz` | every mapped timestamp is an `Instant` |
+| `boolean` default 0/1 | `boolean` default false/true | |
+| `blob` | `bytea` | |
+| index | same name, columns `NULLS FIRST` | SQLite sorts NULL smallest; the dialect renders that order and the index serves it |
+
+`HelixPostgreSQLDialect` closes the two behavioural gaps: `@Lob` strings bind as text (not PgJDBC large objects), and
+an `ORDER BY` with no explicit precedence sorts NULL first ascending / last descending, as SQLite does — otherwise every
+"latest X" read (`findFirstBy…OrderBy…Desc`) over a nullable column would return the NULL row. No native SQL exists in
+the services; the one catalogue read (`IngestionGuaranteeCheck`) reads `pg_catalog` on PostgreSQL. No column or table
+name is a PostgreSQL reserved word (checked when the baseline was cut).
+
+**How to add a migration**: `ls` both lines; take a version strictly above the highest; write the SQLite file and its
+PostgreSQL twin with the same name; run `python3 scripts/check_migration_parity.py`; a change to an existing table is
+verified over populated rows on SQLite (`e2e_flyway_migration` / `e2e_rebuild_migration` shapes) — the PostgreSQL line
+is never rebuilt (`ALTER TABLE … ALTER COLUMN` exists there).
+
+## 4. Concurrency: what SQLite's single writer used to guarantee
+
+With Hikari pool 1, one write transaction at a time was each service's write mutex, so every "read, check, write"
+inside a transaction was serial. With a pool of 10 (and two instances) those sections run at once. Two primitives in
+helix-common `com.helix.common.db` put the serialisation into the DATABASE, both **no-ops on SQLite** (byte-identical
+SQLite behaviour):
+
+* `KeyedLock.lock(namespace, key)` — `pg_advisory_xact_lock`, first statement of the transaction: a second
+  transaction on the same key waits until the first commits, then reads what it wrote — the losing request gets the
+  same answer it got on SQLite (a replay, a 409 naming the winner), across every instance. Bounded (409 `BUSY`).
+* `ClusterLock` — the in-JVM fair lock the platform used (`routeLock`, the sweeps' `synchronized`) PLUS, on
+  PostgreSQL, a session advisory lock on a held connection: a second instance waits too; if the holder dies its
+  connection drops and the lock goes with it (a lease that expires with its holder). `runIfFree` is the scheduler form.
+
+PostgreSQL's own refusals of a loser (unique violation 23505, serialization 40001, deadlock 40P01, lock wait 55P03)
+answer **409**, never 500 (`GlobalExceptionHandler`, matched on SQLSTATE only, so SQLite answers as before).
+
+| Invariant | Code | Guarantee on PostgreSQL | Proved [5] |
+|---|---|---|---|
+| a delivery is applied once per (source, idempotency key); a replay answers as a duplicate | `IngestionGuard` (every connector) | `KeyedLock` in `priorIngestion` + the existing `uq_ingest_source_key` | 20 parallel ingests: 1 row, 1 set of hits, 19 replays |
+| one PENDING ownership transfer per counterparty; `rmId` moves only on an ACCEPTED one | `RelationshipService` | `KeyedLock` on request / decide / book reassign / batch decide + partial unique `uq_ownership_one_pending` (both lines); a superseded transfer is flushed before its replacement is inserted | 20 parallel claims: 1 PENDING, 19 × 409 naming it; direct duplicate insert refused [6] |
+| one export batch per feed and as-of day | `ExportService` (8 feeds) | `KeyedLock` on the key + `uq_export_idem` (declared, now physical) | 20 ERM + 10 RATING exports: one batch each |
+| a notification once per (event, subject, dedupe) | `NotificationService` | `KeyedLock` + `uq_notify_idem` (declared, now physical) | 10 parallel enqueues: 1 row; direct duplicate refused [6] |
+| a CRM write-back once per case and day; a syndication feed once per deal and day | `CrmWriteBackService`, `SyndicationService` | `KeyedLock` + `uq_crm_idem` / `uq_syndfeed_idem` | — |
+| an outbox row is claimed and marked once | decision / origination `LifecycleOutbox` | per-row and per-act `KeyedLock`; the sweep under `ClusterLock` | sweep waits for an outside holder |
+| routes and decides never interleave | `DecisionService.routeLock` | `ClusterLock` `decision.credit-route` (was in-JVM only — safe for one instance, not two) | 10 routes over TWO instances: 10 decisions, no ROUTING_MOVED; a route waits for an outside holder |
+| utilisation never exceeds the line; outstanding = ledger; a transaction ref books once; country limit outstanding; a tree is built once | `UtilisationService`, `LimitService`, `EodService`, `CountryAndFiService` | `KeyedLock` `limit-ledger` on every ledger / tree / EOD / country / FI write — the same serial order as SQLite (per-obligor parallelism is a later optimisation) | 20 parallel 1/10-of-headroom draws: exactly 10 confirmed, outstanding = ledger; 10 replays of one ref: 1 booking |
+| version lines (`max + 1`) and one ACTIVE version per line | rule packs (draft, import, sign-off, preview ack), master records (submit, approve, reject), credit proposals, CPT, document versions, IM (`imRef`), escrow budget lines, AI CAM narrative versions | `KeyedLock` per line; `idx_im_ref`, `ux_docver_chain_version` | 10 parallel submits: versions 1..10 |
+| one workflow instance, one exposure per deal | `WorkflowEngine.materialiseWith`, `PortfolioService.register` | `KeyedLock` per deal (the unique `application_reference` existed — the lock makes the loser read the winner, 200 not 409) | 10 + 10 parallel: one row each |
+| CAD complete / limit release once per case | `CadService` | `KeyedLock` per case before the in-transaction re-check | — |
+| a reference names one record | `References` (random), artifact / escrow / GCF / execution / perfection / annexure / query refs | random 6-8 characters; the declared uniques made physical (G1 indexes); counterparty / deal references were unique already | — |
+| one limit per country / country × department | `CountryAndFiService` upsert | ledger lock + `idx_country` / `idx_dept` | — |
+| seeders insert once | config seeders, counterparty backfill | `StartupSerialiser`: the runners of a service run on one instance at a time | two config instances booted at once seed once [9] |
+| one CURRENT external-data record per (counterparty, domain); a provider answer lands once | D3 `ExternalDataHub` (counterparty), `FinancialDataService` (origination) | `KeyedLock` on (counterparty, domain) before the supersede-then-insert, + the ingest key lock | — |
+| a decision-memory entry is upserted by its key | F2 `DecisionMemoryIndexer` | `KeyedLock` per entry key (`idx_dm_entry_key` was unique already: the loser waits instead of a 409) | — |
+| a value-chain lead is proposed once per (source, relation, name) | F4 `OpportunityService` | the duplicate check repeated inside the write transaction under a per-source `KeyedLock` (it ran before the transaction: a race on SQLite too, now closed on both) | — |
+| a conditional sign-off / acceptance | `markAccepted`, `markSignedOff` | already atomic (`UPDATE … WHERE … IS NULL`): safe as is | — |
+| the audit append | `AuditService` | insert-only, identity ids, no chain: safe as is | — |
+
+The G1 indexes are migrations `V<major>.100` (decision `V99.8.100`) `g1_concurrency_guarantees` on BOTH lines — the
+`.100` slot sorts above every `.99` / `.9x` of the same line, so a later migration of those services takes `.101` or
+the next major. On a SQLite
+database that already holds a duplicate, the surplus rows are KEPT: a key is suffixed `#G1DUP<id>`, a surplus PENDING
+transfer is SUPERSEDED by `system.g1-migration`, each recorded in `g1_unique_quarantine` — proved over a populated V1
+database [8].
+
+**The human gates (closed 2026-12-07).** Every human gate that reads a PENDING record and writes its decision now
+takes `KeyedLock` on the record as the first statement of its write transaction and re-reads the status under it, so a
+second eligible person deciding the same record in the same instant waits, then gets the same refusal a sequential
+second decision gets today. On SQLite the lock is a no-op and nothing changes:
+
+| Gate | Where | Lock |
+|---|---|---|
+| CAD deviation / waiver L1 + L2 | `CadService.decideDeviation` | `cad-deviation` (a concurrent second L1 approver becomes the L2 approver, as sequentially; L1 = L2 is still 403) |
+| CAD doc verification accept / reject | `CadDocAiService.decide` | `cad-doc-verification` |
+| covenant action approve / reject | `CovenantWorkflowService.decide` | `covenant-action` |
+| MER submit / verify / waive | `MerService` | `mer-item` |
+| document confirm-lock, withdraw, add / remove / edit clause | `DocGenService` | `generated-document` (a clause edit never lands on a document confirmed meanwhile) |
+| commentary review / edit | `CommentaryService` | `proposal-commentary` |
+| collections transitions; one OPEN case per facility | `CollectionsService` | `collections-case`; `collections-facility` before the existing-case read |
+| noting submit / approve / CAD-authorise / reject / reverse / withdraw | `NotingService` | `noting` |
+| monitoring-artifact transitions | portfolio `MonitoringArtifactService` | `monitoring-artifact` |
+| CAP close | portfolio `CorrectiveActionService.close` | `cap-close` |
+| concession (pricing exception) L1 / L2 | risk `PricingExceptionService.decide` | `pricing-exception-decision` |
+| rating confirm | risk `RiskService.confirmRating` | `rating-confirm` (per deal) |
+| F3 company-narrative review | `CompanyIntelService.review` | `company-intel-narrative` |
+| F4 value-chain lead decision, conversion, opportunity action | `OpportunityService` | `value-chain-lead-decision`, `opportunity-action`, `opportunity` |
+| FX proposal approve / reject | limit `FxService` | `fx-proposal`, then the table lock `fx-table` |
+
+`e2e_postgres_profile` races two committee approvers on one PENDING concession (one 200, one 409, one decision event).
+Still open: a rating confirm has no "already confirmed" refusal even sequentially, so the lock only orders two
+confirms (owner decision §9).
+
+**D3's per-provider call quota is strict (closed 2026-12-07).** The hub RESERVES the call: one short transaction takes
+`KeyedLock("external-data-quota", provider|period)`, counts the metered and IN_FLIGHT calls plus the granted overrides,
+and writes either the existing QUOTA_EXHAUSTED refusal or this call's row as `IN_FLIGHT`; the provider is called outside
+any transaction and the same row takes the outcome (an outcome that was never metered gives its slot back).
+`e2e_connector_hub` §5b fires 8 concurrent calls at a quota of 3: exactly 3 reach the provider. A JVM dying mid-call
+leaves its IN_FLIGHT row counting until the period rolls over (under-use, never overshoot).
+
+## 5. Topology
+
+```
+            ┌──────────── gateway (2+, stateless) ────────────┐
+            │                                                  │
+   service instances (2+ each, stateless except §8)   built-in modules (own stores, §8)
+            │  multi-host JDBC: pg-a,pg-b ?targetServerType=primary
+   ┌────────┴────────┐  streaming (async, or sync for RPO 0)  ┌──────────────┐
+   │ PostgreSQL      │ ─────────────────────────────────────▶ │ hot standby  │
+   │ primary         │  WAL archive (≤ 60 s) ─▶ object store  │ (promotable) │
+   └─────────────────┘  base backup (daily)  ─▶ object store  └──────────────┘
+```
+
+`docker-compose.postgres.yml` (an override of `docker-compose.yml`) is the reference: `pg-primary` (WAL archiving,
+`docker/postgres/postgresql.conf`), `pg-replica` (pg_basebackup -R, hot standby), health checks gating the services
+on the primary, and every service on the multi-host URL. Production runs the same settings on a managed PostgreSQL /
+Patroni cluster (automatic failover, fencing), with pgBackRest or WAL-G shipping WAL and backups to object storage.
+`scripts/run-all.sh` stays on SQLite; `HELIX_DB=postgres HELIX_DB_URL=… bash scripts/run-all.sh` runs the local stack
+on a cluster you provide (it starts no database).
+
+Health: `/actuator/health` includes the datasource (`db` UP/DOWN); `GET /api/schema/database` names the store, schema,
+Flyway line, pool and parity; `GET /api/schema/health` is the entity probe.
+
+## 6. Runbooks
+
+**Backups.** Daily base backup (`pg_basebackup -D <dir> -X stream -c fast`, or pgBackRest `backup --type=full`, plus
+incrementals); WAL archived continuously (`archive_mode=on`, `archive_timeout=60`). Keep 35 days of base backups and
+the WAL between them; test a restore monthly (below). The archive must be on different storage from the cluster.
+
+**Point-in-time restore** (cluster lost, or a bad write to undo) — proved in the drill [9]:
+1. Stop the services (or point them at nothing): a restore is a new timeline.
+2. Restore the newest base backup taken BEFORE the target time into an empty data directory.
+3. In its `postgresql.conf`: `restore_command = 'cp /archive/%f %p'` (or the backup tool's), `recovery_target_time =
+   '<UTC timestamp>'`, `recovery_target_action = 'promote'`; create an empty `recovery.signal`.
+4. Start it; PostgreSQL replays the archive to the target and promotes. Verify (`select pg_is_in_recovery()` false,
+   the last expected rows present, the next absent).
+5. Point `HELIX_DB_URL` at it (or move the DNS name) and start the services; Flyway validates each schema's history.
+6. Re-create the standby from the restored node (pg_basebackup -R).
+
+**Failover drill** (node lost) — proved [9]: the primary crashes; `pg_ctl promote -D <standby data>` (Patroni does
+this itself); every service's pool evicts its dead connections and the multi-host URL connects to the node that now
+accepts writes — no restart, no config change; committed, replicated writes are all present. Then turn the old
+primary into a standby of the new one with `pg_rewind` (`wal_log_hints=on` is set for it) or a fresh pg_basebackup.
+Run the drill quarterly; record the time from crash to the first successful write (the drill measures it).
+
+**Replica lag** — `select now() - pg_last_xact_replay_timestamp()` on the standby; alert above 60 s.
+
+## 7. Scheduled jobs and multiple instances
+
+| Job | Service | Interval | Two instances? |
+|---|---|---|---|
+| lifecycle-outbox retry sweep | decision | 30 s (`helix.decision.lifecycle-outbox.sweep-interval-ms`) | SAFE: `ClusterLock` `decision.lifecycle-outbox.sweep` (one sweeps; the other waits, then finds nothing due); each row claimed / marked under a per-row lock |
+| lifecycle-outbox retry sweep | origination | 30 s | SAFE: as above (`origination.lifecycle-outbox.sweep`) |
+| notification sweep (scheduled dispatch, reminders, scheduled query release) | every service | 60 s (`helix.notify.sweep-interval-ms`) | SAFE: `ClusterLock.runIfFree` `<service>.notification-sweep` — one instance per tick, the other skips it |
+| SLA sweep | workflow | cron `0 */5 * * * *` | SAFE: `runIfFree` `workflow.sla-sweep` |
+| auto-movement sweep | workflow | cron `0 */5 * * * *` | SAFE: `runIfFree` `workflow.auto-movement-sweep` |
+| RATING_PD_MAP coverage scan | risk | once at startup | SAFE: read-only; each instance reports its own scan |
+| PD calibration / DoA matrix health | config | once at startup | SAFE: read-only warnings |
+| seeders and backfills | config, counterparty | at startup | SAFE: `StartupSerialiser` (`<service>.startup`) |
+| EOD batch, escalation sweeps, CRILC, exports | limit, decision, portfolio | on demand (API) | SAFE: idempotent per day under the ledger / export keys |
+
+## 8. What is NOT HA yet
+
+* ~~limit-service's FX table is in JVM memory~~ — **persisted (2026-12-07, limit V2.102 on both lines)**: `fx_rates`
+  (one row per currency with its provenance), `fx_rate_proposals` (the maker-checker moves), `fx_day_anchors`. Every
+  read queries the table (no cache); the seed is written only into an empty table, under `StartupSerialiser`; approve /
+  reject lock the proposal and the table. `e2e_fx_persistence` restarts limit-service over its data. Between the web
+  server starting and the seed running on a FIRST boot, a rate read returns the 1.0 default: put the health check
+  behind the FX read (as the suite does) before routing traffic to a brand-new database.
+* **Caches are per instance** (ACTOR_ROLE directory, AI governance, LLM config / egress, nomenclature, field policy,
+  facility types, pinned PD packs). An `…/cache/invalidate` call reaches one instance; the others refresh on their TTL.
+  Call every instance's invalidate after a governed change, or accept the TTL.
+* **Documents on the filesystem store** (`HELIX_DATA_DIR`) are per instance: run more than one instance only with the
+  S3 store (`helix.dms.store=s3`) or a shared volume. The recorded-provider cassette directory is test-only.
+* **The built-in modules** (FinExtract, AI CAM and its services, Auto-scoring) keep their own SQLite stores
+  (SQLAlchemy URLs); each owning service falls back to its labelled built-in path while one is down. Not covered by G1.
+* **Lock granularity**: the limit ledger is one serial lock (SQLite's throughput, not more); ownership transfers and
+  rule-pack / master-record writes are one lock each per service. Correct, and enough for human-rate acts.
+* **Fairness across instances**: `ClusterLock` is fair within a JVM; across instances the database grants the waiter
+  that polls first (bounded waits keep it live).
+* **The residual human gates** listed at the end of §4.
+* **Moving an existing SQLite deployment** to PostgreSQL needs a data copy (table by table, ids kept, identity
+  sequences reset with `setval(pg_get_serial_sequence(…), max(id))`); no tool for it is built.
+
+## 9. Owner decisions
+
+1. Synchronous replication (RPO 0 against the loss of the primary host, slower commits, a second standby so a standby
+   outage does not block writes) or asynchronous (RPO = seconds) — the reference config is asynchronous.
+2. ~~Persist limit-service's FX table~~ — done 2026-12-07 (§8).
+3. ~~Guard the residual human gates of §4~~ — done 2026-12-07 (§4). Remaining: should a second confirm of an
+   already-confirmed rating be refused (409) rather than recorded? Today it is recorded, sequentially and concurrently.
+4. A SQLite → PostgreSQL data-copy tool for existing deployments, or "PostgreSQL from day one" only.
+5. A role per service in production (schema-scoped grants) versus the single application role of the reference.

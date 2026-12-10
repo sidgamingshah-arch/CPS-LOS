@@ -111,9 +111,14 @@ public class PortfolioController {
         return drawingPower.history(reference, facilityRef);
     }
 
+    /**
+     * The book summary. {@code reportingCurrency} (optional, ISO code; default
+     * {@code helix.portfolio.reporting-currency}) is the currency a mixed-currency book's single figures are
+     * converted into at limit-service's governed FX; the response names it and its basis.
+     */
     @GetMapping("/summary")
-    public PortfolioSummary summary() {
-        return portfolio.summary();
+    public PortfolioSummary summary(@RequestParam(required = false) String reportingCurrency) {
+        return portfolio.summary(reportingCurrency);
     }
 
     @GetMapping("/concentration")
@@ -148,8 +153,8 @@ public class PortfolioController {
     }
 
     @GetMapping("/stress")
-    public StressResult stress() {
-        return portfolio.stress();
+    public StressResult stress(@RequestParam(required = false) String reportingCurrency) {
+        return portfolio.stress(reportingCurrency);
     }
 
     // ---- EWS ----

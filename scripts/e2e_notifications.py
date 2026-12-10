@@ -94,7 +94,7 @@ def deal(suffix, amount=400_000_000, register_dpd=None):
         period("FY2024", 5e9, 3.0e9, 0.8e9, 0.12e9, 6e9, 2.6e9, 0.7e9, 1.4e9, 0.45e9, 1.1e9, 3.0e9, 0.9e9),
         period("FY2023", 4.5e9, 2.8e9, 0.78e9, 0.13e9, 5.6e9, 2.4e9, 0.6e9, 1.4e9, 0.5e9, 1.15e9, 2.7e9, 0.8e9),
     ]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops")
@@ -145,8 +145,13 @@ call("POST", f"/decision/api/decisions/{ref}/covenants",
      {"covenantType": "FINANCIAL_MAINTENANCE", "metric": "NET_LEVERAGE", "operator": "<=", "threshold": 0.01,
       "testFrequency": "QUARTERLY", "source": "borrower_management_accounts", "curePeriodDays": 30,
       "breachSeverity": "MAJOR", "onBreach": ["raise_EWS", "notify_RM"]}, actor="analyst.user")
+# run-due tests only a period that is DUE (currentDueDate <= today; REVIEW-ASSESSMENT (i)#15), so the
+# breach schedule starts 120 days back: its first quarterly period fell due ~a month ago. The DSCR
+# schedule from section 1 (started today, first due in 3 months) is correctly NOT tested here.
+_BREACH_START = TODAY - datetime.timedelta(days=120)
 call("POST", "/decision/api/covenants/tracking/init",
-     {"applicationRef": ref, "startDate": TODAY.isoformat(), "endDate": (TODAY.replace(year=TODAY.year + 3)).isoformat()},
+     {"applicationRef": ref, "startDate": _BREACH_START.isoformat(),
+      "endDate": (TODAY.replace(year=TODAY.year + 3)).isoformat()},
      actor="analyst.user")
 st, run = call("POST", f"/decision/api/covenants/tracking/{ref}/run-due", actor="portfolio.manager")
 run = must(st, run, "run-due")

@@ -5,6 +5,7 @@ import com.helix.common.money.Money;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.client.LimitClient;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.DealEnvelopeDto;
@@ -29,12 +30,20 @@ import java.util.Set;
  *
  * <ul>
  *   <li><b>Routing</b> — required authority computed by {@link DoaRouter} on the
- *       POST-amendment total application exposure × the current rating grade. A
- *       bigger book needs a bigger signature; regime thresholds stay in the
- *       DOA_MATRIX rule pack, never in code.</li>
+ *       POST-amendment deal total × the current rating grade, by the same
+ *       {@link DoaExposure} the credit decision routes on (every facility of record
+ *       FX-converted into the DOA_MATRIX's currency). A bigger book needs a bigger
+ *       signature; regime thresholds stay in the DOA_MATRIX rule pack, never in code.</li>
+ *   <li><b>FX pin</b> — when the post-amendment total converts any facility, the FX snapshot it was
+ *       converted at is PINNED by the same {@link RoutingFxPin} the credit decision uses and recorded on the
+ *       amendment ({@code fxSnapshot}): limit-service's snapshot version and each leg's governed rate. A leg
+ *       whose rate is not SEED or an authorised write is 409 {@code FX_RATE_UNGOVERNED}; a table that moved
+ *       between the quote and the pin is 409 {@code FX_MOVED_DURING_ROUTING}; nothing is saved either way.</li>
  *   <li><b>Approval</b> — the approver must hold a role whose
  *       {@link Authorities#rank} is at least the required authority's rank
- *       (RBAC), and differ from the proposer (SoD).</li>
+ *       (RBAC), and differ from the proposer (SoD). A committee-class amendment
+ *       (CREDIT_COMMITTEE / BOARD_COMMITTEE) is refused 409: it needs a committee,
+ *       and amendments have no committee gate yet (P0-3b).</li>
  *   <li><b>Application</b> — on approval, origination's facility of record and the
  *       limit tree are updated with ABSOLUTE target values; both applies are
  *       retry-safe, so a partial failure leaves the amendment PROPOSED and the
@@ -51,10 +60,20 @@ public class FacilityAmendmentService {
     private final LimitClient limits;
     private final ActorDirectory roles;
     private final AuditService audit;
+    /** The same exposure computation the credit decision routes on (matrix currency, facilities of record, FX). */
+    private final DoaExposure exposures;
+    /** The same FX snapshot pin the credit decision's routing records (governed source, snapshot version). */
+    private final RoutingFxPin fxPin;
+    /** The exposure-norm escalation (B4) an amount increase is routed through. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private ExposureNormEscalation normEscalation;
 
     public FacilityAmendmentService(FacilityAmendmentRepository repo, DisbursementRepository disbursements,
                                     DoaRouter doaRouter, UpstreamClient upstream, LimitClient limits,
-                                    ActorDirectory roles, AuditService audit) {
+                                    ActorDirectory roles, AuditService audit, DoaExposure exposures,
+                                    RoutingFxPin fxPin) {
+        this.exposures = exposures;
+        this.fxPin = fxPin;
         this.repo = repo;
         this.disbursements = disbursements;
         this.doaRouter = doaRouter;
@@ -127,15 +146,57 @@ public class FacilityAmendmentService {
             }
         }
 
-        // Route on the POST-amendment total application exposure × current grade.
-        double routedExposure = 0;
-        for (FacilityViewDto f : env.facilities()) {
-            routedExposure += facilityRef.equals(f.reference()) && amountChange ? newAmount : f.amount();
-        }
+        // Route on the POST-amendment deal total × current grade — computed by the SAME DoaExposure the
+        // credit decision routes on: every facility of record at its current amount (this one at its
+        // proposed amount), each converted at limit-service FX into the currency the DOA_MATRIX's
+        // thresholds are in. The amounts used to be summed raw across currencies (USD 2M counted as
+        // INR 2M), so an amendment of a multi-currency deal routed on a lower total — and a lower tier —
+        // than the deal's own credit decision. The matrix is read STRICTLY (409 no governed pack / 502
+        // outage), as for the credit decision: an amendment writes the facility of record and the limit tree.
+        RulePackDto doaPack = upstream.doaMatrixStrict(env.jurisdiction());
+        DoaExposure.MatrixCurrency mc = exposures.matrixCurrency(doaPack, env.jurisdiction());
+        DoaExposure.Fx fx = exposures.fx(applicationReference);
+        DoaExposure.DealTotal postAmendment = exposures.dealTotal(applicationReference, env,
+                // only read when the deal has no facilities, where origination's total is a plain 0 —
+                // FX_UNAVAILABLE (null) needs foreign facilities, which dealTotal converts itself.
+                env.totalProposedAmount() == null ? 0.0 : env.totalProposedAmount(), env.currency(), mc.currency(),
+                amountChange ? Map.of(facilityRef, newAmount) : Map.of(), fx);
+        double routedExposure = postAmendment.amount();
+        // THE FX SNAPSHOT OF RECORD, as the credit decision pins it: which limit-service table version, and
+        // which governed rate per leg, converted the post-amendment total — refused (409 FX_RATE_UNGOVERNED)
+        // on a rate that is not SEED or an authorised write, and (409 FX_MOVED_DURING_ROUTING) on a table
+        // that moved between the quote above and this pin. Read BEFORE anything is saved, and only when FX
+        // was actually used: a single-currency amendment records no snapshot (NULL), exactly as before.
+        Set<String> fxLegs = new java.util.TreeSet<>();
+        collectFxLegs(postAmendment.facilities(), mc.currency(), fxLegs);
+        Map<String, Object> fxSnapshot = fx.used() && !fxLegs.isEmpty()
+                ? fxPin.pin("the amendment of " + facilityRef + " on " + applicationReference, fxLegs, mc.currency(),
+                        postAmendment.facilities())
+                : null;
         RiskSummaryDto risk = upstream.riskSummaryOrNull(applicationReference);
         String grade = risk == null || risk.rating() == null ? null : risk.rating().finalGrade();
-        RulePackDto doaPack = upstream.doaMatrix(env.jurisdiction());
-        DoaRouter.Routing routing = doaRouter.route(routedExposure, grade, false, doaPack);
+        DoaRouter.Routing base = doaRouter.route(routedExposure, grade, false, doaPack);
+        // THE EXPOSURE NORMS (B4) on the POST-amendment facilities, as the credit decision's routing evaluates them:
+        // an INCREASE is evaluated by limit-service (strict — unreachable 502, refused 409, nothing proposed) and a
+        // breach lifts the required authority to the one the norm names. A decrease or a tenor change adds no
+        // exposure, so it is not evaluated (exposureNorms NULL) and routes exactly as before.
+        boolean increase = amountChange && newAmount > facility.amount();
+        Map<String, Object> normsRecord = null;
+        List<String> normsBreached = List.of();
+        if (increase) {
+            String what = "cannot propose the amendment of " + facilityRef + " on " + applicationReference;
+            String counterpartyRef = upstream.applicationStrict(applicationReference).counterpartyRef();
+            Map<String, Object> section = normEscalation.evaluate(what, applicationReference, counterpartyRef,
+                    env.jurisdiction(), postAmendment.facilities(), env, List.of(), mc.currency());
+            normEscalation.requireSameFx(what, fxSnapshot, section);
+            ExposureNormEscalation.Outcome norms = normEscalation.apply(base, section, doaPack);
+            base = norms.routing();
+            normsRecord = norms.section();
+            normsBreached = norms.breached();
+        }
+        // The committee-class invariant applies here too: a CREDIT_COMMITTEE / BOARD_COMMITTEE amendment
+        // is a committee act (approve() refuses a single signature on it — see there).
+        DoaRouter.Routing routing = doaRouter.enforceCommitteeClass(base, doaPack.payload());
 
         String type = amountChange && tenorChange ? "MIXED"
                 : tenorChange ? "TENOR_EXTENSION"
@@ -150,22 +211,41 @@ public class FacilityAmendmentService {
         a.setCurrentTenorMonths(facility.tenorMonths());
         a.setProposedTenorMonths(tenorChange ? newTenorMonths : null);
         a.setRoutedExposure(Money.of(routedExposure));
+        a.setFxSnapshot(fxSnapshot);
+        a.setExposureNorms(normsRecord);
         a.setCurrency(facility.currency() == null ? "INR" : facility.currency().toUpperCase());
         a.setReason(reason);
         a.setRequiredAuthority(routing.requiredAuthority());
         a.setRuleApplied(routing.ruleApplied());
         a.setProposedBy(actor);
         FacilityAmendment saved = repo.save(a);
+        Map<String, Object> detail = new java.util.LinkedHashMap<>();
+        detail.put("facilityRef", facilityRef);
+        detail.put("type", type);
+        detail.put("requiredAuthority", routing.requiredAuthority());
+        detail.put("committeeClass", routing.committee());
+        detail.put("quorumRequired", routing.committee() ? routing.quorum() : 1);
+        detail.put("routedExposure", routedExposure);
+        detail.put("matrixCurrency", mc.currency());
+        detail.put("matrixCurrencySource", mc.source());
+        detail.put("fxSource", fx.used() ? DoaExposure.FX_SOURCE : null);
+        if (fxSnapshot != null) detail.put("fxSnapshot", fxSnapshot);
+        detail.put("facilities", postAmendment.facilities());
+        detail.put("doaPackCode", doaPack.code());
+        detail.put("doaPackVersion", doaPack.version());
+        detail.put("exposureNormsEvaluated", normsRecord != null);
+        detail.put("exposureNormsBreached", normsBreached);
+        if (normsRecord != null) detail.put("exposureNormEscalation", normsRecord.get("escalation"));
         audit.human(actor, "FACILITY_AMENDMENT_PROPOSED", "FacilityAmendment", String.valueOf(saved.getId()),
-                "%s on %s: amount %.2f -> %s, tenor %d -> %s; routed to %s on %.2f".formatted(
+                "%s on %s: amount %.2f -> %s, tenor %d -> %s; routed to %s on %.2f %s (post-amendment deal total)%s"
+                        .formatted(
                         type, facilityRef, facility.amount(),
                         amountChange ? "%.2f".formatted(newAmount) : "unchanged",
                         facility.tenorMonths(),
                         tenorChange ? String.valueOf(newTenorMonths) : "unchanged",
-                        routing.requiredAuthority(), routedExposure),
-                Map.of("facilityRef", facilityRef, "type", type,
-                        "requiredAuthority", routing.requiredAuthority(),
-                        "routedExposure", routedExposure));
+                        routing.requiredAuthority(), routedExposure, mc.currency(),
+                        routing.committee() ? " — COMMITTEE-CLASS: no single signature can approve it" : ""),
+                detail);
         return saved;
     }
 
@@ -182,7 +262,20 @@ public class FacilityAmendmentService {
                     "Amendment approver must be a named human different from the proposer ("
                     + a.getProposedBy() + ")");
         }
-        requireAuthorityRank(actor, a.getRequiredAuthority());
+        // COMMITTEE-CLASS AMENDMENTS ARE NOT SINGLE-SIGNATURE ACTS. approve() is single-actor, and it writes
+        // the facility of record and the limit tree — so a CREDIT_COMMITTEE / BOARD_COMMITTEE amendment
+        // approved here was a committee-class tier reaching ONE signature (a 900M increase approved by 'cro'
+        // alone). Credit decisions convene the workflow engine's multi-actor gate for that; amendments have
+        // no committee gate yet (deferred P0-3b), so the approval is REFUSED rather than let through. Read
+        // from the stored authority, so an amendment proposed before this rule is refused the same way.
+        if (Authorities.isCommitteeClass(a.getRequiredAuthority())) {
+            throw ApiException.conflict("COMMITTEE_CLASS_AMENDMENT: amendment #" + a.getId() + " requires "
+                    + a.getRequiredAuthority() + " — a committee authority, decided by a quorum of at least "
+                    + DoaRouter.MIN_COMMITTEE_QUORUM + " distinct members — and facility amendments have no"
+                    + " committee gate yet (P0-3b), so a single signature cannot approve it. It stays PROPOSED;"
+                    + " reject it, or re-propose within a delegated individual tier");
+        }
+        requireAuthorityRank(actor, a.getRequiredAuthority(), a.getId());
 
         // Apply to the systems of record — absolute targets, both retry-safe. Any
         // failure throws, rolls this transaction back, and leaves the amendment
@@ -251,9 +344,16 @@ public class FacilityAmendmentService {
     /**
      * The approver must hold a role whose authority rank is at least the required
      * authority's. With the directory cold-start-unavailable we fail open with a
-     * WARN (consistent with ActorDirectory) — name-equality SoD still applies.
+     * WARN (consistent with ActorDirectory) — name-equality SoD still applies. An authority
+     * off the {@link Authorities} ladder ranks {@code -1}, which every actor met (even one
+     * holding no role at all): it is refused for everybody before the directory is read (409
+     * {@code UNKNOWN_AUTHORITY}, {@link KnownAuthority}), so nothing is applied to the facility
+     * or the limit tree. {@link #reject} is not ranked against it and stays the way out.
      */
-    private void requireAuthorityRank(String actor, String requiredAuthority) {
+    private void requireAuthorityRank(String actor, String requiredAuthority, Long amendmentId) {
+        KnownAuthority.require(requiredAuthority, "amendment #" + amendmentId,
+                "It stays PROPOSED; reject it (any holder of a ladder authority may) and propose it again, which"
+                + " routes it under the active DOA_MATRIX (the router refuses an authority off the ladder)");
         Set<String> actorRoles = roles.rolesFor(actor);
         if (actorRoles == null) return;     // directory outage — ActorDirectory logs the WARN
         int required = Authorities.rank(requiredAuthority);
@@ -261,7 +361,7 @@ public class FacilityAmendmentService {
         if (best < required) {
             throw ApiException.forbiddenAutonomy(
                     "Amendment requires " + requiredAuthority + " authority — actor '" + actor
-                    + "' holds " + actorRoles + " (insufficient rank)");
+                    + "' holds " + HumanText.sorted(actorRoles) + " (insufficient rank)");
         }
     }
 
@@ -269,6 +369,18 @@ public class FacilityAmendmentService {
         Set<String> actorRoles = roles.rolesFor(actor);
         if (actorRoles == null) return Integer.MAX_VALUE;   // directory outage — fail open
         return actorRoles.stream().mapToInt(Authorities::rank).max().orElse(-1);
+    }
+
+    /** Every currency that took part in a conversion (both legs), as the credit decision's routing collects them. */
+    private static void collectFxLegs(List<Map<String, Object>> lines, String matrixCcy, Set<String> legs) {
+        if (lines == null) return;
+        for (Map<String, Object> line : lines) {
+            String ccy = line.get("currency") instanceof String s ? DoaExposure.norm(s) : null;
+            if (ccy != null && !ccy.equals(matrixCcy)) {
+                legs.add(ccy);
+                legs.add(matrixCcy);
+            }
+        }
     }
 
     private FacilityViewDto findFacility(DealEnvelopeDto env, String facilityRef) {

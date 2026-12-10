@@ -73,3 +73,10 @@ helix:
     base-url: ${LIMIT_SERVICE_URL:http://localhost:8088}
   workflow-service:
     base-url: ${WORKFLOW_SERVICE_URL:http://localhost:8089}
+  portfolio:
+    # The currency the book summary and book stress state a mixed-currency book's single figures in,
+    # converted at limit-service's governed FX (GET /api/limits/eod/fx). Named in every response.
+    reporting-currency: ${HELIX_PORTFOLIO_REPORTING_CURRENCY:INR}
+    # The currency each jurisdiction's EXPOSURE_LIMITS capital_base is stated in, when the pack names
+    # none. Same defaults as decision-service's helix.decision.doa.jurisdiction-currency.
+    jurisdiction-currency: IN-RBI=INR,AE-CBUAE=AED

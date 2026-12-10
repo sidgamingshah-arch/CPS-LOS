@@ -1,11 +1,13 @@
 package com.helix.decision.entity;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
+import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.Setter;
@@ -13,6 +15,7 @@ import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.Instant;
+import java.util.Map;
 
 /**
  * A post-sanction facility amendment — increase / decrease / tenor extension —
@@ -57,6 +60,32 @@ public class FacilityAmendment {
 
     @Column(nullable = false, length = 8)
     private String currency;
+
+    /**
+     * THE FX SNAPSHOT THE ROUTING WAS CONVERTED AT (decision V99.7.40) — the same pin a credit decision records
+     * as {@code routingBasis.fxSnapshot} ({@code RoutingFxPin}): limit-service's {@code snapshotVersion}, its
+     * base, and per conversion leg the rate, provenance method / version, who wrote it and who approved it.
+     * NULL when the post-amendment deal total needed no conversion (every facility already in the DoA
+     * matrix's currency), and on every amendment proposed before this column existed — never backfilled,
+     * because a back-derived snapshot would be invented evidence. NULL-preserving converter on purpose (see
+     * {@link CreditDecision#getRoutingBasis()}).
+     */
+    @Lob
+    @Convert(converter = CreditDecision.NullableJsonMapConverter.class)
+    @Column(name = "fx_snapshot", length = 8000)
+    private Map<String, Object> fxSnapshot;
+
+    /**
+     * THE EXPOSURE NORMS THE AMENDMENT WAS ROUTED ON (B4, decision V99.7.70) — the amendment twin of a credit
+     * decision's {@code routingBasis.exposureNorms}: limit-service's evaluation of the POST-amendment facilities
+     * (verbatim) and the escalation a breach caused. NULL when the amendment does not increase the exposure (a
+     * decrease or a tenor change is not evaluated) and on every amendment proposed before this column existed —
+     * never backfilled. NULL-preserving converter on purpose (see {@link CreditDecision#getRoutingBasis()}).
+     */
+    @Lob
+    @Convert(converter = CreditDecision.NullableJsonMapConverter.class)
+    @Column(name = "exposure_norms", length = 16000)
+    private Map<String, Object> exposureNorms;
 
     @Column(length = 400)
     private String reason;

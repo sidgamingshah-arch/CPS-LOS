@@ -2,6 +2,7 @@ package com.helix.portfolio.client;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -134,7 +135,7 @@ public class RarocSourceClient {
                     applicationReference, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
                     "risk-service is unavailable — the RAROC roll-up refuses to report an outage as a "
-                            + "zero RAROC (" + e.getMessage() + ")");
+                            + "zero RAROC (" + UpstreamErrors.reason("risk-service", e) + ")");
         }
     }
 
@@ -243,7 +244,7 @@ public class RarocSourceClient {
                     applicationReference, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
                     "limit-service is unavailable — the RAROC roll-up refuses to report an outage as "
-                            + "zero utilisation (" + e.getMessage() + ")");
+                            + "zero utilisation (" + UpstreamErrors.reason("limit-service", e) + ")");
         }
         Map<String, LedgerPosition> out = new LinkedHashMap<>();
         if (raw == null) return out;

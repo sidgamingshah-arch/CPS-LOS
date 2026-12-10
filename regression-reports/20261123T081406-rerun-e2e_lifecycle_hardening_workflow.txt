@@ -1,0 +1,178 @@
+== #8 a superseded cycle's CAD completion closes nothing; APPROVAL is never retired NOT_RECORDED ==
+  PASS #8 NR: the re-route itself is recorded
+  PASS #8 NR: the old case's CAD_COMPLETED is STALE_EVIDENCE
+  PASS #8 NR: DOCUMENTATION is not closed by the superseded case
+  PASS #8 NR: APPROVAL is not retired NOT_RECORDED while decision #2 is pending
+  PASS #8 NR: the stale act is on the trail (WORKFLOW_EVIDENCE_STALE)
+  PASS #8 OFF: the old case's CAD_COMPLETED is STALE_EVIDENCE
+  PASS #8 OFF: DOCUMENTATION is not closed by the superseded case
+  PASS #8/#15 NR: an APPROVAL behind a CAD act whose decider is not a person is neither closed nor retired
+== #108 a send-back to DOCUMENTATION is rework inside the same approval: its CAD case stays current ==
+  PASS #108 NR setup: CAD_COMPLETED is EVIDENCED and the human send-back to DOCUMENTATION is accepted
+  PASS #108 NR: the same approval's case releasing limits after the send-back is EVIDENCED
+  PASS #108 NR: LIMIT_SETUP_BOOKING closes COMPLETE on that evidence
+  PASS #108 NR: the trail does not call the current approval's case a superseded cycle
+  PASS #108 NR: a limit-release line from before the send-back is STALE_EVIDENCE and closes nothing
+== #9 evidence never overrides a human hold ==
+  PASS #9 setup: APPROVAL is BLOCKED by a human
+  PASS #9 DECIDED on a BLOCKED APPROVAL is 409 STAGE_BLOCKED
+  PASS #9 the hold and its reason survive
+  PASS #9 the refusal is stamped WORKFLOW_EVIDENCE_REFUSED
+  PASS #9 REFER onto a BLOCKED APPROVAL is 409 STAGE_BLOCKED and the hold survives
+  PASS #9 setup: DOCUMENTATION is BLOCKED by a human
+  PASS #9 a re-route that would re-arm a BLOCKED DOCUMENTATION is 409 STAGE_BLOCKED
+  PASS #9 nothing moved: DOCUMENTATION keeps its hold, APPROVAL stays COMPLETE
+== #10 NOT_RECORDED retires only a gap with no record ==
+  PASS #10 the routed act is recorded
+  PASS #10 a self-confirmed spread is not retired NOT_RECORDED
+  PASS #10 its gap names the refused record (EVIDENCE_NOT_ATTRIBUTABLE)
+  PASS #10 the catch-up stops at the refused record (PRICING behind it is not retired)
+  PASS #10 the cursor waits at the refused stage
+  PASS #10 every NOT_RECORDED note names its gap reason
+== #11 a non-attributable act on its own stage is not 'already evidenced' ==
+  PASS #11 first delivery reports EVIDENCE_NOT_ATTRIBUTABLE
+  PASS #11 an engine line records why the stage was not closed
+  PASS #11 a re-delivery keeps the outcome and stamps no second line
+  PASS #11 APPROVAL stays open
+== #12/#26 no HTTP call while the evidence write transaction is open ==
+  PASS #12 another deal's read is not blocked behind the act's transaction
+  PASS #12 the act itself is bounded by the master client's timeouts
+== #13 an owner outage writes nothing ==
+  PASS #13 a risk-service outage is 502
+  PASS #13 no instance was materialised
+  PASS #13 no stage row was minted
+  PASS #13 no WORKFLOW_MATERIALISED on the trail
+== #14 catch-up rows close on behalf of the stage's own human ==
+  PASS #14 the INTAKE stage row exists and is closed
+  PASS #14 it closed on behalf of the spread's maker (analyst.user), not the router
+  PASS #14 INTAKE was entered no later than it completed
+== #15 COMMITTEE is a person only on a committee-mode decision ==
+  PASS #15 COMMITTEE on a SINGLE_SIGNATORY row does not close APPROVAL
+  PASS #15 COMMITTEE on a committee-mode row still closes APPROVAL (HUMAN)
+== #16 the kind gate runs first; a non-object body is 400 ==
+  PASS #16 a human posting an unknown act is 403 (the kind gate first)
+  PASS #16 a JSON string body is 400, not 500
+  PASS #16 no X-Actor is 403 and the message does not call 'null' a principal
+== #17 a human send-back withdraws the re-armed stages' open rows ==
+  PASS #17 setup: DOCUMENTATION had an open stage row, and the send-back is accepted
+  PASS #17 no open STAGE_DOCUMENTATION row is left behind
+== #18/#22 a live gate is LIVE_GATE with its tally; a reconcile re-run is 0 ==
+  PASS #18 setup: the committee gate is convened
+  PASS #22 setup: one dissent is recorded
+  PASS #18 a live gate with no DEC: row is still LIVE_GATE, with the gate
+  PASS #22 the gate carries approvals and dissents beside votesCast
+  PASS #18 a reconcile re-run reports nothing new (stale 0, changed 0)
+== #21 an ended lifecycle has no live stage SLA ==
+  PASS #21 setup: the lifecycle is WITHDRAWN
+  PASS #21 stageSla is CLOSED with no due date and no breach
+  PASS #21 the SLA sweep skips a withdrawn lifecycle's overdue stage
+== #302 no HTTP call inside any engine or task transaction (ASSIGNMENT_POOL hangs) ==
+  PASS #302 setup: a probe lifecycle (every stage routed to a queue) materialises
+  PASS #302 advance: another deal's read is served while it runs (sub-second)
+  PASS #302 advance: it answers within the master client's bound
+  PASS #302 record: another deal's read is served while it runs (sub-second)
+  PASS #302 record: it answers within the master client's bound
+  PASS #302 send-back: another deal's read is served while it runs (sub-second)
+  PASS #302 send-back: it answers within the master client's bound
+  PASS #302 approval gate open: another deal's read is served while it runs (sub-second)
+  PASS #302 approval gate open: it answers within the master client's bound
+  PASS #302 approval vote meeting the quorum: another deal's read is served while it runs (sub-second)
+  PASS #302 approval vote meeting the quorum: it answers within the master client's bound
+  PASS #302 setup: S0 is BLOCKED by a human
+  PASS #302 unblock (reads no master): another deal's read is served while it runs (sub-second)
+  PASS #302 unblock (reads no master): it answers within the master client's bound
+  PASS #302 SLA sweep (reads no master): another deal's read is served while it runs (sub-second)
+  PASS #302 SLA sweep (reads no master): it answers within the master client's bound
+  PASS #302 setup: an auto-advancing probe lifecycle materialises
+  PASS #302 auto-movement sweep: another deal's read is served while it runs (sub-second)
+  PASS #302 auto-movement sweep: it answers within the master client's bound
+  PASS #302 the sweep auto-advanced S0 and entered S1
+  PASS #302 healthy: the stage's routed owner is admitted through the pinned pool (routedOwnerQueue on the trail)
+  PASS #302 routed-owner door (pool unreadable: refused, never waited on in the transaction): another deal's read is served while it runs (sub-second)
+  PASS #302 routed-owner door (pool unreadable: refused, never waited on in the transaction): it answers within the master client's bound
+  PASS #302 task create: another deal's read is served while it runs (sub-second)
+  PASS #302 task create: it answers within the master client's bound
+  PASS #302 task fan-out: another deal's read is served while it runs (sub-second)
+  PASS #302 task fan-out: it answers within the master client's bound
+  PASS #302 setup: an OPEN task on a pool-less queue
+  PASS #302 task claim: another deal's read is served while it runs (sub-second)
+  PASS #302 task claim: it answers within the master client's bound
+  PASS #302 task assign: another deal's read is served while it runs (sub-second)
+  PASS #302 task assign: it answers within the master client's bound
+  PASS #302 task complete: another deal's read is served while it runs (sub-second)
+  PASS #302 task complete: it answers within the master client's bound
+  PASS #302 task send-back: another deal's read is served while it runs (sub-second)
+  PASS #302 task send-back: it answers within the master client's bound
+  PASS #302 another's inbox: another deal's read is served while it runs (sub-second)
+  PASS #302 another's inbox: it answers within the master client's bound
+  PASS #302 queue read: another deal's read is served while it runs (sub-second)
+  PASS #302 queue read: it answers within the master client's bound
+  PASS #302 task withdraw: another deal's read is served while it runs (sub-second)
+  PASS #302 task withdraw: it answers within the master client's bound
+== #302 with a healthy config the pinned snapshot is what routes (never an empty read) ==
+  PASS #302 advance: the entered stage's row is assigned from its pool (analyst.queue -> analyst.user)
+  PASS #302 record: the next stage's row is assigned from its pool
+  PASS #302 send-back: the re-entered stage's fresh row is assigned from its pool
+  PASS #302 task create: auto-assigned from the pool
+  PASS #302 task assign: the pool's supervisor may release it
+  PASS #302 task claim: the pool's member may claim it
+  PASS #302 inbox: the pool's supervisor may read its member's inbox
+  PASS #302 queue: the pool's supervisor may read the queue
+  PASS #302 complete: the assignee completes it
+== #302 residue: the ACTOR_ROLE directory and the spread-maker read happen before the transaction ==
+  PASS #302r setup: another probe deal materialises
+  PASS #302 advance (ACTOR_ROLE hangs): another deal's read is served while it waits (sub-second)
+  PASS #302 advance (ACTOR_ROLE hangs): the write itself answers 200
+  PASS #302 record (ACTOR_ROLE hangs): another deal's read is served while it waits (sub-second)
+  PASS #302 record (ACTOR_ROLE hangs): the write itself answers 200
+  PASS #302 block (ACTOR_ROLE hangs): another deal's read is served while it waits (sub-second)
+  PASS #302 block (ACTOR_ROLE hangs): the write itself answers 200
+  PASS #302 unblock (ACTOR_ROLE hangs): another deal's read is served while it waits (sub-second)
+  PASS #302 unblock (ACTOR_ROLE hangs): the write itself answers 200
+  PASS #302 an unknown name's one re-read (ACTOR_ROLE hangs, snapshot warm): another deal's read is served while it waits (sub-second)
+  PASS #302 an unknown name's one re-read (ACTOR_ROLE hangs, snapshot warm): the write itself answers 403
+  PASS #302r the unknown name is refused naming workflow-advance (the re-read answer, not a posture deny)
+  PASS #302 an unknown name's re-read while ACTOR_ROLE hangs PAST the client bound: another deal's read is served while it waits (sub-second)
+  PASS #302 an unknown name's re-read while ACTOR_ROLE hangs PAST the client bound: the write itself answers 403
+  PASS #302r a directory hang past the bound is a BOUNDED refusal (fail-closed), never an indefinite wait
+  PASS #302 withdraw (ACTOR_ROLE hangs): another deal's read is served while it waits (sub-second)
+  PASS #302 withdraw (ACTOR_ROLE hangs): the write itself answers 200
+  PASS #302r the withdrawn instance reads WITHDRAWN
+  PASS #302r setup: a lifecycle opening on a routed, human-gated SPREAD_CONFIRM materialises
+  PASS #302 routed owner confirms the spread (origination slow): another deal's read is served while it waits (sub-second)
+  PASS #302 routed owner confirms the spread (origination slow): the write itself answers 200
+  PASS #302r the routed owner was admitted through the pre-read makers (routedOwnerQueue on the trail)
+  PASS #302r the pre-read makers still refuse the spread's own maker (403, maker must differ from checker)
+  PASS #302r origination unreadable: the routed owner is refused 502 (fail closed), nothing advanced
+== #303 a CAD act binds to its case's decisionId ==
+  PASS #303 NR setup: the re-route to decision #2 is recorded
+  PASS #303 NR: a case opened after the re-route FOR superseded decision #1 is STALE_EVIDENCE
+  PASS #303 NR: DOCUMENTATION is not closed by it
+  PASS #303 NR: the stale line records the case's decision binding
+  PASS #303 OFF setup: the re-route to decision #2 is recorded
+  PASS #303 OFF: a case opened after the re-route FOR superseded decision #1 is STALE_EVIDENCE
+  PASS #303 OFF: DOCUMENTATION is not closed by it
+  PASS #303 OFF: the stale line records the case's decision binding
+  PASS #303 setup: decision #2 closes APPROVAL (its decision of record is decision:2)
+  PASS #303: the superseded decision's case stays STALE once decision #2 is of record
+  PASS #303: the case of the decision of record (#2) is EVIDENCED and closes DOCUMENTATION
+  PASS #303: the case's act reads its OWN audit line (case 63's, not a later line of case 66)
+  PASS #303: as the FIRST act, its own catch-up closes APPROVAL with decision #1, so the case bound to #1 is current
+  PASS #303 setup: the committee gate's vote closes APPROVAL (basis GATE, no decision reference)
+  PASS #303: APPROVAL closed by the gate (no decision ref) keeps the time rule: the case is current
+== #305 the evidence request's total deadline: past it, 502 with nothing written ==
+  PASS #305 a slow-but-answering owner past the 4000 ms deadline is 502 EVIDENCE_DEADLINE
+  PASS #305 nothing was written: no instance
+  PASS #305 nothing was written: no stage row
+  PASS #305 nothing was written: no audit line for the deal
+  PASS #305 a slow owner inside the deadline still has the act applied
+== #304 the system-mirror close with stagesThrough closes an engine-minted STAGE row ==
+  PASS #304 setup: materialising mints one open engine STAGE_S0 row
+  PASS #304 setup: the evidence path is switched off here, so nothing else can close the row
+  PASS #304 setup: decision-service's own approval mirror exists (as TaskClient opens it)
+  PASS #304 a person posting the system-mirror close is 403 and the row stays open
+  PASS #304 the SERVICE close with stagesThrough names the engine row in stageRowsClosed
+  PASS #304 the decision's own mirror closed with it
+  PASS #304 the row reads COMPLETED on behalf of the named human, closed by the service on the mirror path
+  PASS #304 the engine's stage itself is untouched (the row is the queue's view of it)
+== e2e_lifecycle_hardening_workflow: 158 passed, 0 failed ==

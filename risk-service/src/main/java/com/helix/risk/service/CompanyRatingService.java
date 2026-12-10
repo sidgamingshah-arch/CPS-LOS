@@ -4,6 +4,7 @@ import com.helix.common.audit.AuditEvent;
 import com.helix.common.audit.AuditEventRepository;
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.risk.client.OriginationClient;
 import com.helix.risk.client.PortfolioReadClient;
 import com.helix.risk.client.PortfolioReadClient.PeerBenchmarkDto;
@@ -165,8 +166,8 @@ public class CompanyRatingService {
                     SRC_ORIGINATION,
                     absent
                             ? "origination-service holds no credit-inputs snapshot for this deal: "
-                                    + e.getMessage()
-                            : "origination-service could not be read: " + e.getMessage()));
+                                    + UpstreamErrors.reason(e)
+                            : "origination-service could not be read: " + UpstreamErrors.reason("origination-service", e)));
         }
         ObligorIdentity obligor = inputs == null ? null : new ObligorIdentity(
                 inputs.counterpartyRef(), inputs.counterpartyName(), inputs.jurisdiction(),
@@ -231,12 +232,18 @@ public class CompanyRatingService {
                 : available("pricing", "RAROC pricing of record", SRC_RISK));
 
         // ---- peer positioning (portfolio-service, STRICT read) ----
+        // The rating's EAD is the application's requested amount (RatingEngine.ead), in the application's own
+        // currency — which the credit inputs state. Passing it lets portfolio convert the peers' EADs into that
+        // unit and POSITION the subject on EAD; without it the subject's EAD has no unit and portfolio (rightly)
+        // leaves its EAD percentile null. An origination outage leaves it unknown: the section still reads,
+        // unpositioned on EAD, with portfolio's own warning saying why.
         Read<PeerBenchmarkDto> peerRead = portfolio.peerBenchmark(
                 reference, rating.getSegment(), obligor == null ? null : obligor.sector(),
                 rating.getFinalGrade(), rating.getPd(), rating.getLgd(), rating.getEad(),
                 cap == null ? null : cap.getRwa(),
                 pr == null ? null : pr.getRaroc(),
-                pr == null ? null : pr.getRecommendedRate());
+                pr == null ? null : pr.getRecommendedRate(),
+                inputs == null ? null : inputs.currency());
         PeerPositioning peers = peerRead.available() ? peers(peerRead.body()) : null;
         sections.add(sectionFor("peers", "Peer positioning", SRC_PORTFOLIO, peerRead));
 
@@ -331,7 +338,8 @@ public class CompanyRatingService {
                     m.count(), m.subjectValue(), m.subjectPercentile()));
         }
         return new PeerPositioning(dto.basis(), dto.segment(), dto.sector(), dto.cohortSize(),
-                List.copyOf(metrics), dto.note());
+                List.copyOf(metrics), dto.note(), dto.eadCurrency(),
+                dto.warnings() == null ? List.of() : List.copyOf(dto.warnings()));
     }
 
     // ------------------------------------------------------------------ grade history
@@ -390,7 +398,7 @@ public class CompanyRatingService {
         } catch (Exception ex) {
             log.warn("grade history unavailable for the company rating of {} ({})", reference, ex.getMessage());
             return new HistoryRead(null, CompanyRatingDtos.UNAVAILABLE,
-                    "The grade history could not be read: " + ex.getMessage());
+                    "The grade history could not be read: " + UpstreamErrors.reason(ex));
         }
         if (steps.isEmpty()) {
             return new HistoryRead(null, CompanyRatingDtos.NOT_APPLICABLE,

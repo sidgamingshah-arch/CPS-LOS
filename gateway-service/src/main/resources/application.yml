@@ -75,6 +75,49 @@ spring:
                 - Path=/workflow/**
               filters:
                 - StripPrefix=1
+            # Built-in Python modules (modules/*): FinExtract, AI CAM, Auto-scoring. Each is a CPS
+            # service like the Java ones; when one is down, the owning Java service falls back to its
+            # labelled built-in path, so these routes 503 rather than break a deal.
+            # A module's roles are set only by CPS services calling it directly (from the ACTOR_ROLE
+            # directory). A browser request through the gateway cannot claim one: the header is
+            # stripped below, so it gets the module's least-privileged default. FinExtract's own
+            # demo-mode passwordless login is not reachable through CPS at all.
+            - id: finextract-module-auth-blocked
+              uri: no://op
+              predicates:
+                - Path=/finextract/api/v1/auth/**
+              filters:
+                - SetStatus=403
+            - id: finextract-module
+              uri: ${FINEXTRACT_SERVICE_URL:http://localhost:8091}
+              predicates:
+                - Path=/finextract/**
+              filters:
+                - StripPrefix=1
+                - RemoveRequestHeader=X-CPS-Roles
+            - id: aicam-module
+              uri: ${AICAM_SERVICE_URL:http://localhost:8092}
+              predicates:
+                - Path=/aicam/**
+              filters:
+                - StripPrefix=1
+                - RemoveRequestHeader=X-CPS-Roles
+            # Auto-scoring's CPS answers endpoint is server-to-server only: risk-service calls the
+            # module directly with the deal's documents. Through the gateway a browser could post a
+            # package of its own choosing and have it answered as the deal's, so it is refused here.
+            - id: autoscoring-module-cps-blocked
+              uri: no://op
+              predicates:
+                - Path=/autoscoring/api/cps/**
+              filters:
+                - SetStatus=403
+            - id: autoscoring-module
+              uri: ${AUTOSCORING_SERVICE_URL:http://localhost:8093}
+              predicates:
+                - Path=/autoscoring/**
+              filters:
+                - StripPrefix=1
+                - RemoveRequestHeader=X-CPS-Roles
 
 management:
   endpoints:

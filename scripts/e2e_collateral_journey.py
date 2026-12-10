@@ -151,7 +151,7 @@ def rated_deal(cp, suffix):
         per("FY2024", 5e9, 3.0e9, 0.8e9, 0.12e9, 6e9, 2.6e9, 0.7e9, 1.4e9, 0.45e9, 1.1e9, 3.0e9, 0.9e9),
         per("FY2023", 4.5e9, 2.8e9, 0.78e9, 0.13e9, 5.6e9, 2.4e9, 0.6e9, 1.4e9, 0.5e9, 1.15e9, 2.7e9, 0.8e9),
     ]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{reference}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{reference}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{reference}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{reference}/rating/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{reference}/capital", actor="credit.ops")
@@ -433,8 +433,16 @@ VAL_TEXT = (
 st, col_ex = call("POST", f"/origination/api/collateral-intel/{ref_a}/extract",
                   {"documentKind": "VALUATION_REPORT", "text": VAL_TEXT}, actor="analyst.user")
 col_ex = must(st, col_ex, "collateral extraction")
-check("AI extraction still lands SUGGESTED + advisory (deal-scoped path unchanged)",
+check("extraction still lands SUGGESTED + advisory (deal-scoped path unchanged)",
       col_ex["status"] == "SUGGESTED" and col_ex["advisory"] is True, str(col_ex.get("status")))
+# The screen's INPUT, pinned. The Collateral-intelligence table no longer makes a card-level AI
+# claim; each ROW reads this persisted extractedBy and badges AI-EXTRACTED only for
+# "ai:collateral-extraction". CollateralIntelligenceService writes it from its own llmDrafted
+# observation (llmDrafted ? "ai:..." : "engine:..."), so on the shipped provider=none default it
+# MUST be the engine value — asserted as an equality, so a missing or renamed field fails rather
+# than passing for the wrong reason, and never loosened to "starts with either prefix".
+check("extractedBy records the engine branch on a no-model run (what each row badges from)",
+      col_ex.get("extractedBy") == "engine:collateral-extraction", str(col_ex.get("extractedBy")))
 
 st, deal_col = call("POST", f"/origination/api/collateral-intel/extractions/{col_ex['id']}/confirm",
                     {"marketValue": 48_000_000, "perfectionStatus": "PERFECTED"}, actor="analyst.user")

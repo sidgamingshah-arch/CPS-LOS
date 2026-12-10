@@ -60,7 +60,14 @@ public final class Enums {
         CONDITIONALLY_APPROVED,
         DECLINED,
         DISBURSED,
-        WITHDRAWN
+        WITHDRAWN,
+        /**
+         * Sent back for rework: the decision of record is a DECIDED REFER with no binding decision beneath
+         * it (LIFECYCLE-PLAN §2). Derived by origination from decision-service's history, never typed;
+         * a RETURNED deal rejoins the structure / financials editable set, and a re-route moves it back to
+         * PENDING_APPROVAL. Appended last so no existing ordinal moves.
+         */
+        RETURNED
     }
 
     /** Human decision outcomes at the approval gate (PRD §8). AI never produces these. */

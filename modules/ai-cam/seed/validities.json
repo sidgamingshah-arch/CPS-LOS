@@ -1,0 +1,111 @@
+{
+  "rules": [
+    {
+      "doctype_code": "industry_report",
+      "valid_for": 1,
+      "unit": "years",
+      "measured_from": "period_end",
+      "note": "Illustrative default — set to the bank's credit policy. An industry outlook describes a market at a moment, and a year after its period that market has moved. The library dates a report by the year it was published, so a report published in January 2026 stays valid until 31 December 2027. This rule also decides the shared industry library's staleness, in place of CAM_RETRIEVAL_INDUSTRY_MAX_AGE_YEARS."
+    },
+    {
+      "doctype_code": "annual_report",
+      "valid_for": 18,
+      "unit": "months",
+      "measured_from": "period_end",
+      "note": "Illustrative default — set to the bank's credit policy. Audited accounts are replaced by the next year's within a year plus the filing window (commonly 4 to 6 months). Eighteen months from the year end flags a file that should already hold the next audited set. A label such as FY2025 is dated from 31 December; write '31 Mar 2025' where the year ends earlier."
+    },
+    {
+      "doctype_code": "interim_report",
+      "valid_for": 6,
+      "unit": "months",
+      "measured_from": "period_end",
+      "note": "Illustrative default — set to the bank's credit policy. A quarterly or half-year report is superseded by the next one about three months after its period plus a filing lag; six months flags one at least a reporting cycle behind. Label it by its period (Q1 2026, H1 2026, 30 Jun 2026): a year-only label such as FY2026, which the retrieval service writes, dates it from 31 December and so expires it late."
+    },
+    {
+      "doctype_code": "credit_rating",
+      "valid_for": 12,
+      "unit": "months",
+      "measured_from": "period_end",
+      "note": "Illustrative default — set to the bank's credit policy. Agencies review a rating at least once a year, so a rating report older than a year may already have been superseded by a rating action. Label it with the action's date (14 Feb 2025): a year-only label such as FY2025, which the retrieval service writes, dates it from 31 December and so expires it up to a year late."
+    },
+    {
+      "doctype_code": "aecb_report",
+      "valid_for": 3,
+      "unit": "months",
+      "measured_from": "received",
+      "note": "Illustrative default — set to the bank's credit policy. A bureau report is a snapshot on the day it was pulled, and its label rarely names the pull date, so receipt is the nearer proxy. Policies commonly want a bureau report no older than 30 to 90 days at approval."
+    },
+    {
+      "doctype_code": "cbrb_report",
+      "valid_for": 3,
+      "unit": "months",
+      "measured_from": "received",
+      "note": "Illustrative default — set to the bank's credit policy. As for the AECB report: a point-in-time bureau snapshot, dated from receipt."
+    },
+    {
+      "doctype_code": "valuation_report",
+      "valid_for": 12,
+      "unit": "months",
+      "measured_from": "period_end",
+      "note": "Illustrative default — set to the bank's credit policy. Collateral is commonly revalued annually. Label it with the valuation date (30 Jun 2025), which is the period it covers."
+    },
+    {
+      "doctype_code": "insurance_report",
+      "valid_for": 12,
+      "unit": "months",
+      "measured_from": "received",
+      "note": "Illustrative default — set to the bank's credit policy. Cover is typically annual. The policy's own expiry date is the true test, and receipt stands in for it: a multi-year cover (an ECA cover note, a credit insurance policy) will be flagged after a year and can be accepted on its own expiry date."
+    },
+    {
+      "doctype_code": "trade_license",
+      "valid_for": 12,
+      "unit": "months",
+      "measured_from": "received",
+      "note": "Illustrative default — set to the bank's credit policy. A UAE trade licence is issued for a year and renewed annually. Receipt stands in for the issue date."
+    },
+    {
+      "doctype_code": "negative_screening",
+      "valid_for": 3,
+      "unit": "months",
+      "measured_from": "received",
+      "note": "Illustrative default — set to the bank's credit policy. Sanctions, PEP and adverse-media screening is refreshed close to each approval; three months is an illustrative refresh window."
+    },
+    {
+      "doctype_code": "web_search",
+      "valid_for": 3,
+      "unit": "months",
+      "measured_from": "received",
+      "note": "Illustrative default — set to the bank's credit policy. Web and news results go out of date quickly and are refreshed for each review."
+    },
+    {
+      "doctype_code": "account_conduct_report",
+      "valid_for": 3,
+      "unit": "months",
+      "measured_from": "period_end",
+      "note": "Illustrative default — set to the bank's credit policy. Account conduct is a running record. One whose period ended more than a quarter ago misses recent excesses and returns. Label it with its period: 'Apr 2026 - Sep 2026' is read as ending 30 Sep 2026."
+    }
+  ],
+  "no_rule": {
+    "offer_letter": "A contract is current on its own terms, not by its age.",
+    "offtaker_agreement": "A contract is current on its own terms, not by its age.",
+    "lease_contract": "A contract is current on its own terms, not by its age.",
+    "product_memo": "A transaction record. It describes this proposal, and age does not supersede it.",
+    "information_memorandum": "A transaction record. It describes this proposal, and age does not supersede it.",
+    "rm_email": "A transaction record. It describes this proposal, and age does not supersede it.",
+    "technical_evaluation": "A transaction record. It describes this proposal, and age does not supersede it.",
+    "marketing_reports": "A transaction record. It describes this proposal, and age does not supersede it.",
+    "legal_counsel_report": "A transaction record. It describes this proposal, and age does not supersede it.",
+    "cad_report": "Carries the previous credit application. It is history by design.",
+    "financial_spreads": "Restated from the annual and interim reports, which carry the rule. A second clock would flag the same staleness twice.",
+    "financial_projections": "Forward-looking. A newer projection replaces it, and age does not.",
+    "management_discussion": "Accompanies the annual report, which carries the rule.",
+    "covenant_compliance_certificate": "Tied to its test date under the facility, not to an age.",
+    "esg_report": "Context, not a credit-currency input.",
+    "governance_report": "Context, not a credit-currency input.",
+    "rac_criteria": "Negotiated per obligor (ADR-0010). Its currency is the RAC's own terms.",
+    "results_announcement": "Point-in-time communications. Their figures reach the file through the interim and annual reports, which carry the rule.",
+    "investor_presentation": "Point-in-time communications. Their figures reach the file through the interim and annual reports, which carry the rule.",
+    "earnings_call": "Point-in-time communications. Their figures reach the file through the interim and annual reports, which carry the rule.",
+    "prospectus": "Lives as long as the securities it offers."
+  }
+}

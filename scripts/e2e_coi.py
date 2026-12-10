@@ -28,6 +28,8 @@ dual-signed) in a finally block, so the shared DB is left with the seeded semant
 This suite is NOT registered in run_regression (run it standalone against the gateway).
 """
 import copy
+
+from doa_governed import governed  # DoaMatrixValidator's form (P0-3a): routes credit decisions identically
 import json
 import sys
 import urllib.error
@@ -106,7 +108,7 @@ def rated_deal(suffix, amount):
         per("FY2024", 5e9, 3.0e9, 0.8e9, 0.12e9, 6e9, 2.6e9, 0.7e9, 1.4e9, 0.45e9, 1.1e9, 3.0e9, 0.9e9),
         per("FY2023", 4.5e9, 2.8e9, 0.78e9, 0.13e9, 5.6e9, 2.4e9, 0.6e9, 1.4e9, 0.5e9, 1.15e9, 2.7e9, 0.8e9),
     ]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
     return ref
@@ -122,7 +124,8 @@ pack_code = cur["code"]
 
 
 def author_coi_pack():
-    payload = copy.deepcopy(original_payload)
+    # The validator's form of the current pack (a v1-shaped draft is a 400 since P0-3a), plus the flag.
+    payload = governed(original_payload)
     payload["require_coi_attestation"] = True     # additive top-level key
     st, draft = call("POST", "/config/api/rulepacks",
                      {"jurisdiction": "IN-RBI", "type": "DOA_MATRIX", "code": pack_code, "payload": payload},
@@ -137,7 +140,7 @@ def author_coi_pack():
 def restore_original_pack():
     st, draft = call("POST", "/config/api/rulepacks",
                      {"jurisdiction": "IN-RBI", "type": "DOA_MATRIX", "code": pack_code,
-                      "payload": original_payload}, actor="pack.author.alice")
+                      "payload": governed(original_payload)}, actor="pack.author.alice")
     if st != 200:
         print(f"  WARN  could not re-author original DOA_MATRIX ({st})")
         return
@@ -157,6 +160,12 @@ try:
     routedA = must(st, routedA, "route default-off deal")
     check("routed decision carries requireCoiAttestation=false (key absent)",
           routedA.get("requireCoiAttestation") is False, str(routedA.get("requireCoiAttestation")))
+    # Non-vacuity for every decidedBy == 'cro' below: a 40M deal routes to an INDIVIDUAL tier, so it is
+    # decided by one signatory. A committee-class tier would be decided by a quorum ("COMMITTEE").
+    check("the 40M fixture routes single-signatory (individual tier, quorum 1, no committee)",
+          routedA.get("requiredAuthority") in ("RM_HEAD", "CREDIT_OFFICER")
+          and routedA.get("committeeMode") is False and routedA.get("quorumRequired") == 1,
+          str({k: routedA.get(k) for k in ("requiredAuthority", "committeeMode", "quorumRequired")}))
     # No attestation exists for this deal; the decision must still go through untouched.
     st, decidedA = call("POST", f"/decision/api/decisions/{aref}/decide", APPROVE, actor="cro")
     decidedA = must(st, decidedA, "decide default-off deal")

@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helix — demo user manual</title><style>
+:root{--ink:#0d2633;--body:#28404c;--muted:#5d7380;--line:#d9e2e7;--soft:#f3f7f9;--accent:#006d89}
+@media (prefers-color-scheme: dark){:root{--ink:#e8f0f3;--body:#c9d6dc;--muted:#93a7b1;--line:#2a3d47;--soft:#14232b;--accent:#5cc3db}
+body{background:#0b171d}}
+body{margin:0;background:#fff;color:var(--body);font:15px/1.6 Inter,system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:900px;margin:0 auto;padding:32px 20px 64px}
+h1{color:var(--ink);font-size:28px;margin:0 0 8px}h2{color:var(--ink);font-size:21px;margin:36px 0 10px;padding-top:12px;border-top:1px solid var(--line)}
+h3{color:var(--ink);font-size:16.5px;margin:24px 0 6px}
+code{font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--soft);padding:1px 5px;border-radius:4px}
+pre{background:var(--soft);padding:12px 14px;border-radius:8px;overflow-x:auto}pre code{background:none;padding:0}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px;display:block;overflow-x:auto}
+th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}th{background:var(--soft);color:var(--ink)}
+a{color:var(--accent)}li{margin:3px 0}hr{border:0;border-top:1px solid var(--line);margin:28px 0}
+@media print{body{background:#fff;color:#000}main{max-width:none;padding:0}h2{break-before:auto}pre,table{break-inside:avoid}}
+</style></head>
+<body><main><h1 id="helix-demo-user-manual">Helix — demo user manual</h1>
+<p><strong>One live case, start to finish: Kestrel Auto Forgings Pvt Ltd, a ₹150 Cr term loan.</strong>
+You onboard the borrower, read its documents, spread and rate it, price it, take it to committee, document
+it, release the limit, disburse the first tranche and monitor it — each step as the person who does it in
+a bank.</p>
+<p>The same manual works in two places:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Offline copy (<code>helix-demo-app.html</code>)</th>
+<th>Live stack</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>What it is</td>
+<td>The real app in one HTML file. It replays this case as it ran on a live stack.</td>
+<td>The full platform on your machine. Everything is computed live.</td>
+</tr>
+<tr>
+<td>AI</td>
+<td>Stub AI: the built-in parsers and drafters, each labelled on screen (no model is called)</td>
+<td>Stub AI by default; switch on a live model if you want one (§0.3)</td>
+</tr>
+<tr>
+<td>Your actions</td>
+<td>Each action in this manual works and the screens move on as they did live. Anything else says it is not part of the offline case</td>
+<td>Everything works; nothing is scripted</td>
+</tr>
+<tr>
+<td>Figures</td>
+<td>The figures the live run produced (the same as the "Expect" lines below)</td>
+<td>Computed by the engines. With stub AI they match the "Expect" lines exactly</td>
+</tr>
+</tbody>
+</table>
+<p>Every step was checked by running it, in both places: <code>docs/demo-case/manual_walkthrough.mjs</code> walks this
+manual through the real UI (§9).</p>
+<hr />
+<h2 id="0-before-you-start">0. Before you start</h2>
+<h3 id="01-offline-copy">0.1 Offline copy</h3>
+<ol>
+<li>Open <code>helix-demo-app.html</code> in Chrome, Edge, Firefox or Safari (a desktop browser; nothing to install,
+   no internet needed).</li>
+<li>The ribbon at the bottom left says <strong>Offline copy · demo case recorded … · stub AI</strong>. Its <strong>restart the
+   case</strong> link takes the case back to the beginning.</li>
+<li>Keep the documents to hand: they are in <code>docs/demo-case/documents/</code> and <code>docs/demo-case/paste/</code> of the
+   repository (the same files the live case uses). In the offline copy the extraction you see is the one the
+   live run recorded, so pick the file the step names.</li>
+<li>Do the steps in order. If you try an action from a later step first, the copy tells you which step it
+   belongs to.</li>
+</ol>
+<h3 id="02-live-stack">0.2 Live stack</h3>
+<pre><code class="language-bash">mvn -DskipTests package                       # once
+bash scripts/run-all.sh                       # every service; waits until healthy
+python3 scripts/seed_demo_data.py             # the demo book: 116 obligors across every stage (≈ 10 min)
+cd frontend &amp;&amp; npm install &amp;&amp; npm run dev     # the UI on http://localhost:5173
+</code></pre>
+<p>To start again from a clean book: <code>bash scripts/stop-all.sh &amp;&amp; rm -rf data &amp;&amp; bash scripts/run-all.sh &amp;&amp;
+python3 scripts/seed_demo_data.py</code>.</p>
+<h3 id="03-stub-ai-or-a-live-model">0.3 Stub AI or a live model</h3>
+<p>The platform ships with <strong>stub AI</strong> (model provider <code>none</code>): every AI-assisted step runs its built-in,
+deterministic path (a parser, a template, a rules engine) and the screen labels it as such — for example
+<strong>PARSER · DETERMINISTIC</strong> or <strong>TEMPLATE RENDERS</strong>. To use a live model on the live stack, sign in as
+<code>demo.user</code> and set the provider under <strong>All screens → Administration → LLM Configuration</strong>. The steps are
+the same; the drafted text and the extracted values then come from the model. The figures of record
+(spread, ratios, grade, price, capital, ECL) do not change, because no model is ever in the figure path.</p>
+<h3 id="04-signing-in-and-getting-around">0.4 Signing in and getting around</h3>
+<ul>
+<li><strong>Sign in:</strong> pick the persona in the list; the demo password <code>Helix@2026</code> is filled in. To change person,
+  open your account menu (your initials, top right) → <strong>Logout</strong>, and sign in again. Each step names its persona.</li>
+<li><strong>The rail (left edge):</strong> <strong>+ New deal</strong>, <strong>My Workspace</strong>, <strong>Quick access</strong> (your daily screens) and, at the
+  foot, <strong>All screens</strong> — it opens a panel with the <strong>Case</strong> you have open (its five stages) and every screen by
+  group; the pin keeps that panel open. People who do not work deals (compliance, portfolio) see the screens by
+  module; <strong>By case / By module</strong> is in the account menu.</li>
+<li><strong>The top bar:</strong> search (⌘K), the <strong>DEMO</strong> pill (click it for the demo notice; on this stack it also reads
+  <em>No token required</em>), <strong>Credit Intel</strong>, the bell and your account menu.</li>
+<li><strong>A case</strong> has five stages — <em>Request &amp; structure · Evidence &amp; appraisal · Review &amp; sanction ·
+  Documentation &amp; release · Monitoring</em>, shown as the stepper under the borrower's name; the stage's screens
+  are the tabs beside the page title. The <strong>Next on this case</strong> callout tells you what the case needs next and
+  opens the screen for it. Each stage page is four figures, one status line with the case-readiness ticks, and
+  <strong>Show the full … record</strong> for everything else.</li>
+<li><strong>Segregation of duties is real:</strong> where a step needs a different person, the button is disabled for
+  the first person and says why. That is the point of switching personas.</li>
+</ul>
+<hr />
+<h2 id="1-onboarding">1. Onboarding</h2>
+<h3 id="step-1-onboard-the-borrower-rmuser">Step 1 — Onboard the borrower · <code>rm.user</code></h3>
+<ol>
+<li><strong>Quick access → Counterparties</strong>, then <strong>+ New counterparty</strong>.</li>
+<li>Under <em>Autofill from a document</em>, <strong>Choose documents</strong> → <code>02_Certificate_of_Incorporation_and_KYC.pdf</code>.
+   - Expect: the <strong>legal name</strong> (Kestrel Auto Forgings Pvt Ltd) and <strong>CIN</strong> (<code>U29300MH2011PTC219877</code>) fill
+     in from the document — PARSER EXTRACTS → HUMAN CONFIRMS; nothing is saved yet.</li>
+<li>Choose <strong>Jurisdiction</strong> IN-RBI, <strong>Segment</strong> Mid corporate, <strong>Sector</strong> Manufacturing, <strong>Country</strong> India and
+   <strong>Relationship Manager</strong> rm.user. Click <strong>Onboard</strong>.
+   - Expect: <em>Onboarded Kestrel Auto Forgings Pvt Ltd · CDD STANDARD</em>; the profile opens, KYC <strong>IN PROGRESS</strong>.</li>
+</ol>
+<h3 id="step-2-complete-the-borrower-profile-rmuser">Step 2 — Complete the borrower profile · <code>rm.user</code></h3>
+<ol>
+<li>On the counterparty, open the <strong>Borrower profile</strong> tab (the dot means a mandatory section is missing).</li>
+<li>Under <em>Autofill profile from a document</em>, <strong>Choose documents</strong> → the same <code>02_…KYC.pdf</code>.
+   - Expect: <strong>Constitution → Incorporation date</strong> reads 14 Mar 2011, from the document.</li>
+<li><strong>Constitution → Ownership type:</strong> Private. <strong>Compliance → Customer risk category:</strong> Medium.</li>
+<li>Click <strong>Save Compliance</strong> (it saves the whole profile).
+   - Expect: <em>Borrower profile saved</em>; <strong>Constitution ✓</strong> and <strong>Compliance ✓</strong>.</li>
+</ol>
+<h3 id="step-3-due-diligence-screening-and-kyc-sign-off-complianceofficer">Step 3 — Due diligence: screening and KYC sign-off · <code>compliance.officer</code></h3>
+<ol>
+<li><strong>Quick access → Counterparties</strong>, pick Kestrel in the <em>Counterparty</em> picker.</li>
+<li><strong>Run screening.</strong> Expect one <strong>LOW</strong> advisory hit (self-screening on the borrower's own name); LOW does
+   not block sign-off.</li>
+<li>Back on <strong>KYC &amp; CDD</strong>, click <strong>Sign off CDD / Verify KYC</strong> → <strong>Sign off</strong>.
+   - Expect: <em>KYC verified — CDD tier signed off</em>; KYC <strong>VERIFIED</strong>. (The creator, rm.user, could not have
+     signed it: CREATOR ≠ SIGNER.)</li>
+</ol>
+<h2 id="2-request-structure">2. Request &amp; structure</h2>
+<h3 id="step-4-open-the-credit-application-rmuser">Step 4 — Open the credit application · <code>rm.user</code></h3>
+<ol>
+<li>Click <strong>+ New deal</strong> (top of the rail).</li>
+<li><strong>Counterparty</strong> Kestrel Auto Forgings · <strong>Facility type</strong> Term loan · <strong>Facility amount</strong> 1500000000 ·
+   <strong>Currency</strong> Indian Rupee · <strong>Tenor (months)</strong> 84 · <strong>Collateral type</strong> Property · <strong>Collateral value</strong>
+   2250000000 · <strong>Purpose</strong> Term loan / capex. Click <strong>Create &amp; open</strong>.
+   - Expect: the deal opens <strong>as a case</strong> at <strong>Evidence &amp; appraisal</strong> (Request &amp; structure is already DONE:
+     the facility and the collateral are captured). <strong>Next action:</strong> <em>Attach the financial documents</em>.</li>
+</ol>
+<h2 id="3-evidence-appraisal">3. Evidence &amp; appraisal</h2>
+<h3 id="step-5-attach-and-read-the-supporting-documents-analystuser">Step 5 — Attach and read the supporting documents · <code>analyst.user</code></h3>
+<ol>
+<li>Open the case (<strong>All screens</strong> → <strong>Case</strong>, or <strong>Deal Pipeline</strong> → the Kestrel row) → tab <strong>Document Intelligence</strong>
+   (or <strong>Next action → Open Document Intelligence</strong>).</li>
+<li><strong>Choose files</strong> → <code>03_GST…</code>, <code>04_Bank_Statement…</code>, <code>05_Commercial_Credit_Bureau…</code>, <code>06_Facility_Term_Sheet…</code>
+   (all four at once). Click <strong>Upload &amp; extract text</strong>. Expect <em>Uploaded 4 of 4</em>, each document classified.</li>
+<li>Click each document row and <strong>Extract fields</strong>.
+   - Expect: each field with a confidence and the source line it came from. The fields are advisory until a
+     human confirms them.</li>
+</ol>
+<h3 id="step-6-spread-the-audited-statements-with-finextract-analystuser">Step 6 — Spread the audited statements with FinExtract · <code>analyst.user</code></h3>
+<ol>
+<li>Tab <strong>Financial Spreading</strong>. Under <em>FinExtract</em>, <strong>Choose statement</strong> →
+   <code>01_Audited_Financial_Statements_FY2025.pdf</code>, then <strong>Send to FinExtract</strong>.
+   - Expect: the snapshot lists <strong>14 figures</strong> (31 March 2025, standalone), each with a <strong>read from</strong> link that
+     opens the source page with the figure highlighted; lines the spread has no place for are "held back",
+     each with its reason.</li>
+<li>Click <strong>Adopt as one batch of 14 figures</strong>; choose <strong>Basis</strong> Standalone; add a note; <strong>Adopt 14 figures</strong>.
+   - Expect: a <strong>draft, unconfirmed</strong> spread. <strong>Confirm spread</strong> is disabled for you: the person who adopted
+     the batch cannot release it.</li>
+</ol>
+<h3 id="step-7-confirm-the-spread-of-record-creditofficer">Step 7 — Confirm the spread of record · <code>credit.officer</code></h3>
+<ol>
+<li>Open the case → <strong>Financial Spreading</strong> → <strong>Confirm spread</strong>.
+   - Expect: <em>Spread confirmed</em>. Ratios of record: <strong>DSCR 4.57x · net leverage 1.22x · current ratio 1.65x ·
+     interest cover 5.0x</strong>.</li>
+</ol>
+<h3 id="step-8-rate-the-deal-analystuser">Step 8 — Rate the deal · <code>analyst.user</code></h3>
+<ol>
+<li>Open the case → tab <strong>Deal Workspace</strong> → the <strong>Rating</strong> section → <strong>Rate</strong>.
+   - Expect: <em>Rating produced</em> — proposed grade <strong>AA</strong>, <strong>PD 0.05%</strong>, LGD 15%, EAD ₹150 Cr (a deterministic
+     scorecard; no model).</li>
+</ol>
+<h3 id="step-9-confirm-the-rating-and-compute-capital-creditofficer">Step 9 — Confirm the rating and compute capital · <code>credit.officer</code></h3>
+<ol>
+<li><strong>Deal Workspace → Rating → Confirm rating → Confirm rating.</strong> Expect <em>Rating confirmed</em>: AA is the grade
+   of record.</li>
+<li><strong>Capital → Compute capital.</strong> Expect <em>Capital computed</em>.</li>
+</ol>
+<h3 id="step-10-price-the-deal-rmuser">Step 10 — Price the deal · <code>rm.user</code></h3>
+<ol>
+<li><strong>Deal Workspace → Pricing → Compute price.</strong>
+   - Expect: <em>Pricing computed</em> — recommended rate <strong>8.61%</strong>, <strong>RAROC 15.0%</strong> at the 15% hurdle. (Pricing Lab
+     can now goal-seek a higher RAROC; the price of record stays <strong>PRESERVED</strong>.)</li>
+</ol>
+<h2 id="4-review-sanction">4. Review &amp; sanction</h2>
+<h3 id="step-11-extract-the-covenants-from-the-term-sheet-creditofficer">Step 11 — Extract the covenants from the term sheet · <code>credit.officer</code></h3>
+<ol>
+<li>Open the case → <strong>Monitoring</strong> stage → <strong>Covenants</strong> (covenants are set before sanction and tested after).</li>
+<li>Paste <code>paste/covenants.txt</code> into <strong>Covenant clauses (free text from the CP)</strong> → <strong>Extract covenants</strong>.
+   - Expect four candidates: <strong>DSCR ≥ 1.30 · net leverage ≤ 3.0 · current ratio ≥ 1.25 · interest cover ≥ 3.0</strong>.</li>
+<li><strong>Confirm…</strong> each → <strong>Confirm covenant</strong>. Each becomes a covenant of record.</li>
+</ol>
+<h3 id="step-12-route-for-approval-creditops">Step 12 — Route for approval · <code>credit.ops</code></h3>
+<ol>
+<li>Open the case → <strong>Deal Workspace → Approval → Route for approval → Route for approval.</strong>
+   - Expect: routed to the <strong>BOARD COMMITTEE</strong>, a committee with a <strong>quorum of 2</strong>: ₹150 Cr is above the
+     ₹100 Cr credit-committee ceiling. The person who routed it (credit.ops) cannot vote.</li>
+</ol>
+<h3 id="step-13-committee-first-vote-cro">Step 13 — Committee: first vote · <code>cro</code></h3>
+<ol>
+<li>Open the case → <strong>Review &amp; sanction → Committee Room</strong> → <strong>Approve with conditions</strong>.</li>
+<li><strong>Rationale:</strong> <em>Strong coverage (DSCR 4.57x) and low leverage; secured on the Chakan plant.</em>
+   <strong>Conditions</strong> (one per line): <em>First pari passu charge on the Chakan plant</em> · <em>DSCR to be maintained at
+   or above 1.30x</em>. Click <strong>Cast vote: Approve with conditions</strong>.
+   - Expect: <em>Vote recorded</em>; the gate reads <strong>1 of 2 approving</strong> — the decision is still pending.</li>
+</ol>
+<h3 id="step-14-committee-the-second-vote-decides-demouser">Step 14 — Committee: the second vote decides · <code>demo.user</code></h3>
+<ol>
+<li>Same screen, same vote and conditions.
+   - Expect: <strong>2 of 2 approving · quorum satisfied</strong>; the deal is <strong>CONDITIONALLY APPROVED</strong>, decided by the
+     committee. (<code>demo.user</code> is the demo super-user standing in for a second committee member.)</li>
+</ol>
+<h2 id="5-documentation-release">5. Documentation &amp; release</h2>
+<h3 id="step-15-draft-the-sanction-letter-creditofficer">Step 15 — Draft the sanction letter · <code>credit.officer</code></h3>
+<ol>
+<li>Open the case → <strong>Documentation &amp; release → Document Generation</strong> → <strong>Template</strong> SANCTION_LETTER →
+   <strong>Generate draft</strong>. Expect a draft rendered from the template and the T&amp;C library (TEMPLATE RENDERS → HUMAN
+   CONFIRMS; no model).</li>
+</ol>
+<h3 id="step-16-confirm-and-lock-the-sanction-letter-cadmaker">Step 16 — Confirm and lock the sanction letter · <code>cad.maker</code></h3>
+<ol>
+<li><strong>Document Generation</strong> → select the sanction letter → <strong>Confirm…</strong> → <strong>Confirm and lock</strong>.
+   - Expect: the letter is locked to the deal (GENERATOR ≠ CONFIRMER).</li>
+</ol>
+<h3 id="step-17-work-the-cad-checklist-cadmaker">Step 17 — Work the CAD checklist · <code>cad.maker</code></h3>
+<ol>
+<li><strong>CAD Checklist</strong> → <strong>+ Open case</strong> → <strong>Case type</strong> New sanction → <strong>Open case</strong>. Expect the documentation
+   checklist for a term loan secured on property — eight items (sanction letter, mortgage, title search,
+   valuation, CERSAI, insurance assignment, …).</li>
+<li><strong>Comply…</strong> each item with its DMS evidence reference (e.g. <code>DMS/KESTREL/2026/001</code>) → <strong>Mark complied</strong>.</li>
+<li>Try <strong>Complete checklist</strong>: it is refused — <em>cad.maker complied checklist items and cannot also complete the
+   case (maker-checker)</em>.</li>
+</ol>
+<h3 id="step-18-complete-cad-and-release-the-limit-demouser">Step 18 — Complete CAD and release the limit · <code>demo.user</code></h3>
+<ol>
+<li><strong>CAD Checklist → Complete checklist → Complete checklist.</strong> Expect <em>Checklist completed</em> (a second CAD
+   officer; <code>demo.user</code> holds CAD_OPS for the demo).</li>
+<li><strong>Limits → Build tree → Build tree.</strong> Expect the limit tree built from the deal's facilities.</li>
+<li><strong>CAD Checklist → Trigger limit release…</strong> — tick <em>Processing fee amortised</em>, <em>Lien marked</em>, <em>Cash margin
+   captured</em>, add a comment → <strong>Trigger limit release</strong>.</li>
+<li><strong>Build monitoring register.</strong> Expect the deferred documents and renewals (insurance, valuation, annual
+   review) to appear under Deferrals &amp; Conditions (MER).</li>
+</ol>
+<h3 id="step-19-clear-the-conditions-precedent-and-request-the-first-drawdown-creditops">Step 19 — Clear the conditions precedent and request the first drawdown · <code>credit.ops</code></h3>
+<ol>
+<li><strong>Disbursement &amp; CPs</strong> → <strong>Seed from CP_MASTER</strong> (the drawdown gate is closed until the register exists).</li>
+<li><strong>Clear…</strong> each condition with its evidence → <strong>Clear condition</strong>. Expect the gate to read <strong>GATE OPEN</strong>.</li>
+<li><strong>Request drawdown…</strong> — amount <strong>500000000</strong> (₹50 Cr), purpose <em>First tranche: forging line equipment</em> →
+   <strong>Request drawdown</strong>. Expect a draft: <em>a different person must authorize it</em>.</li>
+</ol>
+<h3 id="step-20-authorize-the-drawdown-creditofficer">Step 20 — Authorize the drawdown · <code>credit.officer</code></h3>
+<ol>
+<li><strong>Disbursement &amp; CPs → Authorize… → Authorize.</strong> Expect <em>Drawdown authorized — a third person releases it</em>.</li>
+</ol>
+<h3 id="step-21-release-the-drawdown-treasuryops">Step 21 — Release the drawdown · <code>treasury.ops</code></h3>
+<ol>
+<li><strong>Disbursement &amp; CPs → Release… → Release.</strong>
+   - Expect: <em>Drawdown released — utilisation booked on the limit ledger</em>. Request, authorize and release were
+     three different people.</li>
+</ol>
+<h2 id="6-monitoring">6. Monitoring</h2>
+<h3 id="step-22-assess-the-q1-compliance-certificate-creditofficer">Step 22 — Assess the Q1 compliance certificate · <code>credit.officer</code></h3>
+<ol>
+<li>Open the case → <strong>Monitoring → Covenants</strong>. Paste <code>paste/compliance_certificate.txt</code> into <strong>Compliance
+   certificate (borrower-submitted)</strong> → <strong>Assess certificate</strong>.
+   - Expect: each reported ratio matched to its covenant and checked against the engine's <strong>own recompute
+     from the spread of record</strong>: DSCR, net leverage, current ratio and interest cover all <strong>AGREE</strong>. Net
+     leverage also shows <strong>TAXONOMY MISMATCH</strong> — the certificate calls it "debt to EBITDA", a hint for the
+     reviewer, not a breach.</li>
+<li><strong>Confirm…</strong> each assessment → <strong>Confirm</strong>.</li>
+</ol>
+<h2 id="7-close">7. Close</h2>
+<h3 id="step-23-the-audit-trail-complianceofficer">Step 23 — The audit trail · <code>compliance.officer</code></h3>
+<ol>
+<li><strong>Quick access → Audit Trail</strong> (tab <strong>All services</strong>). Type the deal's reference (<code>HLX-2026-…</code>, in the case
+   head) into <strong>Counterparty / text</strong> → <strong>Apply filters</strong>. Expect every act on the case, across the services,
+   each stamped <strong>HUMAN</strong>, <strong>AI</strong> or <strong>SYSTEM</strong> with the person's name — from the onboarding to the release.</li>
+</ol>
+<h3 id="then-explore">Then explore</h3>
+<p>Sign in as <code>demo.user</code> and open anything: <strong>Deal Pipeline</strong>, <strong>Portfolio Dashboard</strong>, <strong>Portfolio MIS</strong>,
+<strong>Exposures</strong>, <strong>Customer-360</strong>, the case's <strong>Risk Lab</strong>, <strong>Pricing Lab</strong>, <strong>Decision Cockpit</strong>, <strong>Credit
+Proposal</strong>. In the offline copy these show the book as it was when the case finished; a further action there
+is refused in words rather than faked.</p>
+<hr />
+<h2 id="8-what-to-expect-in-one-table">8. What to expect, in one table</h2>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Figure</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>CDD tier</td>
+<td>STANDARD</td>
+</tr>
+<tr>
+<td>3</td>
+<td>KYC</td>
+<td>VERIFIED (signed by compliance.officer)</td>
+</tr>
+<tr>
+<td>6</td>
+<td>FinExtract</td>
+<td>14 figures adopted as one batch, standalone</td>
+</tr>
+<tr>
+<td>7</td>
+<td>DSCR · net leverage · current · interest cover</td>
+<td>4.57x · 1.22x · 1.65x · 5.0x</td>
+</tr>
+<tr>
+<td>8–9</td>
+<td>Grade · PD · LGD · EAD</td>
+<td>AA · 0.05% · 15% · ₹150 Cr</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Rate · RAROC · hurdle</td>
+<td>8.61% · 15.0% · 15.0%</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Covenants of record</td>
+<td>DSCR ≥ 1.30 · net leverage ≤ 3.0 · current ≥ 1.25 · interest cover ≥ 3.0</td>
+</tr>
+<tr>
+<td>12</td>
+<td>DoA routing</td>
+<td>BOARD COMMITTEE · committee · quorum 2 (router excluded)</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Decision</td>
+<td>Approve with conditions · 2 of 2 · decided by the committee</td>
+</tr>
+<tr>
+<td>19–21</td>
+<td>First drawdown</td>
+<td>₹50 Cr · requested, authorized, released by three people</td>
+</tr>
+<tr>
+<td>22</td>
+<td>Certificate</td>
+<td>four ratios, all agree with the recompute</td>
+</tr>
+</tbody>
+</table>
+<h2 id="9-how-this-manual-is-verified">9. How this manual is verified</h2>
+<p><code>docs/demo-case/manual_walkthrough.mjs</code> signs in as each persona and clicks through steps 1–23 exactly as
+written, checking every "Expect". Run it against the live stack (it creates the case) or against the
+offline copy (it writes nothing):</p>
+<pre><code class="language-bash">node docs/demo-case/manual_walkthrough.mjs                              # live, http://127.0.0.1:5173
+node docs/demo-case/manual_walkthrough.mjs --app=helix-demo-app.html    # the offline copy
+</code></pre>
+<p>The offline copy is rebuilt from a live run: <code>--record=recording.json</code> on the live stack, then
+<code>docs/demo-case/offline/build_offline_app.sh</code> (a production build of the UI plus the recording, in one file).</p>
+<h2 id="10-if-something-does-not-look-right">10. If something does not look right</h2>
+<ul>
+<li><strong>Offline: an action says it is not part of the case.</strong> It is outside this manual, or from a later step —
+  the message names the step. Use <strong>restart the case</strong> on the ribbon to begin again.</li>
+<li><strong>Offline: a screen says "not part of this offline copy".</strong> That screen or record was not opened during the
+  recorded run. Use the live stack for it.</li>
+<li><strong>Live: FinExtract is offline</strong> (step 6). The panel says so. Extract file 01 on Document Intelligence,
+  confirm it, then use <strong>Use built-in extraction (offline fallback)</strong>; complete the few lines it does not
+  take by hand.</li>
+<li><strong>Live: a second Kestrel appears.</strong> Onboarding by <strong>+ New counterparty</strong> does not dedup; reset the book
+  (§0.2) for a clean run.</li>
+<li><strong>A button is disabled.</strong> Hover it: it says why — usually that a different person must do it (switch
+  persona) or that an earlier step is missing.</li>
+</ul></main></body></html>

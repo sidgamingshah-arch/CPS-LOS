@@ -1,0 +1,573 @@
+[
+  {
+    "name": "currency",
+    "description": "Currencies a memo can be stated in",
+    "entries": [
+      {
+        "code": "aed",
+        "label": "AED — UAE dirham"
+      },
+      {
+        "code": "usd",
+        "label": "USD — US dollar"
+      },
+      {
+        "code": "eur",
+        "label": "EUR — euro"
+      },
+      {
+        "code": "gbp",
+        "label": "GBP — pound sterling"
+      },
+      {
+        "code": "sar",
+        "label": "SAR — Saudi riyal"
+      },
+      {
+        "code": "kwd",
+        "label": "KWD — Kuwaiti dinar"
+      }
+    ]
+  },
+  {
+    "name": "exposure_country",
+    "description": "Country the transaction is exposed to; a transaction may state up to three, primary first",
+    "entries": [
+      {
+        "code": "ae",
+        "label": "United Arab Emirates"
+      },
+      {
+        "code": "sa",
+        "label": "Saudi Arabia"
+      },
+      {
+        "code": "kw",
+        "label": "Kuwait"
+      },
+      {
+        "code": "qa",
+        "label": "Qatar"
+      },
+      {
+        "code": "bh",
+        "label": "Bahrain"
+      },
+      {
+        "code": "om",
+        "label": "Oman"
+      },
+      {
+        "code": "eg",
+        "label": "Egypt"
+      },
+      {
+        "code": "gb",
+        "label": "United Kingdom"
+      },
+      {
+        "code": "sg",
+        "label": "Singapore"
+      }
+    ]
+  },
+  {
+    "name": "segment",
+    "description": "Business unit / coverage segment (GLCMS 'Business Unit (Sector)')",
+    "entries": [
+      {
+        "code": "corporate",
+        "label": "Corporate Banking"
+      },
+      {
+        "code": "institutional",
+        "label": "Institutional Banking"
+      },
+      {
+        "code": "privileged",
+        "label": "Privileged Client Group"
+      }
+    ]
+  },
+  {
+    "name": "relationship",
+    "description": "Relationship status with the bank",
+    "entries": [
+      {
+        "code": "etb",
+        "label": "Existing to Bank (ETB)"
+      },
+      {
+        "code": "ntb",
+        "label": "New to Bank (NTB)"
+      }
+    ]
+  },
+  {
+    "name": "product",
+    "description": "Credit product (dependent on the coverage segment)",
+    "parent_list": "segment",
+    "entries": [
+      {
+        "code": "term_loan",
+        "label": "Term Loan",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "rcf",
+        "label": "Revolving Credit Facility",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "working_capital",
+        "label": "Working Capital / Overdraft",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "overdraft_tod",
+        "label": "Temporary Overdraft (TOD)",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "invoice_discounting",
+        "label": "Invoice / Receivable Discounting",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "supply_chain_finance",
+        "label": "Supply Chain Finance",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "trade_funded",
+        "label": "Funded Trade (Import / Export Loan)",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "trade_unfunded",
+        "label": "Un-funded Trade (LC / LG)",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "standby_lc",
+        "label": "Standby Letter of Credit",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "bank_guarantee",
+        "label": "Bank Guarantee",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "project_finance",
+        "label": "Project Finance",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "construction_finance",
+        "label": "Construction / Real Estate Finance",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "commercial_mortgage",
+        "label": "Commercial Mortgage",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "equipment_finance",
+        "label": "Equipment and Asset Finance",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "fleet_finance",
+        "label": "Fleet Finance",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "lease_finance",
+        "label": "Lease Finance",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "acquisition_finance",
+        "label": "Acquisition / Event Finance",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "bridge_loan",
+        "label": "Bridge Loan",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "islamic_murabaha",
+        "label": "Islamic — Murabaha",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "islamic_ijara",
+        "label": "Islamic — Ijara",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "hedging_psr",
+        "label": "Hedging / PSR Line",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "fx_line",
+        "label": "FX Settlement Line",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "payroll_wps",
+        "label": "Payroll / WPS Facility",
+        "parent_code": "corporate"
+      },
+      {
+        "code": "fi_line",
+        "label": "FI Credit Line",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "bank_trade_line",
+        "label": "Trade Line to Banks",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "settlement_line",
+        "label": "Settlement / Nostro Line",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "money_market",
+        "label": "Money Market Placement",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "repo",
+        "label": "Repo / Reverse Repo",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "securities_lending",
+        "label": "Securities Lending",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "custody_clearing",
+        "label": "Custody and Clearing",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "correspondent",
+        "label": "Correspondent Banking",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "dcm",
+        "label": "Debt Capital Markets",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "ecm",
+        "label": "Equity Capital Markets",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "loan_syndication",
+        "label": "Loan Syndication",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "debt_underwriting",
+        "label": "Debt Underwriting",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "sukuk",
+        "label": "Sukuk Issuance",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "structured_finance",
+        "label": "Structured Finance",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "securitisation",
+        "label": "Securitisation",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "sovereign_lending",
+        "label": "Sovereign / GRE Lending",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "premium_finance",
+        "label": "Insurance Premium Finance",
+        "parent_code": "institutional"
+      },
+      {
+        "code": "pcg_term_loan",
+        "label": "Term Loan — Privileged Client",
+        "parent_code": "privileged"
+      },
+      {
+        "code": "lombard_loan",
+        "label": "Lombard / Securities-backed Loan",
+        "parent_code": "privileged"
+      },
+      {
+        "code": "residential_mortgage",
+        "label": "Residential Mortgage",
+        "parent_code": "privileged"
+      },
+      {
+        "code": "personal_overdraft",
+        "label": "Personal Overdraft",
+        "parent_code": "privileged"
+      },
+      {
+        "code": "wealth_leverage",
+        "label": "Wealth Leverage Line",
+        "parent_code": "privileged"
+      },
+      {
+        "code": "yacht_aircraft_finance",
+        "label": "Yacht and Aircraft Finance",
+        "parent_code": "privileged"
+      },
+      {
+        "code": "art_finance",
+        "label": "Art and Collectibles Finance",
+        "parent_code": "privileged"
+      },
+      {
+        "code": "family_office_line",
+        "label": "Family Office Facility",
+        "parent_code": "privileged"
+      },
+      {
+        "code": "pcg_guarantee",
+        "label": "Guarantee — Privileged Client",
+        "parent_code": "privileged"
+      },
+      {
+        "code": "pcg_fx_line",
+        "label": "FX Line — Privileged Client",
+        "parent_code": "privileged"
+      }
+    ]
+  },
+  {
+    "name": "limit_category",
+    "description": "Group Credit Appetite limit categories (GCA table rows)",
+    "entries": [
+      {
+        "code": "funded",
+        "label": "Funded Limit"
+      },
+      {
+        "code": "unfunded",
+        "label": "Unfunded Limit"
+      },
+      {
+        "code": "psr",
+        "label": "PSR Limit"
+      },
+      {
+        "code": "single_issuer_risk",
+        "label": "Single Issuer Risk"
+      },
+      {
+        "code": "debt_underwriting",
+        "label": "Debt Underwriting Limit"
+      },
+      {
+        "code": "settlement",
+        "label": "Settlement Limit"
+      }
+    ]
+  },
+  {
+    "name": "review_type",
+    "description": "Nature of the credit application (drives the format's conditional guidance and, where a published template names it, which template drafts the memo)",
+    "entries": [
+      {
+        "code": "ntb",
+        "label": "NTB — new relationship"
+      },
+      {
+        "code": "full_review",
+        "label": "Full Review"
+      },
+      {
+        "code": "annual_review",
+        "label": "Annual Review — unchanged basis"
+      },
+      {
+        "code": "enhancement",
+        "label": "Enhancement / new money"
+      },
+      {
+        "code": "ad_hoc",
+        "label": "Ad-hoc / one-off"
+      },
+      {
+        "code": "renewal",
+        "label": "Renewal — existing limits renewed on the same terms"
+      },
+      {
+        "code": "renewal_with_enhancement",
+        "label": "Renewal with enhancement — renewal plus new money or changed terms"
+      },
+      {
+        "code": "concession",
+        "label": "Concession — pricing or terms concession on an existing facility"
+      },
+      {
+        "code": "short_note",
+        "label": "Short note — one-page credit note"
+      }
+    ]
+  },
+  {
+    "name": "approval_level",
+    "description": "Delegated approval authority for the application",
+    "entries": [
+      {
+        "code": "iaa2",
+        "label": "IAA2"
+      },
+      {
+        "code": "iaa1",
+        "label": "IAA1"
+      },
+      {
+        "code": "cec",
+        "label": "CEC"
+      },
+      {
+        "code": "bmc",
+        "label": "BMC"
+      }
+    ]
+  },
+  {
+    "name": "sector_strategy",
+    "description": "Portfolio strategy stance for the sector",
+    "entries": [
+      {
+        "code": "grow",
+        "label": "Grow"
+      },
+      {
+        "code": "maintain",
+        "label": "Maintain"
+      },
+      {
+        "code": "reduce",
+        "label": "Reduce"
+      },
+      {
+        "code": "exit",
+        "label": "Exit"
+      }
+    ]
+  },
+  {
+    "name": "orr_grade",
+    "description": "Obligor Risk Rating scale (replace with the bank's own scale)",
+    "entries": [
+      {
+        "code": "orr_1",
+        "label": "1"
+      },
+      {
+        "code": "orr_2plus",
+        "label": "2+"
+      },
+      {
+        "code": "orr_2",
+        "label": "2"
+      },
+      {
+        "code": "orr_2minus",
+        "label": "2-"
+      },
+      {
+        "code": "orr_3a",
+        "label": "3A"
+      },
+      {
+        "code": "orr_3plus",
+        "label": "3+"
+      },
+      {
+        "code": "orr_3",
+        "label": "3"
+      },
+      {
+        "code": "orr_3minus",
+        "label": "3-"
+      },
+      {
+        "code": "orr_4",
+        "label": "4"
+      },
+      {
+        "code": "orr_5",
+        "label": "5"
+      },
+      {
+        "code": "orr_6plus",
+        "label": "6+"
+      },
+      {
+        "code": "orr_6",
+        "label": "6"
+      },
+      {
+        "code": "orr_7",
+        "label": "7"
+      }
+    ]
+  },
+  {
+    "name": "ifrs9_stage",
+    "description": "IFRS 9 impairment stage",
+    "entries": [
+      {
+        "code": "stage_1",
+        "label": "Stage 1"
+      },
+      {
+        "code": "stage_2",
+        "label": "Stage 2"
+      },
+      {
+        "code": "stage_3",
+        "label": "Stage 3"
+      }
+    ]
+  },
+  {
+    "name": "esg_risk_category",
+    "description": "ESG risk category",
+    "entries": [
+      {
+        "code": "acceptable",
+        "label": "Acceptable"
+      },
+      {
+        "code": "high",
+        "label": "High"
+      },
+      {
+        "code": "severe",
+        "label": "Severe"
+      }
+    ]
+  }
+]

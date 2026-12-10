@@ -1,6 +1,7 @@
 package com.helix.portfolio.reports;
 
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.portfolio.client.PortfolioUpstreamClient;
 import com.helix.portfolio.entity.EwsSignal;
 import com.helix.portfolio.entity.ExposureRecord;
@@ -57,7 +58,7 @@ public class DatasetRegistry {
     public DatasetSpec require(String key) {
         DatasetSpec s = specs.get(key);
         if (s == null) {
-            throw ApiException.badRequest("Unknown dataset '" + key + "' — allowed: " + keys());
+            throw ApiException.badRequest("Unknown dataset '" + key + "' — allowed: " + String.join(", ", keys()));
         }
         return s;
     }
@@ -169,7 +170,9 @@ public class DatasetRegistry {
                     } catch (RuntimeException e) {
                         throw new ApiException(HttpStatus.BAD_GATEWAY,
                                 "RATING_BOOK is unavailable — risk-service could not be read ("
-                                        + e.getMessage() + "). Refusing to report zero ratings.");
+                                        + (e instanceof PortfolioUpstreamClient.UpstreamUnavailable u ? u.reason()
+                                                : UpstreamErrors.reason(e))
+                                        + "). Refusing to report zero ratings.");
                     }
                     List<Map<String, Object>> out = new java.util.ArrayList<>(upstream.size());
                     for (Map<String, Object> r : upstream) {

@@ -55,6 +55,9 @@ public class UserSeeder implements CommandLineRunner {
                 new Seed("collections.ops", "Collections Officer"),
                 new Seed("collections.head", "Collections Head"),
                 new Seed("legal.counsel", "Legal Counsel"),
+                // Rule-pack sign-off personas (POLICY_APPROVER / MODEL_RISK in the ACTOR_ROLE master).
+                new Seed("policy.officer", "Credit Policy Officer"),
+                new Seed("model.risk.officer", "Model Risk Officer"),
                 new Seed("config.admin", "Configuration Admin"),
                 new Seed("config.checker", "Configuration Checker"),
                 new Seed("demo.user", "Demo Super User"));

@@ -109,11 +109,19 @@ public class DefinitionClient {
                 stage("PRICING", "Risk-adjusted pricing", "—", false, false, 4),
                 stage("CREDIT_PROPOSAL", "Credit proposal", "—", false, false, 4),
                 stage("APPROVAL", "DoA-routed approval", "—", false, true, 72),
-                stage("CAD", "Documentation & sanction letter", "—", false, true, 24),
-                stage("BOOKING", "Limit booking", "—", false, false, 4),
+                // The two stages whose keys are not lifecycle roles declare their role (LIFECYCLE-PLAN §5.1),
+                // so the evidence path can close them; V1.20 backfills existing fallback rows the same way.
+                withRole(stage("CAD", "Documentation & sanction letter", "—", false, true, 24), "DOCUMENTATION"),
+                withRole(stage("BOOKING", "Limit booking", "—", false, false, 4), "LIMIT_SETUP_BOOKING"),
                 stage("MONITORING", "Post-disbursement monitoring", "—", false, false, 8760));
         return new WorkflowDefinitionDto("fallback_workflow", 0,
                 segment == null || segment.isEmpty() ? "DEFAULT" : segment, stages);
+    }
+
+    private static Map<String, Object> withRole(Map<String, Object> stage, String lifecycleRole) {
+        Map<String, Object> m = new java.util.LinkedHashMap<>(stage);
+        m.put("lifecycleRole", lifecycleRole);
+        return m;
     }
 
     private static Map<String, Object> stage(String key, String label, String autonomy,

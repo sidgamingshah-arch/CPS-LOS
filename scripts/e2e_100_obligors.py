@@ -108,8 +108,9 @@ def borrower_name(segment, jurisdiction, idx):
 
 
 def line(v):
-    return {"value": v, "sourceDocument": "audited_financials.pdf", "sourcePage": "P12",
-            "coordinates": "tbl1", "confidence": 0.95}
+    """A SYNTHESISED spread cell, stated as such: no source document, page, coordinates or confidence
+    is claimed for a figure this script generated (5.3.2). Origination records CONFIDENCE_ABSENT."""
+    return {"value": v, "sourceDocument": None, "sourcePage": None, "coordinates": None}
 
 
 def synth_financials(segment, stressed):
@@ -166,6 +167,32 @@ class Stats:
         self.by_grade = Counter()
         self.kyc_blocked = 0
         self.existing_repeats = 0
+        # Committee-class routes (P0-3a): decided by a quorum of distinct members, router excluded.
+        self.committee_routed = 0
+        self.committee_decided = 0
+
+
+# ---- committee-aware decide (P0-3a) -------------------------------------------------------------
+# A CREDIT_COMMITTEE / BOARD_COMMITTEE route is a committee: it is decided by a quorum of distinct
+# members, never the router (credit.ops.bot). The bulk book's members are credit.officer.bot and cro,
+# the two seeded identities holding every committee rank. A single-signatory tier keeps one decider.
+# Note: a committee round only CLOSES on approving votes — a REFER / DECLINE vote is recorded as a
+# dissent and the decision stays PENDING_APPROVAL (the engine has no rejection quorum).
+BULK_COMMITTEE_MEMBERS = ["credit.officer.bot", "cro"]
+
+
+def decide_routed(ref, routed, body):
+    """Decide a routed deal the way its routing requires. Returns (status, last decision body)."""
+    if not routed.get("committeeMode"):
+        return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor="credit.officer.bot")
+    router = str(routed.get("routedBy") or "").lower()
+    members = [m for m in BULK_COMMITTEE_MEMBERS if m != router]
+    st, out = 0, None
+    for m in members[:max(2, int(routed.get("quorumRequired") or 2))]:
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+        if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+            break
+    return st, out
 
 
 def onboard(idx, segment, jurisdiction, red_flag, stats: Stats):
@@ -241,7 +268,7 @@ def lifecycle(cp, segment, stressed, existing, stats: Stats):
     if st != 200:
         stats.errors.append(f"spread {ref}: {st}")
         return
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.bot")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 
     st, rating = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.bot")
     if st != 200:
@@ -273,20 +300,23 @@ def lifecycle(cp, segment, stressed, existing, stats: Stats):
     else:
         outcome, conds = "DECLINE", []
 
-    st, decided = call("POST", f"/decision/api/decisions/{ref}/decide",
-                       {"outcome": outcome, "role": dec["requiredAuthority"],
-                        "rationale": f"Bulk seed: {outcome.lower()} based on grade {grade}",
-                        "conditions": conds}, actor="credit.officer.bot")
+    st, decided = decide_routed(ref, dec, {"outcome": outcome, "role": dec["requiredAuthority"],
+                                           "rationale": f"Bulk seed: {outcome.lower()} based on grade {grade}",
+                                           "conditions": conds})
     if st != 200:
         stats.errors.append(f"decide {ref}: {st} {decided}")
         return
+    if dec.get("committeeMode"):
+        stats.committee_routed += 1
+        if decided.get("status") == "DECIDED":
+            stats.committee_decided += 1
     if outcome == "APPROVE": stats.approved += 1
     elif outcome == "CONDITIONAL_APPROVE": stats.conditional += 1
     elif outcome == "REFER": stats.referred += 1
     else: stats.declined += 1
 
     # Book + ECL + RAROC snapshot for approved/conditional.
-    if outcome in ("APPROVE", "CONDITIONAL_APPROVE"):
+    if outcome in ("APPROVE", "CONDITIONAL_APPROVE") and (decided or {}).get("status") == "DECIDED":
         dpd = random.choices([0, 0, 0, 15, 45, 95], weights=[60, 20, 5, 8, 5, 2])[0]
         st, _ = call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register",
                      {"daysPastDue": dpd}, actor="credit.ops.bot")
@@ -351,6 +381,7 @@ def main():
     print(f" referred               : {stats.referred}")
     print(f" declined               : {stats.declined}")
     print(f" booked                 : {stats.booked}")
+    print(f" committee-routed       : {stats.committee_routed} (decided by quorum: {stats.committee_decided})")
     print(f" ECL computed           : {stats.ecl_computed}")
     print(f" RAROC snapshots        : {stats.raroc_snapshots}")
     print()
@@ -366,9 +397,16 @@ def main():
             print(f"   {g:>5s} {stats.by_grade[g]:>3d}")
     print(" book :")
     if summary:
-        print(f"   total EAD            {summary['totalEad']:>16,.0f}")
-        print(f"   total RWA            {summary['totalRwa']:>16,.0f}")
-        print(f"   total provision      {summary['totalReportedProvision']:>16,.0f}")
+        # One figure per total, in the summary's stated currency (converted at governed FX for a mixed
+        # book), or "not stated" when a rate is missing -- never a raw cross-currency sum.
+        unit = summary.get("totalsCurrency") or ""
+
+        def stated(v):
+            return f"{v:>16,.0f} {unit}" if isinstance(v, (int, float)) else f"{'not stated':>16} ({summary.get('basis')})"
+        print(f"   total EAD            {stated(summary.get('totalEad'))}")
+        print(f"   total RWA            {stated(summary.get('totalRwa'))}")
+        print(f"   total provision      {stated(summary.get('totalReportedProvision'))}")
+        print(f"   basis                {summary.get('basis')} {summary.get('eadByCurrency') or ''}")
         print(f"   by stage             {summary['byStage']}")
     if conc and conc.get("breaches"):
         print(" concentration breaches:")
@@ -399,6 +437,9 @@ def main():
     expect("RAROC snapshots match booked deals", stats.raroc_snapshots == stats.booked)
     expect("existing borrowers had a prior deal", stats.existing_repeats >= 15)
     expect("MIS dashboard populated", mis and "composition" in mis and "rarocVariance" in mis)
+    expect("committee-class tiers are reached and decided by a quorum of distinct members",
+           stats.committee_routed > 0 and stats.committee_decided > 0,
+           f"routed={stats.committee_routed} decided={stats.committee_decided}")
     expect("no internal errors during the run", len(stats.errors) == 0, json.dumps(stats.errors[:3]))
 
     print("\n" + ("ALL ASSERTIONS PASSED ✓" if fail == 0 else f"{fail} assertion(s) FAILED"))

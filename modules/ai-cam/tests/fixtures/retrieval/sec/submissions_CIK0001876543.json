@@ -1,0 +1,199 @@
+{
+  "cik": "1876543",
+  "entityType": "operating",
+  "sic": "3560",
+  "sicDescription": "General Industrial Machinery & Equipment",
+  "ownerOrg": "08 Industrial Applications and Services",
+  "insiderTransactionForOwnerExists": 0,
+  "insiderTransactionForIssuerExists": 1,
+  "name": "Pellucid Vane Industries, Inc.",
+  "tickers": [
+    "PVNI",
+    "PVNI-P"
+  ],
+  "exchanges": [
+    "NYSE",
+    "NYSE"
+  ],
+  "ein": "861234567",
+  "lei": null,
+  "description": "",
+  "website": "",
+  "investorWebsite": "",
+  "category": "Large accelerated filer",
+  "fiscalYearEnd": "1231",
+  "stateOfIncorporation": "DE",
+  "stateOfIncorporationDescription": "DE",
+  "addresses": {
+    "mailing": {
+      "street1": "400 Harrow Lane",
+      "city": "WILMINGTON",
+      "stateOrCountry": "DE",
+      "zipCode": "19801"
+    },
+    "business": {
+      "street1": "400 Harrow Lane",
+      "city": "WILMINGTON",
+      "stateOrCountry": "DE",
+      "zipCode": "19801"
+    }
+  },
+  "phone": "302-555-0143",
+  "flags": "",
+  "formerNames": [],
+  "filings": {
+    "recent": {
+      "accessionNumber": [
+        "0001876543-26-000051",
+        "0001876543-26-000044",
+        "0001876543-26-000031",
+        "0001876543-26-000027",
+        "0001193125-26-104477",
+        "0001876543-26-000012",
+        "0001876543-25-000049",
+        "0001876543-25-000010"
+      ],
+      "filingDate": [
+        "2026-10-20",
+        "2026-08-05",
+        "2026-05-06",
+        "2026-04-28",
+        "2026-04-10",
+        "2026-02-26",
+        "2025-11-04",
+        "2025-02-27"
+      ],
+      "reportDate": [
+        "2026-10-20",
+        "2026-06-30",
+        "2026-03-31",
+        "2025-12-31",
+        "2026-05-21",
+        "2025-12-31",
+        "2025-09-30",
+        "2024-12-31"
+      ],
+      "acceptanceDateTime": [
+        "2026-10-20T16:05:12.000Z",
+        "2026-08-05T16:05:12.000Z",
+        "2026-05-06T16:05:12.000Z",
+        "2026-04-28T16:05:12.000Z",
+        "2026-04-10T16:05:12.000Z",
+        "2026-02-26T16:05:12.000Z",
+        "2025-11-04T16:05:12.000Z",
+        "2025-02-27T16:05:12.000Z"
+      ],
+      "act": [
+        "34",
+        "34",
+        "34",
+        "34",
+        "34",
+        "34",
+        "34",
+        "34"
+      ],
+      "form": [
+        "8-K",
+        "10-Q",
+        "10-Q",
+        "10-K/A",
+        "DEF 14A",
+        "10-K",
+        "10-Q",
+        "10-K"
+      ],
+      "fileNumber": [
+        "001-41234",
+        "001-41234",
+        "001-41234",
+        "001-41234",
+        "001-41234",
+        "001-41234",
+        "001-41234",
+        "001-41234"
+      ],
+      "filmNumber": [
+        "26712345",
+        "26712345",
+        "26712345",
+        "26712345",
+        "26712345",
+        "26712345",
+        "26712345",
+        "26712345"
+      ],
+      "items": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "core_type": [
+        "8-K",
+        "10-Q",
+        "10-Q",
+        "10-K/A",
+        "DEF 14A",
+        "10-K",
+        "10-Q",
+        "10-K"
+      ],
+      "size": [
+        1843321,
+        1843321,
+        1843321,
+        1843321,
+        1843321,
+        1843321,
+        1843321,
+        1843321
+      ],
+      "isXBRL": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "isInlineXBRL": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "primaryDocument": [
+        "pvni-20261020.htm",
+        "pvni-20260630.htm",
+        "pvni-20260331.htm",
+        "pvni-20251231a.htm",
+        "d418877ddef14a.htm",
+        "pvni-20251231.htm",
+        "pvni-20250930.htm",
+        "pvni-20241231.htm"
+      ],
+      "primaryDocDescription": [
+        "8-K",
+        "10-Q",
+        "10-Q",
+        "10-K/A",
+        "DEF 14A",
+        "10-K",
+        "10-Q",
+        "10-K"
+      ]
+    },
+    "files": []
+  }
+}

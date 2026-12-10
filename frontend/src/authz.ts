@@ -24,6 +24,7 @@ export const AUTHORITY_RANK: Record<string, number> = {
 
 /** See-all roles/actors — always allowed (mirrors role-scope.ts SEE_ALL_*). */
 const SEE_ALL_ROLES = new Set<string>(["CRO", "BOARD_COMMITTEE", "ADMIN", "SUPER"]);
+// ui-contract: allow fabricated-actor — an authority policy constant, never sent as an actor
 const SEE_ALL_ACTORS = new Set<string>(["demo.user"]);
 
 /**
@@ -85,4 +86,57 @@ export function authorityLabel(minRole: string | undefined): string {
 export function differsFromCreator(actor: string, creator?: string | null): boolean {
   if (!creator) return true;
   return actor !== creator;
+}
+
+/**
+ * Case-insensitive identity comparison for client-side SoD pre-checks. Blank on either side is
+ * never "the same actor" (the UI never blocks on missing data; the server stays authoritative).
+ */
+export function sameActor(a?: string | null, b?: string | null): boolean {
+  const x = (a ?? "").trim().toLowerCase();
+  const y = (b ?? "").trim().toLowerCase();
+  return !!x && !!y && x === y;
+}
+
+/**
+ * The visible SoD reason for a GateButton, or null when the actor may act. `maker` is whoever the
+ * rule says must differ from the actor (maker, creator, proposer, drafter, ingesting actor,
+ * confirmer, owner or router); `checker` names a prior checker the actor must also differ from
+ * (e.g. L1 when the actor is about to act at L2). `rule` is the human wording of the rule.
+ *
+ *   sodReason(actor, { maker: row.proposedBy, rule: "PROPOSER ≠ APPROVER" })
+ *     → "You (a.b) are the maker of this — a different person must act (SoD · PROPOSER ≠ APPROVER)"
+ */
+export function sodReason(
+  actor: string,
+  { maker, checker, rule, makerRole = "maker" }:
+    { maker?: string | null; checker?: string | null; rule: string; makerRole?: string },
+): string | null {
+  if (sameActor(actor, maker)) {
+    return `You (${actor}) are the ${makerRole} of this — a different person must act (SoD · ${rule})`;
+  }
+  if (sameActor(actor, checker)) {
+    return `You (${actor}) already acted on this — a different person must act (SoD · ${rule})`;
+  }
+  return null;
+}
+
+/**
+ * True when ANY held role meets `requiredAuthority` on AUTHORITY_RANK (critic correction 35 —
+ * e.g. "write-offs awaiting my authority"). Unlike canRole this is NOT default-permissive: an
+ * unranked requirement, or no ranked role, means "not mine", because it builds a personal queue
+ * rather than greying out a button. See-all roles pass.
+ */
+export function meetsAuthority(roles: string[] | undefined, requiredAuthority?: string | null): boolean {
+  const list = (roles ?? []).map(up);
+  if (list.some((r) => SEE_ALL_ROLES.has(r))) return true;
+  const required = requiredAuthority ? AUTHORITY_RANK[up(requiredAuthority)] : undefined;
+  if (required == null) return false;
+  const best = Math.max(0, ...list.map((r) => AUTHORITY_RANK[r] ?? 0));
+  return best >= required;
+}
+
+/** True for ADMIN or any role ending in _OPS (critic correction 33 — there is no OPS role). */
+export function isOpsRole(roles: string[] | undefined): boolean {
+  return (roles ?? []).some((r) => { const u = up(r); return u === "ADMIN" || u.endsWith("_OPS"); });
 }

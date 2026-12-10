@@ -1,158 +1,308 @@
 import { useEffect, useState } from "react";
-import { counterparty, origination, fmt } from "../api";
+import { origination, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, CodeSelect, type Col, DataTable, EmptyState, Field, QuickCreate, Select, statusTone, useAsync } from "../ui";
+import {
+  Button, Card, CodeSelect, type Col, DataTable, EmptyState, ErrorState, Field, GateButton, Modal, NavLink, Notice,
+  PageHeader, QuickCreate, Select, StatusChip, SubjectLink, humanize, reloadDeals, useAction, useCounterparties,
+  useDeals, useFilter, useFocus,
+} from "../ui";
+import { mayOriginate } from "../role-scope";
 import { useCodes } from "../code-values";
 import { evalPolicy, useFieldPolicy } from "../field-policy";
+import { PolicyField } from "../policy-field";
+import { term } from "../nomenclature";
+
+/** The counterparty a `counterparty:<ref>` filter or a `create:<ref>` focus names (reference or id). */
+function findCp(cps: any[], key?: string | null): any | undefined {
+  if (!key) return undefined;
+  return cps.find((c) => c?.reference === key || String(c?.id) === key);
+}
+
+const cpLabel = (c: any) => [c.legalName, c.reference, c.segment, c.jurisdiction].filter(Boolean).join(" · ");
 
 export default function Deals() {
-  const { actor, notify, nav } = useApp();
-  const apps = useAsync(() => origination.list(), []);
-  const cps = useAsync(() => counterparty.list(), []);
+  const ctx = useApp();
+  const { deals, loading, error, errorStatus, reload } = useDeals();
+  const { counterparties, loading: cpLoading, reload: reloadCps } = useCounterparties();
+  const [filter, setFilter] = useFilter();
+  const { run } = useAction();
   const facilities = useCodes("FACILITY_TYPE");
-  const [creating, setCreating] = useState(false);
+  const currencies = useCodes("CURRENCY");
+  const purposes = useCodes("PURPOSE");
+  // The New-deal modal: null = closed; otherwise the counterparty it opens prefilled with ("" = none).
+  const [creating, setCreating] = useState<string | null>(null);
+  // Starting a deal is an originating role's act (helix-common ProtectedAction.ORIGINATE). The pipeline is also in
+  // the credit / CAD / legal scopes so they can find a case; for them + New deal is a gate that says why.
+  const canCreate = mayOriginate(ctx.roles);
+  const createReason = canCreate ? null : "Only an originating role (RM, RM head, analyst or credit ops) can start a deal";
 
-  // Refresh the borrower list whenever the New-deal form opens so a counterparty onboarded
-  // earlier in the session appears in the picker without needing a full page reload.
-  useEffect(() => { if (creating) cps.reload(); }, [creating]); // eslint-disable-line react-hooks/exhaustive-deps
+  const cpFilter = filter?.startsWith("counterparty:") ? filter.slice("counterparty:".length) : undefined;
+  // focus=create[:<counterparty ref>] (e.g. "+ New deal for this counterparty") opens the modal,
+  // prefilled with the named counterparty, else with the counterparty the filter names.
+  useFocus("create", (cp) => { if (!canCreate) return; reloadCps(); setCreating(cp || cpFilter || ""); });
+  useEffect(() => {
+    if (ctx.focus !== "create") return;
+    ctx.consumeFocus();
+    if (!canCreate) return;
+    reloadCps();
+    setCreating(cpFilter ?? "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ctx.focus, ctx.focusSeq]);
+  const filterCp = findCp(counterparties, cpFilter);
+  const rows = cpFilter
+    ? deals.filter((d) => d?.counterpartyRef === cpFilter || String(d?.counterpartyId ?? "") === cpFilter
+      || (filterCp && (d?.counterpartyRef === filterCp.reference || d?.counterpartyId === filterCp.id)))
+    : deals;
+
+  const openNew = (cp?: string) => { reloadCps(); setCreating(cp ?? ""); };
+  // A row, a new deal and a quick-created deal open the CASE where its work is: in case mode the
+  // shell lands on the active stage's landing or its next action's tab (read from the case rules, the
+  // jump replacing the history entry so Back returns here); in module mode, the Deal Workspace as before.
+  const openDeal = (ref: string) => (ctx.openCase ? ctx.openCase(ref) : ctx.nav("workspace", ref));
+  // The facility type as the bank's CODE_VALUE label (TERM_LOAN → its label); the raw code only
+  // humanised when the code list does not hold it. Sort and CSV keep the code.
+  const facilityLabel = (code?: string | null) =>
+    (code && facilities.find((x) => x.code === code)?.label) || humanize(code);
 
   const cols: Col<any>[] = [
-    { key: "reference", header: "Reference", render: (a) => <span className="mono">{a.reference}</span> },
+    { key: "reference", header: "Reference", nowrap: true, render: (a) => <span className="ref">{a.reference}</span> },
     { key: "counterpartyName", header: "Counterparty" },
-    { key: "facilityType", header: "Facility" },
     {
-      key: "requestedAmount", header: "Amount", align: "right",
-      render: (a) => fmt.money(a.requestedAmount, a.currency), value: (a) => a.requestedAmount ?? 0,
+      key: "facilityType", header: "Facility",
+      render: (a) => facilityLabel(a.facilityType), value: (a) => a.facilityType ?? "",
     },
     {
-      key: "status", header: "Status",
-      render: (a) => <Badge kind={statusTone(a.status)}>{a.status}</Badge>, value: (a) => a.status ?? "",
+      key: "requestedAmount", header: "Requested amount", align: "right", nowrap: true,
+      render: (a) => fmt.money(a.requestedAmount, a.currency ?? ""), value: (a) => a.requestedAmount ?? 0,
+    },
+    { key: "status", header: "Status", render: (a) => <StatusChip status={a.status} />, value: (a) => a.status ?? "" },
+    {
+      // §13.3 Deals → Customer-360: the row's own deal, never the active one.
+      key: "c360", header: "", sortable: false, filterable: false, csv: false,
+      // The row itself opens the case: keep this link's click from reaching the row.
+      render: (a) => a.reference
+        ? <span onClick={(e) => e.stopPropagation()}><NavLink to="customer360" deal={a.reference}>Customer-360</NavLink></span>
+        : null,
     },
   ];
 
+  const blank = { value: "", label: "Select…" };
+  const quick = (
+    <QuickCreate
+      buttonLabel="+ Quick create"
+      buttonKind="subtle"
+      title="Quick-create a deal"
+      sub="Fast path for a standard, unsecured deal. Use + New deal for collateral and sublimits."
+      fields={[
+        { name: "counterparty", label: "Counterparty", type: "select", required: true,
+          options: [blank, ...counterparties.map((c: any) => ({ value: String(c.id), label: cpLabel(c) }))] },
+        { name: "facilityType", label: "Facility type", type: "select", required: true,
+          options: [blank, ...facilities.map((x) => ({ value: x.code, label: x.label }))] },
+        { name: "requestedAmount", label: "Requested amount", type: "number", required: true },
+        { name: "currency", label: "Currency", type: "select", required: true,
+          options: [blank, ...currencies.map((x) => ({ value: x.code, label: x.label }))] },
+        { name: "tenorMonths", label: "Tenor (months)", type: "number", required: true },
+        { name: "purpose", label: "Purpose", type: "select", required: true,
+          options: [blank, ...purposes.map((x) => ({ value: x.code, label: x.label }))] },
+      ]}
+      submitLabel="Create & open"
+      onSubmit={async (v) => {
+        const cp = counterparties.find((c: any) => String(c.id) === v.counterparty);
+        if (!cp) throw new Error("Select a counterparty — onboard one first if the list is empty.");
+        let failure: any = null;
+        const app = await run(() => origination.create({
+          counterpartyId: cp.id, counterpartyRef: cp.reference, counterpartyName: cp.legalName,
+          jurisdiction: cp.jurisdiction, segment: cp.segment,
+          facilityType: v.facilityType, requestedAmount: Number(v.requestedAmount),
+          currency: v.currency, tenorMonths: Number(v.tenorMonths), purpose: v.purpose,
+          collateralType: "", secured: false, collateralValue: 0,
+        }, ctx.actor), { success: (a: any) => `Created ${a.reference}`, onError: (e) => { failure = e; } });
+        if (!app) throw failure ?? new Error("The deal was not created");
+        await reloadDeals();
+        openDeal(app.reference);
+      }}
+    />
+  );
+
   return (
     <div className="grid">
-      <Card title="Origination pipeline" sub="Intake → spread → rate → capital → price → approve → book.">
-        <DataTable
-          id="deals"
-          initialSort={{ key: "createdAt", dir: "desc" }}
-          columns={cols}
-          rows={apps.data || []}
-          rowKey={(a) => a.reference}
-          onRowClick={(a) => nav("workspace", a.reference)}
-          toolbarRight={
-            <div className="btnrow">
-              <QuickCreate
-                buttonLabel="＋ Quick create"
-                buttonKind="subtle"
-                title="Quick-create a deal"
-                sub="Fast path for a standard, unsecured application. Use + New deal for collateral and sublimits."
-                fields={[
-                  { name: "counterparty", label: "Counterparty", type: "select", required: true,
-                    options: (cps.data || []).map((c: any) => ({ value: String(c.id), label: `${c.legalName} · ${c.segment}` })) },
-                  { name: "facilityType", label: "Facility type", type: "select",
-                    options: facilities.map((x) => ({ value: x.code, label: x.label })) },
-                  { name: "requestedAmount", label: "Requested amount", type: "number", required: true, placeholder: "e.g. 800000000" },
-                  { name: "currency", label: "Currency", type: "select",
-                    options: ["INR", "USD", "EUR", "GBP", "AED"].map((c) => ({ value: c, label: c })) },
-                  { name: "tenorMonths", label: "Tenor (months)", type: "number", placeholder: "e.g. 60" },
-                  { name: "purpose", label: "Purpose", placeholder: "e.g. Capacity expansion" },
-                ]}
-                submitLabel="Create & open"
-                onSubmit={async (v) => {
-                  const cp = (cps.data || []).find((c: any) => String(c.id) === v.counterparty);
-                  if (!cp) throw new Error("Select a counterparty — onboard one first if the list is empty.");
-                  const app = await origination.create({
-                    counterpartyId: cp.id, counterpartyRef: cp.reference, counterpartyName: cp.legalName,
-                    jurisdiction: cp.jurisdiction, segment: cp.segment,
-                    facilityType: v.facilityType || "TERM_LOAN", requestedAmount: Number(v.requestedAmount),
-                    currency: v.currency || "INR", tenorMonths: Number(v.tenorMonths) || 60,
-                    purpose: v.purpose.trim() || "Working capital",
-                    collateralType: "", secured: false, collateralValue: 0,
-                  }, actor);
-                  notify(`Created ${app.reference}`);
-                  apps.reload();
-                  nav("workspace", app.reference);
-                }}
-              />
-              <Button kind="ghost" onClick={() => setCreating((c) => !c)}>{creating ? "Close" : "+ New deal"}</Button>
-            </div>
-          }
-          empty={apps.loading ? <div className="loading">Loading…</div> : (
-            <EmptyState
-              glyph="✦"
-              title="No deals on the pipeline yet"
-              sub="Click + New deal to start an application — facility, sublimits and collateral. The lifecycle takes it from intake through spreading, rating, pricing, approval and booking."
-            />
-          )}
-        />
-      </Card>
+      <PageHeader lanes={[]}
+        actions={<>
+          <GateButton allowed={canCreate} reason={createReason} onClick={() => openNew(cpFilter)}>+ New deal</GateButton>
+          {canCreate && quick}
+        </>} />
 
-      {creating && (
-        <CreateDeal cps={cps.data || []} onDone={(ref) => { setCreating(false); apps.reload(); nav("workspace", ref); }} />
+      {cpFilter && (
+        <Notice kind="info" title={<>Showing deals for {filterCp?.legalName ?? "counterparty"}{" "}
+          <SubjectLink type="Counterparty" id={filterCp?.reference ?? cpFilter} cp={filterCp?.reference ?? cpFilter}
+            title="Open the counterparty profile" /></>}>
+          <div className="row gap-6">
+            <Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>
+            {canCreate && <Button kind="ghost" size="sm" onClick={() => openNew(cpFilter)}>+ New deal for this counterparty</Button>}
+            <NavLink to="limits" withoutDeal opts={{ cp: filterCp?.reference ?? cpFilter }} kind="chip">Limits</NavLink>
+          </div>
+        </Notice>
+      )}
+
+      {error && !loading && deals.length === 0 ? (
+        <ErrorState what="the deal pipeline" error={error} status={errorStatus} onRetry={reload} />
+      ) : (
+        <Card>
+          <DataTable
+            id="deals"
+            initialSort={{ key: "createdAt", dir: "desc" }}
+            columns={cols}
+            rows={rows}
+            rowKey={(a) => a.reference}
+            onRowClick={(a) => openDeal(a.reference)}
+            loading={loading && deals.length === 0}
+            error={error}
+            empty={cpFilter ? (
+              <EmptyState glyph="✦" title="No deals for this counterparty yet"
+                sub={canCreate ? "Start one with + New deal for this counterparty." : "A deal for this counterparty appears here once its relationship team starts one."}
+                action={canCreate ? <Button size="sm" onClick={() => openNew(cpFilter)}>+ New deal</Button> : undefined} />
+            ) : (
+              <EmptyState glyph="✦" title="No deals on the pipeline yet"
+                sub={canCreate
+                  ? "Start a deal with + New deal: facility, sublimits and collateral. The lifecycle takes it from intake through spreading, rating, pricing, approval and booking."
+                  : "Deals appear here once a relationship team starts one. The lifecycle takes each from intake through spreading, rating, pricing, approval and booking."}
+                action={canCreate ? <Button size="sm" onClick={() => openNew()}>+ New deal</Button> : undefined} />
+            )}
+          />
+        </Card>
+      )}
+
+      {creating !== null && (
+        <NewDealModal cps={counterparties} cpLoading={cpLoading} initialCp={creating}
+          onClose={() => setCreating(null)}
+          onCreated={(ref) => { setCreating(null); openDeal(ref); }} />
       )}
     </div>
   );
+}
 
-  function CreateDeal({ cps, onDone }: { cps: any[]; onDone: (ref: string) => void }) {
-    const [cpId, setCpId] = useState<string>(cps[0]?.id?.toString() || "");
-    const [f, setF] = useState<any>({
-      facilityType: "TERM_LOAN", requestedAmount: 800000000, currency: "INR", tenorMonths: 60,
-      purpose: "", collateralType: "PROPERTY", collateralValue: 600000000, secured: true,
-    });
-    // Config-driven field behaviour (FIELD_POLICY): label/help overrides + conditional
-    // visibility/required, evaluated against the live form values. Empty policy ⇒ today's form.
-    const specs = useFieldPolicy("ORIGINATION_APPLICATION");
-    const policy = evalPolicy(specs, f);
-    const [busy, setBusy] = useState(false);
-    const submit = async () => {
-      const cp = cps.find((c) => c.id.toString() === cpId);
-      if (!cp) { notify("Select a counterparty", true); return; }
-      setBusy(true);
-      try {
-        const app = await origination.create({
-          counterpartyId: cp.id, counterpartyRef: cp.reference, counterpartyName: cp.legalName,
-          jurisdiction: cp.jurisdiction, segment: cp.segment, ...f,
-          secured: !!f.collateralType, collateralValue: f.collateralType ? f.collateralValue : 0,
-        }, actor);
-        notify(`Created ${app.reference}`); onDone(app.reference);
-      } catch (e: any) { notify(e.message, true); } finally { setBusy(false); }
-    };
-    return (
-      <Card title="New deal">
-        {cps.length === 0 ? <div className="alert err">Onboard a counterparty first (Counterparties tab).</div> : (
-          <>
-            <Field label="Counterparty">
-              <Select value={cpId} onChange={setCpId}
-                options={cps.map((c) => ({ code: String(c.id), label: `${c.legalName} · ${c.segment} · ${c.jurisdiction}` }))} />
-            </Field>
-            <div className="grid cols-2">
-              <Field label="Facility type">
-                <CodeSelect domain="FACILITY_TYPE" value={f.facilityType}
-                  onChange={(v) => setF({ ...f, facilityType: v })} />
-              </Field>
-              <Field label={policy.requestedAmount?.label || "Requested amount"}
-                     hint={policy.requestedAmount?.help} required={policy.requestedAmount?.required}>
-                <input type="number" value={f.requestedAmount} onChange={(e) => setF({ ...f, requestedAmount: +e.target.value })} />
-              </Field>
-              <Field label="Currency"><CodeSelect domain="CURRENCY" value={f.currency} onChange={(v) => setF({ ...f, currency: v })} /></Field>
-              <Field label="Tenor (months)"><input type="number" value={f.tenorMonths} onChange={(e) => setF({ ...f, tenorMonths: +e.target.value })} /></Field>
-              <Field label="Collateral type">
-                <CodeSelect domain="COLLATERAL_TYPE" value={f.collateralType} autoSingle={false}
-                  onChange={(v) => setF({ ...f, collateralType: v })} placeholder="(unsecured)" />
-              </Field>
-              {!policy.collateralValue?.hidden && (
-                <Field label={policy.collateralValue?.label || "Collateral value"}
-                       hint={policy.collateralValue?.help} required={policy.collateralValue?.required}>
-                  <input type="number" value={f.collateralValue} onChange={(e) => setF({ ...f, collateralValue: +e.target.value })} />
-                </Field>
-              )}
-            </div>
-            <Field label="Purpose"><CodeSelect domain="PURPOSE" value={f.purpose} onChange={(v) => setF({ ...f, purpose: v })} /></Field>
-            <Button onClick={submit} busy={busy}>Create &amp; open workspace</Button>
-          </>
-        )}
-      </Card>
-    );
-  }
+/** The new-deal form's own labels (FIELD_POLICY ORIGINATION_APPLICATION), for a policy-required message. */
+const DEAL_LABELS: Record<string, string> = {
+  facilityType: "Facility type", requestedAmount: "Requested amount", currency: "Currency", tenorMonths: "Tenor (months)",
+  collateralType: "Collateral type", collateralValue: "Collateral value", purpose: "Purpose",
+};
+
+type DealForm = {
+  facilityType: string; requestedAmount: string; currency: string; tenorMonths: string;
+  purpose: string; collateralType: string; collateralValue: string;
+};
+
+/** The full New-deal form (hoisted: it no longer remounts and loses typed input on a toast). */
+function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
+  cps: any[]; cpLoading: boolean; initialCp: string; onClose: () => void; onCreated: (ref: string) => void;
+}) {
+  const ctx = useApp();
+  const { run, busy } = useAction();
+  const [cpId, setCpId] = useState<string>(() => {
+    const cp = findCp(cps, initialCp);
+    return cp ? String(cp.id) : "";
+  });
+  // Re-resolve the prefill once the counterparty list arrives (a deep link opens before it loads).
+  const pre = findCp(cps, initialCp);
+  const effectiveCp = cpId || (pre ? String(pre.id) : "");
+  const [f, setF] = useState<DealForm>({
+    facilityType: "", requestedAmount: "", currency: "", tenorMonths: "",
+    purpose: "", collateralType: "", collateralValue: "",
+  });
+  const [errs, setErrs] = useState<Record<string, string>>({});
+  // Config-driven field behaviour (FIELD_POLICY): label/help overrides + conditional
+  // visibility/required, evaluated against the live form values. Empty policy ⇒ the default form.
+  const specs = useFieldPolicy("ORIGINATION_APPLICATION");
+  const policy = evalPolicy(specs, f);
+  const set = (patch: Partial<DealForm>) => setF((x) => ({ ...x, ...patch }));
+
+  const validate = (): Record<string, string> => {
+    const e: Record<string, string> = {};
+    if (!effectiveCp) e.cp = "Select a counterparty";
+    if (!f.facilityType) e.facilityType = "Select a facility type";
+    const amt = Number(f.requestedAmount);
+    if (!f.requestedAmount.trim() || !Number.isFinite(amt) || amt <= 0) e.requestedAmount = "Enter the requested amount";
+    if (!f.currency) e.currency = "Select the deal currency";
+    const ten = Number(f.tenorMonths);
+    if (!f.tenorMonths.trim() || !Number.isInteger(ten) || ten <= 0) e.tenorMonths = "Enter the tenor in whole months";
+    if (f.collateralType && !policy.collateralValue?.hidden) {
+      const cv = Number(f.collateralValue);
+      if (!f.collateralValue.trim() || !Number.isFinite(cv) || cv < 0) e.collateralValue = "Enter the collateral value";
+    }
+    // Any further field the policy makes required (statically or by condition), shown under that field.
+    for (const [field, st] of Object.entries(policy)) {
+      if (!st.required || st.hidden || e[field]) continue;
+      const val = (f as any)[field];
+      if (val == null || String(val).trim() === "") e[field] = `${term(st.label || DEAL_LABELS[field] || field)} is required`;
+    }
+    return e;
+  };
+
+  const submit = async () => {
+    const e = validate();
+    setErrs(e);
+    if (Object.keys(e).length > 0) return;
+    const cp = cps.find((c) => String(c.id) === effectiveCp);
+    if (!cp) { setErrs({ cp: "Select a counterparty" }); return; }
+    const secured = !!f.collateralType;
+    const app = await run(() => origination.create({
+      counterpartyId: cp.id, counterpartyRef: cp.reference, counterpartyName: cp.legalName,
+      jurisdiction: cp.jurisdiction, segment: cp.segment,
+      facilityType: f.facilityType, requestedAmount: Number(f.requestedAmount), currency: f.currency,
+      tenorMonths: Number(f.tenorMonths), purpose: f.purpose,
+      collateralType: f.collateralType, secured,
+      collateralValue: secured && f.collateralValue.trim() ? Number(f.collateralValue) : 0,
+    }, ctx.actor), { success: (a: any) => `Created ${a.reference}` });
+    if (app?.reference) { await reloadDeals(); onCreated(app.reference); }
+  };
+
+  return (
+    <Modal wide title="+ New deal" sub="Facility, collateral and purpose. The deal opens as soon as it is created."
+      onClose={onClose}
+      footer={<>
+        <Button kind="subtle" onClick={onClose}>Cancel</Button>
+        {cps.length > 0 && <Button busy={busy} onClick={submit}>Create &amp; open</Button>}
+      </>}>
+      {cps.length === 0 && !cpLoading ? (
+        <Notice kind="warn" title="No counterparty yet">
+          Onboard a counterparty first on <NavLink to="counterparties">Counterparties</NavLink>, then start its deal here.
+        </Notice>
+      ) : (
+        <div className="form-grid">
+          <Field label="Counterparty" required error={errs.cp ?? null}>
+            <Select value={effectiveCp} onChange={setCpId} placeholder="Select a counterparty" autoSingle={false}
+              options={cps.map((c) => ({ code: String(c.id), label: cpLabel(c) }))} />
+          </Field>
+          <PolicyField policy={policy} name="facilityType" label="Facility type" required error={errs.facilityType ?? null}>
+            <CodeSelect domain="FACILITY_TYPE" value={f.facilityType} placeholder="Select…"
+              onChange={(v) => set({ facilityType: v })} />
+          </PolicyField>
+          <PolicyField policy={policy} name="requestedAmount" label="Requested amount" required error={errs.requestedAmount ?? null}>
+            <input type="number" inputMode="decimal" value={f.requestedAmount}
+              onChange={(e) => set({ requestedAmount: e.target.value })} />
+          </PolicyField>
+          <PolicyField policy={policy} name="currency" label="Currency" required error={errs.currency ?? null}>
+            <CodeSelect domain="CURRENCY" value={f.currency} placeholder="Select…" onChange={(v) => set({ currency: v })} />
+          </PolicyField>
+          <PolicyField policy={policy} name="tenorMonths" label="Tenor (months)" required error={errs.tenorMonths ?? null}>
+            <input type="number" inputMode="numeric" value={f.tenorMonths}
+              onChange={(e) => set({ tenorMonths: e.target.value })} />
+          </PolicyField>
+          <PolicyField policy={policy} name="collateralType" label="Collateral type" error={errs.collateralType ?? null}>
+            <CodeSelect domain="COLLATERAL_TYPE" value={f.collateralType} autoSingle={false}
+              onChange={(v) => set({ collateralType: v })} placeholder="(unsecured)" />
+          </PolicyField>
+          {f.collateralType && (
+            <PolicyField policy={policy} name="collateralValue" label="Collateral value" required error={errs.collateralValue ?? null}>
+              <input type="number" inputMode="decimal" value={f.collateralValue}
+                onChange={(e) => set({ collateralValue: e.target.value })} />
+            </PolicyField>
+          )}
+          <PolicyField policy={policy} name="purpose" label="Purpose" error={errs.purpose ?? null}>
+            <CodeSelect domain="PURPOSE" value={f.purpose} placeholder="Select…" onChange={(v) => set({ purpose: v })} />
+          </PolicyField>
+        </div>
+      )}
+    </Modal>
+  );
 }
