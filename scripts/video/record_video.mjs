@@ -678,6 +678,9 @@ SCENES.s5 = async () => {
     await tap(dialog().getByRole("button", { name: "Sign off" }).last());
     await toast(/sign/i, 30000);
     await settle(600);
+    // end on the signed-off proposal itself
+    const doc = vis("text=/^Credit proposal · HLX-/");
+    if (await doc.count()) { await doc.evaluate((el) => el.scrollIntoView({ behavior: "smooth", block: "start" })); await sleep(900); await scrollBy(-90, 500); }
   });
 };
 
