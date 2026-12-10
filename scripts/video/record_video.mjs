@@ -237,9 +237,12 @@ async function open(view, ref, query = "") {
     .then(() => true).catch(() => false);
   // The shell can still be resolving its boot route (a sign-in lands on the reader's landing): set the route again
   // when the first one did not take.
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     await page.evaluate((h) => { location.hash = h; }, hash);
-    if (await landed(i < 2 ? 8000 : 20000)) break;
+    if (!(await landed(i < 3 ? 8000 : 20000))) continue;
+    // a late redirect (the reader's landing resolving after sign-in) can still move it: stay only if it holds
+    await sleep(1200);
+    if (await page.evaluate((v) => document.querySelector(".content")?.getAttribute("data-view") === v, view)) break;
   }
   await settle(900);
   await page.evaluate(() => { const c = document.querySelector(".content"); if (c) c.scrollTop = 0; window.scrollTo(0, 0); });
@@ -277,6 +280,13 @@ async function signIn(actor) {
   await page.waitForSelector(".topbar", { timeout: 30000 });
   await page.waitForFunction(() => !!document.querySelector(".content")?.getAttribute("data-view"), null, { timeout: 20000 }).catch(() => {});
   await settle(1500);
+  // wait until the shell stops redirecting (the same route twice, a second apart)
+  for (let i = 0; i < 10; i++) {
+    const a = await page.evaluate(() => location.hash + "|" + document.querySelector(".content")?.getAttribute("data-view"));
+    await sleep(1000);
+    const b = await page.evaluate(() => location.hash + "|" + document.querySelector(".content")?.getAttribute("data-view"));
+    if (a === b) break;
+  }
   who = actor;
 }
 /** Switch person off camera, then say who is working now. */
@@ -482,8 +492,10 @@ SCENES.s3 = async () => {
     const res = page.getByRole("button", { name: /Adopt as one batch/ });
     await res.evaluate((el) => el.scrollIntoView({ behavior: "smooth", block: "end" }));
     await sleep(900);
-    await scrollBy(40, 500);
-    await point(res, 0.5, 0.5);
+    await scrollBy(60, 500);
+    // glide to it where it sits (point() would re-centre it and bring the empty spread's hint into frame)
+    const rb = await res.boundingBox();
+    if (rb) await glide(rb.x + rb.width / 2, rb.y + rb.height / 2);
   });
   await beat("s3.4", async () => {
     const sbs = btn(/Side by side/);
@@ -548,7 +560,11 @@ SCENES.s4 = async () => {
   });
   await as("credit.officer", () => open("workspace", R, "?focus=section:rating"));
   // Each step runs when its control is enabled (on a fresh case it always is; a re-run skips what is done).
-  const ready = async (l) => (await l.count()) > 0 && (await l.isEnabled().catch(() => false));
+  const ready = async (l) => {
+    const ok = (await l.count()) > 0 && (await l.isEnabled().catch(() => false));
+    if (!ok) { sceneRec.warnings.push({ beat: "s4.4", hits: [`skipped a step: ${l}`] }); console.log(`   !! skipped a step: ${l}`); }
+    return ok;
+  };
   const confirmIn = async (name) => {
     const d = page.locator('[role="dialog"]');
     await d.waitFor({ timeout: 4000 }).catch(() => {});
