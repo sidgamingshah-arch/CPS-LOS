@@ -925,6 +925,22 @@ SCENES.s8 = async () => {
       }
     });
   });
+  // The sanctioned, drawn deal is booked to the portfolio off camera (the 360 view aggregates booked exposure).
+  await as("credit.officer", async () => {
+    await open("workspace", R, "?focus=section:booking");
+    const bk = btn("Book exposure");
+    if ((await bk.count()) && (await bk.isEnabled().catch(() => false))) {
+      await bk.click();
+      const d = dialog();
+      await d.waitFor({ timeout: 6000 }).catch(() => {});
+      if (await d.count()) {
+        const dpd = d.locator("input").first();
+        if (await dpd.count()) await dpd.fill("0");
+        await d.getByRole("button", { name: "Book exposure" }).last().click();
+      }
+      await toast(/Exposure booked/i, 30000);
+    } else { sceneRec.warnings.push({ beat: "s8.3", hits: ["Book exposure not available"] }); console.log("   !! Book exposure not available"); }
+  });
   await as("portfolio.manager", () => open("monitoring", R));
   await beat("s8.3", async () => {
     await glide(W * 0.45, H * 0.4);
@@ -938,7 +954,7 @@ SCENES.s8 = async () => {
     await sleep(700);
     const box = page.locator(`input[placeholder^="Ask about"], textarea[placeholder^="Ask about"]`).first();
     await box.waitFor({ timeout: 10000 });
-    await typeInto(box, "Where does this deal stand, and what are its key figures?", 26);
+    await typeInto(box, "Summarise this deal", 45);
     await page.keyboard.press("Enter");
     await settle(1500);
     const ans = vis("text=/From the case's own records/");
