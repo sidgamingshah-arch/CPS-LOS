@@ -487,6 +487,17 @@ export default function RoleDashboard() {
         </Notice>
       )}
 
+      {/* ---- your next step (the Studio hero): the first item that needs the viewer's own action ---- */}
+      <NextStepHero q={taskLane} rows={rows} />
+
+      {/* ---- one row of counters: each opens its queue below (the rest behind a fold) ---- */}
+      {counters.length > 0 && <StatGrid>{counters.slice(0, COUNTER_ROW)}</StatGrid>}
+      {counters.length > COUNTER_ROW && (
+        <Fold label="Show more counters" count={counters.length - COUNTER_ROW}>
+          <StatGrid>{counters.slice(COUNTER_ROW)}</StatGrid>
+        </Fold>
+      )}
+
       {/* ---- my work leads: What needs my attention? (plan §9) ---- */}
       <Card id="home-tasks" title="What needs my attention?"
         sub={scope === "team"
@@ -565,13 +576,7 @@ export default function RoleDashboard() {
         </Fold>
       </Card>
 
-      {/* ---- one row of counters: each opens its queue below (the rest behind a fold) ---- */}
-      {counters.length > 0 && <StatGrid>{counters.slice(0, COUNTER_ROW)}</StatGrid>}
-      {counters.length > COUNTER_ROW && (
-        <Fold label="Show more counters" count={counters.length - COUNTER_ROW}>
-          <StatGrid>{counters.slice(COUNTER_ROW)}</StatGrid>
-        </Fold>
-      )}
+
 
       {mismatches.length > 0 && (
         <Notice kind="info" title="The queue and the records it mirrors disagree">
@@ -776,6 +781,52 @@ function CaseCell({ t, place, dealsByRef, dealsRead }: { t: WorkItemRow; place: 
 }
 
 /** The one link per row: the screen that resolves the item, carrying the row's OWN deal (contract §13.1) and focus. */
+/**
+ * The one next step (Studio's hero): the first row of the viewer's own queue that needs THEIR action, in the queue's
+ * own order (sortQueue), with the same link the row's Next action cell carries. It states nothing the queue does not:
+ * while the queue is unread it says so; with nothing waiting it says that, and points at the pipeline.
+ */
+function NextStepHero({ q, rows }: { q: Rows; rows: QueueRow[] }) {
+  const mine = sortQueue(rows.filter((r) => r.cls.bucket === "mine"));
+  const top = mine[0];
+  const read = !q.loading && !q.error && q.data != null;
+  const p = top?.cls.place;
+  // A headline is often a stage token in capitals ("CREDIT REVIEW"); the hero says it in sentence case.
+  const sentence = (x: string) => (x === x.toUpperCase() ? x.charAt(0) + x.slice(1).toLowerCase() : x);
+  const title = !read ? (q.error ? "Your queue could not be read" : "Reading your queue…")
+    : top ? sentence(p!.headline) : "Nothing is waiting on you";
+  const where = top ? [humanize(top.item.taskType) || top.item.taskRef, p?.deal ?? top.item.subjectRef].filter(Boolean).join(" · ") : null;
+  return (
+    <section className="studio-hero" aria-label="Your next step">
+      <div className="studio-hero-body">
+        <div className="hero-eyebrow">Your next step</div>
+        <h2>{title}</h2>
+        <p>
+          {!read ? "My Workspace lists the work routed to you as soon as your queue is read."
+            : top ? <>{where}{top.cls.stance ? <> · {top.cls.stance}</> : null}{mine.length > 1 ? <>. {mine.length - 1} more {mine.length > 2 ? "items need" : "item needs"} your action.</> : "."}</>
+              : "Work routed to you appears here first. Your pipeline and your counterparties are one click away."}
+        </p>
+        <div className="hero-actions">
+          {top && p?.screen
+            ? <NavLink to={p.screen} deal={p.deal ?? undefined} withoutDeal={!p.deal} opts={p.focus ? { focus: p.focus } : undefined}
+                title={`${p.headline} — on ${screenMeta(p.screen)?.label ?? p.screen}`}>Open {screenMeta(p.screen)?.label ?? "the screen"} →</NavLink>
+            : top && top.item.subjectRef
+              ? <SubjectLink type={top.item.subjectType ?? ""} id={top.item.subjectRef} deal={p?.deal} label={`Open ${p?.deal ?? top.item.subjectRef} →`} />
+              : <NavLink to="deals">Open the pipeline →</NavLink>}
+          {read && mine.length > 0 && (
+            <a className="hero-link" href="#home-tasks" onClick={(e) => { e.preventDefault(); scrollTo("home-tasks"); }}>
+              See all {mine.length} in What needs my attention?
+            </a>
+          )}
+        </div>
+      </div>
+      <div className="hero-art" aria-hidden="true">
+        <span className="ring r1" /><span className="ring r2" /><span className="ring r3" /><span className="mark">H</span>
+      </div>
+    </section>
+  );
+}
+
 function NextActionCell({ r }: { r: QueueRow }) {
   const { item: t, cls } = r;
   const p = cls.place;

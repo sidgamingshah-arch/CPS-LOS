@@ -456,12 +456,13 @@ export default function RiskLab() {
                         <Stat label="Score" value={`${latestRag.score} / 100`} />
                         <Stat label="Grade snapshot" value={<GradeBadge grade={latestRag.gradeSnapshot} />} />
                       </StatGrid>
-                      {latestRag.advisory && (
+                      {/* The narrative lives in factors.narrative (RagAssessment); `advisory` is the always-true flag. */}
+                      {typeof latestRag.factors?.narrative === "string" && latestRag.factors.narrative.trim() && (
                         <div className="mt-12">
                           {/* Only the prose can be a model's: its chip follows the assessment's own llmDrafted. */}
                           <Notice kind="info" title={<ProvenanceBadge modelDrafted={latestRag.llmDrafted}
                             aiLabel="AI NARRATIVE · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />}>
-                            {latestRag.advisory}
+                            {latestRag.factors.narrative}
                           </Notice>
                         </div>
                       )}

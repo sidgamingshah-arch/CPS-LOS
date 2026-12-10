@@ -14,6 +14,7 @@ import {
   type CaseFigure,
 } from "./case-header";
 import { useCaseFrame, useCaseTabs } from "./case-frame-context";
+import { workbenchOf } from "./workbenches";
 import { usePane } from "./pane-context";
 
 /** The governance lanes (contract §3.1). One type for every lane prop (critic correction 17). */
@@ -216,7 +217,31 @@ export function StatusChip({ status, label, tone, title }: {
   if (!status && !label) return <span className="muted">—</span>;
   const text = label ?? String(status).trim().toUpperCase().replace(/_/g, " ");
   const t = tone ?? (statusTone(status ?? "") || "neutral");
-  return <span className={`badge status-chip ${t}`} data-status={status ?? undefined} title={title}>{text}</span>;
+  return (
+    <span className={`badge status-chip ${t}`} data-status={status ?? undefined} title={title}>
+      <ChipIcon tone={t} />{text}
+    </span>
+  );
+}
+
+/** A status chip's icon (the Studio rule: status is colour + icon + label, never colour alone). Inline SVG, not a
+ *  text symbol — a glyph outside the bundled fonts renders as a speck. Decorative: the label carries the meaning. */
+const CHIP_PATHS: Record<string, string[]> = {
+  ok: ["M20 6 9 17l-5-5"],
+  warn: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z", "M12 6v6l4 2"],
+  bad: ["M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z", "M12 9v4", "M12 17h.01"],
+  info: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z", "M12 16v-4", "M12 8h.01"],
+  neutral: ["M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"],
+};
+function ChipIcon({ tone }: { tone: string }) {
+  const paths = CHIP_PATHS[tone] ?? CHIP_PATHS.neutral!;
+  return (
+    <span className="chip-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round">
+        {paths.map((d) => <path key={d} d={d} />)}
+      </svg>
+    </span>
+  );
 }
 
 export type ButtonProps = {
@@ -4179,6 +4204,7 @@ export function PageHeader({
   useNomenclature();
   // Framed (case navigator): the stage's screens sit on the title row, as one row of tabs beside the title.
   const stageTabs = useCaseTabs();
+  const framed = !!useCaseFrame();
   const t = termNode(title ?? meta?.label ?? "");
   const p = purpose ?? meta?.purpose;
   const inf = info ?? meta?.info;
@@ -4194,12 +4220,26 @@ export function PageHeader({
     );
   }
   const aiOff = laneSet.has("ai") ? <AiOffStatus capability={cap} /> : null;
+  // The Studio eyebrow: whose, as at when, for what. Its parts come from the page's own context — the workbench the
+  // screen belongs to, the deal or counterparty in view and today's date (the figures on screen are read live) — and
+  // never wrap inside themselves. A framed page has the case frame above it, which already says whose it is.
+  const wb = workbenchOf(viewKey);
+  const eyebrow = framed ? [] : [
+    wb ? term(wb.label) : null,
+    context === "deal" && ctx.ref ? ctx.ref : context === "counterparty" && ctx.cp ? ctx.cp : null,
+    `As at ${new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}`,
+  ].filter((x): x is string => !!x);
   let contextNode: React.ReactNode = null;
   if (context === "deal") contextNode = <DealContextBar filter={dealFilter} filterLabel={dealFilterLabel} />;
   else if (context === "counterparty") contextNode = <CounterpartyContextBar filter={cpFilter} />;
   else if (context && context !== "none") contextNode = context;
   return (
     <header className="page-header" data-view={ctx.view} data-lanes={laneData || undefined}>
+      {eyebrow.length > 0 && (
+        <div className="page-eyebrow">
+          {eyebrow.map((part, i) => <span key={part}>{i > 0 && <span className="sep" aria-hidden="true">/</span>}{part}</span>)}
+        </div>
+      )}
       <div className="ph-top">
         <div className="ph-titles">
           <h1 className="page-title">{t}</h1>

@@ -311,14 +311,16 @@ function DemoBanner() {
           : mode && q.data.enforced ? null : "Auth mode not stated";
   const idpState = !idp ? "not-stated" : idp.configured !== true ? "not-configured" : idp.enforced === true ? "enforced" : "not-enforced";
   return (
-    <div className={`demo-banner demo-pill-box${warning ? " warn" : ""}`} ref={boxRef} role="status" aria-live="polite"
+    <div className={`demo-banner demo-pill-box mode-bar${warning ? " warn" : ""}`} ref={boxRef} role="status" aria-live="polite"
       data-gateway-mode={mode ?? (q.error ? "unreadable" : "unknown")} data-identity-provider={idpState}>
       <button type="button" className="demo-pill" aria-expanded={open} aria-controls="demo-notice"
         title={`DEMO ENVIRONMENT — ${modeText}. This deployment is not a production environment.`}
         onClick={() => setOpen((o) => !o)}>
+        <ShellIcon name="info" />
         <b className="demo-banner-tag">DEMO<span className="demo-banner-tag-tail"> ENVIRONMENT</span></b>
-        {warning && <span className="demo-pill-warn">{warning}</span>}
       </button>
+      <span className="mode-bar-text">Fictional data and shared demo logins: nothing here reaches a live system.</span>
+      {warning && <span className="demo-pill-warn">{warning}</span>}
       <div id="demo-notice" className="demo-notice" hidden={!open}>
         <div className="demo-notice-title">Demo environment</div>
         <ul className="demo-banner-text">
@@ -1305,6 +1307,9 @@ function InternalApp() {
     );
   });
   const homeMeta = screenMeta("home");
+  // The sidebar foot's person: initials, and their roles in words ("CREDIT_OFFICER" → "Credit officer"; RM stays RM).
+  const actorInitials = actor.split(/[^a-z0-9]+/i).filter(Boolean).slice(0, 2).map((w) => w.charAt(0).toUpperCase()).join("") || "?";
+  const roleLine = roles.map((r) => (r.length <= 3 ? r.toUpperCase() : r.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase()))).join(" · ");
   const navClick = (k: string) => (e: React.MouseEvent) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
@@ -1327,7 +1332,6 @@ function InternalApp() {
   /** A quick-access rail item: a workbench, drawn with the icon of the role's screen that named it. */
   const railWorkbench = (wb: Workbench, via: string) => {
     const label = term(wb.label);
-    const short = term(wb.rail ?? wb.label);   // the rail's short name; the full name is the tooltip
     const target = shortcutTarget(wb, via, canOpenView, lastTab(wb.key));
     const active = currentWb?.key === wb.key;
     return (
@@ -1335,7 +1339,7 @@ function InternalApp() {
         onClick={navClick(target)} title={label} data-glyph={label.charAt(0)} data-view={wb.key} data-workbench={wb.key}
         data-tabs={workbenchTabs(wb, canOpenView).map((t) => t.key).join(" ")} aria-current={active ? "page" : undefined}>
         <ShellIcon name={via} label={label} />
-        <span className="nav-label">{short}</span>
+        <span className="nav-label">{label}</span>
       </a>
     );
   };
@@ -1359,6 +1363,7 @@ function InternalApp() {
           <div className="rail">
             <a className="brand rail-logo" href={buildHash("home", ref)} onClick={navClick("home")} aria-label="Helix — My Workspace" title="Helix">
               <span className="logo">H</span>
+              <span className="brand-name"><b>Helix</b><small>Wholesale credit workspace</small></span>
             </a>
             <div className="rail-nav" role="navigation" aria-label="Primary">
               {showNewDeal && (
@@ -1370,6 +1375,7 @@ function InternalApp() {
                   </button>
                 </div>
               )}
+              <div className="rail-label" aria-hidden="true">Workspace</div>
               {homeMeta && railLink("home", " nav-home")}
               {quickAccess()}
               <div className="rail-grow" />
@@ -1379,6 +1385,13 @@ function InternalApp() {
                 <ShellIcon name="all-screens" />
                 <span className="nav-label">All screens</span>
               </button>
+            </div>
+            {/* The sidebar foot keeps who is signed in, in which role, in view (the account menu is in the top bar). */}
+            <div className="rail-foot">
+              <div className="rail-who">
+                <span className="avatar" aria-hidden="true">{actorInitials}</span>
+                <span className="rail-who-text"><b className="mono">{actor}</b>{roles.length > 0 && <small>{roleLine}</small>}</span>
+              </div>
             </div>
           </div>
           <div className="nav-panel" id="nav-panel" hidden={!panelShown}>
@@ -1416,6 +1429,13 @@ function InternalApp() {
             <div className="topbar-left">
               <button ref={hamburgerRef} className="hamburger" aria-label="Toggle navigation"
                 aria-expanded={navOpen} aria-controls="app-sidebar" onClick={() => setNavOpen((o) => !o)}>≡</button>
+              {/* Where you are: workspace › workbench › screen (the browser tab names the screen too). */}
+              <nav className="crumb" aria-label="Where you are">
+                <a href={buildHash("home", ref)} onClick={navClick("home")}>Workspace</a>
+                {currentWb && view !== "home" && <><span className="crumb-sep" aria-hidden="true">›</span><span className="crumb-wb">{term(currentWb.label)}</span></>}
+                {meta && view !== "home" && <><span className="crumb-sep" aria-hidden="true">›</span><strong>{term(meta.label)}</strong></>}
+                {view === "home" && <><span className="crumb-sep" aria-hidden="true">›</span><strong>{term(screenMeta("home")?.label ?? "My Workspace")}</strong></>}
+              </nav>
               <button type="button" className="topsearch" onClick={() => setCmdkOpen(true)} aria-label="Search screens, counterparties and deals">
                 <ShellIcon name="search" />
                 <span className="topsearch-label">{term("Search screens, counterparties, deals…")}</span>
@@ -1438,7 +1458,6 @@ function InternalApp() {
             <div className="topbar-right">
               {/* The shell carries no product slogans (docs/NAV-REDESIGN.md §2.4). The DEMO ENVIRONMENT notice is a pill
                   here (its gateway warning stays on the pill, in words); it renders nothing under the bank's IdP. */}
-              <DemoBanner />
               <PostureChip />
               <span className="topbar-intel" ref={setIntelSlot} />
               <NotificationBell />
@@ -1446,6 +1465,8 @@ function InternalApp() {
                 setNavMode={setNavMode} resetNavMode={resetNavMode} onLogout={onLogout} />
             </div>
           </header>
+          {/* The mode bar: what the data on screen is (Studio). It renders nothing under the bank's identity provider. */}
+          <DemoBanner />
           <div className="content" data-view={view} data-case-state={caseActive ? "on" : undefined} data-framed={framed ? "on" : undefined}>
             {renderView()}
           </div>

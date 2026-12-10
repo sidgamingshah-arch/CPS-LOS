@@ -32,7 +32,12 @@ const ICONS: Record<string, ReactNode> = {
   disbursement: P(<><path d="M12 3v12M7.5 10.5 12 15l4.5-4.5" /><path d="M4 17.5V20h16v-2.5" /></>),
   drawingpower: P(<><path d="M13 2.5 5 13.5h6L10 21.5l9-11.5h-6z" /></>),
   icrcountry: P(<><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.2 3.6 8.5s-1.2 6.1-3.6 8.5c-2.4-2.4-3.6-5.2-3.6-8.5S9.6 5.9 12 3.5z" /></>),
+  dataprotection: P(<><rect x="5" y="10.5" width="14" height="10" rx="2" /><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3M12 14.5v2.5" /></>),
+  memotemplates: P(<><path d="M6 3h9l4 4v14H6z" /><path d="M14 3v5h5" /><path d="M9 12.5h6M9 16h6" /><path d="M9 9h2" /></>),
+  opportunities: P(<><path d="M3 17 9 11l4 4 8-8" /><path d="M15 7h6v6" /></>),
+  policylibrary: P(<><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z" /><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5" /><path d="M8.5 8h7M8.5 11.5h5" /></>),
   // rail controls
+  info: P(<><circle cx="12" cy="12" r="9" /><path d="M12 16v-4.5M12 8h.01" /></>),
   "new-deal": P(<><path d="M12 5v14M5 12h14" /></>),
   "all-screens": P(<><rect x="3.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.5" /></>),
   search: P(<><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>),
