@@ -1327,6 +1327,7 @@ function InternalApp() {
   /** A quick-access rail item: a workbench, drawn with the icon of the role's screen that named it. */
   const railWorkbench = (wb: Workbench, via: string) => {
     const label = term(wb.label);
+    const short = term(wb.rail ?? wb.label);   // the rail's short name; the full name is the tooltip
     const target = shortcutTarget(wb, via, canOpenView, lastTab(wb.key));
     const active = currentWb?.key === wb.key;
     return (
@@ -1334,7 +1335,7 @@ function InternalApp() {
         onClick={navClick(target)} title={label} data-glyph={label.charAt(0)} data-view={wb.key} data-workbench={wb.key}
         data-tabs={workbenchTabs(wb, canOpenView).map((t) => t.key).join(" ")} aria-current={active ? "page" : undefined}>
         <ShellIcon name={via} label={label} />
-        <span className="nav-label">{label}</span>
+        <span className="nav-label">{short}</span>
       </a>
     );
   };

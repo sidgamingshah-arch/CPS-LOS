@@ -49,6 +49,9 @@ export type WorkbenchSplitConfig = { left: readonly string[]; right: readonly st
 
 export type Workbench = {
   key: string; label: string; tier: WorkbenchTier; tabs: readonly WorkbenchTab[];
+  /** The rail's short name (the 80-px rail fits ~10 characters a line, two lines); the full `label` stays the
+   *  name everywhere else (tooltip, screens panel, palette, strip). */
+  rail?: string;
   /** Optional: the two panes of a split-pane workbench (source on the left, its figures / diff on the right). */
   split?: WorkbenchSplitConfig;
 };
@@ -60,9 +63,9 @@ const T = (key: string, label?: string): WorkbenchTab => (label ? { key, label }
 
 export const WORKBENCHES: readonly Workbench[] = [
   // ---- Personal & Pipeline
-  { key: "wb-workspace", label: "My Workspace", tier: "Personal & Pipeline", tabs: [T("home"), T("casework")] },
+  { key: "wb-workspace", label: "My Workspace", rail: "My Workspace", tier: "Personal & Pipeline", tabs: [T("home"), T("casework")] },
   {
-    key: "wb-pipeline", label: "Pipeline & RM Book", tier: "Personal & Pipeline",
+    key: "wb-pipeline", label: "Pipeline & RM Book", rail: "Pipeline", tier: "Personal & Pipeline",
     tabs: [
       T("deals"), T("opportunities"), T("cpt"), T("ipnotes"), T("scf"),
       // A pre-deal calculator: priced with no case (plan correction 4).
@@ -72,7 +75,7 @@ export const WORKBENCHES: readonly Workbench[] = [
   },
   // ---- Entity Hub
   {
-    key: "wb-counterparty", label: "Counterparty & Group 360", tier: "Entity Hub",
+    key: "wb-counterparty", label: "Counterparty & Group 360", rail: "Client 360", tier: "Entity Hub",
     tabs: [
       T("counterparties"), T("customer360"), T("groups"), T("globalcashflow"), T("companyintel"), T("sourcefeeds"),
       // The country FI review sits beside the limit tree; its scope group stays Limits (plan correction 5).
@@ -80,49 +83,49 @@ export const WORKBENCHES: readonly Workbench[] = [
     ],
   },
   // ---- Deal Stages
-  { key: "wb-request", label: "Request & Structuring", tier: "Deal Stages", tabs: [T("structuring"), T("syndication"), T("syndicationim")] },
+  { key: "wb-request", label: "Request & Structuring", rail: "Request", tier: "Deal Stages", tabs: [T("structuring"), T("syndication"), T("syndicationim")] },
   {
-    key: "wb-evidence", label: "Evidence & Financials", tier: "Deal Stages",
+    key: "wb-evidence", label: "Evidence & Financials", rail: "Evidence", tier: "Deal Stages",
     tabs: [T("docintel"), T("thirdpartyreports"), T("bankingasr"), T("spreading"), T("projections"), T("assessment")],
     // Source documents on the left, the figures read from them on the right.
     split: { left: ["docintel", "thirdpartyreports", "bankingasr"], right: ["spreading", "projections", "assessment"] },
   },
   {
-    key: "wb-risk", label: "Risk, Rating & Pricing", tier: "Deal Stages",
+    key: "wb-risk", label: "Risk, Rating & Pricing", rail: "Risk & Pricing", tier: "Deal Stages",
     tabs: [T("risklab"), T("ratingquestionnaire"), T("ratingmodifiers"), T("risknotes"), T("companyrating"), T("pricinglab")],
   },
   {
-    key: "wb-cam", label: "CAM Authoring Studio", tier: "Deal Stages",
+    key: "wb-cam", label: "CAM Authoring Studio", rail: "CAM Studio", tier: "Deal Stages",
     tabs: [T("creditproposal"), T("commentary"), T("annexures"), T("doccompare")],
     // The memo on the left, its version diff on the right.
     split: { left: ["creditproposal", "commentary", "annexures"], right: ["doccompare"] },
   },
-  { key: "wb-decision", label: "Decision & Committee", tier: "Deal Stages", tabs: [T("cockpit"), T("committee"), T("coi"), T("notings")] },
+  { key: "wb-decision", label: "Decision & Committee", rail: "Decision", tier: "Deal Stages", tabs: [T("cockpit"), T("committee"), T("coi"), T("notings")] },
   {
-    key: "wb-release", label: "Docs, CAD & Release", tier: "Deal Stages",
+    key: "wb-release", label: "Docs, CAD & Release", rail: "Docs & Release", tier: "Deal Stages",
     tabs: [T("docgen"), T("docversions"), T("execution"), T("cad"), T("perfection"), T("disbursement"), T("drawingpower")],
   },
   {
-    key: "wb-monitoring", label: "Covenants & Monitoring", tier: "Deal Stages",
+    key: "wb-monitoring", label: "Covenants & Monitoring", rail: "Monitoring", tier: "Deal Stages",
     tabs: [T("covenants"), T("monitoring"), T("exceptions"), T("srm"), T("monitoringartifacts"), T("escrow")],
   },
   // ---- Book & Research
   {
-    key: "wb-portfolio", label: "Portfolio Analytics & MIS", tier: "Book & Research",
+    key: "wb-portfolio", label: "Portfolio Analytics & MIS", rail: "Portfolio", tier: "Book & Research",
     tabs: [T("dashboard"), T("exposures"), T("mis"), T("ratingtransitions"), T("rarocrollup"), T("tatreports"), T("reportbuilder"), T("exports")],
   },
-  { key: "wb-knowledge", label: "Knowledge & Precedents", tier: "Book & Research", tabs: [T("policylibrary"), T("decisionmemory")] },
+  { key: "wb-knowledge", label: "Knowledge & Precedents", rail: "Knowledge", tier: "Book & Research", tabs: [T("policylibrary"), T("decisionmemory")] },
   // ---- Administration
   {
-    key: "wb-policy", label: "Credit Policy & Rules Studio", tier: "Administration",
+    key: "wb-policy", label: "Credit Policy & Rules Studio", rail: "Rules Studio", tier: "Administration",
     tabs: [
       T("rulepacks"), T("calibrationpreview"), T("modelbuilder"), T("formulabuilder"), T("approvalrules"), T("memotemplates"),
       T("borrowerprofilepolicy"), T("masters"),
     ],
   },
-  { key: "wb-ai", label: "AI Governance & Telemetry", tier: "Administration", tabs: [T("governance"), T("llmconfig"), T("llmusage")] },
-  { key: "wb-integrations", label: "Integrations & Outbox", tier: "Administration", tabs: [T("integrationhub"), T("dataconnectors"), T("notifications")] },
-  { key: "wb-audit", label: "Audit & Data Protection", tier: "Administration", tabs: [T("audit"), T("dataprotection")] },
+  { key: "wb-ai", label: "AI Governance & Telemetry", rail: "AI Controls", tier: "Administration", tabs: [T("governance"), T("llmconfig"), T("llmusage")] },
+  { key: "wb-integrations", label: "Integrations & Outbox", rail: "Interfaces", tier: "Administration", tabs: [T("integrationhub"), T("dataconnectors"), T("notifications")] },
+  { key: "wb-audit", label: "Audit & Data Protection", rail: "Audit & Privacy", tier: "Administration", tabs: [T("audit"), T("dataprotection")] },
 ];
 
 /**

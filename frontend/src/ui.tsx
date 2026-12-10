@@ -3688,12 +3688,18 @@ export function useAction(): {
 export function GateButton({ allowed, reason, consequence, nextOwner, ...rest }: ButtonProps & {
   allowed: boolean; reason?: string | null;
   /**
+   * The blocked reason is already stated by a Notice directly above the gate (e.g. "Financials locked"): the gate
+   * keeps it as its tooltip and does not print it again under the button.
+   */
+  reasonInNotice?: boolean;
+  /**
    * What the act records ("This records …") and who acts next ("Next: …"), shown in the confirm dialog this
    * click opens when that dialog's spec states neither (contract §7.2a). Expected on every
    * credit-consequential gate; lint `gate-consequence` warns when one is missing.
    */
   consequence?: React.ReactNode; nextOwner?: React.ReactNode;
 }) {
+  const { reasonInNotice, ...btn } = rest;
   const action = typeof rest.children === "string" ? rest.children : rest.ariaLabel;
   const states = consequence != null || nextOwner != null;
   const onClick = states && rest.onClick
@@ -3707,8 +3713,8 @@ export function GateButton({ allowed, reason, consequence, nextOwner, ...rest }:
     : rest.onClick;
   return (
     <span className={`gate-btn${allowed ? "" : " blocked"}`}>
-      <Button {...rest} onClick={onClick} disabled={!allowed || rest.disabled} title={!allowed && reason ? reason : rest.title} />
-      {!allowed && reason && <span className="gate-reason" data-action={action || undefined}>{reason}</span>}
+      <Button {...btn} onClick={onClick} disabled={!allowed || btn.disabled} title={!allowed && reason ? reason : btn.title} />
+      {!allowed && reason && !reasonInNotice && <span className="gate-reason" data-action={action || undefined}>{reason}</span>}
     </span>
   );
 }

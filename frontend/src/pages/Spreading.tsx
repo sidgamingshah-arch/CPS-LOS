@@ -245,16 +245,17 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
           {a?.financialTemplate && a.financialTemplate !== "(none)" && <Badge kind="info">CHART · {a.financialTemplate}</Badge>}
           {periods.length > 0 && <StatusChip status={a?.spreadConfirmed ? "CONFIRMED" : "DRAFT"} />}
         </span>}>
+        {/* The lock notice states the reason once; the blocked gates below keep it as their tooltip (reasonInNotice). */}
         {lockReason && (
           <Notice kind="warn" title="Financials locked">
             {lockReason} This screen only pre-checks the lock; the server enforces it.
           </Notice>
         )}
         <div className="row">
-          <GateButton kind="ghost" allowed={!lockReason} reason={lockReason} busy={busy} onClick={runFallback}>Use built-in extraction (offline fallback)</GateButton>
+          <GateButton kind="ghost" allowed={!lockReason} reason={lockReason} reasonInNotice busy={busy} onClick={runFallback}>Use built-in extraction (offline fallback)</GateButton>
           {DEMO && periods.length === 0 && (
             <span className="row gap-6">
-              <GateButton kind="ghost" allowed={!lockReason} reason={lockReason} busy={busy} onClick={loadSample}>Load sample financials</GateButton>
+              <GateButton kind="ghost" allowed={!lockReason} reason={lockReason} reasonInNotice busy={busy} onClick={loadSample}>Load sample financials</GateButton>
               <SimChip label="DEMO DATA" />
             </span>
           )}
