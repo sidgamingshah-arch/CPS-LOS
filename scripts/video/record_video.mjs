@@ -192,7 +192,17 @@ async function point(loc, dx = 0.5, dy = 0.5) {
 /** Glide to an element and click it, as a person would. */
 async function tap(loc) {
   await point(loc);
-  await sleep(140);
+  // the page may still be smooth-scrolling: follow the target until it holds still under the cursor
+  for (let i = 0; i < 5; i++) {
+    await sleep(160);
+    const b = await loc.boundingBox();
+    if (!b) break;
+    const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+    if (Math.abs(cx - mx) < 3 && Math.abs(cy - my) < 3) break;
+    await glide(cx, cy, 260);
+  }
+  const hit = await loc.evaluate((el, [x, y]) => { const t = document.elementFromPoint(x, y); return !!t && (el === t || el.contains(t)); }, [mx, my]).catch(() => false);
+  if (!hit) { await loc.click(); await sleep(250); return; }   // the cursor is not over it: click the element itself
   await page.mouse.down(); await sleep(70); await page.mouse.up();
   await sleep(250);
 }
@@ -226,7 +236,10 @@ async function toast(re = /./, timeout = 45000) {
   const seen = (ms) => page.waitForFunction(([src, flags]) => [...document.querySelectorAll(".toast")]
     .some((t) => new RegExp(src, flags).test(t.textContent || "") || t.classList.contains("err")), [src, flags], { timeout: ms }).then(() => true).catch(() => false);
   // A result that takes more than a few seconds is waited for off camera, so the film has no dead air.
-  if (!(await seen(Math.min(5000, timeout)))) await cut(() => seen(timeout));
+  if (!(await seen(Math.min(5000, timeout)))) {
+    const ok = await cut(() => seen(timeout));
+    if (!ok && sceneRec) { sceneRec.warnings.push({ beat: "toast", hits: [`no toast ${re}`] }); console.log(`   !! no toast ${re}`); }
+  }
   const t = await page.evaluate(() => [...document.querySelectorAll(".toast")].map((x) => x.textContent.trim()).join(" | ")).catch(() => "");
   if (/error|refus|cannot|failed/i.test(t) && !re.test(t)) console.log(`   ?? toast: ${t.slice(0, 200)}`);
   return t;
@@ -245,7 +258,9 @@ async function open(view, ref, query = "") {
     if (await page.evaluate((v) => document.querySelector(".content")?.getAttribute("data-view") === v, view)) break;
   }
   await settle(900);
-  await page.evaluate(() => { const c = document.querySelector(".content"); if (c) c.scrollTop = 0; window.scrollTo(0, 0); });
+  // a focus= route scrolls itself to its section; any other route starts at the top
+  if (!/focus=/.test(query)) await page.evaluate(() => { const c = document.querySelector(".content"); if (c) c.scrollTop = 0; window.scrollTo(0, 0); });
+  else await sleep(900);
 }
 const card = (title) => page.locator(".card, .panel").filter({ has: page.locator(":scope > div h3, :scope > .panel-head .panel-title", { hasText: title }) }).last();
 async function scrollBy(dy, ms = 900) {
@@ -583,7 +598,6 @@ SCENES.s4 = async () => {
         if (await d2.count()) await d2.getByRole("button", { name: "Compute capital" }).last().click();
         await toast(/Capital computed/i, 60000);
       }
-      await signIn("rm.user");
       await open("workspace", R, "?focus=section:pricing");
     });
     const cp = btn("Compute price");
