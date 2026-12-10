@@ -245,8 +245,8 @@
 }
 
 /* ============================================================ top bar, crumb, mode bar */
-[data-skin="studio"] .rail-shell .topbar {
-  min-height: 64px; padding: 0 32px; background: var(--canvas); border-bottom: 1px solid var(--hairline); box-shadow: none; }
+[data-skin="studio"] .rail-shell .topbar { background: var(--canvas); border-bottom: 1px solid var(--hairline); box-shadow: none; }
+@media (min-width: 981px) { [data-skin="studio"] .rail-shell .topbar { min-height: 64px; padding: 0 32px; } }
 [data-skin="studio"] .crumb { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--muted); min-width: 0; white-space: nowrap; }
 [data-skin="studio"] .crumb a { color: var(--muted); }
 [data-skin="studio"] .crumb a:hover { color: var(--ink); }
@@ -254,7 +254,7 @@
 [data-skin="studio"] .crumb strong { font-weight: 500; color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1280px) { [data-skin="studio"] .crumb .crumb-wb, [data-skin="studio"] .crumb .crumb-wb + .crumb-sep { display: none; } }
 @media (max-width: 980px) { [data-skin="studio"] .crumb { display: none; } }
-[data-skin="studio"] .rail-shell button.topsearch { background: var(--surface-soft); border-color: var(--hairline); border-radius: var(--r-sm); height: 38px; }
+[data-skin="studio"] .rail-shell button.topsearch { background: var(--surface-soft); border-color: var(--hairline); border-radius: var(--r-sm); }
 [data-skin="studio"] .rail-shell button.topsearch:hover { background: var(--canvas); border-color: var(--hairline); }
 [data-skin="studio"] .user-menu-btn .avatar { background: #eee9e1; color: #7b6c50; }
 [data-skin="studio"] .deal-chip { border-radius: var(--r-sm); }
@@ -273,7 +273,13 @@
 [data-skin="studio"] .mode-bar .demo-pill-warn { border-left: 1px solid #c4d6cf; color: #8a5a00; font-size: 11.5px; text-transform: none; letter-spacing: 0; }
 [data-skin="studio"] .mode-bar .demo-notice { left: 32px; right: auto; top: calc(100% + 4px); }
 [data-skin="studio"] .mode-bar.warn { background: #fbf6ea; border-bottom-color: #efe2c3; color: #7a5310; }
-@media (max-width: 640px) { [data-skin="studio"] .demo-banner.mode-bar { padding: 6px 16px; } [data-skin="studio"] .mode-bar .mode-bar-text { display: none; } }
+/* On a narrow screen the mode bar is one compact line, so the chrome above the content stays within its budget. */
+@media (max-width: 980px) {
+  [data-skin="studio"] .demo-banner.mode-bar { padding: 2px 16px; gap: 8px; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; }
+  [data-skin="studio"] .mode-bar .mode-bar-text { display: none; }
+  [data-skin="studio"] .mode-bar .demo-pill { min-height: 0; line-height: 1.2; }
+  [data-skin="studio"] .mode-bar .demo-pill .shell-icon { width: 14px; height: 14px; }
+}
 
 /* ============================================================ content + page head */
 [data-skin="studio"] .content { padding: 30px 34px 90px; max-width: 1560px; margin: 0 auto; }
@@ -415,6 +421,9 @@
 [data-skin="studio"] .hero-actions > a:first-child:hover { background: #fff; color: #193e3b; }
 [data-skin="studio"] .nba-strip .nba-control { color: var(--hero-ink); }
 /* the top bar holds the crumb, search, the deal chip and the person: the crumb and search give way first */
-[data-skin="studio"] .rail-shell button.topsearch { flex: 0 1 320px; max-width: 320px; min-width: 120px; }
+@media (min-width: 981px) { [data-skin="studio"] .rail-shell button.topsearch { flex: 0 1 320px; max-width: 320px; min-width: 120px; } }
 [data-skin="studio"] .crumb { flex: 0 1 auto; overflow: hidden; }
 [data-skin="studio"] .deal-chip { flex: 0 0 auto; max-width: 280px; }
+@media (max-width: 640px) {
+  [data-skin="studio"] .hero-actions a, [data-skin="studio"] .hero-actions .hero-link { min-height: 40px; display: inline-flex; align-items: center; }
+}
