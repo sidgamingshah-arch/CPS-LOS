@@ -8,8 +8,10 @@ These are features to add to Helix for the market, not for one bid.
 - the gaps the scorecard found;
 - the four-product decisions in `docs/ALIGNMENT-DECISIONS.md`.
 
-**What every feature keeps:** Helix's thesis — AI drafts and suggests, a named human decides, figures are
-deterministic. Bank-specific content (formats, methods, limits) is governed configuration, never a code branch.
+**What every feature keeps:** Helix's thesis — AI drafts and suggests, a named human decides (or, since the owner
+decision of 2026-12-10, a signed deterministic policy decides inside limits named humans set — Theme H in
+`docs/RFP-ROADMAP-PLAN.md`), figures are deterministic, and AI never decides. Bank-specific content (formats, methods,
+limits) is governed configuration, never a code branch.
 
 **Sizes:**
 
@@ -316,6 +318,19 @@ here, `helix.data-protection.dsr-due-days`) against the DPDP Rules as notified; 
 (`PII_MASKING_POLICY.unmaskedRoles`); (4) whether ARCHIVE should move rows to a separate archive store (today the act log
 is the archive register and the row stays in place); (5) the model to serve on-prem and its GPU budget.
 
+## Batch 6 — from the LOS BRD (Bahrain, 2026-12): `docs/RFP-ROADMAP-PLAN.md`
+
+The RFP alignment (211 lines) turned into product: **Theme H automated decisioning** (eligibility engine, a dual-signed
+`AUTO_DECISION_POLICY`, the automated approve / decline / refer path with pins, override and appeal, QA sampling,
+monitoring and a kill switch, shadow mode and an impact preview before activation, instant decisions in the calculator
+and the channels), and Themes I–U: channels and intake, lifecycle and SLA notifications, configuration dimensions and
+reason codes, API platform, reporting and exports, branding, Arabic / RTL, individuals, servicing and CBS write-back,
+security hardening, AWS deployment and performance, Islamic finance, and data sources as configuration with
+jurisdiction packs.
+
+**Owner decision (2026-12-10):** automated credit decisions are in scope — made by a deterministic policy that named
+people signed, inside limits they set; AI never decides and no AI output is an input to an automated decision.
+
 ## Suggested sequencing
 
 - **Now:** in-flight items; A1–A4 and A6; B4; C1–C3. The memo experience and provable safety are what users and buyers
@@ -330,3 +345,5 @@ is the archive register and the row stays in place); (5) the model to serve on-p
 2. **PostgreSQL (G1):** built as a profile beside SQLite (2026-12-04); every migration from here on is a SQLite +
    PostgreSQL pair. Open: the owner decisions in `docs/DEPLOYMENT-HA-DR.md` §9.
 3. **Packaging:** which themes are core and which are add-on modules (for example D3 connectors and F3 intelligence)?
+4. **Batch 6 / Theme H:** the open decisions at the foot of `docs/RFP-ROADMAP-PLAN.md` (rollout modes, activation
+   signers, bureau-only approvals, QA rate and appeal window, who pulls the kill switch).
