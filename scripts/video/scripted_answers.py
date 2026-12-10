@@ -97,11 +97,15 @@ def macro(user):
     f = fields(case_data(user))
     sc, b, st = f.get("scenario", "the scenario"), f.get("baseline pd", "[not provided]"), f.get("stressed pd", "[not provided]")
     dl, nt = f.get("pd delta", "[not provided]"), f.get("notch estimate", "[not provided]")
-    s = (f"Under the {sc} scenario the PD moves from {b} to {st}, a change of {dl} basis points, "
+    # The PDs arrive as raw decimals (5.0E-4); the screen shows them as percentages beside this text, so the
+    # sentence states the change in basis points, as the request gives it.
+    rise = "rises" if not str(dl).strip().startswith("-") else "falls"
+    s = (f"Under the {sc} scenario the probability of default {rise} by {str(dl).lstrip('-')} basis points, "
          f"with a notch estimate of {nt} on the implied rating.")
     notes = re.findall(r"note=([^,}]+)", case_data(user))
     if notes:
-        s += " The drivers are " + "; ".join(n.strip() for n in notes[:3]) + "."
+        drivers = [re.sub(r"\s*→\s*", ": ", n.strip()) for n in notes[:3]]
+        s += " The drivers: " + "; ".join(drivers) + "."
     return s + " This view is advisory and does not alter the authoritative rating."
 
 

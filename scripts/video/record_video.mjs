@@ -223,15 +223,24 @@ async function choose(label, value, scope = page, { glideTo = true } = {}) {
 }
 async function toast(re = /./, timeout = 45000) {
   const src = re.source, flags = re.flags;
-  await page.waitForFunction(([src, flags]) => [...document.querySelectorAll(".toast")]
-    .some((t) => new RegExp(src, flags).test(t.textContent || "") || t.classList.contains("err")), [src, flags], { timeout }).catch(() => {});
+  const seen = (ms) => page.waitForFunction(([src, flags]) => [...document.querySelectorAll(".toast")]
+    .some((t) => new RegExp(src, flags).test(t.textContent || "") || t.classList.contains("err")), [src, flags], { timeout: ms }).then(() => true).catch(() => false);
+  // A result that takes more than a few seconds is waited for off camera, so the film has no dead air.
+  if (!(await seen(Math.min(5000, timeout)))) await cut(() => seen(timeout));
   const t = await page.evaluate(() => [...document.querySelectorAll(".toast")].map((x) => x.textContent.trim()).join(" | ")).catch(() => "");
   if (/error|refus|cannot|failed/i.test(t) && !re.test(t)) console.log(`   ?? toast: ${t.slice(0, 200)}`);
   return t;
 }
 async function open(view, ref, query = "") {
-  await page.evaluate((h) => { location.hash = h; }, `#/${view}${ref ? `/${ref}` : ""}${query}`);
-  await page.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v, view, { timeout: 25000 }).catch(() => {});
+  const hash = `#/${view}${ref ? `/${ref}` : ""}${query}`;
+  const landed = (ms) => page.waitForFunction((v) => document.querySelector(".content")?.getAttribute("data-view") === v, view, { timeout: ms })
+    .then(() => true).catch(() => false);
+  // The shell can still be resolving its boot route (a sign-in lands on the reader's landing): set the route again
+  // when the first one did not take.
+  for (let i = 0; i < 3; i++) {
+    await page.evaluate((h) => { location.hash = h; }, hash);
+    if (await landed(i < 2 ? 8000 : 20000)) break;
+  }
   await settle(900);
   await page.evaluate(() => { const c = document.querySelector(".content"); if (c) c.scrollTop = 0; window.scrollTo(0, 0); });
 }
@@ -266,7 +275,8 @@ async function signIn(actor) {
   await page.goto(`${BASE}/#/home`, { waitUntil: "domcontentloaded" });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForSelector(".topbar", { timeout: 30000 });
-  await settle(800);
+  await page.waitForFunction(() => !!document.querySelector(".content")?.getAttribute("data-view"), null, { timeout: 20000 }).catch(() => {});
+  await settle(1500);
   who = actor;
 }
 /** Switch person off camera, then say who is working now. */
