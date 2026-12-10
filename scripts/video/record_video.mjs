@@ -202,6 +202,8 @@ async function typeInto(loc, text, delay = 32) {
   await page.keyboard.type(String(text), { delay });
 }
 const btn = (name, scope = page) => scope.getByRole("button", { name }).first();
+/** The first VISIBLE match (a hidden duplicate, e.g. inside a closed fold or a select, would never become visible). */
+const vis = (sel, scope = page) => scope.locator(sel).filter({ visible: true }).first();
 const dialog = () => page.locator('[role="dialog"]').last();
 function field(label, scope = page) {
   return scope.locator("label.field").filter({ has: page.locator("span.lbl", { hasText: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) }) })
@@ -321,7 +323,10 @@ SCENES.s1 = async () => {
   });
   await beat("s1.2", async () => {
     const modal = dialog();
-    await page.waitForFunction(() => /Kestrel/i.test(document.querySelector('[role="dialog"] input')?.value || ""), null, { timeout: 30000 }).catch(() => {});
+    // the document's prefill: any of the dialog's inputs (the first one is the file picker) reads the legal name
+    const filled = () => page.waitForFunction(() => [...document.querySelectorAll('[role="dialog"] input')].some((i) => /Kestrel/i.test(i.value || "")),
+      null, { timeout: 30000 }).catch(() => {});
+    if (!(await page.evaluate(() => [...document.querySelectorAll('[role="dialog"] input')].some((i) => /Kestrel/i.test(i.value || ""))))) await cut(filled);
     await point(field("Legal name", modal)); await sleep(600);
     await point(field("CIN", modal)); await sleep(500);
     await choose("Jurisdiction", "IN-RBI", modal);
@@ -360,7 +365,7 @@ SCENES.s1 = async () => {
     await settle(800);
     const tab = page.getByRole("tab", { name: /Screening/ }).first();
     if (await tab.count()) { await tap(tab); await settle(700); }
-    const why = page.locator("text=/AI RATIONALE/i").first();
+    const why = vis("text=/AI RATIONALE/i");
     if (await why.count()) { await point(why); await sleep(1200); }
     const fp = btn("False positive…");
     if (await fp.count()) {
@@ -382,7 +387,7 @@ SCENES.s1 = async () => {
     await tap(btn("Sign off", dialog()));
     await toast(/KYC verified/i);
     await settle(700);
-    const v = page.locator("text=VERIFIED").first();
+    const v = vis("text=VERIFIED");
     if (await v.count()) await point(v);
   });
 };
@@ -436,9 +441,14 @@ SCENES.s3 = async () => {
     await settle(500);
     await tap(btn("Extract fields"));
     await cut(async () => { await toast(/Extracted|extraction|fields/i, 60000); await settle(800); });
-    const conf = page.locator("text=/confidence|source line/i").first();
-    if (await conf.count()) await point(conf);
-    await scrollBy(300);
+    const fields = page.locator("table").filter({ has: page.locator("th", { hasText: /^Source$/ }) }).last();
+    if (await fields.count()) {
+      await fields.evaluate((el) => el.scrollIntoView({ behavior: "smooth", block: "center" }));
+      await sleep(900);
+      const cell = fields.locator("tbody tr").first();
+      await point(cell, 0.55, 0.5); await sleep(700);
+      await point(cell, 0.92, 0.5);
+    }
   });
   // The other three documents' fields (off camera).
   await cut(async () => {
@@ -460,8 +470,9 @@ SCENES.s3 = async () => {
     await tap(btn("Send to FinExtract"));
     await cut(async () => { await page.getByRole("button", { name: /Adopt as one batch of \d+ figures/ }).waitFor({ timeout: 240000 }); await settle(800); });
     const res = page.getByRole("button", { name: /Adopt as one batch/ });
-    await show(res);
-    await scrollBy(-200);
+    await res.evaluate((el) => el.scrollIntoView({ behavior: "smooth", block: "end" }));
+    await sleep(900);
+    await scrollBy(40, 500);
     await point(res, 0.5, 0.5);
   });
   await beat("s3.4", async () => {
@@ -488,7 +499,7 @@ SCENES.s3 = async () => {
     if (await d.count()) await tap(d.getByRole("button", { name: /Confirm/ }).last());
     await toast(/confirmed/i, 60000);
     await settle(1200);
-    const dscr = page.locator("text=/4\\.57/").first();
+    const dscr = vis("text=/4\\.57/");
     if (await dscr.count()) await point(dscr);
   });
 };
@@ -503,7 +514,7 @@ SCENES.s4 = async () => {
     if (await d.count()) await tap(d.getByRole("button", { name: "Rate" }).last());
     await toast(/Rating produced/i, 60000);
     await settle(1000);
-    const g = page.locator("text=/0\\.05\\s?%/").first();
+    const g = vis("text=/0\\.05\\s?%/");
     if (await g.count()) await point(g);
   });
   await cut(() => open("risklab", R, "?focus=tab:rag"));
@@ -511,7 +522,7 @@ SCENES.s4 = async () => {
     await tap(btn("Assess RAG"));
     await toast(/RAG|assess/i, 30000);
     await settle(900);
-    const n = page.locator("text=/drives|driven|because|factor/i").first();
+    const n = vis("text=/drives|driven|because|factor/i");
     if (await n.count()) await point(n, 0.2, 0.5);
   });
   await cut(() => open("risklab", R, "?focus=tab:macro"));
@@ -522,7 +533,7 @@ SCENES.s4 = async () => {
     await tap(btn("Run macro impact"));
     await toast(/macro|impact/i, 30000);
     await settle(900);
-    const u = page.locator("text=/UNCHANGED/").first();
+    const u = vis("text=/UNCHANGED/");
     if (await u.count()) await point(u);
   });
   await as("credit.officer", () => open("workspace", R, "?focus=section:rating"));
@@ -606,7 +617,7 @@ SCENES.s5 = async () => {
     await toast(/drafted/i, 30000);
     await settle(900);
     await scrollBy(300);
-    const n = page.locator("text=/debt service cover stands at/i").first();
+    const n = vis("text=/debt service cover stands at/i");
     if (await n.count()) await point(n, 0.2, 0.5);
     await cut(async () => {
       for (const s of ["structure_commentary", "risk_commentary"]) {
@@ -622,7 +633,7 @@ SCENES.s5 = async () => {
     const entry = page.getByRole("button", { name: "Confirm" }).first();
     await show(entry);
     await scrollBy(-160);
-    const n = page.locator("text=/debt service cover stands at/i").first();
+    const n = vis("text=/debt service cover stands at/i");
     if (await n.count()) await point(n, 0.3, 0.5);
     await sleep(500);
     await tap(page.getByRole("button", { name: "Confirm" }).first());
@@ -671,9 +682,9 @@ SCENES.s6 = async () => {
     if (await d.count()) await tap(d.getByRole("button", { name: "Route for approval" }).last());
     await toast(/Routed for approval/i, 60000);
     await settle(1200);
-    const bc = page.locator("text=/Board committee/i").first();
+    const bc = vis("text=/Board committee/i");
     if (await bc.count()) await point(bc);
-    const q = page.locator("text=/quorum/i").first();
+    const q = vis("text=/quorum/i");
     if (await q.count()) { await sleep(500); await point(q); }
   });
   const vote = async (onCamera) => {
@@ -696,7 +707,7 @@ SCENES.s6 = async () => {
   await beat("s6.2", async () => {
     await vote(true);
     await cut(async () => { await signIn("board.member"); await open("committee", R); await vote(false); await settle(1500); });
-    const dec = page.locator("text=/Approve with conditions|Conditionally approved/i").first();
+    const dec = vis("text=/Approve with conditions|Conditionally approved/i");
     if (await dec.count()) await point(dec);
     await scrollBy(320);
   });
@@ -804,7 +815,7 @@ SCENES.s7 = async () => {
     await show(clear().first());
     await clearOne(1, true);
     await cut(async () => { for (let n = 2; n < 30; n++) { await settle(500); if (!(await clear().count())) break; await clearOne(n, false); } await settle(600); });
-    const gate = page.locator("text=/GATE OPEN/i").first();
+    const gate = vis("text=/GATE OPEN/i");
     if (await gate.count()) await point(gate);
     await tap(btn("Request drawdown…"));
     const d = dialog();
@@ -827,7 +838,7 @@ SCENES.s7 = async () => {
     if (await rl.count()) await tap(rl.getByRole("button", { name: "Release" }).last());
     await toast(/released/i, 60000);
     await cut(() => open("limits", R));
-    const util = page.locator("text=/utili[sz]/i").first();
+    const util = vis("text=/utili[sz]/i");
     if (await util.count()) await point(util);
   });
 };
@@ -848,7 +859,7 @@ SCENES.s8 = async () => {
     await show(c, "start");
   });
   await beat("s8.2", async () => {
-    const r = page.locator("text=/recompute/i").first();
+    const r = vis("text=/recompute/i");
     if (await r.count()) await point(r);
     await scrollBy(240);
     const b = card("Compliance certificate assessment").getByRole("button", { name: "Confirm…" }).first();
@@ -888,7 +899,7 @@ SCENES.s8 = async () => {
     await typeInto(box, "Where does this deal stand, and what are its key figures?", 26);
     await page.keyboard.press("Enter");
     await settle(1500);
-    const ans = page.locator("text=/From the case's own records/").first();
+    const ans = vis("text=/From the case's own records/");
     if (await ans.count()) await point(ans, 0.3, 0.5);
   });
 };
@@ -900,7 +911,7 @@ SCENES.s9 = async () => {
     await typeInto(field("Counterparty / text"), R, 30);
     await tap(btn("Apply filters"));
     await settle(1500);
-    const h = page.locator("text=/\\bHUMAN\\b/").first();
+    const h = vis("text=/\\bHUMAN\\b/");
     if (await h.count()) await point(h);
     await scrollBy(320, 1200);
   });

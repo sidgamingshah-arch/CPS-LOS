@@ -196,7 +196,7 @@ def main():
     open(lst, "w").write("".join(f"file '{x}'\n" for x in parts))
     run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-i", voice,
          "-vf", f"ass={ass}", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "medium", "-crf", "21",
-         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
          "-t", f"{total:.3f}", "-movflags", "+faststart", a.out])
     print(f"{a.out}: {total / 60:.1f} min, {len(timeline)} beats, {len(subs)} subtitles")
     if not a.keep:
