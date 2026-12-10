@@ -547,42 +547,41 @@ SCENES.s4 = async () => {
     if (await u.count()) await point(u);
   });
   await as("credit.officer", () => open("workspace", R, "?focus=section:rating"));
-  await beat("s4.4", async () => {
-    await tap(btn("Confirm rating"));
+  // Each step runs when its control is enabled (on a fresh case it always is; a re-run skips what is done).
+  const ready = async (l) => (await l.count()) > 0 && (await l.isEnabled().catch(() => false));
+  const confirmIn = async (name) => {
     const d = page.locator('[role="dialog"]');
     await d.waitFor({ timeout: 4000 }).catch(() => {});
-    if (await d.count()) await tap(d.getByRole("button", { name: "Confirm rating" }).last());
-    await toast(/Rating confirmed/i, 60000);
+    if (await d.count()) await tap(d.getByRole("button", { name }).last());
+  };
+  await beat("s4.4", async () => {
+    const cr = btn("Confirm rating");
+    if (await ready(cr)) { await tap(cr); await confirmIn("Confirm rating"); await toast(/Rating confirmed/i, 60000); }
     await cut(async () => {
       await open("workspace", R, "?focus=section:capital");
-      await btn("Compute capital").click();
-      const d2 = page.locator('[role="dialog"]');
-      await d2.waitFor({ timeout: 4000 }).catch(() => {});
-      if (await d2.count()) await d2.getByRole("button", { name: "Compute capital" }).last().click();
-      await toast(/Capital computed/i, 60000);
+      const cc = btn("Compute capital");
+      if (await ready(cc)) {
+        await cc.click();
+        const d2 = page.locator('[role="dialog"]');
+        await d2.waitFor({ timeout: 4000 }).catch(() => {});
+        if (await d2.count()) await d2.getByRole("button", { name: "Compute capital" }).last().click();
+        await toast(/Capital computed/i, 60000);
+      }
       await signIn("rm.user");
       await open("workspace", R, "?focus=section:pricing");
     });
-    await tap(btn("Compute price"));
-    const d3 = page.locator('[role="dialog"]');
-    await d3.waitFor({ timeout: 4000 }).catch(() => {});
-    if (await d3.count()) await tap(d3.getByRole("button", { name: "Compute price" }).last());
-    await toast(/Pricing computed/i, 60000);
-    await settle(800);
+    const cp = btn("Compute price");
+    if (await ready(cp)) { await tap(cp); await confirmIn("Compute price"); await toast(/Pricing computed/i, 60000); await settle(800); }
     await cut(() => open("pricinglab", R));
     const opt = btn("Optimise");
-    if (await opt.count()) { await tap(opt); await settle(900); await scrollBy(260); }
+    if (await ready(opt)) { await tap(opt); await settle(900); await scrollBy(260); }
     const acc = btn("Accept price of record");
-    await tap(acc);
-    const d4 = page.locator('[role="dialog"]');
-    await d4.waitFor({ timeout: 4000 }).catch(() => {});
-    if (await d4.count()) {
-      const ta = d4.locator("textarea").first();
-      if (await ta.count()) await ta.fill("Priced at the RAROC hurdle; accepted as the price of record");
-      await tap(d4.getByRole("button", { name: /Accept/ }).last());
+    if (await ready(acc)) {
+      await tap(acc);
+      await confirmIn(/Accept/);
+      await toast(/accept/i, 30000);
+      await settle(600);
     }
-    await toast(/accept/i, 30000);
-    await settle(600);
   });
 };
 
