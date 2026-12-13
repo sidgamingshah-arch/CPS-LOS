@@ -17,7 +17,6 @@ import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * The platform's enforcement point. Every request through the gateway is inspected:
@@ -30,8 +29,15 @@ import java.util.Set;
  *   <li>An invalid / expired / tampered token → {@code 401} immediately.</li>
  *   <li>No token: in {@code PERMISSIVE} mode (default) the request passes through with
  *       the client's {@code X-Actor} intact, so the existing demo + e2e contract is
- *       unchanged; in {@code ENFORCED} mode a write (POST/PUT/PATCH/DELETE) without a
- *       token is rejected with {@code 401}.</li>
+ *       unchanged; in {@code ENFORCED} mode EVERY request without a token — a read as much as a
+ *       write — is rejected with {@code 401} (review SEC-02, 2026-12-13: a token-less read used to
+ *       pass with its client {@code X-Actor}, which let anyone read any book under any name).</li>
+ *   <li>Outside {@code PERMISSIVE} a client {@code X-Actor} never reaches a service: it is stripped
+ *       on the open paths, and in the oidc / ldap resource-server branch whether or not a bearer is
+ *       present (the resource server sets it from the validated claims).</li>
+ *   <li>{@code ENFORCED} refuses to boot on the shipped development secret ({@code GATEWAY_SECRET_FENCE})
+ *       unless {@code helix.auth.allow-dev-secret=true} — a test-fixture switch for a private gateway
+ *       that shares the dev stack's config-service.</li>
  * </ul>
  *
  * <p>A short list of EXACT paths is open: the login, the gateway's own mode endpoint, and a read
@@ -55,15 +61,13 @@ import java.util.Set;
  *       can neither assert an internal identity nor carry one; the path token is all that reaches
  *       the service.</li>
  * </ul>
- * <p>Every other token-less write is still 401 under {@code ENFORCED}. The oidc/ldap
+ * <p>Every other token-less request is 401 under {@code ENFORCED}. The oidc/ldap
  * resource-server branch is unchanged (the resource server itself permits the portal path).</p>
  */
 @Component
 public class AuthGlobalFilter implements GlobalFilter, Ordered {
 
     private static final Logger log = LoggerFactory.getLogger(AuthGlobalFilter.class);
-    private static final Set<HttpMethod> WRITE_METHODS =
-            Set.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH, HttpMethod.DELETE);
     /** The one token-scoped external surface exempt from the token-less-write rule. */
     static final String PORTAL_PREFIX = "/counterparty/api/portal/";
     /** RFC 3986 unreserved characters plus '/': all a URL-safe-base64 portal token and its suffix need. */
@@ -75,6 +79,12 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     static final String LOGIN_PATH = "/config/api/auth/login";
     /** The gateway's own mode endpoint ({@link GatewayAuthController}). */
     static final String MODE_PATH = "/auth/mode";
+    /** The login screen's pre-login read: which sign-in the platform uses (none / oidc / ldap). */
+    static final String SECURITY_MODE_PATH = "/config/api/security/mode";
+    /** The secret {@code helix.auth.secret} ships with. Never acceptable where tokens are enforced. */
+    static final String DEV_SECRET = "helix-dev-secret-change-me";
+    /** Below this many characters an HMAC secret is refused under ENFORCED. */
+    static final int MIN_SECRET_LENGTH = 32;
     /**
      * The probe reads that are open: one route segment, then exactly {@code /actuator/health} or
      * {@code /actuator/info} (the only actuator endpoints the services expose). No sub-path, no
@@ -89,7 +99,8 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
 
     public AuthGlobalFilter(@Value("${helix.auth.secret:helix-dev-secret-change-me}") String secret,
                             @Value("${helix.auth.mode:PERMISSIVE}") String mode,
-                            @Value("${helix.security.mode:none}") String securityMode) {
+                            @Value("${helix.security.mode:none}") String securityMode,
+                            @Value("${helix.auth.allow-dev-secret:false}") boolean allowDevSecret) {
         this.secret = secret;
         this.enforced = "ENFORCED".equalsIgnoreCase(mode);
         // In oidc/ldap the downstream services are OAuth2 resource servers that validate the
@@ -97,29 +108,49 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         // propagates the Authorization header untouched and only strips a client X-Actor when a
         // bearer token is present, so the resource server's token-derived identity is authoritative.
         this.resourceServerMode = "oidc".equalsIgnoreCase(securityMode) || "ldap".equalsIgnoreCase(securityMode);
+        String fence = secretFence(enforced && !resourceServerMode, secret, allowDevSecret);
+        if (fence != null) throw new IllegalStateException(fence);
+        if (!enforced && !resourceServerMode) {
+            log.warn("gateway auth is PERMISSIVE: a token-less request passes with the client's X-Actor. "
+                    + "Set HELIX_AUTH_MODE=ENFORCED (and a HELIX_AUTH_SECRET of {}+ characters) outside a demo.",
+                    MIN_SECRET_LENGTH);
+        }
+    }
+
+    /**
+     * Why an ENFORCED HMAC gateway must not start with this secret, or null when it may. The shipped
+     * development secret is public (it is in this repository), so a token signed with it proves nothing.
+     */
+    static String secretFence(boolean hmacEnforced, String secret, boolean allowDevSecret) {
+        if (!hmacEnforced || allowDevSecret) return null;
+        if (secret == null || secret.isBlank() || DEV_SECRET.equals(secret)) {
+            return "GATEWAY_SECRET_FENCE: helix.auth.mode=ENFORCED with the shipped development secret. "
+                    + "Set HELIX_AUTH_SECRET (the same value on config-service, which signs the tokens).";
+        }
+        if (secret.length() < MIN_SECRET_LENGTH) {
+            return "GATEWAY_SECRET_FENCE: HELIX_AUTH_SECRET is shorter than " + MIN_SECRET_LENGTH + " characters.";
+        }
+        return null;
+    }
+
+    private static ServerWebExchange withoutClientActor(ServerWebExchange exchange) {
+        return exchange.mutate().request(r -> r.headers(h -> h.remove("X-Actor"))).build();
     }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest req = exchange.getRequest();
+        if (resourceServerMode) {
+            // Forward the token (if any) untouched and ALWAYS strip a client X-Actor: the resource
+            // server sets it from the validated claims, and with no token it refuses protected paths
+            // itself. No HMAC verification here — the service is the authority.
+            return chain.filter(withoutClientActor(exchange));
+        }
         if (isOpen(req.getMethod(), req.getURI().getRawPath(), req.getURI().getPath())) {
-            return chain.filter(exchange);
+            return chain.filter(enforced ? withoutClientActor(exchange) : exchange);
         }
 
         String authz = req.getHeaders().getFirst("Authorization");
-
-        if (resourceServerMode) {
-            if (authz != null && authz.startsWith("Bearer ")) {
-                // Forward the token; strip client X-Actor so the resource server sets it from the
-                // validated claims. No HMAC verification here — the service is the authority.
-                ServerWebExchange mutated = exchange.mutate()
-                        .request(r -> r.headers(h -> h.remove("X-Actor")))
-                        .build();
-                return chain.filter(mutated);
-            }
-            // No token: let the resource server enforce (401 on protected paths).
-            return chain.filter(exchange);
-        }
 
         String rawPath = req.getURI().getRawPath();
         if (rawPath != null && rawPath.startsWith(PORTAL_PREFIX)) {
@@ -155,8 +186,8 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
             return chain.filter(mutated);
         }
 
-        // No bearer token.
-        if (enforced && WRITE_METHODS.contains(req.getMethod())) {
+        // No bearer token: refused under ENFORCED whatever the method; PERMISSIVE keeps the demo contract.
+        if (enforced) {
             return reject(exchange, "Authentication required: present a bearer token");
         }
         return chain.filter(exchange);
@@ -169,6 +200,8 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
      *   <li>{@value #LOGIN_PATH} — login, which has no token yet;</li>
      *   <li>{@value #MODE_PATH} — the gateway's own mode endpoint (served by the gateway itself, so in
      *       practice no routed request carries it; listed so the rule states the whole open set);</li>
+     *   <li>{@code GET} / {@code HEAD} of {@value #SECURITY_MODE_PATH} — the login screen reads it before
+     *       anyone has a token;</li>
      *   <li>{@code GET} / {@code HEAD} of {@code /<route>/actuator/health} or
      *       {@code /<route>/actuator/info} — the probes the launchers, the compose health checks and the
      *       suites read. The gateway's OWN {@code /actuator/health} is served by the gateway's actuator,
@@ -195,7 +228,7 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         if (!SAFE_RAW_PATH.matcher(rawPath).matches() || hasDotSegment(rawPath)) return false;
         if (rawPath.equals(LOGIN_PATH) || rawPath.equals(MODE_PATH)) return true;
         return (HttpMethod.GET.equals(method) || HttpMethod.HEAD.equals(method))
-                && OPEN_PROBE_PATH.matcher(rawPath).matches();
+                && (rawPath.equals(SECURITY_MODE_PATH) || OPEN_PROBE_PATH.matcher(rawPath).matches());
     }
 
     /** True when any segment of the (decoded) path is {@code .} or {@code ..}, ignoring {@code ;} parameters. */

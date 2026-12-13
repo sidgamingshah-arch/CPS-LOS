@@ -7,7 +7,7 @@ $repo = if ($env:HELIX_REPO) { $env:HELIX_REPO } else { "sidgamingshah-arch/cps-
 $tag  = if ($env:HELIX_PREBUILT_TAG) { $env:HELIX_PREBUILT_TAG } else { "prebuilt-latest" }
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 
-$services = "config","counterparty","origination","risk","decision","portfolio","copilot","limit","gateway"
+$services = "config","counterparty","origination","risk","decision","portfolio","copilot","limit","workflow","gateway"
 
 foreach ($s in $services) {
   $jar    = "$s-service.jar"

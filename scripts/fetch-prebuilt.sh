@@ -8,7 +8,7 @@ REPO="${HELIX_REPO:-sidgamingshah-arch/cps-los}"
 TAG="${HELIX_PREBUILT_TAG:-prebuilt-latest}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-services=(config counterparty origination risk decision portfolio copilot limit gateway)
+services=(config counterparty origination risk decision portfolio copilot limit workflow gateway)
 
 for s in "${services[@]}"; do
   url="https://github.com/${REPO}/releases/download/${TAG}/${s}-service.jar"

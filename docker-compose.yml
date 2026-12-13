@@ -3,7 +3,10 @@
 # Then:              docker compose up --build
 #
 # UI:      http://localhost:5173
-# Gateway: http://localhost:8080
+# Gateway: http://localhost:8080 — the ONLY published backend port (review SEC-03, 2026-12-13). The
+#          nine services (8081-8089) are reachable only on the compose network, through the gateway.
+#          For local debugging, add the loopback-only override:
+#          docker compose -f docker-compose.yml -f docker-compose.debug.yml up
 #
 # The built-in Python modules (finextract :8091, aicam :8092, autoscoring :8093 — the services
 # scripts/run-all.sh starts from modules/*/cps-run.sh) are built from source by docker/Dockerfile.*,
@@ -33,6 +36,7 @@ x-service-build: &service-build
 services:
   config-service:
     build: { <<: *service-build, args: { SERVICE: config-service } }
+    security_opt: ["no-new-privileges:true"]
     environment:
       LIMIT_SERVICE_URL: http://limit-service:8088
       SERVER_PORT: "8081"
@@ -43,13 +47,15 @@ services:
       # `depends_on`: with the module down the import answers 502 by design and names the
       # hand-authored RATING_PD_MAP path; the jurisdiction's active pack stays in force.
       AUTOSCORING_SERVICE_URL: http://autoscoring:8093
-    ports: ["8081:8081"]
+      # Signs the login tokens the gateway verifies: must equal the gateway's HELIX_AUTH_SECRET.
+      HELIX_AUTH_SECRET: ${HELIX_AUTH_SECRET:-helix-dev-secret-change-me}
     volumes: ["config-data:/data"]
     # autoscoring-net: the only way to the Auto-scoring module (the PD calibration import above).
     networks: [default, autoscoring-net]
 
   counterparty-service:
     build: { <<: *service-build, args: { SERVICE: counterparty-service } }
+    security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8082"
       # counterparty-service reads config-service for EVERY governed value it branches on — the
@@ -76,11 +82,11 @@ services:
       PORTFOLIO_SERVICE_URL: http://portfolio-service:8086
       COPILOT_SERVICE_URL: http://copilot-service:8087
       LIMIT_SERVICE_URL: http://limit-service:8088
-    ports: ["8082:8082"]
     volumes: ["counterparty-data:/data"]
 
   origination-service:
     build: { <<: *service-build, args: { SERVICE: origination-service } }
+    security_opt: ["no-new-privileges:true"]
     environment:
       DECISION_SERVICE_URL: http://decision-service:8085
       SERVER_PORT: "8083"
@@ -101,13 +107,13 @@ services:
       # FinExtract adoption (the `finextract` module below). Optional — no `depends_on`: with the
       # module down, Doc Intelligence is the labelled offline fallback.
       FINEXTRACT_SERVICE_URL: http://finextract:8091
-    ports: ["8083:8083"]
     volumes: ["origination-data:/data"]
     # finextract-net: the only way to the FinExtract module (the adoption calls above).
     networks: [default, finextract-net]
 
   risk-service:
     build: { <<: *service-build, args: { SERVICE: risk-service } }
+    security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8084"
       CONFIG_SERVICE_URL: http://config-service:8081
@@ -117,7 +123,6 @@ services:
       # Auto-scoring answers behind /model/suggest (the `autoscoring` module below). Optional — no
       # `depends_on`: with the module down every question is the labelled BUILT_IN heuristic.
       AUTOSCORING_SERVICE_URL: http://autoscoring:8093
-    ports: ["8084:8084"]
     volumes: ["risk-data:/data"]
     # autoscoring-net: the only way to the Auto-scoring module (the /model/suggest answers above).
     networks: [default, autoscoring-net]
@@ -125,6 +130,7 @@ services:
 
   decision-service:
     build: { <<: *service-build, args: { SERVICE: decision-service } }
+    security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8085"
       CONFIG_SERVICE_URL: http://config-service:8081
@@ -145,7 +151,6 @@ services:
       # The AI CAM narrative (the `aicam` module below). Optional — not in `depends_on`: with the
       # module down the CAM narrative is the labelled built-in path.
       AICAM_SERVICE_URL: http://aicam:8092
-    ports: ["8085:8085"]
     volumes: ["decision-data:/data"]
     # aicam-net: the only way to the AI CAM module (the CAM narrative above).
     networks: [default, aicam-net]
@@ -153,6 +158,7 @@ services:
 
   portfolio-service:
     build: { <<: *service-build, args: { SERVICE: portfolio-service } }
+    security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8086"
       CONFIG_SERVICE_URL: http://config-service:8081
@@ -162,12 +168,12 @@ services:
       LIMIT_SERVICE_URL: http://limit-service:8088
       COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
       WORKFLOW_SERVICE_URL: http://workflow-service:8089
-    ports: ["8086:8086"]
     volumes: ["portfolio-data:/data"]
     depends_on: [config-service, origination-service, risk-service, decision-service]
 
   copilot-service:
     build: { <<: *service-build, args: { SERVICE: copilot-service } }
+    security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8087"
       CONFIG_SERVICE_URL: http://config-service:8081
@@ -178,12 +184,12 @@ services:
       PORTFOLIO_SERVICE_URL: http://portfolio-service:8086
       LIMIT_SERVICE_URL: http://limit-service:8088
       WORKFLOW_SERVICE_URL: http://workflow-service:8089
-    ports: ["8087:8087"]
     volumes: ["copilot-data:/data"]
     depends_on: [config-service, counterparty-service, origination-service, risk-service, decision-service, portfolio-service]
 
   limit-service:
     build: { <<: *service-build, args: { SERVICE: limit-service } }
+    security_opt: ["no-new-privileges:true"]
     environment:
       DECISION_SERVICE_URL: http://decision-service:8085
       SERVER_PORT: "8088"
@@ -193,12 +199,12 @@ services:
       # (B4, POST /api/limits/norms/evaluate). Unset, the container resolves localhost and every evaluation is a
       # 502 naming counterparty-service — routing then refuses, nothing is routed.
       COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
-    ports: ["8088:8088"]
     volumes: ["limit-data:/data"]
     depends_on: [config-service, origination-service]
 
   workflow-service:
     build: { <<: *service-build, args: { SERVICE: workflow-service } }
+    security_opt: ["no-new-privileges:true"]
     environment:
       ORIGINATION_SERVICE_URL: http://origination-service:8083
       SERVER_PORT: "8089"
@@ -214,12 +220,12 @@ services:
       DECISION_SERVICE_URL: http://decision-service:8085
       RISK_SERVICE_URL: http://risk-service:8084
       COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
-    ports: ["8089:8089"]
     volumes: ["workflow-data:/data"]
     depends_on: [config-service]
 
   gateway-service:
     build: { <<: *service-build, args: { SERVICE: gateway-service } }
+    security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8080"
       CONFIG_SERVICE_URL: http://config-service:8081
@@ -236,6 +242,13 @@ services:
       FINEXTRACT_SERVICE_URL: http://finextract:8091
       AICAM_SERVICE_URL: http://aicam:8092
       AUTOSCORING_SERVICE_URL: http://autoscoring:8093
+      # Auth posture (review SEC-02). PERMISSIVE is the demo contract; ENFORCED needs a token on every
+      # request and REFUSES TO BOOT on the shipped dev secret — set HELIX_AUTH_SECRET (32+ characters,
+      # the same value config-service signs with) before `HELIX_AUTH_MODE=ENFORCED docker compose up`.
+      HELIX_AUTH_MODE: ${HELIX_AUTH_MODE:-PERMISSIVE}
+      HELIX_AUTH_SECRET: ${HELIX_AUTH_SECRET:-helix-dev-secret-change-me}
+      # Browser origins allowed by CORS (review SEC-01): the UI container's published origin.
+      HELIX_ALLOWED_ORIGINS: ${HELIX_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
     ports: ["8080:8080"]
     # The UI's way in to every module (the /finextract/**, /aicam/**, /autoscoring/** routes): the
     # gateway is on each module's private network.
@@ -260,6 +273,7 @@ services:
 
   finextract:
     build: { context: ., dockerfile: docker/Dockerfile.finextract }
+    security_opt: ["no-new-privileges:true"]
     environment:
       CPS_EMBEDDED: "1"
     volumes: ["finextract-data:/data"]
@@ -269,24 +283,25 @@ services:
 
   aicam:
     build: { context: ., dockerfile: docker/Dockerfile.aicam }
+    security_opt: ["no-new-privileges:true"]
     environment:
       CPS_EMBEDDED: "1"
       CAM_BIND_HOST: 0.0.0.0
       CAM_GATEWAY_PORT: "8092"
       CAM_DATA_DIR: /data
-      # AI CAM's gateway honours X-Actor only from these client addresses (default loopback, which
-      # under compose is no CPS caller at all — decision-service and the gateway reach it over
-      # aicam-net). The private ranges Docker allocates bridge networks from: the module publishes no
-      # host port and sits only on aicam-net, so the only containers that can reach it at all are
-      # the gateway and decision-service. Narrow this to aicam-net's subnet in a deployment that
-      # pins one.
-      CAM_CPS_TRUSTED_CLIENTS: "127.0.0.1/32,::1/128,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
+      # AI CAM's gateway honours X-Actor only from these client addresses: loopback (its own probe)
+      # and aicam-net's PINNED subnet (networks block below), whose only other members are the
+      # gateway and decision-service. Review SEC-03 (2026-12-13): it used to trust every RFC 1918
+      # range. Override HELIX_AICAM_SUBNET when that range clashes with a host network; this
+      # follows it.
+      CAM_CPS_TRUSTED_CLIENTS: "127.0.0.1/32,::1/128,${HELIX_AICAM_SUBNET:-172.29.92.0/24}"
     volumes: ["aicam-data:/data"]
     # With the gateway and decision-service only.
     networks: [aicam-net]
 
   autoscoring:
     build: { context: ., dockerfile: docker/Dockerfile.autoscoring }
+    security_opt: ["no-new-privileges:true"]
     environment:
       CPS_EMBEDDED: "1"
       # The Host names answered: the compose service name risk-service and config-service call,
@@ -300,6 +315,7 @@ services:
     networks: [autoscoring-net]
 
   frontend:
+    security_opt: ["no-new-privileges:true"]
     build:
       context: ./frontend
       dockerfile: Dockerfile
@@ -318,6 +334,10 @@ networks:
     internal: true
   aicam-net:
     internal: true
+    # Pinned so AI CAM can trust exactly this subnet (CAM_CPS_TRUSTED_CLIENTS above).
+    ipam:
+      config:
+        - subnet: ${HELIX_AICAM_SUBNET:-172.29.92.0/24}
   autoscoring-net:
     internal: true
 

@@ -301,6 +301,16 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   read 3 s); `helix.rbac.invalidate-keeps-stale` (default false) is the opt-in owner call that keeps the stale directory
   serving known actors across an `invalidate()` during an outage. Suites that need the
   old posture must set it explicitly; the simulated-outage switch is test-only.
+- **The gateway's auth posture** (review 2026-12-13, `docs/REVIEW-RESPONSE-2026-12-13.md`). `PERMISSIVE` (default) is the
+  demo / e2e contract: a token-less request passes with its client `X-Actor`. `ENFORCED` needs a bearer on EVERY request,
+  reads included, except login, `/auth/mode`, `GET /config/api/security/mode` and the `/<route>/actuator/health|info`
+  probes. It strips a client `X-Actor` and refuses to boot (`GATEWAY_SECRET_FENCE`) on the shipped dev secret or one
+  under 32 characters. A suite booting a private ENFORCED gateway beside the dev stack's config-service sets
+  `HELIX_AUTH_ALLOW_DEV_SECRET=true`. oidc / ldap always strip a client `X-Actor`. CORS is the `HELIX_ALLOWED_ORIGINS`
+  allowlist (default loopback, any port; no credentials); a NEW request header the UI sends must be added to
+  `allowedHeaders`. Only `/actuator/health`, `/actuator/health/**` and `/actuator/info` are open on the services.
+  `docker-compose.yml` publishes only the gateway and the UI; `docker-compose.debug.yml` binds the services to
+  loopback.
 - **"Is this a person?" is the principal KIND, not the name** (P0-3c). helix-common
   `ActorDirectory.principalKind` (config-service resolves the same rule in-process): the
   `system` / `engine` name rule, then the ACTOR_ROLE record's declared `payload.principalKind`, then the

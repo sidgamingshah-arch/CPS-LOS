@@ -14,7 +14,7 @@ token-less-write rejection only when ENFORCED.
      the token subject (the gateway strips the client header).
   4. A tampered / expired token is rejected with 401.
   5. PERMISSIVE: a token-less call passes through with the client's X-Actor.
-     ENFORCED: a token-less write is rejected with 401; with a token it succeeds.
+     ENFORCED: a token-less request (read or write) is rejected with 401; with a token it succeeds.
 """
 import json
 import sys
@@ -115,9 +115,13 @@ if enforced:
     check("ENFORCED: token-less write rejected (401)", st == 401, f"{st} {body}")
     st, body = call("POST", "/decision/api/governance/rbac/cache/invalidate", token=token)
     check("ENFORCED: same write with a token succeeds", st == 200, f"{st} {body}")
-    # A token-less GET (read) still flows in enforced mode.
+    # Review SEC-02 (2026-12-13): a token-less READ is refused too; only the open set answers.
+    st, _ = call("GET", "/decision/api/governance/rbac/principal?actor=rm.user", actor="rm.user")
+    check("ENFORCED: token-less GET rejected (401)", st == 401, f"{st}")
     st, _ = call("GET", "/auth/mode")
-    check("ENFORCED: token-less GET still allowed", st == 200, f"{st}")
+    check("ENFORCED: the gateway's own /auth/mode stays open (200)", st == 200, f"{st}")
+    st, _ = call("GET", "/config/api/security/mode")
+    check("ENFORCED: the login screen's /config/api/security/mode stays open (200)", st == 200, f"{st}")
 else:
     st, who = call("GET", "/config/api/auth/whoami", actor="rm.user")
     check("PERMISSIVE: token-less call passes with client X-Actor",

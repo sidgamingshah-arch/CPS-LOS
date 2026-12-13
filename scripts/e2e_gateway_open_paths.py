@@ -38,8 +38,12 @@ Proves:
   5. HEALTH STILL WORKS: the gateway's own /actuator/health, a real service's
      /config/actuator/health (GET and HEAD) and /info through the gateway, and every route's
      /actuator/health even with an invalid bearer (open: the token is not verified for a probe);
-  6. the rest of the rule is unchanged: login is open, a token-less write elsewhere is 401, the same
-     write with a token carries the subject, a token-less read passes;
+  6. the rest of the rule: login is open, a token-less write elsewhere is 401, the same write with a
+     token carries the subject; a token-less READ is 401 too and never forwarded (review SEC-02,
+     2026-12-13), the login screen's GET /config/api/security/mode stays open with the client
+     X-Actor stripped, and an ENFORCED gateway refuses to boot on the shipped dev secret unless the
+     test-fixture switch HELIX_AUTH_ALLOW_DEV_SECRET=true is set (as it is here, since the private
+     gateway shares the dev stack's config-service);
   7. guards for module trust (refute minor 14, the gateway half; docker-compose.yml's network
      isolation is pinned by e2e_gateway_module_trust): a client's X-CPS-Roles on /finextract/**,
      /aicam/** and /autoscoring/** never reaches the module, and FinExtract's login and Auto-scoring's
@@ -179,6 +183,7 @@ STUB = f"http://127.0.0.1:{STUB_PORT}"
 GW_PORT = _free_port()
 GWB = f"http://127.0.0.1:{GW_PORT}"
 gw_env = dict(os.environ, SERVER_PORT=str(GW_PORT), HELIX_AUTH_MODE="ENFORCED",
+              HELIX_AUTH_ALLOW_DEV_SECRET="true",   # shares the dev stack's config-service (its dev secret)
               CONFIG_SERVICE_URL=CONFIG_URL,
               COUNTERPARTY_SERVICE_URL=STUB, ORIGINATION_SERVICE_URL=STUB, RISK_SERVICE_URL=STUB,
               DECISION_SERVICE_URL=STUB, PORTFOLIO_SERVICE_URL=STUB, COPILOT_SERVICE_URL=STUB,
@@ -342,8 +347,24 @@ try:
               st == 200 and len(hits) == 1 and hits[0][2] == SUBJECT, f"HTTP {st} {hits}")
     marker = f"read-{NONCE}"
     st, t = hcall("GET", f"{GWB}/risk/api/risk/x?{marker}", headers={"X-Actor": "rm.user"})
-    check("a token-less read on an ordinary path still passes under ENFORCED (200)",
-          st == 200 and len(seen_paths(marker)) == 1, f"HTTP {st}")
+    check("a token-less READ on an ordinary path is 401 under ENFORCED and never forwarded (SEC-02)",
+          st == 401 and seen_paths(marker) == [], f"HTTP {st} {seen_paths(marker)}")
+    marker = f"headread-{NONCE}"
+    st, t = hcall("HEAD", f"{GWB}/risk/api/risk/x?{marker}", headers={"X-Actor": "rm.user"})
+    check("...a token-less HEAD likewise (401, never forwarded)", st == 401 and seen_paths(marker) == [],
+          f"HTTP {st} {seen_paths(marker)}")
+    if TOKEN:
+        marker = f"tokread-{NONCE}"
+        st, t = hcall("GET", f"{GWB}/risk/api/risk/x?{marker}",
+                     headers={"Authorization": "Bearer " + TOKEN, "X-Actor": FORGED})
+        hits = seen_paths(marker)
+        check("...the same read with a token passes, carrying the token subject",
+              st == 200 and len(hits) == 1 and hits[0][2] == SUBJECT, f"HTTP {st} {hits}")
+    st, t = hcall("GET", GWB + "/config/api/security/mode", headers={"X-Actor": FORGED})
+    check("the login screen's GET /config/api/security/mode stays open token-less (200)",
+          st == 200 and isinstance(as_json(t), dict), f"HTTP {st} {t[:160]}")
+    st, t = hcall("POST", GWB + "/config/api/security/mode", {})
+    check("...but only as a read: a token-less POST to it is 401", st == 401, f"HTTP {st} {t[:120]}")
     st, t = hcall("GET", GWB + "/actuator/gateway/routes")
     check("guard: the gateway publishes no route-admin actuator endpoint (/actuator/gateway/routes 404)",
           st == 404, f"HTTP {st} {t[:120]}")
@@ -355,10 +376,12 @@ try:
     print("== 7. guards: the module routes strip a client's roles and refuse the module-internal paths")
     for mod in ("finextract", "aicam", "autoscoring"):
         marker = f"mod-{mod}-{NONCE}"
-        st, t = hcall("GET", f"{GWB}/{mod}/api/v1/me?{marker}", headers={"X-Actor": "rm.user", "X-CPS-Roles": "ADMIN"})
+        st, t = hcall("GET", f"{GWB}/{mod}/api/v1/me?{marker}",
+                     headers={"Authorization": "Bearer " + (TOKEN or ""), "X-Actor": "rm.user",
+                              "X-CPS-Roles": "ADMIN"})
         hits = seen_paths(marker)
-        check(f"/{mod}/**: a client's X-CPS-Roles never reaches the module (stripped; X-Actor forwarded as today)",
-              st == 200 and len(hits) == 1 and hits[0][4] is None and hits[0][2] == "rm.user",
+        check(f"/{mod}/**: a client's X-CPS-Roles never reaches the module (stripped; X-Actor is the token's)",
+              st == 200 and len(hits) == 1 and hits[0][4] is None and hits[0][2] == SUBJECT,
               f"HTTP {st} {hits}")
     # Token-less, the write is the filter's 401; WITH a valid token it passes the filter and meets the
     # route's own 403. Either way nothing is forwarded.
@@ -371,6 +394,24 @@ try:
             want = (401, 403) if j == 0 else (403,)
             check(f"{label} is refused at the gateway {how} ({'/'.join(map(str, want))}) and never forwarded",
                   st in want and seen_paths(marker) == [], f"HTTP {st} {seen_paths(marker)}")
+
+    # ============================================================ 8. the dev-secret fence (SEC-02)
+    print("== 8. an ENFORCED gateway refuses to boot on the shipped dev secret")
+    fence_env = dict(gw_env, SERVER_PORT=str(_free_port()))
+    fence_env.pop("HELIX_AUTH_ALLOW_DEV_SECRET", None)
+    fence_env.pop("HELIX_AUTH_SECRET", None)
+    for label, extra in (("the shipped dev secret", {}),
+                         ("a secret shorter than 32 characters", {"HELIX_AUTH_SECRET": "short-secret"})):
+        fp = subprocess.Popen(["java", "-jar", str(GW_JAR)], env=dict(fence_env, **extra),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            out, _ = fp.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            fp.kill()
+            out, _ = fp.communicate()
+        check(f"ENFORCED with {label} exits non-zero naming GATEWAY_SECRET_FENCE",
+              fp.returncode not in (0, None) and "GATEWAY_SECRET_FENCE" in (out or ""),
+              f"exit {fp.returncode}; {'fence named' if 'GATEWAY_SECRET_FENCE' in (out or '') else 'fence NOT named'}")
 
 except SystemExit:
     pass

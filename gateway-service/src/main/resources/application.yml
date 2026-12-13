@@ -14,10 +14,17 @@ spring:
           globalcors:
             cors-configurations:
               '[/**]':
-                allowedOriginPatterns: "*"
-                allowedMethods: "*"
-                allowedHeaders: "*"
-                allowCredentials: true
+                # Review SEC-01 (2026-12-13): an explicit allowlist, never "*". The default is loopback
+                # on any port (the Vite dev server, the suites' private UIs); a deployment lists the
+                # UI's own origin(s), comma-separated, in HELIX_ALLOWED_ORIGINS. The UI sends its
+                # bearer token in a header and fetches with credentials "omit", so no cookie is
+                # carried cross-origin: allowCredentials stays false.
+                allowedOriginPatterns: ${HELIX_ALLOWED_ORIGINS:http://localhost:[*],http://127.0.0.1:[*]}
+                allowedMethods: GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS
+                allowedHeaders: Authorization,Content-Type,Accept,Accept-Language,X-Actor,X-Requested-With
+                exposedHeaders: Content-Disposition
+                allowCredentials: false
+                maxAge: 1800
           default-filters:
             - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials
           routes:

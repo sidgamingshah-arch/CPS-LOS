@@ -1,0 +1,15 @@
+# LOCAL DEBUGGING ONLY — never in a shared or deployed environment.
+#   docker compose -f docker-compose.yml -f docker-compose.debug.yml up
+# Publishes each internal service on 127.0.0.1 (loopback of the Docker host), so a developer can call
+# a service directly. docker-compose.yml publishes only the gateway (review SEC-03, 2026-12-13): a
+# direct call skips the gateway's token check, so these ports must never face a network.
+services:
+  config-service:       { ports: ["127.0.0.1:8081:8081"] }
+  counterparty-service: { ports: ["127.0.0.1:8082:8082"] }
+  origination-service:  { ports: ["127.0.0.1:8083:8083"] }
+  risk-service:         { ports: ["127.0.0.1:8084:8084"] }
+  decision-service:     { ports: ["127.0.0.1:8085:8085"] }
+  portfolio-service:    { ports: ["127.0.0.1:8086:8086"] }
+  copilot-service:      { ports: ["127.0.0.1:8087:8087"] }
+  limit-service:        { ports: ["127.0.0.1:8088:8088"] }
+  workflow-service:     { ports: ["127.0.0.1:8089:8089"] }

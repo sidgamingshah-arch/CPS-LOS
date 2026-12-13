@@ -29,7 +29,7 @@ const isAuthExempt = (path: string) => AUTH_EXEMPT_PATHS.some((p) => path.starts
 // login request itself (no token yet) can never trigger a reload loop.
 function handleUnauthorized() {
   try {
-    localStorage.setItem("helix.token", "");
+    localStorage.removeItem("helix.token");
     localStorage.removeItem("helix.actor");
     localStorage.removeItem("helix.roles");
   } catch { /* ignore */ }

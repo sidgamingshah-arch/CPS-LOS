@@ -169,8 +169,17 @@ Default `none` preserves the `X-Actor`-header identity model byte-identical (per
 | `management.health.ldap.enabled` | `ldap` | leave `false` (default) unless you want the LDAP health probe |
 
 The SPA reads `/api/security/mode` (unauthenticated) and, in `oidc`, runs an Authorization-Code + PKCE
-login; in `none` it uses the persona/actor selector. The legacy demo token shim
-(`helix.auth.mode` / `helix.auth.secret` / `helix.auth.token-ttl-seconds`) is unchanged and independent.
+login; in `none` it uses the persona/actor selector. The gateway's own token check
+(`helix.auth.mode` / `helix.auth.secret` / `helix.auth.token-ttl-seconds`) is independent of it:
+
+| `HELIX_AUTH_MODE` | Behaviour at the gateway |
+|---|---|
+| `PERMISSIVE` (default, demo and e2e only) | A token-less request passes with the client's `X-Actor`: **the caller is whoever it says it is.** Never in a bank deployment. |
+| `ENFORCED` | Every request needs a bearer token except login, `/auth/mode`, `GET /config/api/security/mode` and the health / info probes; a client `X-Actor` is replaced by the token subject. Refuses to boot on the shipped dev secret or one under 32 characters (`GATEWAY_SECRET_FENCE`): set `HELIX_AUTH_SECRET` to the same value on the gateway and config-service. |
+
+A bank deployment runs `ENFORCED`, or `oidc` / `ldap` (a client `X-Actor` is then always stripped). Browser
+origins are an allowlist, `HELIX_ALLOWED_ORIGINS` (default loopback on any port). See
+`docs/REVIEW-RESPONSE-2026-12-13.md`.
 
 ### Field-level encryption at rest — `HELIX_FIELD_KEY`
 | Key | Default | Purpose |

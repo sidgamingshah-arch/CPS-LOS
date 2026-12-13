@@ -356,6 +356,7 @@ try:
         # Every route but /counterparty/** points at a dead port, so this gateway can never reach the
         # shared stack, whatever a request below asks for.
         gw_env = dict(os.environ, SERVER_PORT=str(GW_PORT), HELIX_AUTH_MODE="ENFORCED",
+                      HELIX_AUTH_ALLOW_DEV_SECRET="true",   # a test fixture: mints no token (config is dead)
                       COUNTERPARTY_SERVICE_URL=BASE,
                       CONFIG_SERVICE_URL=dead, ORIGINATION_SERVICE_URL=dead, RISK_SERVICE_URL=dead,
                       DECISION_SERVICE_URL=dead, PORTFOLIO_SERVICE_URL=dead, COPILOT_SERVICE_URL=dead,

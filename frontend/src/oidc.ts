@@ -10,6 +10,7 @@ import type { OidcClientConfig, SecurityMode } from "./api";
 
 const VERIFIER_KEY = "helix.oidc.verifier";
 const STATE_KEY = "helix.oidc.state";
+const NONCE_KEY = "helix.oidc.nonce";
 
 function b64url(bytes: Uint8Array): string {
   let s = "";
@@ -46,28 +47,60 @@ export async function beginOidcLogin(mode: SecurityMode): Promise<void> {
   }
   const verifier = randomString(32);
   const state = randomString(16);
+  // The nonce binds the ID token to THIS sign-in (review SEC-05): a replayed ID token carries another.
+  const nonce = randomString(16);
   sessionStorage.setItem(VERIFIER_KEY, verifier);
   sessionStorage.setItem(STATE_KEY, state);
+  sessionStorage.setItem(NONCE_KEY, nonce);
   const params = new URLSearchParams({
     response_type: "code",
     client_id: cfg.clientId,
     redirect_uri: redirectUri(cfg),
     scope: cfg.scopes || "openid profile",
     state,
+    nonce,
     code_challenge: await codeChallenge(verifier),
     code_challenge_method: "S256",
   });
   window.location.assign(`${cfg.authorizationUri}?${params.toString()}`);
 }
 
-/** Complete the flow on redirect-back: validate state, exchange the code, return the JWT. */
+/** The `nonce` claim of a JWT's payload, or null when it cannot be read. Not a signature check:
+ *  the resource servers verify the token; this only refuses an ID token minted for another sign-in. */
+function jwtNonce(jwt: string): string | null {
+  try {
+    const part = jwt.split(".")[1] || "";
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "=");
+    const claims = JSON.parse(atob(b64)) as { nonce?: unknown };
+    return typeof claims.nonce === "string" ? claims.nonce : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Complete the flow on redirect-back: validate state, exchange the code, return the JWT. The
+ *  one-time verifier / state / nonce and the ?code=… in the address bar are cleared whatever the
+ *  outcome (review SEC-05): a failed exchange must not leave a replayable code or verifier behind. */
 export async function completeOidcLogin(mode: SecurityMode): Promise<string> {
   const cfg = mode.oidcClient || {};
+  try {
+    return await exchange(cfg);
+  } finally {
+    sessionStorage.removeItem(VERIFIER_KEY);
+    sessionStorage.removeItem(STATE_KEY);
+    sessionStorage.removeItem(NONCE_KEY);
+    // Strip ?code=…&state=… from the address bar.
+    window.history.replaceState({}, document.title, redirectUri(cfg));
+  }
+}
+
+async function exchange(cfg: NonNullable<SecurityMode["oidcClient"]>): Promise<string> {
   const p = new URLSearchParams(window.location.search);
   const code = p.get("code");
   const state = p.get("state");
   const expectedState = sessionStorage.getItem(STATE_KEY);
   const verifier = sessionStorage.getItem(VERIFIER_KEY);
+  const expectedNonce = sessionStorage.getItem(NONCE_KEY);
 
   if (!code) throw new Error("Missing authorization code in the redirect");
   if (!state || state !== expectedState) throw new Error("OIDC state mismatch — possible CSRF");
@@ -89,10 +122,8 @@ export async function completeOidcLogin(mode: SecurityMode): Promise<string> {
   const json = (await res.json()) as { access_token?: string; id_token?: string };
   const token = json.access_token || json.id_token;
   if (!token) throw new Error("Token response contained no access_token");
-
-  sessionStorage.removeItem(VERIFIER_KEY);
-  sessionStorage.removeItem(STATE_KEY);
-  // Strip ?code=…&state=… from the address bar.
-  window.history.replaceState({}, document.title, redirectUri(cfg));
+  if (json.id_token && (!expectedNonce || jwtNonce(json.id_token) !== expectedNonce)) {
+    throw new Error("OIDC nonce mismatch — the ID token was not issued for this sign-in");
+  }
   return token;
 }

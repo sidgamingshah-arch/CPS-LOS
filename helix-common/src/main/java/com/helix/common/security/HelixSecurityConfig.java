@@ -65,7 +65,9 @@ public class HelixSecurityConfig {
      * itself token-gated end to end (see {@code PortalService}); allow-listing it here only defers
      * the credential check to that token, it does not open any thread data to anonymous callers.
      */
-    private static final String[] OPEN_PATHS = {"/actuator/**", "/api/security/mode", "/api/auth/login",
+    // Review SEC-04 (2026-12-13): only the probes are open, never the whole actuator tree.
+    private static final String[] OPEN_PATHS = {"/actuator/health", "/actuator/health/**", "/actuator/info",
+            "/api/security/mode", "/api/auth/login",
             "/api/portal/**"};
 
     // ---- none (default) -------------------------------------------------------------------------
