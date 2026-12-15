@@ -17,6 +17,15 @@ if (-not $env:HELIX_DATA_DIR) {
 }
 New-Item -ItemType Directory -Force -Path $env:HELIX_DATA_DIR | Out-Null
 
+# The same settings scripts/run-all.sh gives the local stack, so Windows behaves like it.
+# The externalised LLM endpoint config (provider `none`, offline, unless config\llm.yml says otherwise).
+if (-not $env:HELIX_LLM_CONFIG) { $env:HELIX_LLM_CONFIG = "$root\config\llm.yml" }
+# Local-stack switches run-all.sh sets (test-only hooks; the workflow catch-up records the acts
+# already taken when a stage is reached).
+if (-not $env:HELIX_RBAC_SIMULATE_OUTAGE_ENABLED) { $env:HELIX_RBAC_SIMULATE_OUTAGE_ENABLED = "true" }
+if (-not $env:HELIX_NOTIFY_TEST_ENQUEUE_ENABLED)  { $env:HELIX_NOTIFY_TEST_ENQUEUE_ENABLED = "true" }
+if (-not $env:HELIX_WORKFLOW_EVIDENCE_CATCH_UP)    { $env:HELIX_WORKFLOW_EVIDENCE_CATCH_UP = "NOT_RECORDED" }
+
 # config first; the others fall back gracefully if it lags
 $order = "config-service","counterparty-service","origination-service","risk-service",
          "decision-service","portfolio-service","copilot-service","limit-service",
@@ -57,5 +66,11 @@ foreach ($port in 8081,8082,8083,8084,8085,8086,8087,8088,8089,8080) {
   }
   if ($up) { Write-Host "  :$port UP" }
   else     { Write-Host "  :$port DID NOT COME UP - see $env:TEMP\helix-*.log" -ForegroundColor Red }
+}
+# Built-in Python modules (FinExtract :8091, AI CAM :8092, Auto-scoring :8093). Optional: a module
+# that cannot start leaves its owning service on the labelled offline fallback. HELIX_SKIP_MODULES=1 skips them.
+if ($env:HELIX_SKIP_MODULES -ne "1") {
+  try { & "$PSScriptRoot\modules-windows.ps1" -Action start }
+  catch { Write-Host "  built-in modules not started: $($_.Exception.Message)" -ForegroundColor Yellow }
 }
 Write-Host "Helix is up. Gateway at http://localhost:8080"

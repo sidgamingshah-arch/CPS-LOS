@@ -55,3 +55,6 @@ __pycache__/
 
 # Evaluation-harness reports (scripts/eval_harness.py --out default)
 eval-reports/
+
+# Windows venvs for the built-in modules (scripts/modules-windows.ps1)
+modules/*/.venv-win/

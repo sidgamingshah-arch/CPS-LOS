@@ -21,4 +21,16 @@ foreach ($svc in $services) {
     Where-Object { $_.CommandLine -like "*$svc.jar*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
+# The UI window setup-local.ps1 opened (cmd.exe running Vite): the whole tree, so node goes too.
+$uiPid = "$env:TEMP\helix-ui.pid"
+if (Test-Path $uiPid) {
+  $procId = (Get-Content $uiPid -Raw).Trim()
+  if ($procId -match '^\d+$' -and (Get-Process -Id $procId -ErrorAction SilentlyContinue)) {
+    try { & taskkill.exe /PID $procId /T /F | Out-Null; Write-Host "stopped the UI ($procId)" } catch { }
+  }
+  Remove-Item $uiPid -ErrorAction SilentlyContinue
+}
+
+# The built-in Python modules.
+try { & "$PSScriptRoot\modules-windows.ps1" -Action stop } catch { }
 Write-Host "stop-all complete"

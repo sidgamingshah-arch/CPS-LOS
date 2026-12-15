@@ -80,8 +80,26 @@ cd frontend && npm install && npm run dev    # http://localhost:5173
 bash scripts/stop-all.sh
 ```
 
-On **Windows / PowerShell**, use the `.ps1` ports of the launch scripts (you may
-need `Set-ExecutionPolicy -Scope Process Bypass` once per session):
+On **Windows**, the one-click way:
+
+1. Install a JDK 21+ and Node 20+ once (`winget install EclipseAdoptium.Temurin.25.JDK`,
+   `winget install OpenJS.NodeJS.LTS`). Python 3.11+ (`winget install Python.Python.3.12`) is
+   optional: with it, FinExtract, AI CAM and Auto-scoring run too; without it, Helix uses their
+   labelled offline fallbacks.
+2. Double-click **`create-shortcuts.cmd`** once. It puts **Start Helix** and **Stop Helix**
+   buttons (with the Helix icon) on the Desktop and in Start › Helix; pin Start Helix to the
+   taskbar from the Start menu if you like.
+3. Click **Start Helix**. The first run builds the jars and installs everything (a few minutes).
+   Every later run starts all 10 services and the modules, opens the UI on
+   http://localhost:5173, and if Helix is already running just opens it. **Stop Helix** (or
+   pressing Enter in the Start window) stops it all.
+
+`start-helix.cmd` / `stop-helix.cmd` in the repo root are the same buttons without shortcuts.
+`start-helix.cmd -Rebuild -Seed -NoModules` passes flags through. Logs are in
+`%TEMP%\helix-*.log` (services) and `%TEMP%\cps-*.log` (modules).
+
+Or by hand, with the `.ps1` ports of the launch scripts (you may need
+`Set-ExecutionPolicy -Scope Process Bypass` once per session):
 
 ```powershell
 .\mvnw.cmd -DskipTests package
