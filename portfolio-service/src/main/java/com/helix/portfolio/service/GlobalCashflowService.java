@@ -31,6 +31,13 @@ import java.util.concurrent.ThreadLocalRandom;
  *   <li>combinedDscr     = combinedCfo ÷ combinedDebtService</li>
  * </ul>
  *
+ * <p><b>One currency.</b> The combined figures are in ONE currency: the members' own when they all report in
+ * one, else the book reporting currency ({@code helix.portfolio.reporting-currency}), each member's figures
+ * converted at limit-service's governed FX before they are added (the rate is recorded on the member's
+ * contribution and in {@code warnings}). A member whose spread currency has no governed rate, or states none
+ * while others do, is left out of the combined figures and named. It is never added at an assumed rate. The
+ * combined figures used to add INR, AED and USD spreads as one unit under a {@code MIXED} label.</p>
+ *
  * <p>Every figure is a DETERMINISTIC sum of the members' confirmed spread cells. This is a
  * read-side consolidation: it fails soft per member (warn + skip a member that can't be read)
  * and NEVER writes to any member's spread / rating / exposure. It persists only its own
@@ -44,12 +51,19 @@ public class GlobalCashflowService {
     private final GlobalCashflowAssessmentRepository repo;
     private final PortfolioUpstreamClient upstream;
     private final AuditService audit;
+    private final BookCurrencyPolicy policy;
 
     public GlobalCashflowService(GlobalCashflowAssessmentRepository repo,
-                                 PortfolioUpstreamClient upstream, AuditService audit) {
+                                 PortfolioUpstreamClient upstream, AuditService audit, BookCurrencyPolicy policy) {
         this.repo = repo;
         this.upstream = upstream;
         this.audit = audit;
+        this.policy = policy;
+    }
+
+    /** One member's own-currency figures, held until the combined currency is known. */
+    private record Pending(String label, String ccy, double revenue, double ebitda, double cfo, double debtService,
+                           Map<String, Object> contribution) {
     }
 
     @Transactional
@@ -73,6 +87,7 @@ public class GlobalCashflowService {
         List<Map<String, Object>> contributions = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
         Set<String> currencies = new LinkedHashSet<>();
+        List<Pending> pending = new ArrayList<>();
         double sumRevenue = 0, sumEbitda = 0, sumCfo = 0, sumDebtService = 0;
         int considered = memberRows.size();
 
@@ -111,13 +126,8 @@ public class GlobalCashflowService {
             double cfo = num(fin, "CFO");
             double debtService = num(fin, "INTEREST_EXPENSE") + num(fin, "CURRENT_PORTION_LTD");
             Double memberDscr = debtService > 0 ? round6(cfo / debtService) : null;
-            String ccy = str(ci.get("currency"));
+            String ccy = com.helix.portfolio.client.BookFxClient.norm(str(ci.get("currency")));
             if (ccy != null) currencies.add(ccy);
-
-            sumRevenue += revenue;
-            sumEbitda += ebitda;
-            sumCfo += cfo;
-            sumDebtService += debtService;
 
             Map<String, Object> c = new LinkedHashMap<>();
             c.put("ref", ref);
@@ -129,7 +139,54 @@ public class GlobalCashflowService {
             c.put("cfo", round2(cfo));
             c.put("debtService", round2(debtService));
             c.put("dscr", memberDscr);
-            contributions.add(c);
+            pending.add(new Pending("%s (%s)".formatted(nv(name), ref), ccy, revenue, ebitda, cfo, debtService, c));
+        }
+
+        // One currency for the combined figures: the members' own when they share one, else the book
+        // reporting currency at limit-service's governed FX. Nobody stating a currency keeps the old reading
+        // (one unstated unit) and says so.
+        String target = currencies.size() == 1 ? currencies.iterator().next()
+                : currencies.isEmpty() ? null : policy.reportingCurrency();
+        java.util.function.Supplier<com.helix.portfolio.client.BookFxClient.FxSnapshot> snap = policy.lazySnapshot();
+        Map<String, Double> ratesUsed = new java.util.TreeMap<>();
+        for (Pending pm : pending) {
+            Double rate;
+            if (target == null || target.equals(pm.ccy())) {
+                rate = 1.0;
+            } else if (pm.ccy() == null) {
+                warnings.add("%s: its spread states no currency while other members report in %s — excluded from the combined figures (no currency is assumed)"
+                        .formatted(pm.label(), String.join(", ", currencies)));
+                continue;
+            } else {
+                rate = snap.get().rate(pm.ccy(), target);
+                if (rate == null) {
+                    warnings.add("%s: limit-service's governed FX has no rate converting %s into %s — excluded from the combined figures (not added at an assumed rate)"
+                            .formatted(pm.label(), pm.ccy(), target));
+                    continue;
+                }
+                ratesUsed.put(pm.ccy(), rate);
+                Map<String, Object> c = pm.contribution();
+                c.put("combinedCurrency", target);
+                c.put("fxRate", rate);
+                c.put("revenueCombined", round2(pm.revenue() * rate));
+                c.put("ebitdaCombined", round2(pm.ebitda() * rate));
+                c.put("cfoCombined", round2(pm.cfo() * rate));
+                c.put("debtServiceCombined", round2(pm.debtService() * rate));
+            }
+            sumRevenue += pm.revenue() * rate;
+            sumEbitda += pm.ebitda() * rate;
+            sumCfo += pm.cfo() * rate;
+            sumDebtService += pm.debtService() * rate;
+            contributions.add(pm.contribution());
+        }
+        if (!ratesUsed.isEmpty()) {
+            var s = snap.get();
+            warnings.add("Combined in %s at limit-service's governed FX (snapshot v%s, as of %s): %s".formatted(target,
+                    s.snapshotVersion(), s.asOf(), String.join(", ", ratesUsed.entrySet().stream()
+                            .map(en -> "1 " + en.getKey() + " = " + en.getValue() + " " + target).toList())));
+        }
+        if (target == null && !contributions.isEmpty()) {
+            warnings.add("No member's spread states its currency, so the combined figures' currency is not stated");
         }
 
         // Round the combined figures once, then derive combined DSCR from those SAME persisted
@@ -144,8 +201,7 @@ public class GlobalCashflowService {
         a.setGcfRef(newRef());
         a.setGroupReference(gref);
         a.setGroupName(groupName);
-        a.setCurrency(currencies.isEmpty() ? null : currencies.size() == 1
-                ? currencies.iterator().next() : "MIXED");
+        a.setCurrency(target);
         a.setMembers(contributions);
         a.setMembersConsidered(considered);
         a.setMembersIncluded(contributions.size());

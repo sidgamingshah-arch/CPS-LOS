@@ -30,6 +30,16 @@ import java.util.List;
 @RequestMapping("/api/disbursement")
 public class DisbursementController {
 
+    /** FIELD_POLICY for this controller's create forms (absent with no config-service URL: no-op). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
+
+    private void enforceForm(String formKey, Object request) {
+        com.helix.common.fieldpolicy.FieldPolicyService fp = fieldPolicy.getIfAvailable();
+        if (fp != null) fp.enforceRecord(formKey, request);
+    }
+
+
     private final DisbursementService disb;
 
     public DisbursementController(DisbursementService disb) {
@@ -40,6 +50,7 @@ public class DisbursementController {
     public Disbursement request(@PathVariable String reference,
                                 @Valid @RequestBody RequestDrawdownRequest req,
                                 @RequestHeader("X-Actor") String actor) {
+        enforceForm("DRAWDOWN_REQUEST", req);   // the form's FIELD_POLICY, before anything is written
         return disb.request(reference, req.facilityRef(), req.amount(), req.currency(),
                 req.purpose(), req.narrative(), req.milestoneSequence(), actor);
     }

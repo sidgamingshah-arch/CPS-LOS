@@ -1,3 +1,5 @@
 # helix-common SSO/security: inject overridable defaults (disable the unused LDAP health probe)
+# G1: HELIX_DB=postgres activates the 'postgres' profile (SQLite stays the default; an unknown value refuses to boot)
 org.springframework.boot.env.EnvironmentPostProcessor=\
-com.helix.common.security.SecurityDefaultsEnvironmentPostProcessor
+com.helix.common.security.SecurityDefaultsEnvironmentPostProcessor,\
+com.helix.common.db.DatabaseProfileEnvironmentPostProcessor

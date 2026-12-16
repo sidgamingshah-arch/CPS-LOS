@@ -1,0 +1,21 @@
+{
+  "status": "000",
+  "message": "정상",
+  "page_no": 1,
+  "page_count": 100,
+  "total_count": 1,
+  "total_page": 1,
+  "list": [
+    {
+      "corp_code": "01734567",
+      "corp_name": "한빛정밀",
+      "stock_code": "389870",
+      "corp_cls": "K",
+      "report_nm": "분기보고서 (2026.03)",
+      "rcept_no": "20260515000987",
+      "flr_nm": "한빛정밀",
+      "rcept_dt": "20260515",
+      "rm": ""
+    }
+  ]
+}

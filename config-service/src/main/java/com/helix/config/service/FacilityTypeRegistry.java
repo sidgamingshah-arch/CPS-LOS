@@ -196,9 +196,12 @@ public class FacilityTypeRegistry implements CommandLineRunner {
     }
 
     private final MasterDataService masters;
+    /** The authoring gate owns the CP_MASTER payload grammar; see {@link #itemCount}. */
+    private final CpConfigValidator cpConfig;
 
-    public FacilityTypeRegistry(MasterDataService masters) {
+    public FacilityTypeRegistry(MasterDataService masters, CpConfigValidator cpConfig) {
         this.masters = masters;
+        this.cpConfig = cpConfig;
     }
 
     // ============================================================ public shapes
@@ -288,17 +291,20 @@ public class FacilityTypeRegistry implements CommandLineRunner {
             MasterRecord classRec = fm.get(c);
             MasterRecord cpRec = cp.get(c);
             String classification = str(classRec, "classification");
+            int cpItems = itemCount(cpRec);
             if (classification == null) {
                 issues.add("canonical facility type " + c + " has no FACILITY_MASTER classification"
                         + " — every fund/non-fund consumer (limit tree, drawing power) reads UNKNOWN"
                         + " for it" + caseHint(fm, c, FACILITY_MASTER));
             }
-            // An EMPTY template is the same defect as a missing one: seedFromMaster skips a payload
-            // whose `items` is absent or not a list, so the register stays empty and the gate fails
-            // closed forever. Presence of the record is not the property that matters.
-            if (itemCount(cpRec) == 0) {
+            // An EMPTY template is the same defect as a missing one: a record declaring no usable
+            // condition seeds nothing, so the register stays empty and the gate fails closed forever.
+            // Presence of the record is not the property that matters — and neither is the SHAPE it
+            // is authored in, which is why the count comes from the authoring gate.
+            if (cpItems == 0) {
                 issues.add("canonical facility type " + c + " has no usable CP_MASTER template ("
-                        + (cpRec == null ? "no record" : "record present but its items list is empty")
+                        + (cpRec == null ? "no record"
+                                : "record present but it declares no usable condition")
                         + ") — a facility of this type seeds ZERO conditions precedent, so the"
                         + " pre-disbursement gate can never be satisfied (it fails closed on an"
                         + " empty register)" + caseHint(cp, c, CP_MASTER));
@@ -307,7 +313,7 @@ public class FacilityTypeRegistry implements CommandLineRunner {
                     .filter(e -> c.equals(e.getValue())).map(Map.Entry::getKey).sorted().toList();
             canonical.add(new Entry(c, CANONICAL, c, offered.get(c), classification,
                     str(classRec, "type"), str(classRec, "category"), offered.containsKey(c),
-                    itemCount(cpRec) > 0, itemCount(cpRec), aliasesOf, null));
+                    cpItems > 0, cpItems, aliasesOf, null));
         }
 
         List<Entry> aliases = new ArrayList<>();
@@ -317,9 +323,15 @@ public class FacilityTypeRegistry implements CommandLineRunner {
             MasterRecord literal = fm.get(a);
             // LITERAL_THEN_CANONICAL for the reported classification…
             MasterRecord classRec = str(literal, "classification") != null ? literal : fm.get(target);
-            // …but CP template resolution in decision-service is an EXACT recordKey match, so the
-            // only honest answer here is whether the alias's OWN template exists.
-            MasterRecord cpRec = cp.get(a);
+            // …and the SAME rule for the CP template, because that is the rule the consumer applies:
+            // decision-service's ConditionPrecedentService.pickPack resolves LITERAL_THEN_CANONICAL,
+            // and an empty literal does not shadow a populated canonical. This used to read the
+            // alias's own row only and report "seeds ZERO conditions precedent" for an alias the
+            // consumer in fact seeds from its canonical type's template.
+            MasterRecord ownCp = cp.get(a);
+            boolean literalCp = itemCount(ownCp) > 0;
+            MasterRecord cpRec = literalCp ? ownCp : cp.get(target);
+            int cpItems = itemCount(cpRec);
             if (str(literal, "classification") == null) {
                 issues.add("alias " + a + " (-> " + target + ") has no FACILITY_MASTER record;"
                         + " consumers that read FACILITY_MASTER directly cannot see the alias map,"
@@ -330,12 +342,14 @@ public class FacilityTypeRegistry implements CommandLineRunner {
                         + " FACILITY_MASTER classifications — an alias must be a pure synonym, or"
                         + " collapsing it moves a figure");
             }
-            if (itemCount(cpRec) == 0) {
-                issues.add("alias " + a + " has no usable CP_MASTER template of its own ("
-                        + (cpRec == null ? "no record" : "record present but its items list is empty")
-                        + "); CP template resolution is an exact recordKey match, so a facility"
-                        + " typed " + a + " seeds ZERO conditions precedent"
-                        + caseHint(cp, a, CP_MASTER));
+            if (cpItems == 0) {
+                issues.add("alias " + a + " has no usable CP_MASTER template — neither its own nor its"
+                        + " canonical type " + target + "'s declares a condition (resolution is"
+                        + " literal-then-canonical), so a facility typed " + a + " seeds ZERO"
+                        + " conditions precedent" + caseHint(cp, a, CP_MASTER));
+            } else if (!literalCp) {
+                observations.add("alias " + a + " has no CP_MASTER template of its own; it seeds from"
+                        + " its canonical type " + target + "'s (" + cpItems + " condition(s))");
             }
             if (offered.containsKey(a)) {
                 observations.add("CODE_VALUE FACILITY_TYPE offers the alias " + a + " rather than"
@@ -344,7 +358,7 @@ public class FacilityTypeRegistry implements CommandLineRunner {
             }
             aliases.add(new Entry(a, ALIAS, target, offered.get(a), str(classRec, "classification"),
                     str(classRec, "type"), str(classRec, "category"), offered.containsKey(a),
-                    itemCount(cpRec) > 0, itemCount(cpRec), List.of(),
+                    cpItems > 0, cpItems, List.of(),
                     "Declared alias of " + target + "; resolution rule " + vocab.resolutionRule()
                             + "."));
         }
@@ -366,10 +380,10 @@ public class FacilityTypeRegistry implements CommandLineRunner {
             if (offered.containsKey(code)) {
                 note = note + " MISUSE: selectable in the CODE_VALUE FACILITY_TYPE dropdown.";
             }
-            MasterRecord cpRec = cp.get(code);
+            int cpItems = itemCount(cp.get(code));
             notTypes.add(new Entry(code, NOT_A_FACILITY_TYPE, null, offered.get(code),
-                    null, null, null, offered.containsKey(code), itemCount(cpRec) > 0,
-                    itemCount(cpRec), List.of(), note));
+                    null, null, null, offered.containsKey(code), cpItems > 0,
+                    cpItems, List.of(), note));
         }
 
         // Every OFFERED value must be canonical or a declared alias — otherwise the dropdown can
@@ -637,9 +651,23 @@ public class FacilityTypeRegistry implements CommandLineRunner {
         return true;
     }
 
-    private static int itemCount(MasterRecord r) {
+    /**
+     * How many conditions a {@code CP_MASTER} record actually declares — read through the authoring
+     * gate, which owns the payload grammar, rather than counted here.
+     *
+     * <p>This used to be {@code payload.get("items").size()}, which is a THIRD reading of one
+     * governed record: a template authored in the STRUCTURED shape ({@code screens} / {@code
+     * sections}, no top-level {@code items}) counted ZERO, so this reconciliation raised a hard
+     * ISSUE — "has no usable CP_MASTER template … seeds ZERO conditions precedent … the gate can
+     * never be satisfied" — about a record decision-service seeds perfectly well. The reason was
+     * factually false for that shape, and the structured shape is a first-class authoring option,
+     * not a hypothetical. Delegating keeps the count, the authoring summary and the register as one
+     * answer; a fourth copy of the grammar here would be the same defect with a longer file.</p>
+     */
+    private int itemCount(MasterRecord r) {
         if (r == null || r.getPayload() == null) return 0;
-        return r.getPayload().get("items") instanceof List<?> l ? l.size() : 0;
+        return cpConfig.analyse(CP_MASTER, r.getRecordKey(), r.getJurisdiction(), r.getPayload())
+                .itemCount();
     }
 
     private static String str(MasterRecord r, String key) {

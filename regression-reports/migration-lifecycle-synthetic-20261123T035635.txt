@@ -1,0 +1,30 @@
+
+== workflow-service V1.20 over populated rows (synthetic) ==
+  PASS  wf: a private workflow-service migrates an empty DB to EXACTLY V1.10 (flyway.target)
+  PASS  wf/synthetic: non-vacuity — the DB holds instances, stage rows and STAGE_* items before the upgrade
+  PASS  wf/synthetic: the NEW workflow-service boots over the populated DB (V1.20 applied)
+  PASS  wf/synthetic: every pre-existing column of every workflow_instances row is byte-identical, ids preserved (3 rows)
+  PASS  wf/synthetic: every pre-existing column of every workflow_stage_states row is byte-identical, ids preserved (15 rows)
+  PASS  wf/synthetic: every pre-existing column of every work_items row is byte-identical, ids preserved (3 rows)
+  PASS  wf/synthetic: lifecycle_role is EXACTLY the derived set (vocabulary keys; CAD / BOOKING only on fallback_workflow instances; unknown keys NULL)
+  PASS  wf: the fallback CAD -> DOCUMENTATION, BOOKING -> LIMIT_SETUP_BOOKING; the pack's CAD / BOOKING / ODD_KEY and the fallback's CUSTOM_REVIEW stay NULL
+  PASS  wf/synthetic: every other new column is NULL on every legacy row (completion_basis unknown, honestly)
+  PASS  wf/synthetic: /api/schema/health is ok
+  PASS  wf: the reconcile closes the legacy STAGE_INTAKE row of the COMPLETE INTAKE stage (ENGINE_STAGE_CLOSED, LEGACY_RECONCILE) and leaves the live KYC_CDD row open
+  PASS  wf: a second reconcile changes 0
+  PASS  wf: APPLICATION_WITHDRAWN evidence (re-fetched from the stub origination) on the migrated fallback instance: 200, the instance WITHDRAWN, its open STAGE_CAD row closed WITHDRAWN
+
+== origination-service V106.5 over populated rows (synthetic) ==
+  PASS  or: a private origination-service migrates an empty DB to EXACTLY V106 (flyway.target)
+  PASS  or/synthetic: non-vacuity — 12 applications before the upgrade
+  PASS  or/synthetic: the NEW origination-service boots over the populated DB (V106.5 applied)
+  PASS  or/synthetic: every pre-existing column of every loan_applications row is byte-identical, ids preserved (12 rows)
+  PASS  or/synthetic: the four new columns are NULL on every legacy row (no backfill: the basis is unknown)
+  PASS  or/synthetic: /api/schema/health is ok
+  PASS  or: POST /lifecycle on a migrated legacy INTAKE row (stub PENDING history) MOVES it to the derived PENDING_APPROVAL, basis LIFECYCLE, decision #9102
+  PASS  or: reconcile moves the legacy PRICING row (NULL basis, stub PENDING history) to PENDING_APPROVAL / LIFECYCLE
+  PASS  or: ...and a second run moves 0
+  PASS  or: a legacy APPROVED row with no decision of record is reported DRIFT_NO_DECISION and left as it is
+  PASS  or: every other migrated row is still unchanged (status as before, new columns NULL)
+
+24 passed, 0 failed

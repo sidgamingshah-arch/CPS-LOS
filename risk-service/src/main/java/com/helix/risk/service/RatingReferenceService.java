@@ -2,6 +2,7 @@ package com.helix.risk.service;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.risk.client.RiskMasterClient;
 import com.helix.risk.client.RiskMasterClient.MasterRecordDto;
 import com.helix.risk.dto.RatingExplainDtos.RecordReferenceRequest;
@@ -149,12 +150,12 @@ public class RatingReferenceService {
 
     private String resolveType(String raw) {
         if (raw == null || raw.isBlank()) {
-            throw ApiException.badRequest("referenceType is mandatory (one of " + allowedTypes() + ")");
+            throw ApiException.badRequest("referenceType is mandatory (one of " + HumanText.list(allowedTypes()) + ")");
         }
         String type = raw.trim().toUpperCase(Locale.ROOT);
         Set<String> allowed = allowedTypes();
         if (!allowed.contains(type)) {
-            throw ApiException.badRequest("Unknown referenceType '" + raw + "' — expected one of " + allowed);
+            throw ApiException.badRequest("Unknown referenceType '" + raw + "' — expected one of " + HumanText.list(allowed));
         }
         return type;
     }

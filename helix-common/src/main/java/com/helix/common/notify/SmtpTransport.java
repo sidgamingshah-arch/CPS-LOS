@@ -1,5 +1,6 @@
 package com.helix.common.notify;
 
+import com.helix.common.web.HumanText;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -56,8 +57,8 @@ public class SmtpTransport implements NotificationTransport {
                 ? resolver.emailsFor(n.getRecipients(), n.getRecipientRoles())
                 : NotificationContactResolver.directEmails(n.getRecipients());
         if (to.isEmpty()) {
-            return Result.failed(truncate("no email address resolved for recipients=" + n.getRecipients()
-                    + " roles=" + n.getRecipientRoles()));
+            return Result.failed(truncate("no email address resolved for recipients " + HumanText.list(n.getRecipients())
+                    + "; roles " + HumanText.list(n.getRecipientRoles())));
         }
         try {
             SimpleMailMessage msg = new SimpleMailMessage();

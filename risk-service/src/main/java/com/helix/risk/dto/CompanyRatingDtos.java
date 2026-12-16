@@ -122,9 +122,15 @@ public final class CompanyRatingDtos {
                              double mean, int count, Double subjectValue, Double subjectPercentile) {
     }
 
-    /** Where this obligor sits against comparable booked exposures. Advisory statistics, never a figure of record. */
+    /**
+     * Where this obligor sits against comparable booked exposures. Advisory statistics, never a figure of record.
+     * {@code eadCurrency} is the one currency the peers' EADs were converted into (the deal's own currency when
+     * the credit inputs state it — the unit the rating's EAD is in); {@code warnings} is portfolio-service's own
+     * account of what the conversion left out, or of why the subject is not positioned on EAD.
+     */
     public record PeerPositioning(String basis, String segment, String sector, int cohortSize,
-                                  List<PeerMetric> metrics, String note) {
+                                  List<PeerMetric> metrics, String note, String eadCurrency,
+                                  List<String> warnings) {
     }
 
     /**

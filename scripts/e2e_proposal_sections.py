@@ -118,7 +118,7 @@ def rated_deal(suffix, amount, periods):
     die_if_none("application", app)
     ref = app["reference"]
     call("POST", f"/origination/api/applications/{ref}/spread", {"periods": periods}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops")
@@ -210,6 +210,46 @@ check("authoritative pricing byte-identical before/after FULL_CAM generation (ra
 check("authoritative capital byte-identical before/after FULL_CAM generation",
       json.dumps(rs_before.get("capital"), sort_keys=True) == json.dumps(rs_after.get("capital"), sort_keys=True),
       "capital mutated by proposal generation")
+
+# ------------------------------------------------------- 6. attribution — no model, no AI stamp
+print("== proposal-sections 6. Attribution — a no-model generation is SYSTEM, never AI ==")
+# FULL_CAM is the format that reaches EVERY model-capable section builder (borrower background,
+# industry outlook, key risks/mitigants, ESG) as well as the executive narrative. This suite runs
+# under the shipped default (config/llm.yml `provider: ${HELIX_LLM_PROVIDER:none}` -> NoneLlmClient),
+# so not one of those calls answers and the whole document is deterministic: the trail must say
+# SYSTEM/'engine' with modelCall false, not actorType AI. These checks fail if audit.ai is restored,
+# and they also fail if the run's llmDrafted is ever set true without a model answering.
+st, prop_aud = call("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
+die_if_none("proposal audit trail", prop_aud)
+prop_ev = [e for e in prop_aud if e.get("eventType") == "CREDIT_PROPOSAL_GENERATED"]
+check("the proposal generations are on the deal's trail at all", len(prop_ev) >= 1,
+      str([e.get("eventType") for e in prop_aud][:12]))
+check("CREDIT_PROPOSAL_GENERATED is stamped SYSTEM/'engine' on a no-model run",
+      all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in prop_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in prop_ev]))
+check("it still names the governed capability 'proposal-generator' and records modelCall false",
+      all((e.get("detail") or {}).get("capability") == "proposal-generator"
+          and (e.get("detail") or {}).get("modelCall") is False for e in prop_ev),
+      str([(e.get("detail") or {}).get("capability") for e in prop_ev]))
+check("it claims NO llmDrafted/llmModel, because no section was model-drafted",
+      all("llmDrafted" not in (e.get("detail") or {}) and "llmModel" not in (e.get("detail") or {})
+          for e in prop_ev),
+      str([(e.get("detail") or {}) for e in prop_ev][:1]))
+# Anti-vacuity: `actorType != "AI"` must not be passing because the field is missing or blank.
+check("every event on this trail carries a populated actorType from the known vocabulary",
+      len(prop_aud) >= 3
+      and all(e.get("actorType") in ("HUMAN", "AI", "SYSTEM", "EXTERNAL") for e in prop_aud),
+      str(sorted({str(e.get("actorType")) for e in prop_aud})))
+
+# The same observation must survive onto the ROW, not just the event: the print / PDF renderer
+# reads the stored proposal long after the generating request is gone, and without this it could
+# only guess (it used to print an "AI-ASSEMBLED" chip on every proposal, forever).
+st, prop_row = call("GET", f"/decision/api/decisions/{ref}/credit-proposal")
+die_if_none("latest proposal row", prop_row)
+check("the persisted proposal records llmDrafted=false — no section was model-drafted",
+      prop_row.get("llmDrafted") is False, str(prop_row.get("llmDrafted")))
+# (The print / PDF rendering of this same proposal is asserted by e2e_docpdf, the suite that owns
+# the print endpoints: its chip row must follow this very flag.)
 
 print(f"\n== proposal-sections e2e: {PASS} passed, {FAIL} failed ==")
 sys.exit(1 if FAIL else 0)

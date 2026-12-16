@@ -1,5 +1,6 @@
 package com.helix.decision.service;
 
+import com.helix.common.web.HumanText;
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
 import com.helix.decision.client.UpstreamClient;
@@ -232,7 +233,7 @@ public class SrmService {
                     ? "SRM renewal %s AUTHORIZED — NO application resolvable for %s %s; 0 MER review item(s) advanced".formatted(
                             r.getNotingRef(), r.getSubjectType(), r.getSubjectRef())
                     : "SRM renewal %s AUTHORIZED — advanced %d MER review item(s) across %d application ref(s) %s".formatted(
-                            r.getNotingRef(), advanced.size(), refs.size(), refs);
+                            r.getNotingRef(), advanced.size(), refs.size(), HumanText.list(refs));
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("notingRef", r.getNotingRef());
             details.put("advanced", advanced.size());

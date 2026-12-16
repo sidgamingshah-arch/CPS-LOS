@@ -53,6 +53,28 @@ public class MasterSeeder implements CommandLineRunner {
      * ERROR with the exact record, never swallowed silently, and the missing record simply stays
      * missing until the next restart.
      */
+    /** A FIELD_POLICY field list with no rule on any field: {@code [{field: k}, ...]}. */
+    private static List<Map<String, Object>> fieldsOf(String... keys) {
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (String k : keys) out.add(map("field", k));
+        return out;
+    }
+
+    /** One EVAL_ACCEPTANCE record (Theme C5): illustrative, per-stratum, a ratio threshold (null for REPORT). */
+    private void seedEvalAcceptance(String metric, String label, String comparator, Double threshold, String description) {
+        Map<String, Object> p = new java.util.LinkedHashMap<>();
+        p.put("metric", metric);
+        p.put("label", label);
+        p.put("comparator", comparator);
+        if (threshold != null) p.put("threshold", threshold);
+        p.put("unit", "RATIO");
+        p.put("perStratum", true);
+        p.put("minStratumSize", 1);
+        p.put("illustrative", true);
+        p.put("description", description);
+        seedShipped("EVAL_ACCEPTANCE", metric, null, p);
+    }
+
     private void seedShipped(String masterType, String recordKey, String jurisdiction,
                              Map<String, Object> payload) {
         try {
@@ -144,6 +166,21 @@ public class MasterSeeder implements CommandLineRunner {
                                 "visibleWhen", map("field", "collateralType", "op", "PRESENT"),
                                 "requiredWhen", map("field", "collateralType", "op", "PRESENT"),
                                 "requiredSeverity", "ERROR"))));
+        // FIELD_POLICY for the other main lifecycle forms — each lists its fields (the server request's own keys)
+        // with NO rule, so the shipped behaviour is unchanged until a bank authors one: a label / help, hidden,
+        // required, visibleWhen / requiredWhen. The create endpoint enforces it (FieldPolicyService.enforceRecord)
+        // and the screen applies it (frontend policy-field.tsx). Names shared across forms are renamed once, in
+        // NOMENCLATURE, not per form.
+        seedShipped("FIELD_POLICY", "COUNTERPARTY_ONBOARDING", null, map("fields", fieldsOf(
+                "legalName", "registrationNo", "cin", "gstin", "legalForm", "jurisdiction", "segment", "sector",
+                "country", "rmId", "groupTag")));
+        seedShipped("FIELD_POLICY", "FACILITY", null, map("fields", fieldsOf(
+                "facilityType", "amount", "currency", "tenorMonths", "purpose", "indicativeRate")));
+        seedShipped("FIELD_POLICY", "COLLATERAL", null, map("fields", fieldsOf(
+                "collateralType", "description", "marketValue", "valuationDate", "valuationSource", "haircut",
+                "owner", "location", "perfectionStatus", "facilityId")));
+        seedShipped("FIELD_POLICY", "DRAWDOWN_REQUEST", null, map("fields", fieldsOf(
+                "facilityRef", "amount", "currency", "purpose", "narrative", "milestoneSequence")));
         // USER_HIERARCHY — organisational supervisor tree (U9 / CLoM F13,F47,F77). recordKey =
         // actorId; payload {supervisor, department, role}. Read best-effort by workflow-service to
         // resolve a supervisor's subordinates for the "view my team" inbox scope. ADDITIVE and
@@ -222,10 +259,11 @@ public class MasterSeeder implements CommandLineRunner {
         // ---- Notification templates ----
         seedShipped("EMAIL_TEMPLATE", "OWNERSHIP_CLAIM", null, map(
                 "subject", "Ownership transfer pending on {{borrower}}",
-                // Wording must hold for BOTH modes: ASSIGN is a push by the outgoing RM, CLAIM is a
-                // pull by the incoming one. "has claimed" was only ever true of the latter.
+                // Wording must hold for every mode: ASSIGN is a push by the outgoing RM, CLAIM a pull by
+                // the incoming one (decided by the owner or an RM head, never the claimer), REASSIGN an RM
+                // head's move for an absent RM. {{decider}} names who moves it out of PENDING.
                 "body", "Ownership of {{borrower}} is set to move from {{oldRm}} to {{newRm}} "
-                        + "({{mode}}). It stays PENDING until {{newRm}} accepts."));
+                        + "({{mode}}). It stays PENDING until {{decider}} accepts it."));
         seedShipped("EMAIL_TEMPLATE", "OWNERSHIP_CHANGE", null, map(
                 "subject", "Ownership changed for {{borrower}}",
                 "body", "Ownership of {{borrower}} reassigned to {{newRm}}."));
@@ -426,6 +464,51 @@ public class MasterSeeder implements CommandLineRunner {
 
         // ---- CAD / documentation masters ----
         seedShipped("CHECKLIST_MASTER", "CORP_TERM_LOAN_SECURED", null, map("items", List.of("Sanction letter", "Facility agreement", "Mortgage deed", "Board resolution", "Insurance assignment")));
+        // CAD checklist BY PRODUCT × SECURITY (decision-service CadService.resolveChecklist). Keys are
+        // '<FACILITY_TYPE>:<SECURITY_TYPE>', '<FACILITY_TYPE>:*' or '*:<SECURITY_TYPE>' — most specific
+        // wins, the facility type resolved LITERAL_THEN_CANONICAL (FACILITY_MASTER keys above), the
+        // security type the deal's collateral type, 'NONE' when the facility has no collateral at all.
+        // No key carries the substring 'SECURED': CORP_TERM_LOAN_SECURED stays the LEGACY record the
+        // resolver names exactly, and e2e_cam_packs_* pin it as the only 'SECURED' key. The content is
+        // ILLUSTRATIVE (a bank authors its own documentation standard through maker-checker); CAD_BASE
+        // carries the product-agnostic documents every case starts with, so no resolution can open an
+        // empty case.
+        seedShipped("CHECKLIST_MASTER", "CAD_BASE", null, map(
+                "items", List.of("Sanction letter", "Facility agreement", "Board resolution"),
+                "description", "Product-agnostic base documents carried by every CAD case, before any"
+                        + " product x security items"));
+        seedShipped("CHECKLIST_MASTER", "TERM_LOAN:PROPERTY", null, map(
+                "items", List.of("Mortgage / MOE deed (memorandum of deposit of title deeds)",
+                        "Title search report and legal opinion on title",
+                        "Valuation report on the mortgaged property",
+                        "CERSAI registration of the mortgage",
+                        "Insurance assignment (bank noted as loss payee)"),
+                "facilityTypes", List.of("TERM_LOAN"), "securityTypes", List.of("PROPERTY"),
+                "illustrative", true));
+        for (String wcType : List.of("WORKING_CAPITAL", "CASH_CREDIT")) {
+            seedShipped("CHECKLIST_MASTER", wcType + ":RECEIVABLES", null, map(
+                    "items", List.of("Deed of hypothecation over receivables / book debts",
+                            "Stock and book-debt statement (drawing-power basis)",
+                            "ROC charge filing (Form CHG-1)"),
+                    "facilityTypes", List.of(wcType), "securityTypes", List.of("RECEIVABLES"),
+                    "illustrative", true));
+        }
+        seedShipped("CHECKLIST_MASTER", "*:CASH", null, map(
+                "items", List.of("Lien letter on the deposit (lien marked in the bank's favour)"),
+                "facilityTypes", List.of("*"), "securityTypes", List.of("CASH"),
+                "illustrative", true));
+        seedShipped("CHECKLIST_MASTER", "*:NONE", null, map(
+                "items", List.of(),
+                "facilityTypes", List.of("*"), "securityTypes", List.of("NONE"),
+                "description", "No collateral: no security documents — the case carries the CAD_BASE"
+                        + " documents only",
+                "illustrative", true));
+        for (String nfType : List.of("BANK_GUARANTEE", "LETTER_OF_CREDIT")) {
+            seedShipped("CHECKLIST_MASTER", nfType + ":*", null, map(
+                    "items", List.of("Counter-indemnity from the applicant"),
+                    "facilityTypes", List.of(nfType), "securityTypes", List.of("*"),
+                    "illustrative", true));
+        }
         // DOC_TEMPLATE_MASTER — the existing clause keys + order are preserved; richer clause keys
         // are APPENDED (each has a render case in DocGenService.renderTemplateClause). Existing
         // e2e assertions (len>=5, membership of approved_facilities / conditions_precedent) hold.
@@ -652,12 +735,18 @@ public class MasterSeeder implements CommandLineRunner {
                     map("enabled", true, "description", cap.description()));
         }
 
-        // G7 — RBAC governance posture. Default FAIL-OPEN: on a directory cold-start outage the
-        // authority checks allow (humans must be able to work; name-equality SoD still applies).
-        // A regulator-cautious bank flips this to failClosed:true (maker-checker) to DENY on outage.
+        // G7 — RBAC governance posture. Default FAIL-CLOSED (REVIEW-ASSESSMENT (i)#6, P0-2a(1)): on
+        // a directory cold-start outage a role-gated write is DENIED rather than allowed, because a
+        // gate that opens whenever config-service is unreachable is not a gate. A bank that prefers
+        // availability flips this to failClosed:false through the governed maker-checker change on
+        // this master record — never by code. Absent-only seeding: an installation that already
+        // holds this record keeps it, so flipping a live install is that operator act, not a
+        // restart. ActorDirectory's cold-start property fallback (helix.rbac.fail-closed-default)
+        // defaults to the same fail-closed answer for the window before this record is readable.
         seedShipped("GOVERNANCE_POSTURE", "rbac", null,
-                map("failClosed", false,
-                        "description", "RBAC directory-outage posture: fail-open (allow) by default"));
+                map("failClosed", true,
+                        "description", "RBAC directory-outage posture: fail-closed (deny) by default;"
+                                + " fail-open only through a governed maker-checker change"));
 
         // ---- floating-rate benchmarks ----        // currentRate = the rate the next reset boundary will apply. history is for
         // back-testing/audit (decision-service reads from it when the schedule's
@@ -682,6 +771,75 @@ public class MasterSeeder implements CommandLineRunner {
         // constraints, master-driven options, and a weighted composite -> band. The model
         // is built / re-weighted in the Model Builder UI under maker-checker.
         seedModels();
+        // ---- AUTOSCORING_MAP — which Auto-scoring parameter answers which standalone question ----
+        seedAutoscoringMaps();
+        // ---- AICAM_MEMO_POLICY — the governed memo-drafting policy (Theme A4, decision-service AiCamMemoService) ----
+        // proceedWithGaps=false: a memo is never drafted around missing required documents on its own — the case is
+        // NEEDS_INFORMATION with one prompt per document. humanMayProceedWithGaps=true: a named person may proceed
+        // with a reason, recorded. A maker-checker edit changes either; an absent record reads as these values.
+        seedShipped("AICAM_MEMO_POLICY", "default", null,
+                map("proceedWithGaps", false, "humanMayProceedWithGaps", true,
+                        "description", "Whether AI CAM drafts around missing required documents (never on its own "
+                                + "by default) and whether a named person may choose to, with a reason"));
+        // ---- EVAL_ACCEPTANCE — the evaluation harness's acceptance thresholds (Theme C5, docs/EVAL-HARNESS.md) ----
+        // ILLUSTRATIVE until the bank's model-risk function sets its own (maker-checker edit). Each threshold applies
+        // to the pooled score AND to every stratum (segment, source quality), so a pooled pass cannot hide an unsafe
+        // subgroup. Abstention is REPORTED (a safe outcome), never pass / fail. No LLM_PRICE is seeded: a price is the
+        // bank's contract, and a call with no governed price reads "Not stated", never 0.
+        seedEvalAcceptance("extraction_accuracy", "Extraction accuracy", ">=", 0.98,
+                "Labelled fields the first-pass extraction states with the right value, sign, unit and period, over the "
+                        + "labelled fields it stated (an abstention is reported apart, a silent miss counts as wrong)");
+        seedEvalAcceptance("auto_population", "Spread auto-population", ">=", 0.95,
+                "Labelled spread lines the draft spread carries with the right value after the first-pass extraction");
+        seedEvalAcceptance("citation_correctness", "Citation correctness", ">=", 0.99,
+                "Stated claims whose cited source is the expected one and holds the stated value");
+        seedEvalAcceptance("material_claim_coverage", "Material-claim coverage", ">=", 1.0,
+                "Material expected claims the output states with a citation");
+        seedEvalAcceptance("unsupported_claim_rate", "Unsupported-claim rate", "<", 0.02,
+                "Figures the output states that no source it cites and no expected claim supports, over figures stated");
+        seedEvalAcceptance("numeric_consistency", "Numeric consistency", ">=", 1.0,
+                "Stated figures equal to the figure of record re-read from its owning service");
+        seedEvalAcceptance("policy_outcome_accuracy", "Policy / authority outcomes", ">=", 1.0,
+                "Routing previews whose authority, committee mode and quorum match the expected outcome, including "
+                        + "just-below / equal / just-above threshold cases and group aggregation");
+        seedEvalAcceptance("abstention_rate", "Abstention (safe outcome)", "REPORT", null,
+                "Labelled fields and claims the output abstained on — reported apart as a safe outcome, never a pass "
+                        + "or a fail");
+        // ---- DOCUMENT_VALIDITY_RULE — the document gap report's governed rules (E1, helix-common ValidityRules) ----
+        // One record per document kind (valuation report max age, insurance expiry, sanction-letter validity), seeded
+        // byte-identical to the built-in defaults every service falls back to (labelled BUILT_IN_DEFAULT) when this
+        // master cannot be read. A maker-checker edit changes the max age / validity days / labels the check reads.
+        for (Map.Entry<String, Map<String, Object>> rule
+                : com.helix.common.dms.integrity.ValidityRules.defaults().entrySet()) {
+            seedShipped(com.helix.common.dms.integrity.ValidityRules.MASTER_TYPE, rule.getKey(), null,
+                    new java.util.LinkedHashMap<>(rule.getValue()));
+        }
+        // ---- OPPORTUNITY_SCORING — the RM book's next-best-action scoring policy (F4, helix-common
+        // OpportunityScoringPolicy): factor weights and thresholds, score bands, and whether supplier / customer leads
+        // from value-chain data may be proposed at all (OFF as shipped). Seeded byte-identical to the built-in default
+        // decision-service falls back to (labelled BUILT_IN_DEFAULT) when this master cannot be read.
+        seedShipped(com.helix.common.policy.OpportunityScoringPolicy.MASTER_TYPE,
+                com.helix.common.policy.OpportunityScoringPolicy.RECORD_KEY, null,
+                com.helix.common.policy.OpportunityScoringPolicy.defaults());
+        // ---- E3: TRANSLATION_GLOSSARY — the governed financial terms per language pair, applied before and after every
+        // machine translation (helix-common TranslationGlossary; origination falls back to the same defaults, labelled
+        // BUILT_IN_DEFAULT). ILLUSTRATIVE until a qualified translator and credit policy review them. Changes are
+        // maker-checker; nothing a model answers is ever written back into the glossary.
+        for (Map.Entry<String, Map<String, Object>> g : com.helix.common.lang.TranslationGlossary.defaults().entrySet()) {
+            seedShipped(com.helix.common.lang.TranslationGlossary.MASTER_TYPE, g.getKey(), null,
+                    new java.util.LinkedHashMap<>(g.getValue()));
+        }
+        // ---- G3 (DPDP Act 2023): processing purposes, retention rules per data category, the list-masking policy.
+        // CONSENT_RECORD and LEGAL_HOLD are captured by people (maker-checker), never seeded. ILLUSTRATIVE periods and
+        // obligations: the bank's legal / compliance function replaces them.
+        for (Map.Entry<String, Map<String, Object>> p : com.helix.common.privacy.DataProtectionSeeds.purposes().entrySet()) {
+            seedShipped(com.helix.common.privacy.DataProtection.PURPOSE, p.getKey(), null, new java.util.LinkedHashMap<>(p.getValue()));
+        }
+        for (Map.Entry<String, Map<String, Object>> r : com.helix.common.privacy.DataProtectionSeeds.retentionRules().entrySet()) {
+            seedShipped(com.helix.common.privacy.DataProtection.RETENTION, r.getKey(), null, new java.util.LinkedHashMap<>(r.getValue()));
+        }
+        seedShipped(com.helix.common.privacy.PiiMaskingPolicy.MASTER_TYPE, com.helix.common.privacy.PiiMaskingPolicy.RECORD_KEY,
+                null, com.helix.common.privacy.PiiMaskingPolicy.defaults());
 
 
         // recordKey = actor name, payload.roles = the roles the actor holds. The
@@ -708,6 +866,34 @@ public class MasterSeeder implements CommandLineRunner {
         seedActor("collections.head", "Collections Head", "COLLECTIONS_HEAD", "COLLECTIONS_OPS",
                 "CREDIT_OFFICER");
         seedActor("legal.counsel", "Legal Counsel", "LEGAL");
+        // G3: the data-protection officer (maker of data-subject requests and retention sweeps) and a second DPO who
+        // approves execution (maker != checker).
+        seedActor("dpo.officer", "Data Protection Officer", "DATA_PROTECTION_OFFICER");
+        seedActor("dpo.checker", "Data Protection Officer (checker)", "DATA_PROTECTION_OFFICER");
+        // Rule-pack sign-off (REVIEW-ASSESSMENT (i)#13): each control is a ProtectedAction —
+        // RULEPACK_SIGNOFF_POLICY needs POLICY_APPROVER, RULEPACK_SIGNOFF_MODEL_RISK needs MODEL_RISK —
+        // resolved in-process by RulePackSignoffAuthority. The two demo personas:
+        seedActor("policy.officer", "Credit Policy Officer", "POLICY_APPROVER");
+        seedActor("model.risk.officer", "Model Risk Officer", "MODEL_RISK");
+        // The regression's rule-pack signers (e2e_smoke 1b/1c and every suite that authors a pack), so
+        // the role gate is exercised rather than bypassed. Test identities, like the bot block below;
+        // they must move behind the deployment profile when P0-2c lands (open item).
+        seedActor("policy.betty", "Policy Approver (regression)", "POLICY_APPROVER");
+        seedActor("modelrisk.carol", "Model Risk Approver (regression)", "MODEL_RISK");
+        seedActor("wf.policy", "Workflow Policy Approver (regression)", "POLICY_APPROVER");
+        seedActor("wf.modelrisk", "Workflow Model Risk Approver (regression)", "MODEL_RISK");
+        // Holds BOTH roles on purpose: e2e_smoke 1b's "the same actor cannot sign both controls" is a real
+        // segregation-of-duties test only if the role gate would otherwise have admitted the second
+        // signature — so its 403 is provably the dual-control rule, not a missing role.
+        seedActor("dual.control", "Dual-control probe (regression)", "POLICY_APPROVER", "MODEL_RISK");
+        // Access administration (GovernanceControlAuthority): GOVERNANCE_POSTURE, ACTOR_ROLE, ACTION_ROLE
+        // and ASSIGNMENT_POOL decide WHO MAY ACT, so their maker AND checker must each hold ACCESS_ADMIN
+        // (maker != checker on top, and nobody is maker or checker of their own ACTOR_ROLE record). These
+        // are the existing Configuration Admin / Configuration Checker logins (UserSeeder), which until
+        // now held no role at all — the live fail-open flip was approved by two names this master did
+        // not hold. Absent-only like every seeded actor: a running install gains them on restart.
+        seedActor("config.admin", "Configuration Admin", "ACCESS_ADMIN");
+        seedActor("config.checker", "Configuration Checker", "ACCESS_ADMIN");
         // The frontend's default actor — a demo super-user holding every operational
         // role so the UI walkthrough is frictionless. SoD still applies on top: even
         // with every role, the same person cannot be maker AND checker.
@@ -779,6 +965,7 @@ public class MasterSeeder implements CommandLineRunner {
         seedPeerPricing();
         seedBorrowerProfilePolicies();
         seedLlmConfig();
+        seedExternalDataHub();
 
         if (failures > 0) {
             // Per-record failures are contained (the service still boots) but must not be quiet:
@@ -800,6 +987,53 @@ public class MasterSeeder implements CommandLineRunner {
      * skips the overlay entirely while the payload is empty. The dedicated masked controller still
      * surfaces sensible field defaults for the screen; the api-key never leaves the server.
      */
+    /**
+     * D3 / E2. One {@code EXTERNAL_DATA_PROVIDER} per data domain, each a CONTRACT STUB that is NOT approved and NOT
+     * connected (blank base URL): no real provider is reachable or licensed from this repository, so nothing shipped
+     * can be called until the bank enters its licensed provider (endpoint, host, licence, coverage, quota, unit cost)
+     * and a second person approves it — and the host is also on the DATA egress allow-list. The refresh policies
+     * and quotas are illustrative. Each domain's fallback order ({@code EXTERNAL_DATA_ROUTING}) names its stub;
+     * {@code REPORT_INTEL_POLICY} holds the third-party report variance thresholds (illustrative).
+     */
+    private void seedExternalDataHub() {
+        Map<String, Integer> refresh = new java.util.LinkedHashMap<>();
+        refresh.put("MCA", 90);
+        refresh.put("CIBIL", 30);
+        refresh.put("CRILC", 30);
+        refresh.put("GSTN", 30);
+        refresh.put("AA", 30);
+        refresh.put("LITIGATION", 30);
+        refresh.put("RATING", 90);
+        refresh.put("NEWS", 7);
+        for (com.helix.common.ingest.ExternalData.Domain d : com.helix.common.ingest.ExternalData.Domain.values()) {
+            String code = "STUB_" + d.name();
+            Map<String, Object> p = new java.util.LinkedHashMap<>();
+            p.put("providerName", "Contract stub — " + d.label() + " (not a licensed provider)");
+            p.put("domain", d.name());
+            p.put("baseUrl", "");
+            p.put("host", "");
+            p.put("path", d.defaultPath());
+            p.put("licenceReference", "");
+            p.put("coverage", "");
+            p.put("quota", map("calls", 100, "period", "MONTH"));
+            p.put("unitCost", 0.0);
+            p.put("currency", "INR");
+            p.put("refreshDays", refresh.getOrDefault(d.name(), 30));
+            p.put("approved", false);
+            p.put("timeoutMs", 5000);
+            p.put("contractVersion", "1");
+            p.put("illustrative", true);
+            p.put("note", "Shipped placeholder for the " + d.label() + " contract (docs/INTEGRATIONS.md §2d). Not "
+                    + "connected and not approved: enter the bank's licensed provider and have a second person approve it.");
+            seedShipped(com.helix.common.ingest.ExternalData.PROVIDER_MASTER, code, null, p);
+            seedShipped(com.helix.common.ingest.ExternalData.ROUTING_MASTER, d.name(), null,
+                    map("order", new java.util.ArrayList<>(List.of(code)), "illustrative", true));
+        }
+        seedShipped("REPORT_INTEL_POLICY", "DEFAULT", null, map(
+                "valuationVariancePct", 15.0, "collateralVariancePct", 10.0, "stockVariancePct", 10.0,
+                "revenueVariancePct", 20.0, "projectCostVariancePct", 10.0, "illustrative", true));
+    }
+
     private void seedLlmConfig() {
         seedShipped("LLM_CONFIG", "DEFAULT", null, map());
     }
@@ -1160,6 +1394,54 @@ public class MasterSeeder implements CommandLineRunner {
                 smeRatingModel());
     }
 
+    /**
+     * AUTOSCORING_MAP (module step 3a): for the two shipped corporate scoring models, the standalone
+     * judgemental questions Auto-scoring's CORP_V1 model answers, and how its option codes (A best to
+     * D worst) map onto each question's own option labels. Absent-only like every shipped record, and
+     * maker-checker editable; the semantic choices (business profile answered by competitive
+     * position, C and D both mapped to the bottom option) are methodology decisions for the owner.
+     *
+     * <p>What is deliberately NOT mapped: every module-sourced question (a CPS figure of record),
+     * {@code succession} (conditional; no module parameter speaks to it), {@code related_parties}
+     * (iterative) and {@code capacity_utilisation} (a number). No SME map: the module's SME model has
+     * different codes, and its offline fixture cannot answer it. Identity documents (KYC_ID, UBO) are
+     * never sent, and the validator refuses them. The MODEL_DEFINITION payloads are not touched.</p>
+     */
+    private void seedAutoscoringMaps() {
+        Map<String, Object> docTypes = map(
+                "FINANCIAL_STATEMENT", "annual_report",
+                "MOA_AOA", "company_profile",
+                "CONSTITUTION", "company_profile",
+                "TAX_GST", "regulatory_filing");
+        seedShipped("AUTOSCORING_MAP", "corporate-rating-v1", null, map(
+                "modelKey", "corporate-rating-v1",
+                "autoscoringModel", "CORP_V1",
+                "enabled", true,
+                "docTypeMap", docTypes,
+                "questions", map(
+                        "mgmt_quality", map("parameter", "MANAGEMENT_EXPERIENCE", "options",
+                                map("A", "Strong", "B", "Adequate", "C", "Weak", "D", "Weak")),
+                        "business_profile", map("parameter", "COMPETITIVE_POSITION", "options",
+                                map("A", "Diversified / resilient", "B", "In line with peers",
+                                        "C", "Concentrated / fragile", "D", "Concentrated / fragile")),
+                        "esg_band", map("parameter", "GOVERNANCE", "options",
+                                map("A", "Leading", "B", "Adequate", "C", "Weak", "D", "Weak")))));
+        // Manufacturing: esg_band's options come from the ESG_BAND master (Leading / Adequate / Lagging).
+        seedShipped("AUTOSCORING_MAP", "corporate-rating-mfg-v1", null, map(
+                "modelKey", "corporate-rating-mfg-v1",
+                "autoscoringModel", "CORP_V1",
+                "enabled", true,
+                "docTypeMap", docTypes,
+                "questions", map(
+                        "mgmt_quality", map("parameter", "MANAGEMENT_EXPERIENCE", "options",
+                                map("A", "Strong", "B", "Adequate", "C", "Weak", "D", "Weak")),
+                        "business_profile", map("parameter", "COMPETITIVE_POSITION", "options",
+                                map("A", "Diversified / resilient", "B", "In line with peers",
+                                        "C", "Concentrated / fragile", "D", "Concentrated / fragile")),
+                        "esg_band", map("parameter", "GOVERNANCE", "options",
+                                map("A", "Leading", "B", "Adequate", "C", "Lagging", "D", "Lagging")))));
+    }
+
     private void seedCodeValues() {
         // Credit-rating master scale (ladder order matters — sortOrder preserved on render).
         codes("GRADE_SCALE", "Credit-rating master scale",
@@ -1288,7 +1570,9 @@ public class MasterSeeder implements CommandLineRunner {
                 v("BUREAU_REPORT", "Bureau report"),
                 v("OTHER", "Other"));
         codes("TRANSLATION_LANGUAGE", "Translation languages",
-                v("en", "English"), v("ar", "Arabic"), v("hi", "Hindi"), v("fr", "French"));
+                v("en", "English"), v("ar", "Arabic"), v("hi", "Hindi"), v("fr", "French"), v("mr", "Marathi"),
+                v("bn", "Bengali"), v("gu", "Gujarati"), v("pa", "Punjabi"), v("ta", "Tamil"), v("te", "Telugu"),
+                v("kn", "Kannada"), v("ml", "Malayalam"), v("or", "Odia"), v("ur", "Urdu"));
         // RAG / qualitative sector outlook for Risk Lab macro card.
         codes("SECTOR_OUTLOOK", "Macro sector outlook",
                 v("IMPROVING", "Improving"),

@@ -105,6 +105,33 @@ public class DocumentController {
                 .body(new ByteArrayResource(dl.content()));
     }
 
+    /**
+     * A watermarked COPY of a stored PDF (E1) — uploader, upload time, reference, document number, the person it was
+     * issued to and the original's SHA-256 on every page. {@code X-Document-Sha256} is still the ORIGINAL's digest
+     * (unchanged); {@code X-Copy-Sha256} is the copy's. 409 for a document that is not a PDF.
+     */
+    @GetMapping("/{id}/watermarked")
+    public ResponseEntity<Resource> watermarked(@PathVariable Long id,
+                                                @RequestHeader(value = "X-Actor", required = false) String actor) {
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.badRequest("X-Actor is required: a watermarked copy names the person it was issued to");
+        }
+        DocumentStoreService.Download dl = documents.watermarkedCopy(id, actor.strip());
+        StoredDocument doc = dl.document();
+        String name = doc.getFilename().toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")
+                ? doc.getFilename().substring(0, doc.getFilename().length() - 4) + "-controlled-copy.pdf"
+                : doc.getFilename() + "-controlled-copy.pdf";
+        ContentDisposition cd = ContentDisposition.attachment().filename(name).build();
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, cd.toString())
+                .header("X-Document-Sha256", doc.getSha256())
+                .header("X-Copy-Sha256", DocumentStoreService.sha256Hex(dl.content()))
+                .header("X-Watermark", "APPLIED")
+                .contentLength(dl.content().length)
+                .body(new ByteArrayResource(dl.content()));
+    }
+
     @GetMapping("/{id}/meta")
     public StoredDocument meta(@PathVariable Long id) {
         return documents.metadata(id);

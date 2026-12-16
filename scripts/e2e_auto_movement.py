@@ -21,11 +21,18 @@ It proves the three non-negotiables:
      default-ON).
   3. AUTO-ADVANCE — a stage that declares `autoAdvanceAfterHours` is auto-advanced (SYSTEM),
      while a human-gated stage that declares the SAME key is NEVER auto-advanced.
+  4. NO SIDE DOOR (§12) — the sweep is a SYSTEM principal, so it closes NO humanGate or
+     autonomy=D stage on ANY path: not as its target (a D-only stage and a humanGate-only stage,
+     each declaring the key, stay open), not by satisfying an ANY join that would RETIRE an
+     autonomy=D sibling, and not by completing the lifecycle over a humanGate stage left open
+     behind the cursor (convening an approval gate moves the cursor without closing the stages
+     it passes). Both side-door shapes have an ordinary-stage CONTROL that the same sweep pass
+     DOES move, so the refusals are the autonomy contract, not a dead sweep.
 
 Elapsed time is simulated with a threshold of 0 hours (eligible the instant dwell > 0);
 the suite sleeps briefly so `now` is strictly after the stage-entry / task-creation stamp.
 
-Not registered in run_regression (the coordinator registers suites centrally); run standalone.
+Registered in run_regression.py; also runs standalone (it boots its own private services).
 """
 import json
 import os
@@ -91,7 +98,9 @@ def free_port():
         s.bind(("127.0.0.1", 0))
         p = s.getsockname()[1]
         s.close()
-        if not (8080 <= p <= 8089):   # never collide with the shared dev stack
+        # Never collide with the shared stack: gateway + services 8080-8089, the built-in modules
+        # 8091-8093 / 8101-8110, the Vite dev server 5173.
+        if not (8080 <= p <= 8093 or 8101 <= p <= 8110 or p == 5173):
             return p
 
 
@@ -161,7 +170,8 @@ def author_pack(cfg, jur, seg, code, stages):
 def stg(key, **kw):
     s = {"key": key, "label": key.title(), "autonomy": kw.get("autonomy", "A"),
          "ai": False, "humanGate": kw.get("humanGate", False), "slaHours": kw.get("slaHours", 24)}
-    for k in ("autoAdvanceAfterHours", "autoLapseAfterHours", "autoLapseToStatus"):
+    for k in ("autoAdvanceAfterHours", "autoLapseAfterHours", "autoLapseToStatus",
+              "parallelGroup", "joinPolicy"):
         if k in kw:
             s[k] = kw[k]
     return s
@@ -391,6 +401,145 @@ def main():
     sweep2 = must(st, sweep2, "second sweep")
     check("a second sweep moves 0 cases (terminal instances/items are skipped, "
           "and A2/G1/N1 declare no rule)", sweep2.get("moved") == 0, f"moved={sweep2.get('moved')}")
+
+    # ------------------------------------------------------------------ 12. no side door
+    print("\n== 12. The sweep closes NO humanGate / autonomy=D stage on ANY path (target, join, completion) ==")
+    # §8 covers the sweep's TARGET. A SYSTEM principal could still close a human-owned stage AS A SIDE
+    # EFFECT: auto-advancing an ordinary sibling satisfies an ANY join that RETIRES the group's open
+    # siblings, and auto-advancing the last open cursor stage COMPLETES the lifecycle over a stage still
+    # open behind the cursor. Each refusal below has a CONTROL of the same shape with the human-owned
+    # stage made ordinary, which the SAME sweep pass does move.
+    packs12 = (
+        # (a) TARGET: autonomy=D alone (humanGate false), and humanGate alone (autonomy A).
+        ("TD", [stg("D1", autonomy="D", autoAdvanceAfterHours=0), stg("D2")]),
+        ("TH", [stg("H1", humanGate=True, autoAdvanceAfterHours=0), stg("H2")]),
+        # (b) JOIN: X opts in; its ANY-join sibling Y is autonomy=D (refused) / ordinary (control).
+        ("JN", [stg("X", autoAdvanceAfterHours=0, parallelGroup="GJ", joinPolicy="ANY"),
+                stg("Y", autonomy="D", parallelGroup="GJ", joinPolicy="ANY"), stg("END")]),
+        ("JC", [stg("X", autoAdvanceAfterHours=0, parallelGroup="GJ", joinPolicy="ANY"),
+                stg("Y", parallelGroup="GJ", joinPolicy="ANY"), stg("END")]),
+        # (c) COMPLETION: P0 is left open behind the cursor; LAST opts in and is the last open step.
+        ("ST", [stg("P0", humanGate=True), stg("GATE"), stg("LAST", autoAdvanceAfterHours=0)]),
+        ("SC", [stg("P0"), stg("GATE"), stg("LAST", autoAdvanceAfterHours=0)]),
+    )
+    refs12 = {}
+    for tag, stages12 in packs12:
+        jur, seg, ref = f"ZZ-{tag}-{SUF}", f"{tag}SEG", f"{tag}-{SUF}"
+        pk = author_pack(CFG, jur, seg, f"wf_{tag.lower()}_{SUF}", stages12)
+        check(f"{tag} pack is dual-signed + active", pk.get("active") is True, str(pk.get("active")))
+        must(*wf("POST", "/api/workflow/instances",
+                 {"applicationReference": ref, "jurisdiction": jur, "segment": seg}, actor="rm.user"),
+             f"materialise {ref}")
+        refs12[tag] = ref
+    TD, TH, JN, JC, ST, SC = (refs12[t] for t in ("TD", "TH", "JN", "JC", "ST", "SC"))
+
+    # Strand P0 behind the cursor the only way the engine allows: convene an approval gate on GATE
+    # (convening moves the cursor forward WITHOUT closing P0) and let a sanctioning human satisfy it,
+    # so the cursor enters LAST. A named human doing this is the pre-existing, permitted contract.
+    for ref in (ST, SC):
+        must(*wf("POST", f"/api/workflow/instances/{ref}/approval-gates",
+                 {"stageKey": "GATE", "quorum": 1, "excludedActor": None, "note": "convened"},
+                 actor="rm.user"), f"convene GATE on {ref}")
+        must(*wf("POST", f"/api/workflow/instances/{ref}/approval-gates/GATE/record",
+                 {"outcome": "APPROVE", "approverRole": "CREDIT_COMMITTEE", "rationale": "approve",
+                  "conditions": []}, actor="credit.committee"), f"satisfy GATE on {ref}")
+
+    # Non-vacuity: every refused case is in exactly the shape under test BEFORE the sweep runs.
+    td0, _, _ = view(TD)
+    th0, _, _ = view(TH)
+    jn0, _, _ = view(JN)
+    st0, st_i0, _ = view(ST)
+    check("non-vacuity: D1 is autonomy=D with humanGate FALSE and opts in (only the D rule can refuse it)",
+          td0["D1"]["autonomy"] == "D" and td0["D1"]["humanGate"] is False
+          and td0["D1"].get("autoAdvanceAfterHours") == 0 and td0["D1"]["status"] == "IN_PROGRESS",
+          str({k: td0["D1"].get(k) for k in ("autonomy", "humanGate", "autoAdvanceAfterHours", "status")}))
+    check("non-vacuity: H1 is humanGate with autonomy A and opts in (only the gate rule can refuse it)",
+          th0["H1"]["humanGate"] is True and th0["H1"]["autonomy"] == "A"
+          and th0["H1"].get("autoAdvanceAfterHours") == 0 and th0["H1"]["status"] == "IN_PROGRESS",
+          str({k: th0["H1"].get(k) for k in ("autonomy", "humanGate", "autoAdvanceAfterHours", "status")}))
+    check("non-vacuity: X (ordinary, opts in) and its ANY-join sibling Y (autonomy=D, no key) are BOTH open",
+          jn0["X"]["status"] == "IN_PROGRESS" and jn0["X"]["humanGate"] is False and jn0["X"]["autonomy"] == "A"
+          and jn0["Y"]["status"] == "IN_PROGRESS" and jn0["Y"]["autonomy"] == "D"
+          and jn0["Y"].get("autoAdvanceAfterHours") is None and jn0["END"]["status"] == "PENDING",
+          str({k: (v["status"], v["autonomy"]) for k, v in jn0.items()}))
+    check("non-vacuity: P0 (humanGate) is still OPEN behind the cursor, which sits on LAST (ordinary, opts"
+          " in) — the last open step",
+          st0["P0"]["status"] == "IN_PROGRESS" and st0["P0"]["humanGate"] is True
+          and st0["GATE"]["status"] == "COMPLETE" and st0["LAST"]["status"] == "IN_PROGRESS"
+          and st0["LAST"]["humanGate"] is False and st0["LAST"].get("autoAdvanceAfterHours") == 0
+          and st_i0["currentStageKey"] == "LAST" and st_i0["status"] == "ACTIVE",
+          str({k: v["status"] for k, v in st0.items()}) + f" cursor={st_i0.get('currentStageKey')}")
+
+    time.sleep(1.5)   # dwell > 0 for every 0-hour threshold above
+    st, sweep3 = wf("POST", "/api/workflow/auto-movement/sweep")
+    sweep3 = must(st, sweep3, "sweep 3")
+    check("the sweep moved exactly 2 cases — the two CONTROLS; every human-owned case was declined",
+          sweep3.get("moved") == 2, f"moved={sweep3.get('moved')}")
+
+    def auto_moves(tx):
+        return [t for t in tx if t["kind"] in ("AUTO_ADVANCED", "AUTO_COMPLETED")]
+
+    def auto_audit(ref):
+        return [e for e in audit_of(ref) if e.get("eventType") == "WORKFLOW_AUTO_ADVANCED"]
+
+    # (a) TARGET
+    for ref, key in ((TD, "D1"), (TH, "H1")):
+        by, inst, tx = view(ref)
+        check(f"{key} (declares autoAdvanceAfterHours) is STILL IN_PROGRESS — the sweep never closes it",
+              by[key]["status"] == "IN_PROGRESS" and by[key].get("completedBy") is None
+              and inst["status"] == "ACTIVE" and inst["currentStageKey"] == key,
+              str((by[key]["status"], by[key].get("completedBy"), inst.get("status"))))
+        check(f"...no AUTO_ADVANCED / AUTO_COMPLETED transition and no WORKFLOW_AUTO_ADVANCED audit ({ref})",
+              not auto_moves(tx) and not auto_audit(ref), str([t["kind"] for t in tx]))
+
+    # (b) JOIN
+    jn, jn_i, jn_tx = view(JN)
+    check("JOIN: the sweep did NOT auto-advance X — that would have RETIRED the autonomy=D sibling Y",
+          jn["X"]["status"] == "IN_PROGRESS" and jn["X"].get("completedBy") is None,
+          str((jn["X"]["status"], jn["X"].get("completedBy"))))
+    check("...Y is untouched (IN_PROGRESS, never SKIPPED), END still PENDING, the instance ACTIVE",
+          jn["Y"]["status"] == "IN_PROGRESS" and jn["Y"].get("completedAt") is None
+          and jn["END"]["status"] == "PENDING" and jn_i["status"] == "ACTIVE",
+          str({k: v["status"] for k, v in jn.items()}))
+    check("...and no AUTO_* transition or audit reached the append-only trail",
+          not auto_moves(jn_tx) and not auto_audit(JN), str([t["kind"] for t in jn_tx]))
+    jc, jc_i, jc_tx = view(JC)
+    check("JOIN CONTROL: with an ORDINARY sibling the same sweep auto-advances X (SYSTEM) and the ANY join"
+          " retires Y as SKIPPED, entering END",
+          jc["X"]["status"] == "COMPLETE" and jc["X"].get("completedByType") == "SYSTEM"
+          and jc["X"].get("completedBy") == "system.auto-movement" and jc["Y"]["status"] == "SKIPPED"
+          and jc["END"]["status"] == "IN_PROGRESS" and jc_i["currentStageKey"] == "END",
+          str({k: v["status"] for k, v in jc.items()}) + f" cursor={jc_i.get('currentStageKey')}")
+    check("...one AUTO_ADVANCED transition (SYSTEM) recorded for the control",
+          len([t for t in jc_tx if t["kind"] == "AUTO_ADVANCED" and t["actorType"] == "SYSTEM"]) == 1,
+          str([t["kind"] for t in jc_tx]))
+
+    # (c) LIFECYCLE COMPLETION
+    sv, sv_i, sv_tx = view(ST)
+    check("COMPLETION: the sweep did NOT auto-advance LAST — that would COMPLETE the lifecycle with the"
+          " humanGate P0 still open behind the cursor",
+          sv["LAST"]["status"] == "IN_PROGRESS" and sv["LAST"].get("completedBy") is None
+          and sv_i["status"] == "ACTIVE" and sv_i["currentStageKey"] == "LAST",
+          str((sv["LAST"]["status"], sv_i.get("status"), sv_i.get("currentStageKey"))))
+    check("...P0 is untouched (IN_PROGRESS, not retired), and no AUTO_* transition or audit was written",
+          sv["P0"]["status"] == "IN_PROGRESS" and sv["P0"].get("completedAt") is None
+          and not auto_moves(sv_tx) and not auto_audit(ST), str([t["kind"] for t in sv_tx]))
+    sc, sc_i, sc_tx = view(SC)
+    check("COMPLETION CONTROL: with an ORDINARY P0 the same sweep auto-advances LAST and completes the"
+          " lifecycle (AUTO_COMPLETED, SYSTEM)",
+          sc["LAST"]["status"] == "COMPLETE" and sc["LAST"].get("completedByType") == "SYSTEM"
+          and sc_i["status"] == "COMPLETED"
+          and any(t["kind"] == "AUTO_COMPLETED" and t["actorType"] == "SYSTEM" for t in sc_tx),
+          f"{sc['LAST']['status']} {sc_i.get('status')} {[t['kind'] for t in sc_tx]}")
+
+    st, sweep4 = wf("POST", "/api/workflow/auto-movement/sweep")
+    sweep4 = must(st, sweep4, "sweep 4")
+    check("idempotent: a further sweep moves 0 — every refusal holds on re-run, the controls are done",
+          sweep4.get("moved") == 0, f"moved={sweep4.get('moved')}")
+    for ref, key in ((TD, "D1"), (TH, "H1"), (JN, "Y"), (ST, "P0")):
+        by, _, _ = view(ref)
+        check(f"...{ref}: the human-owned stage {key} is still open after the re-run",
+              by[key]["status"] == "IN_PROGRESS", by[key]["status"])
 
 
 if __name__ == "__main__":

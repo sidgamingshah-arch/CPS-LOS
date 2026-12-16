@@ -1,0 +1,13 @@
+var/
+__pycache__/
+*.pyc
+frontend/node_modules/
+frontend/tsconfig.tsbuildinfo
+# cps-run.sh runtime (defaults live outside the repo: db under $HELIX_DATA_DIR,
+# log and pid in /tmp; these catch an override that points inside the module)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.pid
+*.log

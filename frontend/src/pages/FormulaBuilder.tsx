@@ -28,18 +28,21 @@
  * ever produce a cosmetic hint, never an accepted-but-wrong template. That is also why a
  * client-flagged issue never BLOCKS a submission — it only asks for a confirmation.
  */
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  financialTemplates, origination,
+  config, financialTemplates, origination,
   type FinancialTemplatePayload, type FinancialTemplateRecord,
   type TemplateFormulaLine, type TemplateInputLine,
 } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, HumanBadge, InfoDot,
-  Select, useAsync,
+  Badge, Button, Card, type Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState, EntityPicker,
+  type EntityPickerItem, ErrorState, Field, Fold, GovFlow, HumanBadge, LoadingState, NavLink, Notice, PageHeader, Panel,
+  PendingApprovals, Select, StatusChip, Tabs, useAction, useAsync, useDeal, useDeals,
 } from "../ui";
-import { JsonDiff, PayloadView, RationaleBox } from "../config-forms";
+import { ADVANCED_RAW_TAB, JsonDiff, PayloadView, RationaleBox } from "../config-forms";
+import { SelectorChips, selectorPlain, TemplateLinesReadout } from "../config-readouts";
+import { approveMaster, jurisdictionOptions as toJurisdictionOptions, rejectMaster, SelectorPick, withCurrent } from "./selector-pickers";
 
 /* ==========================================================================
  * MIRROR 1 — the canonical chart of accounts.
@@ -594,30 +597,24 @@ function FormulaInput({ value, onChange, groups, error, preview, previewLabel }:
   const verdict = analysis.ok
     ? (error
       ? null
-      : <span className="muted" style={{ fontSize: 11 }}>parses · references {analysis.identifiers.join(", ") || "no lines"}</span>)
-    : <span className="field-error" role="alert" style={{ fontSize: 11 }}>{analysis.error}</span>;
+      : <span className="muted small">parses · references {analysis.identifiers.join(", ") || "no lines"}</span>)
+    : <span className="field-error small" role="alert">{analysis.error}</span>;
 
   return (
-    <div style={{ marginTop: 6 }}>
+    <div className="mt-8">
       <Field label="Formula" required error={error}
         hint="Insert references from the picker — a typed key that is not on the chart is rejected at submit.">
-        <input ref={ref} className="mono" value={value} spellCheck={false}
+        <input ref={ref} className="mono small" value={value} spellCheck={false}
           onChange={(e) => { onChange(e.target.value); rememberCaret(); }}
           onSelect={rememberCaret} onKeyUp={rememberCaret} onClick={rememberCaret}
-          onBlur={rememberCaret}
-          style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }} />
+          onBlur={rememberCaret} />
       </Field>
-      <div className="cfgform-inline-row" style={{ marginTop: 4 }}>
-        <select className="select cfgform-inline-sel" value=""
-          aria-label="Insert a line reference"
-          onChange={(e) => { const v = e.target.value; if (v) insert(v); }}>
-          <option value="">＋ insert line reference…</option>
-          {groups.filter((g) => g.keys.length > 0).map((g) => (
-            <optgroup key={g.label} label={g.label}>
-              {g.keys.map((k) => <option key={k} value={k}>{k}</option>)}
-            </optgroup>
-          ))}
-        </select>
+      <div className="cfgform-inline-row mt-4">
+        {/* The picker inserts and resets: its value is always "", so each pick is one insertion. */}
+        <Select className="cfgform-inline-sel" value="" ariaLabel="Insert a line reference"
+          placeholder="+ insert line reference…" autoSingle={false}
+          options={groups.flatMap((g) => g.keys.map((k) => ({ code: k, label: `${k} · ${g.label}` })))}
+          onChange={(v) => { if (v) insert(v); }} />
         <button type="button" className="chip-toggle" onClick={() => setShowPalette((s) => !s)}
           aria-expanded={showPalette}>
           {showPalette ? "hide" : "ƒ + operators"}
@@ -631,7 +628,7 @@ function FormulaInput({ value, onChange, groups, error, preview, previewLabel }:
         {verdict}
       </div>
       {showPalette && (
-        <div style={{ marginTop: 4 }}>
+        <div className="mt-4">
           <div className="chip-row">
             {FUNCTION_NAMES.map((n) => (
               <button key={n} type="button" className="chip-toggle"
@@ -641,7 +638,7 @@ function FormulaInput({ value, onChange, groups, error, preview, previewLabel }:
               </button>
             ))}
           </div>
-          <div className="chip-row" style={{ marginTop: 4 }}>
+          <div className="chip-row mt-4">
             {OPERATORS.map((o) => (
               <button key={o.token} type="button" className="chip-toggle" title={o.title}
                 onClick={() => insert(o.insert, o.token === "( )" ? 1 : o.insert.length)}>
@@ -695,7 +692,7 @@ function InputLinesEditor({ value, onChange }: {
             onRemove={(idx) => onChange(list.filter((_, j) => j !== idx))} />
         </div>
       ))}
-      <Button kind="subtle" onClick={() => onChange([...list, { key: "", label: "" }])}>＋ Input line</Button>
+      <Button kind="subtle" onClick={() => onChange([...list, { key: "", label: "" }])}>+ Input line</Button>
     </div>
   );
 }
@@ -726,7 +723,7 @@ function FormulaLinesEditor({ title, hint, emptyHint, value, onChange, groups, i
       {list.map((r, i) => (
         <div className="cfgform-row" key={i}>
           <div className="cfgform-row-idx">{i + 1}</div>
-          <div style={{ flex: "1 1 auto", minWidth: 0 }}>
+          <div className="grow">
             <div className="cfgform-row-fields">
               <div className="cfgform-cell">
                 <Field label="Key" required hint="UPPER_SNAKE_CASE">
@@ -758,11 +755,27 @@ function FormulaLinesEditor({ title, hint, emptyHint, value, onChange, groups, i
 
 /* ==================================================================== screen */
 
+const INFO = (
+  <>
+    Author a FINANCIAL_TEMPLATE's extra input lines, derived lines and ratios visually. References
+    are inserted from the resolved chart, functions from their signatures, and the dry run evaluates
+    the template against a real deal's period in the same dependency order the spreading engine
+    uses. The in-browser check mirrors config-service's authoring gate; the server validates
+    authoritatively at submit. Nothing here writes a figure: the template takes effect only once a
+    different named checker approves it.
+  </>
+);
+
+/** One row of the dry-run result table. */
+type DryRow = { key: string; kind: "DERIVED LINE" | "RATIO"; value: number | null };
+
 export default function FormulaBuilder() {
-  const { actor, notify, ref: ctxRef } = useApp();
+  const { actor, recentDeals } = useApp();
+  const { run, busy } = useAction();
   const active = useAsync(() => financialTemplates.active(), []);
   const pending = useAsync(() => financialTemplates.pending(), []);
-  const apps = useAsync(() => origination.list(), []);
+  const jurisdictions = useAsync(() => config.jurisdictions(), []);
+  const jurisdictionOpts = toJurisdictionOptions(jurisdictions.data);
 
   const [recordKey, setRecordKey] = useState(STARTER.templateKey);
   const [jurisdiction, setJurisdiction] = useState("");
@@ -772,16 +785,26 @@ export default function FormulaBuilder() {
   const [rawError, setRawError] = useState("");
   const [rationale, setRationale] = useState("");
   const [attempted, setAttempted] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
 
-  // ---- dry run ----
-  const [dryRef, setDryRef] = useState<string>(ctxRef ?? "");
+  // ---- dry run: on the ACTIVE deal (contract §2.1) — picking another deal here moves ctx.ref ----
+  const { ref: dryRef, deal: dryDeal, setRef: setDryRef } = useDeal();
+  const { deals, loading: dealsLoading, error: dealsError } = useDeals();
   const [periodIdx, setPeriodIdx] = useState(0);
   const [manualInputs, setManualInputs] = useState<Record<string, string>>({});
+  useEffect(() => { setPeriodIdx(0); }, [dryRef]);
   const analysis = useAsync(
-    () => (dryRef ? origination.analysis(dryRef).catch(() => null) : Promise.resolve(null)),
+    () => (dryRef ? origination.analysis(dryRef) : Promise.resolve(null)),
     [dryRef],
   );
+  const dealItems: EntityPickerItem[] = useMemo(() => {
+    const items = deals.map((d: any) => ({
+      id: String(d.reference), label: String(d.reference), sublabel: d.counterpartyName ?? undefined, meta: d.status ?? undefined,
+    }));
+    if (dryDeal && !items.some((i) => i.id === dryDeal.reference)) {
+      items.unshift({ id: dryDeal.reference, label: dryDeal.reference, sublabel: dryDeal.counterpartyName ?? undefined, meta: dryDeal.status ?? undefined });
+    }
+    return items;
+  }, [deals, dryDeal]);
 
   const reload = () => { active.reload(); pending.reload(); };
 
@@ -925,6 +948,13 @@ export default function FormulaBuilder() {
   const derivedPreview = (key: string) => (preview ? preview.derived[key] : undefined);
   const ratioPreview = (key: string) => (preview ? preview.ratios[key] : undefined);
 
+  const dryRows: DryRow[] = preview
+    ? [
+      ...preview.order.map((k) => ({ key: k, kind: "DERIVED LINE" as const, value: preview.derived[k] ?? null })),
+      ...Object.keys(preview.ratios).map((k) => ({ key: k, kind: "RATIO" as const, value: preview.ratios[k] ?? null })),
+    ]
+    : [];
+
   /* ------------------------------------------------------------- mutations */
   const setField = (k: keyof FinancialTemplatePayload, v: unknown) =>
     setTmpl((t) => ({ ...t, [k]: v }));
@@ -941,6 +971,7 @@ export default function FormulaBuilder() {
     setRationale("");
     setAttempted(false);
     setManualInputs({});
+    document.getElementById("fb-author")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function resetStarter() {
@@ -961,8 +992,7 @@ export default function FormulaBuilder() {
       setRawError("");
       setMode("form");
     } catch (e: any) {
-      setRawError("Invalid JSON: " + e.message);
-      notify("Fix the JSON before switching to the form", true);
+      setRawError("Invalid JSON — fix it before switching to the form: " + e.message);
     }
   }
   function toRaw() {
@@ -971,231 +1001,266 @@ export default function FormulaBuilder() {
     setMode("raw");
   }
 
-  async function submit() {
+  // Field-level validation (contract §6.4): shown in the Field error slots once a submit was tried.
+  // The rationale rule matches Model Builder: required when the submission supersedes an active
+  // version, optional for a new template.
+  const keyError = attempted && !recordKey.trim() ? "A record key is required." : undefined;
+  const templateKeyError = attempted && mode === "form" && !text(tmpl.templateKey)
+    ? "A template key is required." : undefined;
+
+  function submit() {
     setAttempted(true);
-    if (!recordKey.trim()) { notify("A record key is required", true); return; }
-    if (!current.ok || !current.value) { notify("Invalid JSON — fix the raw editor before submitting", true); return; }
-    if (!rationale.trim()) { notify("A rationale is required for the maker-checker trail", true); return; }
-    if (issues.length > 0
-      && !window.confirm(`${issues.length} issue(s) were flagged locally. config-service validates `
-        + `authoritatively and will reject a bad formula naming the line key. Submit anyway?`)) {
-      return;
-    }
-    try {
-      setSubmitting(true);
-      const body: {
-        recordKey: string; payload: FinancialTemplatePayload; jurisdiction?: string; comment?: string;
-      } = { recordKey: recordKey.trim(), payload: current.value, comment: rationale.trim() };
-      if (jurisdiction.trim()) body.jurisdiction = jurisdiction.trim();
-      const rec = await financialTemplates.submit(body, actor);
-      notify(`Submitted ${recordKey} (PENDING_APPROVAL · id ${rec.id}) — needs a checker (SoD)`);
-      reload();
-    } catch (e: any) {
-      notify(e.message || "Submit failed", true);
-    } finally { setSubmitting(false); }
+    if (!recordKey.trim() || !current.ok || !current.value || (isEdit && !rationale.trim())) return;
+    if (mode === "form" && !text(tmpl.templateKey)) return;
+    const key = recordKey.trim();
+    const body: {
+      recordKey: string; payload: FinancialTemplatePayload; jurisdiction?: string; comment?: string;
+    } = { recordKey: key, payload: current.value };
+    if (jurisdiction.trim()) body.jurisdiction = jurisdiction.trim();
+    if (rationale.trim()) body.comment = rationale.trim();
+    // A client-flagged issue never BLOCKS (the mirror may have drifted; the server decides) — it
+    // asks once, and Cancel sends nothing.
+    run(() => financialTemplates.submit(body, actor), {
+      success: (rec: any) => `Submitted ${key} for approval (id ${rec?.id}) — a different person must approve it`,
+      reload,
+      confirm: issues.length > 0 ? {
+        title: `Submit with ${issues.length} flagged issue${issues.length === 1 ? "" : "s"}?`,
+        body: "The in-browser check flagged the issues listed under Validation. config-service validates "
+          + "authoritatively and rejects a bad formula naming the line key.",
+        confirmLabel: "Submit anyway",
+      } : undefined,
+    });
   }
+
+  /** The ACTIVE record a pending record would supersede — what a checker must diff against. */
+  const activeRecordFor = (rec: FinancialTemplateRecord) => (active.data || []).find((r) =>
+    r.recordKey === rec.recordKey && (r.jurisdiction || "") === (rec.jurisdiction || "")) || null;
+
+  const activeCols: Col<FinancialTemplateRecord>[] = [
+    {
+      key: "template", header: "Template", value: (r) => r.payload?.templateKey || r.recordKey,
+      render: (r) => (
+        <div><b className="ref">{r.payload?.templateKey || r.recordKey}</b><div className="muted small">{r.payload?.displayName}</div></div>
+      ),
+    },
+    {
+      key: "selector", header: "Selector", value: (r) => selectorPlain(r.payload?.selector),
+      render: (r) => <SelectorChips selector={r.payload?.selector} />,
+    },
+    {
+      key: "lines", header: "Lines", nowrap: true, sortable: false,
+      value: (r) => `${rows(r.payload?.extraInputLines).length}i ${rows(r.payload?.extraDerivedLines).length}d ${rows(r.payload?.extraRatios).length}r`,
+      render: (r) => (
+        <span className="small" title="extra input lines · derived lines · ratios">
+          {rows(r.payload?.extraInputLines).length} in · {rows(r.payload?.extraDerivedLines).length} derived · {rows(r.payload?.extraRatios).length} ratios
+        </span>
+      ),
+    },
+    { key: "version", header: "Version", nowrap: true, value: (r) => r.version, render: (r) => <span className="ref">v{r.version}</span> },
+    { key: "payload", header: "Payload", sortable: false, filterable: false, csv: false, render: (r) => <PayloadView payload={r.payload} /> },
+    {
+      key: "edit", header: "", sortable: false, filterable: false, csv: false,
+      render: (r) => <Button kind="ghost" size="sm" onClick={() => loadInto(r)}>Clone / edit</Button>,
+    },
+  ];
+
+  const dryCols: Col<DryRow>[] = [
+    { key: "key", header: "Key", render: (r) => <span className="ref">{r.key}</span> },
+    { key: "kind", header: "Kind", nowrap: true, render: (r) => <Badge kind="info">{r.kind === "RATIO" ? "RATIO · 3 DP" : "DERIVED LINE"}</Badge> },
+    {
+      key: "value", header: "Value", align: "right", value: (r) => (r.value == null ? "" : r.value),
+      render: (r) => (r.value == null ? <span className="muted">— formula does not parse</span> : <span className="num">{fmtNum(r.value)}</span>),
+    },
+  ];
+
+  const issueCols: Col<TemplateIssue>[] = [
+    { key: "where", header: "Where", render: (i) => <span className="mono small">{i.where}</span> },
+    { key: "key", header: "Key", render: (i) => <span className="ref">{i.key}</span> },
+    { key: "message", header: "Problem" },
+  ];
 
   /* --------------------------------------------------------------- render */
   return (
-    <div className="grid">
-      <div className="gov-banner">
-        <strong>FORMULA BUILDER <InfoDot text={<>
-          Author a FINANCIAL_TEMPLATE's extra input lines, derived lines and ratios visually.
-          References are inserted from the resolved chart, functions from their signatures, and
-          the dry run evaluates the template against a real deal's period in the same dependency
-          order the spreading engine uses. Nothing here writes a figure; the template only takes
-          effect once a checker approves it.
-        </>} /></strong>
-        <span style={{ marginLeft: 16 }}>
-          <GovFlow ai="USER · AUTHORS FORMULA" human="HUMAN · APPROVES TEMPLATE"
-            note="FIGURES DETERMINISTIC" />
-        </span>
-      </div>
+    <div className="stack">
+      <PageHeader lanes={["human", "det"]} laneLabels={{ human: "MAKER-CHECKER", det: "FIGURES DETERMINISTIC" }}
+        info={INFO}
+        status={<GovFlow lane="human" ai="ANALYST AUTHORS FORMULA" human="CHECKER APPROVES" note="FIGURES DETERMINISTIC" />}
+        actions={<>
+          <NavLink to="masters" opts={{ focus: "type:FINANCIAL_TEMPLATE" }} kind="chip">Master Data · FINANCIAL_TEMPLATE</NavLink>
+          <NavLink to="spreading" kind="chip">Financial Spreading</NavLink>
+        </>} />
 
-      <div className="grid cols-2">
-        <Card title="Active templates" sub={`${(active.data || []).length} active · most-specific selector wins`}>
-          {(active.data || []).length === 0
-            ? <EmptyState title="No templates" sub="Author one below." />
-            : (
-              <div className="table-scroll">
-                <table className="table">
-                  <thead><tr><th>Template</th><th>Selector</th><th>Lines</th><th>v</th><th>Payload</th><th /></tr></thead>
-                  <tbody>
-                    {(active.data || []).map((r) => (
-                      <tr key={r.id}>
-                        <td>
-                          <b>{r.payload?.templateKey || r.recordKey}</b>
-                          <div className="muted" style={{ fontSize: 11 }}>{r.payload?.displayName}</div>
-                        </td>
-                        <td className="mono" style={{ fontSize: 11 }}>
-                          {Object.entries(r.payload?.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "(any)"}
-                        </td>
-                        <td className="mono" style={{ fontSize: 11 }}>
-                          {rows(r.payload?.extraInputLines).length}i ·{" "}
-                          {rows(r.payload?.extraDerivedLines).length}d ·{" "}
-                          {rows(r.payload?.extraRatios).length}r
-                        </td>
-                        <td className="mono">v{r.version}</td>
-                        <td><PayloadView payload={r.payload} /></td>
-                        <td><Button kind="ghost" onClick={() => loadInto(r)}>Clone / edit</Button></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+      <Card title="Pending approval"
+        sub="Each pending template's payload diff against the active version and the maker's rationale — open the changes before approving.">
+        <PendingApprovals
+          title="Financial templates"
+          items={pending.data ?? []}
+          loading={pending.loading}
+          error={pending.error}
+          rowKey={(r) => String(r.id)}
+          maker={(r) => r.maker}
+          describe={(r) => {
+            const was = activeRecordFor(r);
+            return {
+              title: <><span className="ref">{r.recordKey}</span> v{r.version}</>,
+              subtitle: `${was ? `supersedes v${was.version}` : "new template"}${r.jurisdiction ? ` · override ${r.jurisdiction}` : ""}`,
+              submittedAt: (r as any).makerAt ?? (r as any).createdAt,
+              rationale: (r as any).comment ?? undefined,
+            };
+          }}
+          renderDiff={(r) => {
+            const was = activeRecordFor(r);
+            const flagged = validateTemplate(r.payload);
+            return (
+              <div className="stack gap-6">
+                {was
+                  ? <JsonDiff before={was.payload} after={r.payload} />
+                  : (
+                    <>
+                      <p className="muted small mb-0">A new template — there is no active version to diff against. What it adds:</p>
+                      <TemplateLinesReadout payload={r.payload} />
+                    </>
+                  )}
+                {flagged.length === 0
+                  ? <span><StatusChip tone="ok" label="NO ISSUES · CHECKED IN BROWSER" /></span>
+                  : (
+                    <Notice kind="warn" title={`${flagged.length} issue(s) flagged by the in-browser check`}>
+                      <ul className="mb-0">{flagged.map((i, idx) => <li key={idx} className="small"><span className="ref">{i.key}</span> — {i.message}</li>)}</ul>
+                    </Notice>
+                  )}
               </div>
-            )}
-          {(pending.data || []).length > 0 && (
-            <div style={{ marginTop: 12 }}>
-              <b>Pending approval <Badge kind="warn">{(pending.data || []).length}</Badge></b>
-              <table className="table">
-                <tbody>
-                  {(pending.data || []).map((r) => (
-                    <tr key={r.id}>
-                      <td><b>{r.recordKey}</b> <span className="muted">v{r.version} · maker {r.maker}</span></td>
-                      <td><Button kind="subtle" onClick={() => financialTemplates.approve(r.id, actor)
-                        .then(() => { notify("Approved — the template is now resolvable"); reload(); })
-                        .catch((e) => notify(e.message, true))}>Approve</Button></td>
-                      <td><Button kind="danger" onClick={() => {
-                        if (!window.confirm(`Reject pending template ${r.recordKey}?`)) return;
-                        financialTemplates.reject(r.id, actor)
-                          .then(() => { notify("Rejected"); reload(); })
-                          .catch((e) => notify(e.message, true));
-                      }}>Reject</Button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <span className="muted" style={{ fontSize: 11 }}>SoD: the approver must differ from the maker.</span>
-            </div>
-          )}
-        </Card>
+            );
+          }}
+          onApprove={(r, note) => approveMaster(r.id, actor, note)}
+          onReject={(r, reason) => rejectMaster(r.id, actor, reason)}
+          reload={reload}
+          empty="No financial template is waiting for a checker."
+        />
+      </Card>
 
+      <Card title="Active templates" sub={active.data ? `${active.data.length} active · most-specific selector wins` : undefined}>
+        <DataTable id="formulabuilder-active" columns={activeCols} rows={active.data ?? []}
+          rowKey={(r) => String(r.id)} loading={active.loading} error={active.error} initialPageSize={10}
+          empty={<EmptyState title="No templates" sub="Author one below." />} />
+      </Card>
+
+      {/* The dry run is a preview of the template being authored: one line until it is wanted, open on its own when
+          a deal is already active (its values then also show inline in the editor below). */}
+      <Fold label="Show the dry run against a deal's spread" defaultOpen={!!dryRef}>
         <Card title="Dry run" sub="Evaluate this template against a real deal's period — a preview, never persisted."
-          right={<DeterministicBadge label="PREVIEW · NOT PERSISTED" />}>
-          <div className="grid cols-2" style={{ alignItems: "end" }}>
-            <Field label="Deal" hint="uses the deal's confirmed/draft spread values">
-              <Select className="select" value={dryRef} onChange={(v) => { setDryRef(v); setPeriodIdx(0); }}
-                placeholder="— pick a deal —" autoSingle={false}
-                options={(apps.data || []).map((a: any) => ({
-                  code: a.reference, label: `${a.reference} — ${a.counterpartyName || ""}`,
-                }))} />
+          right={<DeterministicBadge label="DRY RUN · COMPUTED IN BROWSER · NOT PERSISTED" />}>
+          <div className="form-grid">
+            <Field label="Deal" hint="the active deal; its confirmed or draft spread values feed the preview">
+              <EntityPicker items={dealItems} value={dryRef ?? null} onChange={(id) => setDryRef(id)}
+                loading={dealsLoading && deals.length === 0} recentIds={recentDeals} placeholder="Select a deal"
+                ariaLabel="Dry-run deal" />
             </Field>
             <Field label="Period">
-              <Select className="select" value={String(periodIdx)} onChange={(v) => setPeriodIdx(Number(v))}
+              <Select value={String(periodIdx)} onChange={(v) => setPeriodIdx(Number(v))}
                 placeholder={periods.length === 0 ? "— no spread —" : undefined} autoSingle={false}
+                disabled={periods.length === 0}
                 options={periods.map((p: any, i: number) => ({ code: String(i), label: p.label || `P${i + 1}` }))} />
             </Field>
           </div>
-          {analysis.loading && <div className="loading">Loading the deal's spread…</div>}
-          {!analysis.loading && dryRef && periods.length === 0 && (
-            <div className="cfgform-list-empty">This deal has no spread yet — pick another, or spread it first.</div>
-          )}
-          {!current.ok && (
-            <div className="cfgform-list-empty">
-              The raw JSON does not parse, so there is no template to evaluate — a stale figure is
-              never shown here.
+          {dealsError && <DegradedNotice source="Deal list" error={dealsError}>the picker cannot list deals</DegradedNotice>}
+          {dryRef && (
+            <div className="row small mb-8">
+              {analysis.data && (analysis.data.spreadConfirmed
+                ? <StatusChip tone="ok" label="SPREAD CONFIRMED" />
+                : <StatusChip tone="warn" label="SPREAD NOT CONFIRMED" />)}
+              <NavLink to="spreading" kind="chip">Financial Spreading for <span className="ref">{dryRef}</span> →</NavLink>
+              <NavLink to="workspace" kind="chip">Deal Workspace</NavLink>
             </div>
           )}
-          {period && (
-            <>
-              <div className="prov" style={{ marginTop: 8 }}>
-                {Object.keys(previewBase).length} chart value(s) resolved from{" "}
-                <b>{dryRef}</b> · <b>{period.label}</b>
-                {analysis.data?.financialTemplate
-                  ? <span className="muted"> · the deal itself resolves {analysis.data.financialTemplate}</span>
-                  : null}
-              </div>
-              {manualCandidates.length > 0 && (
-                <>
-                  <div className="cfgform-list-hint" style={{ marginTop: 8 }}>
-                    These extra input lines are not on this deal's spread — each resolves to 0 for the
-                    dry run unless you supply a value here (preview only; nothing is written to the deal):
-                  </div>
-                  <div className="cfgform-inline-row">
-                    {manualCandidates.map((k) => (
-                      <span key={k} className="cfgform-inline-row" style={{ gap: 4 }}>
-                        <span className="cfgform-inline-tag">{k}</span>
-                        <input className="cfgform-inline-num mono" type="number" value={manualInputs[k] ?? ""}
-                          aria-label={`Dry-run value for ${k}`} placeholder="0"
-                          onChange={(e) => setManualInputs((m) => ({ ...m, [k]: e.target.value }))} />
-                      </span>
-                    ))}
-                  </div>
-                </>
-              )}
-              {preview && (preview.order.length > 0 || Object.keys(preview.ratios).length > 0) && (
-                <div className="table-scroll" style={{ marginTop: 10 }}>
-                  <table className="table">
-                    <thead><tr><th>Key</th><th>Kind</th><th>Value</th></tr></thead>
-                    <tbody>
-                      {preview.order.map((k) => (
-                        <tr key={`d-${k}`}>
-                          <td className="mono">{k}</td>
-                          <td><Badge>DERIVED LINE</Badge></td>
-                          <td className="mono">
-                            {preview.derived[k] == null
-                              ? <span className="muted">— formula does not parse</span>
-                              : fmtNum(preview.derived[k] as number)}
-                          </td>
-                        </tr>
-                      ))}
-                      {Object.keys(preview.ratios).map((k) => (
-                        <tr key={`r-${k}`}>
-                          <td className="mono">{k}</td>
-                          <td><Badge kind="ok">RATIO (3 dp)</Badge></td>
-                          <td className="mono">
-                            {preview.ratios[k] == null
-                              ? <span className="muted">— formula does not parse</span>
-                              : fmtNum(preview.ratios[k] as number)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              <div className="cfgform-mb-note">
-                Derived lines are evaluated in DEPENDENCY order (the order the spreading engine
-                uses), then ratios over the resulting values — so a ratio may reference a derived
-                line but never another ratio.
-              </div>
-            </>
-          )}
+          {!dryRef
+            ? <EmptyState title="No deal selected" sub="Pick a deal to evaluate this template against its spread." />
+            : analysis.loading && !analysis.data
+              ? <LoadingState label="Loading the deal's spread" rows={2} />
+              : analysis.error
+                ? <ErrorState what="the deal's spread" error={analysis.error} status={analysis.errorStatus} onRetry={analysis.reload} />
+                : periods.length === 0
+                  ? (
+                    <EmptyState title="This deal has no spread yet"
+                      sub="Spread it first, or pick another deal."
+                      action={<NavLink to="spreading" kind="button">Open Financial Spreading</NavLink>} />
+                  )
+                  : !current.ok
+                    ? (
+                      <p className="muted small">
+                        The raw JSON does not parse, so there is no template to evaluate — a stale figure
+                        is never shown here.
+                      </p>
+                    )
+                    : period && (
+                      <>
+                        <p className="small mt-8">
+                          {Object.keys(previewBase).length} chart value(s) resolved from{" "}
+                          <span className="ref">{dryRef}</span> · <b>{period.label}</b>
+                          {analysis.data?.financialTemplate
+                            ? <span className="muted"> · the deal itself resolves <span className="ref">{analysis.data.financialTemplate}</span></span>
+                            : null}
+                        </p>
+                        {manualCandidates.length > 0 && (
+                          <>
+                            <div className="cfgform-list-hint mt-8">
+                              These extra input lines are not on this deal's spread — each resolves to 0
+                              for the dry run unless you supply a value here (preview only; nothing is
+                              written to the deal):
+                            </div>
+                            <div className="cfgform-inline-row">
+                              {manualCandidates.map((k) => (
+                                <span key={k} className="cfgform-inline-row">
+                                  <span className="cfgform-inline-tag">{k}</span>
+                                  <input className="cfgform-inline-num mono" type="number" value={manualInputs[k] ?? ""}
+                                    aria-label={`Dry-run value for ${k}`} placeholder="0"
+                                    onChange={(e) => setManualInputs((m) => ({ ...m, [k]: e.target.value }))} />
+                                </span>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                        {dryRows.length > 0 && (
+                          <div className="mt-12">
+                            <DataTable id="formulabuilder-dryrun" minimal={dryRows.length <= 12} columns={dryCols}
+                              rows={dryRows} rowKey={(r) => `${r.kind}-${r.key}`} />
+                          </div>
+                        )}
+                        <div className="cfgform-mb-note">
+                          Derived lines are evaluated in DEPENDENCY order (the order the spreading engine
+                          uses), then ratios over the resulting values — so a ratio may reference a
+                          derived line but never another ratio.
+                        </div>
+                      </>
+                    )}
         </Card>
-      </div>
+      </Fold>
 
-      <Card title="Author / edit a FINANCIAL_TEMPLATE"
-        sub="A structured editor over the template payload; the Raw JSON toggle stays available as an escape hatch. Submit goes through maker-checker."
+      <Card id="fb-author" title="Author / edit a FINANCIAL_TEMPLATE"
+        sub="A structured editor over the template payload; anything the form does not model is on the Advanced · raw JSON tab."
         right={isEdit
-          ? <Badge kind="warn">EDIT · supersedes v{activeMatch.version}</Badge>
+          ? <StatusChip tone="warn" label={`EDIT · SUPERSEDES v${activeMatch.version}`} />
           : <HumanBadge label="MAKER-CHECKER" />}>
-        <div className="grid cols-2" style={{ alignItems: "end" }}>
-          <Field label="Record key" required hint="by convention the same string as the template key">
+        <div className="form-grid">
+          <Field label="Record key" required error={keyError} hint="by convention the same string as the template key">
             <input className="mono" value={recordKey} spellCheck={false}
               onChange={(e) => setRecordKey(e.target.value)} />
           </Field>
-          <Field label="Jurisdiction (optional override)">
-            <input value={jurisdiction} placeholder="(default)"
-              onChange={(e) => setJurisdiction(e.target.value)} />
+          <Field label="Jurisdiction (optional override)" hint="blank = the default record for every jurisdiction">
+            <Select value={jurisdiction} onChange={setJurisdiction} placeholder="(default)" autoSingle={false}
+              options={withCurrent(jurisdictionOpts, jurisdiction, "not a configured jurisdiction")} />
           </Field>
         </div>
 
-        <div className="cfgform-mb-toolbar">
-          <button type="button" className={`btn ${mode === "form" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-            onClick={() => (mode === "form" ? undefined : toForm())}>Form</button>
-          <button type="button" className={`btn ${mode === "raw" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-            onClick={() => (mode === "raw" ? undefined : toRaw())}>Raw JSON</button>
-          <span className="muted" style={{ fontSize: 11 }}>
-            {mode === "form"
-              ? "structured — lines, formulas, live validation & dry run"
-              : "escape hatch — hand-edit the full payload (extractionMap and any key the form does not model live here)"}
-          </span>
-        </div>
+        <Tabs tabs={[{ key: "form", label: "Form" }, { key: "raw", label: ADVANCED_RAW_TAB }]} active={mode}
+          onChange={(k) => { if (k !== mode) (k === "form" ? toForm() : toRaw()); }} />
+        {mode === "raw" && (
+          <p className="muted small mt-4">Hand-edit the full payload (the extraction map and any key the form does not model live here).</p>
+        )}
 
         {mode === "form" ? (
           <>
             <div className="cfgform-mb-grid">
-              <Field label="Template key" required>
+              <Field label="Template key" required error={templateKeyError}>
                 <input className="mono" value={String(tmpl.templateKey ?? "")} spellCheck={false}
                   onChange={(e) => setField("templateKey", e.target.value)} />
               </Field>
@@ -1204,16 +1269,17 @@ export default function FormulaBuilder() {
                   onChange={(e) => setField("displayName", e.target.value)} />
               </Field>
               <Field label="Selector · jurisdiction" hint="blank = any">
-                <input value={tmpl.selector?.jurisdiction ?? ""}
-                  onChange={(e) => setSelector("jurisdiction", e.target.value)} />
+                <Select value={tmpl.selector?.jurisdiction ?? ""} onChange={(v) => setSelector("jurisdiction", v)}
+                  placeholder="(any)" autoSingle={false}
+                  options={withCurrent(jurisdictionOpts, tmpl.selector?.jurisdiction, "not a configured jurisdiction")} />
               </Field>
               <Field label="Selector · sector" hint="blank = any">
-                <input value={tmpl.selector?.sector ?? ""}
-                  onChange={(e) => setSelector("sector", e.target.value)} />
+                <SelectorPick domain="SECTOR" value={tmpl.selector?.sector ?? ""} ariaLabel="Selector sector"
+                  onChange={(v) => setSelector("sector", v)} />
               </Field>
               <Field label="Selector · segment" hint="blank = any">
-                <input value={tmpl.selector?.segment ?? ""}
-                  onChange={(e) => setSelector("segment", e.target.value)} />
+                <SelectorPick domain="SEGMENT" value={tmpl.selector?.segment ?? ""} ariaLabel="Selector segment"
+                  onChange={(v) => setSelector("segment", v)} />
               </Field>
             </div>
 
@@ -1229,7 +1295,7 @@ export default function FormulaBuilder() {
               issueFor={issueFor("extraDerivedLines")}
               previewFor={derivedPreview}
               previewLabel="dry-run value for the selected deal / period"
-              addLabel="＋ Derived line" />
+              addLabel="+ Derived line" />
 
             <FormulaLinesEditor
               title="EXTRA RATIOS"
@@ -1241,72 +1307,70 @@ export default function FormulaBuilder() {
               issueFor={issueFor("extraRatios")}
               previewFor={ratioPreview}
               previewLabel="dry-run value for the selected deal / period"
-              addLabel="＋ Ratio" />
+              addLabel="+ Ratio" />
 
-            <div className="cfgform-mb-note">
-              Grammar: <span className="mono">+ − * / ^</span>, parentheses, a leading sign, decimal
-              literals, comparisons (<span className="mono">&gt; &gt;= &lt; &lt;= == !=</span>, each
-              yielding 1 or 0) and{" "}
-              <span className="mono">{FUNCTION_SIGNATURES.join(" · ")}</span>. Division by ~0 is 0
-              (never an error), an unresolved reference is 0 — which is exactly why an unknown
-              identifier is rejected at authoring time. There are no cell/range references, no
-              lookups and no error values: this is a governed formula language, not a spreadsheet.
-            </div>
+            <Fold label="Show the formula grammar" className="mb-8">
+              <div className="cfgform-mb-note">
+                Grammar: <span className="mono">+ − * / ^</span>, parentheses, a leading sign, decimal
+                literals, comparisons (<span className="mono">&gt; &gt;= &lt; &lt;= == !=</span>, each
+                yielding 1 or 0) and{" "}
+                <span className="mono">{FUNCTION_SIGNATURES.join(" · ")}</span>. Division by ~0 is 0
+                (never an error), an unresolved reference is 0 — which is exactly why an unknown
+                identifier is rejected at authoring time. There are no cell/range references, no
+                lookups and no error values: this is a governed formula language, not a spreadsheet.
+              </div>
+            </Fold>
           </>
         ) : (
-          <Field label="Template payload (JSON)" error={rawError || undefined}>
-            <textarea rows={22} value={rawText} spellCheck={false}
-              onChange={(e) => {
-                setRawText(e.target.value);
-                try { JSON.parse(e.target.value); setRawError(""); }
-                catch (err: any) { setRawError("Invalid JSON: " + err.message); }
-              }}
-              style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }} />
-          </Field>
+          <div data-raw-json-editor="financial-template">
+            <Field label="Template payload (JSON)" error={rawError || undefined}>
+              <textarea rows={22} value={rawText} spellCheck={false} className="mono small"
+                onChange={(e) => {
+                  setRawText(e.target.value);
+                  try { JSON.parse(e.target.value); setRawError(""); }
+                  catch (err: any) { setRawError("Invalid JSON: " + err.message); }
+                }} />
+            </Field>
+          </div>
         )}
 
-        <Card title="Validation"
-          sub="A mirror of config-service's authoring gate, run as you type. config-service validates authoritatively at submit — it is the server's verdict that governs."
-          right={issues.length === 0
-            ? <DeterministicBadge label="NO ISSUES FOUND" />
-            : <Badge kind="warn">{issues.length} ISSUE{issues.length === 1 ? "" : "S"}</Badge>}>
+        <Panel title="Validation"
+          right={!current.ok ? undefined : issues.length === 0
+            ? <StatusChip tone="ok" label="NO ISSUES · CHECKED IN BROWSER" />
+            : <StatusChip tone="warn" label={`${issues.length} ISSUE${issues.length === 1 ? "" : "S"} · CHECKED IN BROWSER`} />}>
+          <p className="muted small">
+            A mirror of config-service's authoring gate, run as you type. config-service validates
+            authoritatively at submit — it is the server's verdict that governs, so a flagged issue
+            asks for confirmation but never blocks.
+          </p>
           {!current.ok
-            ? <div className="cfgform-list-empty">The raw JSON does not parse — nothing can be validated.</div>
+            ? <p className="muted small mb-0">The raw JSON does not parse — nothing can be validated.</p>
             : issues.length === 0
               ? (
-                <div className="prov">
+                <p className="small mb-0">
                   Every formula parses, every reference resolves inside the legal namespace, no key
                   collides with the canonical chart or the standard ratio set, and the derived lines
                   are acyclic.
-                </div>
+                </p>
               )
               : (
-                <table className="table">
-                  <thead><tr><th>Where</th><th>Key</th><th>Problem</th></tr></thead>
-                  <tbody>
-                    {issues.map((i, idx) => (
-                      <tr key={idx}>
-                        <td className="mono" style={{ fontSize: 11 }}>{i.where}</td>
-                        <td className="mono">{i.key}</td>
-                        <td>{i.message}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <DataTable id="formulabuilder-issues" minimal={issues.length <= 12} columns={issueCols}
+                  rows={issues} rowKey={(i) => `${i.where}-${i.key}-${i.message}`} />
               )}
-        </Card>
+        </Panel>
 
         {isEdit && current.ok && (
-          <Card title="Diff vs active version" sub="What this submission changes on approval.">
+          <Fold label="Show the diff vs the active version">
+            <p className="muted small mb-0">What this submission changes on approval.</p>
             <JsonDiff before={activeMatch.payload} after={current.value} />
-          </Card>
+          </Fold>
         )}
 
-        <RationaleBox value={rationale} onChange={setRationale} show={attempted} required
-          label={isEdit ? "Change rationale (required)" : "Rationale (required)"} />
+        <RationaleBox value={rationale} onChange={setRationale} show={attempted} required={isEdit}
+          label={isEdit ? "Change rationale (required to supersede)" : "Rationale (optional for a new template)"} />
 
-        <div className="btnrow">
-          <Button kind="primary" busy={submitting} onClick={submit}>
+        <div className="btnrow mt-8">
+          <Button busy={busy} onClick={submit}>
             Submit for approval{issues.length > 0 ? ` (${issues.length} issue${issues.length === 1 ? "" : "s"})` : ""}
           </Button>
           <Button kind="subtle" onClick={resetStarter}>Reset to starter</Button>

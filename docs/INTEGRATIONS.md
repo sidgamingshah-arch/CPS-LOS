@@ -40,6 +40,10 @@ Ingestion.Result         { accepted, duplicate, source, idempotencyKey, canonica
 | `SANCTIONS_SCREENING` | `ScreeningResult` | hits[] { listSource, matchedName, matchScore, severity, matchedAttributes } |
 | `CORE_BANKING` | `CoreBankingPosition` | facilityRef, limit, drawn, undrawn, daysPastDue, conductScore, status |
 | `MARKET_DATA` | `MarketDataPoint` | instrument, asOf, value, unit |
+| `CORE_BANKING` | `AccountConduct` (D2) | counterpartyRef, accountRef, facilityRef, currency, periodStart / periodEnd / periodLabel, metrics[] { code (a governed `ACCOUNT_CONDUCT_METRIC`), value \| codeValue, unit } |
+| `INTERNAL_RATING_SYSTEM` | `ExternalGrade` (D1) | systemCode, applicationReference, requestId, externalRef, systemGrade (verbatim), mappedGrade (authored equivalence, null = UNMAPPED), pd / lgd (when the system publishes them), rationale, approvalStatus / approvedBy (the system's own), ratedAt, modelVersion |
+| hub domains (D3) | `ExternalData.Landing` | domain, status (FOUND / NO_RECORD), providerReference, asOf, data (the domain's canonical fields, values verbatim, money with its currency), summary, warnings — plus `HubProvenance` {provider, licence, fetchedAt, evidenceSha256, evidence document, callUid}. Sources `ACCOUNT_AGGREGATOR` and `LITIGATION_REGISTRY` are new; see §2d |
+| `AUTOSCORING` | `PdCalibration` | modelCode, revisionId, revision, revisionHash, calibrationHash, status (published), superseded / supersededBy / latestCalibrationHash, publishesPd, grades[] { grade, pd, minScore }, entityTypes, createdBy, publishedBy |
 
 Each carries a `Provenance`. These are the **expected data structures** source data is
 mapped onto; raw vendor payloads are mapped to them by a `Connector`.
@@ -92,10 +96,279 @@ returns `duplicate=true` and creates no new hits. This is the real ingestion pat
 `daysPastDue`/`status`, performing **round-trip reconciliation** against the booked EAD — a
 drawn-vs-EAD divergence is surfaced as a warning. Idempotent on the key.
 
+### 2b. Core-banking ACCOUNT CONDUCT → obligor conduct (`portfolio-service`, roadmap D2)
+
+The same core-banking adapter, extended from the facility position to the account's conduct. One delivery is one
+account of one obligor for one period, its metrics keyed by a governed **`ACCOUNT_CONDUCT_METRIC`** code (Master Data;
+label, unit `PERCENT · DAYS · COUNT · AMOUNT · CODE`, period basis, aggregation; a CODE metric lists its allowed values).
+Fifteen are seeded: `UTILISATION_AVG`, `UTILISATION_PEAK`, `OVERDRAWAL_DAYS`, `OVERDRAWAL_MAX`, `CHEQUE_RETURNS_COUNT`,
+`CHEQUE_RETURNS_VALUE`, `ECS_RETURNS_COUNT`, `ECS_RETURNS_VALUE`, `LC_DEVOLVEMENT_COUNT`, `LC_DEVOLVEMENT_VALUE`,
+`BG_INVOCATION_COUNT`, `BG_INVOCATION_VALUE`, `SMA_STATUS` (STANDARD · SMA-0 · SMA-1 · SMA-2 · NPA),
+`INTEREST_SERVICING_DELAY_DAYS`, `CREDIT_SUMMATIONS` (turnover routed through the account).
+
+`POST /portfolio/api/portfolio/conduct/ingest/core-banking` (X-Actor required: the delivering system's principal)
+
+```jsonc
+{
+  "source": "CORE_BANKING", "vendor": "Finacle", "idempotencyKey": "FIN-CONDUCT-CP-0001-CA01-2026-10",
+  "payloadVersion": "1.0",
+  "payload": {
+    "counterpartyRef": "CP-…", "accountRef": "CA-01", "facilityRef": "FAC-…", "currency": "INR",
+    "periodStart": "2026-10-01", "periodEnd": "2026-10-31", "periodLabel": "Oct 2026",
+    "metrics": { "UTILISATION_AVG": 97.0, "UTILISATION_PEAK": 104.5, "OVERDRAWAL_DAYS": 12,
+                 "CHEQUE_RETURNS_COUNT": 6, "SMA_STATUS": "SMA-1", "CREDIT_SUMMATIONS": 96000000 }
+  }
+}
+```
+
+- `AccountConductConnector` validates against the ACTIVE definitions, read **strictly** (config-service unreachable is a
+  502 and nothing is stored): a code with no definition is **400 `CONDUCT_METRIC_UNGOVERNED`** and nothing in the delivery
+  is stored; a value that cannot be read in its unit (non-numeric, negative, a fractional count, a CODE value off its list)
+  is 400. Warnings are surfaced, never swallowed: utilisation above 100 %, a period that does not fit the metric's basis,
+  an AMOUNT with no account currency.
+- Idempotent on `(CORE_BANKING, "ACCOUNT_CONDUCT/" + idempotencyKey)` — namespaced, so a conduct delivery and a position
+  delivery from the same core-banking system never claim each other's key.
+- A later delivery for the same account, period and metric **restates** the earlier value: both rows are kept, the earlier
+  one `RESTATED` with the key that restated it.
+- Nothing here touches the exposure, the rating or the pricing of record (`e2e_account_conduct` asserts it byte-identical).
+
+Reads and consumers:
+
+| Read / consumer | What it does |
+|---|---|
+| `GET /portfolio/api/portfolio/conduct/obligors/{counterpartyRef}` | every account and period's CURRENT values verbatim with the governed unit (currency on AMOUNT only); `latest` = each account's latest period; `stated:false` with the reason when nothing was delivered — never 0 |
+| `GET /portfolio/api/portfolio/conduct/metrics` | the governed definitions |
+| EWS agent (`POST /portfolio/api/portfolio/exposures/{ref}/ews/scan`) | every `EWS_TRIGGER` record naming a `conductMetric` is evaluated on each account's latest period (`thresholds {amber: ">=7", red: ">=30"}` with the operator read, or `codes {amber: [...], red: [...]}` for a CODE metric); the worst account per trigger raises one `CONDUCT_<metric>` signal (red HIGH, amber MEDIUM), source `CORE_BANKING`, its rationale quoting the value, account, period and delivery key. Seeded: `CONDUCT_OVERDRAWAL`, `CONDUCT_CHEQUE_RETURNS`, `CONDUCT_LC_DEVOLVEMENT`, `CONDUCT_SMA`. Flags only |
+| Credit memo (decision-service figures package) | `cps.account_conduct` replaces the AI CAM template's account-conduct section: each account's latest values quoted verbatim (cell = live read at endpoint + pointer), or "not stated" with the read's own reason |
+| Customer-360 | the Account conduct card |
+
+### 2c. The bank's own INTERNAL RATING SYSTEM → rating of record (`risk-service`, roadmap D1)
+
+A generic adapter contract for a bank's own rating system of record (an "ICON"-style corporate rating system). No real
+bank system is reachable from this repository; `scripts/internal_rating_stub.py` is a **contract stub** (127.0.0.1, an
+OS-assigned port) that `e2e_external_rating_adapter` drives.
+
+**Governed configuration (Master Data, maker-checker):**
+
+| Master | Key | Holds |
+|---|---|---|
+| `RATING_SYSTEM_OF_RECORD` | jurisdiction (`IN-RBI`, `AE-CBUAE`) | `mode`: `INTERNAL_OF_RECORD` (shipped) or `EXTERNAL_OF_RECORD`; `systemCode`. The **mode switch** — never a code branch. EXTERNAL needs a defined system with an authored equivalence (validated) |
+| `INTERNAL_RATING_SYSTEM` | system code (`BANK_IRS` seeded) | `endpoint` (blank = not connected), `requestPath`, `payloadVersion`, `timeoutMs`, `scale`, `gradeEquivalence` (system grade → master ladder; off-ladder refused), `publishesPd`, `overrideReasons`, `fallbackReasons`. The seeded scale `IRS1..IRS10` is **illustrative** |
+| `INTERNAL_RATING_FIELD_MAP` | system code | `fields[] {target, source, label, mandatory, requireTrue?}` — source paths into CPS's own records: `counterparty.*` (counterparty master), `application.*` (origination credit inputs, incl. `latestFinancials`, `ratios`, `spreadConfirmed`), `envelope.*` (facilities, collaterals, `totalCollateralCover`) |
+
+The endpoint's host must also be on the deployment's egress allow-list `helix.risk.internal-rating.allowed-hosts`
+(default `localhost,127.0.0.1`): the governed master names the endpoint, the deployment names the hosts — two keys.
+
+**Outbound — the rating request** (`POST /risk/api/risk/{ref}/external-rating/request`, X-Actor required, a person
+holding `external-rating-request`: RM / ANALYST / CREDIT_OFFICER). Refused **409 `RATING_REQUEST_INCOMPLETE`** (naming
+the missing labels; nothing logged) until every mandatory field resolves in CPS's records
+(`GET /risk/api/risk/{ref}/external-rating/readiness` lists each field, source, presence and value); 409
+`RATING_SYSTEM_NOT_CONNECTED` / `RATING_SYSTEM_ENDPOINT_NOT_ALLOWED` otherwise. CPS POSTs to `{endpoint}{requestPath}`:
+
+```jsonc
+// POST {endpoint}/ratings/requests          Content-Type: application/json   X-Request-Id: IRQ-<uuid>
+{
+  "contract": "helix.internal-rating.request/1",
+  "requestId": "IRQ-…", "systemCode": "BANK_IRS", "payloadVersion": "1.0", "sentAt": "2026-12-03T10:00:00Z",
+  "applicationReference": "HLX-…", "counterpartyRef": "CP-…", "jurisdiction": "IN-RBI", "fieldMapVersion": 1,
+  "inboundIngestPath": "/risk/api/risk/external-rating/ingest",
+  "data": {                                  // nested by each field's `target`; an absent optional field is omitted
+    "obligor":    { "cpsReference": "CP-…", "legalName": "…", "registrationNo": "…", "sector": "…", "segment": "…" },
+    "deal":       { "applicationReference": "HLX-…", "requestedAmount": 60000000, "currency": "INR", "tenorMonths": 48,
+                    "facilities": [ /* the envelope's facilities, verbatim */ ] },
+    "financials": { "spreadConfirmed": true, "revenue": 4.0e9, "ebitda": 9.5e8, "totalDebt": 1.3e9 },
+    "ratios":     { "netLeverage": 0.73, "dscr": 3.1 },
+    "collateral": { "totalCover": 60000000, "items": [ /* … */ ] }
+  }
+}
+```
+
+**The system's answer** (synchronous 200 body, or the inbound push below):
+
+```jsonc
+{ "requestId": "IRQ-…", "status": "RATED",               // RATED · PENDING (ACCEPTED) · INSUFFICIENT_DATA · REJECTED
+  "externalRef": "IRS-000123", "idempotencyKey": "BANK_IRS:IRS-000123",   // default systemCode:externalRef
+  "grade": "IRS6", "pd": 0.035, "lgd": null, "rationale": "…",
+  "approvalStatus": "APPROVED", "approvedBy": "irs.approver", "ratedAt": "2026-12-03T10:00:04Z",
+  "modelVersion": "IRS-CORP-2.1",
+  "missingFields": [ "…" ], "message": "…" }            // INSUFFICIENT_DATA / REJECTED only
+```
+
+A 5xx or no answer within `timeoutMs` is **502 `RATING_SYSTEM_UNAVAILABLE`**, recorded `SYSTEM_UNAVAILABLE`. Every
+request row keeps who sent it, when, the exact payload and its **sha256 over the bytes sent**, the response with its
+sha256 and HTTP status (`GET /risk/api/risk/{ref}/external-rating/requests`).
+
+**Inbound — the grade** (`POST /risk/api/risk/external-rating/ingest`, X-Actor = the system's principal): an
+`Envelope<RawExternalGrade>` with `source: INTERNAL_RATING_SYSTEM`; a PENDING request's later answer names its
+`requestId` (an id CPS never sent is 409 `UNKNOWN_RATING_REQUEST`). Both paths run one connector
+(`ExternalRatingConnector`) and `IngestionGuard` on `(INTERNAL_RATING_SYSTEM, idempotencyKey)`: a replay is a duplicate.
+The grade is kept **verbatim**; its master-ladder grade comes only from `gradeEquivalence` — an unmapped grade is stored
+`UNMAPPED` with a warning and is **never a rating of record**. PD: the system's own when `publishesPd`, else the PD of the
+`RATING_PD_MAP` active at ingestion; that pack's whole grade-to-PD map is **pinned on the row**. LGD / EAD: the system's
+LGD if supplied, else Helix's grade-independent LGD_MAP figure for the deal (pinned) and the requested amount.
+
+**Mode semantics.** The jurisdiction's mode decides the lane of record at READ time (`RatingOfRecordService`):
+
+- `INTERNAL_OF_RECORD` (shipped): Helix's own rating row is of record, exactly as before; the system's grade is a
+  reference view. Ingesting or requesting moves nothing.
+- `EXTERNAL_OF_RECORD`: `GET /risk/api/risk/{ref}`'s `rating` is the system's CURRENT mapped grade (flag `EXTERNAL`), or
+  an authorised override / fallback (`EXTERNAL_OVERRIDE` / `FALLBACK_INTERNAL`), in the same field names; Helix's row is
+  the challenger (`ratingOfRecord.other`). Capital, pricing, the optimiser and the concession flow compute on it when next
+  run (pricing `detail.ratingOfRecord` states it); routing routes on it (`routingBasis.ratingOfRecord`, the preview's
+  `ratingOfRecord`); a fallback adds a routing deviation. With no grade on record the summary's `rating` is null and
+  capital / pricing are 404 naming why. Confirmation = the system's own `approvalStatus: APPROVED` (an absent status is recorded `NOT_STATED` and is not confirmed — routing refuses it).
+- Switching back restores Helix's lane exactly (nothing was rewritten). The switch rewrites no stored figure.
+
+**Override / fallback** (maker-checker): `POST /risk/api/risk/{ref}/external-rating/authorisations`
+`{kind: OVERRIDE|FALLBACK, proposedGrade?, reasonCode, reason}` by a person holding `external-rating-propose`
+(ANALYST / CREDIT_OFFICER) — reason ≥ 15 characters, reason code from the system's `overrideReasons` /
+`fallbackReasons`, one pending at a time; OVERRIDE needs a mapped grade on record (PD remapped through its pinned map);
+FALLBACK needs Helix's rating confirmed and the system's grade absent or its last request failed. Then
+`POST /risk/api/risk/external-rating/authorisations/{id}/decision {approve, note}` by a DIFFERENT person holding
+`external-rating-authorise` (CREDIT_OFFICER / CREDIT_COMMITTEE / CRO) — the maker is 403. A newer mapped grade
+supersedes it. The flag shows on Risk Lab, the case view's rating section and the memo figures package
+(`rating.ofRecordFlag`, `rating.systemGrade`, `rating.authorisedBy`).
+
+**Grade migration:** `GET /risk/api/risk/external-ratings/migration[?counterpartyRef=]` — previous vs current external
+grade per obligor (notches on the master ladder, positive = downgrade, and on the system's own scale; NOT_COMPARABLE
+against an UNMAPPED grade).
+
+### 2d. The external data connector hub → counterparty / origination (roadmap D3)
+
+ONE hub calls every external data provider a bank licenses: counterparty-service `/api/external-data`. **No real
+provider is reachable or licensed from this repository.** `scripts/external_data_stub.py` is a multi-domain
+**contract stub** (127.0.0.1, an OS-assigned port; a "provider" is a path prefix on it with its own mode) that
+`e2e_connector_hub` and `e2e_report_intelligence` drive. The shipped registry records are placeholders (`STUB_<DOMAIN>`),
+**not approved and not connected**; nothing shipped can be called.
+
+| Domain | Data | Canonical source | Lands in | Any one identifier the request needs |
+|---|---|---|---|---|
+| `MCA` | company master (CIN, status, capital, filings, directors) and charges | `CORPORATE_REGISTRY` | counterparty | `cin` / `registrationNo` |
+| `CIBIL` | commercial bureau report (rank, score, facilities with DPD / classification) | `CREDIT_BUREAU` | counterparty | `pan` / `cin` |
+| `CRILC` | large-credit repository (exposures per lender, SMA status, wilful / non-cooperative) | `CREDIT_BUREAU` | counterparty | `pan` / `cin` |
+| `LITIGATION` | cases (court, role, status, amount claimed) | `LITIGATION_REGISTRY` (new) | counterparty | `legalName` |
+| `RATING` | external ratings (agency, instrument, rating, outlook, action) | `RATING_AGENCY` | counterparty | `legalName` |
+| `NEWS` | news / adverse media (headline, publisher, sentiment) | `NEWS_MEDIA` | counterparty | `legalName` |
+| `GSTN` | GST returns per period (GSTR-3B turnover, filed / due dates) | `GST_TAX` | **origination** | `gstin` |
+| `AA` | Account Aggregator bank statement (another bank's account, under consent) | `ACCOUNT_AGGREGATOR` (new) | **origination** | `consentHandle` |
+
+**Why GSTN and AA land in origination-service, not portfolio-service.** Both are underwriting inputs read against the
+borrower's financials at appraisal — GST turnover and the other bank's credits against the spread's revenue — and
+origination owns the spread, its provenance and the E2 triangulation that quotes both sides. portfolio-service keeps
+the bank's OWN account conduct (core banking, §2b); an AA statement is the borrower's account at another bank. The
+hub still makes the call (registry, approval, quota, egress, metering, evidence) and hands the answer to origination
+(`POST /counterparty/api/external-data/retrieve`, the person's X-Actor passed through), which maps it with the SAME
+shared connector (`helix-common` `FinancialDataConnectors`) and lands it through its own `IngestionGuard`.
+
+**Governed configuration (Master Data, maker-checker; `ExternalDataMasterValidator` at submit and at approval):**
+
+| Master | Key | Holds |
+|---|---|---|
+| `EXTERNAL_DATA_PROVIDER` | provider code | `providerName`, `domain`, `baseUrl` (blank = not connected), `host` (ONE exact name = the baseUrl's host), `path` (default `/v1/<domain>`), `licenceReference`, `licenceValidUntil?`, `coverage`, `quota {calls, period: DAY\|MONTH}`, `unitCost`, `currency`, `refreshDays` (the refresh policy), `approved` (stated true / false), `timeoutMs`, `contractVersion`. Approved needs an endpoint, a licence, coverage and an unexpired licence |
+| `EXTERNAL_DATA_ROUTING` | domain | `order: [providerCode…]` — the fallback order (each an active provider of that domain, no repeats) |
+| `LLM_EGRESS_ALLOWLIST` | host | the new `DATA` channel: a provider's host must ALSO be approved here (or on the boot list `helix.llm.egress.data-allowed-hosts` / `HELIX_DATA_EGRESS_ALLOWED_HOSTS`, loopback by default) — two keys |
+
+**Before any byte leaves** (`ExternalDataHub`): a named person holding `external-data-fetch` (X-Actor 400, a SYSTEM /
+SERVICE / AI principal 403); a subject identifier the domain needs (409 `EXTERNAL_DATA_SUBJECT_INCOMPLETE`); the
+registry read fresh and strictly (config-service unreachable = 502 `EXTERNAL_DATA_REGISTRY_UNAVAILABLE`). Each
+provider in the governed order is then refused — logged on the call log and audited (`EXTERNAL_DATA_PROVIDER_REFUSED`,
+`DATA_EGRESS_REFUSED` on `AiSafety/<host>`) — and the next one tried, when it is not listed, not approved, not
+connected, its licence has expired, its endpoint's host is not its approved host, or that host is not on the `DATA`
+egress channel. A chain refused throughout is 409 naming each refusal. **Quota**: metered calls this period ≥ quota +
+granted extra calls is 409 `EXTERNAL_DATA_QUOTA_EXHAUSTED` and the chain stops (never a silent switch to another
+provider); `POST /api/external-data/quota/overrides {providerCode, extraCalls, reason}` by a person holding
+`external-data-quota-override` (CREDIT_ADMIN / CREDIT_HEAD / CRO; reason ≥ 15 characters) grants extra calls for the
+provider's current period, audited HUMAN.
+
+**The request** (`POST {baseUrl}{path}`, `Content-Type: application/json`, `X-Request-Id`, no redirects followed, the
+provider's own timeout; the sha256 of the exact bytes is on the call log):
+
+```jsonc
+{ "contract": "helix.external-data.request/1", "requestId": "<uuid>", "domain": "MCA", "providerCode": "MCA_X",
+  "licenceReference": "LIC-…", "requestedAt": "2026-12-04T10:00:00Z",
+  "subject": { "cpsReference": "CP-…", "legalName": "…", "registrationNo": "…", "cin": "…", "pan": "…",
+               "gstin": "…", "consentHandle": "…", "country": "IN" } }       // only the identifiers CPS holds
+```
+
+**The answer** (200; anything else is not a record):
+
+```jsonc
+{ "contract": "helix.external-data.response/1", "domain": "MCA", "requestId": "<uuid>",
+  "status": "FOUND",                         // or NO_RECORD: a stated absence (e.g. no litigation) — a fact, not "not asked"
+  "providerReference": "MCA-…-v1",           // the provider's own record id: the idempotency key's last part
+  "asOf": "2026-12-01",
+  "data": { /* the domain's shape — see scripts/external_data_stub.py `sample()` for each */ } }
+```
+
+- A 5xx, a timeout, a refused connection or a 200 the domain's connector cannot use (not JSON, another contract, a
+  required field missing, a negative amount, an amount without its currency) is UNAVAILABLE / INVALID_RESPONSE and the
+  **next provider in the governed order** is tried (`EXTERNAL_DATA_FALLBACK_USED`). A 4xx is the provider refusing the
+  request: the chain stops (REJECTED_BY_PROVIDER). Every provider unavailable is SOURCE_UNAVAILABLE: the domain reads
+  **NOT_STATED** with the reason — never an empty list that reads as clean.
+- **Metering**: a call is metered when the provider answered 200; the call row keeps the unit cost and currency in
+  force then. `GET /api/external-data/usage` states cost per currency, and one total only as `SINGLE_CURRENCY` (two
+  currencies are `FX_UNAVAILABLE`, null, with a warning — never added).
+- **Evidence**: every 200 answer's exact bytes are stored in the DMS (`ExternalData` / the counterparty reference) BEFORE
+  they are read, so E1 scans them; a QUARANTINED answer is EVIDENCE_QUARANTINED and nothing of it lands.
+- **Landing**: one connector per domain on Envelope → Connector → IngestionGuard, idempotent on
+  `(source, XDATA/<domain>/<provider>/<providerReference>)` — a re-fetch of the same provider record is a DUPLICATE
+  (metered, not re-applied); a new record SUPERSEDES the current one (kept). Each record keeps provider, licence,
+  fetched-at / by, the evidence sha256 and stored document id, the call uid, the refresh policy it landed under, the
+  canonical data, a summary and the warnings (a provider fact that differs from the counterparty master is flagged,
+  never applied). Nothing writes the counterparty master or a figure of record.
+- **Freshness**: `GET /api/external-data/freshness?asOf=` — every current record (both services) FRESH within its
+  provider's `refreshDays`, STALE after. A fetch within the policy is SERVED_FROM_RECORD with no call (ask with `force`).
+
+Reads: `/api/external-data/providers` (each provider with its egress decision, what blocks a call and this period's
+usage), `/routing`, `/usage`, `/freshness`, `/calls`, `/records/{id}`, `/counterparties/{id}` (the panel: every
+domain STATED / NOT_STATED, both services), `/counterparties/{id}/history`; origination
+`/origination/api/external-data/counterparties/{ref}`, `/freshness`, `/records/{id}`. Screens: **Data connectors**
+(Administration) and the counterparty's **External data** tab.
+
+### Wired adapter: Auto-scoring PD calibration → config-service
+
+Auto-scoring (`modules/autoscoring`, :8093) is the bank's own rating-model workbench: it AUTHORS and
+versions a model's grade → PD calibration. config-service is the only place a calibration can become
+live, and only as a dual-signed RATING_PD_MAP. risk-service stays the only engine.
+
+- **Pull, server-to-server, read-only.** `POST /config/api/rulepacks/import/autoscoring`
+  `{modelCode, revisionId, gradeMap, jurisdiction, expectedRevisionHash?, effectiveFrom?, code?, rationale?}`
+  with a named `X-Actor`. config-service reads `GET /api/models/{code}/config/{id}/cps-calibration`
+  (RestClient, HTTP/1.1, connect 3 s / read 15 s, `helix.autoscoring.base-url`) with the importer's
+  X-Actor and no role header, so the module applies its default analyst role. The browser never posts a PD.
+- **Verified by re-fetching, never recomputed.** The package is read twice and both reads must describe
+  the same calibration (`AutoscoringCalibrationConnector.sameContent`); a different answer is a 502. The
+  importer's `expectedRevisionHash` must match (409 otherwise).
+- **Source-side refusals (409).** Not published, superseded (saying whether the PDs actually moved), a
+  scale without PDs (an SME model; `publishes_pd` false is served truthfully and refused here), a PD
+  outside (0, 1], an empty scale. A malformed package is a 502.
+- **The grade map is the human's.** An explicit, total CPS-grade → source-grade map, many-to-one allowed
+  (CCC/CC/C → CORP_V1 `C`) and disclosed; equal names are never an implicit mapping. The derived pack
+  must pass `PdCalibrationValidator` (400).
+- **Idempotent** on `model:revisionId:revisionHash@jurisdiction/base-vHEAD/map-<sha8>` through
+  `IngestionGuard` (`ingestion_records`, unique on source + key). An exact replay returns the existing
+  draft (`duplicate=true`, no write, no audit); a corrected map is a new draft; the stale guard lets only
+  one activate.
+- **Draft-only landing.** An INACTIVE, UNSIGNED RATING_PD_MAP draft whose payload keeps the flat
+  grade → PD shape and adds `calibration {source:'AUTOSCORING', modelCode, revisionId, revision,
+  revisionHash, calibrationHash, gradeMap, sourceGrades, entityTypes, importedBy, importedAt,
+  upstreamAuthors:[created_by, published_by], idempotencyKey}`. The response carries the structured diff
+  vs the active pack, the warnings (jurisdiction-wide reach, collapsed grades, unused source grades) and
+  the canonical `Ingestion.Result`.
+- **Sign-off re-verifies the source.** Every sign-off of an inactive imported pack re-fetches the
+  revision (outside the transaction) and refuses 409 if it was superseded or its hash changed, 502 if the
+  module is unreachable. Identity, SoD and role refusals come first, so a role-less signer is 403 even
+  while the module is down.
+- **Offline fallback.** With the module down (or too old to serve the route) every import read answers
+  502 and names the hand path: a RATING_PD_MAP authored by hand on Rule Packs, which passes the same
+  validator and dual sign-off and is labelled `calibrationSource: HAND_AUTHORED` (with `moduleAvailable`)
+  on the trail. Nothing is written by a refused or failed import. Docker compose ships no module
+  container, so there the import is always the 502.
+- **Trail.** RULEPACK_DRAFTED / RULEPACK_PREVIEW_ACKNOWLEDGED / RULEPACK_SIGNOFF are HUMAN,
+  RULEPACK_ACTIVATED is SYSTEM. Nothing on this path is AI.
+
 ## Contract-only sources (schemas defined, adapters not yet wired)
 
-`CREDIT_BUREAU`, `CORPORATE_REGISTRY`, `GST_TAX` and `MARKET_DATA` have canonical schemas and
-the `Connector` contract in `helix-common`, ready to wire. A bureau adapter would enrich the
-counterparty; a registry adapter would populate identity + the declared UBO structure; market
-data would feed SA-CCR/CVA. None require core changes — each is a new `Connector` + a thin
-ingestion service following the two reference adapters above.
+`MARKET_DATA` has a canonical schema and the `Connector` contract in `helix-common`, ready to wire (it would feed
+SA-CCR / CVA). `CREDIT_BUREAU`, `CORPORATE_REGISTRY` and `GST_TAX` are now reached through the external data hub
+(§2d) against a contract stub; a real provider is the bank's to license, enter in the registry and approve.

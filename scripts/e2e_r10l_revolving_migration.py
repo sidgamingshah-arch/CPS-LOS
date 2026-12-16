@@ -165,8 +165,19 @@ try:
 
     c = sqlite3.connect(db)
     hist = list(c.execute("select version, success from flyway_schema_history order by installed_rank"))
-    check("Flyway baselined at V1 WITHOUT executing it and then applied V2",
-          hist == [("1", 1), ("2", 1)], str(hist))
+    # Asserted as a SHAPE, not as a fixed list. The properties that matter on the adopted
+    # deployment path are: V1 is stamped first (baseline-on-migrate, never executed -- executing
+    # it over live rows would be the disaster this harness exists to rule out), everything above
+    # V1 is applied, and every applied migration SUCCEEDED. Pinning the exact list made the
+    # harness fail the moment limit-service legitimately gained another migration above V2
+    # (V2.5), which is a change to the service, not a regression in the adopted-upgrade path --
+    # and a harness that cannot tell those apart stops being evidence about either.
+    versions = [v for v, _ in hist]
+    check("Flyway baselined at V1 WITHOUT executing it, then applied every migration above it",
+          len(hist) >= 2 and versions[0] == "1" and all(ok == 1 for _, ok in hist)
+          and "2" in versions
+          and versions == sorted(versions, key=lambda v: [int(p) for p in v.split(".")]),
+          str(hist))
 
     after = {r[0]: r for r in c.execute(
         "select id, reference, level, revolving, revolving_source, outstanding, cumulative_drawn,"

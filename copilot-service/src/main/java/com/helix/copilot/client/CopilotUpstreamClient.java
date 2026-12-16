@@ -136,6 +136,12 @@ public class CopilotUpstreamClient {
     public List<Map<String, Object>> countries() { return arrOrNull(limit, "/api/limits/countries"); }
     public List<Map<String, Object>> fiPending() { return arrOrNull(limit, "/api/limits/fi/transactions/pending"); }
     public List<Map<String, Object>> limitOverrides() { return arrOrNull(limit, "/api/limits/overrides"); }
+    /** A deal's limit nodes (each with its own {@code currency}); null when limit-service cannot be read. */
+    public List<Map<String, Object>> limitNodes(String ref) {
+        return arrOrNull(limit, "/api/limits/by-application?applicationRef={r}", ref);
+    }
+    /** An obligor's limit tree view — names the ledger's {@code baseCurrency} beside the balances it holds in it. */
+    public Map<String, Object> limitView(String cif) { return obj(limit, "/api/limits/view?cif={c}", cif); }
 
     // ---- case-management MIS (workflow-service) ----
     public Map<String, Object> tasksMis() { return obj(workflow, "/api/tasks/mis"); }

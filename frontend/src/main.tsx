@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
+import "./studio.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
@@ -15,6 +16,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
 // the PWA layer is progressive, so any registration failure is swallowed.
 if ((import.meta as any).env?.PROD && "serviceWorker" in navigator) {
   window.addEventListener("load", () => {
+    // ui-contract: allow optional-read — registering the progressive PWA layer is not a read; a failure changes nothing
     navigator.serviceWorker.register("/sw.js").catch(() => { /* PWA is optional — ignore */ });
   });
 }

@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -79,7 +80,7 @@ public class LimitClient {
             log.warn("limit-service unavailable for {} {}/{} ({})", action, cif, lineId, e.getMessage());
             return new UtilisationResponseDto(cif, false, List.of(
                     new ActionResultDto(lineId, action, false,
-                            "limit-service unavailable: " + e.getMessage(), 0, 0)));
+                            "limit-service unavailable: " + UpstreamErrors.reason(e), 0, 0)));
         }
     }
 
@@ -126,9 +127,104 @@ public class LimitClient {
         return setApplicationStatus(applicationRef, "freeze", reason, actor);
     }
 
-    /** Releases (unfreezes -> ACTIVE) every limit node for an application after CAD limit-release. NON-THROWING; see {@link #freezeApplication}. */
-    public AppStatusResultDto releaseApplication(String applicationRef, String reason, String actor) {
+    /**
+     * UNFREEZES every limit node for an application ({@code POST /by-application/{ref}/unfreeze}): FROZEN
+     * nodes go back to ACTIVE, or to SANCTIONED when they still await their release. It is NOT a release —
+     * a SANCTIONED node is never moved by it (see {@link #releaseSanctioned}). CAD limit release calls it
+     * explicitly, after the release, to keep the long-standing "a CAD limit release lifts a freeze"
+     * behaviour. NON-THROWING; see {@link #freezeApplication}.
+     */
+    public AppStatusResultDto unfreezeApplication(String applicationRef, String reason, String actor) {
         return setApplicationStatus(applicationRef, "unfreeze", reason, actor);
+    }
+
+    /**
+     * limit-service could not be reached, or answered 5xx: an OUTAGE, not a refusal. The CAD caller treats
+     * it as before (the CAD release stands, LIMIT_RELEASE_SKIPPED, a retry notification) — unlike a 4xx
+     * refusal, which {@link #releaseSanctioned} raises as an {@link com.helix.common.web.ApiException}.
+     */
+    public static final class LimitServiceUnavailable extends RuntimeException {
+        public LimitServiceUnavailable(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * One node's release record as {@code GET /by-application/{ref}/release-status} reports it (nullable:
+     * a tree built ACTIVE carries no release columns).
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ReleaseNodeDto(String reference, Integer level, String status, Boolean releaseRequired,
+                                 String releasedBy, String releasedAt) {
+    }
+
+    /** The release posture of a deal's limit tree ({@code GET /by-application/{ref}/release-status}). */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ReleaseStatusDto(String applicationRef, int totalNodes, long releaseRequiredNodes,
+                                   long awaitingRelease, boolean released, Map<String, Long> byStatus,
+                                   List<String> releasedBy, String releasedAt, List<ReleaseNodeDto> nodes) {
+    }
+
+    /**
+     * Reads the deal's release posture. Read-only, so any failure (unreachable, 5xx, unreadable body) is
+     * {@link LimitServiceUnavailable}: an empty tree is a 200 with {@code totalNodes == 0}, never a 404.
+     */
+    public ReleaseStatusDto releaseStatus(String applicationRef) {
+        ReleaseStatusDto out;
+        try {
+            out = client.get()
+                    .uri(u -> u.path("/api/limits/by-application/{ref}/release-status").build(applicationRef))
+                    .retrieve()
+                    .body(ReleaseStatusDto.class);
+        } catch (Exception e) {
+            log.warn("limit-service release-status unavailable for {} ({})", applicationRef, e.getMessage());
+            throw new LimitServiceUnavailable(UpstreamErrors.reason("limit-service", e));
+        }
+        if (out == null) {
+            throw new LimitServiceUnavailable("limit-service returned no release status for " + applicationRef);
+        }
+        return out;
+    }
+
+    /**
+     * THE RELEASE ({@code POST /by-application/{ref}/release}): moves every SANCTIONED node of the deal to
+     * ACTIVE, as {@code actor} — limit-service re-checks its own authority (a named human, not a system
+     * principal, holding a release role, never an AI_AGENT holder) and the sanction of record.
+     *
+     * <p>THROWS on a refusal: a 4xx is raised as an {@link com.helix.common.web.ApiException} with the SAME
+     * status (403 stays a {@code forbiddenAutonomy}) and limit-service's own reason, so the CAD caller never
+     * records a release limit-service refused. An outage (unreachable / 5xx) is
+     * {@link LimitServiceUnavailable}.</p>
+     */
+    public AppStatusResultDto releaseSanctioned(String applicationRef, String reason, String actor) {
+        AppStatusResultDto out;
+        try {
+            out = client.post()
+                    .uri(u -> u.path("/api/limits/by-application/{ref}/release").build(applicationRef))
+                    .header("X-Actor", actor)
+                    .body(Map.of("reason", reason == null ? "" : reason))
+                    .retrieve()
+                    .body(AppStatusResultDto.class);
+        } catch (org.springframework.web.client.RestClientResponseException r) {
+            int code = r.getStatusCode().value();
+            if (code >= 400 && code < 500) {
+                String msg = "limit-service refused to release the limits of " + applicationRef + ": "
+                        + UpstreamErrors.refusal("limit-service", r).text();
+                if (code == 403) throw com.helix.common.web.ApiException.forbiddenAutonomy(msg);
+                org.springframework.http.HttpStatus st = org.springframework.http.HttpStatus.resolve(code);
+                throw new com.helix.common.web.ApiException(
+                        st == null ? org.springframework.http.HttpStatus.CONFLICT : st, msg);
+            }
+            log.warn("limit-service answered {} to the release of {}", code, applicationRef);
+            throw new LimitServiceUnavailable(UpstreamErrors.reason("limit-service", r));
+        } catch (Exception e) {
+            log.warn("limit-service unavailable for the release of {} ({})", applicationRef, e.getMessage());
+            throw new LimitServiceUnavailable(UpstreamErrors.reason("limit-service", e));
+        }
+        if (out == null) {
+            throw new LimitServiceUnavailable("limit-service returned no release result for " + applicationRef);
+        }
+        return out;
     }
 
     private AppStatusResultDto setApplicationStatus(String applicationRef, String op, String reason, String actor) {
@@ -166,7 +262,7 @@ public class LimitClient {
                     .retrieve().toBodilessEntity();
         } catch (Exception e) {
             throw com.helix.common.web.ApiException.conflict(
-                    "limit-service could not re-sync facility " + facilityRef + ": " + e.getMessage());
+                    "limit-service could not re-sync facility " + facilityRef + ": " + UpstreamErrors.reason(e));
         }
     }
 
@@ -176,6 +272,27 @@ public class LimitClient {
 
     /** A single FX quote derived from limit-service's rate table (base = INR). */
     public record FxQuote(String from, String to, double rate, double convertedAmount) { }
+
+    /**
+     * The base currency of limit-service's rate table — the platform's FX base. Used by DoA routing
+     * only as the LAST default for the currency a DOA_MATRIX's thresholds are denominated in (after the
+     * pack's own {@code currency} key and the configured jurisdiction default). An unreadable table is a
+     * 409: routing cannot say what currency its thresholds are in, so it does not route.
+     */
+    public String fxBase() {
+        FxView fx;
+        try {
+            fx = client.get().uri("/api/limits/eod/fx").retrieve().body(FxView.class);
+        } catch (Exception e) {
+            log.warn("limit-service /eod/fx unavailable ({}); FX base unknown", e.getMessage());
+            throw com.helix.common.web.ApiException.conflict(
+                    "FX rates unavailable from limit-service; the FX base currency cannot be read");
+        }
+        if (fx == null || fx.base() == null || fx.base().isBlank()) {
+            throw com.helix.common.web.ApiException.conflict("limit-service's FX table names no base currency");
+        }
+        return fx.base().trim().toUpperCase(java.util.Locale.ROOT);
+    }
 
     /**
      * Cross-currency conversion for the disbursement path. limit-service's FxService

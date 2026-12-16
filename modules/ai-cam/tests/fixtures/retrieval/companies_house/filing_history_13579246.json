@@ -1,0 +1,44 @@
+{
+  "items": [
+    {
+      "category": "accounts",
+      "date": "2026-07-30",
+      "description": "accounts-with-accounts-type-micro-entity",
+      "description_values": {
+        "made_up_date": "2025-10-31"
+      },
+      "links": {
+        "self": "/company/04821937/filing-history/MzU1NTU1NTU1NWFkaXF6a2N4",
+        "document_metadata": "https://frontend-doc-api.company-information.service.gov.uk/document/Mi1Cr2En3Ti4Ty5Ac6Co7Un8Ts9Aa0Bb1Cc2Dd3Ee4Ff"
+      },
+      "pages": 3,
+      "paper_filed": false,
+      "transaction_id": "MzU1NTU1NTU1NWFkaXF6a2N4",
+      "type": "AA",
+      "barcode": "XCMZU1NT",
+      "action_date": "2025-10-31"
+    },
+    {
+      "category": "accounts",
+      "date": "2025-07-28",
+      "description": "accounts-with-accounts-type-dormant",
+      "description_values": {
+        "made_up_date": "2024-10-31"
+      },
+      "links": {
+        "self": "/company/04821937/filing-history/MzQ0NDQ0NDQ0NGFkaXF6a2N4",
+        "document_metadata": "https://frontend-doc-api.company-information.service.gov.uk/document/Do1Rm2An3Tt4Aa5Bb6Cc7Dd8Ee9Ff0Gg1Hh2Ii3Jj4Kk"
+      },
+      "pages": 2,
+      "paper_filed": false,
+      "transaction_id": "MzQ0NDQ0NDQ0NGFkaXF6a2N4",
+      "type": "AA",
+      "barcode": "XCMZQ0ND",
+      "action_date": "2024-10-31"
+    }
+  ],
+  "items_per_page": 100,
+  "start_index": 0,
+  "total_count": 2,
+  "filing_history_status": "filing-history-available"
+}

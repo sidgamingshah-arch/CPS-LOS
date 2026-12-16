@@ -24,7 +24,8 @@ import java.util.Map;
  */
 @Entity
 @Table(name = "rule_packs", indexes = {
-        @Index(name = "idx_rulepack_lookup", columnList = "jurisdiction,type,active")
+        @Index(name = "idx_rulepack_lookup", columnList = "jurisdiction,type,active"),
+        @Index(name = "idx_rulepack_code_version", columnList = "code,version")
 })
 @Getter
 @Setter
@@ -74,8 +75,42 @@ public class RulePack {
     @Column(updatable = false)
     private Instant createdAt;
 
+    // ---- stale guard + impact-preview evidence (config V2, REVIEW-ASSESSMENT (f)/(i)#13) ----
+
+    /**
+     * The line's head when this version was drafted: the highest ACTIVE version of the same
+     * (jurisdiction, type). {@code 0} = the line had no active pack. {@code null} = drafted before
+     * config V2 (not recorded), so the activating sign-off falls back to version order and
+     * activation time. The ACTIVATING sign-off is refused 409 when the head has moved since — the
+     * guard against last-signer-wins silently reverting a newer version.
+     */
+    @Column(name = "based_on_version")
+    private Integer basedOnVersion;
+
+    /** Who recorded viewing risk-service's Calibration Impact Preview for this version (null = nobody). */
+    @Column(name = "preview_ack_by", length = 120)
+    private String previewAckBy;
+
+    /** When that acknowledgement was recorded. */
+    @Column(name = "preview_ack_at")
+    private Instant previewAckAt;
+
+    /** sha256 (hex) of the preview body the acknowledger saw. */
+    @Column(name = "preview_sha256", length = 64)
+    private String previewSha256;
+
     /** A pack is governance-approved only when both control functions have signed. */
     public boolean isFullySignedOff() {
         return policySignedOffBy != null && modelRiskSignedOffBy != null;
+    }
+
+    /**
+     * True when this version came through the Auto-scoring calibration import (its payload carries
+     * a {@code calibration} object whose source is AUTOSCORING). Hand-authored packs carry none —
+     * the create path refuses a hand-made {@code calibration} key, so it cannot be forged.
+     */
+    public boolean isImported() {
+        return payload != null && payload.get("calibration") instanceof Map<?, ?> c
+                && "AUTOSCORING".equals(String.valueOf(c.get("source")));
     }
 }

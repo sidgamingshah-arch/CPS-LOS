@@ -101,7 +101,7 @@ public class RatingModifierService {
     public RatingModifier propose(String reference, ProposeRequest req, String actor) {
         String kind = req.kind() == null ? "" : req.kind().trim().toUpperCase(Locale.ROOT);
         if (!RatingModifier.KINDS.contains(kind)) {
-            throw ApiException.badRequest("kind must be one of " + RatingModifier.KINDS);
+            throw ApiException.badRequest("kind must be one of " + String.join(", ", RatingModifier.KINDS));
         }
         Rating rating = currentRating(reference);
         CreditInputsDto in = origination.creditInputs(reference);
@@ -170,9 +170,13 @@ public class RatingModifierService {
 
     // ------------------------------------------------------------------ confirm (the only mover)
 
-    /** Confirms a proposed modifier: the ONLY transition that moves the grade of record. */
+    /**
+     * Confirms a proposed modifier: the ONLY transition that moves the grade of record. PD is remapped
+     * through the rating's PINNED RATING_PD_MAP ({@code pinned}, read by the controller before this
+     * transaction opened), never the pack active now (owner decision 16).
+     */
     @Transactional
-    public RatingModifier confirm(Long id, String note, String actor) {
+    public RatingModifier confirm(Long id, String note, String actor, PinnedPdPackResolver.Prefetched pinned) {
         RatingModifier m = modifier(id);
         requireProposed(m, "confirmed");
         if (m.getProposedBy() != null && m.getProposedBy().equalsIgnoreCase(actor)) {
@@ -217,7 +221,8 @@ public class RatingModifierService {
         Rating moved = risk.applyGradeOfRecordMovement(rating, m.getGradeAfter(), jurisdiction, actor,
                 m.getReasonCode() == null ? m.getKind() : m.getReasonCode(), note,
                 "%s modifier confirmed: %s -> %s (%+d notch)".formatted(
-                        m.getKind(), m.getGradeBefore(), m.getGradeAfter(), m.getNotchAdjustment()));
+                        m.getKind(), m.getGradeBefore(), m.getGradeAfter(), m.getNotchAdjustment()),
+                pinned);
         if (!modelGradeBefore.equals(moved.getModelGrade())) {
             // Unreachable by construction; kept as a loud tripwire on the platform's core invariant.
             throw new IllegalStateException("A rating modifier moved modelGrade — invariant violated");
@@ -246,6 +251,11 @@ public class RatingModifierService {
         detail.put("policy", saved.getPolicyRecordKey() + " v" + saved.getPolicyVersion());
         detail.put("proposedBy", saved.getProposedBy());
         detail.put("confirmationGateReopened", !moved.isConfirmed());
+        // The calibration the PD was remapped through (the rating's PINNED pack) and why that one.
+        // applyGradeOfRecordMovement verified `pinned` against this very row, so it is non-empty here.
+        detail.put("pdRemapPack", pinned.label());
+        detail.put("pdRemapBasis", pinned.basis());
+        detail.put("pdGradeServedByPack", PdCalibrationInspector.servesGrade(pinned.pack(), saved.getGradeAfter()));
         audit.human(actor, EVT_CONFIRMED, "Application", saved.getApplicationReference(),
                 ("%s modifier CONFIRMED by %s (proposed by %s): grade of record %s -> %s (%+d notch), "
                         + "PD %.4f -> %.4f; model grade %s unchanged").formatted(

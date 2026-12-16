@@ -172,11 +172,27 @@ public class PrintService {
 
     // ------------------------------------------------------------- HTML assembly (unchanged output)
 
-    /** Assemble the print-optimised standalone HTML for a generated document (byte-identical). */
+    /**
+     * Assemble the print-optimised standalone HTML for a generated document.
+     *
+     * <h2>Attribution</h2>
+     * <p>The governance chips and the flow line follow {@link GeneratedDocument#isModelAuthored()}
+     * — whether a model actually wrote any clause text in this document — not {@code advisory},
+     * which is {@code true} on every generated document and so carried no information about model
+     * involvement at all. Document generation calls no model; only an {@code addClause} polish that
+     * really ran can put model prose in the body. A PDF is the most durable artefact the platform
+     * emits, so an "AI-DRAFTED" chip on a deterministically-assembled template is a false claim that
+     * outlives every screen it was copied from.</p>
+     */
     private String documentHtml(GeneratedDocument d, boolean confirmed) {
+        boolean modelAuthored = d.isModelAuthored();
         StringBuilder gov = new StringBuilder();
-        if (d.isAdvisory() && !confirmed) {
-            gov.append(chip("ai", "AI-DRAFTED &middot; ADVISORY"));
+        if (!confirmed) {
+            gov.append(modelAuthored
+                    ? chip("ai", "AI-POLISHED CLAUSE TEXT &middot; ADVISORY")
+                    : chip("det", "TEMPLATE-ASSEMBLED &middot; NO MODEL CALL &middot; ADVISORY"));
+        } else if (modelAuthored) {
+            gov.append(chip("ai", "AI-POLISHED CLAUSE TEXT &middot; ADVISORY"));
         }
         if (confirmed) {
             gov.append(chip("human", "HUMAN-CONFIRMED"));
@@ -196,16 +212,30 @@ public class PrintService {
                     + "named human confirms it (maker &ne; checker) via Document Generation.</div>");
         }
 
+        String assembler = modelAuthored
+                ? "AI POLISHES CLAUSE TEXT"
+                : "TEMPLATE ASSEMBLES (no model call)";
         String flow = confirmed
-                ? "AI ASSEMBLES &rarr; HUMAN CONFIRMS &rarr; RENDERED (figures unchanged)"
-                : "AI ASSEMBLES &rarr; awaiting HUMAN CONFIRM";
+                ? assembler + " &rarr; HUMAN CONFIRMS &rarr; RENDERED (figures unchanged)"
+                : assembler + " &rarr; awaiting HUMAN CONFIRM";
 
         return standalone(d.getTitle(), gov.toString(), meta.toString(), flow, d.getHtml());
     }
 
-    /** Assemble the print-optimised standalone HTML for a credit proposal (byte-identical). */
+    /**
+     * Assemble the print-optimised standalone HTML for a credit proposal.
+     *
+     * <h2>Attribution</h2>
+     * <p>The AI chip follows {@link CreditProposal#isLlmDrafted()} — the observation the generating
+     * run recorded on the row (its executive narrative or one of the qualitative section builders
+     * actually got prose from a model), the same flag its {@code CREDIT_PROPOSAL_GENERATED} stamp
+     * follows. On the shipped provider=none default every section is rendered by deterministic Java,
+     * so the rendering says so instead of printing "AI-ASSEMBLED" onto a PDF a client keeps.</p>
+     */
     private String proposalHtml(String reference, CreditProposal p, String title) {
-        String gov = chip("ai", "AI-ASSEMBLED &middot; GROUNDED")
+        String gov = (p.isLlmDrafted()
+                        ? chip("ai", "AI-DRAFTED NARRATIVE &middot; GROUNDED")
+                        : chip("det", "DETERMINISTICALLY ASSEMBLED &middot; NO MODEL CALL"))
                 + chip("human", "HUMAN SIGNS")
                 + chip("det", "DETERMINISTIC FIGURES &middot; QUOTED VERBATIM");
 
@@ -219,7 +249,10 @@ public class PrintService {
                 + "authority signs the proposal — AI cannot approve.</div>");
 
         return standalone(title, gov, meta.toString(),
-                "AI ASSEMBLES (grounded) &rarr; HUMAN SIGNS &rarr; RENDERED (figures unchanged)", p.getHtml());
+                (p.isLlmDrafted()
+                        ? "AI DRAFTS NARRATIVE (grounded)"
+                        : "ENGINE ASSEMBLES (grounded, no model call)")
+                        + " &rarr; HUMAN SIGNS &rarr; RENDERED (figures unchanged)", p.getHtml());
     }
 
     /**
@@ -229,15 +262,24 @@ public class PrintService {
      */
     private String standalone(String title, String govChips, String metaRows, String flow, String bodyHtml) {
         String safeTitle = escape(stripTags(title));
+        // DEFENCE IN DEPTH. The frontend opens this page as a blob URL, which runs in the APP's origin (a blob
+        // inherits its creator's origin; noopener does not change that), so a script injected into the body
+        // could read the signed-in user's token. The generators escape every value they weave in; this policy
+        // means that even an unescaped value cannot run: only this page's own nonce'd script executes, no
+        // inline handler, no external fetch. It is the FIRST element of <head>, before any artifact content.
+        String nonce = newNonce();
         return "<!DOCTYPE html>\n"
-                + "<html lang=\"en\"><head><meta charset=\"utf-8\"/>"
+                + "<html lang=\"en\"><head>"
+                + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline';"
+                + " img-src data:; script-src 'nonce-" + nonce + "'; base-uri 'none'; form-action 'none'\"/>"
+                + "<meta charset=\"utf-8\"/>"
                 + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>"
                 + "<title>" + safeTitle + " — Helix</title>"
                 + "<style>" + PRINT_CSS + "</style></head><body>"
                 + "<div class=\"toolbar no-print\">"
                 + "<span class=\"tbnote\">Print-optimised rendering. Use “Print / Save as PDF” and choose "
                 + "“Save as PDF” as the destination.</span>"
-                + "<button type=\"button\" onclick=\"window.print()\">Print / Save as PDF</button>"
+                + "<button type=\"button\" id=\"helix-print\">Print / Save as PDF</button>"
                 + "</div>"
                 + "<div class=\"page\">"
                 + "<header class=\"letterhead\">"
@@ -255,7 +297,8 @@ public class PrintService {
                 + " &middot; Helix &middot; a faithful rendering of an already-generated artifact — "
                 + "no figure recomputed, no authoritative value changed.</footer>"
                 + "</div>"
-                + "<script>setTimeout(function(){try{window.print();}catch(e){}},350);</script>"
+                + "<script nonce=\"" + nonce + "\">document.getElementById('helix-print').addEventListener('click',"
+                + "function(){window.print();});setTimeout(function(){try{window.print();}catch(e){}},350);</script>"
                 + "</body></html>";
     }
 
@@ -314,6 +357,15 @@ public class PrintService {
             + ".page{max-width:none;margin:0;padding:0;box-shadow:none}}";
 
     // ------------------------------------------------------------- small helpers
+
+    private static final java.security.SecureRandom NONCES = new java.security.SecureRandom();
+
+    /** A fresh CSP nonce per rendered page (128 bits, base64url). */
+    private static String newNonce() {
+        byte[] b = new byte[16];
+        NONCES.nextBytes(b);
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+    }
 
     private void metaRow(StringBuilder sb, String label, String value) {
         if (value == null || value.isBlank()) return;

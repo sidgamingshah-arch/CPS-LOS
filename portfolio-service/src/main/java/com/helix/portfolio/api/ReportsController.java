@@ -3,6 +3,7 @@ package com.helix.portfolio.api;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.portfolio.reports.DatasetRegistry;
 import com.helix.portfolio.reports.DatasetSpec;
 import com.helix.portfolio.reports.FieldSpec;
@@ -186,7 +187,7 @@ public class ReportsController {
             if (!resultColumns.contains(s.by())) {
                 throw ApiException.badRequest("Cannot sort by '" + s.by()
                         + "' — sort must name a RESULT column (a dimension or a measure alias): "
-                        + resultColumns);
+                        + HumanText.list(resultColumns));
             }
         }
         if (def.limit() != null && def.limit() < 0) {

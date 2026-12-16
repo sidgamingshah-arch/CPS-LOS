@@ -60,7 +60,7 @@ public class PricingOptimiser {
         // upstream call allowed before the gate; nothing else runs when disabled.
         CreditInputsDto in = origination.creditInputs(reference);
         governance.enforce(com.helix.common.governance.AiCapability.PRICING_OPTIMISER, in.jurisdiction());
-        Rating rating = risk.latestRating(reference);
+        Rating rating = risk.figuresOfRecord(reference);
         CapitalResult capital = risk.latestCapital(reference);
         RulePackDto pack = config.activePack(in.jurisdiction(), "PRICING");
 
@@ -130,7 +130,7 @@ public class PricingOptimiser {
         }
 
         OptimisationResult result = new OptimisationResult(reference, baseline.rate(), baseline.raroc(),
-                target, hurdle, recommended.meetsTarget(), recommended, scenarios, true);
+                target, hurdle, recommended.meetsTarget(), recommended, scenarios, true, llmDrafted);
 
         Map<String, Object> detail;
         if (llmDrafted) {
@@ -145,7 +145,12 @@ public class PricingOptimiser {
             detail = Map.of("target", target, "achievable", recommended.meetsTarget(),
                     "recommendedScenario", recommended.name(), "advisory", true);
         }
-        audit.ai("pricing-optimiser", "PRICING_OPTIMISED", "Application", reference,
+        // ATTRIBUTION: two-branch. The goal-seek itself — every rate, fee, LGD and RAROC in every
+        // scenario, and the choice of recommended scenario — is deterministic arithmetic; a
+        // configured model only drafts the recommendation narrative. `llmDrafted` is this run's own
+        // observation (rec != null, read after the call), so on the shipped `provider: none`
+        // default this stamps SYSTEM/engine rather than manufacturing an AI pricing act.
+        audit.advisory(llmDrafted, "pricing-optimiser", "PRICING_OPTIMISED", "Application", reference,
                 "Goal-seek target RAROC %.1f%% → %s (%s) (advisory)".formatted(
                         target * 100,
                         recommended.meetsTarget() ? "achievable" : "shortfall",

@@ -1,6 +1,6 @@
 name: Refresh prebuilt jars
 
-# Rebuilds the 9 service jars whenever backend code changes and republishes them
+# Rebuilds the 10 service jars whenever backend code changes and republishes them
 # as assets on the rolling `prebuilt-latest` GitHub Release. No git history bloat;
 # stable download URLs at /releases/download/prebuilt-latest/<service>-service.jar.
 
@@ -18,8 +18,10 @@ on:
       - '.github/workflows/refresh-artifacts.yml'
   workflow_dispatch: {}
 
+# Least privilege (review SEC-06, 2026-12-13): read-only by default; only the publish job, which
+# runs no build step and no repository code, may write the release.
 permissions:
-  contents: write
+  contents: read
 
 # Serialise so two runs never race on the same release tag.
 concurrency:
@@ -27,7 +29,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-publish:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
@@ -43,16 +45,37 @@ jobs:
       - name: Build all service jars
         run: |
           chmod +x ./mvnw
-          ./mvnw -B -DskipTests package
+          ./mvnw -B package
+          python3 scripts/check_migration_parity.py
 
       - name: Stage jars for release
         run: |
           set -euo pipefail
           mkdir -p staging
-          for s in config counterparty origination risk decision portfolio copilot limit gateway; do
+          for s in config counterparty origination risk decision portfolio copilot limit workflow gateway; do
             cp "${s}-service/target/${s}-service.jar" "staging/${s}-service.jar"
           done
           ls -lh staging/
+
+      - name: Hand the jars to the publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: service-jars
+          path: staging/*-service.jar
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the built jars
+        uses: actions/download-artifact@v4
+        with:
+          name: service-jars
+          path: staging
 
       - name: Publish to `prebuilt-latest` release
         uses: softprops/action-gh-release@v2
@@ -67,13 +90,13 @@ jobs:
           files: staging/*-service.jar
           fail_on_unmatched_files: true
           body: |
-            Prebuilt service jars for all 9 modules. Targets Java 25 bytecode
+            Prebuilt service jars for all 10 modules. Targets Java 25 bytecode
             (`--release 25`); boots on Java 25+ (Spring Boot 3.5.16 formally
             supports Java 25).
 
             Source snapshot: `${{ github.ref_name }}@${{ github.sha }}`.
 
-            Fetch all 9 from a checkout:
+            Fetch all 10 from a checkout:
 
             ```bash
             bash scripts/fetch-prebuilt.sh           # Linux / Mac

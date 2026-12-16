@@ -78,6 +78,28 @@ public class Annexure {
     @Column(length = 16000)
     private Map<String, Object> sections;
 
+    /**
+     * Who wrote each section's CURRENT content, keyed like {@link #sections}:
+     * {@code {source: AUTHOR|AI, llmDrafted, by, at}} plus {@code model} on an AI entry. Persisted
+     * per section so the screen states provenance from the record rather than from what one browser
+     * session happened to observe.
+     * <ul>
+     *   <li><b>AUTHOR</b> — the author changed that section's content (an unchanged section re-posted
+     *       by a whole-form save is not an edit and keeps its existing entry).</li>
+     *   <li><b>AI</b> — a model returned the text for a section that was empty, at the governed LLM
+     *       boundary; an author edit over it later flips the entry to AUTHOR.</li>
+     *   <li><b>no entry</b> — NOT STATED: an untouched template section, a section cleared back to
+     *       empty, or any section of an annexure written before this column existed (V99.5 adds it
+     *       NULL — provenance not recorded — rather than inventing one).</li>
+     * </ul>
+     * Descriptive provenance only; the audit trail (ANNEXURE_EDITED / ANNEXURE_AI_DRAFTED) is
+     * unchanged and remains the record of each act.
+     */
+    @Lob
+    @Convert(converter = JsonAttributeConverters.MapConverter.class)
+    @Column(length = 8000)
+    private Map<String, Object> sectionProvenance;
+
     /** Version of the ANNEXURE_TYPE master pinned when this annexure was materialised. */
     @Column(nullable = false)
     private int typeVersion;

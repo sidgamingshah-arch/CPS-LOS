@@ -1,0 +1,95 @@
+== Migration over POPULATED rows: workflow-service V1.20 ==
+  NOTE  started 2026-11-23T03:55:17Z; tree 4c3b7d7; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-reg18
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  workflow-service.jar carries V1.20__lifecycle_evidence.sql byte-identical to the source tree
+  PASS  workflow-service.jar carries exactly the source tree's 4 migration(s)
+  NOTE  V1.20 = V1.20__lifecycle_evidence.sql; predecessor V1.10; head V1.20; sha256 4219f6a2dc1d1dc3; jar built 2026-11-23T03:43:40Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base workflow.db: Flyway head V1.10, 3 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V1.20 touches: added={'workflow_stage_states': ['lifecycle_role', 'completion_basis', 'attributed_to', 'attributed_to_kind', 'evidence_kind', 'evidence_ref', 'evidenced_at', 'rearmed_at', 'sla_basis'], 'workflow_instances': ['last_evidence_act', 'last_evidence_at']} updated={'workflow_stage_states': ['lifecycle_role']} created=[] indexes=[]
+  NOTE  scratch /tmp/helix-mig-workflow-service-1.20-17lnx5ne; private port 41869; every upstream (CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, DECISION_SERVICE_URL, ORIGINATION_SERVICE_URL, RISK_SERVICE_URL) -> 127.0.0.1:39459 (dead)
+  NOTE  rows in the touched table(s) at the base: {'workflow_instances': 31, 'workflow_stage_states': 426}
+  PASS  every table the migration touches is POPULATED in the copy
+
+== V2. Phase 1 — the floor: spring.flyway.target=1.10, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V1.10
+  PASS  nothing above V1.10 is applied (V1.20 has NOT run)
+  PASS  workflow_instances does not yet carry the column(s) V1.20 adds
+  PASS  workflow_stage_states does not yet carry the column(s) V1.20 adds
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=1.20: exactly V1.20 applies over the rows ==
+  PASS  the service STARTS with V1.20 applied over live rows
+  PASS  exactly V1.20 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  EVIDENCE  workflow_instances: rows_before=31 rows_after=31
+  EVIDENCE  workflow_instances: ids_before=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (31 ids)
+  EVIDENCE  workflow_instances: ids_after =[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (31 ids)
+  PASS  workflow_instances: same row count and the SAME ids (nothing lost, nothing added by the migration)
+  EVIDENCE  workflow_instances: 13 pre-existing column(s) compared over 31 row(s); digest before=0756aff7e27785ca86ddb6ec after=0756aff7e27785ca86ddb6ec
+  PASS  workflow_instances: every pre-existing column of every row is byte-identical (value and storage type), ids included
+  PASS  workflow_instances: the column ORDER of the pre-existing columns is unchanged (an ADD COLUMN appends)
+  PASS  workflow_instances.last_evidence_act exists after the migration
+  EVIDENCE  workflow_instances.last_evidence_act: declared `varchar(40)` -> type=varchar(40) notnull=0 default=None; on the 31 legacy row(s): NULL=31 non-NULL=0
+  PASS  workflow_instances.last_evidence_act: NULL on every legacy row — not recorded then, so not invented now
+  PASS  workflow_instances.last_evidence_at exists after the migration
+  EVIDENCE  workflow_instances.last_evidence_at: declared `timestamp` -> type=timestamp notnull=0 default=None; on the 31 legacy row(s): NULL=31 non-NULL=0
+  PASS  workflow_instances.last_evidence_at: NULL on every legacy row — not recorded then, so not invented now
+  EVIDENCE  workflow_stage_states: rows_before=426 rows_after=426
+  EVIDENCE  workflow_stage_states: ids_before=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (426 ids)
+  EVIDENCE  workflow_stage_states: ids_after =[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (426 ids)
+  PASS  workflow_stage_states: same row count and the SAME ids (nothing lost, nothing added by the migration)
+  EVIDENCE  workflow_stage_states: 26 pre-existing column(s) compared over 426 row(s); digest before=28d90a564e7eef48bd07e326 after=28d90a564e7eef48bd07e326
+  PASS  workflow_stage_states: every pre-existing column of every row is byte-identical (value and storage type), ids included
+  PASS  workflow_stage_states: the column ORDER of the pre-existing columns is unchanged (an ADD COLUMN appends)
+  PASS  workflow_stage_states.lifecycle_role exists after the migration
+  EVIDENCE  workflow_stage_states.lifecycle_role: declared `varchar(40)` -> type=varchar(40) notnull=0 default=None; on the 426 legacy row(s): NULL=0 non-NULL=426
+  NOTE  workflow_stage_states.lifecycle_role is also an UPDATE target: its legacy values are DERIVED (counted below)
+  PASS  workflow_stage_states.completion_basis exists after the migration
+  EVIDENCE  workflow_stage_states.completion_basis: declared `varchar(20)` -> type=varchar(20) notnull=0 default=None; on the 426 legacy row(s): NULL=426 non-NULL=0
+  PASS  workflow_stage_states.completion_basis: NULL on every legacy row — not recorded then, so not invented now
+  PASS  workflow_stage_states.attributed_to exists after the migration
+  EVIDENCE  workflow_stage_states.attributed_to: declared `varchar(80)` -> type=varchar(80) notnull=0 default=None; on the 426 legacy row(s): NULL=426 non-NULL=0
+  PASS  workflow_stage_states.attributed_to: NULL on every legacy row — not recorded then, so not invented now
+  PASS  workflow_stage_states.attributed_to_kind exists after the migration
+  EVIDENCE  workflow_stage_states.attributed_to_kind: declared `varchar(10)` -> type=varchar(10) notnull=0 default=None; on the 426 legacy row(s): NULL=426 non-NULL=0
+  PASS  workflow_stage_states.attributed_to_kind: NULL on every legacy row — not recorded then, so not invented now
+  PASS  workflow_stage_states.evidence_kind exists after the migration
+  EVIDENCE  workflow_stage_states.evidence_kind: declared `varchar(40)` -> type=varchar(40) notnull=0 default=None; on the 426 legacy row(s): NULL=426 non-NULL=0
+  PASS  workflow_stage_states.evidence_kind: NULL on every legacy row — not recorded then, so not invented now
+  PASS  workflow_stage_states.evidence_ref exists after the migration
+  EVIDENCE  workflow_stage_states.evidence_ref: declared `varchar(120)` -> type=varchar(120) notnull=0 default=None; on the 426 legacy row(s): NULL=426 non-NULL=0
+  PASS  workflow_stage_states.evidence_ref: NULL on every legacy row — not recorded then, so not invented now
+  PASS  workflow_stage_states.evidenced_at exists after the migration
+  EVIDENCE  workflow_stage_states.evidenced_at: declared `timestamp` -> type=timestamp notnull=0 default=None; on the 426 legacy row(s): NULL=426 non-NULL=0
+  PASS  workflow_stage_states.evidenced_at: NULL on every legacy row — not recorded then, so not invented now
+  PASS  workflow_stage_states.rearmed_at exists after the migration
+  EVIDENCE  workflow_stage_states.rearmed_at: declared `timestamp` -> type=timestamp notnull=0 default=None; on the 426 legacy row(s): NULL=426 non-NULL=0
+  PASS  workflow_stage_states.rearmed_at: NULL on every legacy row — not recorded then, so not invented now
+  PASS  workflow_stage_states.sla_basis exists after the migration
+  EVIDENCE  workflow_stage_states.sla_basis: declared `varchar(20)` -> type=varchar(20) notnull=0 default=None; on the 426 legacy row(s): NULL=426 non-NULL=0
+  PASS  workflow_stage_states.sla_basis: NULL on every legacy row — not recorded then, so not invented now
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 17 table(s) before, 17 after; 963 row(s) before, 963 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  EVIDENCE  indexes on workflow_instances: ['idx_wf_status', 'sqlite_autoindex_workflow_instances_1']
+  EVIDENCE  indexes on workflow_stage_states: ['idx_wf_stage_sla', 'idx_wf_stage_status']
+
+== V5. Phase 3 — the FULL jar (head V1.20) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V1.20 applied)
+  PASS  the history reaches V1.20 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 15/15 entities
+  NOTE  no API profile for workflow-service V1.20; the schema self-check is the entity-level read
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-reg18
+
+== Migration over populated rows — workflow-service V1.20: 47 passed, 0 failed ==

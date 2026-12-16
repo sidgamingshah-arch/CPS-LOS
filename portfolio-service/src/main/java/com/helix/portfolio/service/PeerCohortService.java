@@ -37,11 +37,14 @@ public class PeerCohortService {
     private final ExposureRecordRepository exposures;
     private final RarocTrackingRepository raroc;
     private final AuditService audit;
+    private final BookCurrencyPolicy currencies;
 
-    public PeerCohortService(ExposureRecordRepository exposures, RarocTrackingRepository raroc, AuditService audit) {
+    public PeerCohortService(ExposureRecordRepository exposures, RarocTrackingRepository raroc, AuditService audit,
+                             BookCurrencyPolicy currencies) {
         this.exposures = exposures;
         this.raroc = raroc;
         this.audit = audit;
+        this.currencies = currencies;
     }
 
     /** Metrics a caller may supply for the subject (nulls = "don't position the subject on this metric"). */
@@ -55,6 +58,21 @@ public class PeerCohortService {
     @Transactional
     public PeerBenchmarkView benchmark(String subjectRef, String segment, String sector, String grade,
                                        SubjectMetrics subject, String actor) {
+        return benchmark(subjectRef, segment, sector, grade, subject, null, actor);
+    }
+
+    /**
+     * As above, with the currency the subject's EAD is stated in. The EAD metric is the only money metric: the
+     * cohort's EADs are converted into ONE currency at limit-service's governed FX before any percentile is
+     * taken (the subject's currency when known, else the book reporting currency), and a peer whose currency
+     * has no governed rate is left out of that metric and named in {@code warnings}. With no subject currency
+     * the subject is not positioned on EAD (its percentile is null): its amount's unit is unknown. PD, LGD,
+     * RWA density, RAROC and rate are ratios and need no conversion. The EAD percentiles used to be taken
+     * over INR, AED and USD amounts as if they were one unit.
+     */
+    @Transactional
+    public PeerBenchmarkView benchmark(String subjectRef, String segment, String sector, String grade,
+                                       SubjectMetrics subject, String subjectCurrency, String actor) {
         if (segment == null || segment.isBlank()) {
             throw ApiException.badRequest("segment is required to build a peer cohort");
         }
@@ -87,7 +105,24 @@ public class PeerCohortService {
         metrics.add(stat("rwaDensity", "RWA density (RWA/EAD)", cohort,
                 e -> e.getEad() > 0 ? e.getRwa() / e.getEad() : null,
                 subject == null ? null : subject.rwaDensity(), false));
-        metrics.add(stat("ead", "EAD", cohort, e -> e.getEad(), subject == null ? null : subject.ead(), false));
+        String subjCcy = com.helix.portfolio.client.BookFxClient.norm(subjectCurrency);
+        String eadCcy = subjCcy != null ? subjCcy : currencies.reportingCurrency();
+        BookConversion eadConv = currencies.convertEad(cohort, eadCcy, currencies.lazySnapshot());
+        java.util.Set<ExposureRecord> convertible = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        convertible.addAll(eadConv.covered());
+        MetricStat eadStat = stat("ead", "EAD (" + eadCcy + ")", cohort,
+                e -> convertible.contains(e) ? eadConv.ead(e) : null, subject == null ? null : subject.ead(), false);
+        if (subjCcy == null && eadStat.subjectValue() != null) {
+            // The subject's EAD names no currency, so it is not placed among amounts in eadCcy.
+            eadStat = new MetricStat(eadStat.metric(), eadStat.label(), eadStat.p25(), eadStat.p50(), eadStat.p75(),
+                    eadStat.mean(), eadStat.count(), eadStat.subjectValue(), null);
+        }
+        metrics.add(eadStat);
+        List<String> warnings = new ArrayList<>(eadConv.warnings("peer EAD benchmark"));
+        if (subjCcy == null && subject != null && subject.ead() != null) {
+            warnings.add("The subject's EAD states no currency, so it is not positioned among the peers' EAD (stated in "
+                    + eadCcy + "). Pass currency= to position it.");
+        }
         metrics.add(stat("raroc", "RAROC", cohort,
                 e -> { RarocTracking t = rarocByRef.get(e.getApplicationReference()); return t == null ? null : rarocOf(t); },
                 subject == null ? null : subject.raroc(), false));
@@ -104,7 +139,8 @@ public class PeerCohortService {
                         subjectRef == null ? seg : subjectRef),
                 Map.of("basis", basis, "cohortSize", cohort.size(), "segment", seg,
                         "sector", sector == null ? "" : sector));
-        return new PeerBenchmarkView(subjectRef, basis, seg, sector, cohort.size(), gradeMix, metrics, true, note);
+        return new PeerBenchmarkView(subjectRef, basis, seg, sector, cohort.size(), gradeMix, metrics, true, note,
+                eadCcy, eadConv.basis(), eadConv.evidence(), warnings);
     }
 
     /** Benchmark a BOOKED subject — auto-fill its cohort keys + metrics from the book + RAROC tracking. */
@@ -116,7 +152,7 @@ public class PeerCohortService {
         RarocTracking t = latestRaroc(reference);
         SubjectMetrics m = new SubjectMetrics(e.getPd(), e.getLgd(), e.getEad(), e.getRwa(),
                 t == null ? null : rarocOf(t), t == null ? null : rateOf(t));
-        return benchmark(reference, e.getSegment(), e.getSector(), e.getFinalGrade(), m, actor);
+        return benchmark(reference, e.getSegment(), e.getSector(), e.getFinalGrade(), m, e.getCurrency(), actor);
     }
 
     // ---------------------------------------------------------------- internals

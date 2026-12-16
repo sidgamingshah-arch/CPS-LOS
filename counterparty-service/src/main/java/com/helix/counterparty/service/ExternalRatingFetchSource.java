@@ -3,6 +3,7 @@ package com.helix.counterparty.service;
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.SourceSystem;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.counterparty.dto.ExternalRatingDtos.RawExternalRatingPayload;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -119,7 +120,7 @@ public class ExternalRatingFetchSource {
         } catch (Exception e) {
             log.warn("Rating-agency live fetch failed for {}/{} ({})", agency, subjectId, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "Rating-agency live fetch failed for " + subjectId + ": " + e.getMessage());
+                    "Rating-agency live fetch failed for " + subjectId + ": " + UpstreamErrors.reason("rating agency", e));
         }
     }
 

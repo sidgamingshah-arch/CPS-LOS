@@ -12,7 +12,11 @@ import java.util.Set;
  * {@code "REVENUE - COGS"}, {@code "INVENTORY / COGS * 365"},
  * {@code "(EBITDA - CAPEX) / DEBT_SERVICE"}, {@code "MIN(MPBF_METHOD_I, MPBF_METHOD_II)"},
  * {@code "IF(DEBT_SERVICE > 0, CFO / DEBT_SERVICE, 0)"}. Division by ~0 yields 0 rather than
- * NaN/Infinity, matching the platform's {@code safeDiv} convention. No identifiers beyond the
+ * NaN/Infinity, matching the platform's {@code safeDiv} convention — and {@link #evalRoundedFigure}
+ * reports whether a published figure RESTS on that convention, which is the authored-ratio
+ * counterpart of {@code StandardRatios.undefinedKeys}: without it a formula's {@code 0.0} says
+ * "genuinely zero" and "does not exist on this chart" indistinguishably, and for a ratio those are
+ * opposite statements about a credit. No identifiers beyond the
  * variable map and the closed function set below are reachable — this is NOT a general
  * expression language, so it can be driven by maker-checker config safely.
  *
@@ -158,9 +162,62 @@ public final class FormulaEvaluator {
 
     /** Convenience: evaluate and round to 3 dp (the platform ratio convention). */
     public static double evalRounded(String expr, Map<String, Double> vars) {
-        double v = eval(expr, vars);
-        if (Double.isNaN(v) || Double.isInfinite(v)) return 0.0;
-        return Math.round(v * 1000.0) / 1000.0;
+        return evalRoundedFigure(expr, vars).value();
+    }
+
+    /**
+     * An evaluated formula's 3-dp figure, plus whether that figure is a FALLBACK the evaluator
+     * substituted for a result that does not exist on this chart rather than the formula's own
+     * arithmetic.
+     *
+     * @param value     exactly what {@link #evalRounded} returns — byte-identical, always.
+     * @param undefined true when the value rests on a substitution: a division whose denominator
+     *                  is ~0, a non-finite {@code ^} or {@code ROUND} argument, an overflow to
+     *                  infinity, or an empty formula. {@code false} means the figure is the
+     *                  formula's arithmetic over figures that are all present.
+     */
+    public record Figure(double value, boolean undefined) { }
+
+    /**
+     * {@link #evalRounded}'s figure together with the undefined-vs-zero answer for it — the
+     * authored-ratio counterpart of {@link com.helix.common.taxonomy.StandardRatios#undefinedKeys}.
+     *
+     * <h2>Why a standard ratio's answer cannot cover an authored one</h2>
+     * <p>{@code StandardRatios} can answer by NAME because it owns which figure is each standard
+     * ratio's denominator. An authored {@code FINANCIAL_TEMPLATE} ratio's denominator is an
+     * arbitrary authored expression — {@code "PROMOTER_NET_WORTH / TOTAL_DEBT"},
+     * {@code "BOOK_DEBTORS / REVENUE * 365"} — so there is no name to look it up under, and a
+     * consumer that parsed the formula to find the denominator would become a second owner of a
+     * deterministic figure's definition, which is exactly what {@code undefinedKeys} exists to
+     * prevent. The evaluator is the only thing that knows, and it knows by OBSERVING what it
+     * actually substituted on this run. So the fact is reported from here.</p>
+     *
+     * <h2>What counts, and the one case that deliberately does not</h2>
+     * <p>Every substitution this class makes in place of a result that does not exist is counted:
+     * the {@code safeDiv} convention on a ~0 denominator, {@link Parser#finite} on a non-finite
+     * {@code ^}, {@code ROUND} of a non-finite argument, and an overflow to infinity.</p>
+     *
+     * <p>NOT counted: a substitution inside the branch of an {@code IF} that was not taken.
+     * {@code IF} does not short-circuit (both branches are evaluated, which is what lets
+     * {@link #analyse} report the identifiers of both), so the canonical "author has handled the
+     * undefined case" formula — {@code IF(DEBT_SERVICE > 0, CFO / DEBT_SERVICE, 0)} — performs a
+     * fallback division on precisely the charts where its author arranged for the result to be the
+     * literal {@code 0} instead. Counting that would report the ONE formula shape that gets this
+     * right as the undefined one. The untaken branch's substitutions are discounted, so what is
+     * reported is whether a substitution reached the published value. A substitution in the
+     * CONDITION still counts: which branch was chosen then rests on a figure that does not exist.</p>
+     *
+     * <p>This method adds no behaviour to {@link #eval} — the arithmetic, the fallbacks and the
+     * published figures are untouched, so no existing deterministic figure moves because it
+     * exists. It only lets a caller tell a fallback from a figure.</p>
+     */
+    public static Figure evalRoundedFigure(String expr, Map<String, Double> vars) {
+        // An empty formula is not a zero: eval's documented 0.0 for one is itself a fallback.
+        if (expr == null || expr.isBlank()) return new Figure(0.0, true);
+        Parser p = new Parser(expr, vars);
+        double v = p.parse();
+        if (!Double.isFinite(v)) return new Figure(0.0, true);
+        return new Figure(Math.round(v * 1000.0) / 1000.0, p.fallbacks > 0);
     }
 
     /**
@@ -220,6 +277,14 @@ public final class FormulaEvaluator {
         private final int maxDepth;
         private int depth;
         private int pos;
+        /**
+         * How many times this parse substituted a fallback for a result that does not exist — the
+         * input to {@link #evalRoundedFigure}'s {@code undefined}. A COUNT rather than a flag so
+         * that {@code IF}'s untaken branch can be discounted by subtraction; see {@link #apply}.
+         * Incremented only where a value is substituted, never where one is computed, so a parse
+         * that ends at zero is one whose figure is arithmetic over figures that are all present.
+         */
+        private int fallbacks;
 
         Parser(String s, Map<String, Double> vars) {
             this(s, vars, null, Integer.MAX_VALUE);
@@ -314,7 +379,11 @@ public final class FormulaEvaluator {
                 else if (c == '/') {
                     pos++;
                     double d = unary();
-                    v = Math.abs(d) < EPS ? 0.0 : v / d;   // safe division
+                    // Safe division — and the substitution is RECORDED, because a 0.0 published
+                    // here means "this quotient does not exist on this chart", which is not what
+                    // the same 0.0 means when it is a real quotient. Same figure as before.
+                    if (Math.abs(d) < EPS) { fallbacks++; v = 0.0; }
+                    else v = v / d;
                 } else break;
             }
             return v;
@@ -392,11 +461,13 @@ public final class FormulaEvaluator {
                 Func f = func(id);
                 if (f == null) {
                     throw new IllegalArgumentException("calls unknown function '" + id + "' — the "
-                            + "supported set is " + FUNCTION_SIGNATURES
+                            + "supported set is " + String.join(", ", FUNCTION_SIGNATURES)
                             + " (a line reference must not be followed by '('): " + s);
                 }
                 pos++;   // consume '('
-                return apply(f, arguments(f, id));
+                List<Integer> argFallbacks = new ArrayList<>(4);
+                List<Double> args = arguments(f, id, argFallbacks);
+                return apply(f, args, argFallbacks);
             }
             pos = afterName;   // trailing blanks belong to the caller, exactly as before
             if (collect != null) collect.add(id);
@@ -404,15 +475,24 @@ public final class FormulaEvaluator {
             return v == null ? 0.0 : v;
         }
 
-        /** Reads {@code arg (',' arg)* ')'} — the opening paren is already consumed. */
-        private List<Double> arguments(Func f, String name) {
+        /**
+         * Reads {@code arg (',' arg)* ')'} — the opening paren is already consumed.
+         *
+         * <p>{@code argFallbacks} is filled in step with {@code args}: entry {@code i} is how many
+         * fallbacks argument {@code i}'s own subexpression substituted, so {@link #apply} can
+         * discount an argument whose value does not reach the result. Nested calls each compute
+         * their deltas against the counter as it stood on entry, so the accounting composes.</p>
+         */
+        private List<Double> arguments(Func f, String name, List<Integer> argFallbacks) {
             List<Double> args = new ArrayList<>(4);
             skipWs();
             if (peek() == ')') {
                 pos++;
             } else {
                 while (true) {
+                    int before = fallbacks;
                     args.add(expr());
+                    argFallbacks.add(fallbacks - before);
                     if (args.size() > f.maxArgs) throw arity(f, name, args.size());
                     skipWs();
                     char c = peek();
@@ -432,10 +512,23 @@ public final class FormulaEvaluator {
                     + ": " + s);
         }
 
-        private double apply(Func f, List<Double> a) {
+        /**
+         * Applies the function. {@code argFallbacks} is consulted for {@code IF} alone: every other
+         * function's arguments all bear on its result (MIN/MAX compare all of them, so a
+         * fallback 0 that wins as the minimum is exactly the case that must stay reported), while
+         * IF returns ONE branch and evaluated the other only because it does not short-circuit.
+         * Discounting the untaken branch is what keeps {@code IF(DEBT_SERVICE > 0, CFO /
+         * DEBT_SERVICE, 0)} — the formula of an author who HAS handled the undefined case — from
+         * being reported as the undefined one. The condition's own fallbacks are left standing.
+         */
+        private double apply(Func f, List<Double> a, List<Integer> argFallbacks) {
             return switch (f) {
                 case ABS -> Math.abs(a.get(0));
-                case IF -> Math.abs(a.get(0)) > EPS ? a.get(1) : a.get(2);
+                case IF -> {
+                    boolean cond = Math.abs(a.get(0)) > EPS;
+                    fallbacks -= argFallbacks.get(cond ? 2 : 1);
+                    yield cond ? a.get(1) : a.get(2);
+                }
                 case MAX -> {
                     double m = a.get(0);
                     for (int i = 1; i < a.size(); i++) m = Math.max(m, a.get(i));
@@ -452,7 +545,7 @@ public final class FormulaEvaluator {
 
         /** Half-up rounding to a clamped decimal-place count; a no-op where it cannot matter. */
         private double round(double x, double dpRaw) {
-            if (!Double.isFinite(x)) return 0.0;
+            if (!Double.isFinite(x)) { fallbacks++; return 0.0; }
             long asked = Double.isFinite(dpRaw) ? Math.round(dpRaw) : 0L;
             int dp = (int) Math.max(0, Math.min(MAX_ROUND_DP, asked));
             double scale = POW10[dp];
@@ -461,9 +554,11 @@ public final class FormulaEvaluator {
             return Math.round(scaled) / scale;
         }
 
-        /** The {@code safeDiv} convention applied to a non-finite result. */
+        /** The {@code safeDiv} convention applied to a non-finite result — recorded, as above. */
         private double finite(double v) {
-            return Double.isFinite(v) ? v : 0.0;
+            if (Double.isFinite(v)) return v;
+            fallbacks++;
+            return 0.0;
         }
 
         private char peek() { return pos < s.length() ? s.charAt(pos) : '\0'; }

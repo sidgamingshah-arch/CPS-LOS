@@ -22,6 +22,22 @@ Proves:
   3. CONTROL: an identical model NOT flagged model-of-record stays advisory —
      confirming its instance leaves the scorecard grade byte-identical
      (gradeSource=SCORECARD). The flag alone is the gate.
+  4. (section 5, docs/KNOWN-DEFECTS.md D2) The advisory recommender reads a GENUINE ZERO ratio
+     as the signal it is. StandaloneScorer's financial/liquidity branch guarded every ratio with
+     `> 0` — a workaround for StandardRatios publishing the same 0.0 for a genuine zero and an
+     undefined ratio — so a borrower whose CURRENT_RATIO is genuinely 0 escaped its penalty.
+     undefinedKeys() now answers that question, so the guards are gone. Asserted on TWO deals
+     that both publish CURRENT_RATIO = exactly 0.0 and mean opposite things (zero current assets
+     vs zero current liabilities): the genuine zero takes the -15 and says so, the undefined one
+     contributes nothing in either direction and says WHICH it is, and the two therefore recommend
+     different scores — where pre-fix they were identical. Advisory only, and asserted so: the
+     probe model is not ratingModelOfRecord, both composites are WITHHELD, and both authoritative
+     grades are byte-identical after the run.
+
+     This needs a STANDALONE question whose key reaches that branch (financial / liquidity /
+     flexibility). No shipped definition has one — corporate-rating-v1's standalone keys are
+     mgmt_quality / business_profile / succession / esg_band — so the branch is unreachable from
+     shipped configuration and the suite authors `lq-rating-adv-v1` to reach it.
 """
 import json
 import sys
@@ -98,7 +114,7 @@ def deal(suffix, segment, sector):
         per("FY2024", 5e9, 3.2e9, 0.9e9, 0.15e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 2.8e9, 0.7e9),
         per("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.16e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 2.5e9, 0.6e9),
     ]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     return ref
 
 
@@ -222,6 +238,171 @@ check("control authoritative grade byte-identical after confirm",
       c2["finalGrade"] == control_grade, f"{control_grade} -> {c2.get('finalGrade')}")
 check("control grade is NOT the model composite CCC (flag alone is the gate)",
       c2["finalGrade"] != "CCC", str(c2.get("finalGrade")))
+
+
+# ============== 5. D2: the advisory recommender reads a GENUINE ZERO as the signal it is
+# THE DEFECT (docs/KNOWN-DEFECTS.md D2). StandaloneScorer's financial/liquidity branch guarded
+# every ratio with `> 0`, written as a workaround while StandardRatios published the same 0.0 for a
+# genuinely-zero ratio and an undefined one. The cost was the absent-vs-zero inversion in miniature:
+# a borrower whose CURRENT_RATIO is genuinely 0 ESCAPED its penalty. StandardRatios.undefinedKeys()
+# now answers the real question, so the guards are gone and availability is tested where it belongs.
+#
+# The two deals below both publish CURRENT_RATIO = EXACTLY 0.0 and mean opposite things:
+#   LQZERO  — CURRENT_ASSETS 0 against real liabilities: a genuine zero. Liquidity failure.
+#   LQUNDEF — CURRENT_LIABILITIES 0: safeDiv's fallback. No figure at all.
+# Pre-fix the recommender could not tell them apart and scored BOTH as "no figure", so both came
+# out identical. The probe model is NOT ratingModelOfRecord, so this is advisory throughout — which
+# section 5c asserts rather than assumes.
+print("\n== 5. D2: a genuine zero ratio is read as a figure, an undefined one contributes nothing ==")
+LQ_SECTOR = "D2_LIQUIDITY_PROBE"   # a sector no other suite books a deal in; see publish_model
+LQ_KEY = "liquidity_flexibility"   # matches StandaloneScorer's financial/liquidity/flexibility branch
+
+
+def publish_liquidity_model():
+    """A STANDALONE liquidity question — the only shape that reaches the branch under test.
+
+    None of the shipped definitions has one (corporate-rating-v1's standalone keys are
+    mgmt_quality / business_profile / succession / esg_band), so the branch is unreachable
+    without authoring this. FIXED recordKey with a pinned (segment, sector) selector, for the
+    reason publish_model() states: approve() supersedes the prior ACTIVE record of the same
+    (type, key, jurisdiction), so a second run leaves exactly ONE active record. A per-run
+    STAMPED key would instead leave two active records tied on one selector, and the resolver
+    would pick between them by recordKey order.
+
+    Two options whose scores BRACKET the heuristic's output, so the fix is visible in the
+    recommended value and not only in the rationale text.
+    """
+    payload = {
+        "modelKey": "lq-rating-adv-v1",
+        "displayName": "Liquidity-branch probe (advisory)",
+        "selector": {"segment": "PROJECT_FINANCE", "sector": LQ_SECTOR},
+        "constraints": {"minAnswered": 1, "mandatory": [LQ_KEY]},
+        "scoring": {"bands": [{"band": "STRONG", "min": 67}, {"band": "ADEQUATE", "min": 46},
+                              {"band": "WEAK", "min": 0}]},
+        "sections": [{"key": "OVERALL", "kind": "QUALITATIVE", "label": "Overall", "weight": 1.0,
+                      "questions": [{"key": LQ_KEY, "type": "DROPDOWN",
+                                     "label": "Financial flexibility & liquidity",
+                                     "weight": 1.0, "required": True,
+                                     "source": {"kind": "STANDALONE",
+                                                "prompt": "Assess liquidity headroom and financial flexibility."},
+                                     "options": [{"label": "Weak", "score": 40},
+                                                 {"label": "Strong", "score": 80}]}]}],
+    }
+    st_, sub_ = call("POST", "/config/api/masters/MODEL_DEFINITION",
+                     {"recordKey": "lq-rating-adv-v1", "payload": payload}, actor="master.maker")
+    sub_ = must(st_, sub_, "submit lq-rating-adv-v1")
+    must(*call("POST", f"/config/api/masters/records/{sub_['id']}/approve", actor="master.checker"),
+         "approve lq-rating-adv-v1")
+
+
+def liquidity_deal(suffix, ca, cl):
+    """A deal on the probe selector whose CURRENT_ASSETS / CURRENT_LIABILITIES are under test."""
+    st_, cp_ = call("POST", "/counterparty/api/counterparties", {
+        "legalName": f"RatingModel {suffix} Ltd", "legalForm": "PUBLIC_LTD",
+        "registrationNo": f"RM{suffix}", "jurisdiction": "IN-RBI",
+        "segment": "PROJECT_FINANCE", "sector": LQ_SECTOR, "country": "IN",
+        "listedEntity": True, "regulatedFi": False, "pep": False, "adverseMedia": False,
+        "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
+    cp_ = must(st_, cp_, f"cp {suffix}")
+    st_, app_ = call("POST", "/origination/api/applications", {
+        "counterpartyId": cp_["id"], "counterpartyRef": cp_["reference"],
+        "counterpartyName": cp_["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "PROJECT_FINANCE", "facilityType": "TERM_LOAN",
+        "requestedAmount": 250_000_000, "currency": "INR", "tenorMonths": 60, "purpose": "WC",
+        "collateralType": "PROPERTY", "collateralValue": 300_000_000, "secured": True}, actor="rm.user")
+    r_ = must(st_, app_, f"app {suffix}")["reference"]
+    # Only ca / cl vary. Every other line is the suite's standard chart, so NET_LEVERAGE (1.222)
+    # and DSCR (2.0) are identical on both deals and the current ratio is the sole difference.
+    must(*call("POST", f"/origination/api/applications/{r_}/spread", {"periods": [
+        per("FY2024", 5e9, 3.2e9, 0.9e9, 0.15e9, 6e9, ca, 0.6e9, cl, 0.5e9, 1.2e9, 2.8e9, 0.7e9),
+    ]}, actor="analyst.user"), f"spread {suffix}")
+    # A SECOND human: confirmSpread enforces maker != checker, and the branch under test is gated
+    # on spreadConfirmed — an unconfirmed spread would make every ratio read "not defined" and the
+    # contrast below would pass for entirely the wrong reason.
+    must(*call("POST", f"/origination/api/applications/{r_}/spread/confirm", actor="credit.head"),
+         f"spread confirm {suffix}")
+    return r_
+
+
+def recommendation(view, key=LQ_KEY):
+    for s_ in view.get("sections") or []:
+        for qq in s_.get("questions") or []:
+            if qq.get("key") == key:
+                return qq
+    return {}
+
+
+publish_liquidity_model()
+st, r_lq = call("GET",
+                f"/config/api/models/resolve?jurisdiction=IN-RBI&sector={LQ_SECTOR}&segment=PROJECT_FINANCE")
+r_lq = must(st, r_lq, "resolve the liquidity probe")
+check("the liquidity probe definition resolves on its own pinned selector",
+      r_lq["payload"]["modelKey"] == "lq-rating-adv-v1", str(r_lq["payload"].get("modelKey")))
+check("and it is NOT a model of record (so this whole section is advisory by construction)",
+      not r_lq["payload"].get("ratingModelOfRecord"), str(r_lq["payload"].get("ratingModelOfRecord")))
+
+ref_zero = liquidity_deal("LQZERO", ca=0, cl=1.5e9)        # genuine zero
+ref_undef = liquidity_deal("LQUNDEF", ca=2.5e9, cl=0)      # safeDiv fallback
+
+# NON-VACUITY: both deals must publish the SAME 0.0, or the contrast below proves nothing.
+pub = {}
+for lbl, rr in (("zero", ref_zero), ("undef", ref_undef)):
+    st, ci = call("GET", f"/origination/api/applications/{rr}/credit-inputs")
+    ci = must(st, ci, f"credit-inputs {lbl}")
+    pub[lbl] = (ci.get("ratios") or {}).get("CURRENT_RATIO")
+    check(f"the {lbl} deal's spread is CONFIRMED (the branch's availability gate)",
+          ci.get("spreadConfirmed") is True, str(ci.get("spreadConfirmed")))
+check("BOTH deals publish CURRENT_RATIO = exactly 0.0 (indistinguishable by value)",
+      pub["zero"] == 0.0 and pub["undef"] == 0.0, str(pub))
+
+grade_zero = must(*call("POST", f"/risk/api/risk/{ref_zero}/rate", actor="analyst.user"),
+                  "rate zero")["finalGrade"]
+grade_undef = must(*call("POST", f"/risk/api/risk/{ref_undef}/rate", actor="analyst.user"),
+                   "rate undef")["finalGrade"]
+
+st, sg_zero = call("POST", f"/risk/api/risk/{ref_zero}/model/suggest", actor="risk.analyst")
+sg_zero = must(st, sg_zero, "suggest on the genuine-zero deal")
+st, sg_undef = call("POST", f"/risk/api/risk/{ref_undef}/model/suggest", actor="risk.analyst")
+sg_undef = must(st, sg_undef, "suggest on the undefined deal")
+qz, qu = recommendation(sg_zero), recommendation(sg_undef)
+check("both deals got a machine recommendation on the liquidity question (non-vacuity)",
+      qz.get("held") is True and qu.get("held") is True
+      and qz.get("answerSource") == "HEURISTIC" and qu.get("answerSource") == "HEURISTIC",
+      f"zero={qz.get('held')}/{qz.get('answerSource')} undef={qu.get('held')}/{qu.get('answerSource')}")
+
+# ---- 5a. THE assertion. Pre-fix the `> 0` guard made `cr < 1.0` unreachable at cr == 0, so the
+# genuine zero added NO driver at all and escaped the -15 the weakest liquidity position earns.
+check("the GENUINE zero current ratio now takes its penalty, and the rationale says so",
+      "current ratio 0.00 (-15)" in (qz.get("rationale") or ""), str(qz.get("rationale")))
+# ---- 5b. ...and the undefined one is not scored in EITHER direction, which the old guards could
+# not express: they suppressed the penalty but still printed the figure as though it were one.
+check("the UNDEFINED current ratio contributes nothing, and the rationale says which it is",
+      "current ratio not defined by the confirmed spread" in (qu.get("rationale") or ""),
+      str(qu.get("rationale")))
+check("the undefined deal is NOT penalised for a figure that does not exist",
+      "current ratio 0.00 (-15)" not in (qu.get("rationale") or ""), str(qu.get("rationale")))
+# The behavioural consequence, not just the prose: pre-fix both recommended the SAME option because
+# both scored identically. Asserted as a DIRECTION so retuning a weight cannot make it brittle.
+check("so the two deals now recommend DIFFERENT scores (pre-fix they were identical)",
+      isinstance(qz.get("recommendedScore"), (int, float))
+      and isinstance(qu.get("recommendedScore"), (int, float))
+      and qz["recommendedScore"] < qu["recommendedScore"],
+      f"zero={qz.get('recommendedScore')} undef={qu.get('recommendedScore')}")
+# Attribution stays honest on this path: it is a Java heuristic and says so (D1's rule, held here).
+check("the recommendation still states that no model was called",
+      "no model was called" in (qz.get("rationale") or ""), str(qz.get("rationale"))[-120:])
+
+# ---- 5c. ADVISORY ONLY: prove no authoritative figure moved, which is why D2 is low and not a
+# correctness item. The recommendations are HELD out of the answer set, so the composite is
+# withheld and the grade of record cannot have moved — asserted, not assumed.
+check("both composites are WITHHELD pending a named human (nothing entered the answer set)",
+      sg_zero.get("compositeHeld") is True and sg_undef.get("compositeHeld") is True,
+      f"zero={sg_zero.get('compositeHeld')} undef={sg_undef.get('compositeHeld')}")
+for lbl, rr, before in (("zero", ref_zero, grade_zero), ("undef", ref_undef, grade_undef)):
+    after_ = must(*call("POST", f"/risk/api/risk/{rr}/rate", actor="analyst.user"), f"re-rate {lbl}")
+    check(f"the {lbl} deal's authoritative grade is byte-identical after the advisory run",
+          after_["finalGrade"] == before and source_of(after_) == "SCORECARD",
+          f"{before} -> {after_.get('finalGrade')} ({source_of(after_)})")
 
 
 print(f"\n== rating model of record e2e: {PASS} passed, {FAIL} failed ==")

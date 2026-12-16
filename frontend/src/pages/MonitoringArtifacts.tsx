@@ -1,19 +1,22 @@
-import { useEffect, useState } from "react";
-import { masters, monitoringArtifacts, fmt } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { fmt, masters, monitoringArtifacts } from "../api";
 import { useApp } from "../app-context";
+import { sameActor, sodReason } from "../authz";
 import {
-  Badge, Button, Card, DataTable, EmptyState, Field, HumanBadge, Select, Toast, statusTone, useAsync,
+  Button, Card, type Col, DataTable, DegradedNotice, EmptyState, EntityPicker, ErrorState, Field, GateButton, HumanBadge,
+  KeyValue, LoadingState, Modal, Notice, PageHeader, Panel, RefusalNotice, Select, StatusChip, useAction, useAsync,
+  useCounterparty, useFocus,
 } from "../ui";
-import type { Col } from "../ui";
+import { SubjectPicker, SubjectRef, type SubjectType, useContextSubject } from "./monitor-subject";
 
 /**
- * Post-disbursement monitoring artifacts — ONE governed lifecycle for every artifact
- * type (call memo · plant/site visit · LCR · QPR · broker review · stock audit ·
- * audit note), driven by the MONITORING_ARTIFACT_TYPE master (config-as-data — a new
- * type is a new master row, no code change). Records / advisory: the workflow gathers
- * monitoring evidence and routes it DRAFT → SUBMITTED → REVIEWED → APPROVED (→ AUTHORIZED)
- * with maker-checker SoD at each gate. It NEVER moves an authoritative figure (ECL /
- * IRAC / exposure).
+ * Post-disbursement monitoring artifacts — ONE governed lifecycle for every artifact type (call
+ * memo · plant/site visit · LCR · QPR · broker review · stock audit · audit note), driven by the
+ * MONITORING_ARTIFACT_TYPE master (config-as-data — a new type is a new master row, no code
+ * change). Governed records: the workflow gathers monitoring evidence and routes it DRAFT →
+ * SUBMITTED → REVIEWED → APPROVED (→ AUTHORIZED) with maker-checker SoD at each gate (reviewer ≠
+ * owner, approver ≠ reviewer, authorizer ≠ approver; only the owner edits and submits). It NEVER
+ * moves an authoritative figure (ECL / IRAC / exposure).
  */
 
 type Artifact = {
@@ -25,252 +28,297 @@ type Artifact = {
   updatedAt?: string; createdAt?: string;
 };
 
+// ui-contract: allow raw-vocab — no CODE_VALUE domain MONITORING_ARTIFACT_SUBJECT (the artifact API stores OBLIGOR | FACILITY | EXPOSURE)
+const ARTIFACT_SUBJECTS: SubjectType[] = [
+  { code: "OBLIGOR", kind: "counterparty" },
+  { code: "FACILITY", kind: "facility" },
+  { code: "EXPOSURE", kind: "exposure" },
+];
+
 export default function MonitoringArtifacts() {
-  const { actor, notify } = useApp();
+  const ctx = useApp();
+  const { cpRef } = useCounterparty();
   const artifacts = useAsync(() => monitoringArtifacts.list(), []);
-  const types = useAsync(() => masters.list("MONITORING_ARTIFACT_TYPE").catch(() => [] as any[]), []);
-  const vendors = useAsync(() => masters.list("VENDOR_MASTER").catch(() => [] as any[]), []);
-
-  // create form
-  const [artifactType, setArtifactType] = useState("");
-  const [subjectType, setSubjectType] = useState("OBLIGOR");
-  const [subjectRef, setSubjectRef] = useState("");
-  const [title, setTitle] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  // detail / workflow
   const [selectedRef, setSelectedRef] = useState<string | null>(null);
-  const [detail, setDetail] = useState<any>(null);
-  const [sectionEdits, setSectionEdits] = useState<Record<string, string>>({});
-  const [note, setNote] = useState("");
-  const [vendorId, setVendorId] = useState("");
-  const [vendorQuestion, setVendorQuestion] = useState("");
-  const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
+  useFocus("artifact", (id) => { setSelectedRef(id); setShowAll(true); });
 
-  async function loadDetail(ref: string) {
-    try {
-      const v = await monitoringArtifacts.get(ref);
-      setDetail(v);
-      const a: Artifact = v.artifact;
-      const edits: Record<string, string> = {};
-      Object.entries(a.sections || {}).forEach(([k, cell]: [string, any]) => {
-        edits[k] = (cell && typeof cell === "object" ? cell.content : cell) || "";
-      });
-      setSectionEdits(edits);
-      setNote("");
-    } catch (e: any) {
-      setToast({ text: e.message, err: true });
-    }
-  }
+  const all = (artifacts.data ?? []) as Artifact[];
+  const scope = [ctx.ref, cpRef].filter(Boolean) as string[];
+  const rows = scope.length > 0 && !showAll ? all.filter((a) => a.subjectRef && scope.includes(a.subjectRef)) : all;
+  const pickerItems = rows.map((a) => ({
+    id: a.artifactRef, label: a.title || a.artifactRef, sublabel: `${a.artifactRef} · ${a.artifactType}`,
+    meta: String(a.status ?? "").replace(/_/g, " "),
+  }));
 
+  const detailRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (selectedRef) loadDetail(selectedRef);
-    else setDetail(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (selectedRef) detailRef.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
   }, [selectedRef]);
 
-  function ok(text: string) {
-    setToast({ text });
-    notify(text);
-    artifacts.reload();
-    if (selectedRef) loadDetail(selectedRef);
-  }
-  function fail(e: any) { setToast({ text: e.message, err: true }); }
+  const cols: Col<Artifact>[] = [
+    { key: "artifactRef", header: "Ref", nowrap: true, render: (r) => <span className="ref">{r.artifactRef}</span> },
+    { key: "artifactType", header: "Type", render: (r) => String(r.artifactType ?? "").replace(/_/g, " ") },
+    { key: "subjectRef", header: "Subject", render: (r) => <SubjectRef type={r.subjectType} id={r.subjectRef} />, value: (r) => r.subjectRef ?? "" },
+    { key: "status", header: "Status", nowrap: true, render: (r) => <StatusChip status={r.status} />, value: (r) => r.status ?? "" },
+    { key: "owner", header: "Owner", nowrap: true },
+    { key: "updatedAt", header: "Updated", nowrap: true, render: (r) => fmt.dateTime(r.updatedAt), value: (r) => r.updatedAt || "" },
+  ];
 
-  async function create() {
-    if (!artifactType) return;
-    setBusy(true);
-    try {
-      const a = await monitoringArtifacts.create(
-        { artifactType, subjectType, subjectRef: subjectRef.trim(), title: title.trim() }, actor);
-      setToast({ text: `Created ${a.artifactRef}` });
-      setTitle(""); setSubjectRef("");
-      artifacts.reload();
-      setSelectedRef(a.artifactRef);
-    } catch (e: any) { fail(e); } finally { setBusy(false); }
-  }
+  return (
+    <div className="grid">
+      <PageHeader lanes={["human"]}
+        context={
+          <div className="stack">
+            <EntityPicker label="Monitoring artifact" items={pickerItems} value={selectedRef}
+              onChange={(id) => setSelectedRef(id)} loading={artifacts.loading && all.length === 0} placeholder="Select an artifact" />
+            {scope.length > 0 && (
+              <div className="row small muted">
+                <span>{showAll ? `Showing all ${all.length} artifact(s)` : `Showing artifacts for ${scope.join(" · ")}`}</span>
+                <Button kind="subtle" size="sm" onClick={() => setShowAll((v) => !v)}>{showAll ? "Show this context only" : "Show all"}</Button>
+              </div>
+            )}
+          </div>
+        }
+        actions={<Button onClick={() => setShowCreate(true)}>+ New artifact</Button>} />
 
-  const a: Artifact | null = detail?.artifact ?? null;
-  const vendorQuery = detail?.vendorQuery ?? null;
+      <div className="grid cols-2">
+        <div>
+        <Card title="Artifacts" sub={`${rows.length} artifact(s) · governed records — ECL / IRAC / exposure are never touched`}>
+          {artifacts.error ? (
+            <ErrorState what="monitoring artifacts" error={artifacts.error} status={artifacts.errorStatus} onRetry={artifacts.reload} />
+          ) : artifacts.loading && !artifacts.data ? (
+            <LoadingState label="Loading monitoring artifacts" />
+          ) : (
+            <DataTable<Artifact> id="monitoring-artifacts" columns={cols} rows={rows} rowKey={(r) => r.artifactRef}
+              onRowClick={(r) => setSelectedRef(r.artifactRef)}
+              rowClassName={(r) => (r.artifactRef === selectedRef ? "is-selected" : undefined)}
+              empty={<EmptyState glyph="◴" title={scope.length && !showAll ? "No artifact in this context" : "No artifacts yet"}
+                sub="Open one with + New artifact."
+                action={<Button kind="ghost" onClick={() => setShowCreate(true)}>+ New artifact</Button>} />} />
+          )}
+        </Card>
+        </div>
+        <div ref={detailRef}>
+          {selectedRef ? (
+            <ArtifactDetail key={selectedRef} artifactRef={selectedRef} onChange={artifacts.reload} onClose={() => setSelectedRef(null)} />
+          ) : (
+            <Card title="Artifact">
+              <EmptyState glyph="◳" title="Select an artifact" sub="Pick one in the list or the Monitoring artifact picker to edit, submit, review or approve it." />
+            </Card>
+          )}
+        </div>
+      </div>
 
-  async function saveSections() {
-    if (!a) return;
+      {showCreate && (
+        <Modal title="Open a monitoring artifact"
+          sub="Sections are materialised from the MONITORING_ARTIFACT_TYPE master and its version is pinned. You are the owner."
+          onClose={() => setShowCreate(false)}>
+          <CreateArtifact onDone={(ref) => { artifacts.reload(); setSelectedRef(ref); setShowCreate(false); }} />
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function CreateArtifact({ onDone }: { onDone: (ref: string) => void }) {
+  const ctx = useApp();
+  const act = useAction();
+  const types = useAsync(() => masters.list("MONITORING_ARTIFACT_TYPE"), []);
+  const [artifactType, setArtifactType] = useState("");
+  const [subjectType, setSubjectType] = useState("OBLIGOR");
+  const kind = ARTIFACT_SUBJECTS.find((t) => t.code === subjectType)?.kind;
+  const [subjectPick, setSubjectPick] = useState<string | null>(null);
+  const contextSubject = useContextSubject(kind);
+  const subjectRef = subjectPick ?? contextSubject;
+  const [title, setTitle] = useState("");
+  const [tried, setTried] = useState(false);
+  const errors = {
+    type: artifactType ? null : "Choose the artifact type",
+    subject: subjectRef ? null : "Choose the subject this artifact monitors",
+  };
+
+  const create = () => {
+    setTried(true);
+    if (errors.type || errors.subject) return;
+    act.run(() => monitoringArtifacts.create({ artifactType, subjectType, subjectRef, title: title.trim() || undefined }, ctx.actor), {
+      success: (a: any) => `Created ${a.artifactRef} (DRAFT)`,
+      onDone: (a: any) => { if (a?.artifactRef) onDone(a.artifactRef); },
+    });
+  };
+
+  return (
+    <div className="stack">
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+      {types.error && <ErrorState what="artifact types (MONITORING_ARTIFACT_TYPE master)" error={types.error} status={types.errorStatus} onRetry={types.reload} />}
+      <div className="form-grid">
+        <Field label="Artifact type" required error={tried ? errors.type : null} hint="From the MONITORING_ARTIFACT_TYPE master">
+          <Select value={artifactType} onChange={setArtifactType} placeholder="Select a type" autoSingle={false}
+            options={((types.data ?? []) as any[]).map((t) => ({ code: t.recordKey, label: String(t.recordKey).replace(/_/g, " ") }))} />
+        </Field>
+        <SubjectPicker types={ARTIFACT_SUBJECTS} type={subjectType} onType={setSubjectType} value={subjectRef}
+          onValue={setSubjectPick} error={tried ? errors.subject : null} />
+        <Field label="Title" hint="Optional — defaults to the artifact type">
+          <input value={title} onChange={(e) => setTitle(e.target.value)} />
+        </Field>
+      </div>
+      <div className="row">
+        <Button onClick={create} busy={act.busy}>Create draft</Button>
+      </div>
+    </div>
+  );
+}
+
+function ArtifactDetail({ artifactRef, onChange, onClose }: { artifactRef: string; onChange: () => void; onClose: () => void }) {
+  const ctx = useApp();
+  const act = useAction();
+  const view = useAsync(() => monitoringArtifacts.get(artifactRef), [artifactRef]);
+  const a: Artifact | null = (view.data as any)?.artifact ?? null;
+  const vendorQuery = (view.data as any)?.vendorQuery ?? null;
+  const [sectionEdits, setSectionEdits] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const edits: Record<string, string> = {};
+    Object.entries(a?.sections || {}).forEach(([k, cell]: [string, any]) => {
+      edits[k] = (cell && typeof cell === "object" ? cell.content : cell) || "";
+    });
+    setSectionEdits(edits);
+  }, [a?.artifactRef, a?.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (view.errorStatus === 404) return <Notice kind="warn">Record {artifactRef} not found.</Notice>;
+  if (view.error) return <ErrorState what={`artifact ${artifactRef}`} error={view.error} status={view.errorStatus} onRetry={view.reload} />;
+  if (!a) return <LoadingState label={`Loading ${artifactRef}`} />;
+
+  const reload = () => { view.reload(); onChange(); };
+  const isOwner = sameActor(ctx.actor, a.owner);
+  const ownerReason = isOwner ? null : `Only the owner (${a.owner}) may edit or submit this artifact`;
+  const isDraft = a.status === "DRAFT";
+
+  const saveSections = () => {
     const sections: Record<string, any> = {};
     Object.entries(a.sections || {}).forEach(([k, cell]: [string, any]) => {
       const label = cell && typeof cell === "object" ? cell.label : k;
       sections[k] = { label, content: sectionEdits[k] ?? "" };
     });
-    try { await monitoringArtifacts.updateSections(a.artifactRef, sections, actor); ok("Sections saved"); }
-    catch (e: any) { fail(e); }
-  }
-  async function submit() {
-    if (!a || !confirm(`Submit ${a.artifactRef}? Sections lock after submission.`)) return;
-    try { await monitoringArtifacts.submit(a.artifactRef, actor); ok(`${a.artifactRef} submitted`); }
-    catch (e: any) { fail(e); }
-  }
-  async function review() {
-    if (!a) return;
-    try { await monitoringArtifacts.review(a.artifactRef, note, actor); ok(`${a.artifactRef} reviewed`); }
-    catch (e: any) { fail(e); }
-  }
-  async function approve() {
-    if (!a) return;
-    try { await monitoringArtifacts.approve(a.artifactRef, note, actor); ok(`${a.artifactRef} approved`); }
-    catch (e: any) { fail(e); }
-  }
-  async function authorize() {
-    if (!a || !confirm(`Authorise ${a.artifactRef}? This is the terminal state.`)) return;
-    try { await monitoringArtifacts.authorize(a.artifactRef, note, actor); ok(`${a.artifactRef} authorised`); }
-    catch (e: any) { fail(e); }
-  }
-  async function raiseRfq() {
-    if (!a || !vendorId) return;
-    try {
-      await monitoringArtifacts.vendorRfq(a.artifactRef, vendorId, vendorQuestion, actor);
-      ok(`Vendor RFQ raised to ${vendorId}`);
-    } catch (e: any) { fail(e); }
-  }
+    act.run(() => monitoringArtifacts.updateSections(a.artifactRef, sections, ctx.actor), { success: "Sections saved", reload });
+  };
+  const submit = () => act.run(() => monitoringArtifacts.submit(a.artifactRef, ctx.actor), {
+    confirm: { title: `Submit ${a.artifactRef} for review`, body: "Sections lock once submitted. A different person reviews it.", confirmLabel: "Submit for review" },
+    success: `${a.artifactRef} submitted for review`, reload,
+  });
+  const note = (verb: string) => [{ name: "notes", label: `${verb} note (optional)`, kind: "textarea" as const }];
+  const review = () => act.run((v) => monitoringArtifacts.review(a.artifactRef, String(v?.notes ?? "").trim(), ctx.actor), {
+    confirm: { title: `Review ${a.artifactRef}`, body: `Records you as the reviewer. The owner (${a.owner}) cannot review it.`, confirmLabel: "Record review", fields: note("Review") },
+    success: `${a.artifactRef} reviewed`, reload,
+  });
+  const approve = () => act.run((v) => monitoringArtifacts.approve(a.artifactRef, String(v?.notes ?? "").trim(), ctx.actor), {
+    confirm: { title: `Approve ${a.artifactRef}`, body: `Approves the reviewed artifact. The reviewer (${a.reviewer ?? "—"}) cannot approve it.`, confirmLabel: "Approve", fields: note("Approval") },
+    success: `${a.artifactRef} approved`, reload,
+  });
+  const authorize = () => act.run((v) => monitoringArtifacts.authorize(a.artifactRef, String(v?.notes ?? "").trim(), ctx.actor), {
+    confirm: { title: `Authorize ${a.artifactRef}`, body: `Authorization is the terminal state. The approver (${a.approver ?? "—"}) cannot authorize it.`, confirmLabel: "Authorize", fields: note("Authorization") },
+    success: `${a.artifactRef} authorized`, reload,
+  });
 
-  const cols: Col<Artifact>[] = [
-    { key: "artifactRef", header: "Ref" },
-    { key: "artifactType", header: "Type" },
-    { key: "subjectRef", header: "Subject", render: (r) => r.subjectRef || "—" },
-    { key: "title", header: "Title", render: (r) => r.title || "—" },
-    { key: "status", header: "Status", render: (r) => <Badge kind={statusTone(r.status)}>{r.status}</Badge> },
-    { key: "owner", header: "Owner" },
-    { key: "reviewer", header: "Reviewer", render: (r) => r.reviewer || "—" },
-    { key: "approver", header: "Approver", render: (r) => r.approver || "—" },
-    { key: "updatedAt", header: "Updated", render: (r) => fmt.dateTime(r.updatedAt), value: (r) => r.updatedAt || "" },
-  ];
-
-  const isDraft = a?.status === "DRAFT";
+  const reviewReason = sodReason(ctx.actor, { maker: a.owner, rule: "REVIEWER ≠ OWNER", makerRole: "owner" });
+  const approveReason = sodReason(ctx.actor, { maker: a.reviewer, rule: "APPROVER ≠ REVIEWER", makerRole: "reviewer" });
+  const authorizeReason = sodReason(ctx.actor, { maker: a.approver, rule: "AUTHORIZER ≠ APPROVER", makerRole: "approver" });
 
   return (
-    <div className="stack">
-      <Toast msg={toast} onClose={() => setToast(null)} />
+    <Card title={`${a.artifactRef} · ${String(a.artifactType).replace(/_/g, " ")}`}
+      sub={`${a.title || ""} · master v${a.masterVersion ?? 0}${a.requiresAuthorize ? " · requires authorization" : ""}`}
+      right={<div className="row gap-6"><StatusChip status={a.status} /><Button kind="ghost" size="sm" onClick={onClose}>Close</Button></div>}>
+      <div className="stack">
+        <KeyValue items={[
+          ["Subject", <SubjectRef key="s" type={a.subjectType} id={a.subjectRef} />],
+          ["Owner", a.owner],
+          ["Reviewer", a.reviewer ?? "—"],
+          ["Approver", a.approver ?? "—"],
+          ...(a.reviewNotes ? [["Review note", a.reviewNotes] as [string, string]] : []),
+          ...(a.approvalNotes ? [["Approval note", a.approvalNotes] as [string, string]] : []),
+          ...(a.authorisationNotes ? [["Authorization note", a.authorisationNotes] as [string, string]] : []),
+        ]} />
+        <Notice kind="gate" lane="human" laneLabel="MAKER-CHECKER">
+          The owner drafts and submits; a different person reviews, a third approves
+          {a.requiresAuthorize ? ", and a fourth authorizes" : ""}. Each step is a named human, audited.
+        </Notice>
+        {act.refusal && <RefusalNotice message={act.refusal} />}
 
-      <Card title="Create monitoring artifact"
-        sub="One master-driven lifecycle for every artifact type. Sections are materialised from the MONITORING_ARTIFACT_TYPE master; the master version is pinned."
-        right={<div className="gov-chips"><HumanBadge label="HUMAN-GATED RECORD" /></div>}>
-        <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-          <Field label="Artifact type" required hint="Driven by the MONITORING_ARTIFACT_TYPE master">
-            <Select value={artifactType} onChange={setArtifactType} placeholder="— select type —"
-              options={(types.data ?? []).map((t: any) => ({ code: t.recordKey, label: t.recordKey }))} />
-          </Field>
-          <Field label="Subject type">
-            <select value={subjectType} onChange={(e) => setSubjectType(e.target.value)}>
-              <option value="OBLIGOR">OBLIGOR</option>
-              <option value="FACILITY">FACILITY</option>
-              <option value="EXPOSURE">EXPOSURE</option>
-            </select>
-          </Field>
-          <Field label="Subject ref" hint="Obligor / facility / exposure reference">
-            <input value={subjectRef} onChange={(e) => setSubjectRef(e.target.value)} placeholder="APP-… / CIF-…" />
-          </Field>
-          <Field label="Title"><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="optional" /></Field>
-          <Button onClick={create} busy={busy} disabled={!artifactType}>Create draft</Button>
+        {Object.entries(a.sections || {}).map(([k, cell]: [string, any]) => {
+          const label = cell && typeof cell === "object" ? cell.label : k;
+          return (
+            <Field key={k} label={label}>
+              <textarea rows={3} disabled={!isDraft || !isOwner} value={sectionEdits[k] ?? ""}
+                onChange={(e) => setSectionEdits({ ...sectionEdits, [k]: e.target.value })}
+                placeholder={isDraft ? "Monitoring notes" : "Locked after submission"} />
+            </Field>
+          );
+        })}
+
+        <div className="row">
+          {isDraft && <GateButton kind="subtle" allowed={isOwner} reason={ownerReason} onClick={saveSections} busy={act.busy}>Save sections</GateButton>}
+          {isDraft && <GateButton allowed={isOwner} reason={ownerReason} onClick={submit} busy={act.busy}>Submit for review…</GateButton>}
+          {a.status === "SUBMITTED" && <GateButton allowed={!reviewReason} reason={reviewReason} onClick={review} busy={act.busy}>Review…</GateButton>}
+          {a.status === "REVIEWED" && <GateButton allowed={!approveReason} reason={approveReason} onClick={approve} busy={act.busy}>Approve…</GateButton>}
+          {a.status === "APPROVED" && a.requiresAuthorize && (
+            <GateButton allowed={!authorizeReason} reason={authorizeReason} onClick={authorize} busy={act.busy}>Authorize…</GateButton>
+          )}
         </div>
-      </Card>
 
-      <Card title="Monitoring artifacts" sub={`${(artifacts.data ?? []).length} artifact(s) · advisory records — ECL / IRAC / exposure never touched`}>
-        {artifacts.error ? <EmptyState glyph="!" title="Could not load artifacts" sub={artifacts.error} />
-          : (
-            <DataTable<Artifact>
-              id="monitoring-artifacts"
-              columns={cols}
-              rows={(artifacts.data ?? []) as Artifact[]}
-              rowKey={(r) => r.artifactRef}
-              onRowClick={(r) => setSelectedRef(r.artifactRef)}
-              empty={<EmptyState glyph="◴" title="No artifacts yet" sub="Create a draft above." />}
-            />
+        {a.vendorRfq && (
+          <>
+            <hr className="hr" />
+            <VendorRfq a={a} vendorQuery={vendorQuery} onDone={reload} />
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function VendorRfq({ a, vendorQuery, onDone }: { a: Artifact; vendorQuery: any; onDone: () => void }) {
+  const ctx = useApp();
+  const act = useAction();
+  const vendors = useAsync(() => (a.vendorQueryRef ? Promise.resolve([] as any[]) : masters.list("VENDOR_MASTER")), [a.vendorQueryRef]);
+  const [vendorId, setVendorId] = useState("");
+  const [question, setQuestion] = useState("");
+  const raise = () => act.run(() => monitoringArtifacts.vendorRfq(a.artifactRef, vendorId, question.trim(), ctx.actor), {
+    success: `Vendor RFQ raised to ${vendorId}`, reload: onDone,
+  });
+  return (
+    <Panel title="Vendor RFQ (stock audit)" right={<HumanBadge label="NAMED HUMAN DECIDES" />}>
+      {a.vendorQueryRef ? (
+        <div className="stack">
+          <div className="small">
+            Query <span className="ref">{a.vendorQueryRef}</span> raised to vendor <b>{a.vendorRef}</b>
+            {vendorQuery?.thread && <> · <StatusChip status={vendorQuery.thread.status} /></>}
+          </div>
+          {(vendorQuery?.messages ?? []).length > 0 && (
+            <ul>
+              {vendorQuery.messages.map((m: any) => (
+                <li key={m.id}><b>{m.author}</b>{m.inbound ? " (inbound)" : ""}: {m.body}</li>
+              ))}
+            </ul>
           )}
-      </Card>
-
-      {a && (
-        <Card title={`${a.artifactRef} · ${a.artifactType}`}
-          sub={`${a.title || ""} · master v${a.masterVersion ?? 0}${a.requiresAuthorize ? " · requires authorisation" : ""}`}
-          right={
-            <div className="gov-chips" style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              <Badge kind={statusTone(a.status)}>{a.status}</Badge>
-              <HumanBadge label="HUMAN-GATED" />
-              <Button kind="ghost" onClick={() => setSelectedRef(null)}>Close</Button>
-            </div>
-          }>
-          <div className="sub" style={{ marginBottom: 10 }}>
-            Owner <b>{a.owner}</b>
-            {a.reviewer && <> · Reviewer <b>{a.reviewer}</b></>}
-            {a.approver && <> · Approver <b>{a.approver}</b></>}
-            {a.subjectRef && <> · Subject <b>{a.subjectType} {a.subjectRef}</b></>}
+        </div>
+      ) : (
+        <div className="stack">
+          {act.refusal && <RefusalNotice message={act.refusal} />}
+          {vendors.error && <DegradedNotice source="VENDOR_MASTER" error={vendors.error}>no vendor can be chosen until it loads</DegradedNotice>}
+          <div className="form-grid">
+            <Field label="Vendor" required hint="Chosen from VENDOR_MASTER — never auto-selected">
+              <Select value={vendorId} onChange={setVendorId} placeholder="Select a vendor" autoSingle={false}
+                options={((vendors.data ?? []) as any[]).map((v) => ({ code: v.recordKey, label: v.payload?.name ? `${v.recordKey} · ${v.payload.name}` : v.recordKey }))} />
+            </Field>
+            <Field label="Question" hint="Optional">
+              <input value={question} onChange={(e) => setQuestion(e.target.value)} />
+            </Field>
           </div>
-
-          {/* section editor */}
-          <div className="stack" style={{ gap: 10 }}>
-            {Object.entries(a.sections || {}).map(([k, cell]: [string, any]) => {
-              const label = cell && typeof cell === "object" ? cell.label : k;
-              return (
-                <Field key={k} label={label}>
-                  <textarea
-                    rows={3}
-                    disabled={!isDraft}
-                    value={sectionEdits[k] ?? ""}
-                    onChange={(e) => setSectionEdits({ ...sectionEdits, [k]: e.target.value })}
-                    placeholder={isDraft ? "Enter monitoring notes…" : "(locked)"}
-                  />
-                </Field>
-              );
-            })}
+          <div className="row">
+            <Button kind="ghost" onClick={raise} disabled={!vendorId} busy={act.busy}>Raise RFQ</Button>
           </div>
-
-          <div className="btnrow" style={{ marginTop: 12, gap: 8, flexWrap: "wrap" }}>
-            {isDraft && <Button kind="subtle" onClick={saveSections}>Save sections</Button>}
-            {isDraft && <Button onClick={submit}>Submit</Button>}
-            {(a.status === "SUBMITTED" || a.status === "REVIEWED" || a.status === "APPROVED") && (
-              <input style={{ minWidth: 240 }} value={note} onChange={(e) => setNote(e.target.value)}
-                placeholder="decision notes (optional)" />
-            )}
-            {a.status === "SUBMITTED" && <Button onClick={review}>Review</Button>}
-            {a.status === "REVIEWED" && <Button onClick={approve}>Approve</Button>}
-            {a.status === "APPROVED" && a.requiresAuthorize && (
-              <Button onClick={authorize}>Authorise</Button>
-            )}
-          </div>
-
-          {/* stock-audit vendor RFQ */}
-          {a.vendorRfq && (
-            <div style={{ marginTop: 16, borderTop: "1px solid var(--border)", paddingTop: 12 }}>
-              <div className="flexbetween">
-                <h4 style={{ margin: 0 }}>Vendor RFQ (stock audit)</h4>
-                <HumanBadge label="HUMAN SELECTS VENDOR" />
-              </div>
-              {a.vendorQueryRef ? (
-                <div className="sub" style={{ marginTop: 8 }}>
-                  Query <b>{a.vendorQueryRef}</b> raised to vendor <b>{a.vendorRef}</b>
-                  {vendorQuery?.thread && <> · status <Badge kind={statusTone(vendorQuery.thread.status)}>{vendorQuery.thread.status}</Badge></>}
-                  {vendorQuery?.messages && (
-                    <ul style={{ marginTop: 8 }}>
-                      {vendorQuery.messages.map((m: any) => (
-                        <li key={m.id}><b>{m.author}</b>{m.inbound ? " (inbound)" : ""}: {m.body}</li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              ) : (
-                <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap", marginTop: 8 }}>
-                  <Field label="Vendor" required hint="Chosen from VENDOR_MASTER — never auto-selected">
-                    <Select value={vendorId} onChange={setVendorId} placeholder="— select vendor —" autoSingle={false}
-                      options={(vendors.data ?? []).map((v: any) => ({ code: v.recordKey, label: v.payload?.name ? `${v.recordKey} · ${v.payload.name}` : v.recordKey }))} />
-                  </Field>
-                  <Field label="Question">
-                    <input value={vendorQuestion} onChange={(e) => setVendorQuestion(e.target.value)}
-                      placeholder="optional" />
-                  </Field>
-                  <Button onClick={raiseRfq} disabled={!vendorId}>Raise RFQ</Button>
-                </div>
-              )}
-            </div>
-          )}
-        </Card>
+        </div>
       )}
-    </div>
+    </Panel>
   );
 }

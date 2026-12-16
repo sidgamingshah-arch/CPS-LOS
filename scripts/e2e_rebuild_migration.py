@@ -28,9 +28,19 @@ Run standalone (the main stack may stay up — this boots its own instance on a 
 """
 import json, os, shutil, sqlite3, subprocess, sys, time, urllib.error, urllib.request
 
+
+import os
+def _free_port():
+    """An OS-assigned free port. 8091-8093 and 8101-8110 now belong to the built-in modules
+    (FinExtract, AI CAM, Auto-scoring), so a fixed alt port collides with a running module."""
+    import socket as _s
+    with _s.socket(_s.AF_INET, _s.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SVC = "origination-service"
-PORT = 8093                      # deliberately not 8083: the main stack may be running
+PORT = int(os.environ.get("HELIX_REBUILD_PORT", "0")) or _free_port()  # never a stack or module port
 SCRATCH = "/tmp/helix-rebuild-probe"
 DATADIR = f"{SCRATCH}/data"
 DB = f"{DATADIR}/origination.db"

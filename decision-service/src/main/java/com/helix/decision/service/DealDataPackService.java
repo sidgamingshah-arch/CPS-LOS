@@ -389,7 +389,16 @@ public class DealDataPackService {
     private void conditions(String reference, CreditDecision decision, Map<String, Object> fields,
                             Map<String, Object> sources, Map<String, Object> vars,
                             Map<String, String> titles, Map<String, String> clauses) {
-        List<ConditionPrecedent> cps = conditionsPrecedent.findByApplicationReferenceOrderByIdAsc(reference);
+        // A WITHDRAWN condition is not a condition precedent to drawdown, so it does not belong in
+        // a schedule TITLED "Conditions precedent to drawdown". WITHDRAWN is a status this round
+        // introduced, and the register's other readers were not swept for it: the HTML row showed
+        // the status, but the plain `conditions` list that document templates render carries none,
+        // so a facility agreement could print a withdrawn condition as a live one — a false
+        // statement in a contractual schedule, and the cpCount beside it counted it too.
+        // Withdrawal is audited on the register itself (CP_WITHDRAWN, with its reason), which is
+        // where a reader looking for it will find it.
+        List<ConditionPrecedent> cps = conditionsPrecedent.findByApplicationReferenceOrderByIdAsc(reference)
+                .stream().filter(cp -> !"WITHDRAWN".equals(cp.getStatus())).toList();
         List<String> lines = new ArrayList<>();
         if (decision != null && decision.getConditions() != null) {
             lines.addAll(decision.getConditions());

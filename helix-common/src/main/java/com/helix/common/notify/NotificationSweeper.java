@@ -37,9 +37,32 @@ public class NotificationSweeper {
         this.queries = queries;
     }
 
+    /**
+     * G1: with two instances of a service on PostgreSQL, ONE sweeps per tick (a session advisory lock, released if
+     * the holder dies) — the other skips that tick, so a due row is dispatched once and a reminder is created once.
+     * On SQLite (one instance by construction) it is an in-JVM try-lock around a sweep that never overlapped itself.
+     */
+    private com.helix.common.db.ClusterLock clusterLock;
+    private String lockName = "notification-sweep";
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setClusterLock(com.helix.common.db.ClusterLock clusterLock,
+                        @org.springframework.beans.factory.annotation.Value("${spring.application.name:service}") String app) {
+        this.clusterLock = clusterLock;
+        this.lockName = app + ".notification-sweep";
+    }
+
     @Scheduled(fixedDelayString = "${helix.notify.sweep-interval-ms:60000}",
             initialDelayString = "${helix.notify.sweep-initial-delay-ms:30000}")
     public void sweep() {
+        if (clusterLock == null) {
+            sweepOnce();
+            return;
+        }
+        clusterLock.runIfFree(lockName, this::sweepOnce);
+    }
+
+    private void sweepOnce() {
         try {
             int dispatched = notifications.dispatchDueScheduled();
             if (dispatched > 0) log.info("notification sweep dispatched {} scheduled row(s)", dispatched);

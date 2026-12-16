@@ -1,0 +1,544 @@
+{
+  "core": [
+    {
+      "code": "gross_leverage",
+      "name": "Gross Leverage (Debt/EBITDA)",
+      "unit": "x",
+      "definition": "Total external debt / EBITDA. Balance-sheet debt over a P&L flow, so the EBITDA must be annualised on an interim period",
+      "polarity": "lower_better",
+      "benchmark": "<= 3.5x",
+      "sections": [
+        "p2_financial_analysis",
+        "p2_cashflow_projections"
+      ],
+      "numerator": "stock",
+      "denominator": "flow"
+    },
+    {
+      "code": "net_leverage",
+      "name": "Net Leverage (Debt - Cash/EBITDA)",
+      "unit": "x",
+      "definition": "(Total external debt - cash and marketable securities) / EBITDA",
+      "polarity": "lower_better",
+      "benchmark": "<= 3.0x",
+      "sections": [
+        "p2_financial_analysis",
+        "p2_cashflow_projections"
+      ],
+      "numerator": "stock",
+      "denominator": "flow"
+    },
+    {
+      "code": "interest_cover",
+      "name": "Interest Cover Ratio",
+      "unit": "x",
+      "definition": "EBITDA / gross interest expense. Both sides are period measures, so an interim ratio needs no annualisation — the factors cancel",
+      "polarity": "higher_better",
+      "benchmark": ">= 2.0x",
+      "sections": [
+        "p2_financial_analysis",
+        "p2_cashflow_projections"
+      ],
+      "numerator": "flow",
+      "denominator": "flow"
+    },
+    {
+      "code": "dscr",
+      "name": "Debt Service Cover Ratio",
+      "unit": "x",
+      "definition": "Net operating cash flow / (interest + scheduled principal), where scheduled principal is taken from the FORWARD TWELVE-MONTH REPAYMENT SCHEDULE in the facility documentation - not from the current portion of long-term debt in the balance sheet, and not from principal actually paid in the period. The denominator is therefore a contractual amount for a fixed twelve-month window and does not scale with the accounting period: an interim cash flow MUST be annualised onto that window before the ratio is formed. Six-month cash flow over the twelve-month schedule understates cover by roughly half and prints a covenant breach that did not happen",
+      "polarity": "higher_better",
+      "benchmark": ">= 1.25x",
+      "sections": [
+        "p2_financial_analysis",
+        "p2_cashflow_projections"
+      ],
+      "numerator": "flow",
+      "denominator": "schedule"
+    },
+    {
+      "code": "gearing",
+      "name": "Gearing (Total Liabilities incl. contingencies / Total Equity)",
+      "unit": "x",
+      "definition": "Total liabilities including contingencies (especially for contractors) / total equity",
+      "polarity": "lower_better",
+      "benchmark": "<= 2.0x",
+      "sections": [
+        "p2_financial_analysis"
+      ],
+      "numerator": "stock",
+      "denominator": "stock"
+    },
+    {
+      "code": "working_capital_days",
+      "name": "Working Capital Days",
+      "unit": "days",
+      "definition": "AR days + inventory days - supplier's credit days. NOT one ratio but THREE, each a balance over its own annual flow: receivables/revenue, inventory/cost of sales, payables/purchases. On an interim period every one of the three flows is annualised separately before its day count is formed - the composite is not annualised after the fact",
+      "polarity": "lower_better",
+      "benchmark": null,
+      "sections": [
+        "p2_financial_analysis"
+      ],
+      "numerator": "stock",
+      "denominator": "flow"
+    },
+    {
+      "code": "nocf",
+      "name": "Net Operating Cash Flow (NOCF)",
+      "unit": "USD'M",
+      "definition": "Operating cash flow after working-capital movements",
+      "polarity": "higher_better",
+      "benchmark": null,
+      "sections": [
+        "p2_financial_analysis",
+        "p2_cashflow_projections"
+      ],
+      "numerator": "flow",
+      "denominator": null
+    },
+    {
+      "code": "tnw",
+      "name": "Tangible Net Worth",
+      "unit": "USD'M",
+      "definition": "Equity less intangibles and related-party receivables",
+      "polarity": "higher_better",
+      "benchmark": null,
+      "sections": [
+        "p2_financial_analysis",
+        "p1_financials_at_a_glance"
+      ],
+      "numerator": "stock",
+      "denominator": null
+    }
+  ],
+  "sectors": {
+    "aviation": [
+      {
+        "code": "load_factor",
+        "name": "Passenger Load Factor",
+        "unit": "%",
+        "definition": "Revenue passenger-km / available seat-km",
+        "polarity": "higher_better",
+        "benchmark": ">= 75%",
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "fleet_ownership",
+        "name": "Owned vs Leased Fleet",
+        "unit": "%",
+        "definition": "Owned aircraft as a share of total fleet",
+        "polarity": "higher_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "stock",
+        "denominator": "stock"
+      }
+    ],
+    "civil_contracting": [
+      {
+        "code": "order_book_cover",
+        "name": "Order Book / Revenue",
+        "unit": "x",
+        "definition": "Confirmed order book (a balance at the reporting date) divided by TRAILING TWELVE-MONTH revenue. The denominator is already annual, so an interim figure must NOT be scaled again",
+        "polarity": "higher_better",
+        "benchmark": ">= 1.5x",
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "stock",
+        "denominator": "flow_annual"
+      },
+      {
+        "code": "retention_receivables",
+        "name": "Retention and Certified Receivables",
+        "unit": "%",
+        "definition": "Retention plus certified-but-unbilled receivables as a share of revenue",
+        "polarity": "lower_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "stock",
+        "denominator": "flow"
+      },
+      {
+        "code": "govt_receivable_days",
+        "name": "Government / Quasi-Government Debtor Days",
+        "unit": "days",
+        "definition": "Debtor days on government and quasi-government contracts",
+        "polarity": "lower_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "stock",
+        "denominator": "flow"
+      }
+    ],
+    "general_trading": [
+      {
+        "code": "inventory_turns",
+        "name": "Inventory Turns",
+        "unit": "x",
+        "definition": "Cost of goods sold / average inventory",
+        "polarity": "higher_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "stock"
+      },
+      {
+        "code": "supplier_concentration",
+        "name": "Top-3 Supplier Concentration",
+        "unit": "%",
+        "definition": "Purchases from the three largest suppliers as a share of total purchases",
+        "polarity": "lower_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      }
+    ],
+    "re_investment": [
+      {
+        "code": "occupancy",
+        "name": "Portfolio Occupancy",
+        "unit": "%",
+        "definition": "Leased area as a share of leasable area",
+        "polarity": "higher_better",
+        "benchmark": ">= 85%",
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "stock",
+        "denominator": "stock"
+      },
+      {
+        "code": "ltv",
+        "name": "Loan to Value",
+        "unit": "%",
+        "definition": "Secured debt / latest independent valuation",
+        "polarity": "lower_better",
+        "benchmark": "<= 65%",
+        "sections": [
+          "p2_financial_analysis",
+          "p2_security_collateral"
+        ],
+        "numerator": "stock",
+        "denominator": "stock"
+      }
+    ],
+    "shipping": [
+      {
+        "code": "charter_cover",
+        "name": "Contracted Charter Cover",
+        "unit": "%",
+        "definition": "Vessel days already committed under time charter or contract of affreightment over the next twelve months, as a share of total available vessel days across the same window. Both sides are stated for the same forward window, so neither is scaled",
+        "polarity": "higher_better",
+        "benchmark": ">= 50%",
+        "sections": [
+          "p2_financial_analysis",
+          "p2_cashflow_projections"
+        ],
+        "numerator": "schedule",
+        "denominator": "flow_annual"
+      },
+      {
+        "code": "tce_per_day",
+        "name": "Time Charter Equivalent (TCE) per Vessel Day",
+        "unit": "USD/day",
+        "definition": "Voyage revenue less voyage expenses (bunkers, port charges, commissions) over revenue-earning vessel days. Both sides cover the same trading period, so an interim figure is a daily average and is not annualised",
+        "polarity": "higher_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "vessel_ltv",
+        "name": "Loan to Vessel Value",
+        "unit": "%",
+        "definition": "Secured ship-finance debt over the latest independent valuation of the mortgaged fleet. This is what a minimum-value (asset cover) covenant tests, so state the valuation date and the valuer",
+        "polarity": "lower_better",
+        "benchmark": "<= 70%",
+        "sections": [
+          "p2_financial_analysis",
+          "p2_security_collateral"
+        ],
+        "numerator": "stock",
+        "denominator": "stock"
+      },
+      {
+        "code": "fleet_age",
+        "name": "Weighted Average Fleet Age",
+        "unit": "years",
+        "definition": "Deadweight-weighted average age of owned vessels. A level rather than a ratio; older tonnage carries higher off-hire, survey and scrapping risk and is materially harder to refinance",
+        "polarity": "lower_better",
+        "benchmark": "<= 15 years",
+        "sections": [
+          "p2_financial_analysis",
+          "p2_business_assessment"
+        ],
+        "numerator": "stock",
+        "denominator": null
+      },
+      {
+        "code": "terminal_utilisation",
+        "name": "Terminal Throughput Utilisation",
+        "unit": "%",
+        "definition": "Throughput handled in the period (TEU or tonnes) over RATED ANNUAL capacity at the same terminals. The capacity figure is already annual, so an interim throughput must be annualised before the two are compared - six months of volume read against a full year of capacity halves the apparent utilisation",
+        "polarity": "higher_better",
+        "benchmark": ">= 70%",
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow_annual"
+      }
+    ],
+    "steel": [
+      {
+        "code": "capacity_utilisation",
+        "name": "Capacity Utilisation",
+        "unit": "%",
+        "definition": "Tonnes produced in the period over RATED ANNUAL capacity at the same plants. Rated capacity is an annual figure, so an interim production volume is annualised before the comparison is made",
+        "polarity": "higher_better",
+        "benchmark": ">= 75%",
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow_annual"
+      },
+      {
+        "code": "metal_spread",
+        "name": "Metal Spread per Tonne",
+        "unit": "USD/tonne",
+        "definition": "Realised selling price per tonne less the cost of metallics, alloys and energy per tonne. Both sides are period amounts over the same tonnage, so no annualisation applies; the spread, not the selling price, is what services debt when the metal price moves",
+        "polarity": "higher_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "ebitda_per_tonne",
+        "name": "EBITDA per Tonne",
+        "unit": "USD/tonne",
+        "definition": "EBITDA over tonnes sold in the same period - the sector's comparable margin measure, since a percentage margin moves with the metal price even where conversion economics are unchanged",
+        "polarity": "higher_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "inventory_holding_days",
+        "name": "Inventory Holding Days",
+        "unit": "days",
+        "definition": "Inventory at the reporting date over annualised cost of sales. A balance over a period amount, so the cost of sales is annualised first. Long holding into a falling metal price is where steel credits lose money, so read this against the price trend",
+        "polarity": "lower_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "stock",
+        "denominator": "flow"
+      }
+    ],
+    "oilfield_services": [
+      {
+        "code": "backlog_cover",
+        "name": "Contract Backlog / Revenue",
+        "unit": "x",
+        "definition": "Signed, unperformed contract backlog at the reporting date over TRAILING TWELVE-MONTH revenue. The denominator is already annual and must not be scaled again; state the backlog date and whether options and letters of intent are included",
+        "polarity": "higher_better",
+        "benchmark": ">= 1.0x",
+        "sections": [
+          "p2_financial_analysis",
+          "p2_cashflow_projections"
+        ],
+        "numerator": "stock",
+        "denominator": "flow_annual"
+      },
+      {
+        "code": "asset_utilisation",
+        "name": "Rig / Fleet Utilisation",
+        "unit": "%",
+        "definition": "Revenue-earning days over available days for the same equipment across the same period. Both sides are period counts, so an interim figure is not annualised",
+        "polarity": "higher_better",
+        "benchmark": ">= 80%",
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "day_rate",
+        "name": "Average Realised Day Rate",
+        "unit": "USD/day",
+        "definition": "Revenue from operating equipment over revenue-earning days. Read it alongside utilisation: a day rate held up by idling the low-rate units is not strength",
+        "polarity": "higher_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "contract_tenor",
+        "name": "Weighted Average Remaining Contract Tenor",
+        "unit": "months",
+        "definition": "Remaining contracted months weighted by contract value at the reporting date - the forward revenue visibility a term facility is repaid out of. A contractual level rather than a ratio, and it should at least reach the facility's own tenor",
+        "polarity": "higher_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis",
+          "p2_cashflow_projections"
+        ],
+        "numerator": "schedule",
+        "denominator": null
+      }
+    ],
+    "hospitals": [
+      {
+        "code": "bed_occupancy",
+        "name": "Inpatient Bed Occupancy",
+        "unit": "%",
+        "definition": "Occupied bed-days over available bed-days across the same period. Both sides are period counts, so an interim figure is not annualised",
+        "polarity": "higher_better",
+        "benchmark": ">= 65%",
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "arpob",
+        "name": "Average Revenue per Occupied Bed-Day (ARPOB)",
+        "unit": "USD/day",
+        "definition": "Inpatient revenue over occupied bed-days - case mix and payor mix expressed in one figure, and the measure to trend where occupancy is flat",
+        "polarity": "higher_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "payor_receivable_days",
+        "name": "Insurance Payor Receivable Days",
+        "unit": "days",
+        "definition": "Receivables due from insurers and government payors at the reporting date over annualised net patient revenue. A balance over a period amount, so the revenue is annualised first. This is the dominant working-capital risk in the sector - claim adjudication, not patient credit",
+        "polarity": "lower_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "stock",
+        "denominator": "flow"
+      },
+      {
+        "code": "claim_rejection",
+        "name": "Claim Rejection Rate",
+        "unit": "%",
+        "definition": "Value of claims rejected or written back in the period over claims submitted in the same period. Both are period amounts. A rising rejection rate reduces realisable revenue and is not visible in reported turnover until it is written back",
+        "polarity": "lower_better",
+        "benchmark": "<= 5%",
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      }
+    ],
+    "hotels": [
+      {
+        "code": "room_occupancy",
+        "name": "Room Occupancy",
+        "unit": "%",
+        "definition": "Room-nights sold over room-nights available in the same period; a rate over a single window, so it is not annualised",
+        "polarity": "higher_better",
+        "benchmark": ">= 70%",
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "adr",
+        "name": "Average Daily Rate (ADR)",
+        "unit": "USD",
+        "definition": "Rooms revenue over room-nights sold",
+        "polarity": "higher_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "revpar",
+        "name": "Revenue per Available Room (RevPAR)",
+        "unit": "USD",
+        "definition": "Rooms revenue over room-nights available - occupancy and rate combined, and the one of the three to trend, because ADR can be held up by selling fewer rooms",
+        "polarity": "higher_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "gop_margin",
+        "name": "Gross Operating Profit (GOP) Margin",
+        "unit": "%",
+        "definition": "Gross operating profit per the Uniform System of Accounts for the Lodging Industry over total revenue. State whether the figure is before or after the operator's base and incentive fees, because the two are not comparable",
+        "polarity": "higher_better",
+        "benchmark": ">= 30%",
+        "sections": [
+          "p2_financial_analysis"
+        ],
+        "numerator": "flow",
+        "denominator": "flow"
+      },
+      {
+        "code": "debt_per_key",
+        "name": "Debt per Key",
+        "unit": "USD'000/room",
+        "definition": "Secured debt at the reporting date over the room count - the asset cover test for a hotel facility, to be read against a recent valuation per key rather than against cost",
+        "polarity": "lower_better",
+        "benchmark": null,
+        "sections": [
+          "p2_financial_analysis",
+          "p2_security_collateral"
+        ],
+        "numerator": "stock",
+        "denominator": "stock"
+      }
+    ]
+  }
+}

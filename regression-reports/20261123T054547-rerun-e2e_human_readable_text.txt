@@ -1,0 +1,245 @@
+== A. The gateway's own /auth/mode answers CORS; a routed path keeps ONE Allow-Origin ==
+  PASS  preflight to /auth/mode from http://localhost:5173 is 2xx
+  PASS    ...and allows that origin, exactly once
+  PASS    ...and allows GET with the X-Actor / Content-Type headers the UI sends
+  PASS    ...with credentials allowed, like the routed paths
+  PASS  GET /auth/mode from http://localhost:5173 is readable cross-origin (one Allow-Origin = the origin)
+  PASS    ...and still states the gateway's mode
+  PASS  preflight to /auth/mode from http://127.0.0.1:5173 is 2xx
+  PASS    ...and allows that origin, exactly once
+  PASS    ...and allows GET with the X-Actor / Content-Type headers the UI sends
+  PASS    ...with credentials allowed, like the routed paths
+  PASS  GET /auth/mode from http://127.0.0.1:5173 is readable cross-origin (one Allow-Origin = the origin)
+  PASS    ...and still states the gateway's mode
+  PASS  a same-origin GET /auth/mode (no Origin) carries no Allow-Origin — CORS only where asked
+  PASS  routed GET /portfolio/api/portfolio/summary carries exactly ONE Allow-Origin value (no duplicate)
+  PASS    ...and exactly one Allow-Credentials value
+  PASS  routed GET /config/api/masters/types carries exactly ONE Allow-Origin value (no duplicate)
+  PASS    ...and exactly one Allow-Credentials value
+  PASS  routed preflight still answers with exactly ONE Allow-Origin
+
+== B. Audit summaries are sentences: no {k=v}, no [A, B], no embedded JSON ==
+  PASS  the spread CSV export is served
+  PASS  SPREAD_GENERATED states the annualisation as a sentence: '(H1FY2025 × 2)'
+  PASS    ...with no Java Map toString in it
+  PASS    ...and the structured detail still carries the factor (nothing lost)
+  PASS  SPREAD_EXPORT_GENERATED states it the same way: 'annualised H1FY2025 × 2'
+  PASS  the obligor approval stamped a notification audit event
+  PASS  its summary names the recipient roles joined with ', ' (no [A, B])
+  (scanning each service's latest <=1000 audit events since 2026-11-23T02:00:52Z)
+  PASS  config: 956 recent audit summaries carry no toString / JSON dump
+  PASS  counterparty: 1000 recent audit summaries carry no toString / JSON dump
+  PASS  origination: 1000 recent audit summaries carry no toString / JSON dump
+  PASS  risk: 1000 recent audit summaries carry no toString / JSON dump
+  PASS  decision: 1000 recent audit summaries carry no toString / JSON dump
+  PASS  portfolio: 694 recent audit summaries carry no toString / JSON dump
+  PASS  copilot: 468 recent audit summaries carry no toString / JSON dump
+  PASS  limits: 202 recent audit summaries carry no toString / JSON dump
+  PASS  workflow: 1000 recent audit summaries carry no toString / JSON dump
+
+== C. Copilot: the book-provision answer reads 'Stage 1 n exposures, ₹x · …' ==
+  PASS  the question is answered as the ECL intent, grounded
+  PASS  the answer carries no map dump ('{' or '=')
+  PASS    ...names the stages for a human ('Stage 1'), not as codes ('STAGE_1')
+  PASS    ...and quotes the count of record verbatim ('Stage 1 141 exposure…')
+  PASS  portfolio-service states the mixed book FX_CONVERTED, in one named currency
+  PASS  a mixed-currency book's provision is quoted as the converted figure, naming the conversion
+  PASS    ...and names the book's currencies with the exposure count of each, as portfolio's list holds them
+  PASS    ...the quoted total is the stated (converted) one, not the raw per-currency sum
+  PASS    ...Stage 1 quotes its count and its stated provision in INR
+  PASS    ...Stage 2 quotes its count and its stated provision in INR
+  PASS    ...Stage 3 quotes its count and its stated provision in INR
+  PASS  the book-summary answer quotes the converted EAD / RWA / provision and says so, never a raw mix
+  PASS  a AED deal's ECL answer (HLX-2026-37T3UP) quotes its amounts in AED, never with '₹'
+
+== C3. Copilot money: each amount in its own currency; no answer adds currencies ==
+  PASS  an AED deal's summary (HLX-2026-37T3UP) quotes its requested amount as 'AED 80 Mn', never with '₹'
+  PASS    ...its rating's EAD reads 'EAD AED 80 Mn' (the facilities' one currency), no '₹'
+  PASS    ...its capital answer reads 'RWA AED 3.08 Mn, capital AED 276,771', no '₹'
+  PASS    ...its pricing answer reads 'Expected loss AED 60,000, capital charge AED 369,029', no '₹'
+  PASS  a USD deal's summary (HLX-2026-XWN5V4) quotes its requested amount as 'USD 600,000', never with '₹'
+  PASS    ...its rating's EAD reads 'EAD USD 600,000' (the facilities' one currency), no '₹'
+  PASS    ...its capital answer reads 'RWA USD 33,600, capital USD 3,024', no '₹'
+  PASS    ...its pricing answer reads 'Expected loss USD 45, capital charge USD 4,032', no '₹'
+  PASS  a non-INR deal's limit question (HLX-2026-XWN5V4) answers ITS tree, each line's sanctioned amount in the line's own currency (it answered the country list in rupees)
+  PASS    ...its utilisation and headroom in the ledger's base currency the tree view names (INR)
+  PASS  portfolio-service states HLX-2026-37T3UP's peer EAD in the subject's own currency (AED)
+  PASS  an AED deal's peer benchmark (HLX-2026-37T3UP) compares its EAD with the cohort median portfolio states in AED, naming the basis (FX_CONVERTED)
+  PASS  the book composition over AED, INR, USD quotes portfolio's stated total and buckets in INR and names the basis (FX_CONVERTED) — never a raw cross-currency sum
+  PASS    ...the exposure count per currency it names is the exposure list's (INR 137, AED 17, USD 2)
+  PASS  the whole-book concentration answer quotes portfolio's INR total with its basis (FX_CONVERTED), drops the 'measured on EAD added across currencies' caveat, and quotes the breaches in that currency
+  PASS  the book summary quotes its 10 concentration breach(es) as portfolio writes them, in INR (FX_CONVERTED; it used to pass on unconverted sums printed as rupees)
+  NOTE  the country limits hold no non-INR row: their currency check needs one
+  NOTE  the limit overrides hold no non-INR row: their currency check needs one
+  NOTE  the pending FI transactions hold no non-INR row: their currency check needs one
+
+== D. Refusal messages quote the upstream's own message, never its body ==
+  PASS  decision-service jar is built (the client harness runs its classes)
+  PASS  origination-service jar is built
+  PASS  the decision harness ran
+  PASS  AI CAM 422 passes through as 422
+  PASS    ...naming the module, the step, the status and the module's code
+  PASS    ...with the module's own message and its readable details
+  PASS    ...and none of the raw JSON body
+  PASS    ...while the raw body is still logged at WARN for the operator
+  PASS  an HTML error page is reported by status alone (502, no markup)
+  PASS  a reachable CPS upstream's plain 404 is a 404 'origination-service has no application HLX-STUB-1' (not 'unavailable' / 502; its message only restates that, so it is not repeated)
+  PASS    ...with no ApiError JSON, timestamp or request URL in it
+  PASS  a CPS upstream's 5xx stays 502 'origination-service unavailable: 500 Internal Server Error — <its message>'
+  PASS  an upstream that is down reads 'not reachable'
+  PASS  the UpstreamErrors helper is on the classpath
+  PASS  a FastAPI validation list reads 'pages: field required'
+  PASS  a problem document reads '409 Conflict — Pack already active'
+  PASS  a plain-text body is quoted trimmed, after the status
+  PASS  an unparseable JSON body is never echoed
+  PASS  a CPS validation refusal keeps its field reasons, humanised
+  PASS  the origination harness ran
+  PASS  FinExtract 422 reads 'FinExtract refused to read the run (422 · template_required): <message>'
+  PASS  a page the module cannot render reads 'could not render page 2 (404 · page_not_found): …'
+  PASS  an unknown report dataset is 400 listing the allowed datasets joined with ', '
+  PASS  an unknown rating-modifier kind is 400 listing the kinds joined with ', '
+
+== E. A degraded read names its source in words; refusals and bodies never print [A, B] ==
+  PASS  the roll-up degrades the covenant source to one warning naming the source and the service
+  PASS    ...and the MER source the same way
+  PASS    ...and no warning carries markup, a quoted body, JSON or 'X unavailable: Y unavailable'
+  PASS  a notification enqueued for a key with no EMAIL_TEMPLATE is accepted (the fallback body renders)
+  PASS  the fallback body opens with the event and its subject
+  PASS    ...then a scalar variable as one 'Label: value' line
+  PASS    ...a list variable joined with ', '
+  PASS    ...a map variable as 'Key value' pairs
+  PASS    ...a list of maps as one parenthesised group per item
+  PASS    ...and nothing in it reads k=v, [..] or {..}
+  PASS  an unknown rating-reference type is 400 listing the types joined with ', '
+  PASS  a role refusal (ActorDirectory) reads 'needs one of COLLECTIONS_OPS, CREDIT_OPS; has RM' — no [..]
+  PASS  the FX-refresh role refusal reads 'needs one of MARKET_DATA, TREASURY_OPS; has RM'
+
+== F. Live-fetch / upstream-read refusals quote the upstream's message, never its body ==
+  PASS  counterparty-service jar is built (the client harness runs its classes)
+  PASS  the counterparty harness ran
+  PASS  origination-service jar is built (the client harness runs its classes)
+  PASS  the origination harness ran
+  PASS  risk-service jar is built (the client harness runs its classes)
+  PASS  the risk harness ran
+  PASS  workflow-service jar is built (the client harness runs its classes)
+  PASS  the workflow harness ran
+  PASS  decision-service jar is built (the client harness runs its classes)
+  PASS  the decision harness ran
+  PASS  the HumanText harness ran (helix-common has HumanText)
+  PASS  a CRM live fetch refused 403 reads '…: 403 Forbidden — <the vendor's message> (code …)'
+  PASS  a market-data live fetch failing 500 quotes the vendor's FastAPI detail, not its body
+  PASS  a config-service 404 for the projection template names the deal's selector and the remedy
+  PASS  the rating-modifier structure read quotes origination's own message
+  PASS  an Auto-scoring refusal in FastAPI's validation shape reads 'case.documents: field required'
+  PASS  the workflow engine's spread-maker read quotes origination's own message
+  PASS  a workflow-engine 403 with an HTML page keeps its status and reads '403 Forbidden', no markup
+  PASS  a malformed ICR expiry is 400 'must be a calendar date written YYYY-MM-DD … got '21/11/2026''
+  PASS  HumanText.list joins a list in order
+  PASS  HumanText.sorted joins a set alphabetically
+  PASS  HumanText.pairs reads a map as 'Key value' pairs
+  PASS  HumanText.list of nothing is 'none'
+  PASS  HumanText.lines is one 'Label: value' line per variable
+
+== G. Role, grade and value lists read 'A, B' — sign-off gates, PD / DOA problems, upstream 404s ==
+  PASS  the policy sign-off reason for an RM reads '(needs one of POLICY_APPROVER; has RM)'
+  PASS    ...and the model-risk reason '(needs one of MODEL_RISK; has RM)'
+  PASS    ...and a many-role persona's reasons (demo.user) list its roles joined, sorted, with no [..]
+  PASS  the PD-calibration status read answers, and any problem it lists carries no [..] or JSON
+  PASS  a malformed RATING_PD_MAP draft is refused 400 (nothing drafted)
+  PASS    ...a missing grade reads 'missing grade(s) CC — … the ladder (AAA, AA, …, D)'
+  PASS    ...an unknown key reads 'unknown key(s) AAA+ — not grades of the ladder (…)'
+  PASS    ...a list PD reads 'got a list (0.01)' and a text PD "got '0.035' (text)" — never a toString
+  PASS    ...and nothing in the refusal reads [..] or JSON
+  PASS  the DOA_MATRIX dry-run lists an unknown authority's alternatives joined, sorted: '(ANALYST, BOARD_COMMITTEE, …)'
+  PASS    ...an off-ladder min_grade as "'ZZ' (text) is not a grade of the ladder (AAA, …)"
+  PASS    ...an absent committee flag as 'got nothing', and no problem reads [..], "null" or JSON
+  PASS  an unknown application through decision is 404 'origination-service has no application …', not 502
+  PASS  copilot-service jar is built (the G harness runs its classes)
+  PASS  the G copilot harness CopilotText ran
+  PASS  the G copilot harness CopilotMoney ran
+  PASS  portfolio-service jar is built (the G harness runs its classes)
+  PASS  the G portfolio harness PortfolioMoney ran
+  PASS  config-service jar is built (the G harness runs its classes)
+  PASS  the G config harness ConfigText ran
+  PASS  counterparty-service jar is built (the G harness runs its classes)
+  PASS  the G counterparty harness CounterpartyText ran
+  PASS  risk-service jar is built (the G harness runs its classes)
+  PASS  the G risk harness RiskText ran
+  PASS  copilot: a mixed INR / AED / USD book's provision is never one figure — counts per currency, a single-currency stage in its own currency
+  PASS  copilot: an AED deal's ECL reads 'AED 188,000', never '₹1.88 L'
+  PASS  copilot: the mixed book's summary quotes no EAD / RWA / provision total
+  PASS  copilot: a single-currency (INR) book's provision is quoted, in rupees, stage by stage
+  PASS  copilot: an FX_CONVERTED book's provision is quoted as the stated INR figure and names the conversion
+  PASS  copilot: an FX_CONVERTED book summary quotes the converted EAD / RWA / provision, labelled
+  PASS  copilot: the MIS composition answer quotes the stated INR figures with their basis
+  PASS  copilot: an FX_UNAVAILABLE book's provision is not one figure; the missing rates are named, never ₹0, and the provision of each currency is quoted in that currency
+  PASS  copilot: an FX_UNAVAILABLE book summary quotes no total, says why, and gives EAD / RWA / provision by currency, each in its own currency
+  PASS  copilot: an FX_UNAVAILABLE composition reads 'not stated' (never '₹0') and quotes EAD by currency and each bucket in its one currency, or per currency when it holds several
+  PASS  copilot: with the exposure list unreadable, no amount is attributed to a currency (counts only)
+  PASS  copilot: a USD deal's summary quotes 'TERM_LOAN USD 600,000' (it read '₹6 L')
+  PASS  copilot:   ...its rating 'EAD USD 600,000'
+  PASS  copilot:   ...its capital 'RWA USD 33,600, capital USD 3,024', and says risk's own explanation is in USD
+  PASS  copilot:   ...its pricing 'Expected loss USD 45, capital charge USD 4,032'
+  PASS  copilot: an AED deal's summary quotes its requested amount in AED ('AED 3.1 Bn', it read '₹309.5 Cr')
+  PASS  copilot:   ...with AED and USD facilities, the rating's EAD (risk adds them unconverted) is not one figure
+  PASS  copilot:   ...nor its RWA / capital (and risk's explanation, which quotes those sums, is not repeated)
+  PASS  copilot:   ...nor its expected loss / capital charge
+  PASS  copilot: a deal whose currency cannot be read quotes a plain number and says so (no '₹' assumed)
+  PASS  copilot: a deal's limit tree: each line in its own currency, balances in the base currency the view names
+  PASS  copilot:   ...and with the tree view unreadable, the balances are not quoted in a guessed currency
+  PASS  copilot: country limits, each in its own currency ('AE AED 2.5 Bn', it read 'AE ₹250 Cr')
+  PASS  copilot: limit overrides, each in its own currency, never added up
+  PASS  copilot: a pending FI transaction in its own currency ('USD 1.2 Mn', it read '₹12 L')
+  PASS  copilot: the MIS composition of a mixed book: EAD per currency, each bucket's count per currency, an amount only for a one-currency bucket (it read 'total EAD ₹800.06 Cr' and every bucket in rupees)
+  PASS  copilot:   ...and of an all-AED book: the total and every bucket in AED (moneyMap in the book's currency)
+  PASS  copilot: the mixed book's concentration: no unconverted total, its shares labelled, breaches named without amounts (an unknown line shape is counted, not quoted)
+  PASS  copilot:   ...an all-AED book's: its total in AED, and its breach amounts said to be AED
+  PASS  copilot: the mixed book's summary names its breaches without portfolio's rupee sums
+  PASS  copilot:   ...and an all-AED book's: its totals in AED, its breaches without portfolio's '₹' on AED sums
+  PASS  copilot: a USD subject's peer EAD in USD, its INR + USD cohort's median not compared (it read 'subject 600000 vs cohort median 500300000')
+  PASS  copilot: with the exposure list unreadable, the concentration view neither quotes the total nor claims (or denies) a currency mix; breaches named without amounts
+  PASS  copilot:   ...and the book summary names its breaches without portfolio's rupee sums
+  PASS  copilot:   ...an AED subject's against an all-AED cohort: both in AED
+  PASS  copilot: a concentration view portfolio STATES in INR (FX_CONVERTED): its total in INR with the conversion named, no 'added across currencies' caveat, its INR breach amounts quoted as written
+  PASS  copilot:   ...the book summary of that book: the converted totals, and the breaches in INR as written
+  PASS  copilot:   ...a USD subject's peer EAD stated in USD: subject vs the converted cohort median, the basis named
+  PASS  copilot: an FX_UNAVAILABLE concentration: its INR total over the convertible exposures, the excluded counted and why, shares and HHI said to cover the rest only
+  PASS  copilot:   ...an FX_UNAVAILABLE summary: no total, the missing rates named, EAD / RWA / provision by currency each in its own currency; its breaches in INR over the convertible exposures
+  PASS  copilot:   ...a peer EAD with a peer left out (no governed rate): the median over the rest, the gap counted, and the currency with no rate named from the snapshot (it read 'has no rate for them')
+  PASS  copilot:   ...a peer left out with NO fxSnapshot (no rate was needed): it states no currency, not 'no rate'
+  PASS  copilot:   ...peers left out for a missing rate AND no currency: both said
+  PASS  copilot:   ...a snapshot listing only UNSTATED: they state no currency
+  PASS  copilot: an FX_UNAVAILABLE concentration with no fxSnapshot: the excluded state no currency (it read 'they could not be converted into INR')
+  PASS  copilot: a summary under a basis the copilot does not recognise: no provision quoted, the basis named (it read 'Book provision ₹0 across 2 exposures (all INR)')
+  PASS  copilot:   ...its book summary: no EAD / RWA / provision (it read 'total EAD ₹0, RWA ₹0, provision ₹0'), and the concentration view's breaches named without the amounts of its unrecognised basis
+  PASS  copilot:   ...its composition: no amount (it read 'total EAD ₹0'), the buckets named
+  PASS  copilot:   ...its multi-dimensional concentration: no total (it read 'EAD ₹0, all INR'), breaches named only
+  PASS  copilot:   ...its peer EAD: the subject in its own currency, no median (it read 'cohort median ₹0')
+  PASS  copilot: a composition under a KNOWN basis that names no currency: no amount (it read 'total EAD ₹0')
+  PASS  copilot: a subject whose exposure states no currency: the stated cohort median, the subject's plain amount not compared
+  PASS  copilot: the ECL answer's summary citation names the basis fields it reads (totalsCurrency, basis), as the book summary's and the composition's do
+  PASS  portfolio-service BookMoney.money writes 'AED 1.2 Bn', exactly as the copilot's formatter does
+  PASS  portfolio-service BookMoney.money writes 'USD 450 Mn', exactly as the copilot's formatter does
+  PASS  portfolio-service BookMoney.money writes 'USD 600,000', exactly as the copilot's formatter does
+  PASS  portfolio-service BookMoney.money writes '₹120 Cr', exactly as the copilot's formatter does
+  PASS  portfolio-service BookMoney.money writes '₹1.5 L', exactly as the copilot's formatter does
+  PASS  portfolio-service BookMoney.money writes '-EUR 2.5 Mn', exactly as the copilot's formatter does
+  PASS  a governance-control approval whose maker lacks the role is 409 'holds none of ACCESS_ADMIN (holds RM)'
+  PASS  an Auto-scoring revision with a PD-less grade reads 'publishes no PD for grade(s) CCC'
+  PASS    ...and an empty scale 'publishes no PD for the whole scale' (it read '[the whole scale]')
+  PASS  a partial grade map lists the missing and unknown grades and the source's own, joined in ladder order
+  PASS  a CP config duplicate names the overlapping counterparty types 'CORPORATE, SME'
+  PASS  a template whose derived lines form a cycle names them joined: 'extraDerivedLines HRT_A, HRT_B form …'
+  PASS  an unsupported external rating scope lists the supported ones 'ISSUER, ISSUE'
+  PASS  a rating-modifier coverage rung with no minCoverage quotes the rung as 'Notches 1', not '{notches=1}'
+  PASS  source guard — SCF eligibility: 'allowed: A, B' joins its values with HumanText
+  PASS  source guard — FinExtract period-label warning joins its values with HumanText
+  PASS  source guard — projection scenario: a non-numeric delta joins its values with HumanText
+  PASS  source guard — projection scenario: an undeclared driver joins its values with HumanText
+  PASS  source guard — rating-modifier parentSupport.method joins its values with HumanText
+  PASS  source guard — SRM renewal audit summary joins its values with HumanText
+  PASS  source guard — screening ingestion rationale (matched fields) joins its values with HumanText
+  PASS  source guard — external rating: an off-ladder equivalence joins its values with HumanText
+  PASS  source guard — CP config: a non-integer targetDays joins its values with HumanText
+
+== human-readable text: 224 passed, 0 failed ==

@@ -1,0 +1,90 @@
+{
+  "key": "ca-short-note",
+  "name": "Credit Short Note - One Page",
+  "segment": "any",
+  "relationship": "any",
+  "products": [],
+  "review_types": ["short_note"],
+  "template_instructions": "This memo is the bank's ONE-PAGE CREDIT SHORT NOTE, used for a request the bank's policy allows to be decided on a short note. The whole note fits on one page: each section is one short paragraph of at most four sentences, and no section adds a table its format does not mandate. Section headings are printed by the renderer from the template and prompt masters - never write a heading of your own, and never restate the document title. Write [not provided] where a fact is not in the sources; never estimate a figure. The Credit Summary summarises the sections before it and introduces no fact they do not establish.",
+  "generated_sections_part": "ANNEXURES: SYSTEM-GENERATED SCHEDULES",
+  "sections": [
+    {
+      "order": 1,
+      "section_code": "p1_proposal_request",
+      "part": "CREDIT SHORT NOTE",
+      "mandatory": true,
+      "include_if_doctype": null,
+      "length_guidance": "one paragraph, at most four sentences",
+      "fixed_format": false,
+      "depends_on": [],
+      "depends_on_all": false,
+      "subject": "repayment_source",
+      "commentary": "combined"
+    },
+    {
+      "order": 2,
+      "section_code": "p1_financials_at_a_glance",
+      "part": "CREDIT SHORT NOTE",
+      "mandatory": true,
+      "include_if_doctype": null,
+      "length_guidance": "",
+      "fixed_format": true,
+      "depends_on": [],
+      "depends_on_all": false,
+      "subject": "repayment_source",
+      "commentary": "combined"
+    },
+    {
+      "order": 3,
+      "section_code": "p2_risk_rating",
+      "part": "CREDIT SHORT NOTE",
+      "mandatory": true,
+      "include_if_doctype": null,
+      "length_guidance": "",
+      "fixed_format": true,
+      "depends_on": [],
+      "depends_on_all": false,
+      "subject": "repayment_source",
+      "commentary": "combined"
+    },
+    {
+      "order": 4,
+      "section_code": "p2_key_risks_mitigants",
+      "part": "CREDIT SHORT NOTE",
+      "mandatory": true,
+      "include_if_doctype": null,
+      "length_guidance": "one paragraph, at most four sentences",
+      "fixed_format": false,
+      "depends_on": [],
+      "depends_on_all": false,
+      "subject": "repayment_source",
+      "commentary": "combined"
+    },
+    {
+      "order": 5,
+      "section_code": "p1_credit_summary",
+      "part": "CREDIT SHORT NOTE",
+      "mandatory": true,
+      "include_if_doctype": null,
+      "length_guidance": "one paragraph, at most four sentences",
+      "fixed_format": false,
+      "depends_on": ["p1_proposal_request", "p2_key_risks_mitigants"],
+      "depends_on_all": false,
+      "subject": "repayment_source",
+      "commentary": "combined"
+    },
+    {
+      "order": 6,
+      "section_code": "p1_recommendation",
+      "part": "CREDIT SHORT NOTE",
+      "mandatory": true,
+      "include_if_doctype": null,
+      "length_guidance": "one paragraph, at most three sentences",
+      "fixed_format": false,
+      "depends_on": ["p1_credit_summary"],
+      "depends_on_all": false,
+      "subject": "repayment_source",
+      "commentary": "combined"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+-- The named human who DISPOSED of a machine recommendation in this slot by rejecting it, as
+-- opposed to adopted_by, who disposed of one by taking it. Nullable with no DDL default: an
+-- absent disposer is genuinely absent -- the slot never held a recommendation, or the one it
+-- held is still outstanding. No backfill: nothing has passed through the disposal gate before
+-- this column existed, and inventing a disposer would be inventing the very accountability the
+-- column exists to record.
+--
+-- Why it has to be persisted rather than derived: /model/discard used to DELETE the row, which
+-- destroyed the only evidence that a machine had proposed a value for this question. One actor
+-- could then discard the recommendation, re-type the machine's own number as their own answer
+-- and confirm the composite alone -- the grade of record moving on a machine's figure with no
+-- second human anywhere on the trail. The row now survives its own rejection, value-less,
+-- carrying this stamp, so the confirm-time segregation of duties can still see what happened.
+ALTER TABLE model_answers ADD COLUMN disposed_by varchar(80);

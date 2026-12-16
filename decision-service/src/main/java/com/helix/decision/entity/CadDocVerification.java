@@ -35,7 +35,9 @@ import java.util.Map;
  * <p>It is <b>advisory only</b> — it NEVER moves a {@link ChecklistItem} to COMPLIED. It
  * produces a finding that a named human confirms ({@code accept}/{@code reject}); the human
  * still sets the item status through the existing CAD workflow. The AI run stamps
- * {@code audit.ai("cad-doc-ai", ...)}; the accept/reject gate stamps {@code audit.human(...)}.</p>
+ * {@code audit.advisory(llmDrafted, "cad-doc-ai", ...)} — AI only when a model actually contributed
+ * to the finding, SYSTEM/engine when the deterministic comparison/extraction produced it alone; the
+ * accept/reject gate stamps {@code audit.human(...)}.</p>
  */
 @Entity
 @Table(name = "cad_doc_verifications", indexes = {

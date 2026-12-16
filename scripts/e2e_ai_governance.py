@@ -10,9 +10,18 @@ Exercises the AI_GOVERNANCE master + AiGovernanceClient enforcement:
   4. Jurisdiction override: switch off the capability for a specific jurisdiction
      only; an application in that jurisdiction is blocked; an application in
      another jurisdiction (using the default) still works.
+  7d. CPT provenance + wallet currency: on provider none the persisted generatedBy is
+     'engine:cpt-generator' and agrees with the run's own CPT_GENERATED stamp;
+     walletSizing.currency is the latest SPREAD period's currency (INR for an INR spread,
+     USD for a USD spread on an INR-booked application, so it cannot be the application's);
+     baseRevenue, every scenario path and the indicative wallet equal an independent
+     recomputation from the spread; and every linked deal's GET /risk/api/risk/{ref} is
+     200 with a rating and a pricing before, and byte-identical after, the generate.
 """
 import json
+import math
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -133,7 +142,7 @@ st, _ = call("POST", f"/origination/api/applications/{ref}/spread", {"periods": 
         "NET_WORTH": {"value": 2.3e9, "sourceDocument": "manual", "confidence": 1.0},
         "CFO": {"value": 0.55e9, "sourceDocument": "manual", "confidence": 1.0}}}]},
     actor="analyst.user")
-call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 st_rate, _ = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
 check("deterministic rating works while AI off", st_rate == 200, f"{st_rate}")
 
@@ -206,7 +215,174 @@ check("cpt blocked when disabled", st == 403, f"{st} {body}")
 set_capability(None, "cpt", True)
 invalidate("decision")
 
-# 7d. GROUP_SUGGEST — counterparty-service.
+print("\n== 7d. CPT provenance + wallet currency: engine on provider none, the spread's own "
+      "currency, the deterministic projection, and no authoritative figure moved ==")
+# The CPT's generated_by column was the literal 'ai:cpt-generator' on every run, including every
+# run on the shipped provider=none default where no model was called; and its wallet sizing printed
+# amounts with no currency at all. This section asserts both against the run's OWN evidence: the
+# effective provider, the CPT_GENERATED event of that very version, and the spread the wallet base
+# was read from — then that generating the plan moved no rating or pricing of record.
+st, llm_cfg = call("GET", "/config/api/governance/llm/config")
+provider = (llm_cfg or {}).get("provider") if st == 200 and isinstance(llm_cfg, dict) else None
+check("the effective LLM provider is readable (it decides which provenance is the true one)",
+      provider is not None, f"{st} {llm_cfg}")
+
+
+def cpt_lines(rev):
+    """A one-period spread proportional to `rev`, every line in the period's own currency."""
+    def ln(v):
+        return {"value": v, "sourceDocument": "manual", "confidence": 1.0}
+    return {"REVENUE": ln(rev), "COGS": ln(rev * 0.65), "OPERATING_EXPENSES": ln(rev * 0.15),
+            "DEPRECIATION": ln(rev * 0.0375), "INTEREST_EXPENSE": ln(rev * 0.03),
+            "TAX": ln(rev * 0.025), "TOTAL_ASSETS": ln(rev * 1.25), "CURRENT_ASSETS": ln(rev * 0.5),
+            "CASH": ln(rev * 0.125), "CURRENT_LIABILITIES": ln(rev * 0.325),
+            "SHORT_TERM_DEBT": ln(rev * 0.1), "LONG_TERM_DEBT": ln(rev * 0.25),
+            "CURRENT_PORTION_LTD": ln(rev * 0.0375), "NET_WORTH": ln(rev * 0.575),
+            "CFO": ln(rev * 0.1375)}
+
+
+def java_round4(v):
+    """Math.round(v * 10000.0) / 10000.0 — Java's half-up, not Python's banker's rounding."""
+    return math.floor(v * 10000.0 + 0.5) / 10000.0
+
+
+def expected_wallet(base, trend=0.10):
+    """The CPT's wallet sizing recomputed from the spread's base revenue, independently."""
+    scen = {}
+    for label, delta in (("BEST_CASE", trend + 0.08), ("MOST_LIKELY", trend),
+                         ("WORST_CASE", trend - 0.15)):
+        path, r = [], base
+        for _ in range(3):
+            r = r * (1 + delta)
+            path.append(java_round4(r))
+        scen[label] = (java_round4(delta), path)
+    cumul, r = 0.0, base
+    for _ in range(3):
+        r = r * (1 + trend)
+        cumul += r
+    return scen, math.floor(cumul * 0.25 + 0.5)
+
+
+def close(a, b, tol=1e-6):
+    return a is not None and b is not None and abs(a - b) <= tol * max(1.0, abs(b))
+
+
+def risk_figures(r):
+    st_r, body = call("GET", f"/risk/api/risk/{r}")
+    rating = (body or {}).get("rating") if isinstance(body, dict) else None
+    pricing = (body or {}).get("pricing") if isinstance(body, dict) else None
+    key = None
+    if rating and pricing:
+        key = {"finalGrade": rating.get("finalGrade"), "pd": rating.get("pd"),
+               "lgd": rating.get("lgd"), "recommendedRate": pricing.get("recommendedRate"),
+               "raroc": pricing.get("raroc")}
+    return st_r, rating, pricing, key, json.dumps(body, sort_keys=True)
+
+
+def cpt_case(label, cp_reference, posted_revenue, want_currency):
+    st_a, linked = call("GET", f"/origination/api/applications/by-counterparty/{cp_reference}")
+    linked_refs = [a_.get("reference") for a_ in (linked or [])] if st_a == 200 else []
+    check(f"{label}: the counterparty has a linked deal to protect (a before/after over no deal "
+          f"would prove nothing)", len(linked_refs) >= 1, f"{st_a} {linked}")
+    before = {r: risk_figures(r) for r in linked_refs}
+    check(f"{label}: every linked deal's risk summary is 200 with a rating AND a pricing of record "
+          f"before the plan is generated (non-vacuous baseline)",
+          all(b[0] == 200 and b[1] and b[2] and b[3] for b in before.values()),
+          str({r: (b[0], bool(b[1]), bool(b[2])) for r, b in before.items()}))
+
+    st_g, cpt = call("POST", f"/decision/api/cpt/{cp_reference}/generate", {}, actor="rm.user")
+    check(f"{label}: CPT generated", st_g == 200 and isinstance(cpt, dict), f"{st_g} {cpt}")
+    if st_g != 200 or not isinstance(cpt, dict):
+        return
+    st_t, trail = call("GET", f"/decision/api/audit/subject?type=Counterparty&id={cp_reference}")
+    gen = [e for e in (trail or []) if e.get("eventType") == "CPT_GENERATED"
+           and (e.get("detail") or {}).get("version") == cpt.get("version")]
+    check(f"{label}: exactly one CPT_GENERATED event records this version's run",
+          st_t == 200 and len(gen) == 1, f"{st_t} {[(e.get('eventType'), e.get('detail')) for e in gen]}")
+    drafted = bool(gen and (gen[0].get("detail") or {}).get("llmDrafted") is True)
+    if provider == "none":
+        check(f"{label}: on provider none the persisted generatedBy is 'engine:cpt-generator' — the "
+              f"column no longer claims a model generated a plan no model touched",
+              cpt.get("generatedBy") == "engine:cpt-generator", str(cpt.get("generatedBy")))
+        check(f"{label}: ...and it agrees with the run's own audit stamp: SYSTEM, no llmDrafted",
+              bool(gen) and not drafted and gen[0].get("actorType") == "SYSTEM",
+              str([(e.get("actorType"), e.get("detail")) for e in gen]))
+    else:
+        print(f"  NOTE  provider is {provider!r}: asserting generatedBy against this run's own "
+              f"llmDrafted instead of the provider-none value")
+        check(f"{label}: generatedBy follows this run's own llmDrafted",
+              cpt.get("generatedBy") == ("ai:cpt-generator" if drafted else "engine:cpt-generator"),
+              f"{cpt.get('generatedBy')} drafted={drafted}")
+
+    st_e, env = call("GET", f"/origination/api/applications/{linked_refs[0]}/envelope")
+    pf = (env or {}).get("periodFinancials") or [] if st_e == 200 else []
+    check(f"{label}: fixture — the spread's latest period is stated in {want_currency}",
+          bool(pf) and pf[0].get("currency") == want_currency, str(pf[:1])[:200])
+    ws = cpt.get("walletSizing") or {}
+    check(f"{label}: walletSizing.currency is the latest spread period's currency "
+          f"({want_currency}) and names where it was read",
+          ws.get("currency") == want_currency and ws.get("currencySource") == "LATEST_SPREAD_PERIOD",
+          f"currency={ws.get('currency')} source={ws.get('currencySource')}")
+    lf_rev = ((env or {}).get("latestFinancials") or {}).get("REVENUE")
+    check(f"{label}: baseRevenue is the spread's own REVENUE, quoted verbatim",
+          close(ws.get("baseRevenue"), posted_revenue) and close(lf_rev, posted_revenue),
+          f"base={ws.get('baseRevenue')} envelope={lf_rev} posted={posted_revenue}")
+    scen_want, wallet_want = expected_wallet(posted_revenue, ws.get("trendFactor") or 0.10)
+    got = {s.get("label"): s for s in ws.get("scenarios") or []}
+    check(f"{label}: every scenario's delta and 3-year path equal the deterministic recomputation "
+          f"from the spread (stating a currency moved no amount)",
+          set(got) == set(scen_want)
+          and all(close(got[k].get("deltaPct"), d) and len(got[k].get("projectedRevenue") or []) == 3
+                  and all(close(x, y) for x, y in zip(got[k]["projectedRevenue"], p))
+                  for k, (d, p) in scen_want.items()),
+          f"got={ {k: (v.get('deltaPct'), v.get('projectedRevenue')) for k, v in got.items()} } "
+          f"want={scen_want}")
+    check(f"{label}: the indicative wallet equals the recomputation too",
+          (ws.get("indicativeWallet") or {}).get("amount") == wallet_want,
+          f"{ws.get('indicativeWallet')} want={wallet_want}")
+
+    after = {r: risk_figures(r) for r in linked_refs}
+    check(f"{label}: INVARIANT — grade / PD / LGD / recommended rate / RAROC of every linked deal "
+          f"are unchanged by generating the plan",
+          all(after[r][0] == 200 and after[r][3] == before[r][3] for r in linked_refs),
+          str({r: (before[r][3], after[r][3]) for r in linked_refs}))
+    check(f"{label}: INVARIANT — and every linked deal's risk summary is byte-identical",
+          all(after[r][4] == before[r][4] for r in linked_refs), "risk summary mutated")
+
+
+# The INR deal: the Atlas counterparty of section 2, spread in INR in section 4 (REVENUE 4e9),
+# rated there and capitalised + priced in 7a.
+cpt_case("INR spread", cp_ref, 4e9, "INR")
+
+# A USD-SPREAD counterparty whose application is booked in INR — so the currency can only have
+# come from the spread period, never from the application or facility currency.
+st, cp_usd = call("POST", "/counterparty/api/counterparties", {
+    "legalName": "Meridian Exports Ltd", "legalForm": "PUBLIC_LTD",
+    "registrationNo": f"L99000MH2001PLC{int(time.time()) % 1000000:06d}",
+    "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "TRADING", "country": "IN",
+    "listedEntity": True, "regulatedFi": False, "pep": False, "adverseMedia": False,
+    "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
+assert st == 200, cp_usd
+st, app_usd = call("POST", "/origination/api/applications", {
+    "counterpartyId": cp_usd["id"], "counterpartyRef": cp_usd["reference"],
+    "counterpartyName": cp_usd["legalName"], "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
+    "facilityType": "TERM_LOAN", "requestedAmount": 300_000_000, "currency": "INR",
+    "tenorMonths": 48, "purpose": "Export working capital", "collateralType": "PROPERTY",
+    "collateralValue": 400_000_000, "secured": True}, actor="rm.user")
+assert st == 200, app_usd
+ref_usd = app_usd["reference"]
+USD_REVENUE = 6.0e7
+st, _ = call("POST", f"/origination/api/applications/{ref_usd}/spread", {"periods": [
+    {"label": "FY2024", "gaap": "IND_AS", "currency": "USD", "lines": cpt_lines(USD_REVENUE)}]},
+    actor="analyst.user")
+check("USD-spread fixture: the spread is accepted", st == 200, f"{st}")
+call("POST", f"/origination/api/applications/{ref_usd}/spread/confirm", actor="credit.officer")
+call("POST", f"/risk/api/risk/{ref_usd}/rate", actor="analyst.user")
+call("POST", f"/risk/api/risk/{ref_usd}/capital", actor="analyst.user")
+call("POST", f"/risk/api/risk/{ref_usd}/pricing", actor="analyst.user")
+cpt_case("USD spread", cp_usd["reference"], USD_REVENUE, "USD")
+
+# 7e. GROUP_SUGGEST — counterparty-service.
 set_capability(None, "group-suggest", False)
 invalidate("counterparty")
 st, body = call("POST", f"/counterparty/api/initiation/counterparties/{cp_id}/group/suggest",
@@ -215,7 +391,7 @@ check("group-suggest blocked when disabled", st == 403, f"{st} {body}")
 set_capability(None, "group-suggest", True)
 invalidate("counterparty")
 
-# 7e. COPILOT — copilot-service.
+# 7f. COPILOT — copilot-service.
 set_capability(None, "copilot", False)
 invalidate("copilot")
 st, body = call("POST", "/copilot/api/copilot/ask",

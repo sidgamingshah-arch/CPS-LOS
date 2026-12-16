@@ -44,6 +44,14 @@ import java.util.concurrent.ThreadLocalRandom;
 @Service
 public class EscrowService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final String SUBJECT = "EscrowAccount";
 
     private final EscrowAccountRepository accounts;
@@ -111,6 +119,7 @@ public class EscrowService {
 
     @Transactional
     public EscrowBudgetLine addBudgetLine(String ref, BudgetLineRequest req, String actor) {
+        keyedLock.lock("escrow-budget", ref);   // G1: the budget line's version number
         EscrowAccount a = require(ref);
         requireActive(a);
         if (req == null || req.category() == null || req.category().isBlank()) {

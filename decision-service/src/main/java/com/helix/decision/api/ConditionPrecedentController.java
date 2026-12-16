@@ -1,10 +1,13 @@
 package com.helix.decision.api;
 
 import com.helix.decision.dto.CpDtos.AddCpRequest;
+import com.helix.decision.dto.CpDtos.AmendCpRequest;
 import com.helix.decision.dto.CpDtos.ClearRequest;
+import com.helix.decision.dto.CpDtos.CpConfigResolution;
 import com.helix.decision.dto.CpDtos.CpGateResult;
 import com.helix.decision.dto.CpDtos.RejectRequest;
 import com.helix.decision.dto.CpDtos.WaiveRequest;
+import com.helix.decision.dto.CpDtos.WithdrawRequest;
 import com.helix.decision.entity.ConditionPrecedent;
 import com.helix.decision.service.ConditionPrecedentService;
 import jakarta.validation.Valid;
@@ -53,7 +56,19 @@ public class ConditionPrecedentController {
                                         @Valid @RequestBody AddCpRequest req,
                                         @RequestHeader("X-Actor") String actor) {
         return cps.addCustom(reference, req.facilityRef(), req.code(), req.title(), req.description(),
-                req.mandatory() == null ? true : req.mandatory(), actor);
+                req.mandatory() == null ? true : req.mandatory(), req.targetDays(), actor);
+    }
+
+    /**
+     * The CP configuration this facility's register was seeded from — the declared screens,
+     * sections and per-condition axes, plus the resolution trace (which CP_MASTER record won, as
+     * the authored literal or through the canonical fallback, under which jurisdiction, narrowed by
+     * which counterparty type). The read a reviewer uses to see why a register holds what it holds.
+     */
+    @GetMapping("/{reference}/config")
+    public CpConfigResolution config(@PathVariable String reference,
+                                     @RequestParam String facilityRef) {
+        return cps.configFor(reference, facilityRef);
     }
 
     @GetMapping("/{reference}")
@@ -87,5 +102,26 @@ public class ConditionPrecedentController {
     public ConditionPrecedent reject(@PathVariable Long id, @Valid @RequestBody RejectRequest req,
                                      @RequestHeader("X-Actor") String actor) {
         return cps.reject(id, req.reason(), actor);
+    }
+
+    /**
+     * Amends an OPEN condition's wording or target. 403 when the CP_MASTER template declared
+     * {@code editable=false} — the server-side half of "non-editable must not be amendable".
+     */
+    @PostMapping("/{id}/amend")
+    public ConditionPrecedent amend(@PathVariable Long id, @RequestBody AmendCpRequest req,
+                                    @RequestHeader("X-Actor") String actor) {
+        return cps.amend(id, req.title(), req.description(), req.targetDays(), req.note(), actor);
+    }
+
+    /**
+     * Removes an advisory, editable condition from the register. 403 for a mandatory one ("mandatory
+     * must not be removable"), for a non-editable one, and for a withdrawer who is the condition's
+     * own author or the requester of an in-flight drawdown on the facility.
+     */
+    @PostMapping("/{id}/withdraw")
+    public ConditionPrecedent withdraw(@PathVariable Long id, @Valid @RequestBody WithdrawRequest req,
+                                       @RequestHeader("X-Actor") String actor) {
+        return cps.withdraw(id, req.reason(), actor);
     }
 }

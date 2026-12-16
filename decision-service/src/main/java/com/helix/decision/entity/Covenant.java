@@ -68,4 +68,15 @@ public class Covenant {
     @CreationTimestamp
     @Column(updatable = false)
     private Instant createdAt;
+
+    /**
+     * The LAST change to this covenant after its creation (today: its deactivation, which stops its
+     * monitoring), and who made it (decision V99.6.7). NULL = not changed since it was created (the creation
+     * is {@link #createdAt} / {@link #createdBy}), or changed before the stamp existed — such a change is on
+     * the append-only audit trail. A reader marks a covenant CHANGED after the sanction from this pair
+     * without diffing the trail. Additive, nullable; stamped explicitly by {@code CovenantService}.
+     */
+    private Instant updatedAt;
+
+    private String updatedBy;
 }

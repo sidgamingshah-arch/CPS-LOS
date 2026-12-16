@@ -1,6 +1,7 @@
 package com.helix.common.crm;
 
 import com.helix.common.export.Export;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -64,7 +65,7 @@ public class LiveCrmConnector implements CrmConnector {
                     : "crm:" + resp.getStatusCode().value() + ":" + envelope.idempotencyKey());
         } catch (Exception e) {
             log.warn("CRM write-back POST failed for {} ({})", envelope.idempotencyKey(), e.getMessage());
-            return Result.failed(e.getMessage());
+            return Result.failed(UpstreamErrors.reason("CRM", e));
         }
     }
 }

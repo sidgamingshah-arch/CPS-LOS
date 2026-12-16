@@ -1,0 +1,9 @@
+# PostgreSQL profile for portfolio-service (G1) -- active when HELIX_DB=postgres. Everything shared (the datasource from
+# HELIX_DB_URL / HELIX_DB_USER / HELIX_DB_PASSWORD, the pool, the dialect, the db/migration-postgres Flyway line) lives
+# in helix-common's helix-db-postgres.yml; this file names only the schema this service owns.
+helix:
+  db:
+    schema: ${HELIX_DB_SCHEMA:portfolio}
+spring:
+  config:
+    import: classpath:helix-db-postgres.yml

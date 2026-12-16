@@ -1,0 +1,71 @@
+== Migration over POPULATED rows: decision-service V99.5 ==
+  NOTE  started 2026-11-23T01:05:41Z; tree 7c8a8ff; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-pre-v99
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  decision-service.jar carries V99.5__cpt_provenance_backfill_annexure_section_provenance.sql byte-identical to the source tree
+  PASS  decision-service.jar carries exactly the source tree's 17 migration(s)
+  NOTE  V99.5 = V99.5__cpt_provenance_backfill_annexure_section_provenance.sql; predecessor V99.1; head V99.7.47; sha256 54eb20f6989302ad; jar built 2026-11-23T00:55:13Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base decision.db: Flyway head V98.60, 11 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V99.5 touches: added={'annexures': ['section_provenance']} updated={'client_planning_templates': ['generated_by']} created=[] indexes=[]
+  NOTE  scratch /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/d7/tmp/helix-mig-decision-service-99.5-63mdllm6; private port 36137; every upstream (AICAM_SERVICE_URL, CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, LIMIT_SERVICE_URL, ORIGINATION_SERVICE_URL, RISK_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:56551 (dead)
+  NOTE  rows in the touched table(s) at the base: {'annexures': 5, 'client_planning_templates': 4}
+  PASS  every table the migration touches is POPULATED in the copy
+
+== V2. Phase 1 — the floor: spring.flyway.target=99.1, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V99.1
+  PASS  nothing above V99.1 is applied (V99.5 has NOT run)
+  PASS  annexures does not yet carry the column(s) V99.5 adds
+  PASS  client_planning_templates does not yet carry the column(s) V99.5 adds
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=99.5: exactly V99.5 applies over the rows ==
+  PASS  the service STARTS with V99.5 applied over live rows
+  PASS  exactly V99.5 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  NOTE  schema self-check at V99.5 (below head V99.7.47): SCHEMA_DRIFT — 3 probe(s) miss a column a LATER migration adds: ['covenants.updated_at', 'document_versions.drafted_by_capability', 'facility_amendments.fx_snapshot']
+  PASS  no entity probe misses a column V99.5 itself adds
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  EVIDENCE  annexures: rows_before=5 rows_after=5
+  EVIDENCE  annexures: ids_before=[1, 2, 3, 4, 5]
+  EVIDENCE  annexures: ids_after =[1, 2, 3, 4, 5]
+  PASS  annexures: same row count and the SAME ids (nothing lost, nothing added by the migration)
+  EVIDENCE  annexures: 23 pre-existing column(s) compared over 5 row(s); digest before=42b35800e132f4ffcd5540f0 after=42b35800e132f4ffcd5540f0
+  PASS  annexures: every pre-existing column of every row is byte-identical (value and storage type), ids included
+  PASS  annexures: the column ORDER of the pre-existing columns is unchanged (an ADD COLUMN appends)
+  PASS  annexures.section_provenance exists after the migration
+  EVIDENCE  annexures.section_provenance: declared `clob` -> type=clob notnull=0 default=None; on the 5 legacy row(s): NULL=5 non-NULL=0
+  PASS  annexures.section_provenance: NULL on every legacy row — not recorded then, so not invented now
+  EVIDENCE  client_planning_templates: rows_before=4 rows_after=4
+  EVIDENCE  client_planning_templates: ids_before=[1, 2, 3, 4]
+  EVIDENCE  client_planning_templates: ids_after =[1, 2, 3, 4]
+  PASS  client_planning_templates: same row count and the SAME ids (nothing lost, nothing added by the migration)
+  EVIDENCE  client_planning_templates: 31 pre-existing column(s) compared over 4 row(s); digest before=b576900b6bf7d20d37a46f95 after=b576900b6bf7d20d37a46f95
+  PASS  client_planning_templates: every pre-existing column of every row is byte-identical (value and storage type), ids included — ['generated_by'] excepted as the UPDATE's own targets
+  PASS  client_planning_templates: the column ORDER of the pre-existing columns is unchanged (an ADD COLUMN appends)
+  EVIDENCE  client_planning_templates.generated_by (UPDATE target): 'engine:cpt-generator' -> 'engine:cpt-generator' on 4 row(s)  (unchanged)
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 50 table(s) before, 50 after; 1071 row(s) before, 1071 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  EVIDENCE  indexes on annexures: ['idx_annexure_status', 'idx_annexure_subject', 'idx_annexure_type']
+  EVIDENCE  indexes on client_planning_templates: ['idx_cpt_cp']
+
+== V5. Phase 3 — the FULL jar (head V99.7.47) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V99.7.47 applied)
+  PASS  the history reaches V99.7.47 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 48/48 entities
+  PASS  [profile] every CPT row's generated_by is one of ai / engine / unstated after the backfill
+  PASS  [profile] the API serves exactly the backfilled generatedBy of every CPT version
+  PASS  [profile] legacy annexure ANX-A3LFZR reads with no section provenance (not invented)
+  PASS  [profile] legacy annexure ANX-ZKRGWG reads with no section provenance (not invented)
+  PASS  [profile] legacy annexure ANX-STU5X8 reads with no section provenance (not invented)
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-pre-v99
+
+== Migration over populated rows — decision-service V99.5: 33 passed, 0 failed ==

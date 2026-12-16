@@ -2,6 +2,8 @@ package com.helix.common.notify;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -61,6 +63,12 @@ public class NotificationService {
     private final AuditService audit;
     private final NotificationTransport transport;
     private final ObjectProvider<NotificationTemplateResolver> resolver;
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
 
     public NotificationService(NotificationRepository repo, AuditService audit,
                                NotificationTransport transport,
@@ -195,6 +203,9 @@ public class NotificationService {
                                          Integer reminderEveryHours, Integer maxReminders,
                                          boolean applyRouteReminderPolicy, ApprovalAction approval) {
         String idem = cmd.eventType() + "|" + safe(cmd.subjectRef()) + "|" + safe(cmd.dedupeKey());
+        // G1: on PostgreSQL a concurrent enqueue of the same key waits here and then reads the first one; a no-op on
+        // SQLite, where the single connection already serialised it. uq_notify_idem is the database backstop.
+        if (keyedLock != null) keyedLock.lock("notification", idem);
         Notification existing = repo.findByIdempotencyKey(idem).orElse(null);
         if (existing != null) return existing;   // idempotent — never duplicate
 
@@ -293,7 +304,7 @@ public class NotificationService {
             Notification scheduled = repo.save(n);
             safeAudit("NOTIFICATION_SCHEDULED", cmd.subjectType(), cmd.subjectRef(),
                     "%s notification SCHEDULED for %s via %s%s".formatted(cmd.eventType(), scheduleAt,
-                            scheduled.getTransport(), roles.isEmpty() ? "" : " to " + roles),
+                            scheduled.getTransport(), roles.isEmpty() ? "" : " to " + String.join(", ", roles)),
                     Map.of("eventType", cmd.eventType(), "templateKey", String.valueOf(cmd.templateKey()),
                             "status", scheduled.getStatus(), "scheduledFor", String.valueOf(scheduleAt),
                             "recipientRoles", roles, "notificationId", scheduled.getId()));
@@ -306,7 +317,7 @@ public class NotificationService {
 
         safeAudit("NOTIFICATION_ENQUEUED", cmd.subjectType(), cmd.subjectRef(),
                 "%s notification %s via %s%s".formatted(cmd.eventType(), done.getStatus(),
-                        done.getTransport(), roles.isEmpty() ? "" : " to " + roles),
+                        done.getTransport(), roles.isEmpty() ? "" : " to " + String.join(", ", roles)),
                 Map.of("eventType", cmd.eventType(), "templateKey", String.valueOf(cmd.templateKey()),
                         "status", done.getStatus(), "transport", done.getTransport(),
                         "recipientRoles", roles, "notificationId", done.getId()));
@@ -323,7 +334,7 @@ public class NotificationService {
             if ("SENT".equals(res.status())) saved.setSentAt(Instant.now());
         } catch (Exception e) {
             saved.setStatus("FAILED");
-            saved.setFailureReason(e.getMessage());
+            saved.setFailureReason(UpstreamErrors.reason(e));
             log.warn("notification transport failed for {} ({})", saved.getIdempotencyKey(), e.getMessage());
         }
     }
@@ -676,15 +687,15 @@ public class NotificationService {
         return cmd.eventType().replace('_', ' ') + (cmd.subjectRef() == null ? "" : " — " + cmd.subjectRef());
     }
 
+    /**
+     * The body when no EMAIL_TEMPLATE renders one: the event and subject, then one {@code "Label: value"}
+     * line per variable — a list joined with {@code ", "}, a map as {@code "Key value"} pairs — never a
+     * {@code key=value} dump or a Java collection's toString.
+     */
     private String fallbackBody(Enqueue cmd, Map<String, Object> vars) {
         StringBuilder sb = new StringBuilder(cmd.eventType().replace('_', ' '));
         if (cmd.subjectRef() != null) sb.append(" for ").append(cmd.subjectRef());
-        if (!vars.isEmpty()) {
-            sb.append(" — ");
-            List<String> parts = new ArrayList<>();
-            for (Map.Entry<String, Object> e : vars.entrySet()) parts.add(e.getKey() + "=" + e.getValue());
-            sb.append(String.join(", ", parts));
-        }
+        if (!vars.isEmpty()) sb.append('\n').append(HumanText.lines(vars));
         return sb.toString();
     }
 

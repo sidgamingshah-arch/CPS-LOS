@@ -1,0 +1,14 @@
+{
+  "product_variants": [
+    {
+      "section_code": "p2_credit_structure",
+      "product_code": "trade_unfunded",
+      "insert_before": "\nDISCIPLINE. UK English",
+      "block": "\n### Un-funded Trade Specifics (LC / LG)\nThis proposal includes un-funded trade limits, so add three to five bullets covering:\n- the contingent nature of the exposure and where it sits in gearing — total liabilities INCLUDING contingencies over total equity, which the bank's un-funded trade RAC caps at 2.5x. State the ratio on the reported basis and whether it passes;\n- the track record on instruments already issued: whether any guarantee or LC has crystallised in the last 24 months, per {{doc:cad_report}};\n- the maximum tenor and the expiry profile of the instruments sought, and whether any instrument is open-ended or auto-renewing;\n- cash-margin, counter-guarantee or counter-indemnity arrangements, and the issuing-bank chain where an instrument is advised or confirmed by another bank;\n- for contractor obligors, the split between performance, advance-payment and retention guarantees, since these crystallise on different triggers.\nWhere a source is silent on any of these, write `[not provided]` for that bullet rather than omitting it.\n",
+      "extra_source_doc_types": [
+        "cad_report"
+      ],
+      "note": "Un-funded trade (LC / LG): contingent gearing cap and instrument mechanics from the bank's TM-RAC, plus credit-administration grounding"
+    }
+  ]
+}

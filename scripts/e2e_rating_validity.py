@@ -125,7 +125,7 @@ def rated_deal(suffix, amount=48_000_000):
     ref = app["reference"]
     must(*call("POST", f"/origination/api/applications/{ref}/spread", SPREAD, actor="analyst.user"),
          f"spread {suffix}")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), f"rate {suffix}")
     must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor=CONFIRMER), f"confirm rating {suffix}")
     return ref

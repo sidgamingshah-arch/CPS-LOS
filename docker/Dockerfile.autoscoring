@@ -1,0 +1,47 @@
+# The Auto-scoring workbench as a built-in CPS module — the compose twin of
+# modules/autoscoring/cps-run.sh.
+#
+# Build context is the REPO ROOT (docker-compose.yml: context '.'). The module is standard library
+# only: requirements.txt installs nothing (its own header says why), and is installed anyway so the
+# image follows the file if that ever changes. CPython 3.11 is the verified line (.python-version).
+#
+# Mirrors cps-run.sh start:
+#   python -u -m api --host <host> --port 8093 --db <db> --cps-embedded
+#     + --seed           on the FIRST start only (no database yet): the fixture case and the
+#                        one-time dev accounts, whose passwords go to the log — which is why the log
+#                        is a mode-600 FILE (AUTOSCORING_LOG, /tmp/cps-autoscoring.log) and not the
+#                        container's stdout, exactly as cps-run.sh keeps it out of a shared log;
+#     + --fixture-llm    AUTOSCORING_LLM=fixture (the default: offline scripted client);
+#       --anthropic      AUTOSCORING_LLM=anthropic (needs ANTHROPIC_API_KEY; + --model AUTOSCORING_MODEL);
+#       nothing          AUTOSCORING_LLM=none;
+#     + --web-fixtures   AUTOSCORING_SEARCH=fixtures (default none).
+#   CPS_EMBEDDED=1 is set too, and ports 8080-8089 / 5173 are refused, as there. The one difference
+#   is the bind address: AUTOSCORING_HOST=0.0.0.0 inside the container (cps-run.sh's own comment
+#   names that case); docker-compose.yml publishes no port for it.
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /opt/autoscoring
+# The whole module, as cps-run.sh runs it from that folder. .dockerignore keeps var/, data/,
+# caches and any local database or log out.
+COPY modules/autoscoring/ ./
+RUN python -m pip install --quiet -r requirements.txt
+
+ENV CPS_EMBEDDED=1 \
+    AUTOSCORING_HOST=0.0.0.0 \
+    AUTOSCORING_PORT=8093 \
+    AUTOSCORING_DB=/data/workbench.db \
+    AUTOSCORING_LOG=/tmp/cps-autoscoring.log \
+    AUTOSCORING_LLM=fixture \
+    AUTOSCORING_SEARCH=none
+VOLUME /data
+EXPOSE 8093
+
+# cps-run.sh probe: GET /api/health answers 200 with status "ok", bypassing any proxy.
+HEALTHCHECK --interval=15s --timeout=6s --start-period=60s --retries=5 \
+  CMD ["python", "-c", "import json,os,sys,urllib.request as u; o=u.build_opener(u.ProxyHandler({})); r=o.open('http://127.0.0.1:%s/api/health' % os.environ.get('AUTOSCORING_PORT','8093'), timeout=3); sys.exit(0 if r.status == 200 and json.load(r).get('status') == 'ok' else 1)"]
+
+CMD ["/bin/sh", "-c", "set -eu; export CPS_EMBEDDED=1; port=\"$AUTOSCORING_PORT\"; case \"$port\" in 808[0-9]|5173) echo \"autoscoring: port $port belongs to the CPS stack (8080-8089, 5173). Use 8093.\" >&2; exit 1;; esac; db=\"$AUTOSCORING_DB\"; set -- -u -m api --host \"$AUTOSCORING_HOST\" --port \"$port\" --db \"$db\" --cps-embedded; if [ ! -f \"$db\" ]; then set -- \"$@\" --seed; fi; case \"$AUTOSCORING_LLM\" in fixture) set -- \"$@\" --fixture-llm;; anthropic) if [ -z \"${ANTHROPIC_API_KEY:-}\" ]; then echo 'autoscoring: AUTOSCORING_LLM=anthropic needs ANTHROPIC_API_KEY' >&2; exit 1; fi; set -- \"$@\" --anthropic; if [ -n \"${AUTOSCORING_MODEL:-}\" ]; then set -- \"$@\" --model \"$AUTOSCORING_MODEL\"; fi;; none) ;; *) echo \"autoscoring: AUTOSCORING_LLM=$AUTOSCORING_LLM: use fixture, anthropic or none\" >&2; exit 1;; esac; case \"$AUTOSCORING_SEARCH\" in fixtures) set -- \"$@\" --web-fixtures;; none) ;; *) echo \"autoscoring: AUTOSCORING_SEARCH=$AUTOSCORING_SEARCH: use none or fixtures\" >&2; exit 1;; esac; mkdir -p \"$(dirname \"$db\")\"; log=\"$AUTOSCORING_LOG\"; (umask 077; : >> \"$log\"); chmod 600 \"$log\" 2>/dev/null || true; echo \"autoscoring: $AUTOSCORING_HOST:$port (db $db, llm $AUTOSCORING_LLM, log $log)\"; exec python \"$@\" >> \"$log\" 2>&1 < /dev/null"]

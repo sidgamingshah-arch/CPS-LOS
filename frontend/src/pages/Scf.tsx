@@ -1,322 +1,280 @@
 /**
  * SCF — Supply-Chain Finance product paper.
  *
- * An anchor-backed VENDOR / DEALER finance programme that spokes (the anchor's
- * suppliers / distributors) draw against. Create a DRAFT programme, add spokes that
- * are judged DETERMINISTICALLY against the pinned SCF_ELIGIBILITY snapshot + per-spoke
- * cap (PASS/FAIL + reasons), submit for approval (which raises a linked PRODUCT_PAPER
- * noting in decision-service), and approve/reject under segregation of duties + credit
- * authority. On approval the programme limit is registered into limit-service's own
- * governed limit tree — SCF never writes an authoritative figure itself.
+ * An anchor-backed VENDOR / DEALER finance programme that spokes (the anchor's suppliers /
+ * distributors) draw against. Create a DRAFT programme, add spokes that are judged
+ * DETERMINISTICALLY against the pinned SCF_ELIGIBILITY snapshot + per-spoke cap (PASS/FAIL +
+ * reasons), submit for approval (which raises a linked PRODUCT_PAPER noting in decision-service),
+ * and approve/reject under segregation of duties + credit authority. On approval the programme
+ * limit is registered into limit-service's own governed limit tree — SCF never writes an
+ * authoritative figure itself.
  */
 
-import { useState } from "react";
-import { counterparty, scf, fmt } from "../api";
+import { type ReactNode, useState } from "react";
+import { scf, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, EntityPicker, Field, HumanBadge, Modal, Select, statusTone, useAsync, Workspace } from "../ui";
+import { sameActor, sodReason } from "../authz";
+import {
+  Button, Card, CodeSelect, type Col, DataTable, DeterministicBadge, EmptyState, EntityPicker, ErrorState, Field,
+  GateButton, HumanBadge, KeyValue, LoadingState, Modal, NavLink, Notice, PageHeader, Panel, RefusalNotice, Select,
+  Stat, StatGrid, StatusChip, SubjectLink, useAction, useAsync, useCounterparties, useCounterparty, useFocus,
+} from "../ui";
 
-const PROGRAM_TYPES = ["VENDOR", "DEALER"];
-
-function eligKind(result: string): string {
-  return result === "PASS" ? "ok" : result === "FAIL" ? "bad" : "info";
-}
+// ui-contract: allow raw-vocab — no CODE_VALUE domain SCF_PROGRAM_TYPE (backend follow-up: seed it)
+const PROGRAM_TYPES = [{ code: "VENDOR", label: "Vendor finance" }, { code: "DEALER", label: "Dealer finance" }];
 
 export default function Scf() {
-  const { actor, notify } = useApp();
+  const { cpRef, cp } = useCounterparty();
   const programs = useAsync(() => scf.list(), []);
-  // Anchor picker source — onboarded counterparties (fail-soft to free-text entry).
-  const cps = useAsync(() => counterparty.list().catch(() => []), []);
   const [selected, setSelected] = useState<string>("");
-
-  // ── Create-anchor-programme form ────────────────────────────────────────────
-  const [anchorPick, setAnchorPick] = useState<string>("");   // counterparty id, "" = enter manually
-  const [anchorRef, setAnchorRef] = useState("");
-  const [anchorName, setAnchorName] = useState("");
-  const [programType, setProgramType] = useState(PROGRAM_TYPES[0]);
-  const [programLimit, setProgramLimit] = useState("");
-  const [perSpokeCap, setPerSpokeCap] = useState("");
-  const [currency, setCurrency] = useState("INR");
-  const [createBusy, setCreateBusy] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+  const focused = useFocus("programme", (v) => { setSelected(v); setShowAll(true); });
 
-  // Pick an anchor from onboarded counterparties → auto-fill reference + name; ""
-  // means enter the anchor reference by hand (fallback when it isn't onboarded yet).
-  function chooseAnchor(id: string) {
-    setAnchorPick(id);
-    if (!id) { setAnchorRef(""); setAnchorName(""); return; }
-    const cp = (cps.data || []).find((c: any) => String(c.id) === id);
-    if (cp) { setAnchorRef(cp.reference || ""); setAnchorName(cp.legalName || ""); }
-  }
-
-  async function createProgram() {
-    if (!anchorRef.trim()) { notify("Anchor reference is required", true); return; }
-    const limit = parseFloat(programLimit.replace(/[, ]/g, ""));
-    const cap = parseFloat(perSpokeCap.replace(/[, ]/g, ""));
-    if (Number.isNaN(limit) || limit <= 0) { notify("Programme limit must be positive", true); return; }
-    setCreateBusy(true);
-    try {
-      const v = await scf.create({
-        anchorRef: anchorRef.trim(),
-        anchorName: anchorName.trim() || undefined,
-        programType,
-        programLimit: limit,
-        perSpokeCap: Number.isNaN(cap) ? 0 : cap,
-        currency,
-      }, actor);
-      notify(`Programme ${v.program.scfRef} created (DRAFT)`);
-      setAnchorPick(""); setAnchorRef(""); setAnchorName(""); setProgramLimit(""); setPerSpokeCap("");
-      programs.reload();
-      setSelected(v.program.scfRef);
-      setShowCreate(false);
-    } catch (e: any) { notify(e.message, true); } finally { setCreateBusy(false); }
-  }
-
-  const pickerItems = (programs.data || []).map((p: any) => ({
+  const all: any[] = programs.data || [];
+  const scoped = cpRef && !showAll ? all.filter((p) => p.anchorRef === cpRef || p.anchorRef === cp?.reference) : all;
+  const pickerItems = scoped.map((p: any) => ({
     id: p.scfRef as string,
     label: (p.anchorName || p.anchorRef) as string,
     sublabel: `${p.programType} · ${p.status}`,
     meta: p.scfRef as string,
   }));
+  const focusMissing = !!focused && !!programs.data && !all.some((p) => p.scfRef === focused);
+
+  const picker = (
+    <div className="stack gap-6">
+      <EntityPicker label="SCF programme" items={pickerItems} value={selected || null} onChange={setSelected}
+        placeholder="Search SCF programmes" loading={programs.loading && !programs.data} />
+      {cpRef && (
+        <span className="row gap-6 small muted">
+          {showAll ? "Showing every programme" : <>Showing programmes anchored on {cp?.legalName ?? <span className="ref">{cpRef}</span>}</>}
+          <Button kind="subtle" size="sm" onClick={() => setShowAll((x) => !x)}>{showAll ? "Only this counterparty" : "Show all"}</Button>
+        </span>
+      )}
+    </div>
+  );
 
   return (
-    <>
-      <Workspace
-        picker={
-          <EntityPicker
-            items={pickerItems}
-            value={selected || null}
-            onChange={(id) => setSelected(id)}
-            placeholder="Search SCF programmes"
-            ariaLabel="SCF programme"
-            loading={programs.loading}
-          />
-        }
-        actions={
-          <>
-            <HumanBadge label="HUMAN-GATED APPROVAL" />
-            <Button kind="primary" onClick={() => setShowCreate(true)}>New programme</Button>
-          </>
-        }
-      >
-        {selected
-          ? <ProgramDetail key={selected} scfRef={selected} onChanged={() => programs.reload()} />
-          : <Card
-              title="Programme detail"
-              sub="Anchor-backed vendor / dealer finance. Deterministic spoke eligibility · human-gated approval · limit registered via limit-service's own governed API."
-            >
-              <div className="scf-note">
-                Spoke eligibility is <b>deterministic</b> against the pinned <b>SCF_ELIGIBILITY</b> snapshot.
-                Submit raises a linked <b>PRODUCT_PAPER</b> noting; approval (SoD: approver ≠ raiser +
-                credit authority) registers the programme limit into the limit tree.
-              </div>
-              <EmptyState glyph="◲" title="Select a programme to manage spokes"
-                sub="Pick a programme from the search bar above, or create one with New programme. Spokes can be added while the programme is DRAFT; from here you also submit for approval, then approve / reject under segregation of duties." />
-            </Card>}
-      </Workspace>
+    <div className="grid">
+      <PageHeader lanes={["human", "det"]} context={picker}
+        actions={<Button onClick={() => setShowCreate(true)}>+ New programme</Button>} />
+
+      {focusMissing && <Notice kind="warn">Record {focused} not found.</Notice>}
+      {programs.error && !programs.data ? (
+        <ErrorState what="SCF programmes" error={programs.error} status={programs.errorStatus} onRetry={programs.reload} />
+      ) : selected ? (
+        <ProgramDetail key={selected} scfRef={selected} onChanged={programs.reload} />
+      ) : (
+        <Card>
+          <EmptyState glyph="◲" title={scoped.length === 0 && !programs.loading ? "No SCF programme here yet" : "Select a programme to manage its spokes"}
+            sub="Pick a programme in the SCF programme picker above, or create one with + New programme. Spokes are added while the programme is DRAFT; it is then submitted for approval and approved or rejected by a different person, with credit authority."
+            action={<Button size="sm" onClick={() => setShowCreate(true)}>+ New programme</Button>} />
+        </Card>
+      )}
 
       {showCreate && (
-        <Modal
-          title="Create anchor programme"
-          sub="An anchor-backed VENDOR or DEALER finance programme that spokes draw against. Eligibility criteria are pinned from the SCF_ELIGIBILITY master at create."
+        <CreateProgramModal defaultAnchor={cpRef}
           onClose={() => setShowCreate(false)}
-        >
-          <div className="grid cols-2">
-            <Field label="Anchor counterparty" required
-              hint="Pick an onboarded counterparty (auto-fills reference + name), or choose “Enter manually” to type the anchor reference.">
-              <Select value={anchorPick} onChange={chooseAnchor} placeholder="— Enter manually —" autoSingle={false}
-                options={(cps.data || []).map((c: any) => ({ code: String(c.id), label: `${c.legalName} · ${c.reference}` }))} />
-            </Field>
-            <Field label="Anchor reference" required>
-              <input value={anchorRef} readOnly={anchorPick !== ""}
-                onChange={(e) => setAnchorRef(e.target.value)} placeholder="e.g. CP-ANCHOR1" />
-            </Field>
-            <Field label="Anchor name">
-              <input value={anchorName} readOnly={anchorPick !== ""}
-                onChange={(e) => setAnchorName(e.target.value)} placeholder="Anchor legal name" />
-            </Field>
-            <Field label="Programme type">
-              <select value={programType} onChange={(e) => setProgramType(e.target.value)}>
-                {PROGRAM_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-              </select>
-            </Field>
-            <Field label="Currency">
-              <input value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
-            </Field>
-            <Field label="Programme limit" required>
-              <input value={programLimit} onChange={(e) => setProgramLimit(e.target.value)} placeholder="e.g. 500000000" />
-            </Field>
-            <Field label="Per-spoke cap">
-              <input value={perSpokeCap} onChange={(e) => setPerSpokeCap(e.target.value)} placeholder="e.g. 40000000" />
-            </Field>
-          </div>
-          <div className="btnrow">
-            <Button kind="subtle" onClick={() => setShowCreate(false)}>Cancel</Button>
-            <Button kind="primary" busy={createBusy} onClick={createProgram}>Create programme</Button>
-          </div>
-        </Modal>
+          onCreated={(ref) => { programs.reload(); setSelected(ref); setShowCreate(false); }} />
       )}
-    </>
+    </div>
+  );
+}
+
+function CreateProgramModal({ defaultAnchor, onClose, onCreated }: {
+  defaultAnchor?: string; onClose: () => void; onCreated: (scfRef: string) => void;
+}) {
+  const ctx = useApp();
+  const { run, busy } = useAction();
+  const { counterparties, loading } = useCounterparties();
+  const initial = defaultAnchor ? counterparties.find((c) => c.reference === defaultAnchor || String(c.id) === defaultAnchor) : undefined;
+  const [anchorId, setAnchorId] = useState<string>("");
+  const effectiveAnchor = anchorId || (initial ? String(initial.id) : "");
+  const [programType, setProgramType] = useState("");
+  const [currency, setCurrency] = useState("");
+  const [programLimit, setProgramLimit] = useState("");
+  const [perSpokeCap, setPerSpokeCap] = useState("");
+  const [err, setErr] = useState<Record<string, string>>({});
+
+  const create = async () => {
+    const anchor = counterparties.find((c) => String(c.id) === effectiveAnchor);
+    const limit = parseFloat(programLimit.replace(/[, ]/g, ""));
+    const cap = parseFloat(perSpokeCap.replace(/[, ]/g, ""));
+    const e: Record<string, string> = {};
+    if (!anchor) e.anchor = "Pick the anchor counterparty";
+    if (!programType) e.type = "Select a programme type";
+    if (!currency) e.currency = "Select the programme currency";
+    if (!(limit > 0)) e.limit = "Programme limit must be positive";
+    if (perSpokeCap.trim() && !(cap >= 0)) e.cap = "Enter an amount, or leave it blank";
+    setErr(e);
+    if (Object.keys(e).length) return;
+    const v = await run(() => scf.create({
+      anchorRef: anchor.reference, anchorName: anchor.legalName || undefined, programType,
+      programLimit: limit, perSpokeCap: perSpokeCap.trim() ? cap : 0, currency,
+    }, ctx.actor), { success: (x: any) => `Programme ${x.program.scfRef} created (DRAFT)` });
+    if (v) onCreated(v.program.scfRef);
+  };
+
+  return (
+    <Modal title="+ New programme" onClose={onClose}
+      sub="An anchor-backed vendor or dealer finance programme that spokes draw against. Eligibility criteria are pinned from the SCF_ELIGIBILITY master at create."
+      footer={<>
+        <Button kind="subtle" onClick={onClose}>Cancel</Button>
+        <Button busy={busy} onClick={create} disabled={counterparties.length === 0}>Create programme</Button>
+      </>}>
+      {counterparties.length === 0 && !loading ? (
+        <Notice kind="warn">Onboard the anchor on <NavLink to="counterparties">Counterparties</NavLink> first.</Notice>
+      ) : (
+        <div className="form-grid">
+          <Field label="Anchor counterparty" required error={err.anchor ?? null}>
+            <Select value={effectiveAnchor} onChange={setAnchorId} placeholder="Select the anchor" autoSingle={false}
+              options={counterparties.map((c: any) => ({ code: String(c.id), label: `${c.legalName} · ${c.reference}` }))} />
+          </Field>
+          <Field label="Programme type" required error={err.type ?? null}>
+            <Select value={programType} onChange={setProgramType} placeholder="Select…" autoSingle={false} options={PROGRAM_TYPES} />
+          </Field>
+          <Field label="Currency" required error={err.currency ?? null}>
+            <CodeSelect domain="CURRENCY" value={currency} onChange={setCurrency} placeholder="Select…" />
+          </Field>
+          <Field label={`Programme limit${currency ? ` (${currency})` : ""}`} required error={err.limit ?? null}>
+            <input inputMode="decimal" value={programLimit} onChange={(e) => setProgramLimit(e.target.value)} />
+          </Field>
+          <Field label={`Per-spoke cap${currency ? ` (${currency})` : ""}`} error={err.cap ?? null}>
+            <input inputMode="decimal" value={perSpokeCap} onChange={(e) => setPerSpokeCap(e.target.value)} />
+          </Field>
+        </div>
+      )}
+    </Modal>
   );
 }
 
 function ProgramDetail({ scfRef, onChanged }: { scfRef: string; onChanged: () => void }) {
-  const { actor, notify } = useApp();
+  const ctx = useApp();
+  const { run, busy, refusal, refusalKind } = useAction();
+  const { counterparties } = useCounterparties();
   const view = useAsync(() => scf.get(scfRef), [scfRef]);
-
-  const [spokeRef, setSpokeRef] = useState("");
-  const [spokeName, setSpokeName] = useState("");
+  const [spokeId, setSpokeId] = useState("");
   const [requested, setRequested] = useState("");
-  const [spokeBusy, setSpokeBusy] = useState(false);
-  const [wfBusy, setWfBusy] = useState(false);
+  const [err, setErr] = useState<Record<string, string>>({});
 
   const p = view.data?.program;
   const spokes: any[] = view.data?.spokes ?? [];
   const isDraft = p?.status === "DRAFT";
   const isPending = p?.status === "PENDING_APPROVAL";
+  const refresh = () => { view.reload(); onChanged(); };
 
-  function refresh() { view.reload(); onChanged(); }
+  if (view.loading && !view.data) return <LoadingState label={`Loading ${scfRef}`} />;
+  if (view.error || !p) return <ErrorState what={`SCF programme ${scfRef}`} error={view.error ?? "Not found"} status={view.errorStatus} onRetry={view.reload} />;
 
-  async function addSpoke() {
-    if (!spokeRef.trim()) { notify("Spoke reference is required", true); return; }
+  const ccy: string = p.currency || "";
+  const decideBlock = sodReason(ctx.actor, { maker: p.raisedBy, rule: "APPROVER ≠ RAISER", makerRole: "raiser" });
+  const withdrawBlock = sameActor(ctx.actor, p.raisedBy) ? null : `Only the raiser (${p.raisedBy}) may withdraw the programme`;
+
+  const addSpoke = async () => {
+    const spoke = counterparties.find((c) => String(c.id) === spokeId);
     const amt = parseFloat(requested.replace(/[, ]/g, ""));
-    if (Number.isNaN(amt) || amt <= 0) { notify("Requested amount must be positive", true); return; }
-    setSpokeBusy(true);
-    try {
-      await scf.addSpoke(scfRef, { spokeRef: spokeRef.trim(), spokeName: spokeName.trim() || undefined, requestedAmount: amt }, actor);
-      notify(`Spoke ${spokeRef} evaluated`);
-      setSpokeRef(""); setSpokeName(""); setRequested("");
-      view.reload();
-    } catch (e: any) { notify(e.message, true); } finally { setSpokeBusy(false); }
-  }
+    const e: Record<string, string> = {};
+    if (!spoke) e.spoke = "Pick the spoke counterparty";
+    if (!(amt > 0)) e.amt = "Requested amount must be positive";
+    setErr(e);
+    if (Object.keys(e).length) return;
+    const r = await run(() => scf.addSpoke(scfRef, { spokeRef: spoke.reference, spokeName: spoke.legalName || undefined, requestedAmount: amt }, ctx.actor),
+      { success: `Spoke ${spoke.reference} evaluated`, reload: view.reload });
+    if (r) { setSpokeId(""); setRequested(""); }
+  };
 
-  async function submit() {
-    setWfBusy(true);
-    try {
-      const v = await scf.submit(scfRef, actor);
-      notify(v.program.notingRef
-        ? `Submitted — linked noting ${v.program.notingRef}`
-        : "Submitted (noting service unavailable — programme continues)");
-      refresh();
-    } catch (e: any) { notify(e.message, true); } finally { setWfBusy(false); }
-  }
+  const submit = () => run(() => scf.submit(scfRef, ctx.actor), {
+    success: (v: any) => (v.program.notingRef ? `Submitted — linked noting ${v.program.notingRef}` : "Submitted (noting service unavailable — the programme continues)"),
+    reload: refresh,
+  });
+  const approve = () => run((input) => scf.approve(scfRef, { note: String(input?.note ?? "").trim() || undefined }, ctx.actor), {
+    confirm: {
+      title: `Approve SCF programme ${scfRef}?`, confirmLabel: "Approve programme",
+      body: `Approving registers the ${fmt.money(p.programLimit, ccy)} programme limit into the limit tree. You must differ from the raiser (${p.raisedBy}) and hold credit authority.`,
+      fields: [{ name: "note", label: "Approval note (optional)", kind: "textarea" }],
+    },
+    success: (v: any) => (v.program.registeredLimitRef ? `Approved — limit node ${v.program.registeredLimitRef}` : "Approved (limit service unavailable — the approval stands)"),
+    reload: refresh,
+  });
+  const reject = () => run((input) => scf.reject(scfRef, { note: String(input?.reason ?? "").trim() }, ctx.actor), {
+    confirm: {
+      title: `Reject SCF programme ${scfRef}?`, tone: "danger", confirmLabel: "Reject programme",
+      fields: [{ name: "reason", label: "Rejection reason", kind: "textarea", required: true }],
+    },
+    success: "Programme rejected", reload: refresh,
+  });
+  const withdraw = () => run(() => scf.withdraw(scfRef, ctx.actor), {
+    confirm: {
+      title: `Withdraw SCF programme ${scfRef}?`, tone: "danger", confirmLabel: "Withdraw programme",
+      body: "A withdrawn programme cannot be submitted or approved again.",
+    },
+    success: "Programme withdrawn", reload: refresh,
+  });
 
-  async function approve() {
-    if (!window.confirm(`Approve SCF programme ${scfRef}? This registers the programme limit into the limit tree.`)) return;
-    setWfBusy(true);
-    try {
-      const v = await scf.approve(scfRef, { note: "approved via UI" }, actor);
-      notify(v.program.registeredLimitRef
-        ? `Approved — limit node ${v.program.registeredLimitRef}`
-        : "Approved (limit service unavailable — approval stands)");
-      refresh();
-    } catch (e: any) { notify(e.message, true); } finally { setWfBusy(false); }
-  }
-
-  async function reject() {
-    const note = window.prompt("Rejection note (optional)") ?? undefined;
-    if (note === undefined) return;
-    setWfBusy(true);
-    try {
-      await scf.reject(scfRef, { note }, actor);
-      notify("Programme rejected");
-      refresh();
-    } catch (e: any) { notify(e.message, true); } finally { setWfBusy(false); }
-  }
-
-  async function withdraw() {
-    if (!window.confirm(`Withdraw SCF programme ${scfRef}?`)) return;
-    setWfBusy(true);
-    try {
-      await scf.withdraw(scfRef, actor);
-      notify("Programme withdrawn");
-      refresh();
-    } catch (e: any) { notify(e.message, true); } finally { setWfBusy(false); }
-  }
-
-  if (view.loading) return <Card title="Programme detail"><div className="muted">Loading…</div></Card>;
-  if (view.error || !p) return <Card title="Programme detail"><div className="muted">Could not load {scfRef}.</div></Card>;
+  const spokeCols: Col<any>[] = [
+    { key: "spokeRef", header: "Spoke", nowrap: true, render: (s) => <SubjectLink type="Counterparty" id={s.spokeRef} cp={s.spokeRef} /> },
+    { key: "spokeName", header: "Name", render: (s) => s.spokeName || "—" },
+    { key: "requestedAmount", header: "Requested", align: "right", nowrap: true, render: (s) => fmt.money(s.requestedAmount, ccy), value: (s) => s.requestedAmount ?? 0 },
+    { key: "eligibilityResult", header: "Eligibility", render: (s) => <StatusChip status={s.eligibilityResult} />, value: (s) => s.eligibilityResult ?? "" },
+    { key: "approvedCap", header: "Approved cap", align: "right", nowrap: true, render: (s) => (s.approvedCap > 0 ? fmt.money(s.approvedCap, ccy) : "—"), value: (s) => s.approvedCap ?? 0 },
+    { key: "reasons", header: "Reasons", sortable: false, render: (s) => ((s.reasons ?? []).length === 0
+      ? <span className="muted">—</span>
+      : <ul className="scf-reasons">{s.reasons.map((r: string, i: number) => <li key={i}>{r}</li>)}</ul>) },
+  ];
 
   return (
     <>
-      <Card
-        title={p.scfRef}
-        right={<Badge kind={statusTone(p.status)}>{p.status}</Badge>}
-        sub={`${p.programType} · anchor ${p.anchorRef}`}
-      >
-        <div className="kv">
-          <div className="k">Anchor</div><div className="v">{p.anchorName || p.anchorRef}</div>
-          <div className="k">Programme limit</div><div className="v">{fmt.money(p.programLimit, p.currency)}</div>
-          <div className="k">Per-spoke cap</div><div className="v">{fmt.money(p.perSpokeCap, p.currency)}</div>
-          <div className="k">Raised by</div><div className="v mono">{p.raisedBy}</div>
-          {p.notingRef && <><div className="k">Linked noting</div><div className="v mono">{p.notingRef}</div></>}
-          {p.registeredLimitRef && <><div className="k">Limit node</div><div className="v mono">{p.registeredLimitRef}</div></>}
-          {p.decidedBy && <><div className="k">Decided by</div><div className="v mono">{p.decidedBy}</div></>}
-        </div>
-
-        <div className="scf-rollup">
-          <span>Spokes <b>{view.data.spokeCount}</b></span>
-          <span>Eligible <b>{view.data.eligibleCount}</b></span>
-          <span>Requested Σ <b>{fmt.money(view.data.requestedTotal, p.currency)}</b></span>
-          <span>Approved cap Σ <b>{fmt.money(view.data.approvedCapTotal, p.currency)}</b></span>
-        </div>
-
-        <div className="btnrow" style={{ marginTop: 12 }}>
-          {isDraft && <Button kind="primary" busy={wfBusy} onClick={submit}>Submit for approval</Button>}
-          {isPending && <Button kind="primary" busy={wfBusy} onClick={approve}>Approve</Button>}
-          {isPending && <Button kind="ghost" busy={wfBusy} onClick={reject}>Reject</Button>}
-          {(isDraft || isPending) && <Button kind="subtle" busy={wfBusy} onClick={withdraw}>Withdraw</Button>}
+      <Card title={p.scfRef} sub={`${p.programType} · anchor ${p.anchorRef}`}
+        right={<span className="row gap-6"><HumanBadge label="SoD · APPROVER ≠ RAISER" /><StatusChip status={p.status} /></span>}>
+        <KeyValue keyPrefix="scf" items={[
+          ["Anchor", <SubjectLink key="a" type="Counterparty" id={p.anchorRef} cp={p.anchorRef} label={p.anchorName || p.anchorRef} />],
+          ["Programme limit", fmt.money(p.programLimit, ccy)],
+          ["Per-spoke cap", fmt.money(p.perSpokeCap, ccy)],
+          ["Raised by", <span key="r" className="ref">{p.raisedBy}</span>],
+          ...(p.notingRef ? [["Linked noting", <SubjectLink key="n" type="Noting" id={p.notingRef} />] as [ReactNode, ReactNode]] : []),
+          ...(p.registeredLimitRef ? [["Limit node", <SubjectLink key="l" type="LimitNode" id={p.registeredLimitRef} cp={p.anchorRef} />] as [ReactNode, ReactNode]] : []),
+          ...(p.decidedBy ? [["Decided by", <span key="d" className="ref">{p.decidedBy}</span>] as [ReactNode, ReactNode]] : []),
+        ]} />
+        <Panel title="Programme roll-up" right={<DeterministicBadge />}>
+          <StatGrid>
+            <Stat label="Spokes" value={String(view.data.spokeCount ?? spokes.length)} />
+            <Stat label="Eligible" value={String(view.data.eligibleCount ?? 0)} />
+            <Stat label={`Requested Σ${ccy ? ` (${ccy})` : ""}`} value={fmt.money(view.data.requestedTotal, ccy)} />
+            <Stat label={`Approved cap Σ${ccy ? ` (${ccy})` : ""}`} value={fmt.money(view.data.approvedCapTotal, ccy)} />
+          </StatGrid>
+        </Panel>
+        {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule="APPROVER ≠ RAISER" />}
+        <div className="row mt-12">
+          {isDraft && <Button busy={busy} onClick={submit}>Submit for approval</Button>}
+          {isPending && <GateButton allowed={!decideBlock} reason={decideBlock} busy={busy} onClick={approve}>Approve</GateButton>}
+          {isPending && <GateButton allowed={!decideBlock} reason={decideBlock} kind="ghost" busy={busy} onClick={reject}>Reject</GateButton>}
+          {(isDraft || isPending) && <GateButton allowed={!withdrawBlock} reason={withdrawBlock} kind="subtle" busy={busy} onClick={withdraw}>Withdraw</GateButton>}
         </div>
       </Card>
 
-      <Card title="Spokes" sub="Deterministic eligibility against the pinned SCF_ELIGIBILITY snapshot + per-spoke cap.">
-        {spokes.length === 0 ? (
-          <div className="muted">No spokes yet — add the anchor's suppliers / distributors below.</div>
+      <Card title="Spokes" sub="Eligibility is judged against the pinned SCF_ELIGIBILITY snapshot and the per-spoke cap."
+        right={<DeterministicBadge label="ELIGIBILITY · DETERMINISTIC" />}>
+        <DataTable id={`scf-spokes-${scfRef}`} columns={spokeCols} rows={spokes} rowKey={(s) => String(s.id)}
+          empty={<EmptyState glyph="◫" title="No spokes yet" sub={isDraft ? "Add the anchor's suppliers or distributors below." : "No spoke was added before the programme left DRAFT."} />} />
+        {isDraft ? (
+          <Panel title="Add a spoke">
+            <p className="muted small">Spokes can be added while the programme is DRAFT. The spoke must be an onboarded counterparty.</p>
+            <div className="form-grid">
+              <Field label="Spoke counterparty" required error={err.spoke ?? null}>
+                <Select value={spokeId} onChange={setSpokeId} placeholder="Select the spoke" autoSingle={false}
+                  options={counterparties.filter((c) => c.reference !== p.anchorRef).map((c: any) => ({ code: String(c.id), label: `${c.legalName} · ${c.reference}` }))} />
+              </Field>
+              <Field label={`Requested amount${ccy ? ` (${ccy})` : ""}`} required error={err.amt ?? null}>
+                <input inputMode="decimal" value={requested} onChange={(e) => setRequested(e.target.value)} />
+              </Field>
+            </div>
+            <div className="row mt-8">
+              <Button busy={busy} disabled={!spokeId} onClick={addSpoke}>Add and evaluate spoke</Button>
+            </div>
+          </Panel>
         ) : (
-          <table>
-            <thead>
-              <tr><th>Spoke</th><th>Name</th><th className="num">Requested</th><th>Eligibility</th><th className="num">Approved cap</th><th>Reasons</th></tr>
-            </thead>
-            <tbody>
-              {spokes.map((s: any) => (
-                <tr key={s.id}>
-                  <td className="mono">{s.spokeRef}</td>
-                  <td>{s.spokeName || "—"}</td>
-                  <td className="num">{fmt.money(s.requestedAmount, p.currency)}</td>
-                  <td><Badge kind={eligKind(s.eligibilityResult)}>{s.eligibilityResult}</Badge></td>
-                  <td className="num">{s.approvedCap > 0 ? fmt.money(s.approvedCap, p.currency) : "—"}</td>
-                  <td style={{ fontSize: 12 }}>
-                    {(s.reasons ?? []).length === 0
-                      ? <span className="muted">—</span>
-                      : <ul className="scf-reasons">{s.reasons.map((r: string, i: number) => <li key={i}>{r}</li>)}</ul>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <p className="muted small mt-8">Spokes are locked once the programme leaves DRAFT.</p>
         )}
-
-        {isDraft && (
-          <div className="card" style={{ marginTop: 12 }}>
-            <div className="scf-note" style={{ marginBottom: 10 }}>
-              Add the anchor's suppliers / distributors as spokes here — allowed while the programme is DRAFT.
-            </div>
-            <div className="grid cols-2">
-              <Field label="Spoke reference" required>
-                <input value={spokeRef} onChange={(e) => setSpokeRef(e.target.value)} placeholder="e.g. CP-SPOKE1" />
-              </Field>
-              <Field label="Spoke name">
-                <input value={spokeName} onChange={(e) => setSpokeName(e.target.value)} placeholder="Supplier / distributor name" />
-              </Field>
-              <Field label="Requested amount" required>
-                <input value={requested} onChange={(e) => setRequested(e.target.value)} placeholder="e.g. 20000000" />
-              </Field>
-            </div>
-            <div className="btnrow">
-              <Button busy={spokeBusy} disabled={!spokeRef} onClick={addSpoke}>Add + evaluate spoke</Button>
-            </div>
-          </div>
-        )}
-        {!isDraft && <div className="scf-note" style={{ marginTop: 12 }}>Spokes are locked once the programme leaves DRAFT.</div>}
       </Card>
     </>
   );

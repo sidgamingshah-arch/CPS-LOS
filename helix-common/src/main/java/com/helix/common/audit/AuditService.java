@@ -43,6 +43,52 @@ public class AuditService {
         return write(capability, "AI", eventType, subjectType, subjectId, summary, detail);
     }
 
+    /**
+     * Record an ADVISORY action whose attribution depends on whether a model actually answered.
+     *
+     * <h2>Why this exists</h2>
+     * <p>Every advisory path in the platform has two branches: a model drafts the output, or the
+     * deterministic fallback does. Each one records which branch ran, as {@code llmDrafted} in its
+     * own detail — and then stamped {@link #ai} either way. Since {@code config/llm.yml} ships
+     * {@code provider: ${HELIX_LLM_PROVIDER:none}} and {@code NoneLlmClient} is what every
+     * capability resolves to by default, that means the trail recorded {@code actorType = AI} for
+     * runs in which nothing but deterministic Java executed — on the shipped configuration the
+     * regression, the demo and any evaluation deployment run under.</p>
+     *
+     * <p>A false AI attribution is worse than no attribution. It manufactures evidence of a model
+     * decision that never happened, on a platform whose stated promise is that the trail
+     * distinguishes HUMAN / AI / SYSTEM, and an examiner reading it would see proof of exactly the
+     * thing the product promises does not occur.</p>
+     *
+     * <h2>Why a shared primitive rather than a ternary at each site</h2>
+     * <p>There are ~50 of these calls across six services. A ternary at each is ~50 chances to get
+     * the detail keys wrong, and — more to the point — {@link #engine} stamps the actor as the
+     * literal {@code "engine"}, so the naive rewrite silently DROPS the governed capability that
+     * authorised the call. An auditor then cannot join a SYSTEM-stamped advisory event back to the
+     * AI_GOVERNANCE master that permitted it. This method keeps {@code capability} on the detail of
+     * BOTH branches, because "no model was called" and "this ran under the capability that may call
+     * one" are both true and both needed.</p>
+     *
+     * @param modelCalled whether a model actually produced this output on THIS run — the caller's
+     *                    own {@code llmDrafted}, never a guess about configuration
+     * @param capability  the governed AI capability that authorised the call, recorded on both
+     *                    branches and used as the actor when a model did answer
+     */
+    @Transactional
+    public AuditEvent advisory(boolean modelCalled, String capability, String eventType,
+                               String subjectType, String subjectId, String summary,
+                               Map<String, Object> detail) {
+        // Copied into a mutable map: callers build details with Map.of(...), which is immutable and
+        // also rejects null values, so neither put() nor a null-tolerant merge works on the original.
+        Map<String, Object> d = new java.util.LinkedHashMap<>();
+        if (detail != null) d.putAll(detail);
+        d.put("capability", capability);
+        d.put("modelCall", modelCalled);
+        return modelCalled
+                ? write(capability, "AI", eventType, subjectType, subjectId, summary, d)
+                : write("engine", "SYSTEM", eventType, subjectType, subjectId, summary, d);
+    }
+
     /** Record a deterministic action performed by the engine (capital/ECL computation). */
     @Transactional
     public AuditEvent engine(String eventType, String subjectType, String subjectId,

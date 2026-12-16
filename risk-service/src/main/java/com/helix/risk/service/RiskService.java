@@ -18,12 +18,15 @@ import com.helix.risk.dto.RiskDtos.OverrideStats;
 import com.helix.risk.dto.RiskDtos.RiskSummary;
 import com.helix.risk.dto.RulePackDto;
 import com.helix.risk.entity.CapitalResult;
+import com.helix.risk.entity.ModelAnswer;
 import com.helix.risk.entity.ModelInstance;
 import com.helix.risk.entity.PricingResult;
 import com.helix.risk.entity.Rating;
 import com.helix.risk.entity.RatingModifier;
+import com.helix.risk.model.AnswerSnapshot;
 import com.helix.risk.model.ModelDefs;
 import com.helix.risk.repo.CapitalResultRepository;
+import com.helix.risk.repo.ModelAnswerRepository;
 import com.helix.risk.repo.ModelInstanceRepository;
 import com.helix.risk.repo.PricingResultRepository;
 import com.helix.risk.repo.RatingRepository;
@@ -92,6 +95,12 @@ public class RiskService {
     private final ActorDirectory roles;
     private final AuditService audit;
     private final ModelInstanceRepository modelInstances;
+    /**
+     * The model instance's answer rows. Held for ONE purpose: {@link #modelOfRecordInstance} must
+     * be able to see whether an AI-sourced answer is still on an instance before its composite is
+     * allowed to become the authoritative grade. Read-only from here.
+     */
+    private final ModelAnswerRepository modelAnswers;
     private final ModelDefinitionClient modelDefinitions;
 
     /**
@@ -125,7 +134,30 @@ public class RiskService {
      */
     private final com.helix.common.workflow.TaskClient taskClient;
 
+    /**
+     * The RATING_PD_MAP a MOVEMENT remaps PD through: the pack the rating was rated under, never the
+     * one active now (owner decision 16). Its config-service read is prefetched by the controller
+     * BEFORE the transaction opens; inside it, {@link PinnedPdPackResolver#resolveInTx} makes no call.
+     */
+    private final PinnedPdPackResolver pinnedPdPacks;
+
     private static final Logger log = LoggerFactory.getLogger(RiskService.class);
+
+    /**
+     * The rating OF RECORD resolver (roadmap D1): the jurisdiction's governed mode decides at read time whether the
+     * Helix row (INTERNAL_OF_RECORD) or the bank system's grade (EXTERNAL_OF_RECORD) feeds capital and pricing. Absent
+     * in a slice without it, which keeps every path on the Helix row.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RatingOfRecordService ratingOfRecord;
+
+    /** G1: the database lock behind the rating confirm / approval's check-then-act on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
 
     public RiskService(RatingEngine ratingEngine, CapitalEngine capitalEngine, PricingEngine pricingEngine,
                        FtpService ftpService, PeerPricingService peerPricing, ConfigClient config,
@@ -133,9 +165,11 @@ public class RiskService {
                        OriginationClient origination,
                        RatingRepository ratings, CapitalResultRepository capitalResults,
                        PricingResultRepository pricingResults, ActorDirectory roles, AuditService audit,
-                       ModelInstanceRepository modelInstances, ModelDefinitionClient modelDefinitions,
+                       ModelInstanceRepository modelInstances, ModelAnswerRepository modelAnswers,
+                       ModelDefinitionClient modelDefinitions,
                        RatingHistoryService ratingHistory,
                        com.helix.risk.repo.RatingModifierRepository ratingModifiers,
+                       PinnedPdPackResolver pinnedPdPacks,
                        @org.springframework.beans.factory.annotation.Autowired(required = false)
                        ScoringApprovalPolicyClient scoringApprovalPolicy,
                        @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -154,9 +188,11 @@ public class RiskService {
         this.roles = roles;
         this.audit = audit;
         this.modelInstances = modelInstances;
+        this.modelAnswers = modelAnswers;
         this.modelDefinitions = modelDefinitions;
         this.ratingHistory = ratingHistory;
         this.ratingModifiers = ratingModifiers;
+        this.pinnedPdPacks = pinnedPdPacks;
         this.scoringApprovalPolicy = scoringApprovalPolicy;
         this.taskClient = taskClient;
     }
@@ -186,7 +222,8 @@ public class RiskService {
         // OPT-IN (P1 item 10): when the resolved MODEL_DEFINITION is the rating model of record AND a
         // CONFIRMED model instance exists, the model-engine composite becomes the authoritative grade —
         // mapped through the SAME MasterScale ladder the scorecard uses. Any failure -> scorecard.
-        ModelInstance moi = modelOfRecordInstance(reference, in);
+        ModelOfRecord mor = modelOfRecordInstance(reference, in);
+        ModelInstance moi = mor == null ? null : mor.instance();
         if (moi != null) {
             score = moi.getCompositeScore();                 // 0-100, same scale as the scorecard score
             grade = MasterScale.fromScore(score);            // SAME score->grade ladder
@@ -200,6 +237,52 @@ public class RiskService {
                     "confirmedBy", moi.getConfirmedBy() == null ? "" : moi.getConfirmedBy()));
         }
         breakdown.put("gradeSource", gradeSource);           // provenance: SCORECARD | MODEL_OF_RECORD
+
+        // ---- calibration pins (risk V109.15): the packs ACTUALLY used above, never re-read ----
+        // The scorecard pin names the pack only when it scored the deal; RatingEngine's built-in
+        // constants (config down / pack malformed) pin as ('BUILT_IN', 0).
+        RulePackDto scorecardUsed = RatingEngine.BUILT_IN_SOURCE.equals(c.breakdown().get("scorecardSource"))
+                ? null : scorecardPack;
+        CalibrationPin pin = CalibrationPin.atRating(in.jurisdiction(), pdPack, lgdPack, scorecardUsed, moi);
+        breakdown.put("pdCalibration", CalibrationPin.breakdownBlock(pdPack, grade, in.jurisdiction(),
+                CalibrationPin.BASIS_STAMPED));
+        // LGD provenance at the same grain: did the LGD_MAP itself carry the resolved key, or did the
+        // engine's in-code default supply it? (The pin names the pack either way.)
+        String lgdKey = RatingEngine.lgdKey(in);
+        Map<String, Object> lgdCalibration = new LinkedHashMap<>();
+        lgdCalibration.put("packCode", lgdPack.code());
+        lgdCalibration.put("packVersion", lgdPack.version());
+        lgdCalibration.put("key", lgdKey);
+        lgdCalibration.put("servedByPack", lgdPack.payload() != null && lgdPack.payload().get(lgdKey) instanceof Number);
+        breakdown.put("lgdCalibration", lgdCalibration);
+        if (mor != null) {
+            // Owner decision 17: the MODEL_DEFINITION version FLOATS. The pin records the instance's
+            // resolved version; the definition version that authorised this grade-of-record decision
+            // is recorded beside it. Neither proves which version last computed the composite.
+            Map<String, Object> morPin = new LinkedHashMap<>();
+            morPin.put("modelKey", moi.getModelKey());
+            morPin.put("instanceModelVersion", moi.getModelVersion());
+            morPin.put("resolvedDefinitionKey", mor.definition().recordKey());
+            morPin.put("resolvedDefinitionVersion", mor.definition().version());
+            morPin.put("versionsAgree", moi.getModelVersion() == mor.definition().version());
+            morPin.put("note", "MODEL_DEFINITION versions float (owner decision 17): the composite was last "
+                    + "recomputed under the instance's version; no recorded version pins that computation");
+            breakdown.put("modelOfRecordPin", morPin);
+        }
+        if (PdCalibrationInspector.claimsUnevidencedImport(pdPack)) {
+            log.warn("RATING_PD_MAP {} carries a calibration block without the full import evidence {} — "
+                    + "rating {} is pinned RULE_PACK, not attributed to the module",
+                    pin.pdLabel(), PdCalibrationInspector.IMPORT_EVIDENCE, reference);
+        }
+        boolean pdGradeServedByPack = PdCalibrationInspector.servesGrade(pdPack, grade);
+        PdCalibrationInspector.Coverage pdCoverage = PdCalibrationInspector.coverage(pdPack);
+        if (pdCoverage.partial()) {
+            // Correction (i)#14: an already-active PARTIAL pack keeps its per-grade behaviour and is
+            // stamped PARTIAL_PACK — never swapped whole to BUILT_IN at rating time.
+            log.warn("rating {} at grade {} under PARTIAL RATING_PD_MAP {} (missing {}): PD {} served {}",
+                    reference, grade, pin.pdLabel(), pdCoverage.missingGrades(), pd,
+                    pdGradeServedByPack ? "by the pack" : "by the per-grade built-in fallback");
+        }
 
         // The grade of record BEFORE this run — read before the new row is inserted, so a re-score
         // records a real movement rather than a null. Ordered (createdAt desc, id desc): the
@@ -225,6 +308,25 @@ public class RiskService {
         // Always written, count 0 included, so that an absent block (a row scored before this
         // provenance existed) can never be mistaken for a withdrawal-free scoring run.
         breakdown.put("supersededModifiers", withdrawn.detail());
+        // The FOOTING the ratios behind this grade were computed on. Origination publishes the
+        // ratio set on an ANNUALISED basis -- a six-month stub's flows scaled x2.0 -- because those
+        // are the ratios the grade and the covenant norms are set against. A grade derived that way
+        // is a materially different statement from one derived from a full audited year, and
+        // nothing on the rating said which it was: risk-service received latestPeriodMonths and
+        // latestAnnualisationFactor and then read neither, so the provenance stopped at the service
+        // boundary and the credit paper could not explain its own figures.
+        //
+        // Always written, unknown included, under the same discipline as the block above: an absent
+        // key must never be mistakable for "this grade came off a clean full year". `known` false is
+        // a deal whose spread predates the provenance, which is a different fact from a factor of
+        // 1.0, and conflating the two is exactly the absent-is-not-zero error this codebase keeps
+        // paying for elsewhere.
+        Map<String, Object> footing = new LinkedHashMap<>();
+        footing.put("known", in.annualisationKnown());
+        footing.put("periodMonths", in.latestPeriodMonths());
+        footing.put("annualisationFactor", in.latestAnnualisationFactor());
+        footing.put("annualised", in.annualised());
+        breakdown.put("ratioFooting", footing);
 
         Rating rating = new Rating();
         rating.setApplicationReference(reference);
@@ -238,6 +340,8 @@ public class RiskService {
         rating.setPd(pd);
         rating.setLgd(c.lgd());                              // LGD/EAD are grade-independent — unchanged
         rating.setEad(c.ead());
+        rating.setJurisdiction(in.jurisdiction());
+        pin.applyTo(rating, CalibrationPin.BASIS_STAMPED);
         rating.setScoreBreakdown(breakdown);
         // Route the scoring (score) approval per the configurable SCORING_APPROVAL_POLICY. This is a
         // GATE, never a figure change: the grade/PD/LGD/EAD above are untouched by the routing.
@@ -262,38 +366,99 @@ public class RiskService {
         if (withdrawn.any()) {
             proposedSummary = proposedSummary + "; " + withdrawn.sentence();
         }
-        audit.engine("RATING_PROPOSED", "Application", reference, proposedSummary,
-                Map.of("grade", grade, "score", score, "pd", pd, "gradeSource", gradeSource,
-                        "supersededModifierCount", withdrawn.count(),
-                        "supersededModifierNotches", withdrawn.notches(),
-                        "supersededModifierUpliftNotches", withdrawn.upliftNotches(),
-                        "supersededModifierParties", withdrawn.parties()));
+        // A LinkedHashMap, not Map.of: the detail carries 12 pairs (Map.of stops at 10), and the
+        // original eight keys keep their order ahead of the calibration pin.
+        Map<String, Object> proposedDetail = new LinkedHashMap<>();
+        proposedDetail.put("grade", grade);
+        proposedDetail.put("score", score);
+        proposedDetail.put("pd", pd);
+        proposedDetail.put("gradeSource", gradeSource);
+        proposedDetail.put("supersededModifierCount", withdrawn.count());
+        proposedDetail.put("supersededModifierNotches", withdrawn.notches());
+        proposedDetail.put("supersededModifierUpliftNotches", withdrawn.upliftNotches());
+        proposedDetail.put("supersededModifierParties", withdrawn.parties());
+        proposedDetail.put("pdPack", pin.pdLabel());
+        proposedDetail.put("calibrationSource", pin.calibrationSource());
+        proposedDetail.put("calibrationRef", pin.calibrationRef() == null ? "" : pin.calibrationRef());
+        proposedDetail.put("pdGradeServedByPack", pdGradeServedByPack);
+        audit.engine("RATING_PROPOSED", "Application", reference, proposedSummary, proposedDetail);
         // Append-only history row for the movement (same transaction as the rating row above).
         ratingHistory.recordProposed(saved, priorGradeOfRecord, in.jurisdiction());
         raiseRatingApprovalTask(saved, "Score proposed: grade " + grade, actor);
         return saved;
     }
 
+    /** A promoted model-of-record instance and the MODEL_DEFINITION resolution that authorised it. */
+    private record ModelOfRecord(ModelInstance instance, ResolvedModel definition) {
+    }
+
     /**
      * The confirmed model instance IFF the deal's resolved MODEL_DEFINITION is the rating model of
      * record and a CONFIRMED instance with a computed composite exists; else null (scorecard fallback).
      * Resilient: any resolve/parse/repo failure -> null (never blocks the deterministic figure path).
+     *
+     * <p>This is the ONE place a scoring-model composite becomes a credit-consequential figure, so
+     * it is also where the AI boundary is closed for good. Three independent facts have to hold,
+     * and the instance is refused unless all three do:</p>
+     * <ol>
+     *   <li>a named human CONFIRMED it — and {@code ModelEngine.confirm} refuses (403) while any
+     *       AI recommendation is unadopted, and refuses the adopter as the confirmer;</li>
+     *   <li>its composite is greater than zero — and the scorer WITHHOLDS the composite while any
+     *       scored question carries an unadopted recommendation, so such an instance has no figure
+     *       to promote;</li>
+     *   <li><b>no AI-sourced answer row remains on it.</b> Read from the rows rather than inferred,
+     *       because (1) and (2) were both evaluated when the instance was last written: an instance
+     *       confirmed BEFORE AI answers were excluded from the scored set sits in the database
+     *       already CONFIRMED and already carrying a non-zero composite computed from AI values,
+     *       and only looking at the rows can see that. This is the check that makes "a machine
+     *       never produces a credit-consequential figure" true of data already on disk, and not
+     *       merely of data written from here on — so it tests the PREDICATE
+     *       ({@link AnswerSnapshot#isRecommendation}) and not one source string, which is what
+     *       keeps it honest across a change to what the machine sources are called.</li>
+     * </ol>
      */
-    private ModelInstance modelOfRecordInstance(String reference, CreditInputsDto in) {
+    private ModelOfRecord modelOfRecordInstance(String reference, CreditInputsDto in) {
         try {
             ResolvedModel rm = modelDefinitions.resolve(in.jurisdiction(), in.sector(), in.segment());
             if (rm == null || !ModelDefs.parse(rm.payload()).ratingModelOfRecord()) return null;
             ModelInstance mi = modelInstances.findByApplicationReference(reference).orElse(null);
             if (mi == null || !"CONFIRMED".equals(mi.getStatus()) || mi.getCompositeScore() <= 0) return null;
-            return mi;
+            // EVERY machine provenance, tested through AnswerSnapshot.isRecommendation rather than
+            // by querying one source string. A query for "AI" alone would have gone quietly blind
+            // the moment /suggest started writing HEURISTIC -- which is the truthful label for
+            // StandaloneScorer, since it calls no model -- and this is the one layer that is
+            // evaluated when the instance is READ rather than when it is written, so it is exactly
+            // the layer that must still be right about rows some earlier version put on disk. A
+            // value-less row is not a carrier: it holds provenance for a slot that is now empty.
+            List<ModelAnswer> machineSourced = modelAnswers.findByInstanceIdOrderByIdAsc(mi.getId())
+                    .stream()
+                    .filter(a -> AnswerSnapshot.isRecommendation(a.getSource()))
+                    .filter(a -> a.getValueText() != null && !a.getValueText().isBlank())
+                    .toList();
+            if (!machineSourced.isEmpty()) {
+                log.warn("model instance {} for {} still carries {} machine-sourced answer(s) {} [{}]; "
+                                + "refusing it as the grade of record — scorecard fallback",
+                        mi.getId(), reference, machineSourced.size(),
+                        machineSourced.stream().map(ModelAnswer::getQuestionKey).toList(),
+                        machineSourced.stream().map(ModelAnswer::getSource).distinct().toList());
+                return null;
+            }
+            return new ModelOfRecord(mi, rm);
         } catch (Exception e) {
             log.warn("model-of-record resolution failed for {} ({}); scorecard fallback", reference, e.getMessage());
             return null;
         }
     }
 
+    /**
+     * A named human moves the grade of record. PD is remapped through the rating's PINNED
+     * RATING_PD_MAP ({@code pinned}, read by the controller before this transaction opened), not the
+     * pack active now — so activating a new calibration never reaches an existing rating through an
+     * override either.
+     */
     @Transactional
-    public Rating overrideRating(String reference, RiskDtos.OverrideRatingRequest req, String actor) {
+    public Rating overrideRating(String reference, RiskDtos.OverrideRatingRequest req, String actor,
+                                 PinnedPdPackResolver.Prefetched pinned) {
         Rating rating = latestRating(reference);
         String proposed = req.proposedGrade().toUpperCase();
         if (!MasterScale.GRADES.contains(proposed)) {
@@ -333,7 +498,9 @@ public class RiskService {
         }
 
         String jurisdiction = jurisdictionOf(reference);
-        RulePackDto pdPack = config.activePack(jurisdiction, "RATING_PD_MAP");
+        // The PINNED pack, verified against the row the prefetch read. No call is made here.
+        PinnedPdPackResolver.Resolution remap = pinnedPdPacks.resolveInTx(rating, pinned);
+        RulePackDto pdPack = remap.pack();
         rating.setFinalGrade(proposed);
         rating.setOverridden(true);
         rating.setOverrideNotches(legacySignedNotches);
@@ -349,6 +516,10 @@ public class RiskService {
         // magnitude the authority gate uses.
         rating.setEscalated(deviationFromModel >= 2);
         rating.setPd(pdPack.number(proposed, rating.getPd()));
+        // A PARTIAL pinned pack that lacks the new grade keeps the PRIOR PD (pre-existing behaviour,
+        // correction (i)#14) — made visible on the event and the breakdown, not changed.
+        boolean pdGradeServedByPack = PdCalibrationInspector.servesGrade(pdPack, proposed);
+        stampLegacyPin(rating, remap, jurisdiction);
         rating.setConfirmed(false);   // override re-opens the confirmation gate
         // An override sets the grade of record ABSOLUTELY, so every modifier confirmed against the
         // previous grade is subsumed by it: the rows are marked SUPERSEDED and the cumulative
@@ -371,6 +542,7 @@ public class RiskService {
         Map<String, Object> ovBreakdown = new LinkedHashMap<>(
                 rating.getScoreBreakdown() == null ? Map.of() : rating.getScoreBreakdown());
         ovBreakdown.put("supersededModifiers", overrideWithdrawal.detail());
+        ovBreakdown.put("pdCalibration", CalibrationPin.breakdownBlock(pdPack, proposed, jurisdiction, remap.basis()));
         rating.setScoreBreakdown(ovBreakdown);
         // Re-route the scoring approval against the OVERRIDDEN params (final grade + override
         // magnitude). Still a gate, never a figure change — finalGrade/PD above are authoritative.
@@ -381,18 +553,27 @@ public class RiskService {
                 legacySignedNotches, true, rating.getSegment(), jurisdiction));
         Rating saved = ratings.save(rating);
 
+        Map<String, Object> overrideDetail = new LinkedHashMap<>();
+        overrideDetail.put("model_grade", rating.getModelGrade());
+        overrideDetail.put("final_grade", proposed);
+        // LEGACY key, legacy sign (+ = upgrade), model-relative — kept so existing readers of the
+        // audit trail are byte-compatible.
+        overrideDetail.put("override_notches", legacySignedNotches);
+        // CANONICAL movement: from the grade of record, + = DOWNGRADE.
+        overrideDetail.put("prior_grade", priorGradeOfRecord);
+        overrideDetail.put("notch_movement", notchMovement);
+        overrideDetail.put("reason_code", req.reasonCode());
+        overrideDetail.put("approver_id", actor);
+        overrideDetail.put("escalated", saved.isEscalated());
+        // Which calibration the PD was remapped through, and why that one (PINNED | PINNED_BUILT_IN |
+        // PINNED_SCORING_PACK | UNPINNED_ACTIVE | UNPINNED_BUILT_IN_OUTAGE).
+        overrideDetail.put("pd_remap_pack", remap.label());
+        overrideDetail.put("pd_remap_basis", remap.basis());
+        overrideDetail.put("pd_grade_served_by_pack", pdGradeServedByPack);
         audit.human(actor, "RATING_OVERRIDDEN", "Application", reference,
                 "Override %s -> %s (%+d notch from the grade of record) reason %s".formatted(
                         priorGradeOfRecord, proposed, notchMovement, req.reasonCode()),
-                Map.of("model_grade", rating.getModelGrade(), "final_grade", proposed,
-                        // LEGACY key, legacy sign (+ = upgrade), model-relative — kept so existing
-                        // readers of the audit trail are byte-compatible.
-                        "override_notches", legacySignedNotches,
-                        // CANONICAL movement: from the grade of record, + = DOWNGRADE.
-                        "prior_grade", priorGradeOfRecord,
-                        "notch_movement", notchMovement,
-                        "reason_code", req.reasonCode(),
-                        "approver_id", actor, "escalated", saved.isEscalated()));
+                overrideDetail);
         // Append-only history row: the first override stays recoverable after the second one
         // overwrites the mutable rating row.
         ratingHistory.recordOverridden(saved, priorGradeOfRecord, jurisdiction, actor,
@@ -403,6 +584,9 @@ public class RiskService {
 
     @Transactional
     public Rating confirmRating(String reference, String actor) {
+        // G1: two approvers confirming the same deal's rating at once serialise on the deal — the second waits and
+        // then reads the first one's confirm, as it would have in turn. FIRST statement, before the read.
+        keyedLock.lock("rating-confirm", reference);
         Rating rating = latestRating(reference);
         // G1: confirm is authoritative (it unlocks DoA routing). The required authority is now
         // resolved from the configurable SCORING_APPROVAL_POLICY (persisted on the rating when it
@@ -449,9 +633,13 @@ public class RiskService {
         // Append-only history row. A confirm moves no grade (notchMovement 0) but IS a transition of
         // the authoritative rating — recording it is what makes the gate visible in the history.
         ratingHistory.recordConfirmed(saved, actor);
-        // Best-effort completion of the mirrored RATING_APPROVAL work-item (resolved by dedupeKey).
+        // Best-effort close of the mirrored RATING_APPROVAL work-item — as THIS service on behalf of the
+        // confirmer. Completing it AS the confirmer was refused whenever the queue had assigned the row to
+        // someone else, and the refusal was swallowed; the close runs after commit and a refusal is logged + audited instead.
         if (taskClient != null) {
-            taskClient.complete("RATING:" + reference, "Score approved by " + actor, actor);
+            taskClient.closeMirrorAfterCommit(com.helix.common.workflow.TaskClient.MirrorClose.of("Rating", reference,
+                    "RATING_APPROVAL", "RATING:" + reference, actor, "RATING_CONFIRMED",
+                    "Score " + saved.getFinalGrade() + " approved by " + actor));
         }
         return saved;
     }
@@ -636,7 +824,8 @@ public class RiskService {
     /**
      * Applies a NON-OVERRIDE movement of the grade of record — today: a CONFIRMED rating modifier —
      * with byte-identical mechanics to {@link #overrideRating}: the grade of record is set, the PD is
-     * remapped through the jurisdiction's RATING_PD_MAP pack, the confirmation gate re-opens, the
+     * remapped through the rating's PINNED RATING_PD_MAP (the pack it was rated under, owner decision 16 —
+     * never the one active now), the confirmation gate re-opens, the
      * SCORING_APPROVAL_POLICY is re-routed against the resulting MODEL-RELATIVE deviation (so the
      * shipped {@code deep-override -> CRO} tier fires for a deep modifier exactly as it does for a
      * deep override), the routed RATING_APPROVAL work-item is raised, and an append-only
@@ -654,15 +843,23 @@ public class RiskService {
     @Transactional
     public Rating applyGradeOfRecordMovement(Rating rating, String newGrade, String jurisdiction,
                                              String actor, String reasonCode, String note,
-                                             String taskReason) {
+                                             String taskReason, PinnedPdPackResolver.Prefetched pinned) {
         String grade = newGrade == null ? "" : newGrade.toUpperCase();
         if (!MasterScale.GRADES.contains(grade)) {
             throw ApiException.badRequest("Unknown grade: " + newGrade);
         }
         String priorGradeOfRecord = rating.getFinalGrade();
-        RulePackDto pdPack = config.activePack(jurisdiction, "RATING_PD_MAP");
+        // The PINNED pack (owner decision 16), verified against the row the prefetch read.
+        PinnedPdPackResolver.Resolution remap = pinnedPdPacks.resolveInTx(rating, pinned);
+        RulePackDto pdPack = remap.pack();
         rating.setFinalGrade(grade);
         rating.setPd(pdPack.number(grade, rating.getPd()));
+        stampLegacyPin(rating, remap, jurisdiction);
+        // Copied, not mutated in place (Hibernate compares the CONVERTED JSON on its dirty check).
+        Map<String, Object> mvBreakdown = new LinkedHashMap<>(
+                rating.getScoreBreakdown() == null ? Map.of() : rating.getScoreBreakdown());
+        mvBreakdown.put("pdCalibration", CalibrationPin.breakdownBlock(pdPack, grade, jurisdiction, remap.basis()));
+        rating.setScoreBreakdown(mvBreakdown);
         rating.setGradeMovedBy(actor);
         rating.setConfirmed(false);   // a moved grade must be re-approved, exactly as after an override
         // Routing figure = the model-relative deviation in the LEGACY sign the policy predicate
@@ -677,6 +874,21 @@ public class RiskService {
         ratingHistory.recordOverridden(saved, priorGradeOfRecord, jurisdiction, actor, reasonCode, note);
         raiseRatingApprovalTask(saved, taskReason, actor);
         return saved;
+    }
+
+    /**
+     * After a movement remapped PD through {@code remap}: a legacy row that carried no PD pin of its
+     * own now truthfully does (STAMPED_ON_MOVE) — except after an outage-time built-in remap, which
+     * is left unpinned so the row is not bound to the built-in table once config-service recovers.
+     * Also fills a missing jurisdiction (a pre-V109.15 row whose history could not supply one).
+     */
+    private static void stampLegacyPin(Rating rating, PinnedPdPackResolver.Resolution remap, String jurisdiction) {
+        if (remap.stampsPin()) {
+            CalibrationPin.applyPdPinOnly(rating, remap.pack());
+        }
+        if (rating.getJurisdiction() == null && jurisdiction != null && !jurisdiction.isBlank()) {
+            rating.setJurisdiction(jurisdiction);
+        }
     }
 
     /** The legacy, model-relative signed deviation the SCORING_APPROVAL_POLICY predicate speaks. */
@@ -812,7 +1024,7 @@ public class RiskService {
     @Transactional
     public CapitalResult computeCapital(String reference, String actor) {
         CreditInputsDto in = origination.creditInputs(reference);
-        Rating rating = latestRating(reference);
+        Rating rating = figuresOfRecord(reference);
         RulePackDto capPack = config.activePack(in.jurisdiction(), "CAPITAL_SA");
         RulePackDto ecraPack = config.activePack(in.jurisdiction(), "ECRA_MAPPING");
 
@@ -858,7 +1070,8 @@ public class RiskService {
 
     @Transactional
     public PricingResult price(String reference, String actor) {
-        Rating rating = latestRating(reference);
+        RatingOfRecordService.OfRecord ofRecord = ratingOfRecord == null ? null : ratingOfRecord.resolve(reference);
+        Rating rating = figuresOfRecord(reference, ofRecord);
         CapitalResult capital = latestCapital(reference);
         CreditInputsDto in = origination.creditInputs(reference);
         RulePackDto pricingPack = config.activePack(in.jurisdiction(), "PRICING");
@@ -887,6 +1100,15 @@ public class RiskService {
         aggregate.put("rwa", capital.getRwa());
         aggregate.put("belowHurdle", result.isBelowHurdle());
         detail.put("aggregate", aggregate);
+        if (ofRecord != null && ofRecord.externalLane()) {
+            // Roadmap D1: priced on the bank system's grade of record. Stated only in the EXTERNAL lane, so a price
+            // in INTERNAL_OF_RECORD keeps exactly the shape it always had.
+            Map<String, Object> basis = new LinkedHashMap<>(ratingOfRecord.block(ofRecord));
+            basis.put("pd", rating.getPd());
+            basis.put("lgd", rating.getLgd());
+            basis.put("ead", rating.getEad());
+            detail.put("ratingOfRecord", basis);
+        }
         result.setDetail(detail);
 
         PricingResult saved = pricingResults.save(result);
@@ -991,6 +1213,28 @@ public class RiskService {
                 .orElseThrow(() -> ApiException.notFound("No rating for " + reference + " — rate the deal first"));
     }
 
+    /**
+     * The figures OF RECORD that capital, pricing, the optimiser and the concession flow compute on (roadmap D1). In
+     * INTERNAL_OF_RECORD this IS {@link #latestRating} — the same row, so every existing figure is byte-identical. In
+     * EXTERNAL_OF_RECORD it is a TRANSIENT rating carrying the bank system's grade / PD of record (or an authorised
+     * override / fallback of it) and its pinned LGD / EAD: read-only, never saved. Only Helix's own paths (override,
+     * confirm, modifiers, the trail) keep using {@link #latestRating}, where Helix's row is the challenger.
+     */
+    @Transactional(readOnly = true)
+    public Rating figuresOfRecord(String reference) {
+        return figuresOfRecord(reference, ratingOfRecord == null ? null : ratingOfRecord.resolve(reference));
+    }
+
+    private Rating figuresOfRecord(String reference, RatingOfRecordService.OfRecord o) {
+        if (o == null || !o.externalLane()) {
+            return latestRating(reference);
+        }
+        if (o.figures() == null) {
+            throw ApiException.notFound(o.noneReason());
+        }
+        return o.figures();
+    }
+
     @Transactional(readOnly = true)
     public CapitalResult latestCapital(String reference) {
         return capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
@@ -999,10 +1243,15 @@ public class RiskService {
 
     @Transactional(readOnly = true)
     public RiskSummary summary(String reference) {
-        return new RiskSummary(reference,
-                ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null),
+        Rating helix = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
+        RatingOfRecordService.OfRecord o = ratingOfRecord == null ? null : ratingOfRecord.resolve(reference);
+        // INTERNAL_OF_RECORD: the Helix row itself, exactly as before. EXTERNAL_OF_RECORD: the bank system's grade of
+        // record (or its authorised override / fallback) in the same field names; null when none is on record.
+        Object ratingView = o == null || !o.externalLane() ? helix : ratingOfRecord.externalRatingView(o);
+        return new RiskSummary(reference, ratingView,
                 capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null),
-                pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null));
+                pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null),
+                o == null ? null : ratingOfRecord.block(o));
     }
 
     private String jurisdictionOf(String reference) {

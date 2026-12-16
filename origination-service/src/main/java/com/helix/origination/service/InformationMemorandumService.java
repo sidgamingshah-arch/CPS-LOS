@@ -39,6 +39,14 @@ import java.util.Map;
 @Service
 public class InformationMemorandumService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     /** The standard sections seeded on a new IM, in presentation order. */
     private static final String[][] STANDARD_SECTIONS = {
             {"EXECUTIVE_SUMMARY", "Executive Summary"},
@@ -81,6 +89,7 @@ public class InformationMemorandumService {
 
     @Transactional
     public InformationMemorandum create(String reference, String title, String actor) {
+        keyedLock.lock("information-memorandum", "all");   // G1: the IM version line (and its imRef)
         requireActor(actor, "create an Information Memorandum");
         DealStructure structure = structures.findByApplicationReference(reference)
                 .orElseThrow(() -> ApiException.notFound("No deal structure for " + reference));
@@ -219,6 +228,7 @@ public class InformationMemorandumService {
      */
     @Transactional
     public InformationMemorandum redraft(Long id, String actor) {
+        keyedLock.lock("information-memorandum", "all");
         requireActor(actor, "re-draft an Information Memorandum");
         InformationMemorandum source = get(id);
         if (!("FINAL".equals(source.getStatus()) || "WITHDRAWN".equals(source.getStatus()))) {

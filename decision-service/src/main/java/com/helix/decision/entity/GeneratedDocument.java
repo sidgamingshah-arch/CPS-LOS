@@ -10,6 +10,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import lombok.Getter;
 import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
@@ -21,10 +22,15 @@ import java.util.Map;
 
 /**
  * A document generated from a DOC_TEMPLATE_MASTER template (PRD doc generation +
- * clause add/remove). Each {@link com.helix.decision.entity.GeneratedDocument} is an
- * <b>AI-drafted suggestion</b> until a human confirms it — and even then it's review
- * accountability, never auto-issued. Clauses can be added/removed/edited; each clause
- * carries its source (TNC_MASTER record key or "template" / "edited").
+ * clause add/remove). Each {@link com.helix.decision.entity.GeneratedDocument} is a
+ * <b>draft suggestion</b> until a human confirms it — and even then it's review
+ * accountability, never auto-issued. Generation itself calls no model; only an added clause
+ * can carry model-polished text (see {@link #isModelAuthored()}). Clauses can be
+ * added/removed/edited; each clause carries its source (TNC_MASTER record key or
+ * "template" / "edited").
+ *
+ * <p>Withdrawal is the one transition that unwinds the confirm-lock; see
+ * {@link com.helix.decision.service.DocGenService#withdraw} for who may perform it.</p>
  */
 @Entity
 @Table(name = "generated_documents", indexes = {
@@ -77,6 +83,39 @@ public class GeneratedDocument {
     private String confirmedBy;
     private Instant confirmedAt;
     private String confirmComment;
+
+    /**
+     * Who withdrew the document, when, and why. Withdrawing a CONFIRMED / ISSUED document unwinds a
+     * completed two-human sign-off, so the withdrawer is recorded on the row itself alongside the
+     * generator and the confirmer whose act was unwound — the full round trip is readable from the
+     * document without reconstructing it from the audit trail. All three stay NULL on a document
+     * that was never withdrawn: an absent withdrawal must not read as a withdrawal by nobody.
+     */
+    private String withdrawnBy;
+    private Instant withdrawnAt;
+
+    @Column(length = 500)
+    private String withdrawReason;
+
+    /**
+     * Whether any clause body in this document was authored by a MODEL on the run that produced it.
+     *
+     * <p>Derived, not stored: {@code DocGenService.addClause} stamps {@code llmDrafted=true} on a
+     * clause row only when the advisory polish actually ran and returned usable text — the same
+     * observation its {@code audit.advisory(llmDrafted, ..)} stamp follows. Generation itself calls
+     * no model, so a document whose clauses all come from the template/TNC masters answers
+     * {@code false} on every configuration. The renderers (persisted HTML footer, print/PDF chips)
+     * read THIS rather than {@code advisory}, which is {@code true} on every generated document and
+     * therefore says nothing about model involvement.</p>
+     */
+    @Transient
+    public boolean isModelAuthored() {
+        if (clauses == null || clauses.isEmpty()) return false;
+        for (Object row : clauses.values()) {
+            if (row instanceof Map<?, ?> m && Boolean.TRUE.equals(m.get("llmDrafted"))) return true;
+        }
+        return false;
+    }
 
     @CreationTimestamp
     @Column(updatable = false)

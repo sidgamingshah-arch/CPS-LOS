@@ -1,0 +1,34 @@
+/* The case header facts in the DealContextBar (case-header.ts; UI contract §2.2a) and the consequence
+   line of a credit-consequential confirm (§7.2a). Tokens only (§10.1). */
+
+/* One compact, wrapping row under the picker: label + figure pairs that never wrap internally, so at
+   390 px a pair moves to the next line instead of widening the page (§14). */
+.case-facts {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; min-width: 0;
+  padding: 0 2px; font-size: 13px; line-height: 1.35;
+}
+.case-fact { display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; white-space: nowrap; }
+.case-fact-k {
+  font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+}
+.case-fact-v { font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
+.case-fact-v.not-stated { font-weight: 400; color: var(--muted); font-style: italic; }
+.case-fact-alt { color: var(--muted); font-weight: 400; }
+.case-fact .badge { align-self: center; }
+.case-fact-tone-ok .case-fact-v { color: var(--ok); }
+.case-fact-tone-warn .case-fact-v { color: var(--warn); }
+.case-fact-tone-bad .case-fact-v { color: var(--bad); }
+.case-facts .info-dot-wrap { align-self: center; }
+
+/* The Deal Workspace case header card: three facts blocks side by side, stacked on a phone. */
+.case-header-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 16px; min-width: 0; }
+.case-header-grid > * { min-width: 0; }
+.case-row { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 6px 0; border-top: 1px solid var(--hairline); }
+.case-row:first-of-type { border-top: 0; padding-top: 0; }
+.case-row .stack > .badge { align-self: flex-start; }
+.case-row-k { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.case-basis { font-size: 12px; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+
+/* The confirm dialog's "This records … · Next: …" line. */
+.ask-consequence { font-size: 13px; line-height: 1.5; color: var(--ink); }
+.ask-consequence-k { font-weight: 600; }

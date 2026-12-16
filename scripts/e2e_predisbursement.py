@@ -104,7 +104,7 @@ call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
         "NET_WORTH": {"value": 2.7e9, "sourceDocument": "manual", "confidence": 1.0},
         "CFO": {"value": 0.65e9, "sourceDocument": "manual", "confidence": 1.0}}}]},
      actor="analyst.user")
-call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
 call("POST", f"/risk/api/risk/{ref}/capital", actor="analyst.user")
 call("POST", f"/risk/api/risk/{ref}/pricing", actor="analyst.user")

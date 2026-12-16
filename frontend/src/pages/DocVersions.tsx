@@ -1,533 +1,406 @@
 /**
- * DocVersions — Pre-populated document generation, DMS version history, stage↔template bindings.
- *
- * Three things a documentation desk needs and could not do before:
+ * Document Versions — pre-populated document generation, the DMS version chain, stage ↔ template bindings.
  *
  *  1. GENERATE PRE-POPULATED. A document arrives filled from the deal's own deterministic data —
- *     obligor identity, every facility and sublimit with its amount / tenor / pricing, collateral
- *     and its perfection state, covenants, conditions precedent, the approved DoA authority and the
- *     NAMED approver, and the authoritative rating / pricing figures. The field ledger beside the
- *     preview shows each substituted value with the system of record that owns it, so the document
- *     reconciles field-by-field rather than merely "having no placeholders left".
+ *     obligor identity, every facility and sublimit, collateral and its perfection state,
+ *     covenants, conditions precedent, the approved DoA authority and the NAMED approver, and the
+ *     authoritative rating / pricing figures. The field ledger beside the preview shows each
+ *     substituted value with the system of record that owns it.
  *
  *  2. VERSION HISTORY. Successive generations append to ONE ordered, append-only chain. Every
  *     version is immutable once written — its bytes live in the governed DMS and are re-verified
- *     against the digest captured at commit — and any version stays readable and downloadable.
- *     Regenerating over a CONFIRM-LOCKED version is refused unless a named human states a reason,
- *     and never by the person whose sign-off is being unwound (server-enforced SoD).
+ *     against the digest captured at commit. Regenerating over a CONFIRM-LOCKED version is refused
+ *     unless a named human states a reason, and never by the person whose sign-off it unwinds.
  *
  *  3. STAGE BINDINGS. Which EMAIL_TEMPLATE a lifecycle stage notifies with is DATA on the
- *     EMAIL_TEMPLATE master, not code. This screen shows the effective binding per stage (an
- *     unbound stage is shown as such rather than hidden) and can record a stage transition, which
- *     renders and sends that template with the same exact substitutions.
+ *     EMAIL_TEMPLATE master. An unbound stage is shown as such rather than hidden.
  *
- * Governance language: a generated figure is DETERMINISTIC; the clause prose an AI may have drafted
- * keeps its advisory badge and its human confirm-lock on the Doc Generation screen.
+ * Governance language: pre-population supplies FIGURES only, quoted verbatim from the source of
+ * record — deterministic. A committed version records its OWN authorship (decision V99.7.47):
+ * `modelDrafted` is the producing document's modelAuthored at commit, written once and never
+ * re-read from the source document, which may have moved on since. A version committed before
+ * that column existed carries no record, and reads PROVENANCE NOT STATED — never a guessed lane.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
-  docStages, docVersions, docs, origination, fmt,
-  type DocStageEvent, type DocVersion, type DocVersionChain, type DocVersionView,
-  type StageBindingView,
+  config, docStages, docVersions, docs, fmt,
+  type DocStageEvent, type DocVersion, type DocVersionChain, type DocVersionView, type StageBindingView,
 } from "../api";
 import { useApp } from "../app-context";
+import { sameActor } from "../authz";
 import {
-  AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, HumanBadge,
-  Select, Tabs, useAsync,
+  AsyncState, Button, Card, DataTable, DeterministicBadge, DocumentFrame, Field, GateButton, GovFlow, HumanBadge,
+  NavLink, Notice, PageHeader, ProvenanceBadge, RefusalNotice, RequireDeal, Select, StatusChip, Tabs, useAction,
+  useAsync, useFocus,
 } from "../ui";
 
 type Tab = "generate" | "history" | "stages";
+const MIN_SUPERSEDE_REASON = 10;
 
-function tone(s?: string | null): string {
-  if (s === "CONFIRMED" || s === "ISSUED" || s === "SENT") return "ok";
-  if (s === "WITHDRAWN" || s === "FAILED" || s === "NOT_ENQUEUED") return "bad";
-  if (s === "DRAFT" || s === "PENDING") return "info";
-  return "";
-}
+/**
+ * KNOWN-DEFECTS D7 residue: the version's OWN authorship record (decision V99.7.47) — the producing
+ * GeneratedDocument's modelAuthored, observed at commit. Absent / null on a version committed before
+ * the column existed, which ProvenanceBadge renders as its third state, PROVENANCE NOT STATED.
+ */
+type VersionAuthorship = { modelDrafted?: boolean | null; draftedByCapability?: string | null };
+const versionDrafted = (v: DocVersion): boolean | null => (v as DocVersion & VersionAuthorship).modelDrafted ?? null;
+const authorshipText = (drafted: boolean | null) =>
+  drafted === true ? "MODEL-POLISHED" : drafted === false ? "TEMPLATE-ASSEMBLED" : "NOT STATED";
 
-/** Rendered snapshot pane, matching the proposal/document frames elsewhere in the app. */
-function SnapshotPane({ html }: { html: string }) {
-  return (
-    <div
-      style={{
-        background: "#fff", border: "1px solid var(--line)", borderRadius: 10,
-        padding: 16, maxHeight: 460, overflow: "auto", fontSize: 13,
-      }}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
-  );
+function LockChip({ chain }: { chain: DocVersionChain }) {
+  return chain.locked
+    ? <StatusChip status="CONFIRMED" label={`CONFIRMED · LOCKED${chain.lockedBy ? ` · ${chain.lockedBy}` : ""}`} />
+    : <StatusChip status="UNLOCKED" />;
 }
 
 export default function DocVersions() {
-  const { actor, notify, ref: ctxRef } = useApp();
-
-  const apps = useAsync(() => origination.list(), []);
-  const [ref, setRef] = useState<string>(ctxRef ?? "");
+  const ctx = useApp();
   const [tab, setTab] = useState<Tab>("generate");
-
-  /* ── templates + chains for the selected deal ───────────────── */
-  const templates = useAsync(() => docs.templates(), []);
-  const [templateKey, setTemplateKey] = useState<string>("");
-  const [reloadKey, setReloadKey] = useState(0);
-
-  const chains = useAsync<DocVersionChain[]>(
-    () => (ref ? docVersions.chains(ref) : Promise.resolve([] as DocVersionChain[])),
-    [ref, reloadKey],
-  );
-
-  const [chainRef, setChainRef] = useState<string>("");
-  useEffect(() => {
-    const list = chains.data ?? [];
-    if (!list.length) { setChainRef(""); return; }
-    if (!list.some((c) => c.chainRef === chainRef)) setChainRef(list[0].chainRef);
-  }, [chains.data, chainRef]);
-
-  const selectedChain = (chains.data ?? []).find((c) => c.chainRef === chainRef);
-
-  const versions = useAsync<DocVersion[]>(
-    () => (chainRef ? docVersions.versions(chainRef) : Promise.resolve([] as DocVersion[])),
-    [chainRef, reloadKey],
-  );
-
+  const [chainRef, setChainRef] = useState("");
   const [openVersion, setOpenVersion] = useState<number | null>(null);
-  const [detail, setDetail] = useState<DocVersionView | null>(null);
-  useEffect(() => {
-    if (!chainRef || openVersion == null) { setDetail(null); return; }
-    let live = true;
-    docVersions.version(chainRef, openVersion)
-      .then((v) => { if (live) setDetail(v); })
-      .catch((e: any) => notify(e.message, true));
-    return () => { live = false; };
-  }, [chainRef, openVersion, reloadKey, notify]);
-
-  /* ── generate ───────────────────────────────────────────────── */
-  const [supersedeReason, setSupersedeReason] = useState("");
-  const [genBusy, setGenBusy] = useState(false);
-
-  const lockedChain = useMemo(
-    () => (chains.data ?? []).find(
-      (c) => c.locked && c.templateKey.toUpperCase() === templateKey.toUpperCase()),
-    [chains.data, templateKey],
-  );
-
-  async function handleGenerate() {
-    if (!ref || !templateKey) { notify("Select a deal and a template first.", true); return; }
-    setGenBusy(true);
-    try {
-      const res = await docVersions.generate(
-        ref,
-        {
-          templateKey,
-          variables: {},
-          ...(supersedeReason.trim() ? { supersedeReason: supersedeReason.trim() } : {}),
-        },
-        actor,
-      );
-      notify(
-        `${res.chain.chainRef} — version ${res.version.version} committed`
-        + (res.supersededLockedVersion ? " (superseded a confirm-locked version)" : ""),
-      );
-      setSupersedeReason("");
-      setChainRef(res.chain.chainRef);
-      setOpenVersion(res.version.version);
-      setReloadKey((k) => k + 1);
+  const [focusMissing, setFocusMissing] = useState<string | null>(null);
+  // Focus chain:<ref>: a chain of another deal moves the deal first, then opens (critic 12).
+  useFocus("chain", (id) => {
+    setFocusMissing(null);
+    docVersions.chain(id).then((c) => {
+      if (c.applicationReference && c.applicationReference !== ctx.ref) ctx.setDeal(c.applicationReference);
+      setChainRef(c.chainRef);
+      setOpenVersion(c.currentVersion);
       setTab("history");
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setGenBusy(false);
-    }
-  }
-
-  /* ── stage bindings + transition ────────────────────────────── */
-  const [jurisdiction, setJurisdiction] = useState("");
-  const bindings = useAsync<StageBindingView[]>(
-    () => docStages.bindings(jurisdiction || undefined), [jurisdiction]);
-  const stageList = useAsync<string[]>(() => docStages.stages(), []);
-  const [stage, setStage] = useState("");
-  const [stageNote, setStageNote] = useState("");
-  const [stageBusy, setStageBusy] = useState(false);
-  const [stageReload, setStageReload] = useState(0);
-  const stageHistory = useAsync<DocStageEvent[]>(
-    () => (ref ? docStages.history(ref) : Promise.resolve([] as DocStageEvent[])), [ref, stageReload]);
-
-  async function handleTransition() {
-    if (!ref || !stage) { notify("Select a deal and a stage first.", true); return; }
-    setStageBusy(true);
-    try {
-      const ev = await docStages.transition(ref, { stage, note: stageNote || undefined }, actor);
-      notify(
-        `Stage ${ev.stage} recorded — notification ${ev.notificationStatus ?? "n/a"}`
-        + (ev.templateKey ? ` via ${ev.templateKey}` : " (no template bound)"),
-        ev.notificationStatus === "FAILED" || ev.notificationStatus === "NOT_ENQUEUED",
-      );
-      setStageNote("");
-      setStageReload((k) => k + 1);
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setStageBusy(false);
-    }
-  }
-
-  const ledger = detail?.version.prepopulatedFields ?? {};
-  const ledgerSources = detail?.version.fieldSources ?? {};
-  const ledgerKeys = Object.keys(ledger);
-  const overrides = (versions.data ?? []).filter((v) => v.supersedeReason);
-
+    }).catch(() => setFocusMissing(id));
+  });
   return (
     <div className="grid">
-      <Card
-        title="Documents · versions & stage notifications"
-        sub="Pre-populated from the deal's own deterministic data · ordered append-only version chain in the governed DMS · per-stage e-mail templates bound as master data."
-        right={<DeterministicBadge label="FIGURES QUOTED FROM SOURCE OF RECORD" />}
-      >
-        <GovFlow
-          ai="AI DRAFTS CLAUSE PROSE"
-          human="HUMAN CONFIRM-LOCKS"
-          note="Pre-population supplies FIGURES only — deterministic, quoted verbatim from origination / risk / the credit decision. AI prose can neither supply nor move a figure."
-        />
-        <div className="cmp-controls">
-          <Field label="Deal">
-            <Select
-              value={ref}
-              onChange={(v) => { setRef(v); setChainRef(""); setOpenVersion(null); }}
-              placeholder="— select deal —"
-              options={(apps.data ?? []).map((a: any) => ({
-                code: String(a.reference),
-                label: `${a.reference} · ${a.counterpartyName} · ${a.status}`,
-              }))}
-            />
-          </Field>
-        </div>
-        <Tabs
-          tabs={[
+      <PageHeader lanes={["human", "det"]} context="deal"
+        actions={<NavLink to="doccompare" kind="chip">Document Compare →</NavLink>} />
+      {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
+      <RequireDeal>
+        {(ref) => (
+          <Body key={ref} dealRef={ref} tab={tab} setTab={setTab} chainRef={chainRef} setChainRef={setChainRef}
+            openVersion={openVersion} setOpenVersion={setOpenVersion} />
+        )}
+      </RequireDeal>
+    </div>
+  );
+}
+
+function Body({ dealRef, tab, setTab, chainRef, setChainRef, openVersion, setOpenVersion }: {
+  dealRef: string; tab: Tab; setTab: (t: Tab) => void; chainRef: string; setChainRef: (c: string) => void;
+  openVersion: number | null; setOpenVersion: (v: number | null) => void;
+}) {
+  const ctx = useApp();
+  const [reloadKey, setReloadKey] = useState(0);
+  const chains = useAsync<DocVersionChain[]>(() => docVersions.chains(dealRef), [dealRef, reloadKey]);
+  const list = chains.data ?? [];
+  // The chain shown is the chosen one when it belongs to this deal, else the deal's first chain.
+  const activeChain = list.find((c) => c.chainRef === chainRef) ?? list[0];
+  const active = activeChain?.chainRef ?? "";
+  return (
+    <>
+      <Card title="Documents of record" sub="Figures quoted from the deal of record into an append-only version chain in the governed DMS."
+        right={<DeterministicBadge label="FIGURES QUOTED FROM SOURCE OF RECORD" />}>
+        <GovFlow lane="det" ai="SOURCE OF RECORD PRE-POPULATES" human="HUMAN CONFIRMS"
+          note="pre-population supplies figures only, quoted verbatim; the confirm-lock is recorded on Document Generation" />
+        <div className="mt-8">
+          <Tabs active={tab} onChange={(k) => setTab(k as Tab)} tabs={[
             { key: "generate", label: "Generate" },
-            { key: "history", label: "Version history" },
+            { key: "history", label: `Version history${chains.data ? ` (${list.length})` : ""}` },
             { key: "stages", label: "Stage templates" },
-          ]}
-          active={tab}
-          onChange={(k) => setTab(k as Tab)}
-        />
+          ]} />
+        </div>
       </Card>
-
-      {!ref && (
-        <Card>
-          <EmptyState
-            glyph="⧉"
-            title="Select a deal"
-            sub="Pick the deal whose documents you want to generate, version or notify on."
-          />
-        </Card>
+      {tab === "generate" && (
+        <GenerateCard dealRef={dealRef} chains={list}
+          onDone={(c, v) => { setChainRef(c); setOpenVersion(v); setReloadKey((k) => k + 1); setTab("history"); }} />
       )}
-
-      {/* ─────────────────────────────── generate ─────────────────────────────── */}
-      {ref && tab === "generate" && (
-        <Card
-          title="Generate a pre-populated version"
-          sub="Fills the template from the deal of record — facilities & sublimits, collateral & perfection, covenants, conditions precedent, DoA authority + named approver, rating & pricing — then commits it as the next immutable version of its chain."
-          right={<DeterministicBadge />}
-        >
-          <Field label="Template" required>
-            <Select
-              value={templateKey}
-              onChange={setTemplateKey}
-              placeholder="— select template —"
-              options={(templates.data ?? []).map((t: any) => ({
-                code: String(t.recordKey),
-                label: `${t.recordKey} · ${t.format ?? "DOCX"}`,
-              }))}
-            />
-          </Field>
-
-          {lockedChain && (
-            <p className="muted">
-              <b>Version {lockedChain.currentVersion} of {lockedChain.chainRef} is confirm-locked</b>
-              {lockedChain.lockedBy ? ` by ${lockedChain.lockedBy}` : ""}. Regenerating supersedes a
-              completed human sign-off, so a reason is required — and the server refuses it from the
-              person who signed off (segregation of duties). The locked version is never deleted or
-              altered; it stops being current and keeps its own audit trail.
-            </p>
-          )}
-
-          <Field
-            label="Supersede reason"
-            hint="Required only when the current version is confirm-locked (minimum 10 characters). Recorded on the superseded version and in the audit trail."
-          >
-            <input
-              type="text"
-              value={supersedeReason}
-              onChange={(e) => setSupersedeReason(e.target.value)}
-              placeholder="e.g. Sanctioned amount revised by the committee on re-look"
-            />
-          </Field>
-
-          <Button onClick={handleGenerate} busy={genBusy} disabled={!templateKey}>
-            Generate &amp; commit version
-          </Button>
-        </Card>
-      )}
-
-      {/* ─────────────────────────────── history ─────────────────────────────── */}
-      {ref && tab === "history" && (
+      {tab === "history" && (
         <>
           <Card title="Document chains on this deal" right={<DeterministicBadge label="APPEND-ONLY" />}>
-            {(chains.data ?? []).length === 0 ? (
-              <EmptyState
-                glyph="⧉"
-                title="No versioned document yet"
-                sub="Generate a pre-populated version to start this deal's document chain."
-              />
-            ) : (
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Chain</th><th>Template</th><th className="num">Versions</th><th>Current</th>
-                      <th>Lock</th><th>Last generated</th><th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(chains.data ?? []).map((c) => (
-                      <tr key={c.chainRef}>
-                        <td className="mono">{c.chainRef}</td>
-                        <td>{c.templateKey}</td>
-                        <td className="num">{c.versionCount}</td>
-                        <td>v{c.currentVersion}</td>
-                        <td>
-                          {c.locked
-                            ? <HumanBadge label={`CONFIRM-LOCKED${c.lockedBy ? ` · ${c.lockedBy}` : ""}`} />
-                            : <Badge kind="info">DRAFT</Badge>}
-                        </td>
-                        <td>{fmt.dateTime(c.lastGeneratedAt ?? undefined)}</td>
-                        <td>
-                          <Button onClick={() => { setChainRef(c.chainRef); setOpenVersion(c.currentVersion); }}>
-                            Open
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-
-          {chainRef && (
-            <Card
-              title={`Versions of ${chainRef}`}
-              sub="Immutable once written. A later generation appends a new version and stamps the supersede pointer on the previous one — nothing is edited, nothing is deleted."
-              right={<DeterministicBadge label="IMMUTABLE · SHA-256 VERIFIED" />}
-            >
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Version</th><th>Generated</th><th>By</th><th>Source doc @ commit</th>
-                      <th>SHA-256</th><th className="num">Changed</th><th>State</th><th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(versions.data ?? []).map((v) => (
-                      <tr key={v.id}>
-                        <td><b>v{v.version}</b></td>
-                        <td>{fmt.dateTime(v.generatedAt)}</td>
-                        <td>{v.generatedBy}</td>
-                        <td className="mono">
-                          {/* sourceStatus is immutable — the status AT COMMIT. The live lock state
-                              belongs to the chain (which re-reads it), so it is shown only on the
-                              current version's row rather than restated per historic version. */}
-                          #{v.sourceDocumentId} <Badge kind={tone(v.sourceStatus)}>{v.sourceStatus}</Badge>
-                          {v.current && selectedChain?.locked ? (
-                            <> <HumanBadge label={`NOW CONFIRM-LOCKED${selectedChain.lockedBy ? ` · ${selectedChain.lockedBy}` : ""}`} /></>
-                          ) : null}
-                        </td>
-                        <td className="mono" title={v.contentSha256}>{v.contentSha256.slice(0, 12)}…</td>
-                        <td className="num">{v.changedFields?.length ?? 0}</td>
-                        <td>
-                          {v.current
-                            ? <Badge kind="ok">CURRENT</Badge>
-                            : <Badge>SUPERSEDED → v{v.supersededByVersion}</Badge>}
-                        </td>
-                        <td>
-                          <Button onClick={() => setOpenVersion(v.version)}>View</Button>{" "}
-                          <Button onClick={() => docVersions.download(chainRef, v.version, actor, notify)}>
-                            Download
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {overrides.length > 0 && (
-                <div style={{ marginTop: 10 }}>
-                  <small className="prov">Confirm-lock overrides on this chain:</small>
-                  <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
-                    {overrides.map((v) => (
-                      <li key={v.id} className="muted">
-                        v{v.version} — superseded by {v.supersededBy} on{" "}
-                        {fmt.dateTime(v.supersededAt ?? undefined)}, overriding the sign-off of{" "}
-                        {v.supersededLockConfirmedBy}: “{v.supersedeReason}”
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+            <AsyncState q={chains} what="document chains" isEmpty={(d) => (d ?? []).length === 0}
+              empty={{ title: "No versioned document yet", sub: "Generate a pre-populated version to start this deal's document chain." }}>
+              {(rows) => (
+                <DataTable<DocVersionChain> id="docversions-chains" minimal={rows.length <= 12} rows={rows} rowKey={(c) => c.chainRef}
+                  rowClassName={(c) => (c.chainRef === active ? "is-selected" : undefined)}
+                  onRowClick={(c) => { setChainRef(c.chainRef); setOpenVersion(c.currentVersion); }}
+                  columns={[
+                    { key: "chainRef", header: "Chain", nowrap: true, render: (c) => <span className="ref">{c.chainRef}</span> },
+                    { key: "templateKey", header: "Template" },
+                    { key: "versionCount", header: "Versions", align: "right" },
+                    { key: "currentVersion", header: "Current", align: "right", render: (c) => `v${c.currentVersion}` },
+                    { key: "locked", header: "Lock", value: (c) => (c.locked ? "LOCKED" : "UNLOCKED"), render: (c) => <LockChip chain={c} /> },
+                    { key: "lastGeneratedAt", header: "Last generated", nowrap: true, render: (c) => fmt.dateTime(c.lastGeneratedAt ?? undefined) },
+                    {
+                      key: "open", header: "", sortable: false, filterable: false, csv: false,
+                      render: (c) => <Button kind="subtle" size="sm" onClick={() => { setChainRef(c.chainRef); setOpenVersion(c.currentVersion); }}>Open</Button>,
+                    },
+                  ]} />
               )}
-            </Card>
-          )}
-
-          {detail && (
-            <div className="grid cols-2">
-              <Card
-                title={`v${detail.version.version} — deterministic field ledger`}
-                sub={detail.version.changeSummary ?? ""}
-                right={
-                  detail.bytesIntact
-                    ? <DeterministicBadge label="DMS BYTES VERIFIED" />
-                    : <Badge kind="bad">DMS DIGEST MISMATCH</Badge>
-                }
-              >
-                {ledgerKeys.length === 0 ? (
-                  <div className="muted">No pre-populated field recorded on this version.</div>
-                ) : (
-                  <div className="table-scroll">
-                    <table>
-                      <thead>
-                        <tr><th>Field</th><th>Value</th><th>Source of record</th></tr>
-                      </thead>
-                      <tbody>
-                        {ledgerKeys.map((k) => (
-                          <tr key={k}>
-                            <td className="mono">
-                              {k}
-                              {detail.version.changedFields?.includes(k)
-                                ? <> <Badge kind="info">CHANGED</Badge></>
-                                : null}
-                            </td>
-                            <td className="mono">{String(ledger[k])}</td>
-                            <td className="muted">{ledgerSources[k] ?? "—"}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </Card>
-
-              <Card
-                title={`v${detail.version.version} — rendered snapshot`}
-                right={<AiBadge label="CLAUSE PROSE · ADVISORY" />}
-              >
-                {detail.version.html
-                  ? <SnapshotPane html={detail.version.html} />
-                  : <div className="muted">No rendered snapshot on this version.</div>}
-              </Card>
-            </div>
+            </AsyncState>
+          </Card>
+          {activeChain && (
+            <ChainVersions chain={activeChain} reloadKey={reloadKey} openVersion={openVersion ?? activeChain.currentVersion}
+              setOpenVersion={setOpenVersion} />
           )}
         </>
       )}
+      {tab === "stages" && <StagesTab dealRef={dealRef} actor={ctx.actor} />}
+    </>
+  );
+}
 
-      {/* ─────────────────────────────── stages ─────────────────────────────── */}
-      {ref && tab === "stages" && (
-        <>
-          <Card
-            title="Stage → e-mail template bindings"
-            sub="A template declares the stages it serves in its own EMAIL_TEMPLATE master payload (stage / stages), so binding is a maker-checker master edit — never a code change. An unbound stage is shown as such rather than hidden."
-            right={<DeterministicBadge label="MASTER-DRIVEN" />}
-          >
-            <Field label="Jurisdiction (optional)" hint="A jurisdiction-specific binding wins over the shared default.">
-              <input
-                type="text"
-                value={jurisdiction}
-                onChange={(e) => setJurisdiction(e.target.value)}
-                placeholder="e.g. IN-RBI"
-              />
-            </Field>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr><th>Stage</th><th>Template</th><th>Binding</th><th>Subject</th></tr>
-                </thead>
-                <tbody>
-                  {(bindings.data ?? []).map((b) => (
-                    <tr key={b.stage}>
-                      <td className="mono">{b.stage}</td>
-                      <td>{b.templateKey ?? <span className="muted">— unbound —</span>}</td>
-                      <td><Badge kind={b.bindingSource === "NONE" ? "" : "ok"}>{b.bindingSource}</Badge></td>
-                      <td className="muted">{b.subject ?? "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
-
-          <Card
-            title="Record a stage transition"
-            sub="Renders and sends the stage's bound template with the same exact substitutions the document pre-population uses. The stage advance is the business fact and is persisted whether or not delivery succeeds."
-            right={<HumanBadge label="NAMED ACTOR" />}
-          >
-            <div className="cmp-controls">
-              <Field label="Stage" required>
-                <Select
-                  value={stage}
-                  onChange={setStage}
-                  placeholder="— select stage —"
-                  options={(stageList.data ?? []).map((s) => ({ code: s, label: s }))}
-                />
-              </Field>
-              <Field label="Note (optional)">
-                <input
-                  type="text"
-                  value={stageNote}
-                  onChange={(e) => setStageNote(e.target.value)}
-                  placeholder="Free-text note carried into the notification as {{note}}"
-                />
-              </Field>
-            </div>
-            <Button onClick={handleTransition} busy={stageBusy} disabled={!stage}>
-              Record transition &amp; notify
-            </Button>
-          </Card>
-
-          <Card title="Stage history" sub="Append-only; newest first.">
-            {(stageHistory.data ?? []).length === 0 ? (
-              <EmptyState glyph="◴" title="No stage transition recorded" sub="Record one above." />
-            ) : (
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>When</th><th>Stage</th><th>From</th><th>Template</th>
-                      <th>Binding</th><th>Notification</th><th>Subject</th><th>Actor</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(stageHistory.data ?? []).map((e) => (
-                      <tr key={e.id}>
-                        <td>{fmt.dateTime(e.createdAt)}</td>
-                        <td><b>{e.stage}</b></td>
-                        <td className="muted">{e.previousStage ?? "—"}</td>
-                        <td>{e.templateKey ?? <span className="muted">— unbound —</span>}</td>
-                        <td><Badge kind={e.bindingSource === "NONE" ? "" : "ok"}>{e.bindingSource}</Badge></td>
-                        <td>
-                          <Badge kind={tone(e.notificationStatus)}>{e.notificationStatus ?? "—"}</Badge>
-                          {e.notificationTransport ? <span className="muted"> · {e.notificationTransport}</span> : null}
-                          {e.failureReason ? <div className="muted">{e.failureReason}</div> : null}
-                        </td>
-                        <td className="muted">{e.renderedSubject ?? "—"}</td>
-                        <td>{e.actor}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-        </>
+function GenerateCard({ dealRef, chains, onDone }: { dealRef: string; chains: DocVersionChain[]; onDone: (chainRef: string, version: number) => void }) {
+  const ctx = useApp();
+  const templates = useAsync(() => docs.templates(), []);
+  const [templateKey, setTemplateKey] = useState("");
+  const { run, busy, refusal, refusalKind } = useAction();
+  const lockedChain = useMemo(
+    () => chains.find((c) => c.locked && c.templateKey.toUpperCase() === templateKey.toUpperCase()),
+    [chains, templateKey],
+  );
+  const sod = lockedChain && sameActor(ctx.actor, lockedChain.lockedBy)
+    ? `You (${ctx.actor}) signed off v${lockedChain.currentVersion} — a different person must supersede it (SoD)`
+    : null;
+  const generate = () => run((input) => docVersions.generate(dealRef, {
+    templateKey, variables: {},
+    ...(lockedChain ? { supersedeReason: String(input?.reason ?? "").trim() } : {}),
+  }, ctx.actor), {
+    confirm: lockedChain ? {
+      title: `Supersede confirm-locked v${lockedChain.currentVersion}?`, tone: "danger", confirmLabel: "Generate and supersede",
+      body: `Version ${lockedChain.currentVersion} of ${lockedChain.chainRef} was confirmed${lockedChain.lockedBy ? ` by ${lockedChain.lockedBy}` : ""}. Regenerating supersedes that sign-off; the locked version is never deleted or altered and keeps its own audit trail.`,
+      fields: [{ name: "reason", label: "Supersede reason", kind: "textarea", required: true, min: MIN_SUPERSEDE_REASON, hint: `At least ${MIN_SUPERSEDE_REASON} characters; recorded on the superseded version.` }],
+    } : undefined,
+    success: (r) => `${r.chain.chainRef} — version ${r.version.version} committed${r.supersededLockedVersion ? " (superseded a confirm-locked version)" : ""}`,
+    onDone: (r) => onDone(r.chain.chainRef, r.version.version),
+  });
+  return (
+    <Card title="Generate a pre-populated version"
+      sub="Fills the template from the deal of record, then commits it as the next immutable version of its chain."
+      right={<DeterministicBadge />}>
+      <div className="form-grid">
+        <Field label="Template" required>
+          <Select value={templateKey} onChange={setTemplateKey} placeholder="Select a template…"
+            options={(templates.data ?? []).map((t: any) => ({ code: String(t.recordKey), label: `${t.recordKey} · ${t.format ?? "DOCX"}` }))} />
+        </Field>
+      </div>
+      {templates.error && <Notice kind="err" title="Couldn't load templates">{templates.error}</Notice>}
+      {lockedChain && (
+        <Notice kind="gate" lane="human" laneLabel="SoD · SIGNER ≠ SUPERSEDER">
+          Version {lockedChain.currentVersion} of <span className="ref">{lockedChain.chainRef}</span> is confirm-locked
+          {lockedChain.lockedBy ? ` by ${lockedChain.lockedBy}` : ""} on{" "}
+          <NavLink to="docgen" opts={lockedChain.currentSourceDocumentId != null ? { focus: `doc:${lockedChain.currentSourceDocumentId}` } : undefined}>Document Generation</NavLink>.
+          Regenerating needs a recorded reason and is refused from the person who signed off.
+        </Notice>
       )}
-    </div>
+      <div className="mt-8">
+        <GateButton allowed={!sod} reason={sod} busy={busy} disabled={!templateKey} onClick={generate}>
+          {lockedChain ? "Generate and supersede…" : "Generate and commit version"}
+        </GateButton>
+      </div>
+      {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
+    </Card>
+  );
+}
+
+function ChainVersions({ chain, reloadKey, openVersion, setOpenVersion }: {
+  chain: DocVersionChain; reloadKey: number; openVersion: number; setOpenVersion: (v: number | null) => void;
+}) {
+  const ctx = useApp();
+  const versions = useAsync<DocVersion[]>(() => docVersions.versions(chain.chainRef), [chain.chainRef, reloadKey]);
+  const detail = useAsync<DocVersionView>(() => docVersions.version(chain.chainRef, openVersion), [chain.chainRef, openVersion, reloadKey]);
+  const overrides = (versions.data ?? []).filter((v) => v.supersedeReason);
+  return (
+    <>
+      <Card title={`Versions of ${chain.chainRef}`}
+        sub="Immutable once written. A later generation appends a version and stamps the supersede pointer on the previous one."
+        right={<DeterministicBadge label="IMMUTABLE · SHA-256 VERIFIED" />}>
+        <AsyncState q={versions} what="versions" isEmpty={(d) => (d ?? []).length === 0} empty={{ title: "No versions on this chain" }}>
+          {(rows) => (
+            <DataTable<DocVersion> id="docversions-versions" minimal={rows.length <= 12} rows={rows} rowKey={(v) => String(v.id)}
+              initialSort={{ key: "version", dir: "desc" }}
+              rowClassName={(v) => (v.version === openVersion ? "is-selected" : undefined)}
+              columns={[
+                { key: "version", header: "Version", align: "right", render: (v) => <b>v{v.version}</b> },
+                { key: "generatedAt", header: "Generated", nowrap: true, render: (v) => fmt.dateTime(v.generatedAt) },
+                { key: "generatedBy", header: "By", render: (v) => v.generatedBy ?? "—" },
+                {
+                  // sourceStatus is immutable — the status AT COMMIT. The live lock belongs to the chain.
+                  key: "sourceStatus", header: "Source doc at commit", render: (v) => (
+                    <span className="row gap-6">
+                      {v.sourceDocumentId != null
+                        ? <NavLink to="docgen" opts={{ focus: `doc:${v.sourceDocumentId}` }}><span className="ref">#{v.sourceDocumentId}</span></NavLink>
+                        : <span className="muted">—</span>}
+                      <StatusChip status={v.sourceStatus} />
+                      {v.current && chain.locked && <HumanBadge label="HUMAN CONFIRMS" />}
+                    </span>
+                  ),
+                },
+                {
+                  // D7: the version's own authorship record; a legacy version (no record) reads NOT STATED.
+                  key: "authorship", header: "Authorship", value: (v) => authorshipText(versionDrafted(v)),
+                  render: (v) => <ProvenanceBadge modelDrafted={versionDrafted(v)} aiLabel="MODEL-POLISHED CLAUSES" engineLabel="TEMPLATE-ASSEMBLED" />,
+                },
+                { key: "contentSha256", header: "SHA-256", render: (v) => <span className="ref" title={v.contentSha256}>{v.contentSha256.slice(0, 12)}…</span> },
+                { key: "changed", header: "Changed", align: "right", value: (v) => v.changedFields?.length ?? 0, render: (v) => v.changedFields?.length ?? 0 },
+                {
+                  key: "current", header: "State", value: (v) => (v.current ? "CURRENT" : "SUPERSEDED"),
+                  // tone override: CURRENT is a version-chain position, not a workflow status
+                  render: (v) => (v.current ? <StatusChip status="CURRENT" tone="ok" /> : <StatusChip status="SUPERSEDED" label={`SUPERSEDED → v${v.supersededByVersion}`} />),
+                },
+                {
+                  key: "actions", header: "", sortable: false, filterable: false, csv: false, render: (v) => (
+                    <div className="btnrow">
+                      <Button kind="subtle" size="sm" onClick={() => setOpenVersion(v.version)}>View</Button>
+                      <Button kind="subtle" size="sm" onClick={() => docVersions.download(chain.chainRef, v.version, ctx.actor, ctx.notify)}>Download</Button>
+                    </div>
+                  ),
+                },
+              ]} />
+          )}
+        </AsyncState>
+        {overrides.length > 0 && (
+          <Notice kind="warn" title="Confirm-lock overrides on this chain">
+            <ul className="mb-0">
+              {overrides.map((v) => (
+                <li key={v.id}>
+                  v{v.version} — superseded by {v.supersededBy} on {fmt.dateTime(v.supersededAt ?? undefined)}, overriding the sign-off
+                  of {v.supersededLockConfirmedBy}: “{v.supersedeReason}”
+                </li>
+              ))}
+            </ul>
+          </Notice>
+        )}
+      </Card>
+
+      <AsyncState q={detail} what={`version ${openVersion}`}>
+        {(d) => {
+          const ledger = d.version.prepopulatedFields ?? {};
+          const sources = d.version.fieldSources ?? {};
+          const keys = Object.keys(ledger);
+          return (
+            <>
+              <Card title={`v${d.version.version} — field ledger`} sub={d.version.changeSummary ?? undefined}
+                right={d.bytesIntact
+                  ? <DeterministicBadge label="DMS BYTES VERIFIED" />
+                  : <StatusChip status="FAILED" label="DMS DIGEST MISMATCH" />}>
+                <DataTable<string> id="docversions-ledger" minimal={keys.length <= 12} rows={keys} rowKey={(k) => k}
+                  empty="No pre-populated field recorded on this version."
+                  columns={[
+                    {
+                      key: "field", header: "Field", value: (k) => k, render: (k) => (
+                        <span className="row gap-6"><span className="ref">{k}</span>{d.version.changedFields?.includes(k) && <StatusChip status="CHANGED" />}</span>
+                      ),
+                    },
+                    { key: "value", header: "Value (quoted)", value: (k) => String(ledger[k]), render: (k) => <span className="mono">{String(ledger[k])}</span> },
+                    { key: "source", header: "Source of record", value: (k) => sources[k] ?? "", render: (k) => <span className="muted">{sources[k] ?? "—"}</span> },
+                  ]} />
+              </Card>
+              {/* D7: the chip follows the version's OWN modelDrafted, recorded at commit from the producing
+                  document's flag — never the source document's current state. A version committed
+                  before the record existed carries null, and the chip says PROVENANCE NOT STATED. */}
+              <Card title={`v${d.version.version} — rendered snapshot`}
+                right={<ProvenanceBadge modelDrafted={versionDrafted(d.version)}
+                  aiLabel="CONTAINS MODEL-POLISHED CLAUSES · ADVISORY" engineLabel="TEMPLATE-ASSEMBLED · NO MODEL CALLED" />}>
+                {d.version.html
+                  ? <DocumentFrame html={d.version.html} title={`Snapshot of ${chain.chainRef} v${d.version.version}`} maxHeight={520} />
+                  : <span className="muted">No rendered snapshot on this version.</span>}
+              </Card>
+            </>
+          );
+        }}
+      </AsyncState>
+    </>
+  );
+}
+
+function StagesTab({ dealRef, actor }: { dealRef: string; actor: string }) {
+  const [jurisdiction, setJurisdiction] = useState("");
+  const jurisdictions = useAsync(() => config.jurisdictions(), []);
+  const bindings = useAsync<StageBindingView[]>(() => docStages.bindings(jurisdiction || undefined), [jurisdiction]);
+  const stageList = useAsync<string[]>(() => docStages.stages(), []);
+  const history = useAsync<DocStageEvent[]>(() => docStages.history(dealRef), [dealRef]);
+  const [stage, setStage] = useState("");
+  const { run, busy, refusal, refusalKind } = useAction();
+  const transition = () => run((input) => docStages.transition(dealRef, { stage, note: String(input?.note ?? "").trim() || undefined }, actor), {
+    confirm: {
+      title: `Record stage ${stage}?`, confirmLabel: "Record and notify",
+      body: "The stage advance is recorded whether or not the notification is delivered.",
+      fields: [{ name: "note", label: "Note (optional)", kind: "textarea", hint: "Carried into the notification as {{note}}." }],
+    },
+    success: (ev) => `Stage ${ev.stage} recorded — notification ${ev.notificationStatus ?? "n/a"}${ev.templateKey ? ` via ${ev.templateKey}` : " (no template bound)"}`,
+    reload: history.reload,
+  });
+  return (
+    <>
+      <Card title="Stage → e-mail template bindings"
+        sub="A template declares the stages it serves in its EMAIL_TEMPLATE master payload, so binding is a maker-checker master edit."
+        right={<DeterministicBadge label="MASTER-DRIVEN" />}>
+        <div className="form-grid">
+          <Field label="Jurisdiction (optional)" hint="A jurisdiction-specific binding wins over the shared default.">
+            <Select value={jurisdiction} onChange={setJurisdiction} placeholder="Shared default" autoSingle={false}
+              options={(jurisdictions.data ?? []).map((j: any) => ({ code: String(j.code), label: `${j.code} · ${j.name ?? ""}` }))} />
+          </Field>
+        </div>
+        <AsyncState q={bindings} what="stage bindings" isEmpty={(d) => (d ?? []).length === 0} empty={{ title: "No lifecycle stages declared" }}>
+          {(rows) => (
+            <DataTable<StageBindingView> id="docversions-bindings" minimal={rows.length <= 12} rows={rows} rowKey={(b) => b.stage}
+              columns={[
+                { key: "stage", header: "Stage", render: (b) => <span className="ref">{b.stage}</span> },
+                { key: "templateKey", header: "Template", render: (b) => b.templateKey ?? <span className="muted">— unbound —</span> },
+                {
+                  key: "bindingSource", header: "Binding",
+                  // tone override: a binding source, not a workflow status
+                  render: (b) => <StatusChip status={b.bindingSource} tone={b.bindingSource === "NONE" ? "neutral" : "ok"} label={b.bindingSource === "NONE" ? "UNBOUND" : undefined} />,
+                },
+                { key: "subject", header: "Subject", render: (b) => <span className="muted">{b.subject ?? "—"}</span> },
+              ]} />
+          )}
+        </AsyncState>
+      </Card>
+
+      <Card title="Record a stage transition"
+        sub="Renders and sends the stage's bound template with the same substitutions the pre-population uses.">
+        <div className="form-grid">
+          <Field label="Stage" required>
+            <Select value={stage} onChange={setStage} placeholder="Select a stage…"
+              options={(stageList.data ?? []).map((s) => ({ code: s, label: s }))} />
+          </Field>
+        </div>
+        <Button busy={busy} disabled={!stage} onClick={transition}>Record transition and notify…</Button>
+        {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
+      </Card>
+
+      <Card title="Stage history" sub="Append-only; newest first.">
+        <AsyncState q={history} what="stage history" isEmpty={(d) => (d ?? []).length === 0}
+          empty={{ title: "No stage transition recorded", sub: "Record one above." }}>
+          {(rows) => (
+            <DataTable<DocStageEvent> id="docversions-stage-history" minimal={rows.length <= 12} rows={rows} rowKey={(e) => String(e.id)}
+              initialSort={{ key: "id", dir: "desc" }}
+              columns={[
+                { key: "createdAt", header: "When", nowrap: true, render: (e) => fmt.dateTime(e.createdAt) },
+                { key: "stage", header: "Stage", render: (e) => <b>{e.stage}</b> },
+                { key: "previousStage", header: "From", render: (e) => <span className="muted">{e.previousStage ?? "—"}</span> },
+                { key: "templateKey", header: "Template", render: (e) => e.templateKey ?? <span className="muted">— unbound —</span> },
+                {
+                  key: "notificationStatus", header: "Notification", render: (e) => (
+                    <div>
+                      <span className="row gap-6">
+                        <StatusChip status={e.notificationStatus ?? undefined} />
+                        {e.notificationTransport && <span className="muted small">{e.notificationTransport}</span>}
+                        {(e.notificationStatus === "FAILED" || e.notificationStatus === "NOT_ENQUEUED") && (
+                          <NavLink to="notifications" opts={e.notificationId != null ? { focus: `message:${e.notificationId}` } : undefined}>Notifications →</NavLink>
+                        )}
+                      </span>
+                      {e.failureReason && <div className="muted small">{e.failureReason}</div>}
+                    </div>
+                  ),
+                },
+                { key: "renderedSubject", header: "Subject", render: (e) => <span className="muted">{e.renderedSubject ?? "—"}</span> },
+                { key: "actor", header: "Actor" },
+              ]} />
+          )}
+        </AsyncState>
+      </Card>
+    </>
   );
 }

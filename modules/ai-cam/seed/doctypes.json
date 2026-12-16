@@ -1,0 +1,649 @@
+{
+  "doctypes": [
+    {
+      "code": "offer_letter",
+      "name": "Offer Letter",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "facility offer",
+        "facility letter",
+        "FOL",
+        "sanction letter"
+      ],
+      "keywords": [
+        "offer letter",
+        "we are pleased to offer",
+        "validity",
+        "sanction",
+        "terms and conditions",
+        "facility letter"
+      ]
+    },
+    {
+      "code": "product_memo",
+      "name": "Product Memo",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "product programme",
+        "product programme memo",
+        "deal memo"
+      ],
+      "keywords": [
+        "product programme",
+        "product memo",
+        "target market",
+        "eligibility",
+        "structure",
+        "product head"
+      ]
+    },
+    {
+      "code": "financial_spreads",
+      "name": "Financial Spreads & ORR",
+      "critical": true,
+      "on_bank_list": true,
+      "synonyms": [
+        "credit lens",
+        "spreads"
+      ],
+      "keywords": [
+        "spread",
+        "obligor risk rating",
+        "orr",
+        "moody's analytics"
+      ]
+    },
+    {
+      "code": "financial_projections",
+      "name": "Financial Projections",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "business plan",
+        "projections",
+        "customer projections",
+        "cash flow forecast"
+      ],
+      "keywords": [
+        "projection",
+        "forecast",
+        "base case",
+        "assumptions",
+        "dscr",
+        "forecast period"
+      ]
+    },
+    {
+      "code": "information_memorandum",
+      "name": "Information Memorandum",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "IM",
+        "pitch book"
+      ],
+      "keywords": [
+        "information memorandum",
+        "confidential",
+        "transaction overview"
+      ]
+    },
+    {
+      "code": "annual_report",
+      "name": "Annual Report",
+      "critical": true,
+      "on_bank_list": true,
+      "synonyms": [
+        "audited accounts",
+        "audited financial statements",
+        "annual accounts"
+      ],
+      "keywords": [
+        "independent auditor",
+        "statement of financial position",
+        "consolidated",
+        "profit or loss",
+        "annual report",
+        "year ended"
+      ]
+    },
+    {
+      "code": "management_discussion",
+      "name": "Management Discussion",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "MD&A",
+        "management discussion and analysis",
+        "management commentary"
+      ],
+      "keywords": [
+        "management discussion",
+        "management commentary",
+        "outlook",
+        "segment performance",
+        "operating review"
+      ]
+    },
+    {
+      "code": "trade_license",
+      "name": "Trade License",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "commercial licence",
+        "trade licence",
+        "CR extract"
+      ],
+      "keywords": [
+        "trade licence",
+        "trade license",
+        "commercial register",
+        "licence number",
+        "expiry"
+      ]
+    },
+    {
+      "code": "web_search",
+      "name": "Web Search",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "open source search",
+        "internet search",
+        "media search"
+      ],
+      "keywords": [
+        "search results",
+        "retrieved from",
+        "press report",
+        "news article",
+        "published on"
+      ]
+    },
+    {
+      "code": "negative_screening",
+      "name": "Negative Screening",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "adverse media",
+        "sanctions screening",
+        "PEP screening"
+      ],
+      "keywords": [
+        "adverse media",
+        "sanctions",
+        "watchlist",
+        "pep",
+        "no match found",
+        "screening"
+      ]
+    },
+    {
+      "code": "cbrb_report",
+      "name": "CBRB Report",
+      "critical": true,
+      "on_bank_list": true,
+      "synonyms": [
+        "central bank risk bureau",
+        "cbrb"
+      ],
+      "keywords": [
+        "risk bureau",
+        "regular status",
+        "available limits",
+        "outstanding"
+      ]
+    },
+    {
+      "code": "aecb_report",
+      "name": "AECB Report",
+      "critical": true,
+      "on_bank_list": true,
+      "synonyms": [
+        "al etihad credit bureau",
+        "aecb"
+      ],
+      "keywords": [
+        "al etihad",
+        "credit score",
+        "defaulted contracts",
+        "overdue"
+      ]
+    },
+    {
+      "code": "cad_report",
+      "name": "CAD Report",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "credit administration report",
+        "limits and documentation report",
+        "cad"
+      ],
+      "keywords": [
+        "credit administration",
+        "documentation status",
+        "limit",
+        "deferral",
+        "security perfection",
+        "sanctioned limit"
+      ]
+    },
+    {
+      "code": "rm_email",
+      "name": "Mail Communication with RM",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "email exchange",
+        "RM correspondence",
+        "mail communication"
+      ],
+      "keywords": [
+        "from:",
+        "subject:",
+        "regards",
+        "dear"
+      ]
+    },
+    {
+      "code": "covenant_compliance_certificate",
+      "name": "Covenant Compliance Certificate",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "compliance certificate"
+      ],
+      "keywords": [
+        "covenant",
+        "compliance certificate",
+        "in compliance",
+        "ratio test"
+      ]
+    },
+    {
+      "code": "valuation_report",
+      "name": "Valuation Report",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "valuer report",
+        "property valuation",
+        "asset valuation"
+      ],
+      "keywords": [
+        "market value",
+        "valuation date",
+        "valuer",
+        "forced sale value",
+        "comparable"
+      ]
+    },
+    {
+      "code": "account_conduct_report",
+      "name": "Account Conduct Report",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "account statement",
+        "conduct report",
+        "turnover report"
+      ],
+      "keywords": [
+        "account conduct",
+        "average balance",
+        "credit turnover",
+        "returned cheque",
+        "excess",
+        "overdue"
+      ]
+    },
+    {
+      "code": "esg_report",
+      "name": "ESG Report",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "esg assessment",
+        "sustainability assessment"
+      ],
+      "keywords": [
+        "esg",
+        "environmental",
+        "social",
+        "governance",
+        "transition risk"
+      ]
+    },
+    {
+      "code": "technical_evaluation",
+      "name": "Technical Evaluation Ability",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "technical evaluation",
+        "technical feasibility report",
+        "lenders engineer report"
+      ],
+      "keywords": [
+        "technical evaluation",
+        "capacity",
+        "technology",
+        "plant",
+        "commissioning",
+        "lender's engineer"
+      ]
+    },
+    {
+      "code": "insurance_report",
+      "name": "Insurance Report",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "insurance policy",
+        "insurance certificate",
+        "credit insurance",
+        "ECA cover note"
+      ],
+      "keywords": [
+        "policy number",
+        "sum insured",
+        "period of insurance",
+        "loss payee",
+        "percentage of cover",
+        "exclusions"
+      ]
+    },
+    {
+      "code": "marketing_reports",
+      "name": "Marketing Reports",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "market study",
+        "marketing study",
+        "demand study",
+        "sector report"
+      ],
+      "keywords": [
+        "market size",
+        "demand",
+        "competition",
+        "market share",
+        "industry outlook"
+      ]
+    },
+    {
+      "code": "legal_counsel_report",
+      "name": "Legal Counsel Reports",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "legal opinion",
+        "legal review",
+        "counsel opinion"
+      ],
+      "keywords": [
+        "legal opinion",
+        "enforceability",
+        "counsel",
+        "jurisdiction",
+        "due execution"
+      ]
+    },
+    {
+      "code": "offtaker_agreement",
+      "name": "Off-taker Agreement",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "offtake agreement",
+        "PPA",
+        "sales contract",
+        "supply agreement"
+      ],
+      "keywords": [
+        "off-taker",
+        "offtake",
+        "power purchase agreement",
+        "quantity",
+        "delivery",
+        "take or pay"
+      ]
+    },
+    {
+      "code": "lease_contract",
+      "name": "Lease Contract Agreement",
+      "critical": false,
+      "on_bank_list": true,
+      "synonyms": [
+        "lease agreement",
+        "tenancy contract",
+        "ijara contract"
+      ],
+      "keywords": [
+        "lessor",
+        "lessee",
+        "lease term",
+        "rent",
+        "tenancy contract",
+        "renewal"
+      ]
+    },
+    {
+      "code": "rac_criteria",
+      "name": "Risk Acceptance Criteria (entity-specific)",
+      "critical": false,
+      "on_bank_list": false,
+      "synonyms": [
+        "RAC",
+        "TM-RAC",
+        "target market risk acceptance criteria"
+      ],
+      "keywords": [
+        "risk acceptance criteria",
+        "target market",
+        "tm-rac",
+        "threshold",
+        "maximum",
+        "minimum",
+        "acceptance parameter"
+      ]
+    },
+    {
+      "code": "interim_report",
+      "name": "Interim / Quarterly Report",
+      "critical": false,
+      "on_bank_list": false,
+      "synonyms": [
+        "quarterly report",
+        "half-year report",
+        "half-yearly report",
+        "interim financial statements",
+        "quarterly securities report",
+        "10-Q"
+      ],
+      "keywords": [
+        "three months ended",
+        "six months ended",
+        "nine months ended",
+        "half year ended",
+        "quarter ended",
+        "interim condensed",
+        "unaudited"
+      ]
+    },
+    {
+      "code": "results_announcement",
+      "name": "Results Announcement",
+      "critical": false,
+      "on_bank_list": false,
+      "synonyms": [
+        "results press release",
+        "earnings release",
+        "results release",
+        "preliminary results",
+        "trading update"
+      ],
+      "keywords": [
+        "announces results",
+        "results for the",
+        "financial highlights",
+        "earnings per share",
+        "press release",
+        "dividend declared"
+      ]
+    },
+    {
+      "code": "investor_presentation",
+      "name": "Investor Presentation",
+      "critical": false,
+      "on_bank_list": false,
+      "synonyms": [
+        "investor deck",
+        "results presentation",
+        "analyst presentation",
+        "corporate presentation",
+        "earnings presentation"
+      ],
+      "keywords": [
+        "investor presentation",
+        "forward-looking statements",
+        "investor relations",
+        "strategic priorities",
+        "key highlights",
+        "disclaimer"
+      ]
+    },
+    {
+      "code": "earnings_call",
+      "name": "Earnings Transcript",
+      "critical": false,
+      "on_bank_list": false,
+      "synonyms": [
+        "earnings call",
+        "conference call transcript",
+        "results call transcript",
+        "analyst call"
+      ],
+      "keywords": [
+        "operator",
+        "question-and-answer session",
+        "q&a session",
+        "conference call",
+        "next question",
+        "prepared remarks"
+      ]
+    },
+    {
+      "code": "governance_report",
+      "name": "Governance Report",
+      "critical": false,
+      "on_bank_list": false,
+      "synonyms": [
+        "corporate governance statement",
+        "governance statement",
+        "proxy statement",
+        "DEF 14A"
+      ],
+      "keywords": [
+        "board of directors",
+        "audit committee",
+        "remuneration committee",
+        "nomination committee",
+        "independent directors",
+        "board meetings"
+      ]
+    },
+    {
+      "code": "credit_rating",
+      "name": "Agency Ratings Report",
+      "critical": false,
+      "on_bank_list": false,
+      "synonyms": [
+        "credit rating",
+        "rating rationale",
+        "rating action",
+        "rating report",
+        "issuer rating"
+      ],
+      "keywords": [
+        "rating rationale",
+        "rating outlook",
+        "outlook stable",
+        "affirmed",
+        "upgraded",
+        "downgraded",
+        "rating agency"
+      ]
+    },
+    {
+      "code": "prospectus",
+      "name": "Prospectus / Offering Circular",
+      "critical": false,
+      "on_bank_list": false,
+      "synonyms": [
+        "offering circular",
+        "offering memorandum",
+        "base prospectus",
+        "listing particulars"
+      ],
+      "keywords": [
+        "risk factors",
+        "use of proceeds",
+        "the offering",
+        "underwriters",
+        "selling restrictions",
+        "the issuer"
+      ]
+    },
+    {
+      "code": "industry_report",
+      "name": "Industry Report",
+      "critical": false,
+      "on_bank_list": false,
+      "synonyms": [
+        "industry outlook report",
+        "sector outlook",
+        "industry review",
+        "industry study",
+        "market outlook report"
+      ],
+      "keywords": [
+        "industry overview",
+        "sector outlook",
+        "market outlook",
+        "industry trends",
+        "capacity utilisation",
+        "demand drivers"
+      ]
+    }
+  ],
+  "superseded": {
+    "facility_letter": "offer_letter",
+    "audited_financials": "annual_report",
+    "customer_projections": "financial_projections",
+    "insurance_policy": "insurance_report",
+    "legal_review": "legal_counsel_report",
+    "trade_licence": "trade_license",
+    "industry_research": "marketing_reports",
+    "analyst_report": "marketing_reports",
+    "tmrac_report": "rac_criteria",
+    "business_endorsement": "product_memo",
+    "call_notes": "rm_email",
+    "previous_ca": "cad_report",
+    "term_sheet": "offer_letter",
+    "crms_report": "cbrb_report",
+    "interim_financials": "financial_spreads",
+    "kyc_pack": "trade_license",
+    "org_chart": "information_memorandum",
+    "rating_agency_report": "web_search",
+    "isda_agreement": null,
+    "parental_support_statement": null,
+    "guarantee_deed": null
+  }
+}

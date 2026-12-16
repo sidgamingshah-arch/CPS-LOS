@@ -1,0 +1,64 @@
+== Migration over POPULATED rows: decision-service V99.7.47 ==
+  NOTE  started 2026-11-23T01:03:07Z; tree 7c8a8ff; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-reg15
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  decision-service.jar carries V99.7.47__document_version_authorship.sql byte-identical to the source tree
+  PASS  decision-service.jar carries exactly the source tree's 17 migration(s)
+  NOTE  V99.7.47 = V99.7.47__document_version_authorship.sql; predecessor V99.7.40; head V99.7.47; sha256 265dea556ab347b3; jar built 2026-11-23T00:55:13Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base decision.db: Flyway head V99.6.7, 15 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V99.7.47 touches: added={'document_versions': ['model_drafted', 'drafted_by_capability']} updated={} created=[] indexes=[]
+  NOTE  scratch /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/d7/tmp/helix-mig-decision-service-99.7.47-3p96f_mh; private port 41937; every upstream (AICAM_SERVICE_URL, CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, LIMIT_SERVICE_URL, ORIGINATION_SERVICE_URL, RISK_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:39557 (dead)
+  NOTE  rows in the touched table(s) at the base: {'document_versions': 5}
+  PASS  every table the migration touches is POPULATED in the copy
+
+== V2. Phase 1 — the floor: spring.flyway.target=99.7.40, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V99.7.40
+  PASS  nothing above V99.7.40 is applied (V99.7.47 has NOT run)
+  PASS  document_versions does not yet carry the column(s) V99.7.47 adds
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=99.7.47: exactly V99.7.47 applies over the rows ==
+  PASS  the service STARTS with V99.7.47 applied over live rows
+  PASS  exactly V99.7.47 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  EVIDENCE  document_versions: rows_before=5 rows_after=5
+  EVIDENCE  document_versions: ids_before=[1, 2, 3, 4, 5]
+  EVIDENCE  document_versions: ids_after =[1, 2, 3, 4, 5]
+  PASS  document_versions: same row count and the SAME ids (nothing lost, nothing added by the migration)
+  EVIDENCE  document_versions: 27 pre-existing column(s) compared over 5 row(s); digest before=17e3742bbf127b63952743d7 after=17e3742bbf127b63952743d7
+  PASS  document_versions: every pre-existing column of every row is byte-identical (value and storage type), ids included
+  PASS  document_versions: the column ORDER of the pre-existing columns is unchanged (an ADD COLUMN appends)
+  PASS  document_versions.model_drafted exists after the migration
+  EVIDENCE  document_versions.model_drafted: declared `boolean` -> type=boolean notnull=0 default=None; on the 5 legacy row(s): NULL=5 non-NULL=0
+  PASS  document_versions.model_drafted: NULL on every legacy row — not recorded then, so not invented now
+  PASS  document_versions.drafted_by_capability exists after the migration
+  EVIDENCE  document_versions.drafted_by_capability: declared `varchar(60)` -> type=varchar(60) notnull=0 default=None; on the 5 legacy row(s): NULL=5 non-NULL=0
+  PASS  document_versions.drafted_by_capability: NULL on every legacy row — not recorded then, so not invented now
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 50 table(s) before, 50 after; 4009 row(s) before, 4009 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  EVIDENCE  indexes on document_versions: ['idx_docver_app', 'idx_docver_chain', 'idx_docver_current', 'ux_docver_chain_version']
+
+== V5. Phase 3 — the FULL jar (head V99.7.47) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V99.7.47 applied)
+  PASS  the history reaches V99.7.47 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 48/48 entities
+  PASS  [profile] GET the legacy chain DVC-HLX-2026-TRREDK-FACILITY_AGREEMENT reads 200
+  PASS  [profile] every legacy version is served through the API
+  PASS  [profile] every legacy version reads modelDrafted = null (no record → PROVENANCE NOT STATED, never false)
+  PASS  [profile] every legacy version reads draftedByCapability = null
+  PASS  [profile] a legacy version's own read carries the null flag and its DMS bytes still verify
+  NOTE  the screen half: ProvenanceBadge(modelDrafted=null) renders 'PROVENANCE NOT STATED' (frontend/src/ui.tsx), pinned on DocVersions by scripts/case_nav_needles/d7.json
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-reg15
+
+== Migration over populated rows — decision-service V99.7.47: 31 passed, 0 failed ==

@@ -1,0 +1,277 @@
+{
+ "id": "syn-03-midcorp-noisy-above",
+ "synthetic": true,
+ "strata": {
+  "segment": "MID_CORPORATE",
+  "sourceQuality": "NOISY"
+ },
+ "counterparty": {
+  "legalName": "Synthetic Cedar Gears Pvt Ltd",
+  "registrationNo": "U29SYN03EVAL",
+  "segment": "MID_CORPORATE",
+  "sector": "MANUFACTURING",
+  "jurisdiction": "IN-RBI",
+  "country": "IN"
+ },
+ "application": {
+  "facilityType": "TERM_LOAN",
+  "requestedAmount": 50000001,
+  "currency": "INR",
+  "tenorMonths": 60,
+  "purpose": "synthetic evaluation case",
+  "collateralType": "PROPERTY",
+  "collateralValue": 40000000
+ },
+ "documents": [
+  {
+   "file": "documents/syn-03-midcorp-noisy-above_fs_fy2025.txt",
+   "declaredType": "FINANCIAL_STATEMENT",
+   "expectedFields": [
+    {
+     "field": "revenue",
+     "value": 8208000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "REVENUE",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "cogs",
+     "value": 5256000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "COGS",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "operating_expenses",
+     "value": 720000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "OPERATING_EXPENSES",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "interest_expense",
+     "value": 252000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "INTEREST_EXPENSE",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "tax",
+     "value": 276000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "TAX",
+     "sourcePage": 1,
+     "material": true
+    },
+    {
+     "field": "total_assets",
+     "value": 9540000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "TOTAL_ASSETS",
+     "sourcePage": 2,
+     "material": true
+    },
+    {
+     "field": "current_assets",
+     "value": 3912000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "CURRENT_ASSETS",
+     "sourcePage": 2,
+     "material": true
+    },
+    {
+     "field": "cash",
+     "value": 648000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "CASH",
+     "sourcePage": 2,
+     "material": true
+    },
+    {
+     "field": "current_liabilities",
+     "value": 2376000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "CURRENT_LIABILITIES",
+     "sourcePage": 2,
+     "material": true
+    },
+    {
+     "field": "long_term_debt",
+     "value": 1704000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "LONG_TERM_DEBT",
+     "sourcePage": 2,
+     "material": true
+    },
+    {
+     "field": "short_term_debt",
+     "value": 912000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "SHORT_TERM_DEBT",
+     "sourcePage": 2,
+     "material": true
+    },
+    {
+     "field": "net_worth",
+     "value": 4332000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "NET_WORTH",
+     "sourcePage": 2,
+     "material": true
+    },
+    {
+     "field": "cfo",
+     "value": 1152000000,
+     "sign": "+",
+     "unit": "INR",
+     "currency": "INR",
+     "period": "FY2025",
+     "spreadLine": "CFO",
+     "sourcePage": 3,
+     "material": true
+    }
+   ]
+  }
+ ],
+ "financialsOfRecord": "fixtures/financials_of_record.json",
+ "expectedClaims": [
+  {
+   "id": "dscr",
+   "section": "financial_commentary",
+   "label": "DSCR",
+   "mentions": [
+    "dscr"
+   ],
+   "kind": "ratio",
+   "value": 2.0,
+   "source": "ratios.DSCR",
+   "recordPath": "spread.latest.ratios.DSCR",
+   "material": true
+  },
+  {
+   "id": "net_leverage",
+   "section": "financial_commentary",
+   "label": "Net leverage",
+   "mentions": [
+    "net leverage"
+   ],
+   "kind": "ratio",
+   "value": 1.22,
+   "source": "ratios.NET_LEVERAGE",
+   "recordPath": "spread.latest.ratios.NET_LEVERAGE",
+   "material": true
+  },
+  {
+   "id": "interest_coverage",
+   "section": "financial_commentary",
+   "label": "Interest coverage",
+   "mentions": [
+    "interest coverage"
+   ],
+   "kind": "ratio",
+   "value": 4.67,
+   "source": "ratios.INTEREST_COVERAGE",
+   "recordPath": "spread.latest.ratios.INTEREST_COVERAGE",
+   "material": true
+  },
+  {
+   "id": "current_ratio",
+   "section": "financial_commentary",
+   "label": "Current ratio",
+   "mentions": [
+    "current ratio"
+   ],
+   "kind": "ratio",
+   "value": 1.67,
+   "source": "ratios.CURRENT_RATIO",
+   "recordPath": "spread.latest.ratios.CURRENT_RATIO",
+   "material": false
+  },
+  {
+   "id": "grade",
+   "section": "financial_commentary",
+   "label": "Grade",
+   "mentions": [
+    "grade"
+   ],
+   "kind": "text",
+   "value": "AA",
+   "source": "grade",
+   "recordPath": "risk.rating.finalGrade",
+   "material": true
+  },
+  {
+   "id": "pd",
+   "section": "financial_commentary",
+   "label": "PD",
+   "mentions": [
+    "pd"
+   ],
+   "kind": "pct",
+   "value": 0.0005,
+   "source": "pd",
+   "recordPath": "risk.rating.pd",
+   "material": true
+  },
+  {
+   "id": "raroc",
+   "section": "risk_commentary",
+   "label": "RAROC",
+   "mentions": [
+    "raroc"
+   ],
+   "kind": "pct",
+   "value": 0.15,
+   "source": "raroc",
+   "recordPath": "risk.pricing.raroc",
+   "material": true
+  }
+ ],
+ "expectedPolicy": {
+  "requiredAuthority": "CREDIT_OFFICER",
+  "committeeMode": false,
+  "quorumRequired": 1,
+  "edge": "JUST_ABOVE",
+  "threshold": 50000000
+ }
+}

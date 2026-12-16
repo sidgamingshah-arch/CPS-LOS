@@ -1,5 +1,6 @@
 package com.helix.portfolio.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
@@ -56,6 +57,8 @@ public class PortfolioUpstreamClient {
      * failure it PROPAGATES the exception so the caller can degrade that one source to a
      * warning (rather than the fail-soft {@link #getList} which silently returns empty and
      * cannot be distinguished from a genuinely empty source). The warning is still logged.
+     *
+     * @throws UpstreamUnavailable naming the service and the reason in words (never its body)
      */
     @SuppressWarnings("unchecked")
     public List<Map<String, Object>> getListOrThrow(String svc, String uri, Object... vars) {
@@ -68,7 +71,30 @@ public class PortfolioUpstreamClient {
             return raw == null ? List.of() : (List<Map<String, Object>>) raw;
         } catch (Exception e) {
             log.warn("upstream {} {} unavailable ({})", svc, uri, e.getMessage());
-            throw new IllegalStateException(svc + " unavailable: " + e.getMessage(), e);
+            throw new UpstreamUnavailable(svc + "-service", UpstreamErrors.reason(svc + "-service", e), e);
+        }
+    }
+
+    /**
+     * A strict read that failed: the service that could not be read ({@code decision-service}) and why, in
+     * words ({@code 400 Bad Request}, {@code not reachable (Connection refused)}) — never the upstream body.
+     */
+    public static final class UpstreamUnavailable extends IllegalStateException {
+        private final String service;
+        private final String reason;
+
+        public UpstreamUnavailable(String service, String reason, Throwable cause) {
+            super(service + " could not be read: " + reason, cause);
+            this.service = service;
+            this.reason = reason;
+        }
+
+        public String service() {
+            return service;
+        }
+
+        public String reason() {
+            return reason;
         }
     }
 
@@ -183,7 +209,7 @@ public class PortfolioUpstreamClient {
             return origination.get().uri("/api/applications/{ref}/credit-inputs", reference)
                     .retrieve().body(CreditInputsDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -191,7 +217,7 @@ public class PortfolioUpstreamClient {
         try {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -262,7 +288,7 @@ public class PortfolioUpstreamClient {
             throw ApiException.notFound("No group: " + groupReference);
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "counterparty-service group exposure unavailable: " + e.getMessage());
+                    "counterparty-service group exposure unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -303,6 +329,57 @@ public class PortfolioUpstreamClient {
             try { return s.isEmpty() ? null : Double.valueOf(s); }
             catch (NumberFormatException e) { return null; }
         }
+    }
+
+    /**
+     * An EWS_TRIGGER record that names an account-conduct metric (roadmap D2): a numeric metric fires on an amber /
+     * red threshold read WITH its operator ({@code ">=7"}), a CODE metric on an amber / red code list.
+     */
+    public record ConductTriggerDto(String key, boolean enabled, String metric, String amberOp, Double amber,
+                                    String redOp, Double red, List<String> amberCodes, List<String> redCodes,
+                                    String criticality) {
+        static final java.util.regex.Pattern T =
+                java.util.regex.Pattern.compile("^\\s*(>=|<=|>|<)?\\s*(-?\\d+(?:\\.\\d+)?)\\s*$");
+
+        static String op(Object v) {
+            if (v == null) return null;
+            java.util.regex.Matcher m = T.matcher(String.valueOf(v));
+            return m.matches() ? (m.group(1) == null ? ">=" : m.group(1)) : null;
+        }
+
+        static Double bound(Object v) {
+            if (v == null) return null;
+            if (v instanceof Number n) return n.doubleValue();
+            java.util.regex.Matcher m = T.matcher(String.valueOf(v));
+            return m.matches() ? Double.valueOf(m.group(2)) : null;
+        }
+
+        static List<String> codes(Object v) {
+            List<String> out = new java.util.ArrayList<>();
+            if (v instanceof List<?> l) for (Object o : l) out.add(String.valueOf(o));
+            return out;
+        }
+    }
+
+    /** EWS_TRIGGER records naming a {@code conductMetric}; empty on failure (no conduct signal is invented). */
+    @SuppressWarnings("unchecked")
+    public List<ConductTriggerDto> conductTriggers() {
+        List<ConductTriggerDto> out = new java.util.ArrayList<>();
+        for (Map<String, Object> r : getList("config", "/api/masters/{t}", "EWS_TRIGGER")) {
+            Object key = r.get("recordKey");
+            if (key == null || !(r.get("payload") instanceof Map<?, ?> raw)) continue;
+            Map<String, Object> p = (Map<String, Object>) raw;
+            Object metric = p.get("conductMetric");
+            if (metric == null || String.valueOf(metric).isBlank()) continue;
+            Map<String, Object> th = p.get("thresholds") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+            Map<String, Object> codes = p.get("codes") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+            out.add(new ConductTriggerDto(String.valueOf(key), !Boolean.FALSE.equals(p.get("enabled")),
+                    String.valueOf(metric), ConductTriggerDto.op(th.get("amber")), ConductTriggerDto.bound(th.get("amber")),
+                    ConductTriggerDto.op(th.get("red")), ConductTriggerDto.bound(th.get("red")),
+                    ConductTriggerDto.codes(codes.get("amber")), ConductTriggerDto.codes(codes.get("red")),
+                    p.get("criticality") == null ? null : String.valueOf(p.get("criticality"))));
+        }
+        return out;
     }
 
     /** EWS_TRIGGER master keyed by triggerType; empty on failure so EwsService falls back to built-in thresholds. */

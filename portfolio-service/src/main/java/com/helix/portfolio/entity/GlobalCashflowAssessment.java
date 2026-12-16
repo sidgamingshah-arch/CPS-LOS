@@ -53,9 +53,10 @@ public class GlobalCashflowAssessment {
     private String groupName;
 
     /**
-     * Reporting currency of the combined figures. The first included member's currency; set to
-     * {@code MIXED} when members report in different currencies (the sums are still emitted, but
-     * this flags that a straight sum crosses currencies and should be read with care).
+     * The ONE currency the combined figures are in: the members' own when they all report in one, else the
+     * book reporting currency, each member converted at limit-service's governed FX before it is added (the
+     * rate is on the member's contribution and in {@code warnings}). Null only when no member states a
+     * currency. Rows written before this rule may carry {@code MIXED}: their sums crossed currencies.
      */
     @Column(length = 16)
     private String currency;

@@ -144,6 +144,16 @@ is unreachable, so onboarding never hard-fails.
 
 `advance()` enforces, reading the pinned definition — **no hardcoded rules**:
 
+0. **The actorType is the server's, not the caller's.** It is derived from the
+   request's principal by `ActorTypeResolver` — `SYSTEM` for a system principal
+   (`system` / `engine` / `system.*` / `engine.*`), `AI` only for a principal the
+   maker-checker governed `ACTOR_ROLE` master grants the `AI_AGENT` role, `HUMAN`
+   otherwise. An `actorType` in the request body is cross-checked and refused with
+   403 when it disagrees; it is never persisted. Guards 2 and 3 below would
+   otherwise be arguing with a field the caller fills in: they protect the *gated*
+   stages, so a body-declared `AI` used to be written verbatim on any **ordinary**
+   stage.
+
 1. **Ordering.** The target stage must be the current stage or the next
    `PENDING` one; you cannot skip a stage whose `humanGate=true`.
 2. **Named human on gates.** If `humanGate=true`, a blank/`SYSTEM`/`AI` actor is

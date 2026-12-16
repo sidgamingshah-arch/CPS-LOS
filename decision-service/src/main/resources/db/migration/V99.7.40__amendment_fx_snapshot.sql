@@ -1,0 +1,17 @@
+-- V99.7.40 — the FX snapshot a facility amendment was routed at (the amendment twin of a credit decision's
+-- routingBasis.fxSnapshot, RoutingFxPin).
+--
+-- Version: decision-service's highest migration on disk was V99.6.7 (covenant_updated_stamp); V97 burns
+-- everything beneath it. Flyway runs with out-of-order=false and validate-on-migrate=true, so a version
+-- sorting below an applied one is a hard startup failure. V99.7.40 sorts strictly above V99.6.7; the dotted
+-- .40 tail distinguishes this unit's claim from parallel V99.7.x work it cannot see.
+--
+-- Shape: one NULLABLE ADD COLUMN on the populated facility_amendments table. No NOT NULL, so no DDL default
+-- is needed, and no rebuild, so every existing column, both indexes (idx_amend_app_facility,
+-- idx_amend_status) and the rowid high-water mark are untouched.
+--
+-- NULL is the truthful value on every pre-existing row: those amendments were routed with nothing recording
+-- which FX table version converted their facilities. Nothing here backfills them — a snapshot derived now
+-- from limit-service's CURRENT table would be invented evidence. A NULL on a new row means the
+-- post-amendment total needed no conversion (every facility already in the DoA matrix's currency).
+ALTER TABLE facility_amendments ADD COLUMN fx_snapshot clob;

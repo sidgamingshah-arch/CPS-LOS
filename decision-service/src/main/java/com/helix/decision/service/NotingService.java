@@ -3,6 +3,7 @@ package com.helix.decision.service;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.MasterRecordDto;
 import com.helix.decision.client.UpstreamClient.RulePackDto;
@@ -51,6 +52,14 @@ public class NotingService {
      * unaffected — a mirror failure is swallowed by the client and never reaches this txn.
      */
     private final com.helix.common.workflow.TaskClient taskClient;
+
+    /** G1: the database lock behind this service's status transitions on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
 
     public NotingService(NotingRepository notings, UpstreamClient upstream, DoaRouter router,
                          ActorDirectory roles, AuditService audit,
@@ -113,6 +122,7 @@ public class NotingService {
     /** DRAFT → PENDING_APPROVAL. Resolves routing from the NOTING_TYPE master (config-as-data). */
     @Transactional
     public Noting submit(String ref, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.DRAFT) {
             throw ApiException.conflict("Only a DRAFT noting can be submitted (is " + n.getStatus() + ")");
@@ -164,6 +174,7 @@ public class NotingService {
     /** PENDING_APPROVAL → APPROVED, or → PENDING_CAD when the type requires CAD authorisation. */
     @Transactional
     public Noting approve(String ref, String note, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.PENDING_APPROVAL) {
             throw ApiException.conflict("Only a PENDING_APPROVAL noting can be approved (is " + n.getStatus() + ")");
@@ -184,8 +195,11 @@ public class NotingService {
         n.setStatus(toCad ? Status.PENDING_CAD : Status.APPROVED);
         Noting saved = notings.save(n);
 
+        // The approval task closes when the noting is disposed of — here, unless CAD authorisation is still
+        // owed (then at cadAuthorize). As THIS service on behalf of the approver: completing it AS the approver
+        // was refused whenever the queue had assigned it to someone else, and the refusal was swallowed.
         if (taskClient != null && !toCad) {
-            taskClient.complete("NTG:" + saved.getNotingRef(), "approved", actor);
+            taskClient.closeMirrorAfterCommit(DecisionQueueMirror.notingClose(saved, actor, "NOTING_APPROVED"));
         }
         audit.human(actor, "NOTING_APPROVED", "Noting", saved.getNotingRef(),
                 "%s approved by %s%s".formatted(saved.getNotingType(), actor,
@@ -198,6 +212,7 @@ public class NotingService {
     /** PENDING_CAD → AUTHORIZED. Actor must hold a CAD authority role. */
     @Transactional
     public Noting cadAuthorize(String ref, String note, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.PENDING_CAD) {
             throw ApiException.conflict("Only a PENDING_CAD noting can be authorised (is " + n.getStatus() + ")");
@@ -210,6 +225,11 @@ public class NotingService {
         }
         n.setStatus(Status.AUTHORIZED);
         Noting saved = notings.save(n);
+        // A CAD-required noting's approval task stayed open after approve (rightly — CAD was still owed) and
+        // then forever: nothing closed it on authorisation. It closes now, on behalf of the CAD authoriser.
+        if (taskClient != null) {
+            taskClient.closeMirrorAfterCommit(DecisionQueueMirror.notingClose(saved, actor, "NOTING_AUTHORIZED"));
+        }
         audit.human(actor, "NOTING_AUTHORIZED", "Noting", saved.getNotingRef(),
                 "%s CAD-authorised by %s".formatted(saved.getNotingType(), actor),
                 Map.of("authorisedBy", actor, "status", saved.getStatus().name()));
@@ -219,6 +239,7 @@ public class NotingService {
     /** PENDING_APPROVAL | PENDING_CAD → REJECTED (reason mandatory). */
     @Transactional
     public Noting reject(String ref, String reason, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.PENDING_APPROVAL && n.getStatus() != Status.PENDING_CAD) {
             throw ApiException.conflict("Only a pending noting can be rejected (is " + n.getStatus() + ")");
@@ -231,6 +252,10 @@ public class NotingService {
         n.setDecidedAt(Instant.now());
         n.setDecisionNote(reason);
         Noting saved = notings.save(n);
+        // A rejection disposes of the approval as surely as an approval does; the row used to stay open.
+        if (taskClient != null) {
+            taskClient.closeMirrorAfterCommit(DecisionQueueMirror.notingClose(saved, actor, "NOTING_REJECTED"));
+        }
         audit.human(actor, "NOTING_REJECTED", "Noting", saved.getNotingRef(),
                 "%s rejected by %s: %s".formatted(saved.getNotingType(), actor, reason),
                 Map.of("reason", reason));
@@ -240,6 +265,7 @@ public class NotingService {
     /** APPROVED | AUTHORIZED → REVERSED (reason mandatory; reverser role-gated). */
     @Transactional
     public Noting reverse(String ref, String reason, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.APPROVED && n.getStatus() != Status.AUTHORIZED) {
             throw ApiException.conflict("Only an APPROVED or AUTHORIZED noting can be reversed (is " + n.getStatus() + ")");
@@ -265,6 +291,7 @@ public class NotingService {
     /** DRAFT | PENDING_APPROVAL → WITHDRAWN. Raiser only. */
     @Transactional
     public Noting withdraw(String ref, String actor) {
+        keyedLock.lock("noting", ref);   // G1: one decider at a time; the second reads the first's status
         Noting n = get(ref);
         if (n.getStatus() != Status.DRAFT && n.getStatus() != Status.PENDING_APPROVAL) {
             throw ApiException.conflict("Only a pre-approval noting can be withdrawn (is " + n.getStatus() + ")");
@@ -273,8 +300,14 @@ public class NotingService {
             throw ApiException.forbiddenAutonomy(
                     "Only the raiser ('" + n.getRaisedBy() + "') can withdraw this noting");
         }
+        boolean wasPending = n.getStatus() == Status.PENDING_APPROVAL;
         n.setStatus(Status.WITHDRAWN);
         Noting saved = notings.save(n);
+        // A withdrawn noting no longer awaits anybody: its approval row is WITHDRAWN (not COMPLETED) on behalf
+        // of the raiser. A DRAFT was never submitted, so it has no row.
+        if (taskClient != null && wasPending) {
+            taskClient.closeMirrorAfterCommit(DecisionQueueMirror.notingClose(saved, actor, "NOTING_WITHDRAWN").withdrawn());
+        }
         audit.human(actor, "NOTING_WITHDRAWN", "Noting", saved.getNotingRef(),
                 "%s withdrawn by raiser %s".formatted(saved.getNotingType(), actor), Map.of());
         return saved;
@@ -287,18 +320,32 @@ public class NotingService {
      * meet the routed authority; for FIXED_ROLE the actor must hold that exact role. A
      * directory outage fails open (matching {@link com.helix.common.rbac.ActorDirectory}
      * and {@code DecisionService}); an actor absent from a HEALTHY directory is denied.
+     * A DOA authority off the {@link Authorities} ladder is refused for everybody (409
+     * {@code UNKNOWN_AUTHORITY}, {@link KnownAuthority}) before the directory is read.
      */
     private void requireRoutedAuthority(Noting n, String actor) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named human actor is required to act on a noting");
         }
+        String required = n.getApproverRole();
+        boolean doa = "DOA".equalsIgnoreCase(n.getRouting());
+        // A DOA-routed noting is RANKED against its stored authority, and one off the ladder ranks -1, which every
+        // role satisfied: refused fail-closed, before the directory is read and before anything is written. A
+        // FIXED_ROLE noting is an exact match against the NOTING_TYPE master's role (CREDIT_HEAD is not a ladder
+        // rung), never ranked, so it is not refused here.
+        if (doa) {
+            KnownAuthority.require(required, "noting " + n.getNotingRef() + " (DOA-routed)",
+                    n.getStatus() == Status.PENDING_APPROVAL
+                            ? "It stays PENDING_APPROVAL; the raiser can withdraw it and raise it again, which routes"
+                              + " it under the active DOA_MATRIX (the router refuses an authority off the ladder)"
+                            : "It stays " + n.getStatus() + "; no reversal can be authorised against that authority");
+        }
         Set<String> actorRoles = roles.rolesFor(actor);
         if (actorRoles == null) {
             return;   // directory outage — fail open (ActorDirectory logs WARN)
         }
-        String required = n.getApproverRole();
         boolean ok;
-        if ("DOA".equalsIgnoreCase(n.getRouting())) {
+        if (doa) {
             int need = Authorities.rank(required);
             ok = actorRoles.stream().anyMatch(r -> Authorities.rank(r) >= need);
         } else {
@@ -307,7 +354,7 @@ public class NotingService {
         if (!ok) {
             throw ApiException.forbiddenAutonomy(
                     "This noting requires " + required + " authority — actor '" + actor
-                    + "' holds " + actorRoles + " (insufficient); the request-body role is not trusted");
+                    + "' holds " + HumanText.sorted(actorRoles) + " (insufficient); the request-body role is not trusted");
         }
     }
 
@@ -321,8 +368,8 @@ public class NotingService {
         }
         if (actorRoles.stream().noneMatch(CAD_AUTHORITY_ROLES::contains)) {
             throw ApiException.forbiddenAutonomy(
-                    "CAD authorisation requires one of " + CAD_AUTHORITY_ROLES + " — actor '" + actor
-                    + "' holds " + actorRoles);
+                    "CAD authorisation requires one of " + HumanText.sorted(CAD_AUTHORITY_ROLES) + " — actor '" + actor
+                    + "' holds " + HumanText.sorted(actorRoles));
         }
     }
 

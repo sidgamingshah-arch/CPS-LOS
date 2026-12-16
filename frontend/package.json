@@ -7,7 +7,16 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host",
-    "e2e:browser": "node e2e/browser_smoke.mjs"
+    "e2e:browser": "node e2e/browser_smoke.mjs",
+    "ui:lint": "node scripts/ui-contract-lint.mjs",
+    "ui:lint:strict": "node scripts/ui-contract-lint.mjs --strict",
+    "ui:inline-styles": "node scripts/ui-contract-lint.mjs --inline-styles",
+    "e2e:fixtures": "node e2e/contract_fixtures.mjs",
+    "e2e:contract": "node e2e/ui_contract_sweep.mjs",
+    "case:selftest": "node scripts/case-rules-selftest.mjs",
+    "work:selftest": "node scripts/work-items-selftest.mjs",
+    "nomenclature:selftest": "node scripts/nomenclature-selftest.mjs",
+    "workbench:selftest": "node scripts/workbench-selftest.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",

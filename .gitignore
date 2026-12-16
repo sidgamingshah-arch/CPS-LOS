@@ -52,3 +52,9 @@ __pycache__/
 
 # Claude Code transient agent worktrees (per-session isolation scaffolding)
 .claude/worktrees/
+
+# Evaluation-harness reports (scripts/eval_harness.py --out default)
+eval-reports/
+
+# Windows venvs for the built-in modules (scripts/modules-windows.ps1)
+modules/*/.venv-win/

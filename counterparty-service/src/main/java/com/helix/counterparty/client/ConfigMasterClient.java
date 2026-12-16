@@ -47,6 +47,22 @@ public class ConfigMasterClient {
      * config-service is unreachable, so tiering is deterministic regardless of reachability.
      */
     public Map<String, Object> cddTiers(String jurisdiction) {
+        Map<String, Object> live = cddTiersFromConfig(jurisdiction, "using built-in tiering");
+        if (live != null) return live;
+        return Map.of(
+                "enhanced_triggers", List.of("PEP", "HIGH_RISK_JURISDICTION", "ADVERSE_MEDIA", "COMPLEX_OWNERSHIP"),
+                "simplified_eligible", List.of("LISTED_ENTITY", "REGULATED_FI"),
+                "default_tier", "STANDARD");
+    }
+
+    /**
+     * The ACTIVE CDD_TIERS pack payload as config-service returned it, or {@code null} when it is
+     * unreachable or carries no payload (logged, with {@code fallbackNote} saying what the caller
+     * does instead). Kept separate from {@link #cddTiers} so a caller that must LABEL its source —
+     * {@link #uboThreshold} — can tell a value config stated from the built-in fallback map, which
+     * {@code cddTiers} returns indistinguishably.
+     */
+    private Map<String, Object> cddTiersFromConfig(String jurisdiction, String fallbackNote) {
         try {
             RulePackDto pack = client.get().uri(uri -> uri.path("/api/rulepacks")
                             .queryParam("jurisdiction", jurisdiction)
@@ -55,14 +71,55 @@ public class ConfigMasterClient {
             if (pack != null && pack.payload() != null && !pack.payload().isEmpty()) {
                 return pack.payload();
             }
+            log.warn("config-service returned no CDD_TIERS payload for {}; {}", jurisdiction, fallbackNote);
         } catch (Exception e) {
-            log.warn("config-service CDD_TIERS unavailable for {} ({}); using built-in tiering",
-                    jurisdiction, e.getMessage());
+            log.warn("config-service CDD_TIERS unavailable for {} ({}); {}",
+                    jurisdiction, e.getMessage(), fallbackNote);
         }
-        return Map.of(
-                "enhanced_triggers", List.of("PEP", "HIGH_RISK_JURISDICTION", "ADVERSE_MEDIA", "COMPLEX_OWNERSHIP"),
-                "simplified_eligible", List.of("LISTED_ENTITY", "REGULATED_FI"),
-                "default_tier", "STANDARD");
+        return null;
+    }
+
+    /** {@link UboThreshold#source()}: the value is the active CDD_TIERS pack's {@code ubo_threshold_pct}. */
+    public static final String UBO_SOURCE_CDD_TIERS = "CDD_TIERS";
+    /** {@link UboThreshold#source()}: config was unreachable or stated no usable value; 10% is used. */
+    public static final String UBO_SOURCE_BUILT_IN = "BUILT_IN";
+    /** The built-in UBO threshold in percent, used only when the CDD pack cannot supply one. */
+    public static final double UBO_THRESHOLD_PCT_BUILT_IN = 10.0;
+
+    /**
+     * The beneficial-ownership threshold in force for a jurisdiction, and where it came from.
+     *
+     * @param fraction     the threshold as a FRACTION of ownership (0.10 = 10%), the unit the
+     *                     effective-ownership maths and the UBO classification use
+     * @param pct          the same threshold as the pack states it, in percent (10.0)
+     * @param source       {@link #UBO_SOURCE_CDD_TIERS} or {@link #UBO_SOURCE_BUILT_IN}
+     * @param jurisdiction the jurisdiction whose CDD pack was asked
+     */
+    public record UboThreshold(double fraction, double pct, String source, String jurisdiction) {
+    }
+
+    /**
+     * The UBO threshold from the active CDD_TIERS pack ({@code payload.ubo_threshold_pct}, in
+     * percent, divided by 100). Falls back to {@link #UBO_THRESHOLD_PCT_BUILT_IN} (10%), labelled
+     * {@link #UBO_SOURCE_BUILT_IN} and logged, when config-service is unreachable, the pack states
+     * no such key, or the value is not a percentage in (0, 100] — a 0% threshold would flag every
+     * person, and a value above 100% none, so neither is applied silently. Both seeded packs
+     * (IN-RBI, AE-CBUAE) state 10.0, so the classification is byte-identical to the former constant.
+     */
+    public UboThreshold uboThreshold(String jurisdiction) {
+        Map<String, Object> live = cddTiersFromConfig(jurisdiction,
+                "UBO threshold falls back to the built-in 10% (BUILT_IN)");
+        if (live != null) {
+            Object v = live.get("ubo_threshold_pct");
+            if (v instanceof Number n && n.doubleValue() > 0.0 && n.doubleValue() <= 100.0) {
+                return new UboThreshold(n.doubleValue() / 100.0, n.doubleValue(), UBO_SOURCE_CDD_TIERS,
+                        jurisdiction);
+            }
+            log.warn("CDD_TIERS pack for {} states no usable ubo_threshold_pct ({}); UBO threshold falls "
+                    + "back to the built-in 10% (BUILT_IN)", jurisdiction, v);
+        }
+        return new UboThreshold(UBO_THRESHOLD_PCT_BUILT_IN / 100.0, UBO_THRESHOLD_PCT_BUILT_IN,
+                UBO_SOURCE_BUILT_IN, jurisdiction);
     }
 
     @SuppressWarnings("unchecked")

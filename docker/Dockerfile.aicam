@@ -1,0 +1,71 @@
+# AI CAM (cam-platform) as a built-in CPS module — the compose twin of modules/ai-cam/cps-run.sh.
+#
+# Build context is the REPO ROOT (docker-compose.yml: context '.'). Building needs the package index
+# once; running needs no network (mock model provider and embeddings by default).
+#
+# Mirrors cps-run.sh:
+#   * ensure_venv: the CORE dependencies only, each pinned to the version deploy/requirements.lock.txt
+#     names (`pip install -c <lock> -e <module>[extras]`). NOT `-r` the whole lock: it carries every
+#     optional backend, among them tiktoken (which downloads its encoding on first use). Build arg
+#     AICAM_PIP_EXTRAS mirrors the variable of that name (e.g. anthropic);
+#   * export_runtime: CPS_EMBEDDED=1 and CAM_DEV_MODE=false forced; the offline defaults
+#     (CAM_LLM_PROVIDER=mock, CAM_GENAI_EMBED_PROVIDER=mock, OCR and ICAP off, local blob and
+#     retrieval backends, CAM_RETRIEVAL_DEMO_CLEAR_ALL=false, log level info), each overridable;
+#   * ports: the AI CAM gateway on CAM_GATEWAY_PORT (8092) and its ten services on the 8101-8110
+#     defaults, all set explicitly as cps-run.sh exports them. They stay CONTAINER-INTERNAL:
+#     docker-compose.yml publishes none of them;
+#   * resolve_secret: CAM_JWT_SECRET if set (refused when it is a published placeholder or under 32
+#     characters), else one generated ONCE into <data>/.jwt-secret, mode 600, and reused;
+#   * cmd_start: scripts/run_stack.py --data-dir <data> --log-dir /tmp --log-prefix cps-aicam- from
+#     the module folder (service logs at /tmp/cps-aicam-<service>.log inside the container).
+#   The one difference is CAM_BIND_HOST=0.0.0.0 (cps-run.sh defaults 127.0.0.1): the CPS services
+#   reach the gateway over the compose network. The gateway honours X-Actor only from
+#   CAM_CPS_TRUSTED_CLIENTS, which docker-compose.yml sets.
+#   The operator file modules/ai-cam/.env.cps is NOT read here (and is kept out of the image by
+#   .dockerignore); under compose its KEY=VALUE lines belong in the service's environment.
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /opt/aicam
+# The whole module, as cps-run.sh runs it from that folder (run_stack.py starts every service with
+# cwd = the module root). .dockerignore keeps the venv, caches, .data*/ trial data, signing secrets
+# and operator config out.
+COPY modules/ai-cam/ ./
+ARG AICAM_PIP_EXTRAS=""
+RUN target="."; \
+    if [ -n "$AICAM_PIP_EXTRAS" ]; then target=".[$AICAM_PIP_EXTRAS]"; fi; \
+    python -m pip install -q -c deploy/requirements.lock.txt -e "$target"
+
+ENV CAM_BIND_HOST=0.0.0.0 \
+    CAM_GATEWAY_PORT=8092 \
+    CAM_AUTH_PORT=8101 \
+    CAM_MASTER_CONFIG_PORT=8102 \
+    CAM_DOCUMENT_PORT=8103 \
+    CAM_TAGGING_PORT=8104 \
+    CAM_ORCHESTRATION_PORT=8105 \
+    CAM_GENAI_PORT=8106 \
+    CAM_OUTPUT_PORT=8107 \
+    CAM_AUDIT_PORT=8108 \
+    CAM_RULES_PORT=8109 \
+    CAM_RETRIEVAL_PORT=8110 \
+    CAM_DATA_DIR=/data \
+    AICAM_LOG_DIR=/tmp \
+    CAM_LLM_PROVIDER=mock \
+    CAM_GENAI_EMBED_PROVIDER=mock \
+    CAM_RETRIEVAL_DEMO_CLEAR_ALL=false \
+    CAM_OCR_ENABLED=false \
+    CAM_AV_ICAP_ENABLED=false \
+    CAM_BLOB_BACKEND=local \
+    CAM_RETRIEVAL_BACKEND=local \
+    CAM_LOG_LEVEL=info
+VOLUME /data
+EXPOSE 8092
+
+# cps-run.sh health: 0 only when the AI CAM gateway's /health and every service's /healthz answer 200.
+HEALTHCHECK --interval=20s --timeout=15s --start-period=180s --retries=5 \
+  CMD ["python", "-c", "import os,sys,urllib.request as u; o=u.build_opener(u.ProxyHandler({})); e=os.environ; urls=['http://127.0.0.1:%s/health' % e['CAM_GATEWAY_PORT']] + ['http://127.0.0.1:%s/healthz' % e[v] for v in ('CAM_AUTH_PORT','CAM_MASTER_CONFIG_PORT','CAM_DOCUMENT_PORT','CAM_TAGGING_PORT','CAM_ORCHESTRATION_PORT','CAM_GENAI_PORT','CAM_OUTPUT_PORT','CAM_AUDIT_PORT','CAM_RULES_PORT','CAM_RETRIEVAL_PORT')]; sys.exit(0 if all(o.open(x, timeout=3).status == 200 for x in urls) else 1)"]
+
+CMD ["/bin/sh", "-c", "set -eu; export CPS_EMBEDDED=1 CAM_DEV_MODE=false; mkdir -p \"$CAM_DATA_DIR\" \"$AICAM_LOG_DIR\"; chmod 700 \"$CAM_DATA_DIR\"; if [ -n \"${CAM_JWT_SECRET:-}\" ]; then case \"$CAM_JWT_SECRET\" in dev-only-secret-do-not-use-in-production|change-me|changeme|test-secret|secret) echo 'aicam: CAM_JWT_SECRET is a published placeholder; unset it to have one generated' >&2; exit 78;; esac; if [ ${#CAM_JWT_SECRET} -lt 32 ]; then echo 'aicam: CAM_JWT_SECRET must be at least 32 characters' >&2; exit 78; fi; else f=\"${CAM_JWT_SECRET_FILE:-$CAM_DATA_DIR/.jwt-secret}\"; if [ ! -s \"$f\" ]; then mkdir -p \"$(dirname \"$f\")\"; (umask 077; python -c 'import secrets; print(secrets.token_urlsafe(48))' > \"$f.tmp\"; mv \"$f.tmp\" \"$f\"); echo \"aicam: generated a signing secret in $f (mode 600)\"; fi; CAM_JWT_SECRET=\"$(cat \"$f\")\"; export CAM_JWT_SECRET; fi; echo \"aicam: gateway 0.0.0.0:$CAM_GATEWAY_PORT, services :$CAM_AUTH_PORT-:$CAM_RETRIEVAL_PORT, data $CAM_DATA_DIR, provider $CAM_LLM_PROVIDER, CPS embedded mode on\"; exec python scripts/run_stack.py --data-dir \"$CAM_DATA_DIR\" --log-dir \"$AICAM_LOG_DIR\" --log-prefix cps-aicam-"]

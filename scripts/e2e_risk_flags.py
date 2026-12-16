@@ -10,7 +10,9 @@ Proves the tester-driven counterparty hardening:
     in that order.
  3. Governed "no simulated AI text": with no LLM configured (the regression default),
     a generated hit's aiRationale is NOT fabricated (null, rationaleSource=NONE); a named
-    human records the rationale instead (rationaleSource=HUMAN).
+    human records the rationale instead (rationaleSource=HUMAN). Nor is the AI ACTOR
+    fabricated: SCREENING_RUN is stamped SYSTEM/engine on that run, keeping
+    capability=screening-engine + modelCall=false on the detail.
  4. HITL / SoD: CDD sign-off (verifyKyc) blocks the creator (maker!=checker); obligor
     approval blocks the prospect creator (maker!=checker); a distinct human succeeds.
  5. Forward-compatible: a config-defined flag beyond the six typed booleans is captured
@@ -140,6 +142,25 @@ check("rationaleSource flips to HUMAN after a named human records one", rr.get("
 check("humanRationale round-trips as plaintext", RUN in (rr.get("humanRationale") or ""), str(rr.get("humanRationale")))
 st, _bad = call("POST", f"/counterparty/api/counterparties/screening/{pep_hit['id']}/rationale", {"rationale": ""}, actor="compliance.officer")
 check("blank rationale rejected (400)", st == 400, f"{st}")
+
+# The attribution half of the same guarantee. Section 4 already proves no AI rationale TEXT is
+# fabricated offline; the trail must not fabricate the AI ACTOR either. With no model configured
+# (the regression default) SCREENING_RUN ran nothing but deterministic Java, so it is stamped
+# SYSTEM/engine — while keeping capability=screening-engine on the detail, so an examiner can still
+# join the event back to the governed capability that authorised it. all(), not any(): if someone
+# restores an unconditional audit.ai on this no-model path, this check fails.
+st, saud = call("GET", f"/counterparty/api/audit/subject?type=Counterparty&id={full['reference']}")
+scr_ev = [e for e in (saud or []) if e.get("eventType") == "SCREENING_RUN"]
+check("SCREENING_RUN is attributed SYSTEM/engine when no model drafted a rationale",
+      st == 200 and len(scr_ev) >= 1
+      and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in scr_ev),
+      f"{st} " + str([(e.get("actor"), e.get("actorType")) for e in scr_ev[:3]]))
+check("SCREENING_RUN keeps capability=screening-engine + modelCall false, and claims no llmDrafted",
+      len(scr_ev) >= 1
+      and all((e.get("detail") or {}).get("capability") == "screening-engine"
+              and (e.get("detail") or {}).get("modelCall") is False
+              and "llmDrafted" not in (e.get("detail") or {}) for e in scr_ev),
+      str([(e.get("detail") or {}) for e in scr_ev[:1]]))
 
 # 5. HITL SoD on CDD sign-off (verifyKyc) -------------------------------------
 print("== 5. CDD sign-off maker!=checker ==")

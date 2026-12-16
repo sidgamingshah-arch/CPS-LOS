@@ -1,0 +1,107 @@
+== Migration over POPULATED rows: origination-service V106.6 ==
+  NOTE  started 2026-11-23T10:12:41Z; tree 10dc24a; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/orig402-migbase
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  origination-service.jar carries V106.6__lifecycle_outbox.sql byte-identical to the source tree
+  PASS  origination-service.jar carries exactly the source tree's 10 migration(s)
+  NOTE  V106.6 = V106.6__lifecycle_outbox.sql; predecessor V106.5; head V106.6; sha256 1bab8c04516c1f11; jar built 2026-11-23T10:12:15Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base origination.db: Flyway head V106.5, 9 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V106.6 touches: added={} updated={} created=['lifecycle_outbox'] indexes=['idx_lifecycle_outbox_ref', 'idx_lifecycle_outbox_due']
+  NOTE  scratch /tmp/helix-mig-origination-service-106.6-bc1ytpbl; private port 54903; every upstream (CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, DECISION_SERVICE_URL, FINEXTRACT_SERVICE_URL, LIMIT_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:54203 (dead)
+  NOTE  rows in the touched table(s) at the base: {}
+  FAIL  every table the migration touches is POPULATED in the copy  {}
+
+== V2. Phase 1 — the floor: spring.flyway.target=106.5, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V106.5
+  PASS  nothing above V106.5 is applied (V106.6 has NOT run)
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=106.6: exactly V106.6 applies over the rows ==
+  PASS  the service STARTS with V106.6 applied over live rows
+  PASS  exactly V106.6 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 40 table(s) before, 41 after; 34682 row(s) before, 34682 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  PASS  the new table lifecycle_outbox exists
+  PASS  the new index idx_lifecycle_outbox_ref exists
+  PASS  the new index idx_lifecycle_outbox_due exists
+
+== V5. Phase 3 — the FULL jar (head V106.6) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V106.6 applied)
+  PASS  the history reaches V106.6 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 39/39 entities
+  NOTE  no API profile for origination-service V106.6; the schema self-check is the entity-level read
+  NOTE  scratch kept for inspection: /tmp/helix-mig-origination-service-106.6-bc1ytpbl
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/orig402-migbase
+
+== Migration over populated rows — origination-service V106.6: 20 passed, 1 failed ==
+
+
+======================================================================================================
+ADDENDUM - the one FAIL above is a harness limitation, not a migration defect.
+V106.6 is CREATE-only (a NEW table + 2 indexes). scripts/e2e_flyway_migration.py counts only ALTER / UPDATE
+tables as "touched", so "every table the migration touches is POPULATED" needs bool(touched) and fails on an
+empty touched set. What a CREATE-only migration must prove over live rows is the rest of V4: no pre-existing
+row deleted, every untouched table unchanged (34682 rows before / after), no index lost, the new table and its
+indexes exist, the full jar boots and the schema self-check reads 39/39 entities.
+Below: the SAME run with only that one check widened to (bool(touched) or bool(plan["created"])), from a
+temporary copy of the harness (not committed); the proposed harness diff goes to its owner.
+======================================================================================================
+== Migration over POPULATED rows: origination-service V106.6 ==
+  NOTE  started 2026-11-23T10:14:04Z; tree 10dc24a; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/orig402-migbase
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  origination-service.jar carries V106.6__lifecycle_outbox.sql byte-identical to the source tree
+  PASS  origination-service.jar carries exactly the source tree's 10 migration(s)
+  NOTE  V106.6 = V106.6__lifecycle_outbox.sql; predecessor V106.5; head V106.6; sha256 1bab8c04516c1f11; jar built 2026-11-23T10:12:15Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base origination.db: Flyway head V106.5, 9 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V106.6 touches: added={} updated={} created=['lifecycle_outbox'] indexes=['idx_lifecycle_outbox_ref', 'idx_lifecycle_outbox_due']
+  NOTE  scratch /tmp/helix-mig-origination-service-106.6-ck3k75h9; private port 38397; every upstream (CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, DECISION_SERVICE_URL, FINEXTRACT_SERVICE_URL, LIMIT_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:54905 (dead)
+  NOTE  rows in the touched table(s) at the base: {}
+  PASS  every table the migration touches is POPULATED in the copy (a CREATE-only migration touches none)
+
+== V2. Phase 1 — the floor: spring.flyway.target=106.5, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V106.5
+  PASS  nothing above V106.5 is applied (V106.6 has NOT run)
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=106.6: exactly V106.6 applies over the rows ==
+  PASS  the service STARTS with V106.6 applied over live rows
+  PASS  exactly V106.6 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 40 table(s) before, 41 after; 34682 row(s) before, 34682 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  PASS  the new table lifecycle_outbox exists
+  PASS  the new index idx_lifecycle_outbox_ref exists
+  PASS  the new index idx_lifecycle_outbox_due exists
+
+== V5. Phase 3 — the FULL jar (head V106.6) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V106.6 applied)
+  PASS  the history reaches V106.6 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 39/39 entities
+  NOTE  no API profile for origination-service V106.6; the schema self-check is the entity-level read
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/orig402-migbase
+
+== Migration over populated rows — origination-service V106.6: 21 passed, 0 failed ==

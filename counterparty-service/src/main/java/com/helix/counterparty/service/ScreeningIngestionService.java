@@ -1,5 +1,6 @@
 package com.helix.counterparty.service;
 
+import com.helix.common.web.HumanText;
 import com.helix.common.audit.AuditService;
 import com.helix.common.ingest.Canonical;
 import com.helix.common.ingest.Ingestion.Envelope;
@@ -72,7 +73,7 @@ public class ScreeningIngestionService {
             hit.setMatchedAttributes(h.matchedAttributes());
             // Provenance note from the real inbound vendor feed (not fabricated AI text).
             hit.setAiRationale("Ingested from %s (%s); cites matched fields %s. Disposition is a named human action."
-                    .formatted(envelope.vendor(), prov.sourceReference(), h.matchedAttributes()));
+                    .formatted(envelope.vendor(), prov.sourceReference(), HumanText.list(h.matchedAttributes())));
             hit.setRationaleSource("EXTERNAL");
             hit.setDisposition(ScreeningDisposition.OPEN.name());
             hits.save(hit);

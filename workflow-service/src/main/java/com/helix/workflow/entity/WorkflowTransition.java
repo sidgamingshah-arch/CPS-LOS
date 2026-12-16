@@ -36,7 +36,7 @@ public class WorkflowTransition {
     private String toStageKey;
 
     @Column(length = 20)
-    private String kind;   // ADVANCED | RECORDED | BLOCKED | UNBLOCKED | MATERIALISED | COMPLETED
+    private String kind;   // ADVANCED | RECORDED | BLOCKED | UNBLOCKED | MATERIALISED | COMPLETED | EVIDENCED | NOT_RECORDED | DECLINED | WITHDRAWN | ...
 
     @Column(length = 80)
     private String actor;

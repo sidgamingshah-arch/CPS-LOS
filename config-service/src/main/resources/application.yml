@@ -50,6 +50,26 @@ spring:
         format_sql: false
     show-sql: false
 
+# Outbound, server-to-server reads made by config-service itself (never through the browser).
+# Deliberately NO helix.config-service.base-url here: it would instantiate helix-common's
+# ActorDirectory / AiGovernanceClient / notification resolvers in config-service against itself.
+# config-service resolves rule-pack sign-off roles IN-PROCESS (RulePackSignoffAuthority).
+helix:
+  # Built-in module: Auto-scoring, the rating-model workbench (modules/autoscoring, port 8093).
+  # config-service pulls a PUBLISHED revision's PD calibration from it for the governed
+  # RATING_PD_MAP import. Unreachable -> 502 naming the hand-authored RATING_PD_MAP path.
+  autoscoring:
+    base-url: ${AUTOSCORING_SERVICE_URL:http://localhost:8093}
+  # risk-service's read-only Calibration Impact Preview, which a model-risk signer of a
+  # RATING_PD_MAP must record before signing.
+  risk-service:
+    base-url: ${RISK_SERVICE_URL:http://localhost:8084}
+  # limit-service's FX table (GET /api/limits/eod/fx): a DOA_MATRIX draft / sign-off verifies the matrix
+  # currency is one the table can quote (decision-service converts every facility into it when it
+  # routes). Read outside any transaction; unreachable -> 502 for that DOA_MATRIX write only.
+  limit-service:
+    base-url: ${LIMIT_SERVICE_URL:http://localhost:8088}
+
 management:
   endpoints:
     web:

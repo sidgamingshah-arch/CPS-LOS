@@ -57,6 +57,45 @@ public class LlmUsage {
     @Column(length = 200)
     private String error;
 
+    /**
+     * What the boundary made of the call (Theme C1–C3): {@code ANSWERED}, {@code ABSTAINED} (the model answered
+     * with the abstention protocol — a safe outcome, never a figure), {@code QUARANTINED} (the answer was
+     * withheld), {@code EGRESS_REFUSED} (the host is not approved; nothing was sent), {@code FAILED},
+     * {@code NOT_CONFIGURED}. Null on a row written before the column existed.
+     */
+    @Column(length = 24)
+    private String outcome;
+
+    /** {@link LlmSafety#ledgerFlags()}: injection signals in / out, abstention, egress; null when none. */
+    @Column(length = 200)
+    private String safetyFlags;
+
+    /**
+     * Theme C4: whether a request was sent to a provider (or a cassette replayed) on this row. {@code false} for
+     * provider {@code none}, a fenced replay, an egress refusal and an abstention the platform decided WITHOUT a
+     * model call ({@link LlmUsageRecorder#recordAbstention}); null on a row written before the column existed.
+     */
+    private Boolean modelCall;
+
+    /**
+     * Theme C4: the operator's label for the model that answered ({@code helix.llm.model-label} / the
+     * {@code LLM_CONFIG} master's {@code modelLabel}; a replay's cassette label). The governed price master
+     * ({@code LLM_PRICE}) is keyed by provider + this label, never by the provider's model identifier. Null when no
+     * label is declared (the call's cost is then not stated).
+     */
+    @Column(length = 80)
+    private String modelLabel;
+
+    /** Theme C4: the abstention's kind ({@link Abstention#KINDS}) when the outcome is ABSTAINED; null otherwise. */
+    @Column(length = 40)
+    private String abstentionKind;
+
+    /**
+     * Theme C4: the confidence the capability reported for the output this call produced
+     * ({@link LlmClient#reportConfidence}); null when the capability states none.
+     */
+    private Double confidence;
+
     @CreationTimestamp
     @Column(updatable = false)
     private Instant occurredAt;
@@ -87,6 +126,18 @@ public class LlmUsage {
     public void setLatencyMs(long latencyMs) { this.latencyMs = latencyMs; }
     public String getError() { return error; }
     public void setError(String error) { this.error = error; }
+    public String getOutcome() { return outcome; }
+    public void setOutcome(String outcome) { this.outcome = outcome; }
+    public String getSafetyFlags() { return safetyFlags; }
+    public void setSafetyFlags(String safetyFlags) { this.safetyFlags = safetyFlags; }
+    public Boolean getModelCall() { return modelCall; }
+    public void setModelCall(Boolean modelCall) { this.modelCall = modelCall; }
+    public String getModelLabel() { return modelLabel; }
+    public void setModelLabel(String modelLabel) { this.modelLabel = modelLabel; }
+    public String getAbstentionKind() { return abstentionKind; }
+    public void setAbstentionKind(String abstentionKind) { this.abstentionKind = abstentionKind; }
+    public Double getConfidence() { return confidence; }
+    public void setConfidence(Double confidence) { this.confidence = confidence; }
     public Instant getOccurredAt() { return occurredAt; }
     public void setOccurredAt(Instant occurredAt) { this.occurredAt = occurredAt; }
 }

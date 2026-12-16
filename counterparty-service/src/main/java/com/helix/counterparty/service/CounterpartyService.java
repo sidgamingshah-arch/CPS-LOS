@@ -301,6 +301,42 @@ public class CounterpartyService {
         return repository.findAll();
     }
 
+    /** At most this many references per query: SQLite binds one parameter per reference. */
+    private static final int CLASSIFICATION_CHUNK = 500;
+
+    /**
+     * The exposure-norm classification of each named counterparty (B4): {@code reference}, {@code sector},
+     * {@code country}, {@code groupId}, {@code groupReference}, exactly as stored (null where the record states
+     * none). A reference this service does not hold is listed under {@code missing}, never invented. Read-only;
+     * limit-service classifies its limit book with it.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> classification(List<String> references) {
+        java.util.LinkedHashSet<String> refs = new java.util.LinkedHashSet<>();
+        for (String r : references == null ? List.<String>of() : references) {
+            if (r != null && !r.isBlank()) refs.add(r.trim());
+        }
+        List<String> all = new java.util.ArrayList<>(refs);
+        Map<String, Map<String, Object>> found = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < all.size(); i += CLASSIFICATION_CHUNK) {
+            for (Object[] row : repository.classificationOf(all.subList(i, Math.min(all.size(), i + CLASSIFICATION_CHUNK)))) {
+                Map<String, Object> m = new java.util.LinkedHashMap<>();
+                m.put("reference", row[0]);
+                m.put("sector", row[1]);
+                m.put("country", row[2]);
+                m.put("groupId", row[3]);
+                m.put("groupReference", row[4]);
+                found.put(String.valueOf(row[0]), m);
+            }
+        }
+        List<String> missing = all.stream().filter(r -> !found.containsKey(r)).toList();
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("counterparties", new java.util.ArrayList<>(found.values()));
+        out.put("missing", missing);
+        out.put("requested", all.size());
+        return out;
+    }
+
     @Transactional(readOnly = true)
     public Counterparty get(Long id) {
         return repository.findById(id).orElseThrow(() -> ApiException.notFound("No counterparty: " + id));

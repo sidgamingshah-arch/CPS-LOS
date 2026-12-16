@@ -1,0 +1,79 @@
+{
+  "metadata": {
+    "title": "提出された書類を把握するためのAPI",
+    "parameter": {
+      "date": "2026-11-13",
+      "type": "2"
+    },
+    "resultset": {
+      "count": 2
+    },
+    "processDateTime": "2026-11-13 18:01",
+    "status": "200",
+    "message": "OK"
+  },
+  "results": [
+    {
+      "seqNumber": 1,
+      "docID": "S100Z111",
+      "edinetCode": "E01234",
+      "secCode": "61230",
+      "JCN": "3010001012345",
+      "filerName": "東和計測株式会社",
+      "fundCode": null,
+      "ordinanceCode": "010",
+      "formCode": "043A00",
+      "docTypeCode": "160",
+      "periodStart": "2026-04-01",
+      "periodEnd": "2026-09-30",
+      "submitDateTime": "2026-11-13 09:30",
+      "docDescription": "半期報告書－第45期(2026/04/01－2027/03/31)",
+      "issuerEdinetCode": null,
+      "subjectEdinetCode": null,
+      "subsidiaryEdinetCode": null,
+      "currentReportReason": null,
+      "parentDocID": null,
+      "opeDateTime": null,
+      "withdrawalStatus": "0",
+      "docInfoEditStatus": "0",
+      "disclosureStatus": "0",
+      "xbrlFlag": "1",
+      "pdfFlag": "1",
+      "attachDocFlag": "1",
+      "englishDocFlag": "0",
+      "csvFlag": "1",
+      "legalStatus": "1"
+    },
+    {
+      "seqNumber": 2,
+      "docID": "S100Z7Q2",
+      "edinetCode": "E39871",
+      "secCode": "94170",
+      "JCN": "5010401099871",
+      "filerName": "北辰精機株式会社",
+      "fundCode": null,
+      "ordinanceCode": "010",
+      "formCode": "043A00",
+      "docTypeCode": "160",
+      "periodStart": "2026-04-01",
+      "periodEnd": "2026-09-30",
+      "submitDateTime": "2026-11-13 15:00",
+      "docDescription": "半期報告書－第78期(2026/04/01－2027/03/31)",
+      "issuerEdinetCode": null,
+      "subjectEdinetCode": null,
+      "subsidiaryEdinetCode": null,
+      "currentReportReason": null,
+      "parentDocID": null,
+      "opeDateTime": null,
+      "withdrawalStatus": "0",
+      "docInfoEditStatus": "0",
+      "disclosureStatus": "0",
+      "xbrlFlag": "1",
+      "pdfFlag": "1",
+      "attachDocFlag": "1",
+      "englishDocFlag": "0",
+      "csvFlag": "1",
+      "legalStatus": "1"
+    }
+  ]
+}

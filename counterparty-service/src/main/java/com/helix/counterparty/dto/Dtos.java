@@ -117,8 +117,48 @@ public final class Dtos {
      * {@link UboNode}s AND the persisted ownership {@link UboEdgeView}s, so the frontend can
      * render the ownership tree on load. Pure read model — the {@code GET /{id}/ubo} endpoint
      * that returns only the node list is preserved unchanged for back-compat.
+     *
+     * <p>It also states the threshold the {@code ubo} flags are classified against, for the
+     * counterparty's own jurisdiction, so a reader never has to assume it: {@code uboThreshold} is
+     * the FRACTION the maths compares effective ownership with (0.10), {@code uboThresholdPct} the
+     * same value as the CDD pack states it (10.0), {@code uboThresholdSource} {@code CDD_TIERS}
+     * (read from the active CDD_TIERS pack's {@code ubo_threshold_pct}) or {@code BUILT_IN} (config
+     * unreachable or no usable value — 10% applied, and logged), and {@code jurisdiction} the
+     * jurisdiction whose pack was asked. It is the threshold in force NOW.</p>
+     *
+     * <p>The stored {@code ubo} flags were classified when the structure was last resolved, which may
+     * predate a change of the pack, so the graph ALSO states the threshold THOSE flags were classified
+     * at, read back from the last {@code UBO_RESOLVED} event (which records it): {@code classifiedThreshold}
+     * / {@code classifiedThresholdPct} / {@code classifiedThresholdSource} / {@code classifiedJurisdiction}
+     * and {@code classifiedAt} (that resolve's time). {@code classificationBasis} says where they come from:
+     * {@code RESOLVE_EVENT} (the last resolve recorded its threshold — a resolve stamped before the
+     * pack-driven threshold recorded only the fraction, which is restated as the percentage with the source
+     * left null), {@code RESOLVE_EVENT_NO_THRESHOLD} (the resolve recorded no threshold at all — the flags
+     * may predate a threshold change; only the resolve time is stated), {@code NO_RESOLVE_EVENT} (nodes
+     * exist but no resolve is on the trail) or
+     * {@code NOT_RESOLVED} (no nodes). {@code thresholdChangedSinceResolve} is true when the percentage or
+     * the jurisdiction in force now differs from the one the flags were classified at, false when they
+     * agree, and null when the classification threshold is not stated; {@code classificationNote} says the
+     * same in words. The flags themselves are never re-classified by a read.</p>
+     *
+     * <p>It also carries the resolution NARRATIVE of the last resolve and that narrative's own
+     * provenance, read back from the {@code UBO_RESOLVED} event the resolve stamped (no column holds
+     * them): {@code narrative} is the event's summary — the deterministic resolution template, or a
+     * configured model's explanation of the same facts; {@code narrativeLlmDrafted} is that run's own
+     * observation ({@code modelCall} on the event detail): {@code true} only when a model actually
+     * drafted the text, {@code false} for the deterministic template, and {@code null} when the event
+     * states no such flag (a resolve stamped before the flag was recorded) or there has been no
+     * resolve — never inferred from configuration. {@code narrativeAt} is when it was stamped. The
+     * ownership maths, UBO flags and the graph itself are authoritative and never model-touched.</p>
      */
-    public record UboGraph(List<UboNode> nodes, List<UboEdgeView> edges) {
+    public record UboGraph(List<UboNode> nodes, List<UboEdgeView> edges,
+                           double uboThreshold, double uboThresholdPct, String uboThresholdSource,
+                           String jurisdiction,
+                           String narrative, Boolean narrativeLlmDrafted, String narrativeAt,
+                           Double classifiedThreshold, Double classifiedThresholdPct,
+                           String classifiedThresholdSource, String classifiedJurisdiction,
+                           String classifiedAt, String classificationBasis,
+                           Boolean thresholdChangedSinceResolve, String classificationNote) {
     }
 
     /** A persisted directed ownership edge: {@code parentKey} owns {@code childKey} by {@code ownershipPct} (0..1). */

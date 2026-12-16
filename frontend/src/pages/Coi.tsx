@@ -1,139 +1,122 @@
 import { useState } from "react";
-import { coi, origination, fmt } from "../api";
+import { coi, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DataTable, EmptyState, Field, HumanBadge, Select, Toast, statusTone, useAsync } from "../ui";
+import { authorityLabel } from "../authz";
+import {
+  AsyncState, Button, Card, DataTable, Field, HumanBadge, KeyValue, NavLink, Notice, PageHeader, RefusalNotice,
+  RequireDeal, Select, StatusChip, useAction, useAsync,
+} from "../ui";
+import { COI_DECLARATIONS, coiDeclarationLabel } from "./coi-prompt";
 
 /**
- * Conflict-of-interest (COI) attestations. A named human records their <b>own</b> declaration
- * against a subject (the deal) — NONE, DECLARED_MANAGED or CONFLICTED. Attestations are a
- * human-accountable record; when a jurisdiction's DOA_MATRIX pack sets require_coi_attestation
- * the decision workflow uses them to gate a decision/committee-vote (a CONFLICTED attester is
- * recorded but can never self-approve their own conflict away). AI never attests.
+ * Conflict-of-interest (COI) attestations. A named human records their OWN declaration against a
+ * subject (the deal) — NONE, DECLARED_MANAGED or CONFLICTED. The attester is the verified
+ * signed-in identity (never typed), and the role is one the identity actually holds. When a
+ * jurisdiction's DOA_MATRIX pack sets require_coi_attestation the decision workflow uses these
+ * to gate a decision / committee vote (a CONFLICTED attester is recorded but can never
+ * self-approve their own conflict away). AI never attests.
  */
-const DECLARATIONS = ["NONE", "DECLARED_MANAGED", "CONFLICTED"];
-
-function declTone(d: string): string {
-  if (d === "CONFLICTED") return "err";
-  if (d === "DECLARED_MANAGED") return "warn";
-  return "ok";
-}
+// No CODE_VALUE domain exists for COI declarations (backend follow-up: seed CODE_VALUE COI_DECLARATION). One list,
+// shared with the pre-vote prompt on the decision controls (coi-prompt.tsx).
+const DECLARATIONS = COI_DECLARATIONS;
+const declLabel = coiDeclarationLabel;
 
 export default function Coi() {
-  const { ref: ctxRef, actor } = useApp();
-  const apps = useAsync(() => origination.list(), []);
-  const [ref, setRef] = useState(ctxRef ?? "");
-  const [role, setRole] = useState("CREDIT_OFFICER");
-  const [declaration, setDeclaration] = useState("NONE");
+  return (
+    <div className="grid">
+      <PageHeader context="deal" lanes={["human"]}
+        actions={
+          <>
+            <NavLink to="committee" kind="chip">Committee Room →</NavLink>
+            <NavLink to="cockpit" kind="chip">Decision Cockpit →</NavLink>
+          </>
+        } />
+      <RequireDeal title="Pick the deal you are attesting against">
+        {(ref) => <CoiBody reference={ref} />}
+      </RequireDeal>
+    </div>
+  );
+}
+
+function CoiBody({ reference }: { reference: string }) {
+  const { actor, roles } = useApp();
+  const list = useAsync<any[]>(() => coi.list(reference), [reference]);
+  const { run, busy, refusal, refusalKind } = useAction();
+  const [role, setRole] = useState("");
+  const [declaration, setDeclaration] = useState("");
   const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
+  const roleOptions = roles.map((r) => ({ code: r, label: authorityLabel(r) }));
 
-  const { data, loading, error, reload } = useAsync(async () => {
-    if (!ref) return [] as any[];
-    return coi.list(ref);
-  }, [ref]);
-
-  const rows = data ?? [];
-
-  async function attest() {
-    if (!ref) return;
-    setBusy(true);
-    try {
-      await coi.attest(
-        { subjectType: "application", subjectRef: ref, role, declaration, note: note || undefined },
-        actor,
-      );
-      setToast({ text: `COI attestation recorded by ${actor} (${declaration})` });
-      setNote("");
-      reload();
-    } catch (e: any) {
-      setToast({ text: e.message, err: true });
-    } finally {
-      setBusy(false);
-    }
-  }
+  const attest = () => run(
+    () => coi.attest({ subjectType: "application", subjectRef: reference, role: role || undefined, declaration, note: note.trim() || undefined }, actor),
+    {
+      confirm: {
+        title: "Record your conflict-of-interest declaration",
+        confirmLabel: "Attest",
+        body: (
+          <KeyValue items={[
+            ["Deal", <span className="ref">{reference}</span>],
+            ["Attester", <span className="ref">{actor}</span>],
+            ["Role", role ? authorityLabel(role) : "—"],
+            ["Declaration", declLabel(declaration)],
+            ...(note.trim() ? [["Note", note.trim()] as [string, string]] : []),
+          ]} />
+        ),
+      },
+      success: `Declaration recorded: ${declLabel(declaration)}`,
+      reload: list.reload,
+      onDone: () => { setNote(""); setDeclaration(""); },
+    },
+  );
 
   return (
-    <div className="stack">
-      <Toast msg={toast} onClose={() => setToast(null)} />
-      <Card
-        title="Conflict of Interest"
-        sub="Named-human self-attestation against a deal. Advisory by default; gates the decision/committee-vote only where the DOA pack requires it. AI never attests."
-        right={<HumanBadge label="NAMED-HUMAN ATTESTATION" />}
-      >
-        <Field label="Deal (subject)">
-          <Select value={ref} onChange={setRef} placeholder="— select deal —"
-            options={(apps.data ?? []).map((a: any) => ({ code: a.reference, label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
-        </Field>
+    <>
+      <Card title="Record my attestation" right={<HumanBadge label="NAMED HUMAN DECIDES" />}>
+        <div className="form-grid">
+          <Field label="Attester" hint="The verified signed-in identity records its own declaration">
+            <span className="ref">Signed in as {actor}</span>
+          </Field>
+          <Field label="Role" hint={roles.length ? "One of the roles you hold" : "No role is resolved for your identity"}>
+            <Select value={role} onChange={setRole} options={roleOptions} placeholder="Select your role" disabled={roles.length === 0} />
+          </Field>
+          <Field label="Declaration" required>
+            <Select value={declaration} onChange={setDeclaration} options={DECLARATIONS} placeholder="Select a declaration" autoSingle={false} />
+          </Field>
+          <Field label="Note">
+            <input value={note} placeholder="Optional context" onChange={(e) => setNote(e.target.value)} />
+          </Field>
+        </div>
+        <div className="row mt-8">
+          <Button onClick={attest} busy={busy} disabled={!declaration}>Attest</Button>
+        </div>
+        {declaration === "CONFLICTED" && (
+          <Notice kind="warn">A CONFLICTED declaration is recorded for the trail — it does <b>not</b> clear you to decide.</Notice>
+        )}
+        {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
       </Card>
 
-      {!ref && (
-        <Card>
-          <EmptyState glyph="⚖" title="Select a deal" sub="Pick the deal you are attesting against." />
-        </Card>
-      )}
-
-      {ref && (
-        <Card title="Record my attestation" right={<HumanBadge label="X-ACTOR RECORDS OWN DECLARATION" />}>
-          <div className="coi-form">
-            <Field label="Attester (X-Actor)" hint="The verified signed-in human records their own declaration — cannot be overridden">
-              <div className="coi-actor">Acting as <b>{actor}</b></div>
-            </Field>
-            <Field label="Role (claimed)">
-              <input value={role} onChange={(e) => setRole(e.target.value)} />
-            </Field>
-            <Field label="Declaration">
-              <select value={declaration} onChange={(e) => setDeclaration(e.target.value)}>
-                {DECLARATIONS.map((d) => (
-                  <option key={d} value={d}>{d}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Note">
-              <input value={note} placeholder="Optional context…" onChange={(e) => setNote(e.target.value)} />
-            </Field>
-            <Button onClick={attest} busy={busy} disabled={!ref}>Attest</Button>
-          </div>
-          {declaration === "CONFLICTED" && (
-            <div className="coi-hint">
-              A CONFLICTED declaration is recorded for the trail — it does <b>not</b> clear the attester to decide.
-            </div>
-          )}
-        </Card>
-      )}
-
-      {ref && error && <Card><div className="alert err">{error}</div></Card>}
-      {ref && loading && <Card><div className="loading">Loading…</div></Card>}
-
-      {ref && !loading && (
-        <Card title="Attestations for this deal" sub={`${rows.length} attestation(s)`}>
-          {rows.length === 0 ? (
-            <div className="muted">No attestations recorded yet.</div>
-          ) : (
-            <DataTable
-              id="coi-attestations"
-              rows={rows}
-              rowKey={(r: any) => String(r.id)}
+      <Card title="Attestations for this deal">
+        <AsyncState q={list} what="attestations" notFoundIsEmpty isEmpty={(r) => r.length === 0}
+          empty={{ title: "No attestations recorded yet", sub: "Declarations recorded above appear here." }}>
+          {(rows) => (
+            <DataTable id="coi-attestations" rows={rows} rowKey={(r: any) => String(r.id)}
+              initialSort={{ key: "at", dir: "desc" }}
               columns={[
-                { key: "coiRef", header: "Ref", render: (r: any) => <span className="mono">{r.coiRef}</span> },
-                { key: "actor", header: "Attester", render: (r: any) => r.actor },
-                { key: "attesterRole", header: "Role", render: (r: any) => <span className="mono">{r.attesterRole || "—"}</span> },
-                {
-                  key: "declaration", header: "Declaration",
-                  render: (r: any) => <Badge kind={declTone(r.declaration)}>{r.declaration}</Badge>,
-                },
-                { key: "status", header: "Status", render: (r: any) => <Badge kind={statusTone(r.status)}>{r.status}</Badge> },
+                { key: "coiRef", header: "Ref", nowrap: true, render: (r: any) => <span className="ref">{r.coiRef}</span> },
+                { key: "actor", header: "Attester", render: (r: any) => <span className="ref">{r.actor}</span> },
+                { key: "attesterRole", header: "Role", render: (r: any) => (r.attesterRole ? authorityLabel(r.attesterRole) : "—") },
+                { key: "declaration", header: "Declaration", render: (r: any) => (
+                  // A declaration is the attester's own statement; NONE / MANAGED / CONFLICTED map to ok / warn / bad.
+                  <StatusChip status={r.declaration} label={declLabel(r.declaration).toUpperCase()}
+                    tone={r.declaration === "CONFLICTED" ? "bad" : r.declaration === "DECLARED_MANAGED" ? "warn" : "ok"} />
+                ) },
+                { key: "status", header: "Status", render: (r: any) => <StatusChip status={r.status} /> },
                 { key: "note", header: "Note", render: (r: any) => r.note || "—" },
-                {
-                  key: "at", header: "When",
-                  value: (r: any) => r.at ?? "",
-                  render: (r: any) => <span className="mono">{fmt.dateTime(r.at)}</span>,
-                },
-              ]}
-            />
+                { key: "at", header: "When", nowrap: true, value: (r: any) => r.at ?? "", render: (r: any) => fmt.dateTime(r.at) },
+              ]} />
           )}
-        </Card>
-      )}
-    </div>
+        </AsyncState>
+      </Card>
+    </>
   );
 }

@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
@@ -46,7 +47,7 @@ public class ModelDefinitionClient {
                     + " sector=" + sector + " segment=" + segment + " — configure a MODEL_DEFINITION first");
         } catch (Exception e) {
             log.warn("config-service model resolve failed ({})", e.getMessage());
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service unavailable for model resolve: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service unavailable for model resolve: " + UpstreamErrors.reason(e));
         }
     }
 }

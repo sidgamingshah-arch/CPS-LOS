@@ -59,6 +59,51 @@ def call(method, path, body=None, actor="test.user"):
             return e.code, txt
 
 
+# ---- committee-aware decide (P0-3a) -------------------------------------------------------------
+# A CREDIT_COMMITTEE / BOARD_COMMITTEE route is a COMMITTEE: it is decided by a quorum of distinct
+# members, the router excluded (the engine's gate refuses the router's vote). A single-signatory tier
+# (RM_HEAD / CREDIT_OFFICER) keeps its one named decider. Members are cro first (then credit.committee
+# on a CREDIT_COMMITTEE tier); any further member is whichever seeded identity ACTOR_ROLE says holds
+# the rank at run time, with demo.user only as the last resort (owner decision (h)7 is open).
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+_SEEDED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+
+
+def committee_members(authority, router, quorum):
+    """`quorum` distinct seeded members holding `authority`'s rank, never the router."""
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + _SEEDED_MEMBERS
+    out = []
+    for a in order:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def decide_routed(ref, body, single_actor):
+    """Decide a routed deal the way its routing requires: one named decider on a single-signatory
+    tier, else one vote from each of `quorumRequired` distinct eligible members until DECIDED.
+    Returns (status, last decision body) like call()."""
+    st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    if st != 200 or not isinstance(d, dict) or not d.get("committeeMode"):
+        return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=single_actor)
+    out = d
+    for m in committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+        if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+            break
+    return st, out
+
+
+
 def call_text_full(path, actor="test.user"):
     req = urllib.request.Request(GW + path, method="GET")
     req.add_header("X-Actor", actor)
@@ -135,7 +180,7 @@ def setup_deal(name, reg_no, segment, decide=True):
 
     call("POST", f"/origination/api/applications/{ref}/spread",
          {"periods": [period("FY2024"), period("FY2023")]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     st, _ = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     check(f"[{segment}] rated", st == 200, f"{st}")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
@@ -149,10 +194,9 @@ def setup_deal(name, reg_no, segment, decide=True):
         st, dec = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
         die_if_none("route", dec)
         required = dec["requiredAuthority"]
-        call("POST", f"/decision/api/decisions/{ref}/decide",
-             {"outcome": "CONDITIONAL_APPROVE", "role": required,
-              "rationale": "Strong coverage; standard conditions.",
-              "conditions": ["Maintain DSCR >= 1.25x"]}, actor="cro")
+        decide_routed(ref, {"outcome": "CONDITIONAL_APPROVE", "role": required,
+                            "rationale": "Strong coverage; standard conditions.",
+                            "conditions": ["Maintain DSCR >= 1.25x"]}, "cro")
     return ref
 
 
@@ -304,6 +348,36 @@ st, versions_mid = call("GET", f"/decision/api/decisions/{ref_a}/credit-proposal
 n_mid = len(versions_mid or [])
 check("preview created NO new proposal version (version count unchanged)",
       n_mid == n_before, f"before={n_before} after-preview={n_mid}")
+
+# ...but it is NOT unaudited. Preview makes up to five real model calls against a NAMED deal and
+# used to write nothing at all: the trail could answer "was a proposal generated?" and not "was a
+# model ever run against this borrower?", which are different questions. An advisory path with no
+# stamp is worse than one with a wrong stamp, because a wrong stamp is at least discoverable.
+st, prev_aud = call("GET", f"/decision/api/audit/subject?type=Application&id={ref_a}")
+prev_aud = prev_aud if isinstance(prev_aud, list) else []
+prev_ev = [e for e in prev_aud if e.get("eventType") == "CREDIT_PROPOSAL_PREVIEWED"]
+check("each preview is stamped on the deal's trail (2 previews above -> 2 events)",
+      len(prev_ev) >= 2, f"{len(prev_ev)} CREDIT_PROPOSAL_PREVIEWED of "
+                         f"{sorted({e.get('eventType') for e in prev_aud})}")
+# Its OWN event type, so a reader counting CREDIT_PROPOSAL_GENERATED still gets the number of
+# persisted versions and a preview can never be mistaken for one.
+check("the preview stamp is a DISTINCT event type, never counted as a generate",
+      all(e.get("eventType") != "CREDIT_PROPOSAL_GENERATED" for e in prev_ev)
+      and all((e.get("detail") or {}).get("persisted") is False for e in prev_ev),
+      str([(e.get("eventType"), (e.get("detail") or {}).get("persisted")) for e in prev_ev]))
+# Attribution follows the branch that actually ran, exactly as generate() does. On the shipped
+# provider=none default nothing but deterministic Java executed, so SYSTEM/engine with
+# modelCall=false -- and the governed capability is retained so the event still joins back to its
+# AI_GOVERNANCE record (audit.engine stamps the actor as the literal "engine").
+check("preview attribution follows the branch that ran: SYSTEM/engine, modelCall false",
+      all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine"
+          and (e.get("detail") or {}).get("modelCall") is False
+          and (e.get("detail") or {}).get("capability") == "proposal-generator" for e in prev_ev),
+      str([(e.get("actor"), e.get("actorType"), (e.get("detail") or {}).get("modelCall"))
+           for e in prev_ev]))
+check("the preview records WHICH format was rendered",
+      {"PROJECT_FINANCE", "STANDARD"} <= {(e.get("detail") or {}).get("format") for e in prev_ev},
+      str(sorted({(e.get("detail") or {}).get("format") for e in prev_ev})))
 
 # ...while generate DOES persist a new version (the real action still works).
 st, gen = call("POST", f"/decision/api/decisions/{ref_a}/credit-proposal/generate",

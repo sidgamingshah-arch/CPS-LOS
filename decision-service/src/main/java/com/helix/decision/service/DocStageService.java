@@ -5,6 +5,7 @@ import com.helix.common.notify.Notification;
 import com.helix.common.notify.NotificationService;
 import com.helix.common.notify.NotificationTemplateResolver;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.entity.DocumentStageEvent;
 import com.helix.decision.repo.DocumentStageEventRepository;
 import org.springframework.beans.factory.ObjectProvider;
@@ -115,7 +116,7 @@ public class DocStageService {
         if (stage == null || stage.isBlank()) throw ApiException.badRequest("stage is required");
         String s = stage.strip().toUpperCase(Locale.ROOT);
         if (!STAGES.contains(s)) {
-            throw ApiException.badRequest("Unknown lifecycle stage '" + stage + "' — valid stages: " + STAGES);
+            throw ApiException.badRequest("Unknown lifecycle stage '" + stage + "' — valid stages: " + HumanText.list(STAGES));
         }
         // Deterministic substitution data. envelope() is authoritative for the deal, so an unknown
         // reference fails here rather than notifying about a deal that does not exist.

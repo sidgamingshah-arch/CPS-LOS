@@ -2,6 +2,7 @@ package com.helix.decision.service;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.dto.ExecutionDtos.AddSignatoryRequest;
 import com.helix.decision.dto.ExecutionDtos.CreatePackageRequest;
 import com.helix.decision.dto.ExecutionDtos.DocRef;
@@ -193,7 +194,7 @@ public class DocumentExecutionService {
         DocumentExecution d = requireDoc(execRef, docId);
         String target = status == null ? "" : status.trim().toUpperCase();
         if (!DOC_STATUSES.contains(target)) {
-            throw ApiException.badRequest("status must be one of " + DOC_STATUSES + " (was '" + status + "')");
+            throw ApiException.badRequest("status must be one of " + HumanText.list(DOC_STATUSES) + " (was '" + status + "')");
         }
         // Gate: the execution stepper is forward-only and RECEIVED requires the signing gates to be
         // passed (unless the document is deferred/waived). No jumping straight to RECEIVED.

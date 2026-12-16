@@ -103,15 +103,21 @@ public class RulePackSeeder implements CommandLineRunner {
         pack("rbi_lgd_foundation", "LGD_MAP", "IN-RBI", lgdMap());
         pack("ind_as_109_sicr_v2", "PROVISIONING", "IN-RBI", provisioningIn());
         pack("rbi_doa_matrix", "DOA_MATRIX", "IN-RBI", doaMatrix(50_000_000d, 250_000_000d, 1_000_000_000d));
+        draftPack("rbi_doa_matrix_v2", "DOA_MATRIX", "IN-RBI",
+                governedDoaMatrix(doaMatrix(50_000_000d, 250_000_000d, 1_000_000_000d), "INR"));
         pack("rbi_group_grade", "GROUP_GRADE", "IN-RBI", groupGrade());
         pack("rbi_kyc_md_tiers", "CDD_TIERS", "IN-RBI", cddTiers());
-        pack("rbi_large_exposure_framework", "EXPOSURE_LIMITS", "IN-RBI", exposureLimits(0.15, 0.25));
+        pack("rbi_large_exposure_framework", "EXPOSURE_LIMITS", "IN-RBI", exposureLimits(0.15, 0.25, "IN"));
         pack("rbi_concentration_limits", "CONCENTRATION_LIMITS", "IN-RBI", concentrationLimits(0.15, 0.25, 0.15));
         pack("rbi_pricing_v1", "PRICING", "IN-RBI", pricing(0.15, 0.075, 0.010));
         pack("workflow_mid_corp_rbi_v1", "WORKFLOW_DEFINITION", "IN-RBI",
                 workflowMidCorporate("MID_CORPORATE", true));
         pack("workflow_sme_rbi_v1", "WORKFLOW_DEFINITION", "IN-RBI",
                 workflowSme("SME"));
+        // Theme B1-B3: the facility assessment methods (ILLUSTRATIVE — the bank's credit policy supplies the
+        // real bands, margins and caps; the numbers below only make the engine runnable out of the box).
+        pack("rbi_assessment_methods_illustrative", "ASSESSMENT_METHOD", "IN-RBI",
+                assessmentMethods("INR", 50_000_000d, 20_000_000d));
     }
 
     // --------------------------------------------------------------- AE-CBUAE
@@ -127,13 +133,17 @@ public class RulePackSeeder implements CommandLineRunner {
         pack("cbuae_lgd", "LGD_MAP", "AE-CBUAE", lgdMap());
         pack("ifrs_9_sicr_v1", "PROVISIONING", "AE-CBUAE", provisioningAe());
         pack("cbuae_doa_matrix", "DOA_MATRIX", "AE-CBUAE", doaMatrix(20_000_000d, 100_000_000d, 500_000_000d));
+        draftPack("cbuae_doa_matrix_v2", "DOA_MATRIX", "AE-CBUAE",
+                governedDoaMatrix(doaMatrix(20_000_000d, 100_000_000d, 500_000_000d), "AED"));
         pack("cbuae_group_grade", "GROUP_GRADE", "AE-CBUAE", groupGrade());
         pack("cbuae_aml_tiers", "CDD_TIERS", "AE-CBUAE", cddTiers());
-        pack("cbuae_large_exposure", "EXPOSURE_LIMITS", "AE-CBUAE", exposureLimits(0.25, 0.25));
+        pack("cbuae_large_exposure", "EXPOSURE_LIMITS", "AE-CBUAE", exposureLimits(0.25, 0.25, "AE"));
         pack("cbuae_concentration_limits", "CONCENTRATION_LIMITS", "AE-CBUAE", concentrationLimits(0.25, 0.25, 0.18));
         pack("cbuae_pricing", "PRICING", "AE-CBUAE", pricing(0.135, 0.045, 0.011));
         pack("workflow_mid_corp_cbuae_v1", "WORKFLOW_DEFINITION", "AE-CBUAE",
                 workflowMidCorporate("MID_CORPORATE", false));
+        pack("cbuae_assessment_methods_illustrative", "ASSESSMENT_METHOD", "AE-CBUAE",
+                assessmentMethods("AED", 20_000_000d, 8_000_000d));
     }
 
     /**
@@ -485,6 +495,66 @@ public class RulePackSeeder implements CommandLineRunner {
         );
     }
 
+    /**
+     * The v1 matrix made to pass {@code DoaMatrixValidator} (P0-3a), TRUTHFULLY and with the same thresholds:
+     * the v1 seed fails it on three counts — no declared currency, and committee-class tiers
+     * (CREDIT_COMMITTEE, BOARD_COMMITTEE) that declare no committee and no quorum, so every flow the
+     * code invariant does not reach routed them to one signatory. This version:
+     * <ul>
+     *   <li>declares {@code currency} — the jurisdiction default decision-service already converts into
+     *       ({@code helix.decision.doa.jurisdiction-currency}), so the routed exposure is unchanged;</li>
+     *   <li>declares committee + quorum 2 on the committee-class tiers — the quorum the credit-decision
+     *       invariant already enforces ({@code max(2, declared, committee_default_quorum)}), so credit routing
+     *       is unchanged too; it is the OTHER flows (ICR, notings, write-offs) that start reading a committee;</li>
+     *   <li>relabels the two individual tiers, which are single signatories, not committees;</li>
+     *   <li>keeps {@code hurdle_grade} for the governance view but no longer claims routing applies it.</li>
+     * </ul>
+     * <p>Shipped as an UNSIGNED, INACTIVE draft on every install (fresh or live) — never activated by a
+     * restart: the active v1 keeps routing byte-identically until two named humans sign this. Everything
+     * the bank must confirm is listed under {@code illustrative}.</p>
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> governedDoaMatrix(Map<String, Object> v1, String currency) {
+        Map<String, Object> p = new LinkedHashMap<>(v1);
+        p.put("currency", currency);
+        p.put("committee_default_quorum", 2);
+        List<Map<String, Object>> levels = new java.util.ArrayList<>();
+        for (Map<String, Object> lv : (List<Map<String, Object>>) v1.get("levels")) {
+            Map<String, Object> l = new LinkedHashMap<>(lv);
+            switch (String.valueOf(l.get("authority"))) {
+                case "RM_HEAD" -> {
+                    l.put("committee", false);
+                    l.put("committee_label", "Regional/Zonal Office — individual sanctioning authority");
+                    l.put("composition", "Single signatory (DGM/GM) — smaller wholesale limits, renewals");
+                }
+                case "CREDIT_OFFICER" -> {
+                    l.put("committee", false);
+                    l.put("committee_label", "Circle / FGM-level — individual sanctioning authority");
+                    l.put("composition", "Single signatory (GM/CGM) — mid-corporate range");
+                }
+                case "CREDIT_COMMITTEE", "BOARD_COMMITTEE" -> {
+                    l.put("committee", true);
+                    l.put("quorum", 2);
+                }
+                default -> { }
+            }
+            levels.add(l);
+        }
+        p.put("levels", levels);
+        p.put("hurdle_grade_routing", "NOT_APPLIED — shown in the governance view only; DoA routing does not "
+                + "escalate on it (implement it or drop it: an open owner decision)");
+        p.put("illustrative", map(
+                "illustrative", true,
+                "bankMustConfirm", List.of(
+                        "the tier thresholds (" + currency + ") — copied unchanged from v1",
+                        "the matrix currency (" + currency + ", the jurisdiction default routing already uses)",
+                        "the committee quorums (2 — the minimum the credit-decision invariant already enforces)",
+                        "the individual-tier labels and compositions",
+                        "whether hurdle_grade should escalate routing"),
+                "source", "P0-3a: v1 seed made to pass DoaMatrixValidator; thresholds unchanged"));
+        return p;
+    }
+
     private Map<String, Object> cddTiers() {
         return map(
                 "default_tier", "STANDARD",
@@ -495,13 +565,32 @@ public class RulePackSeeder implements CommandLineRunner {
         );
     }
 
-    private Map<String, Object> exposureLimits(double singleName, double group) {
+    /**
+     * The large-exposure framework. {@code capital_base} stands in for the bank's capital funds and
+     * {@code portfolio_base} (B4) for its total credit exposure as at the last reporting date — both governed
+     * figures in the jurisdiction's currency, never the live book. The B4 keys ({@code portfolio_base},
+     * {@code unsecured_pct_capital}, {@code home_country}, {@code breach_escalation}) drive the exposure-norm
+     * evaluation at routing time (limit-service {@code POST /api/limits/norms/evaluate}); an already-seeded pack
+     * that predates them reads limit-service's built-in defaults, which equal these values
+     * ({@code ExposureNormDefaults}, labelled BUILT_IN_DEFAULT). {@code breach_escalation} names the DoA
+     * authority a breach of each norm requires — credit-decision routing lifts the required authority to it.
+     */
+    private Map<String, Object> exposureLimits(double singleName, double group, String homeCountry) {
         return map(
                 "single_name_pct_capital", singleName,
                 "connected_group_pct_capital", group,
                 "sector_cap_pct_portfolio", 0.20,
                 "geography_cap_pct_portfolio", 0.30,
-                "capital_base", 50_000_000_000d
+                "capital_base", 50_000_000_000d,
+                "portfolio_base", 500_000_000_000d,
+                "unsecured_pct_capital", 0.05,
+                "home_country", homeCountry,
+                "breach_escalation", map(
+                        "SINGLE_NAME", "BOARD_COMMITTEE",
+                        "GROUP", "BOARD_COMMITTEE",
+                        "SECTOR", "CREDIT_COMMITTEE",
+                        "GEOGRAPHY", "CREDIT_COMMITTEE",
+                        "UNSECURED", "CREDIT_COMMITTEE")
         );
     }
 
@@ -691,6 +780,10 @@ public class RulePackSeeder implements CommandLineRunner {
             p.setActive(bootstrap);
             p.setPayload(payload);
             p.setCreatedBy("seed");   // G6: seeded packs authored by 'seed' (distinct from every signer)
+            // Stale guard (config V2): a bootstrap line had no head (0); a rollout draft is drafted against
+            // the line's current head, so signing it after the head moved is refused rather than reverting.
+            p.setBasedOnVersion(bootstrap ? 0
+                    : line.stream().filter(RulePack::isActive).mapToInt(RulePack::getVersion).max().orElse(0));
             if (bootstrap) {
                 // Seed data ships pre-approved by both control functions.
                 p.setPolicySignedOffBy("seed.policy.officer");
@@ -720,6 +813,141 @@ public class RulePackSeeder implements CommandLineRunner {
             log.error("Could not seed shipped rule pack {} ({}/{}) — leaving it absent",
                     code, jurisdiction, type, e);
         }
+    }
+
+    /**
+     * Ships a pack as an UNSIGNED, INACTIVE DRAFT on every install — fresh or live — absent-only by code:
+     * version = the line's max + 1, drafted against the line's current active head (stale guard), authored
+     * by 'seed' (so any two eligible humans can sign it). A restart never activates it; only the governed
+     * dual sign-off does. Used for a corrected version of a shipped pack whose active row must keep
+     * behaving exactly as it does until the bank signs the correction.
+     */
+    private void draftPack(String code, String type, String jurisdiction, Map<String, Object> payload) {
+        try {
+            List<RulePack> line = rulePacks.findByJurisdictionAndTypeOrderByVersionDesc(jurisdiction, type);
+            if (line.stream().anyMatch(existing -> code.equals(existing.getCode()))) {
+                return;   // already delivered — leave it exactly as it is (signed, superseded or still a draft)
+            }
+            if (line.isEmpty()) {
+                log.warn("Not seeding draft {} ({}/{}): the line has no pack to correct", code, jurisdiction, type);
+                return;
+            }
+            RulePack p = new RulePack();
+            p.setCode(code);
+            p.setType(type);
+            p.setJurisdiction(jurisdiction);
+            p.setVersion(line.stream().mapToInt(RulePack::getVersion).max().orElse(0) + 1);
+            p.setEffectiveFrom(LocalDate.of(2026, 1, 1));
+            p.setActive(false);
+            p.setPayload(payload);
+            p.setCreatedBy("seed");
+            p.setBasedOnVersion(line.stream().filter(RulePack::isActive).mapToInt(RulePack::getVersion).max().orElse(0));
+            RulePack saved = rulePacks.save(p);
+            audit.engine("RULEPACK_SEEDED", "RulePack", String.valueOf(saved.getId()),
+                    "Seeded shipped pack %s (%s/%s) v%d as an UNSIGNED DRAFT (a corrected version; the active pack "
+                            .formatted(code, jurisdiction, type, saved.getVersion())
+                            + "is unchanged until two named humans sign this)",
+                    Map.of("code", code, "type", type, "jurisdiction", jurisdiction,
+                            "version", saved.getVersion(), "active", false,
+                            "basedOnVersion", saved.getBasedOnVersion(),
+                            "effectiveFrom", String.valueOf(saved.getEffectiveFrom()),
+                            "awaitingDualSignOff", true));
+        } catch (RuntimeException e) {
+            log.error("Could not seed shipped draft {} ({}/{}) — leaving it absent", code, jurisdiction, type, e);
+        }
+    }
+
+    /**
+     * The ASSESSMENT_METHOD pack (roadmap Theme B1-B3), validated by helix-common {@code AssessmentMethodSchema}.
+     * {@code illustrative: true}: every band, margin and cap here is a placeholder shaped like common Indian /
+     * GCC practice (Nayak 25% of turnover less a 5% margin; Tandon MPBF II with 25% of current assets as margin;
+     * packing credit on the pre-shipment cycle; LC on purchases over lead time + usance; DSCR >= 1.20) — NOT the
+     * bank's policy. Selection is first match wins: seasonal sectors on a cash budget, working capital up to the
+     * band on the turnover method and from the band up on MPBF II, then one rule per trade, non-fund and term
+     * product.
+     */
+    static Map<String, Object> assessmentMethods(String currency, double wcBand, double vendorCap) {
+        List<String> wc = List.of("CASH_CREDIT", "WORKING_CAPITAL", "OVERDRAFT", "REVOLVING_CREDIT");
+        String policy = "Illustrative assessment policy (" + currency + ") — replace with the bank's credit policy";
+        return map(
+                "illustrative", true,
+                "currency", currency,
+                "policyRef", policy,
+                "extraLines", List.of("INVENTORY", "BOOK_DEBTORS", "TRADE_CREDITORS"),
+                "absentMeansZero", List.of("SHORT_TERM_DEBT", "LONG_TERM_DEBT", "CURRENT_PORTION_LTD"),
+                "definitions", map(
+                        "TCA", "CURRENT_ASSETS",
+                        "OCL", "CURRENT_LIABILITIES - SHORT_TERM_DEBT",
+                        "NWC", "CURRENT_ASSETS - CURRENT_LIABILITIES",
+                        "TURNOVER", "REVENUE"),
+                "selection", List.of(
+                        map("id", "WC_SEASONAL", "facilityTypes", wc, "sectors", List.of("SUGAR", "TEA", "AGRI_PROCESSING"),
+                                "method", "CASH_BUDGET", "policyRef", "Illustrative M07-02: seasonal industries on a cash budget"),
+                        map("id", "WC_UP_TO_BAND", "facilityTypes", wc, "maxAmount", wcBand, "amountBasis", "FACILITY",
+                                "method", "TURNOVER", "policyRef", "Illustrative M07-01: fund-based WC below the band, turnover method"),
+                        map("id", "WC_FROM_BAND", "facilityTypes", wc, "minAmount", wcBand, "amountBasis", "FACILITY",
+                                "method", "MPBF_II", "policyRef", "Illustrative M07-02: fund-based WC from the band up, MPBF method II"),
+                        map("id", "PACKING_CREDIT", "facilityTypes", List.of("PACKING_CREDIT"),
+                                "method", "PACKING_CREDIT", "policyRef", "Illustrative trade policy: pre-shipment credit"),
+                        map("id", "BILL_DISCOUNTING", "facilityTypes", List.of("BILL_DISCOUNTING"),
+                                "method", "BILL_DISCOUNTING", "policyRef", "Illustrative trade policy: receivables discounting"),
+                        map("id", "VENDOR_DEALER", "facilityTypes", List.of("VENDOR_FINANCE", "DEALER_FINANCE"),
+                                "method", "VENDOR_DEALER", "policyRef", "Illustrative SCF policy: vendor / dealer programmes"),
+                        map("id", "LC", "facilityTypes", List.of("LETTER_OF_CREDIT", "LC"),
+                                "method", "LC", "policyRef", "Illustrative non-fund policy: LC on the purchase cycle"),
+                        map("id", "BG", "facilityTypes", List.of("BANK_GUARANTEE", "BG", "GUARANTEE"),
+                                "method", "BG", "policyRef", "Illustrative non-fund policy: BG on contract values"),
+                        map("id", "SBLC", "facilityTypes", List.of("STANDBY_LC", "SBLC"),
+                                "method", "SBLC", "policyRef", "Illustrative non-fund policy: SBLC on the backed obligation"),
+                        map("id", "TERM", "facilityTypes", List.of("TERM_LOAN", "PROJECT_LOAN", "PROJECT_FINANCE"),
+                                "method", "TERM_LOAN", "policyRef", "Illustrative term-lending policy: DSCR-based")),
+                "methods", map(
+                        "TURNOVER", map("turnoverBasis", "PROJECTION_Y1", "requirementOfTurnover", 0.25,
+                                "marginOfTurnover", 0.05, "deductActualNwc", true,
+                                "policyRef", "Illustrative: 25% of projected turnover, 5% borrower margin (Nayak)"),
+                        "MPBF_I", map("basis", "LATEST_ACTUAL", "marginOnWcg", 0.25, "capAtActualNwc", true,
+                                "policyRef", "Illustrative: MPBF method I, 25% of the working-capital gap as margin"),
+                        "MPBF_II", map("basis", "LATEST_ACTUAL", "marginOnCurrentAssets", 0.25, "capAtActualNwc", true,
+                                "policyRef", "Illustrative: MPBF method II, 25% of current assets as margin"),
+                        "CASH_BUDGET", map("margin", 0.0, "minimumPeriods", 4,
+                                "policyRef", "Illustrative: the peak cumulative deficit of a cash budget of 4+ periods"),
+                        "BANK_CASH_FLOW", map("variables", map("CYCLE_DAYS", 90),
+                                "steps", List.of(
+                                        map("key", "CASH_COSTS", "label", "Cash operating costs", "formula", "COGS + OPERATING_EXPENSES"),
+                                        map("key", "CYCLE_NEED", "label", "Operating-cycle need", "formula", "CASH_COSTS * CYCLE_DAYS / 365")),
+                                "limitFormula", "MAX(0, CYCLE_NEED - NWC)",
+                                "policyRef", "Illustrative bank-specific hook: operating-cycle cash need less NWC"),
+                        "PACKING_CREDIT", map("margin", 0.10, "maxCycleDays", 180,
+                                "policyRef", "Illustrative: export turnover over the pre-shipment cycle, 10% margin, capped by the order book"),
+                        "BILL_DISCOUNTING", map("margin", 0.10, "maxUsanceDays", 90,
+                                "policyRef", "Illustrative: credit sales over the receivable cycle (max 90 days), 10% margin"),
+                        "VENDOR_DEALER", map("margin", 0.0, "maxCreditDays", 90, "perCounterpartyCap", vendorCap,
+                                "programmeCapOfAnchorTurnover", 0.25,
+                                "policyRef", "Illustrative: per-counterparty offtake over the credit period, capped"),
+                        "LC", map("cashMargin", 0.15, "maxUsanceDays", 180,
+                                "policyRef", "Illustrative: purchases over lead time + usance, 15% cash margin"),
+                        "BG", map("bgPctByType", map("PERFORMANCE", 0.10, "FINANCIAL", 1.0, "ADVANCE_PAYMENT", 1.0, "BID", 0.02),
+                                "cashMarginByType", map("PERFORMANCE", 0.10, "FINANCIAL", 0.25, "ADVANCE_PAYMENT", 0.10, "BID", 0.0),
+                                "policyRef", "Illustrative: guarantee value by type of the contract value, cash margin by type"),
+                        "SBLC", map("interestCover", 0.10, "cashMargin", 0.10,
+                                "policyRef", "Illustrative: the backed obligation plus 10% interest cover"),
+                        "TERM_LOAN", map("cfadsFormula", "CFO", "existingDebtServiceFormula", "DEBT_SERVICE",
+                                "revenueLine", "REVENUE", "ebitdaLine", "EBITDA",
+                                "minDscr", 1.20, "minAverageDscr", 1.30, "interestDuringMoratorium", "SERVICED",
+                                "balloonDetectionMultiple", 1.5, "maxDebtShareOfProjectCost", 0.75,
+                                "maxMoratoriumAfterDccoMonths", 6, "maxDccoDeferralMonths", 24,
+                                "productCaps", map(
+                                        "TERM_LOAN", map("maxTenorMonths", 120, "maxMoratoriumMonths", 24,
+                                                "maxStepUp", 0.15, "maxBalloonShare", 0.25),
+                                        "PROJECT_LOAN", map("maxTenorMonths", 240, "maxMoratoriumMonths", 36,
+                                                "maxStepUp", 0.20, "maxBalloonShare", 0.30)),
+                                "stressScenarios", List.of(
+                                        map("code", "REVENUE_MINUS_10", "label", "Revenue -10%", "revenueShock", -0.10),
+                                        map("code", "MARGIN_MINUS_2PP", "label", "EBITDA margin -2 pp", "ebitdaMarginShock", -0.02),
+                                        map("code", "RATE_PLUS_100BP", "label", "Rate +100 bp", "rateShock", 0.01),
+                                        map("code", "COMBINED", "label", "Revenue -10%, rate +100 bp",
+                                                "revenueShock", -0.10, "rateShock", 0.01)),
+                                "policyRef", "Illustrative: min DSCR 1.20, average 1.30, caps per product")));
     }
 
     private static Map<String, Object> map(Object... kv) {

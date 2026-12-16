@@ -3,6 +3,7 @@ package com.helix.counterparty.service;
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.SourceSystem;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.counterparty.dto.AutoPopulateDtos.RawGstPayload;
 import com.helix.counterparty.dto.AutoPopulateDtos.RawNewsPayload;
 import com.helix.counterparty.dto.AutoPopulateDtos.RawRegistryPayload;
@@ -178,7 +179,8 @@ public class SourceFeedFetcher {
         } catch (Exception e) {
             log.warn("{} live fetch failed for {} ({})", f.source(), subjectId, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "%s live fetch failed for %s: %s".formatted(f.source(), subjectId, e.getMessage()));
+                    "%s live fetch failed for %s: %s".formatted(f.source(), subjectId,
+                            UpstreamErrors.reason(String.valueOf(f.source()), e)));
         }
     }
 

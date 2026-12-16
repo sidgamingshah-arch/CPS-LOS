@@ -1,0 +1,372 @@
+/* The case frame (case-frame.tsx; UI contract §1.1, §2.2, §12.1). Shell-owned; tokens only (§10.1).
+   It sits inside .content above the routed page and is never a page header (no .page-header, no h1).
+   Compact by design: at 1460 px with the cards closed the page's h1 starts within 380 px of the top. */
+
+.case-frame {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  margin: -14px 0 12px; padding: 8px 12px 4px;
+  border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-soft);
+}
+
+/* ---- the case head: the ONE deal context of a framed view ---- */
+.case-head { gap: 4px; }
+.case-head-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.case-head-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; min-width: 0; }
+.case-head-links { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-left: auto; font-size: 13px; }
+.case-head-line2 { display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--muted); min-width: 0; }
+.case-head-line2 > span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.case-switch { max-width: 460px; }
+.case-switched { color: var(--body); }
+
+/* ---- the three cards: one .case-facts wrapper inside a <details> ---- */
+.case-cards { min-width: 0; }
+.case-cards > summary {
+  cursor: pointer; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--muted); padding: 2px 0; list-style-position: inside;
+}
+.case-cards > .case-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 10px; padding: 4px 0 2px; align-items: stretch; }
+.case-card { min-width: 0; padding: 6px 10px; border: 1px solid var(--hairline-soft); border-radius: var(--r-sm); background: var(--canvas); }
+.case-card-k { font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+.case-card-v { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; min-width: 0; }
+.case-card-v .case-fact { white-space: normal; flex-wrap: wrap; }
+
+/* ---- the 5-stage bar ---- */
+.stage-bar {
+  display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; min-width: 0;
+  overflow-x: auto; scrollbar-width: thin;
+}
+.stage-bar > li { flex: 1 1 0; min-width: 132px; display: flex; }
+.stage-seg {
+  flex: 1; display: flex; align-items: center; gap: 7px; min-width: 0; padding: 3px 8px;
+  border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--canvas);
+  color: var(--ink); text-decoration: none; font-size: 11.5px; line-height: 1.2;
+}
+.stage-seg:hover { border-color: var(--ocean-6); text-decoration: none; }
+.stage-seg[aria-current="step"] { border-color: var(--ocean-8); box-shadow: inset 0 -2px 0 var(--ocean-8); background: var(--light-blue-soft); }
+.stage-seg-n {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: 50%; font-size: 11px; font-weight: 700;
+  background: var(--neutral-soft); color: var(--body);
+}
+.stage-seg.tone-ok .stage-seg-n { background: var(--ok-soft); color: var(--ok); }
+.stage-seg.tone-info .stage-seg-n { background: var(--info-soft); color: var(--ocean-7); }
+.stage-seg.tone-bad .stage-seg-n { background: var(--bad-soft); color: var(--bad); }
+.stage-seg.tone-warn .stage-seg-n { background: var(--warn-soft); color: var(--warn); }
+.stage-seg-text { display: flex; flex-direction: column; min-width: 0; }
+.stage-seg-label { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-seg-status { font-size: 10px; letter-spacing: .03em; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-seg.tone-bad .stage-seg-status { color: var(--bad); }
+.stage-seg.tone-ok .stage-seg-status { color: var(--ok); }
+
+/* ---- the next-action strip ---- */
+.nba-strip {
+  display: flex; align-items: center; gap: 4px 10px; min-width: 0; flex-wrap: wrap;
+  padding: 3px 10px; border-radius: var(--r-sm); background: var(--canvas); border: 1px solid var(--hairline-soft);
+  font-size: 13px;
+}
+.nba-k { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ocean-8); flex: 0 0 auto; }
+.nba-text { flex: 1 1 280px; min-width: 0; color: var(--ink); }
+.nba-blocked { color: var(--bad); font-weight: 600; }
+.nba-control { flex: 0 0 auto; margin-left: auto; }
+a.navlink.navlink-action {
+  background: var(--ocean-8); color: var(--on-primary); border: 1px solid var(--ocean-8);
+  border-radius: var(--r-pill); padding: 4px 12px; font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: var(--ocean-active); color: var(--on-primary); text-decoration: none; }
+/* The ghost "View on <screen>" link (NavLink kind="button") in the frame's Next action (.nba-card was the retired hub's). */
+.nba-control a.navlink.navlink-btn:not(.navlink-action), .nba-card a.navlink.navlink-btn:not(.navlink-action) {
+  border: 1px solid var(--hairline); border-radius: var(--r-pill); padding: 4px 12px; font-size: 12px; font-weight: 600; background: var(--canvas);
+}
+/* Prose facts (the Next-action card, the readiness rows): left-aligned body text, not right-aligned figures. */
+.case-kv .kv .v { font-family: var(--font-sans); text-align: left; }
+.case-kv .kv { grid-template-columns: minmax(90px, auto) 1fr; }
+
+/* ---- stage tabs (P inline, S under More, Deal Workspace last) ---- */
+.stage-tabs {
+  display: flex; align-items: stretch; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: thin;
+  border-top: 1px solid var(--hairline-soft); padding-top: 4px;
+}
+.stage-tab {
+  display: inline-flex; align-items: center; white-space: nowrap; padding: 3px 10px; border-radius: var(--r-sm);
+  color: var(--body); font-size: 13px; font-weight: 500; text-decoration: none; border-bottom: 2px solid transparent;
+}
+.stage-tab:hover { background: var(--canvas); color: var(--ink); text-decoration: none; }
+.stage-tab.current { color: var(--ocean-8); font-weight: 600; border-bottom-color: var(--ocean-8); background: var(--canvas); }
+.stage-more { position: relative; }
+.stage-more > summary {
+  display: inline-flex; align-items: center; height: 100%; cursor: pointer; white-space: nowrap; padding: 3px 10px;
+  border-radius: var(--r-sm); color: var(--body); font-size: 13px; font-weight: 500;
+}
+.stage-more.current > summary { color: var(--ocean-8); font-weight: 600; }
+.stage-more-menu {
+  position: absolute; z-index: 30; top: 100%; left: 0; min-width: 200px; max-width: min(320px, 86vw);
+  display: flex; flex-direction: column; padding: 4px; background: var(--canvas);
+  border: 1px solid var(--hairline); border-radius: var(--r-sm); box-shadow: var(--shadow-hover);
+}
+.stage-more-item { white-space: normal; }
+
+/* ---- the sidebar's Case section and the mode toggle (App.tsx) ---- */
+.nav-case { margin-bottom: 6px; }
+.nav-case-title { color: var(--on-dark-soft); padding: 12px 10px 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
+.nav-case-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; position: relative;
+  padding: 0 28px 6px 12px; font-size: 12px; color: var(--on-dark);
+}
+.nav-case-none .nav-case-head { color: var(--on-dark-soft); }
+.nav-case-name { flex: 1 1 100%; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-case-ref { font-size: 11px; color: var(--on-dark-soft); }
+.nav-case-close {
+  position: absolute; top: -2px; right: 6px; width: 20px; height: 20px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--on-dark-soft); font-size: 15px; line-height: 20px; cursor: pointer;
+}
+.nav-case-close:hover, .nav-case-close:focus-visible { background: var(--surface-dark-2); color: var(--on-dark); }
+.nav-case-sub { padding: 4px 12px 2px; font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--on-dark-soft); }
+.nav .nav-recent .nav-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-case-find { display: block; padding: 6px 12px 2px; font-size: 12px; color: var(--ocean-4); }
+.nav-case-find:hover { color: #fff; text-decoration: none; }
+.nav-case-cp { color: var(--on-dark-soft); }
+
+/* ---- the sidebar's quick access and + New deal (docs/NAV-REDESIGN.md §2.1) ---- */
+.nav-cta { padding: 4px 0 8px; }
+.nav-new-deal {
+  display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; padding: 8px 10px;
+  border: 1px solid var(--ocean-6, #3b8ea5); border-radius: var(--r-sm); background: transparent; color: #fff;
+  font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.nav-new-deal:hover, .nav-new-deal:focus-visible { background: var(--ocean-8); }
+.nav-new-deal-plus { font-size: 15px; line-height: 1; }
+.nav-quick { margin: 2px 0 4px; }
+.nav-quick-title { color: var(--on-dark-soft); padding: 10px 10px 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
+.nav .nav-stage { gap: 8px; }
+.nav-stage-n {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+  border-radius: 50%; font-size: 10.5px; font-weight: 700; background: var(--surface-dark-2); color: var(--on-dark-soft);
+}
+.nav .nav-stage .nav-label { flex: 1 1 auto; }
+.stage-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--on-dark-soft); opacity: .55; }
+.stage-dot.tone-ok { background: var(--up); opacity: 1; }
+.stage-dot.tone-info { background: var(--ocean-4); opacity: 1; }
+.stage-dot.tone-bad { background: var(--down); opacity: 1; }
+.stage-dot.tone-warn { background: var(--accent-yellow); opacity: 1; }
+.nav-all-modules { margin-top: 4px; }
+.nav-all-modules-tree.collapsed { display: none; }
+@media (min-width: 981px) {
+  /* in rail mode the All-modules tree shows as glyphs, like today's rail */
+  .app.rail-collapsed .nav-all-modules-tree.collapsed { display: block; }
+  .app.rail-collapsed .nav-all-modules { display: none; }
+}
+.nav-mode {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 16px;
+  border-top: 1px solid var(--surface-dark-2); font-size: 11px; color: var(--on-dark-soft);
+}
+.nav-mode-label { width: 100%; font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+.nav-mode button.btn.subtle { background: var(--surface-dark-2); color: var(--on-dark-soft); }
+.nav-mode button.btn.subtle[aria-pressed="true"] { background: var(--ocean-8); color: var(--on-dark); }
+.nav-mode .nav-mode-reset { width: 100%; }
+.nav-mode .nav-mode-reset button.btn.subtle { background: transparent; color: var(--on-dark-soft); padding-left: 0; }
+
+/* rail-collapsed: stage items show their number; the mode toggle shows C / M */
+@media (min-width: 981px) {
+  .app.rail-collapsed .nav-case-title, .app.rail-collapsed .nav-case-head, .app.rail-collapsed .nav-stage-n,
+  .app.rail-collapsed .nav-stage .stage-dot, .app.rail-collapsed .nav-quick-title, .app.rail-collapsed .nav-case-sub,
+  .app.rail-collapsed .nav-case-find, .app.rail-collapsed .nav-new-deal .nav-label { display: none; }
+  .app.rail-collapsed .nav-new-deal { padding: 8px 0; }
+  .app.rail-collapsed .nav-mode { padding: 8px 6px; justify-content: center; }
+  .app.rail-collapsed .nav-mode-label, .app.rail-collapsed .nav-mode .nav-mode-reset, .app.rail-collapsed .nav-mode-long { display: none; }
+}
+.nav-mode-short { display: none; }
+@media (min-width: 981px) {
+  .app.rail-collapsed .nav-mode-short { display: inline; }
+}
+
+/* ---- touch widths: every frame control is a ≥ 40 px tap target (§14, sweep P6) ---- */
+@media (max-width: 980px) {
+  .stage-seg, .stage-tab, .stage-more > summary { min-height: 40px; }
+  a.navlink-action { min-height: 40px; display: inline-flex; align-items: center; }
+  .case-head-links a.navlink { display: inline-flex; align-items: center; min-height: 40px; }
+  .case-cards > summary { min-height: 32px; display: flex; align-items: center; }
+}
+
+/* ---- phone (≤ 640 px): the strip is one line, the bar and the tabs scroll with an edge cue ---- */
+@media (max-width: 640px) {
+  .case-frame { margin: -4px 0 14px; padding: 8px 10px 4px; }
+  .case-head-links { margin-left: 0; }
+  .case-switch { max-width: none; }
+  .stage-bar > li { min-width: 118px; }
+  .stage-bar, .stage-tabs { mask-image: linear-gradient(to right, #000 88%, transparent); -webkit-mask-image: linear-gradient(to right, #000 88%, transparent); }
+  .nba-strip { flex-wrap: nowrap; }
+  .nba-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 0; }
+  .nba-k { display: none; }
+  .stage-more-menu { position: fixed; left: 12px; right: 12px; top: auto; max-width: none; }
+}
+
+/* A stage status can be long ("ATTENTION · 2 COVENANT TESTS BREACHED / OVERDUE · 1 OPEN COLLECTIONS CASE"):
+   in the stage summary and the Case section its chip wraps instead of widening a phone page (§14). */
+[data-stage-status] .badge.status-chip, [data-stage-summary] .badge.status-chip,
+.readiness-row .badge.status-chip { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+
+/* ---- the retired stage hub body (pages/StageHub.tsx, removed 2026-12-09): no screen renders .hub-grid now ---- */
+.hub-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.hub-main, .hub-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+@media (min-width: 1280px) {
+  .hub-grid { grid-template-columns: minmax(0, 1.6fr) minmax(300px, 1fr); }
+  .hub-grid > .hub-side { order: 2; }
+  .hub-grid > .hub-main { order: 1; }
+}
+.hub-screens { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; min-width: 0; }
+.hub-screen { min-width: 0; }
+.hub-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.nba-card-head { font-size: 14px; color: var(--ink); }
+.readiness { display: flex; flex-direction: column; gap: 6px; }
+.readiness-row { border: 1px solid var(--hairline-soft); border-radius: var(--r-sm); background: var(--canvas); min-width: 0; }
+.readiness-row > details > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; padding: 8px 10px;
+  font-weight: 600; color: var(--ink); list-style: none;
+}
+.readiness-row > details > summary::-webkit-details-marker { display: none; }
+.readiness-row > details > div { padding: 0 10px 10px; }
+.readiness-label { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 980px) {
+  .readiness-row > details > summary { min-height: 40px; }
+}
+
+/* A clean hub: the main column carries the stage, the side column only the compact readiness checklist. */
+@media (min-width: 1100px) {
+  .hub-grid.hub-clean { grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr); }
+}
+.hub-clean .readiness-row summary { padding-top: 6px; padding-bottom: 6px; }
+
+/* ============================================================================================================
+   The case band (rail-shell layout, docs/NAV-REDESIGN.md §2.5): a full-width white band under the top bar holding
+   the borrower, the one status, one line of facts and the five-stage stepper; the next action follows as one callout
+   on the page; the stage's screens sit as tabs on the page's own title row (PageHeader .ph-tabs).
+   ============================================================================================================ */
+.rail-shell .case-frame { margin: -24px 0 20px; padding: 0; border: 0; border-radius: 0; background: transparent; gap: 16px; }
+/* The band's white runs edge to edge as a layer BEHIND it (never a clip: the Switch-deal list and the facts' popovers
+   drop out of the band); .main's overflow-x: clip stops the layer at the page's edges. */
+.rail-shell .case-band { position: relative; z-index: 0; padding: 18px 0 0; }
+.rail-shell .case-band::before { content: ""; position: absolute; z-index: -1; top: 0; bottom: 0; left: -100vmax; right: -100vmax;
+  background: var(--canvas); border-bottom: 1px solid var(--hairline); }
+.rail-shell .case-frame .case-head { gap: 6px; }
+.rail-shell .case-frame .case-head-row { gap: 6px 12px; }
+.rail-shell .case-frame .case-head-title { font-size: 21px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+.rail-shell .case-frame .case-head-links { gap: 8px; }
+/* the facts line IS the Case facts fold's summary: a click on it opens the case's other facts */
+.rail-shell .case-frame .case-cards > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 18px; padding: 0;
+  list-style: none; font-size: 13px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--muted); }
+.rail-shell .case-frame .case-cards > summary::-webkit-details-marker { display: none; }
+.case-facts-line { display: contents; }
+.case-facts-line-wrap { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--muted); }
+.case-facts-line b { color: var(--ink); font-weight: 500; }
+.case-facts-line .ref { font-size: 12.5px; color: var(--muted); background: none; padding: 0; }
+.case-facts-toggle { color: var(--ocean-8); font-weight: 500; }
+.case-facts-toggle::after { content: " ▸"; }
+.case-cards[open] .case-facts-toggle::after { content: " ▾"; }
+.rail-shell .case-frame .case-cards[open] > summary { margin-bottom: 10px; }
+.rail-shell .case-frame .case-cards > .case-head-line2 { margin-bottom: 8px; }
+.rail-shell .case-frame .case-cards > .case-facts { padding-bottom: 6px; }
+
+/* the stepper */
+.rail-shell .case-frame .stage-bar { gap: 0; margin-top: 10px; }
+.rail-shell .case-frame .stage-bar > li { min-width: 150px; }
+.rail-shell .case-frame .stage-seg { gap: 10px; padding: 12px 4px 13px; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: transparent; box-shadow: none; font-size: 13px; }
+.rail-shell .case-frame .stage-seg:hover { border-bottom-color: var(--hairline); }
+.rail-shell .case-frame .stage-seg[aria-current="step"] { background: transparent; box-shadow: none; border-bottom-color: var(--ocean-8); }
+.rail-shell .case-frame .stage-seg-n { width: 26px; height: 26px; font-size: 12px; font-weight: 600; }
+.rail-shell .case-frame .stage-seg.tone-info .stage-seg-n { background: var(--light-blue-soft); color: var(--ocean-8); box-shadow: inset 0 0 0 1.5px var(--ocean-6); }
+.rail-shell .case-frame .stage-seg-label { font-weight: 500; color: var(--ink); }
+.rail-shell .case-frame .stage-seg[aria-current="step"] .stage-seg-label { color: var(--ocean-8); font-weight: 600; }
+.rail-shell .case-frame .stage-seg-status { font-size: 11.5px; letter-spacing: 0; color: var(--muted); }
+.rail-shell .case-frame .stage-seg.tone-ok .stage-seg-status { color: var(--muted); }
+
+/* the next action, as one callout */
+.rail-shell .case-frame .nba-strip { gap: 14px; padding: 12px 16px; border: 1px solid var(--hairline); border-left: 3px solid var(--ocean-6);
+  border-radius: var(--r-md); background: var(--canvas); font-size: 14px; flex-wrap: wrap; }
+.nba-ic { width: 34px; height: 34px; border-radius: 9px; background: var(--light-blue-soft); color: var(--ocean-8); flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center; }
+.nba-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 300px; }
+.rail-shell .case-frame .nba-k { font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--muted); }
+.rail-shell .case-frame .nba-text { color: var(--ink); }
+.rail-shell .case-frame .nba-text b { font-weight: 500; }
+.nba-stance { color: var(--muted); }
+.rail-shell .case-frame .nba-control { display: flex; align-items: center; gap: 16px; margin-left: auto; }
+.nba-more { position: relative; }
+.nba-more > summary { cursor: pointer; list-style: none; color: var(--ocean-8); font-size: 13px; white-space: nowrap; }
+.nba-more > summary::-webkit-details-marker { display: none; }
+.nba-more-list { position: absolute; right: 0; top: calc(100% + 10px); z-index: 30; width: 360px; max-width: 86vw; margin: 0;
+  padding: 10px 14px 10px 30px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; background: var(--canvas);
+  border: 1px solid var(--hairline); border-radius: var(--r-md); box-shadow: var(--shadow-hover); }
+
+/* the stage's screens on the page's title row */
+.ph-tabs { margin-left: auto; min-width: 0; max-width: 100%; }
+.ph-tabs .stage-tabs { border-top: 0; padding: 3px; gap: 2px; background: var(--surface-strong); border-radius: 10px; overflow: visible; flex-wrap: wrap; }
+.ph-tabs .stage-tab { padding: 6px 13px; border: 0; border-radius: 8px; color: var(--body); font-size: 13px; font-weight: 500; }
+.ph-tabs .stage-tab:hover { background: rgba(255,255,255,.6); }
+.ph-tabs .stage-tab.current { background: var(--canvas); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(4,46,57,.08); }
+.ph-tabs .stage-more > summary { padding: 6px 13px; border-radius: 8px; list-style: none; }
+.ph-tabs .stage-more > summary::-webkit-details-marker { display: none; }
+.ph-tabs .stage-more > summary::after { content: " ▾"; font-size: 10px; }
+.ph-tabs .stage-more.current > summary { background: var(--canvas); color: var(--ink); }
+.ph-tabs .stage-more-menu { left: auto; right: 0; top: calc(100% + 6px); }
+.nba-body .nba-text { flex: 0 0 auto; }
+.nba-body .nba-text { white-space: normal; overflow: visible; text-overflow: clip; }
+
+/* ============================================================================================================
+   Stages made of workbenches (docs/WORKBENCH-IA-PLAN.md W2): the case-wide links in the band, the stage's tabs grouped
+   by workbench on the page's title row, and the stage summary strip (pages/hub-strip.tsx) that replaced the hubs.
+   ============================================================================================================ */
+
+/* the case-wide screens (Deal file, Workflow & SLA, Notings): links beside the band's other controls */
+.case-wide { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 4px; }
+.case-wide-link { display: inline-flex; align-items: center; padding: 3px 10px; border: 1px solid var(--hairline);
+  border-radius: var(--r-pill); color: var(--body); font-size: 12.5px; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.case-wide-link:hover { border-color: var(--ocean-6); color: var(--ink); text-decoration: none; }
+.case-wide-link.current { border-color: var(--ocean-8); color: var(--ocean-8); font-weight: 600; background: var(--light-blue-soft); }
+
+/* a stage segment / screens-panel stage with no screen in the reader's scope: status only, not a link */
+.stage-seg.stage-seg-static, .nav-stage.nav-stage-static { cursor: default; }
+.rail-shell .case-frame .stage-seg.stage-seg-static:hover { border-bottom-color: transparent; }
+
+/* the stage's tabs, one group per workbench (with two, each opens with the workbench's name) */
+.stage-tab-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px; min-width: 0; }
+.stage-tabs-grouped .stage-tab-group + .stage-tab-group { margin-left: 6px; padding-left: 8px; border-left: 1px solid var(--hairline); }
+.stage-tab-group-label { padding: 0 6px 0 8px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--muted); white-space: nowrap; }
+.ph-tabs .stage-tabs-grouped { gap: 4px; }
+
+/* the stage summary strip: one line collapsed; the tiles and the full record beneath it when expanded */
+.stage-strip { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.stage-strip-loading { min-height: 44px; border: 1px dashed var(--hairline); border-radius: var(--r-md); background: var(--canvas); }
+.stage-strip .hub-strip { align-items: center; }
+.stage-strip .hub-strip-cell { padding: 8px 14px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.stage-strip .hub-strip-k { margin: 0; flex: 0 0 auto; }
+/* the readiness ticks side by side on the strip's one line (.readiness stacks them elsewhere) */
+.stage-strip .readiness.readiness-inline { flex-direction: row; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
+.stage-strip .readiness-inline .readiness-row > details > summary { padding: 0; font-size: 13px; }
+.stage-strip .hub-strip-toggled > .hub-strip-cell { flex-wrap: nowrap; }
+.stage-strip .hub-strip .hub-plain { flex: 1 1 200px; min-width: 0; font-size: 13px; }
+.stage-strip .hub-strip-control { justify-content: flex-end; align-items: center; }
+.stage-strip-toggle { cursor: pointer; white-space: nowrap; padding: 4px 12px; border: 1px solid var(--hairline); border-radius: var(--r-pill);
+  background: var(--canvas); color: var(--ocean-8); font-size: 12px; font-weight: 600; }
+.stage-strip-toggle::after { content: " ▾"; font-size: 10px; }
+.stage-strip-toggle[aria-expanded="true"]::after { content: " ▴"; }
+.stage-strip-toggle:hover, .stage-strip-toggle:focus-visible { border-color: var(--ocean-6); }
+.stage-strip .notice { margin: 0; }
+/* the strip's status | readiness | toggle line (pages/hub-layout.tsx, the strip variant) */
+/* the readiness takes the width its ticks need (one row when it fits), the status the rest */
+.stage-strip .hub-strip.hub-strip-toggled { grid-template-columns: minmax(300px, 1fr) minmax(0, max-content) auto; }
+.stage-strip .hub-strip.hub-strip-one.hub-strip-toggled { grid-template-columns: minmax(0, 1fr) auto; }
+.stage-strip .hub-strip-toggled > .hub-strip-control { border-left: 0; }
+@media (max-width: 980px) {
+  .stage-strip-toggle, .case-wide-link { min-height: 40px; }
+}
+@media (max-width: 900px) {
+  .stage-strip .hub-strip.hub-strip-toggled, .stage-strip .hub-strip.hub-strip-one.hub-strip-toggled { grid-template-columns: minmax(0, 1fr); }
+}
+/* phone: each cell's key above its value, the readiness ticks two to a row across the whole width */
+@media (max-width: 640px) {
+  .stage-strip .hub-strip-toggled > .hub-strip-cell { flex-wrap: wrap; padding: 6px 12px; }
+  .stage-strip .readiness.readiness-inline { flex: 1 1 100%; gap: 0 14px; }
+  .stage-strip .hub-strip-control { justify-content: flex-start; }
+}

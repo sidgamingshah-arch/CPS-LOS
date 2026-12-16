@@ -20,4 +20,13 @@ public final class DocGenDtos {
 
     public record ConfirmRequest(String comment) {
     }
+
+    /**
+     * Withdrawal of a generated document. The {@code reason} is MANDATORY once the document is
+     * confirm-locked (CONFIRMED / ISSUED) — see
+     * {@link com.helix.decision.service.DocGenService#withdraw} — and optional on a DRAFT, which
+     * has no human sign-off to unwind.
+     */
+    public record WithdrawRequest(String reason) {
+    }
 }

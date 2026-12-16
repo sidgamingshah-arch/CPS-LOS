@@ -1,0 +1,440 @@
+[
+  {
+    "sector_code": "energy",
+    "sector_name": "Oil, Gas and Petrochemicals",
+    "industry_code": "upstream_og",
+    "industry_name": "Upstream Oil and Gas"
+  },
+  {
+    "sector_code": "energy",
+    "sector_name": "Oil, Gas and Petrochemicals",
+    "industry_code": "oilfield_services",
+    "industry_name": "Oilfield Services"
+  },
+  {
+    "sector_code": "energy",
+    "sector_name": "Oil, Gas and Petrochemicals",
+    "industry_code": "refining",
+    "industry_name": "Refining"
+  },
+  {
+    "sector_code": "energy",
+    "sector_name": "Oil, Gas and Petrochemicals",
+    "industry_code": "petrochemicals",
+    "industry_name": "Petrochemicals"
+  },
+  {
+    "sector_code": "energy",
+    "sector_name": "Oil, Gas and Petrochemicals",
+    "industry_code": "gas_distribution",
+    "industry_name": "Gas Distribution"
+  },
+  {
+    "sector_code": "utilities",
+    "sector_name": "Power and Utilities",
+    "industry_code": "power_generation",
+    "industry_name": "Power Generation (IPP)"
+  },
+  {
+    "sector_code": "utilities",
+    "sector_name": "Power and Utilities",
+    "industry_code": "water_desalination",
+    "industry_name": "Water and Desalination"
+  },
+  {
+    "sector_code": "utilities",
+    "sector_name": "Power and Utilities",
+    "industry_code": "renewables",
+    "industry_name": "Renewables"
+  },
+  {
+    "sector_code": "utilities",
+    "sector_name": "Power and Utilities",
+    "industry_code": "waste_management",
+    "industry_name": "Waste Management"
+  },
+  {
+    "sector_code": "metals_mining",
+    "sector_name": "Metals and Mining",
+    "industry_code": "steel",
+    "industry_name": "Steel and Metals"
+  },
+  {
+    "sector_code": "metals_mining",
+    "sector_name": "Metals and Mining",
+    "industry_code": "aluminium",
+    "industry_name": "Aluminium"
+  },
+  {
+    "sector_code": "metals_mining",
+    "sector_name": "Metals and Mining",
+    "industry_code": "cement",
+    "industry_name": "Cement"
+  },
+  {
+    "sector_code": "metals_mining",
+    "sector_name": "Metals and Mining",
+    "industry_code": "mining",
+    "industry_name": "Mining and Quarrying"
+  },
+  {
+    "sector_code": "manufacturing",
+    "sector_name": "Manufacturing",
+    "industry_code": "auto_components",
+    "industry_name": "Auto Components"
+  },
+  {
+    "sector_code": "manufacturing",
+    "sector_name": "Manufacturing",
+    "industry_code": "building_materials",
+    "industry_name": "Building Materials"
+  },
+  {
+    "sector_code": "manufacturing",
+    "sector_name": "Manufacturing",
+    "industry_code": "packaging",
+    "industry_name": "Packaging"
+  },
+  {
+    "sector_code": "manufacturing",
+    "sector_name": "Manufacturing",
+    "industry_code": "chemicals",
+    "industry_name": "Specialty Chemicals"
+  },
+  {
+    "sector_code": "manufacturing",
+    "sector_name": "Manufacturing",
+    "industry_code": "pharma_mfg",
+    "industry_name": "Pharmaceutical Manufacturing"
+  },
+  {
+    "sector_code": "manufacturing",
+    "sector_name": "Manufacturing",
+    "industry_code": "fmcg_mfg",
+    "industry_name": "FMCG Manufacturing"
+  },
+  {
+    "sector_code": "manufacturing",
+    "sector_name": "Manufacturing",
+    "industry_code": "textiles",
+    "industry_name": "Textiles and Apparel"
+  },
+  {
+    "sector_code": "construction",
+    "sector_name": "Construction and Contracting",
+    "industry_code": "civil_contracting",
+    "industry_name": "Civil Contracting"
+  },
+  {
+    "sector_code": "construction",
+    "sector_name": "Construction and Contracting",
+    "industry_code": "mep_contracting",
+    "industry_name": "MEP Contracting"
+  },
+  {
+    "sector_code": "construction",
+    "sector_name": "Construction and Contracting",
+    "industry_code": "infra_epc",
+    "industry_name": "Infrastructure EPC"
+  },
+  {
+    "sector_code": "real_estate",
+    "sector_name": "Real Estate",
+    "industry_code": "re_development",
+    "industry_name": "Real Estate Development"
+  },
+  {
+    "sector_code": "real_estate",
+    "sector_name": "Real Estate",
+    "industry_code": "re_investment",
+    "industry_name": "Real Estate Investment"
+  },
+  {
+    "sector_code": "real_estate",
+    "sector_name": "Real Estate",
+    "industry_code": "facilities_mgmt",
+    "industry_name": "Facilities Management"
+  },
+  {
+    "sector_code": "real_estate",
+    "sector_name": "Real Estate",
+    "industry_code": "reit",
+    "industry_name": "REIT / Listed Property"
+  },
+  {
+    "sector_code": "transport_logistics",
+    "sector_name": "Transport and Logistics",
+    "industry_code": "aviation",
+    "industry_name": "Aviation"
+  },
+  {
+    "sector_code": "transport_logistics",
+    "sector_name": "Transport and Logistics",
+    "industry_code": "shipping",
+    "industry_name": "Shipping and Ports"
+  },
+  {
+    "sector_code": "transport_logistics",
+    "sector_name": "Transport and Logistics",
+    "industry_code": "road_transport",
+    "industry_name": "Road Transport"
+  },
+  {
+    "sector_code": "transport_logistics",
+    "sector_name": "Transport and Logistics",
+    "industry_code": "logistics_3pl",
+    "industry_name": "Logistics and 3PL"
+  },
+  {
+    "sector_code": "transport_logistics",
+    "sector_name": "Transport and Logistics",
+    "industry_code": "rail",
+    "industry_name": "Rail"
+  },
+  {
+    "sector_code": "trading",
+    "sector_name": "Trading and Distribution",
+    "industry_code": "general_trading",
+    "industry_name": "General Trading"
+  },
+  {
+    "sector_code": "trading",
+    "sector_name": "Trading and Distribution",
+    "industry_code": "commodity_trading",
+    "industry_name": "Commodity Trading"
+  },
+  {
+    "sector_code": "trading",
+    "sector_name": "Trading and Distribution",
+    "industry_code": "auto_dealership",
+    "industry_name": "Automotive Dealership"
+  },
+  {
+    "sector_code": "trading",
+    "sector_name": "Trading and Distribution",
+    "industry_code": "electronics_dist",
+    "industry_name": "Electronics Distribution"
+  },
+  {
+    "sector_code": "retail_consumer",
+    "sector_name": "Retail and Consumer",
+    "industry_code": "food_retail",
+    "industry_name": "Food Retail"
+  },
+  {
+    "sector_code": "retail_consumer",
+    "sector_name": "Retail and Consumer",
+    "industry_code": "non_food_retail",
+    "industry_name": "Non-food Retail"
+  },
+  {
+    "sector_code": "retail_consumer",
+    "sector_name": "Retail and Consumer",
+    "industry_code": "luxury_retail",
+    "industry_name": "Luxury Retail"
+  },
+  {
+    "sector_code": "retail_consumer",
+    "sector_name": "Retail and Consumer",
+    "industry_code": "ecommerce",
+    "industry_name": "E-commerce"
+  },
+  {
+    "sector_code": "food_agri",
+    "sector_name": "Food and Agriculture",
+    "industry_code": "food_processing",
+    "industry_name": "Food Processing"
+  },
+  {
+    "sector_code": "food_agri",
+    "sector_name": "Food and Agriculture",
+    "industry_code": "agri_commodities",
+    "industry_name": "Agri Commodities"
+  },
+  {
+    "sector_code": "food_agri",
+    "sector_name": "Food and Agriculture",
+    "industry_code": "dairy_poultry",
+    "industry_name": "Dairy and Poultry"
+  },
+  {
+    "sector_code": "food_agri",
+    "sector_name": "Food and Agriculture",
+    "industry_code": "fisheries",
+    "industry_name": "Fisheries"
+  },
+  {
+    "sector_code": "health_education",
+    "sector_name": "Healthcare and Education",
+    "industry_code": "hospitals",
+    "industry_name": "Hospitals and Clinics"
+  },
+  {
+    "sector_code": "health_education",
+    "sector_name": "Healthcare and Education",
+    "industry_code": "diagnostics",
+    "industry_name": "Diagnostics and Laboratories"
+  },
+  {
+    "sector_code": "health_education",
+    "sector_name": "Healthcare and Education",
+    "industry_code": "pharmacy_retail",
+    "industry_name": "Pharmacy Retail"
+  },
+  {
+    "sector_code": "health_education",
+    "sector_name": "Healthcare and Education",
+    "industry_code": "schools",
+    "industry_name": "Schools (K-12)"
+  },
+  {
+    "sector_code": "health_education",
+    "sector_name": "Healthcare and Education",
+    "industry_code": "higher_education",
+    "industry_name": "Higher Education"
+  },
+  {
+    "sector_code": "hospitality",
+    "sector_name": "Hospitality and Leisure",
+    "industry_code": "hotels",
+    "industry_name": "Hotels and Resorts"
+  },
+  {
+    "sector_code": "hospitality",
+    "sector_name": "Hospitality and Leisure",
+    "industry_code": "restaurants",
+    "industry_name": "Restaurants and Catering"
+  },
+  {
+    "sector_code": "hospitality",
+    "sector_name": "Hospitality and Leisure",
+    "industry_code": "travel_tourism",
+    "industry_name": "Travel and Tourism"
+  },
+  {
+    "sector_code": "hospitality",
+    "sector_name": "Hospitality and Leisure",
+    "industry_code": "entertainment",
+    "industry_name": "Entertainment and Events"
+  },
+  {
+    "sector_code": "tmt",
+    "sector_name": "Technology, Media and Telecom",
+    "industry_code": "it_services",
+    "industry_name": "IT Services"
+  },
+  {
+    "sector_code": "tmt",
+    "sector_name": "Technology, Media and Telecom",
+    "industry_code": "software_saas",
+    "industry_name": "Software and SaaS"
+  },
+  {
+    "sector_code": "tmt",
+    "sector_name": "Technology, Media and Telecom",
+    "industry_code": "telecom",
+    "industry_name": "Telecommunications"
+  },
+  {
+    "sector_code": "tmt",
+    "sector_name": "Technology, Media and Telecom",
+    "industry_code": "data_centres",
+    "industry_name": "Data Centres"
+  },
+  {
+    "sector_code": "tmt",
+    "sector_name": "Technology, Media and Telecom",
+    "industry_code": "media",
+    "industry_name": "Media and Advertising"
+  },
+  {
+    "sector_code": "fi",
+    "sector_name": "Financial Institutions",
+    "industry_code": "banks",
+    "industry_name": "Banks"
+  },
+  {
+    "sector_code": "fi",
+    "sector_name": "Financial Institutions",
+    "industry_code": "nbfi",
+    "industry_name": "Non-bank Financial Institutions"
+  },
+  {
+    "sector_code": "fi",
+    "sector_name": "Financial Institutions",
+    "industry_code": "insurance",
+    "industry_name": "Insurance and Reinsurance"
+  },
+  {
+    "sector_code": "fi",
+    "sector_name": "Financial Institutions",
+    "industry_code": "asset_management",
+    "industry_name": "Asset Management"
+  },
+  {
+    "sector_code": "fi",
+    "sector_name": "Financial Institutions",
+    "industry_code": "exchange_houses",
+    "industry_name": "Exchange Houses"
+  },
+  {
+    "sector_code": "public_sector",
+    "sector_name": "Government and Public Sector",
+    "industry_code": "sovereign",
+    "industry_name": "Sovereign and Central Government"
+  },
+  {
+    "sector_code": "public_sector",
+    "sector_name": "Government and Public Sector",
+    "industry_code": "gre",
+    "industry_name": "Government-related Entity"
+  },
+  {
+    "sector_code": "public_sector",
+    "sector_name": "Government and Public Sector",
+    "industry_code": "swf",
+    "industry_name": "Sovereign Wealth Fund"
+  },
+  {
+    "sector_code": "public_sector",
+    "sector_name": "Government and Public Sector",
+    "industry_code": "municipality",
+    "industry_name": "Municipality"
+  },
+  {
+    "sector_code": "services",
+    "sector_name": "Professional and Business Services",
+    "industry_code": "professional_services",
+    "industry_name": "Professional Services"
+  },
+  {
+    "sector_code": "services",
+    "sector_name": "Professional and Business Services",
+    "industry_code": "manpower",
+    "industry_name": "Manpower and Staffing"
+  },
+  {
+    "sector_code": "services",
+    "sector_name": "Professional and Business Services",
+    "industry_code": "security_services",
+    "industry_name": "Security Services"
+  },
+  {
+    "sector_code": "services",
+    "sector_name": "Professional and Business Services",
+    "industry_code": "support_services",
+    "industry_name": "Cleaning and Support Services"
+  },
+  {
+    "sector_code": "diversified",
+    "sector_name": "Diversified",
+    "industry_code": "conglomerate",
+    "industry_name": "Diversified Conglomerate"
+  },
+  {
+    "sector_code": "diversified",
+    "sector_name": "Diversified",
+    "industry_code": "family_office",
+    "industry_name": "Family Office / Investment Holding"
+  }
+]

@@ -1,0 +1,60 @@
+== Migration over POPULATED rows: risk-service V109.16 ==
+  NOTE  started 2026-11-23T01:09:02Z; tree 199c2ac; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-pre-v99
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  risk-service.jar carries V109.16__model_answer_prior_disposers.sql byte-identical to the source tree
+  PASS  risk-service.jar carries exactly the source tree's 14 migration(s)
+  NOTE  V109.16 = V109.16__model_answer_prior_disposers.sql; predecessor V109.15; head V109.16; sha256 9c05814cb625d41b; jar built 2026-11-23T00:55:08Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base risk.db: Flyway head V109.15, 13 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V109.16 touches: added={'model_answers': ['prior_disposers']} updated={} created=[] indexes=[]
+  NOTE  scratch /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/d7/tmp/helix-mig-risk-service-109.16-cfvh69jo; private port 59837; every upstream (AUTOSCORING_SERVICE_URL, CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, ORIGINATION_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:45965 (dead)
+  NOTE  rows in the touched table(s) at the base: {'model_answers': 77}
+  PASS  every table the migration touches is POPULATED in the copy
+
+== V2. Phase 1 — the floor: spring.flyway.target=109.15, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V109.15
+  PASS  nothing above V109.15 is applied (V109.16 has NOT run)
+  PASS  model_answers does not yet carry the column(s) V109.16 adds
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=109.16: exactly V109.16 applies over the rows ==
+  PASS  the service STARTS with V109.16 applied over live rows
+  PASS  exactly V109.16 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  EVIDENCE  model_answers: rows_before=77 rows_after=77
+  EVIDENCE  model_answers: ids_before=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (77 ids)
+  EVIDENCE  model_answers: ids_after =[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (77 ids)
+  PASS  model_answers: same row count and the SAME ids (nothing lost, nothing added by the migration)
+  EVIDENCE  model_answers: 14 pre-existing column(s) compared over 77 row(s); digest before=3e69db04840319092f0f0bb1 after=3e69db04840319092f0f0bb1
+  PASS  model_answers: every pre-existing column of every row is byte-identical (value and storage type), ids included
+  PASS  model_answers: the column ORDER of the pre-existing columns is unchanged (an ADD COLUMN appends)
+  PASS  model_answers.prior_disposers exists after the migration
+  EVIDENCE  model_answers.prior_disposers: declared `varchar(1000)` -> type=varchar(1000) notnull=0 default=None; on the 77 legacy row(s): NULL=77 non-NULL=0
+  PASS  model_answers.prior_disposers: NULL on every legacy row — not recorded then, so not invented now
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 28 table(s) before, 28 after; 1193 row(s) before, 1193 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  EVIDENCE  indexes on model_answers: ['idx_model_answer_instance']
+
+== V5. Phase 3 — the FULL jar (head V109.16) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V109.16 applied)
+  PASS  the history reaches V109.16 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 26/26 entities
+  PASS  [profile] every legacy model answer belongs to a model instance of a deal
+  NOTE  prior_disposers is read by the disposer != confirmer SoD check only; no read endpoint publishes it, so the entity read over the migrated rows (schema self-check above) is the API-level proof
+  NOTE  GET /api/risk/HLX-2026-9FTV2W/model -> 502 (it resolves the scorecard through config-service, which is deliberately DEAD here; recorded, not asserted)
+  NOTE  GET /api/risk/HLX-2026-B2MUHZ/model -> 502 (it resolves the scorecard through config-service, which is deliberately DEAD here; recorded, not asserted)
+  NOTE  GET /api/risk/HLX-2026-B4PM56/model -> 502 (it resolves the scorecard through config-service, which is deliberately DEAD here; recorded, not asserted)
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-pre-v99
+
+== Migration over populated rows — risk-service V109.16: 25 passed, 0 failed ==

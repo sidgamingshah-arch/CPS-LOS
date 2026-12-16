@@ -1,0 +1,28 @@
+# FinExtract as a CPS module — runtime and build artefacts that never belong in git.
+
+# The virtualenv cps-run.sh creates, and what an editable install leaves beside the sources.
+.venv/
+*.egg-info/
+build/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Runtime data. cps-run.sh keeps the database and object store under $HELIX_DATA_DIR/finextract/;
+# these are where a run outside cps-run.sh (uvicorn from this folder, scripts/run_filing.py) puts them.
+finex.db
+*.db
+*.db-journal
+_object_store/
+_exports/
+_scratch/
+_run_output/
+
+# This machine's own values and secrets: a real LLM provider, its key.
+config.local.toml
+.env
+
+# Docling models and offline bundles — hundreds of MB, fetched or built, never committed.
+models/
+offline/
+dist/

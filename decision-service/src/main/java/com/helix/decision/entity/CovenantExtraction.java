@@ -19,11 +19,12 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * An AI-extracted covenant candidate parsed from credit-proposal free text
+ * A machine-extracted covenant candidate parsed from credit-proposal free text
  * (PRD §7, "extraction of covenant definitions and thresholds"). Advisory and
  * never auto-applied: a human confirms it, which materialises a real
  * {@link Covenant} and stamps {@code audit.human}. The extractor stamps
- * {@code audit.ai("covenant-extraction", ...)}.
+ * {@code audit.advisory(llmDrafted, "covenant-extraction", ...)} — AI when a model proposed the
+ * candidates, SYSTEM/engine when the deterministic clause parser did.
  */
 @Entity
 @Table(name = "covenant_extractions", indexes = {
@@ -76,8 +77,22 @@ public class CovenantExtraction {
     @Column(length = 1000)
     private List<String> gaps;
 
+    /**
+     * DRAFT | CONFIRMED | REJECTED | ABSTAINED. ABSTAINED (Theme C3) is a stated abstention, never a
+     * candidate: the clause names a metric outside the governed taxonomy (POLICY_BLOCK), or the text states
+     * the same metric with conflicting thresholds (CONFLICTING_EVIDENCE). It carries no threshold, the reason
+     * is in {@link #gaps} and {@link #promptSafety}, and the confirm gate refuses it (409).
+     */
     @Column(nullable = false, length = 20)
-    private String status = "DRAFT";   // DRAFT | CONFIRMED | REJECTED
+    private String status = "DRAFT";
+
+    /**
+     * What the model boundary observed on the run that produced this candidate, plus the platform's own
+     * abstention (helix-common {@code LlmSafety.toMap()} / {@code Abstention.toMap()}). Null on older rows.
+     */
+    @Convert(converter = JsonAttributeConverters.MapConverter.class)
+    @Column(name = "prompt_safety", length = 2000)
+    private java.util.Map<String, Object> promptSafety;
 
     private boolean advisory = true;
 

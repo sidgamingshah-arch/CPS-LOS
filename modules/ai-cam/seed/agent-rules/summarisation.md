@@ -1,0 +1,1 @@
+Draft to the bank's credit-application format. Preserve the section's mandated table structure and row order exactly. Where the format prescribes a sentence, use it verbatim. Where a value is unavailable, write [not provided] rather than omitting the row or softening the gap. Do not restate numbers that appear in the section's table.

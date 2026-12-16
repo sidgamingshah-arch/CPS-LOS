@@ -5,6 +5,7 @@ import com.helix.common.money.Money;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.client.LimitClient;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.DealEnvelopeDto;
@@ -49,6 +50,14 @@ public class CollectionsService {
     private final ActorDirectory roles;
     private final AuditService audit;
 
+    /** G1: the database lock behind this service's status transitions on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public CollectionsService(CollectionsCaseRepository repo, FacilityAmendmentService amendments,
                               RepaymentService repayments, DoaRouter doaRouter,
                               UpstreamClient upstream, LimitClient limits,
@@ -80,6 +89,7 @@ public class CollectionsService {
         // Only an active in-flight case (OPEN, LEGAL) blocks a fresh open — a
         // RESTRUCTURED case is historical and a borrower can default again on the
         // restructured terms; CURED/WRITTEN_OFF/CLOSED are terminal.
+        keyedLock.lock("collections-facility", applicationReference + "|" + facilityRef);   // G1: one open case per facility
         var existing = repo.findFirstByApplicationReferenceAndFacilityRefAndStatusIn(
                 applicationReference, facilityRef,
                 List.of("OPEN", "LEGAL"));
@@ -126,6 +136,7 @@ public class CollectionsService {
             throw ApiException.notFound("No deal envelope/facility for " + applicationReference);
         }
         String facilityRef = env.facilities().get(0).reference();
+        keyedLock.lock("collections-facility", applicationReference + "|" + facilityRef);   // G1: one open case per facility
         var existing = repo.findFirstByApplicationReferenceAndFacilityRefAndStatusIn(
                 applicationReference, facilityRef, List.of("OPEN", "LEGAL"));
         if (existing.isPresent()) {
@@ -174,6 +185,7 @@ public class CollectionsService {
 
     @Transactional
     public CollectionsCase updateDpd(Long id, int dpd, double overdueAmount, String note, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_UPDATE);
         CollectionsCase c = get(id);
         if (!"OPEN".equals(c.getStatus()) && !"LEGAL".equals(c.getStatus())) {
@@ -196,6 +208,7 @@ public class CollectionsService {
 
     @Transactional
     public CollectionsCase assignTo(Long id, String assignee, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_UPDATE);
         CollectionsCase c = get(id);
         c.setAssignedTo(assignee);
@@ -208,6 +221,7 @@ public class CollectionsService {
 
     @Transactional
     public CollectionsCase cure(Long id, String note, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_CURE);
         CollectionsCase c = get(id);
         if (!"OPEN".equals(c.getStatus())) {
@@ -241,6 +255,7 @@ public class CollectionsService {
     @Transactional
     public FacilityAmendment proposeRestructure(Long id, Double newAmount, Integer newTenorMonths,
                                                 String reason, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         CollectionsCase c = get(id);
         if (!"OPEN".equals(c.getStatus())) {
             throw ApiException.conflict("Case is " + c.getStatus() + " — restructure needs an OPEN case");
@@ -269,6 +284,7 @@ public class CollectionsService {
      */
     @Transactional
     public CollectionsCase markRestructured(Long id, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_UPDATE);
         CollectionsCase c = get(id);
         if (c.getRestructureAmendmentId() == null) {
@@ -292,6 +308,7 @@ public class CollectionsService {
 
     @Transactional
     public CollectionsCase initiateLegal(Long id, String legalRef, String note, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_LEGAL);
         CollectionsCase c = get(id);
         if (!"OPEN".equals(c.getStatus())) {
@@ -329,6 +346,7 @@ public class CollectionsService {
 
     @Transactional
     public WriteOffProposal proposeWriteOff(Long id, double amount, String reason, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         roles.require(actor, ProtectedAction.COLLECTIONS_WRITEOFF_PROPOSE);
         CollectionsCase c = get(id);
         if (!"OPEN".equals(c.getStatus()) && !"LEGAL".equals(c.getStatus())) {
@@ -363,6 +381,7 @@ public class CollectionsService {
 
     @Transactional
     public CollectionsCase decideWriteOff(Long id, boolean approve, String comment, String actor) {
+        keyedLock.lock("collections-case", id);   // G1: one transition at a time; the second reads the first's
         CollectionsCase c = get(id);
         if (c.getWriteOffAmount() == null || c.getWriteOffAuthority() == null) {
             throw ApiException.conflict("No write-off proposed on case " + id);
@@ -375,7 +394,7 @@ public class CollectionsService {
                     "Write-off decider must be a named human different from the proposer ("
                     + c.getWriteOffProposedBy() + ")");
         }
-        requireAuthorityRank(actor, c.getWriteOffAuthority());
+        requireAuthorityRank(actor, c.getWriteOffAuthority(), id);
 
         if (!approve) {
             // Reject — clear the proposal and leave the case as-is.
@@ -446,7 +465,16 @@ public class CollectionsService {
         return "STAGE_1";
     }
 
-    private void requireAuthorityRank(String actor, String requiredAuthority) {
+    /**
+     * The decider's best role rank must meet the write-off's routed authority. An authority off the
+     * {@link Authorities} ladder ranks {@code -1}, which every actor met (even one holding no role at all): it is
+     * refused for everybody — approve and reject alike — before the directory is read (409
+     * {@code UNKNOWN_AUTHORITY}, {@link KnownAuthority}); the proposal stays parked until it is re-proposed.
+     */
+    private void requireAuthorityRank(String actor, String requiredAuthority, Long caseId) {
+        KnownAuthority.require(requiredAuthority, "the write-off proposed on collections case " + caseId,
+                "The proposal stays undecided; propose the write-off again, which routes it under the active"
+                + " DOA_MATRIX (the router refuses an authority off the ladder)");
         Set<String> actorRoles = roles.rolesFor(actor);
         if (actorRoles == null) return;     // directory outage — ActorDirectory logs the WARN
         int required = Authorities.rank(requiredAuthority);
@@ -454,7 +482,7 @@ public class CollectionsService {
         if (best < required) {
             throw ApiException.forbiddenAutonomy(
                     "Write-off requires " + requiredAuthority + " authority — actor '" + actor
-                    + "' holds " + actorRoles + " (insufficient rank)");
+                    + "' holds " + HumanText.sorted(actorRoles) + " (insufficient rank)");
         }
     }
 

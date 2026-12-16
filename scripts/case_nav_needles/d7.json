@@ -1,0 +1,24 @@
+{
+  "_about": "d7-authorship (KNOWN-DEFECTS D7 residue): a committed DocumentVersion now records its OWN model authorship (decision V99.7.47 model_drafted + drafted_by_capability, set at commit from the producing GeneratedDocument's isModelAuthored()), and the Doc Versions screen renders it through ProvenanceBadge, whose third state (PROVENANCE NOT STATED) is what a legacy version with no record reads. Paths are relative to frontend/src. Every REQUIRED needle fails on 1c51135 (checked with --expect-fail). Live half: scripts/e2e_docgen_versioning.py (a generated version carries the generator's flag) and scripts/e2e_flyway_migration.py --service decision-service --version 99.7.47 (legacy rows read modelDrafted null over a populated copy).",
+  "min": 5,
+  "required": [
+    ["pages/DocVersions.tsx", "type VersionAuthorship = { modelDrafted?: boolean | null; draftedByCapability?: string | null };",
+     "Doc Versions reads the version's OWN authorship record (modelDrafted / draftedByCapability) off the version row"],
+    ["pages/DocVersions.tsx", "(v as DocVersion & VersionAuthorship).modelDrafted ?? null",
+     "an absent flag (a version committed before V99.7.47) stays null, i.e. the NOT STATED state, never coerced to false"],
+    ["pages/DocVersions.tsx", "<ProvenanceBadge modelDrafted={versionDrafted(d.version)}",
+     "the rendered-snapshot chip is driven by the version's own flag, not a bare third-state badge"],
+    ["pages/DocVersions.tsx", "render: (v) => <ProvenanceBadge modelDrafted={versionDrafted(v)}",
+     "each row of the version table states its own authorship (a legacy row reads PROVENANCE NOT STATED)"],
+    ["pages/DocVersions.tsx", "drafted === true ? \"MODEL-POLISHED\" : drafted === false ? \"TEMPLATE-ASSEMBLED\" : \"NOT STATED\"",
+     "the authorship column's sort / filter / CSV value carries all three states, including NOT STATED"]
+  ],
+  "banned": [
+    ["pages/DocVersions.tsx", "right={<ProvenanceBadge />}",
+     "the snapshot chip no longer hard-codes NOT STATED over a version that records its authorship"],
+    ["pages/DocVersions.tsx", "<ProvenanceBadge modelDrafted={false}",
+     "no literal lane: a version's chip follows its persisted flag"],
+    ["pages/DocVersions.tsx", ".modelAuthored",
+     "the screen never reads the SOURCE document's live flag in place of the version's own record"]
+  ]
+}

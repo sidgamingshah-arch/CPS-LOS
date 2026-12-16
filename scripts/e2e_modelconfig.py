@@ -87,7 +87,7 @@ def rated_deal(suffix, segment="MID_CORPORATE", sector="SERVICES"):
         per("FY2024", 5e9, 3.2e9, 0.9e9, 0.15e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 2.8e9, 0.7e9),
         per("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.16e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 2.5e9, 0.6e9),
     ]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
     return ref
@@ -204,23 +204,43 @@ check("leverage is MODULE-sourced from the spreading ratio",
 check("mgmt_quality is STANDALONE (not fed by another module)",
       mgmt_q.get("source") == "STANDALONE", str(mgmt_q.get("source")))
 
-print("== 7b. Auto-score: pull module params + score standalone params ==")
+print("== 7b. Auto-score: pull module params, RECOMMEND standalone params (composite HELD) ==")
+# A module param is a deterministic copy of the deal's own datapoint -> a real SYSTEM answer.
+# A standalone param is an AI RECOMMENDATION -> not an answer, not scored, and the composite is
+# withheld until a named human adopts it (see scripts/e2e_model_of_record_gate.py for the full
+# suggest -> adopt -> confirm -> rate proof).
 st, sg = call("POST", f"/risk/api/risk/{ref}/model/suggest", actor="risk.analyst")
 sg = must(st, sg, "auto-score")
-check("auto-score produced a composite + band",
-      sg["compositeScore"] > 0 and sg["compositeBand"] in ("STRONG", "ADEQUATE", "WEAK"),
-      f"{sg.get('compositeScore')} {sg.get('compositeBand')}")
+check("auto-score WITHHOLDS the composite while recommendations are unadopted",
+      sg["compositeHeld"] is True and sg["compositeScore"] == 0 and sg["compositeBand"] == "HELD",
+      f"{sg.get('compositeScore')} {sg.get('compositeBand')} held={sg.get('compositeHeld')}")
+check("the withheld composite names the recommendations holding it",
+      "mgmt_quality" in (sg.get("heldQuestions") or []),
+      str(sg.get("heldQuestions")))
 # Module-sourced leverage pulled from the deal's NET_LEVERAGE ratio (SYSTEM source).
 lev = q(sg, "leverage")
 check("module param (leverage) auto-pulled from the spreading ratio + scored",
-      lev.get("answer") is not None and lev.get("score") is not None and lev.get("answerSource") == "SYSTEM",
+      lev.get("answer") is not None and lev.get("score") is not None
+      and lev.get("answerSource") == "SYSTEM" and lev.get("held") is False,
       f"answer={lev.get('answer')} score={lev.get('score')} src={lev.get('answerSource')}")
-# Standalone param (mgmt_quality) scored by the model's recommender with a rationale (AI source).
+# Standalone param (mgmt_quality) RECOMMENDED by StandaloneScorer, with a rationale.
+# TWO separate guarantees are asserted here and they are independent of each other:
+#   * PROVENANCE reads HEURISTIC, not AI — the recommender is a deterministic Java function over
+#     the deal's own figures (key.contains(...) plus fixed additive weights) and calls no model,
+#     so neither the screen, the API nor the audit trail may claim one did.
+#   * It is still HELD — being deterministic makes a value reproducible, not authorised. Nobody
+#     proposed it, so it stays out of the scored set until a named human adopts it.
 mgmt = q(sg, "mgmt_quality")
-check("standalone param (mgmt_quality) model-scored with an AI rationale",
-      mgmt.get("answer") is not None and mgmt.get("score") is not None
-      and mgmt.get("answerSource") == "AI" and bool(mgmt.get("rationale")),
-      f"answer={mgmt.get('answer')} src={mgmt.get('answerSource')} rationale={str(mgmt.get('rationale'))[:60]}")
+check("standalone param (mgmt_quality) carries a HEURISTIC recommendation, NOT a score",
+      mgmt.get("answerSource") == "HEURISTIC" and mgmt.get("held") is True
+      and mgmt.get("score") is None and mgmt.get("recommendedValue") is not None
+      and bool(mgmt.get("rationale")),
+      f"src={mgmt.get('answerSource')} held={mgmt.get('held')} score={mgmt.get('score')} "
+      f"rec={mgmt.get('recommendedValue')}")
+check("the heuristic recommendation is NOT labelled AI anywhere the user can see it",
+      mgmt.get("answerSource") != "AI", str(mgmt.get("answerSource")))
+check("the recommendation still previews what adopting it WOULD score",
+      isinstance(mgmt.get("recommendedScore"), (int, float)), str(mgmt.get("recommendedScore")))
 check("standalone rationale is grounded (cites grade/ratios)",
       mgmt.get("rationale") and ("grade" in mgmt["rationale"].lower() or "ratio" in mgmt["rationale"].lower()),
       str(mgmt.get("rationale")))
@@ -232,16 +252,29 @@ ref2 = rated_deal("B")
 call("GET", f"/risk/api/risk/{ref2}/model")  # auto-resolve
 st, blocked = call("POST", f"/risk/api/risk/{ref2}/model/confirm", actor="credit.officer")
 check("confirm blocked when mandatory questions unanswered", blocked is not None and st == 400, f"{st}")
-# Suggest fills the scored mandatory questions; confirm should now pass (or report remaining).
+# Suggest pulls the module params and RECOMMENDS the standalone ones. A recommendation is not an
+# answer, so it neither scores nor satisfies a mandatory question: confirmation stays blocked until
+# a named human has adopted or discarded every one of them.
 call("POST", f"/risk/api/risk/{ref2}/model/suggest", actor="risk.analyst")
-# business_profile is mandatory + dropdown; ensure answered.
+# business_profile is mandatory + dropdown; answering it directly IS an adoption of its recommendation.
 call("POST", f"/risk/api/risk/{ref2}/model/answer",
      {"answers": [{"questionKey": "mgmt_quality", "value": "Strong"},
                   {"questionKey": "business_profile", "value": "Diversified / resilient"}]}, actor="credit.officer")
-st, conf = call("POST", f"/risk/api/risk/{ref2}/model/confirm", actor="credit.officer")
-check("confirm succeeds once constraints satisfied", st == 200 and conf["status"] == "CONFIRMED",
+st, still_held = call("POST", f"/risk/api/risk/{ref2}/model/confirm", actor="credit.officer")
+check("confirm refused (403, autonomy) while other recommendations are unadopted",
+      st == 403, f"{st} {still_held}")
+st, adopted = call("POST", f"/risk/api/risk/{ref2}/model/adopt", {"questionKeys": []}, actor="credit.officer")
+adopted = must(st, adopted, "adopt remaining recommendations")
+check("adopting every recommendation restores the composite",
+      adopted["compositeHeld"] is False and adopted["compositeScore"] > 0,
+      f"{adopted.get('compositeScore')} held={adopted.get('compositeHeld')}")
+st, sod = call("POST", f"/risk/api/risk/{ref2}/model/confirm", actor="credit.officer")
+check("the adopting human may not confirm their own composite (403, SoD)", st == 403, f"{st} {sod}")
+st, conf = call("POST", f"/risk/api/risk/{ref2}/model/confirm", actor="credit.committee")
+check("confirm succeeds once constraints satisfied + a second human signs",
+      st == 200 and conf["status"] == "CONFIRMED",
       f"{st} {conf.get('status') if isinstance(conf, dict) else conf} {conf.get('errors') if isinstance(conf, dict) else ''}")
-check("confirmed by a named human", conf.get("confirmedBy") == "credit.officer", str(conf.get("confirmedBy")))
+check("confirmed by a named human", conf.get("confirmedBy") == "credit.committee", str(conf.get("confirmedBy")))
 
 
 print("== 9. Governance off-switch on the AI suggest capability ==")

@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cam-platform"
+version = "0.1.0"
+description = "AI-Assisted Credit Assessment Memo (CAM) Generation Platform — services monorepo"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy>=2.0",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.2",
+    "httpx>=0.27",
+    "PyJWT>=2.8",
+    "cryptography>=42.0",  # RS256/ES256 JWKS verification for enterprise SSO (OIDC id_token)
+    "python-multipart>=0.0.9",
+    "pypdf>=4.2",
+    "python-docx>=1.1",
+    "fpdf2>=2.7",
+    "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+anthropic = ["anthropic>=0.34"]
+# Real BPE token counting for cost figures. Optional on purpose: tiktoken fetches
+# its encoding file on first use, which an air-gapped deployment cannot do, so
+# counting falls back to the local structural estimate in cam.common.tokens
+# rather than failing. See scripts/calibrate_tokens.py.
+tokenizer = ["tiktoken>=0.7"]
+postgres = ["psycopg[binary]>=3.1"]
+# Azure Blob Storage backend (CAM_BLOB_BACKEND=azure). Azure OpenAI + Azure AI
+# Search go over plain HTTPS (httpx) and need no extra package. azure-identity
+# is only needed for the account-URL / managed-identity auth path.
+azure = ["azure-storage-blob>=12.19", "azure-identity>=1.16"]
+# Opik prompt store (CAM_OPIK_ENABLED) — system-of-record for section-prompt
+# content. Optional: without it the platform uses the local snapshot stand-in.
+opik = ["opik>=1.7"]
+dev = ["pytest>=8", "anthropic>=0.34"]
+# docs tooling: regenerate the architecture deck (scripts/make_architecture_pptx.py)
+docs = ["python-pptx>=1.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cam"]
+
+# The configuration the product ships with travels INSIDE the wheel. Without
+# this a deployment installs a platform with nothing published — every intake
+# dropdown empty, and no way to fill them but to run a repository script against
+# the running gateway as two dev-only admin accounts. The files stay authored at
+# seed/ (one editable copy, referenced by the docs and the tests) and are carried
+# to cam/baseline_data at build time; cam.baseline.content looks in the packaged
+# location first and falls back to seed/ for a source checkout.
+[tool.hatch.build.targets.wheel.force-include]
+"seed" = "cam/baseline_data"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -39,13 +39,20 @@ public final class Dtos {
      *                            from "this line does not revolve" — it decides whether the line is
      *                            measured on the current balance or on never-decreasing gross
      *                            lifetime draws.
+     * @param releaseRequired     P0-1d: TRUE when the node was built SANCTIONED (the pack key
+     *                            {@code release_required_for_utilisation} was on); NULL on a node built
+     *                            ACTIVE — it never needed a release. Additive, nullable.
+     * @param releasedBy          the named human whose release moved the node SANCTIONED → ACTIVE; NULL
+     *                            until then, and always NULL on a node that never needed a release
+     * @param releasedAt          when that release happened (ISO-8601 instant); NULL as {@code releasedBy}
      */
     public record NodeView(Long id, String reference, Long parentId, Long rootId, int level, String code,
                            String productType, boolean revolving, double sanctioned, String currency,
                            double baseAmount, double outstanding, double reserved, double available,
                            boolean fungible, String interchangeableGroup, String status, Integer tenorMonths,
                            String expiryDate, String seniority,
-                           String revolvingSource, boolean revolvingDetermined) {
+                           String revolvingSource, boolean revolvingDetermined,
+                           Boolean releaseRequired, String releasedBy, String releasedAt) {
     }
 
     /**

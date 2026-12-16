@@ -26,6 +26,12 @@ public class EodController {
     public record FxRefreshRequest(@NotBlank String currency, double rate) {
     }
 
+    public record FxProposalRequest(@NotBlank String currency, double rate, String reason) {
+    }
+
+    public record FxDecisionRequest(String note) {
+    }
+
     private final EodService eod;
 
     public EodController(EodService eod) {
@@ -37,10 +43,44 @@ public class EodController {
         return eod.fxView();
     }
 
+    /**
+     * Direct refresh of one rate. No default actor: the FX table decides cross-currency DoA routing, so
+     * the writer must be named (400) and hold a permitted role (403), and the move must sit inside the day
+     * band (409 {@code FX_OUT_OF_BAND} — a larger move goes through {@code /fx/proposals}).
+     */
     @PostMapping("/fx/refresh")
     public Map<String, Object> refreshFx(@RequestBody FxRefreshRequest req,
-                                         @RequestHeader(value = "X-Actor", defaultValue = "market.data") String actor) {
+                                         @RequestHeader(value = "X-Actor", required = false) String actor) {
         return eod.refreshFx(req.currency(), req.rate(), actor);
+    }
+
+    /** Maker-checker FX moves: list (newest first). */
+    @GetMapping("/fx/proposals")
+    public List<Map<String, Object>> fxProposals() {
+        return eod.fxProposals();
+    }
+
+    /** Maker leg: propose a move outside the day band, or a currency's first rate. */
+    @PostMapping("/fx/proposals")
+    public Map<String, Object> proposeFx(@RequestBody FxProposalRequest req,
+                                         @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return eod.proposeFx(req.currency(), req.rate(), req.reason(), actor);
+    }
+
+    /** Checker leg: a second named person applies the proposal (403 for the maker, 409 when stale). */
+    @PostMapping("/fx/proposals/{id}/approve")
+    public Map<String, Object> approveFx(@PathVariable String id,
+                                         @RequestBody(required = false) FxDecisionRequest req,
+                                         @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return eod.approveFx(id, req == null ? null : req.note(), actor);
+    }
+
+    /** Closes a PENDING proposal without moving the rate (WITHDRAWN when the maker closes it). */
+    @PostMapping("/fx/proposals/{id}/reject")
+    public Map<String, Object> rejectFx(@PathVariable String id,
+                                        @RequestBody(required = false) FxDecisionRequest req,
+                                        @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return eod.rejectFx(id, req == null ? null : req.note(), actor);
     }
 
     @PostMapping("/run")

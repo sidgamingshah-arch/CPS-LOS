@@ -35,6 +35,54 @@ def call(method, path, body=None, actor=None):
             return e.code, txt
 
 
+# ---- committee-aware decide (P0-3a) -------------------------------------------------------------
+# A CREDIT_COMMITTEE / BOARD_COMMITTEE route is a COMMITTEE: it is decided by a quorum of distinct
+# members, the router excluded (the engine's gate refuses the router's vote). A single-signatory tier
+# (RM_HEAD / CREDIT_OFFICER) keeps its one named decider. Members are cro first (then credit.committee
+# on a CREDIT_COMMITTEE tier); any further member is whichever seeded identity ACTOR_ROLE says holds
+# the rank at run time, with demo.user only as the last resort (owner decision (h)7 is open).
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+_SEEDED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+
+
+def committee_members(authority, router, quorum):
+    """`quorum` distinct seeded members holding `authority`'s rank, never the router."""
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + _SEEDED_MEMBERS
+    out = []
+    for a in order:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def decide_routed(ref, body, single_actor):
+    """Decide a routed deal the way its routing requires: one named decider on a single-signatory
+    tier, else one vote from each of `quorumRequired` distinct eligible members until DECIDED.
+    Returns (status, last decision body) like call()."""
+    st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    body = dict(body)
+    if isinstance(d, dict) and d.get("requiredAuthority") and not body.get("role"):
+        body["role"] = d["requiredAuthority"]   # DecisionRequest's role is @NotBlank: the authority the route requires
+    if st != 200 or not isinstance(d, dict) or not d.get("committeeMode"):
+        return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=single_actor)
+    out = d
+    for m in committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+        if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+            break
+    return st, out
+
+
+
 def check(name, cond, detail=""):
     global PASS, FAIL
     if cond:
@@ -45,11 +93,64 @@ def check(name, cond, detail=""):
         print(f"  FAIL  {name}  {detail}")
 
 
+def assert_status_never_typed():
+    """P0-1e: this suite never TYPES the application status — past PRICING it is derived from the decision of
+    record. A status PATCH reintroduced here would be a refused or same-value write that hides whether the
+    lifecycle derived the status, so the suite's own source is checked for one."""
+    import re as _re_p
+    with open(__file__, encoding="utf-8") as fh:
+        src = fh.read()
+    hits = _re_p.findall(r'"PATCH",\s*f"/origination/api/applications/\{[^}]+\}/status"', src)
+    check("P0-1e: the suite sends no application-status PATCH (the status is derived, never typed)",
+          not hits, f"{len(hits)} status PATCH call(s) in {__file__}")
+
+
 def must(st, b, label, status=200):
     if st != status:
         print(f"  ERROR {label}: HTTP {st} {b}")
         sys.exit(1)
     return b
+
+
+# The application status past PRICING is DERIVED from the decision of record (LIFECYCLE-PLAN §3): the newest
+# binding DECIDED row gives APPROVED / CONDITIONALLY_APPROVED / DECLINED, else a pending route gives
+# PENDING_APPROVAL, else a REFER gives RETURNED. Nothing types it. This suite's tolerant route + decide used to be
+# followed by a PATCH to APPROVED — a refused or same-value no-op since the lifecycle round (P0-1e); the deal's
+# booking never depended on it. Instead, assert the derived truth origination states, against the decision of
+# record read independently from decision-service: whatever that decision is, the status is the one it gives,
+# on a LIFECYCLE basis naming that decision, in sync.
+_OUTCOME_STATUS = {"APPROVE": "APPROVED", "CONDITIONAL_APPROVE": "CONDITIONALLY_APPROVED", "DECLINE": "DECLINED",
+                   "REFER": "RETURNED"}
+
+
+def decide_outcome(ref, st, out):
+    """The suite's APPROVE decide either lands (asserted DECIDED APPROVE — the derived status is then APPROVED) or is
+    refused by a DoA tier the suite's decider does not hold; a refusal is stated, never silently absorbed."""
+    if st == 200 and isinstance(out, dict) and out.get("status") == "DECIDED":
+        check(f"{ref}: the APPROVE decide is recorded (DECIDED APPROVE), so the deal is sanctioned, not left pending",
+              out.get("outcome") == "APPROVE", str({k: out.get(k) for k in ("id", "status", "outcome", "decidedBy")}))
+    else:
+        msg = out.get("message") if isinstance(out, dict) else out
+        print(f"  NOTE  {ref}: the APPROVE decide was refused ({st}: {str(msg)[:200]}) — this quantum routes to an "
+              f"authority the suite's decider does not hold; the status assertion follows the decision that stands")
+
+
+def assert_lifecycle_truth(ref):
+    st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    d = d if st == 200 and isinstance(d, dict) else {}
+    expected = ("PENDING_APPROVAL" if d.get("status") == "PENDING_APPROVAL"
+                else _OUTCOME_STATUS.get(str(d.get("outcome"))) if d.get("status") == "DECIDED" else None)
+    st2, lv = call("GET", f"/origination/api/applications/{ref}/lifecycle", actor="rm.user")
+    lv = lv if isinstance(lv, dict) else {}
+    check(f"{ref}: the status is DERIVED from decision #{d.get('id')} ({d.get('status')} {d.get('outcome')}) "
+          f"-> {expected}, statusBasis LIFECYCLE, inSync",
+          st == 200 and expected is not None and st2 == 200
+          and lv.get("status") == expected and lv.get("derivedStatus") == expected
+          and lv.get("statusBasis") == "LIFECYCLE" and lv.get("inSync") is True
+          and d.get("id") is not None and lv.get("statusDecisionId") == d.get("id"),
+          f"decision {st} {d.get('status')}/{d.get('outcome')}; lifecycle {st2} "
+          + str({k: lv.get(k) for k in ("status", "derivedStatus", "statusBasis", "inSync",
+                                       "statusDecisionId", "derivation", "derivationReason")}))
 
 
 print("== 1. Dataset registry is the whitelist boundary ==")
@@ -159,19 +260,23 @@ def drive_book(cp_name, reg, jurisdiction, segment, amount, tenor, sector="MANUF
         per("FY2024", 5e9, 3.2e9, 0.9e9, 0.15e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 2.8e9, 0.7e9),
         per("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.16e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 2.5e9, 0.6e9),
     ]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/capital", actor="risk.officer")
     call("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user")
     # Route the decision through DoA first — the real endpoint is /route then /decide
+    # Committee-aware: a committee-class route is decided by a quorum of distinct members.
     call("POST", f"/decision/api/decisions/{ref}/route", actor="rm.user")
-    call("POST", f"/decision/api/decisions/{ref}/decide", {
-        "outcome": "APPROVED",
-        "rationale": "Strong cover; standard conditions",
-        "conditions": ["Maintain DSCR >= 1.25x"]}, actor="credit.officer")
-    call("PATCH", f"/origination/api/applications/{ref}/status",
-         {"status": "APPROVED"}, actor="credit.ops")
+    dst, dout = decide_routed(ref, {"outcome": "APPROVE",
+                                    "rationale": "Strong cover; standard conditions",
+                                    "conditions": ["Maintain DSCR >= 1.25x"]}, "credit.officer")
+    decide_outcome(ref, dst, dout)
+    # No status PATCH (P0-1e): the status is whatever the decision of record gives. The decide now names the
+    # route's required authority, so on a tier the suite's decider holds it is DECIDED APPROVE (asserted in
+    # decide_outcome) and the derived status is APPROVED; a higher tier refuses it LOUDLY (a NOTE naming the
+    # refusal) and the status assertion follows the decision that stands.
+    assert_lifecycle_truth(ref)
     call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register",
          {"daysPastDue": 0}, actor="credit.ops")
     return ref
@@ -180,6 +285,7 @@ def drive_book(cp_name, reg, jurisdiction, segment, amount, tenor, sector="MANUF
 drive_book("Reporting E2E Alpha Ltd",  "REPTA",  "IN-RBI", "MID_CORPORATE", 150_000_000, 60)
 drive_book("Reporting E2E Bravo Ltd",  "REPTB",  "IN-RBI", "SME",          80_000_000, 48)
 drive_book("Reporting E2E Charlie Ltd","REPTC",  "IN-RBI", "MID_CORPORATE", 220_000_000, 72)
+assert_status_never_typed()
 
 
 print("== 5. The headline cross-check: ad-hoc SUM(ead) by segment == MIS view ==")
@@ -200,10 +306,26 @@ ad_by_segment = {row[0]: row[1] for row in ad["rows"]}
 check("ad-hoc and MIS produced segments for the same set of keys",
       set(mis_by_segment.keys()) == set(ad_by_segment.keys()),
       f"MIS={set(mis_by_segment.keys())} adhoc={set(ad_by_segment.keys())}")
-for seg, mis_v in mis_by_segment.items():
+# The MIS composition now states bySegment as ONE figure per segment in its reporting currency, converted at
+# limit-service's governed FX, and keeps the per-currency truth in bySegmentCurrency. The ad-hoc ReportEngine's
+# SUM(ead) still adds a segment's exposures in their own currencies, unconverted (the self-service engine has
+# no currency rule yet: an open owner decision, recorded in the PR). So the ad-hoc total reconciles to the MIS
+# per-currency truth summed the same unconverted way, never to the converted figure; and for a segment held
+# in ONE currency the converted figure itself must match too (the conversion of a single currency into itself
+# or at one rate is checked by e2e_book_currency).
+mis_raw_by_segment = {sg: sum((m or {}).values()) for sg, m in (mis.get("bySegmentCurrency") or {}).items()}
+check("MIS states its per-currency truth per segment (bySegmentCurrency)",
+      set(mis_raw_by_segment.keys()) == set(mis_by_segment.keys()),
+      f"bySegmentCurrency keys={set(mis_raw_by_segment.keys())}")
+for seg in mis_by_segment:
     ad_v = ad_by_segment.get(seg, -1)
-    check(f"  segment {seg} totals match  (MIS={mis_v:,.0f} · ad-hoc={ad_v:,.0f})",
-          abs(mis_v - ad_v) < 0.5)
+    raw_v = mis_raw_by_segment.get(seg, -2)
+    check(f"  segment {seg} ad-hoc total = MIS per-currency EAD summed unconverted  (MIS raw={raw_v:,.0f} · ad-hoc={ad_v:,.0f})",
+          abs(raw_v - ad_v) < 0.5)
+    ccys = [c for c, v in ((mis.get("bySegmentCurrency") or {}).get(seg) or {}).items() if v]
+    if len(ccys) == 1 and ccys[0] == mis.get("totalsCurrency"):
+        check(f"  segment {seg} is all {ccys[0]}: the stated figure equals the raw sum",
+              abs((mis_by_segment.get(seg) or 0) - raw_v) < 0.5, f"stated={mis_by_segment.get(seg)}")
 
 
 print("== 6. Filter + sort + limit ==")

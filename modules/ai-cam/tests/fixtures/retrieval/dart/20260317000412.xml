@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<DOCUMENT xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="dart4.xsd">
+<DOCUMENT-NAME ACODE="11011">사업보고서</DOCUMENT-NAME>
+<FORMULA-VERSION ADATE="20250101">5.6</FORMULA-VERSION>
+<COMPANY-NAME AREGCIK="01734567">주식회사 한빛정밀</COMPANY-NAME>
+<BODY>
+<COVER><COVER-TITLE AUNIT="TITLE">사 업 보 고 서</COVER-TITLE>
+<TABLE><TBODY><TR><TD>사업연도</TD><TD>2025년 01월 01일 부터 2025년 12월 31일 까지</TD></TR></TBODY></TABLE>
+</COVER>
+<SECTION-1><TITLE ATOC="Y" AASSOCNOTE="D-0-3-0-0">III. 재무에 관한 사항</TITLE>
+<P>연결재무제표 및 감사보고서</P>
+</SECTION-1>
+</BODY>
+</DOCUMENT>

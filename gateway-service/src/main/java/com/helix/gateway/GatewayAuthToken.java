@@ -47,11 +47,18 @@ final class GatewayAuthToken {
         }
         String sub = null;
         long exp = 0;
+        java.util.Set<String> seen = new java.util.HashSet<>();
         for (String kv : payload.split("&")) {
             int eq = kv.indexOf('=');
             if (eq < 0) continue;
             String k = kv.substring(0, eq), v = kv.substring(eq + 1);
-            if ("sub".equals(k)) sub = v;
+            // Mirrors helix-common AuthToken (review SEC-07): a repeated claim is refused, the subject
+            // is form-decoded.
+            if (!seen.add(k)) return Optional.empty();
+            if ("sub".equals(k)) {
+                try { sub = java.net.URLDecoder.decode(v, StandardCharsets.UTF_8); }
+                catch (IllegalArgumentException e) { return Optional.empty(); }
+            }
             else if ("exp".equals(k)) {
                 try { exp = Long.parseLong(v); } catch (NumberFormatException ignored) { }
             }

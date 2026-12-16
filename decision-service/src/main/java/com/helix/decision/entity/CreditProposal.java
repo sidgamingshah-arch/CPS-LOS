@@ -66,9 +66,36 @@ public class CreditProposal {
     @Column(name = "proposal_format", length = 60)
     private String format;
 
+    /**
+     * Whether a model drafted prose INTO this version — the executive narrative or one of the
+     * qualitative section builders — on the run that produced it. It is the run's own observation
+     * ({@code ModelUse.used()}), the same flag the {@code CREDIT_PROPOSAL_GENERATED} stamp follows,
+     * persisted so a LATER renderer (the print / PDF view) can follow it too instead of asserting
+     * AI assistance on every proposal. {@code false} on the shipped provider=none default, where
+     * every section is deterministic Java. Never a figure, and it moves none.
+     */
+    @Column(nullable = false)
+    private boolean llmDrafted;
+
     private String generatedBy;
 
     @CreationTimestamp
     @Column(updatable = false)
     private Instant generatedAt;
+
+    /**
+     * The named HUMAN who signed off THIS version as the deal's credit proposal (D-L2 (d), decision V99.7.52), and
+     * when. Null until signed. A sign-off belongs to the version: a re-generate writes a NEW version, which starts
+     * unsigned, so a signature never covers a document its signer did not read. The signer is never the person who
+     * generated the version (SoD). Signing writes only these two columns; the document stays byte-identical.
+     */
+    @Column(length = 255)
+    private String signedOffBy;
+
+    private Instant signedOffAt;
+
+    /** Whether a named human signed off this version (derived from {@link #signedOffBy}; never stored). */
+    public boolean isSignedOff() {
+        return signedOffBy != null && !signedOffBy.isBlank();
+    }
 }

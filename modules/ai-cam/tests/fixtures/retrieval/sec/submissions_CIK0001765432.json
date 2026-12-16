@@ -1,0 +1,122 @@
+{
+  "cik": "1765432",
+  "entityType": "operating",
+  "sic": "3560",
+  "sicDescription": "General Industrial Machinery & Equipment",
+  "ownerOrg": "08 Industrial Applications and Services",
+  "insiderTransactionForOwnerExists": 0,
+  "insiderTransactionForIssuerExists": 1,
+  "name": "Ostrava Kinetic N.V.",
+  "tickers": [
+    "OSKN"
+  ],
+  "exchanges": [
+    "NYSE"
+  ],
+  "ein": "861234567",
+  "lei": null,
+  "description": "",
+  "website": "",
+  "investorWebsite": "",
+  "category": "Large accelerated filer",
+  "fiscalYearEnd": "1231",
+  "stateOfIncorporation": "DE",
+  "stateOfIncorporationDescription": "DE",
+  "addresses": {
+    "mailing": {
+      "street1": "400 Harrow Lane",
+      "city": "WILMINGTON",
+      "stateOrCountry": "DE",
+      "zipCode": "19801"
+    },
+    "business": {
+      "street1": "400 Harrow Lane",
+      "city": "WILMINGTON",
+      "stateOrCountry": "DE",
+      "zipCode": "19801"
+    }
+  },
+  "phone": "302-555-0143",
+  "flags": "",
+  "formerNames": [],
+  "filings": {
+    "recent": {
+      "accessionNumber": [
+        "0001765432-26-000020",
+        "0001765432-26-000008",
+        "0001765432-25-000007"
+      ],
+      "filingDate": [
+        "2026-09-30",
+        "2026-04-15",
+        "2025-04-16"
+      ],
+      "reportDate": [
+        "2026-09-30",
+        "2025-12-31",
+        "2024-12-31"
+      ],
+      "acceptanceDateTime": [
+        "2026-09-30T16:05:12.000Z",
+        "2026-04-15T16:05:12.000Z",
+        "2025-04-16T16:05:12.000Z"
+      ],
+      "act": [
+        "34",
+        "34",
+        "34"
+      ],
+      "form": [
+        "6-K",
+        "20-F",
+        "20-F"
+      ],
+      "fileNumber": [
+        "001-41234",
+        "001-41234",
+        "001-41234"
+      ],
+      "filmNumber": [
+        "26712345",
+        "26712345",
+        "26712345"
+      ],
+      "items": [
+        "",
+        "",
+        ""
+      ],
+      "core_type": [
+        "6-K",
+        "20-F",
+        "20-F"
+      ],
+      "size": [
+        1843321,
+        1843321,
+        1843321
+      ],
+      "isXBRL": [
+        1,
+        1,
+        1
+      ],
+      "isInlineXBRL": [
+        1,
+        1,
+        1
+      ],
+      "primaryDocument": [
+        "oskn-6k-20260930.htm",
+        "oskn-20251231x20f.htm",
+        "oskn-20241231x20f.htm"
+      ],
+      "primaryDocDescription": [
+        "6-K",
+        "20-F",
+        "20-F"
+      ]
+    },
+    "files": []
+  }
+}

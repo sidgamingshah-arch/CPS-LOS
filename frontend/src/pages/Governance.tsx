@@ -1,224 +1,210 @@
 /**
- * AI Governance admin — flip individual AI capabilities on/off, globally or for a
- * specific jurisdiction. Every change goes through the same maker-checker SoD as
- * any other master record: the propose call here creates a PENDING_APPROVAL row,
- * and a different actor must Approve.
+ * AI Governance admin — flip individual AI capabilities on/off, globally or for a specific
+ * jurisdiction. Every change goes through the same maker-checker SoD as any other master record:
+ * a proposal lands as a PENDING_APPROVAL AI_GOVERNANCE record and a different person must approve.
  *
- * The frontend filters its own nav by the resolved map (a disabled capability is
- * hidden); the API also blocks the corresponding endpoint server-side with a 403,
- * so "AI off" is enforcement, not just UI discipline.
+ * The API blocks a disabled capability's endpoint server-side with a 403, so "AI off" is
+ * enforcement, not UI discipline. The UI follows it: after an approval this screen drops every
+ * service's governance cache and calls ctx.refreshAi(), so a wholly-AI screen (Credit Intel) leaves
+ * the navigation and the AI controls on every other screen disable at once — without a reload.
  */
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { config, governance, masters } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, EmptyState, Field, InfoDot, Select, useAsync } from "../ui";
+import {
+  AsyncState, Badge, Card, type Col, DataTable, Field, GateButton, KeyValue, NavLink, Notice, PageHeader,
+  PendingApprovals, Select, StatusChip, useAction, useAsync, useFocus,
+} from "../ui";
+import { CAPABILITY_CONTROLS, isScreen, SCREENS, screenMeta } from "../screens";
+
+// masters.approve / reject forward the checker's note as ?comment= (it reaches the audit trail).
+const approveMaster: (id: number, actor: string, comment?: string) => Promise<any> = masters.approve;
+const rejectMaster: (id: number, actor: string, comment?: string) => Promise<any> = masters.reject;
+
+type Capability = { key: string; description?: string; source?: string; enabled: boolean };
+
+/** The screens a capability gates: the registry's aiCapability, plus every control keyed to it. */
+function gatedScreens(key: string): string[] {
+  const out = new Set<string>(SCREENS.filter((s) => s.aiCapability === key && s.nav).map((s) => s.key));
+  for (const [control, cap] of Object.entries(CAPABILITY_CONTROLS)) {
+    const screen = control.split(".")[0];
+    if (cap === key && isScreen(screen)) out.add(screen);
+  }
+  return Array.from(out);
+}
+
+const INFO = (
+  <>
+    Every governed AI capability is an <b>AI_GOVERNANCE</b> master record. Switching one off is a
+    proposal: it takes effect only after a different person approves it (maker-checker, like every
+    master change). Once approved, the capability's endpoints refuse the call server-side (HTTP 403)
+    and the screens stop offering it — a wholly-AI screen leaves the navigation, while screens that
+    also carry human gates or figures of record stay reachable with only their AI controls disabled.
+    A jurisdiction override layers on top of the default record and applies only to deals in that
+    jurisdiction; the default applies everywhere else. If the configuration service cannot be
+    reached, services fall back to enabled.
+  </>
+);
 
 export default function Governance() {
-  const { actor, notify } = useApp();
+  const { actor, refreshAi } = useApp();
+  const { run, busy } = useAction();
   const jurisdictions = useAsync(() => config.jurisdictions(), []);
   const [jurisdiction, setJurisdiction] = useState<string>("");
-  const resolved = useAsync(
-    () => governance.resolved(jurisdiction || undefined),
-    [jurisdiction]);
+  const resolved = useAsync(() => governance.resolved(jurisdiction || undefined), [jurisdiction]);
   const pending = useAsync(
-    () => masters.pending().then((rows: any[]) =>
-      rows.filter((r) => r.masterType === "AI_GOVERNANCE")),
+    () => masters.pending().then((rows: any[]) => rows.filter((r) => r.masterType === "AI_GOVERNANCE")),
     []);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [focused, setFocused] = useState<string | undefined>(undefined);
+  useFocus("capability", setFocused);
 
-  // Maker lane: propose the toggle. The proposal lands as PENDING_APPROVAL and a
-  // DIFFERENT actor must approve it from the panel below — same SoD as every
-  // other master change. No self-approval shortcut.
-  async function toggle(key: string, enabled: boolean) {
-    setBusy(key);
-    try {
-      const rec = await governance.setEnabled(key, enabled, jurisdiction || null, actor);
-      if (rec?.status === "PENDING_APPROVAL") {
-        notify(`${key} → ${enabled ? "ENABLE" : "DISABLE"} proposed by ${actor} — switch actor to approve`);
-      } else {
-        notify(`${key} toggled (status=${rec?.status})`);
-      }
-      pending.reload();
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setBusy(null);
-    }
+  const caps: Capability[] = useMemo(
+    () => Object.entries(resolved.data?.capabilities || {}).map(([key, v]: [string, any]) => ({ key, ...v })),
+    [resolved.data]);
+  const scope = jurisdiction || null;
+  const pendingFor = (key: string) =>
+    (pending.data || []).find((r: any) => r.recordKey === key && (r.jurisdiction || null) === scope);
+
+  const reloadAll = () => { pending.reload(); resolved.reload(); };
+
+  // Maker lane: submit the toggle for approval. It lands as PENDING_APPROVAL and a DIFFERENT person
+  // must approve it below — same SoD as every other master change. No self-approval shortcut.
+  function propose(c: Capability) {
+    const enable = !c.enabled;
+    const where = scope ?? "all jurisdictions (default record)";
+    return run((input) => masters.submit("AI_GOVERNANCE", {
+      recordKey: c.key, jurisdiction: scope, payload: { enabled: enable },
+      comment: String(input?.rationale ?? "").trim() || undefined,
+    }, actor), {
+      confirm: {
+        title: `${enable ? "Enable" : "Disable"} ${c.key} — submit for approval`,
+        tone: enable ? "default" : "danger",
+        confirmLabel: "Submit for approval",
+        body: <>
+          {enable
+            ? <>Re-enabling <span className="ref">{c.key}</span> for {where} restores its endpoints and controls.</>
+            : <>Disabling <span className="ref">{c.key}</span> for {where} makes its endpoints refuse the call (HTTP 403) and
+              disables its controls on {gatedScreens(c.key).map((k) => screenMeta(k)?.label ?? k).join(", ") || "the screens that host it"}.</>}
+          {" "}Nothing changes until a different person approves.
+        </>,
+        fields: [{ name: "rationale", label: "Rationale", kind: "textarea", required: true }],
+      },
+      success: (rec: any) => (rec?.status === "PENDING_APPROVAL"
+        ? `${c.key} → ${enable ? "ENABLE" : "DISABLE"} submitted for approval — a different person must approve it`
+        : `${c.key} ${enable ? "enabled" : "disabled"} (status ${rec?.status ?? "unknown"})`),
+      reload: pending.reload,
+    });
   }
 
-  // Checker lane: approve/reject a pending toggle. Server enforces maker ≠ checker;
-  // the button is also disabled client-side when the current actor is the maker.
-  async function decide(rec: any, approve: boolean) {
-    setBusy(`pending-${rec.id}`);
-    try {
-      await (approve ? masters.approve(rec.id, actor) : masters.reject(rec.id, actor));
-      if (approve) {
-        // Drop every AI service's governance cache so the toggle is live NOW.
-        await governance.invalidateCaches();
-      }
-      notify(`${rec.recordKey} ${approve ? "approved — live immediately" : "rejected"} by ${actor}`);
-      pending.reload();
-      resolved.reload();
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setBusy(null);
-    }
-  }
+  const cols: Col<Capability>[] = [
+    { key: "key", header: "Capability", nowrap: true, render: (c) => <span className="ref">{c.key}</span>, value: (c) => c.key },
+    { key: "description", header: "Description", value: (c) => c.description ?? "" },
+    {
+      key: "gates", header: "Screens it gates", sortable: false, csv: false,
+      render: (c) => {
+        const keys = gatedScreens(c.key);
+        return keys.length === 0 ? <span className="muted">—</span> : (
+          <span className="row gap-6">
+            {keys.map((k) => <NavLink key={k} to={k} kind="chip" showDisabled>{screenMeta(k)?.label ?? k}</NavLink>)}
+          </span>
+        );
+      },
+      value: (c) => gatedScreens(c.key).join(" "),
+    },
+    { key: "source", header: "Source", nowrap: true, render: (c) => <Badge kind="info">{String(c.source ?? "—").replace(/_/g, " ")}</Badge>, value: (c) => c.source ?? "" },
+    { key: "enabled", header: "State", nowrap: true, render: (c) => <StatusChip status={c.enabled ? "ENABLED" : "DISABLED"} />, value: (c) => (c.enabled ? "ENABLED" : "DISABLED") },
+    {
+      key: "_act", header: "", sortable: false, filterable: false, csv: false,
+      render: (c) => {
+        const p = pendingFor(c.key);
+        return (
+          <span className="row gap-6">
+            {p && <StatusChip status="PENDING_APPROVAL"
+              label={`PENDING · ${p.payload?.enabled ? "ENABLE" : "DISABLE"}`} title={`Submitted by ${p.maker}`} />}
+            <GateButton size="sm" kind={c.enabled ? "danger" : "ghost"} busy={busy} allowed={!p}
+              reason={p ? `A proposal by ${p.maker} is already pending approval` : null}
+              onClick={() => propose(c)}>
+              {c.enabled ? "Disable…" : "Enable…"}
+            </GateButton>
+          </span>
+        );
+      },
+    },
+  ];
 
-  const caps = resolved.data?.capabilities || {};
-  const entries = Object.entries(caps);
+  const focusedCap = focused ? caps.find((c) => c.key === focused) : undefined;
 
   return (
-    <div className="grid">
-      <div className="gov-banner">
-        <h3>AI off-switch — capability-level, jurisdiction-overridable. <InfoDot text={<>
-          Every governed AI capability is listed below. Disabling a capability
-          blocks the endpoint server-side (HTTP 403) <b>and</b> hides the surface
-          from this nav. A jurisdiction override (e.g. AE-CBUAE) layers on top of
-          the default record and applies only to deals in that jurisdiction.
-        </>} /></h3>
-        <div className="gb-chips">
-          <span className="gb-chip"><b>SERVER-SIDE 403</b> enforced</span>
-          <span className="gb-chip"><b>UI HIDE</b> on disable</span>
-          <span className="gb-chip"><b>MAKER-CHECKER SoD</b> like every master</span>
-        </div>
-      </div>
+    <div className="stack">
+      <PageHeader lanes={["human"]} laneLabels={{ human: "MAKER-CHECKER" }} info={INFO}
+        context={
+          <Field label="Jurisdiction scope" hint="Default edits the record that applies everywhere; a jurisdiction layers an override.">
+            <Select value={jurisdiction} onChange={setJurisdiction} placeholder="Default (all jurisdictions)" autoSingle={false}
+              options={(jurisdictions.data ?? []).map((j: any) => ({ code: String(j.code), label: `${j.code} · ${j.name}` }))} />
+          </Field>
+        }
+        actions={<>
+          <NavLink to="llmconfig" kind="chip">LLM Configuration</NavLink>
+          <NavLink to="llmusage" kind="chip">LLM Usage</NavLink>
+        </>} />
 
-      <Card title="Jurisdiction scope"
-        sub="Leave blank to edit the default record (applies everywhere unless an override exists). Pick a jurisdiction to layer an override.">
-        <Field label="Jurisdiction">
-          <Select value={jurisdiction} onChange={setJurisdiction} placeholder="— default (all jurisdictions) —"
-            options={(jurisdictions.data ?? []).map((j: any) => ({ code: String(j.code), label: `${j.code} · ${j.name}` }))} />
-        </Field>
+      <Card title="Pending approvals">
+        <PendingApprovals
+          title="AI capability toggles"
+          items={pending.data ?? []}
+          loading={pending.loading}
+          error={pending.error}
+          rowKey={(r: any) => String(r.id)}
+          maker={(r: any) => r.maker}
+          describe={(r: any) => ({
+            title: <><span className="ref">{r.recordKey}</span> → {r.payload?.enabled ? "ENABLE" : "DISABLE"}</>,
+            subtitle: r.jurisdiction ? `override · ${r.jurisdiction}` : "default record",
+            submittedAt: r.makerAt ?? r.createdAt,
+            rationale: r.comment ?? undefined,
+          })}
+          renderDiff={(r: any) => {
+            const sameScope = (r.jurisdiction || null) === scope;
+            const now = sameScope ? caps.find((c) => c.key === r.recordKey) : undefined;
+            return (
+              <KeyValue items={[
+                ["Capability", <span className="ref">{r.recordKey}</span>],
+                ["Scope", r.jurisdiction ? `${r.jurisdiction} (override)` : "All jurisdictions (default record)"],
+                ["Now", now ? <StatusChip status={now.enabled ? "ENABLED" : "DISABLED"} />
+                  : <span className="muted">Select the {r.jurisdiction ?? "default"} scope above to see its current state</span>],
+                ["On approval", <StatusChip status={r.payload?.enabled ? "ENABLED" : "DISABLED"} />],
+                ["Screens affected", gatedScreens(r.recordKey).map((k) => screenMeta(k)?.label ?? k).join(", ") || "—"],
+              ]} />
+            );
+          }}
+          onApprove={async (r: any, note) => {
+            await approveMaster(r.id, actor, note);
+            // Drop every AI service's governance cache, then re-read the map the shell gates on, so
+            // the toggle is live in the API and in this browser's navigation at once.
+            await governance.invalidateCaches();
+            await refreshAi();
+          }}
+          onReject={(r: any, reason) => rejectMaster(r.id, actor, reason)}
+          reload={reloadAll}
+          empty="No capability toggle is waiting for approval."
+        />
       </Card>
-
-      {(pending.data ?? []).length > 0 && (
-        <Card title="Pending approvals — maker-checker"
-          sub="A proposed toggle takes effect only after a DIFFERENT actor approves it. Switch the topbar actor to act as checker."
-          right={<Badge kind="warn">{(pending.data ?? []).length} PENDING</Badge>}>
-          <table>
-            <thead>
-              <tr>
-                <th>Capability</th>
-                <th>Jurisdiction</th>
-                <th>Change</th>
-                <th>Proposed by</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {(pending.data ?? []).map((rec: any) => {
-                const isMaker = rec.maker === actor;
-                return (
-                  <tr key={rec.id}>
-                    <td className="mono">{rec.recordKey}</td>
-                    <td>{rec.jurisdiction || "default"}</td>
-                    <td>
-                      <Badge kind={rec.payload?.enabled ? "ok" : "bad"}>
-                        {rec.payload?.enabled ? "ENABLE" : "DISABLE"}
-                      </Badge>
-                    </td>
-                    <td className="mono">{rec.maker}</td>
-                    <td>
-                      <span title={isMaker ? "SoD: the maker cannot approve their own change" : undefined}>
-                        <Button kind="subtle" busy={busy === `pending-${rec.id}`}
-                          disabled={isMaker} onClick={() => decide(rec, true)}>
-                          Approve
-                        </Button>{" "}
-                        <Button kind="danger" busy={busy === `pending-${rec.id}`}
-                          disabled={isMaker} onClick={() => {
-                            if (window.confirm(`Reject pending toggle ${rec.recordKey}?`)) decide(rec, false);
-                          }}>
-                          Reject
-                        </Button>
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </Card>
-      )}
 
       <Card title="AI capabilities"
-        sub="Switch a capability off to block the endpoint and hide the surface. Re-enabling restores both."
-        right={<AiBadge label={`SCOPE: ${jurisdiction || "DEFAULT"}`} />}>
-        {entries.length === 0 ? (
-          <EmptyState
-            glyph="◴"
-            title="No capabilities resolved yet"
-            sub="Config-service may still be starting up. The catalogue is /config/api/governance/ai/capabilities."
-          />
-        ) : (
-          <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Capability</th>
-                <th>Description</th>
-                <th>Source</th>
-                <th>State</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {entries.map(([key, v]: any) => (
-                <tr key={key}>
-                  <td className="mono">{key}</td>
-                  <td>{v.description}</td>
-                  <td>
-                    <Badge kind={v.source === "JURISDICTION_OVERRIDE" ? "info"
-                                : v.source === "DEFAULT" ? "ok" : "warn"}>
-                      {v.source}
-                    </Badge>
-                  </td>
-                  <td>
-                    <Badge kind={v.enabled ? "ok" : "bad"}>
-                      {v.enabled ? "ENABLED" : "DISABLED"}
-                    </Badge>
-                  </td>
-                  <td>
-                    <Button
-                      kind={v.enabled ? "subtle" : "ghost"}
-                      busy={busy === key}
-                      onClick={() => toggle(key, !v.enabled)}
-                    >
-                      {v.enabled ? "Disable" : "Enable"}
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
-        )}
-      </Card>
-
-      <Card title="How this works"
-        sub="The off-switch is wired into both layers — enforcement is server-side; the UI just stops nudging.">
-        <ul style={{ lineHeight: 1.7, margin: 0 }}>
-          <li>
-            Every governed AI capability persists as an <b>AI_GOVERNANCE</b> master
-            record (config-service). Toggles flow maker → checker like every other
-            master change.
-          </li>
-          <li>
-            Each AI endpoint calls <span className="mono">AiGovernanceClient.enforce(...)</span>{" "}
-            at the head of the call; disabled capability ⇒ <b>HTTP 403</b>.
-          </li>
-          <li>
-            Jurisdiction resolution: <b>override</b> (record with a jurisdiction)
-            wins over <b>default</b> (null jurisdiction); conservative fallback
-            (enabled) only if config-service is unreachable.
-          </li>
-          <li>
-            E2E:{" "}
-            <span className="mono">scripts/e2e_ai_governance.py</span> asserts the
-            block + jurisdiction-override behaviour end-to-end.
-          </li>
-        </ul>
+        sub="Switch a capability off to block its endpoints and disable its controls. Re-enabling restores both.">
+        <div className="row mb-8"><Badge kind="info">SCOPE · {jurisdiction || "DEFAULT"}</Badge></div>
+        {focused && !resolved.loading && (focusedCap
+          ? <Notice kind="info" title={<><span className="ref">{focusedCap.key}</span> · {focusedCap.enabled ? "enabled" : "disabled"} in this scope</>}>
+              {focusedCap.description}
+            </Notice>
+          : resolved.data && <Notice kind="warn">Capability {focused} is not a governed AI capability.</Notice>)}
+        <AsyncState q={resolved} what="AI capabilities" isEmpty={() => caps.length === 0}
+          empty={{ title: "No capabilities resolved", sub: "The configuration service returned no governed AI capability." }}>
+          {() => (
+            <DataTable id="ai-governance-capabilities" columns={cols} rows={caps} rowKey={(c) => c.key}
+              initialPageSize={25}
+              rowClassName={(c) => (c.key === focused ? "is-selected" : undefined)} />
+          )}
+        </AsyncState>
       </Card>
     </div>
   );

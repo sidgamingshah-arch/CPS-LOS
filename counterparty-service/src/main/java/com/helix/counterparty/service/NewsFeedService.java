@@ -8,6 +8,7 @@ import com.helix.common.ingest.Ingestion.Result;
 import com.helix.common.ingest.IngestionGuard;
 import com.helix.common.ingest.SourceSystem;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.counterparty.dto.AutoPopulateDtos.RawNewsPayload;
 import com.helix.counterparty.entity.Counterparty;
 import com.helix.counterparty.entity.NewsSignal;
@@ -168,7 +169,7 @@ public class NewsFeedService {
                 .orElseThrow(() -> ApiException.notFound("No news signal: " + signalId));
         String d = SourceValues.upper(disposition);
         if (d == null || !DISPOSITIONS.contains(d)) {
-            throw ApiException.badRequest("disposition must be one of " + DISPOSITIONS);
+            throw ApiException.badRequest("disposition must be one of " + HumanText.sorted(DISPOSITIONS));
         }
         if (!PENDING_REVIEW.equals(s.getReviewStatus())) {
             throw ApiException.conflict("News signal already reviewed (" + s.getReviewStatus() + ")");

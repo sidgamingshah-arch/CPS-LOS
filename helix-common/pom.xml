@@ -19,6 +19,13 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
+        <!-- G1: MigrationParity checks the two Flyway lines before Flyway runs. Every data service already carries
+             flyway-core itself, so it is optional here (version from the Spring Boot BOM). -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+            <optional>true</optional>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-jpa</artifactId>
@@ -68,5 +75,14 @@
             <artifactId>spring-ldap-core</artifactId>
         </dependency>
         <!-- end SSO/security -->
+
+        <!-- Document text + integrity (E1 / F1): the PDF text path every service now shares (DocumentText —
+             the same PDFBox version origination-service and counterparty-service already declare), the
+             watermarked copy of a stored PDF (PdfWatermarker) and the policy library's per-page text. -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>pdfbox</artifactId>
+            <version>3.0.3</version>
+        </dependency>
     </dependencies>
 </project>

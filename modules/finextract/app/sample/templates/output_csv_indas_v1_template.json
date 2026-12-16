@@ -1,0 +1,1638 @@
+{
+ "schema_version": 1,
+ "template_key": "output_csv_indas_v1",
+ "name": "Ind AS (India) — Schedule III Division II",
+ "statements": [
+  {
+   "type": "balance_sheet",
+   "label": "Balance Sheet",
+   "label_i18n": {
+    "en": "Balance Sheet"
+   },
+   "sections": [
+    {
+     "node_id": "bs_nca",
+     "canonical_key": "bs_nca",
+     "label": "Non-current assets",
+     "label_i18n": {
+      "en": "Non-current assets"
+     },
+     "role": "header",
+     "children": [
+      {
+       "node_id": "bs_nca__property_plant_and_equipment",
+       "canonical_key": "bs_nca__property_plant_and_equipment",
+       "label": "Property, plant and equipment",
+       "label_i18n": {
+        "en": "Property, plant and equipment"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__construction_in_progress",
+       "canonical_key": "bs_nca__construction_in_progress",
+       "label": "Capital work-in-progress",
+       "label_i18n": {
+        "en": "Capital work-in-progress"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__right_of_use_assets",
+       "canonical_key": "bs_nca__right_of_use_assets",
+       "label": "Right-of-use assets",
+       "label_i18n": {
+        "en": "Right-of-use assets"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__investment_property_net",
+       "canonical_key": "bs_nca__investment_property_net",
+       "label": "Investment property",
+       "label_i18n": {
+        "en": "Investment property"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__goodwill",
+       "canonical_key": "bs_nca__goodwill",
+       "label": "Goodwill",
+       "label_i18n": {
+        "en": "Goodwill"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__other_intangible_assets",
+       "canonical_key": "bs_nca__other_intangible_assets",
+       "label": "Other intangible assets",
+       "label_i18n": {
+        "en": "Other intangible assets"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__intangible_assets_under_development",
+       "canonical_key": "bs_nca__intangible_assets_under_development",
+       "label": "Intangible assets under development",
+       "label_i18n": {
+        "en": "Intangible assets under development"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__biological_assets",
+       "canonical_key": "bs_nca__biological_assets",
+       "label": "Biological assets other than bearer plants",
+       "label_i18n": {
+        "en": "Biological assets other than bearer plants"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__investments_equity_method",
+       "canonical_key": "bs_nca__investments_equity_method",
+       "label": "Investments accounted for using the equity method",
+       "label_i18n": {
+        "en": "Investments accounted for using the equity method"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__investments",
+       "canonical_key": "bs_nca__investments",
+       "label": "Investments",
+       "label_i18n": {
+        "en": "Investments"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__trade_receivables",
+       "canonical_key": "bs_nca__trade_receivables",
+       "label": "Trade receivables",
+       "label_i18n": {
+        "en": "Trade receivables"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__loans",
+       "canonical_key": "bs_nca__loans",
+       "label": "Loans",
+       "label_i18n": {
+        "en": "Loans"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__other_financial_assets",
+       "canonical_key": "bs_nca__other_financial_assets",
+       "label": "Other financial assets",
+       "label_i18n": {
+        "en": "Other financial assets"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__deferred_tax_assets",
+       "canonical_key": "bs_nca__deferred_tax_assets",
+       "label": "Deferred tax assets (net)",
+       "label_i18n": {
+        "en": "Deferred tax assets (net)"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__income_tax_assets",
+       "canonical_key": "bs_nca__income_tax_assets",
+       "label": "Income tax assets (net)",
+       "label_i18n": {
+        "en": "Income tax assets (net)"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__other_non_current_assets",
+       "canonical_key": "bs_nca__other_non_current_assets",
+       "label": "Other non-current assets",
+       "label_i18n": {
+        "en": "Other non-current assets"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_nca__total_non_current_assets",
+       "canonical_key": "bs_nca__total_non_current_assets",
+       "label": "Total non-current assets",
+       "label_i18n": {
+        "en": "Total non-current assets"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "bs_nca__property_plant_and_equipment",
+         "bs_nca__construction_in_progress",
+         "bs_nca__right_of_use_assets",
+         "bs_nca__investment_property_net",
+         "bs_nca__goodwill",
+         "bs_nca__other_intangible_assets",
+         "bs_nca__intangible_assets_under_development",
+         "bs_nca__biological_assets",
+         "bs_nca__investments_equity_method",
+         "bs_nca__investments",
+         "bs_nca__trade_receivables",
+         "bs_nca__loans",
+         "bs_nca__other_financial_assets",
+         "bs_nca__deferred_tax_assets",
+         "bs_nca__income_tax_assets",
+         "bs_nca__other_non_current_assets"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "node_id": "bs_ca",
+     "canonical_key": "bs_ca",
+     "label": "Current assets",
+     "label_i18n": {
+      "en": "Current assets"
+     },
+     "role": "header",
+     "children": [
+      {
+       "node_id": "bs_ca__inventories",
+       "canonical_key": "bs_ca__inventories",
+       "label": "Inventories",
+       "label_i18n": {
+        "en": "Inventories"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ca__investments",
+       "canonical_key": "bs_ca__investments",
+       "label": "Investments",
+       "label_i18n": {
+        "en": "Investments"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ca__trade_receivables",
+       "canonical_key": "bs_ca__trade_receivables",
+       "label": "Trade receivables",
+       "label_i18n": {
+        "en": "Trade receivables"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ca__cash_and_cash_equivalents",
+       "canonical_key": "bs_ca__cash_and_cash_equivalents",
+       "label": "Cash and cash equivalents",
+       "label_i18n": {
+        "en": "Cash and cash equivalents"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ca__other_bank_balances",
+       "canonical_key": "bs_ca__other_bank_balances",
+       "label": "Bank balances other than cash and cash equivalents",
+       "label_i18n": {
+        "en": "Bank balances other than cash and cash equivalents"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ca__loans",
+       "canonical_key": "bs_ca__loans",
+       "label": "Loans",
+       "label_i18n": {
+        "en": "Loans"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ca__other_financial_assets",
+       "canonical_key": "bs_ca__other_financial_assets",
+       "label": "Other financial assets",
+       "label_i18n": {
+        "en": "Other financial assets"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ca__current_tax_receivables",
+       "canonical_key": "bs_ca__current_tax_receivables",
+       "label": "Current tax assets (net)",
+       "label_i18n": {
+        "en": "Current tax assets (net)"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ca__other_current_assets",
+       "canonical_key": "bs_ca__other_current_assets",
+       "label": "Other current assets",
+       "label_i18n": {
+        "en": "Other current assets"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ca__assets_related_to_disc_ops",
+       "canonical_key": "bs_ca__assets_related_to_disc_ops",
+       "label": "Assets classified as held for sale",
+       "label_i18n": {
+        "en": "Assets classified as held for sale"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ca__total_current_assets",
+       "canonical_key": "bs_ca__total_current_assets",
+       "label": "Total current assets",
+       "label_i18n": {
+        "en": "Total current assets"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "bs_ca__inventories",
+         "bs_ca__investments",
+         "bs_ca__trade_receivables",
+         "bs_ca__cash_and_cash_equivalents",
+         "bs_ca__other_bank_balances",
+         "bs_ca__loans",
+         "bs_ca__other_financial_assets",
+         "bs_ca__current_tax_receivables",
+         "bs_ca__other_current_assets",
+         "bs_ca__assets_related_to_disc_ops"
+        ]
+       }
+      },
+      {
+       "node_id": "bs_ca__total_assets",
+       "canonical_key": "bs_ca__total_assets",
+       "label": "Total assets",
+       "label_i18n": {
+        "en": "Total assets"
+       },
+       "role": "total",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "bs_nca__total_non_current_assets",
+         "bs_ca__total_current_assets"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "node_id": "bs_equity",
+     "canonical_key": "bs_equity",
+     "label": "Equity",
+     "label_i18n": {
+      "en": "Equity"
+     },
+     "role": "header",
+     "children": [
+      {
+       "node_id": "bs_equity__common_share_capital",
+       "canonical_key": "bs_equity__common_share_capital",
+       "label": "Equity share capital",
+       "label_i18n": {
+        "en": "Equity share capital"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_equity__other_equity",
+       "canonical_key": "bs_equity__other_equity",
+       "label": "Other equity",
+       "label_i18n": {
+        "en": "Other equity"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_equity__equity_attributable_to_owners",
+       "canonical_key": "bs_equity__equity_attributable_to_owners",
+       "label": "Equity attributable to owners",
+       "label_i18n": {
+        "en": "Equity attributable to owners"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "bs_equity__common_share_capital",
+         "bs_equity__other_equity"
+        ]
+       }
+      },
+      {
+       "node_id": "bs_equity__non_controlling_interests",
+       "canonical_key": "bs_equity__non_controlling_interests",
+       "label": "Non-controlling interests",
+       "label_i18n": {
+        "en": "Non-controlling interests"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_equity__total_equity",
+       "canonical_key": "bs_equity__total_equity",
+       "label": "Total equity",
+       "label_i18n": {
+        "en": "Total equity"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "bs_equity__equity_attributable_to_owners",
+         "bs_equity__non_controlling_interests"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "node_id": "bs_ncl",
+     "canonical_key": "bs_ncl",
+     "label": "Non-current liabilities",
+     "label_i18n": {
+      "en": "Non-current liabilities"
+     },
+     "role": "header",
+     "children": [
+      {
+       "node_id": "bs_ncl__borrowings",
+       "canonical_key": "bs_ncl__borrowings",
+       "label": "Borrowings",
+       "label_i18n": {
+        "en": "Borrowings"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ncl__lease_liabilities_ltp",
+       "canonical_key": "bs_ncl__lease_liabilities_ltp",
+       "label": "Lease liabilities",
+       "label_i18n": {
+        "en": "Lease liabilities"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ncl__trade_payables_ltp",
+       "canonical_key": "bs_ncl__trade_payables_ltp",
+       "label": "Trade payables",
+       "label_i18n": {
+        "en": "Trade payables"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ncl__other_financial_liabilities",
+       "canonical_key": "bs_ncl__other_financial_liabilities",
+       "label": "Other financial liabilities",
+       "label_i18n": {
+        "en": "Other financial liabilities"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ncl__provisions",
+       "canonical_key": "bs_ncl__provisions",
+       "label": "Provisions",
+       "label_i18n": {
+        "en": "Provisions"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ncl__deferred_tax_liability",
+       "canonical_key": "bs_ncl__deferred_tax_liability",
+       "label": "Deferred tax liabilities (net)",
+       "label_i18n": {
+        "en": "Deferred tax liabilities (net)"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ncl__other_non_current_liabilities",
+       "canonical_key": "bs_ncl__other_non_current_liabilities",
+       "label": "Other non-current liabilities",
+       "label_i18n": {
+        "en": "Other non-current liabilities"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_ncl__total_non_current_liabilities",
+       "canonical_key": "bs_ncl__total_non_current_liabilities",
+       "label": "Total non-current liabilities",
+       "label_i18n": {
+        "en": "Total non-current liabilities"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "bs_ncl__borrowings",
+         "bs_ncl__lease_liabilities_ltp",
+         "bs_ncl__trade_payables_ltp",
+         "bs_ncl__other_financial_liabilities",
+         "bs_ncl__provisions",
+         "bs_ncl__deferred_tax_liability",
+         "bs_ncl__other_non_current_liabilities"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "node_id": "bs_cl",
+     "canonical_key": "bs_cl",
+     "label": "Current liabilities",
+     "label_i18n": {
+      "en": "Current liabilities"
+     },
+     "role": "header",
+     "children": [
+      {
+       "node_id": "bs_cl__borrowings",
+       "canonical_key": "bs_cl__borrowings",
+       "label": "Borrowings",
+       "label_i18n": {
+        "en": "Borrowings"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_cl__lease_liabilities_cp",
+       "canonical_key": "bs_cl__lease_liabilities_cp",
+       "label": "Lease liabilities",
+       "label_i18n": {
+        "en": "Lease liabilities"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_cl__trade_payables_cp",
+       "canonical_key": "bs_cl__trade_payables_cp",
+       "label": "Trade payables",
+       "label_i18n": {
+        "en": "Trade payables"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_cl__other_financial_liabilities",
+       "canonical_key": "bs_cl__other_financial_liabilities",
+       "label": "Other financial liabilities",
+       "label_i18n": {
+        "en": "Other financial liabilities"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_cl__other_current_liabilities",
+       "canonical_key": "bs_cl__other_current_liabilities",
+       "label": "Other current liabilities",
+       "label_i18n": {
+        "en": "Other current liabilities"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_cl__provisions",
+       "canonical_key": "bs_cl__provisions",
+       "label": "Provisions",
+       "label_i18n": {
+        "en": "Provisions"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_cl__current_tax_payable",
+       "canonical_key": "bs_cl__current_tax_payable",
+       "label": "Current tax liabilities (net)",
+       "label_i18n": {
+        "en": "Current tax liabilities (net)"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_cl__liabilities_held_for_sale",
+       "canonical_key": "bs_cl__liabilities_held_for_sale",
+       "label": "Liabilities directly associated with assets held for sale",
+       "label_i18n": {
+        "en": "Liabilities directly associated with assets held for sale"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "bs_cl__total_current_liabilities",
+       "canonical_key": "bs_cl__total_current_liabilities",
+       "label": "Total current liabilities",
+       "label_i18n": {
+        "en": "Total current liabilities"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "bs_cl__borrowings",
+         "bs_cl__lease_liabilities_cp",
+         "bs_cl__trade_payables_cp",
+         "bs_cl__other_financial_liabilities",
+         "bs_cl__other_current_liabilities",
+         "bs_cl__provisions",
+         "bs_cl__current_tax_payable",
+         "bs_cl__liabilities_held_for_sale"
+        ]
+       }
+      },
+      {
+       "node_id": "bs_cl__total_liabilities",
+       "canonical_key": "bs_cl__total_liabilities",
+       "label": "Total liabilities",
+       "label_i18n": {
+        "en": "Total liabilities"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "bs_ncl__total_non_current_liabilities",
+         "bs_cl__total_current_liabilities"
+        ]
+       }
+      },
+      {
+       "node_id": "bs_cl__total_equity_and_liabilities",
+       "canonical_key": "bs_cl__total_equity_and_liabilities",
+       "label": "Total equity and liabilities",
+       "label_i18n": {
+        "en": "Total equity and liabilities"
+       },
+       "role": "total",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "bs_equity__total_equity",
+         "bs_cl__total_liabilities"
+        ]
+       }
+      }
+     ]
+    }
+   ],
+   "identities": [
+    {
+     "id": "bs_balances",
+     "lhs": "bs_ca__total_assets",
+     "rhs": {
+      "op": "sum",
+      "children": [
+       "bs_cl__total_equity_and_liabilities"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "type": "profit_and_loss",
+   "label": "Statement of Profit and Loss",
+   "label_i18n": {
+    "en": "Statement of Profit and Loss"
+   },
+   "sections": [
+    {
+     "node_id": "is_pl",
+     "canonical_key": "is_pl",
+     "label": "Income and expenses",
+     "label_i18n": {
+      "en": "Income and expenses"
+     },
+     "role": "header",
+     "children": [
+      {
+       "node_id": "is_pl__revenue_from_sale_of_products_and_services",
+       "canonical_key": "is_pl__revenue_from_sale_of_products_and_services",
+       "label": "Sale of products and services",
+       "label_i18n": {
+        "en": "Sale of products and services"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__other_operating_revenue",
+       "canonical_key": "is_pl__other_operating_revenue",
+       "label": "Other operating revenue",
+       "label_i18n": {
+        "en": "Other operating revenue"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__sales_revenues",
+       "canonical_key": "is_pl__sales_revenues",
+       "label": "Revenue from operations",
+       "label_i18n": {
+        "en": "Revenue from operations"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "is_pl__revenue_from_sale_of_products_and_services",
+         "is_pl__other_operating_revenue"
+        ]
+       }
+      },
+      {
+       "node_id": "is_pl__other_income",
+       "canonical_key": "is_pl__other_income",
+       "label": "Other income",
+       "label_i18n": {
+        "en": "Other income"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__total_income",
+       "canonical_key": "is_pl__total_income",
+       "label": "Total income",
+       "label_i18n": {
+        "en": "Total income"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "is_pl__sales_revenues",
+         "is_pl__other_income"
+        ]
+       }
+      },
+      {
+       "node_id": "is_pl__cost_of_materials_consumed",
+       "canonical_key": "is_pl__cost_of_materials_consumed",
+       "label": "Cost of materials consumed",
+       "label_i18n": {
+        "en": "Cost of materials consumed"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__purchases_of_stock_in_trade",
+       "canonical_key": "is_pl__purchases_of_stock_in_trade",
+       "label": "Purchases of stock-in-trade",
+       "label_i18n": {
+        "en": "Purchases of stock-in-trade"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__changes_in_inventories",
+       "canonical_key": "is_pl__changes_in_inventories",
+       "label": "Changes in inventories",
+       "label_i18n": {
+        "en": "Changes in inventories"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__personnel_and_benefit_expenses",
+       "canonical_key": "is_pl__personnel_and_benefit_expenses",
+       "label": "Employee benefits expense",
+       "label_i18n": {
+        "en": "Employee benefits expense"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__other_expenses",
+       "canonical_key": "is_pl__other_expenses",
+       "label": "Other expenses",
+       "label_i18n": {
+        "en": "Other expenses"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__finance_costs",
+       "canonical_key": "is_pl__finance_costs",
+       "label": "Finance costs",
+       "label_i18n": {
+        "en": "Finance costs"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__depreciation_and_amortisation",
+       "canonical_key": "is_pl__depreciation_and_amortisation",
+       "label": "Depreciation and amortisation expense",
+       "label_i18n": {
+        "en": "Depreciation and amortisation expense"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__total_expenses",
+       "canonical_key": "is_pl__total_expenses",
+       "label": "Total expenses",
+       "label_i18n": {
+        "en": "Total expenses"
+       },
+       "role": "subtotal"
+      },
+      {
+       "node_id": "is_pl__ebitda",
+       "canonical_key": "is_pl__ebitda",
+       "label": "EBITDA",
+       "label_i18n": {
+        "en": "EBITDA"
+       },
+       "role": "subtotal"
+      },
+      {
+       "node_id": "is_pl__profit_before_exceptional_items_and_tax",
+       "canonical_key": "is_pl__profit_before_exceptional_items_and_tax",
+       "label": "Profit before exceptional items and tax",
+       "label_i18n": {
+        "en": "Profit before exceptional items and tax"
+       },
+       "role": "subtotal"
+      },
+      {
+       "node_id": "is_pl__share_of_profit_of_associates",
+       "canonical_key": "is_pl__share_of_profit_of_associates",
+       "label": "Share of profit of associates and joint ventures",
+       "label_i18n": {
+        "en": "Share of profit of associates and joint ventures"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__exceptional_items",
+       "canonical_key": "is_pl__exceptional_items",
+       "label": "Exceptional items",
+       "label_i18n": {
+        "en": "Exceptional items"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__profit_loss_before_tax",
+       "canonical_key": "is_pl__profit_loss_before_tax",
+       "label": "Profit before tax",
+       "label_i18n": {
+        "en": "Profit before tax"
+       },
+       "role": "subtotal"
+      },
+      {
+       "node_id": "is_pl__current_income_taxes",
+       "canonical_key": "is_pl__current_income_taxes",
+       "label": "Current tax",
+       "label_i18n": {
+        "en": "Current tax"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__deferred_income_taxes_nc",
+       "canonical_key": "is_pl__deferred_income_taxes_nc",
+       "label": "Deferred tax",
+       "label_i18n": {
+        "en": "Deferred tax"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__earlier_years_tax",
+       "canonical_key": "is_pl__earlier_years_tax",
+       "label": "Tax relating to earlier years",
+       "label_i18n": {
+        "en": "Tax relating to earlier years"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__total_income_tax",
+       "canonical_key": "is_pl__total_income_tax",
+       "label": "Total tax expense",
+       "label_i18n": {
+        "en": "Total tax expense"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "is_pl__current_income_taxes",
+         "is_pl__deferred_income_taxes_nc",
+         "is_pl__earlier_years_tax"
+        ]
+       }
+      },
+      {
+       "node_id": "is_pl__profit_for_the_year",
+       "canonical_key": "is_pl__profit_for_the_year",
+       "label": "Profit for the year",
+       "label_i18n": {
+        "en": "Profit for the year"
+       },
+       "role": "total"
+      },
+      {
+       "node_id": "is_pl__profit_attributable_to_owners",
+       "canonical_key": "is_pl__profit_attributable_to_owners",
+       "label": "Profit attributable to owners",
+       "label_i18n": {
+        "en": "Profit attributable to owners"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_pl__profit_attributable_to_nci",
+       "canonical_key": "is_pl__profit_attributable_to_nci",
+       "label": "Profit attributable to non-controlling interests",
+       "label_i18n": {
+        "en": "Profit attributable to non-controlling interests"
+       },
+       "role": "line"
+      }
+     ]
+    },
+    {
+     "node_id": "is_oci",
+     "canonical_key": "is_oci",
+     "label": "Other comprehensive income",
+     "label_i18n": {
+      "en": "Other comprehensive income"
+     },
+     "role": "header",
+     "children": [
+      {
+       "node_id": "is_oci__other_comprehensive_income_items",
+       "canonical_key": "is_oci__other_comprehensive_income_items",
+       "label": "Other comprehensive income items",
+       "label_i18n": {
+        "en": "Other comprehensive income items"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "is_oci__total_other_comprehensive_income",
+       "canonical_key": "is_oci__total_other_comprehensive_income",
+       "label": "Total other comprehensive income",
+       "label_i18n": {
+        "en": "Total other comprehensive income"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "is_oci__other_comprehensive_income_items"
+        ]
+       }
+      },
+      {
+       "node_id": "is_oci__total_comprehensive_income",
+       "canonical_key": "is_oci__total_comprehensive_income",
+       "label": "Total comprehensive income for the year",
+       "label_i18n": {
+        "en": "Total comprehensive income for the year"
+       },
+       "role": "total",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "is_pl__profit_for_the_year",
+         "is_oci__total_other_comprehensive_income"
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "cash_flow",
+   "label": "Statement of Cash Flows",
+   "label_i18n": {
+    "en": "Statement of Cash Flows"
+   },
+   "sections": [
+    {
+     "node_id": "cf_oper_indirect",
+     "canonical_key": "cf_oper_indirect",
+     "label": "Cash flows from operating activities",
+     "label_i18n": {
+      "en": "Cash flows from operating activities"
+     },
+     "role": "header",
+     "children": [
+      {
+       "node_id": "cf_oper_indirect__profit_before_tax",
+       "canonical_key": "cf_oper_indirect__profit_before_tax",
+       "label": "Profit before tax",
+       "label_i18n": {
+        "en": "Profit before tax"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_oper_indirect__depreciation_and_amortisation",
+       "canonical_key": "cf_oper_indirect__depreciation_and_amortisation",
+       "label": "Depreciation and amortisation",
+       "label_i18n": {
+        "en": "Depreciation and amortisation"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_oper_indirect__finance_costs",
+       "canonical_key": "cf_oper_indirect__finance_costs",
+       "label": "Finance costs",
+       "label_i18n": {
+        "en": "Finance costs"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_oper_indirect__interest_income",
+       "canonical_key": "cf_oper_indirect__interest_income",
+       "label": "Interest income",
+       "label_i18n": {
+        "en": "Interest income"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_oper_indirect__chg_in_trade_receivables",
+       "canonical_key": "cf_oper_indirect__chg_in_trade_receivables",
+       "label": "Change in trade receivables",
+       "label_i18n": {
+        "en": "Change in trade receivables"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_oper_indirect__chg_in_inventories",
+       "canonical_key": "cf_oper_indirect__chg_in_inventories",
+       "label": "Change in inventories",
+       "label_i18n": {
+        "en": "Change in inventories"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_oper_indirect__chg_in_trade_payables",
+       "canonical_key": "cf_oper_indirect__chg_in_trade_payables",
+       "label": "Change in trade payables",
+       "label_i18n": {
+        "en": "Change in trade payables"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_oper_indirect__income_taxes_paid_indirect",
+       "canonical_key": "cf_oper_indirect__income_taxes_paid_indirect",
+       "label": "Income taxes paid (net)",
+       "label_i18n": {
+        "en": "Income taxes paid (net)"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_oper_indirect__other_operating_items",
+       "canonical_key": "cf_oper_indirect__other_operating_items",
+       "label": "Other operating items",
+       "label_i18n": {
+        "en": "Other operating items"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_oper_indirect__cash_flows_oper_activ_indirect",
+       "canonical_key": "cf_oper_indirect__cash_flows_oper_activ_indirect",
+       "label": "Net cash from operating activities",
+       "label_i18n": {
+        "en": "Net cash from operating activities"
+       },
+       "role": "total",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "cf_oper_indirect__profit_before_tax",
+         "cf_oper_indirect__depreciation_and_amortisation",
+         "cf_oper_indirect__finance_costs",
+         "cf_oper_indirect__interest_income",
+         "cf_oper_indirect__chg_in_trade_receivables",
+         "cf_oper_indirect__chg_in_inventories",
+         "cf_oper_indirect__chg_in_trade_payables",
+         "cf_oper_indirect__income_taxes_paid_indirect",
+         "cf_oper_indirect__other_operating_items"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "node_id": "cf_investing",
+     "canonical_key": "cf_investing",
+     "label": "Cash flows from investing activities",
+     "label_i18n": {
+      "en": "Cash flows from investing activities"
+     },
+     "role": "header",
+     "children": [
+      {
+       "node_id": "cf_investing__purchase_ppe",
+       "canonical_key": "cf_investing__purchase_ppe",
+       "label": "Purchase of property, plant and equipment",
+       "label_i18n": {
+        "en": "Purchase of property, plant and equipment"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_investing__proceeds_sale_ppe",
+       "canonical_key": "cf_investing__proceeds_sale_ppe",
+       "label": "Proceeds from sale of property, plant and equipment",
+       "label_i18n": {
+        "en": "Proceeds from sale of property, plant and equipment"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_investing__purchase_financial_assets",
+       "canonical_key": "cf_investing__purchase_financial_assets",
+       "label": "Purchase of investments",
+       "label_i18n": {
+        "en": "Purchase of investments"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_investing__proceeds_sale_fncl_assets",
+       "canonical_key": "cf_investing__proceeds_sale_fncl_assets",
+       "label": "Proceeds from sale of investments",
+       "label_i18n": {
+        "en": "Proceeds from sale of investments"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_investing__interest_income_rcvd_invest",
+       "canonical_key": "cf_investing__interest_income_rcvd_invest",
+       "label": "Interest received",
+       "label_i18n": {
+        "en": "Interest received"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_investing__dividends_received_invest",
+       "canonical_key": "cf_investing__dividends_received_invest",
+       "label": "Dividends received",
+       "label_i18n": {
+        "en": "Dividends received"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_investing__other_invest_cash_flows",
+       "canonical_key": "cf_investing__other_invest_cash_flows",
+       "label": "Other investing cash flows",
+       "label_i18n": {
+        "en": "Other investing cash flows"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_investing__cash_flows_from_invest_activities",
+       "canonical_key": "cf_investing__cash_flows_from_invest_activities",
+       "label": "Net cash used in investing activities",
+       "label_i18n": {
+        "en": "Net cash used in investing activities"
+       },
+       "role": "total",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "cf_investing__purchase_ppe",
+         "cf_investing__proceeds_sale_ppe",
+         "cf_investing__purchase_financial_assets",
+         "cf_investing__proceeds_sale_fncl_assets",
+         "cf_investing__interest_income_rcvd_invest",
+         "cf_investing__dividends_received_invest",
+         "cf_investing__other_invest_cash_flows"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "node_id": "cf_financing",
+     "canonical_key": "cf_financing",
+     "label": "Cash flows from financing activities",
+     "label_i18n": {
+      "en": "Cash flows from financing activities"
+     },
+     "role": "header",
+     "children": [
+      {
+       "node_id": "cf_financing__net_proceeds_issuance_of_capital",
+       "canonical_key": "cf_financing__net_proceeds_issuance_of_capital",
+       "label": "Proceeds from issue of shares",
+       "label_i18n": {
+        "en": "Proceeds from issue of shares"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_financing__proceeds_from_borrowings",
+       "canonical_key": "cf_financing__proceeds_from_borrowings",
+       "label": "Proceeds from borrowings",
+       "label_i18n": {
+        "en": "Proceeds from borrowings"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_financing__repayment_of_borrowings",
+       "canonical_key": "cf_financing__repayment_of_borrowings",
+       "label": "Repayment of borrowings",
+       "label_i18n": {
+        "en": "Repayment of borrowings"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_financing__lease_payments",
+       "canonical_key": "cf_financing__lease_payments",
+       "label": "Payment of lease liabilities",
+       "label_i18n": {
+        "en": "Payment of lease liabilities"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_financing__interest_paid_fin",
+       "canonical_key": "cf_financing__interest_paid_fin",
+       "label": "Interest paid",
+       "label_i18n": {
+        "en": "Interest paid"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_financing__dividends_paid_fin",
+       "canonical_key": "cf_financing__dividends_paid_fin",
+       "label": "Dividends paid",
+       "label_i18n": {
+        "en": "Dividends paid"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_financing__other_financing_cash_flows",
+       "canonical_key": "cf_financing__other_financing_cash_flows",
+       "label": "Other financing cash flows",
+       "label_i18n": {
+        "en": "Other financing cash flows"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_financing__cash_flows_from_finance_activities",
+       "canonical_key": "cf_financing__cash_flows_from_finance_activities",
+       "label": "Net cash used in financing activities",
+       "label_i18n": {
+        "en": "Net cash used in financing activities"
+       },
+       "role": "total",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "cf_financing__net_proceeds_issuance_of_capital",
+         "cf_financing__proceeds_from_borrowings",
+         "cf_financing__repayment_of_borrowings",
+         "cf_financing__lease_payments",
+         "cf_financing__interest_paid_fin",
+         "cf_financing__dividends_paid_fin",
+         "cf_financing__other_financing_cash_flows"
+        ]
+       }
+      },
+      {
+       "node_id": "cf_financing__net_increase_in_cash",
+       "canonical_key": "cf_financing__net_increase_in_cash",
+       "label": "Net increase in cash and cash equivalents",
+       "label_i18n": {
+        "en": "Net increase in cash and cash equivalents"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "cf_oper_indirect__cash_flows_oper_activ_indirect",
+         "cf_investing__cash_flows_from_invest_activities",
+         "cf_financing__cash_flows_from_finance_activities"
+        ]
+       }
+      },
+      {
+       "node_id": "cf_financing__beg_of_period_cash_and_cash_equiv",
+       "canonical_key": "cf_financing__beg_of_period_cash_and_cash_equiv",
+       "label": "Cash and cash equivalents at the beginning of the year",
+       "label_i18n": {
+        "en": "Cash and cash equivalents at the beginning of the year"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_financing__net_foreign_exchange_difference",
+       "canonical_key": "cf_financing__net_foreign_exchange_difference",
+       "label": "Effect of exchange rate changes",
+       "label_i18n": {
+        "en": "Effect of exchange rate changes"
+       },
+       "role": "line"
+      },
+      {
+       "node_id": "cf_financing__end_of_period_cash_and_cash_equiv",
+       "canonical_key": "cf_financing__end_of_period_cash_and_cash_equiv",
+       "label": "Cash and cash equivalents at the end of the year",
+       "label_i18n": {
+        "en": "Cash and cash equivalents at the end of the year"
+       },
+       "role": "subtotal",
+       "rollup": {
+        "op": "sum",
+        "children": [
+         "cf_financing__net_increase_in_cash",
+         "cf_financing__beg_of_period_cash_and_cash_equiv",
+         "cf_financing__net_foreign_exchange_difference"
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "kpis": {
+  "intermediates": [],
+  "ratios": [
+   {
+    "key": "current_ratio",
+    "label": "Current ratio",
+    "category": "Liquidity",
+    "unit": "x",
+    "numerator": [
+     {
+      "key": "bs_ca__total_current_assets"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "bs_cl__total_current_liabilities"
+     }
+    ]
+   },
+   {
+    "key": "quick_ratio",
+    "label": "Quick ratio",
+    "category": "Liquidity",
+    "unit": "x",
+    "numerator": [
+     {
+      "key": "bs_ca__total_current_assets"
+     },
+     {
+      "key": "bs_ca__inventories",
+      "sign": -1
+     }
+    ],
+    "denominator": [
+     {
+      "key": "bs_cl__total_current_liabilities"
+     }
+    ]
+   },
+   {
+    "key": "cash_ratio",
+    "label": "Cash ratio",
+    "category": "Liquidity",
+    "unit": "x",
+    "numerator": [
+     {
+      "key": "bs_ca__cash_and_cash_equivalents"
+     },
+     {
+      "key": "bs_ca__other_bank_balances",
+      "optional": true
+     }
+    ],
+    "denominator": [
+     {
+      "key": "bs_cl__total_current_liabilities"
+     }
+    ]
+   },
+   {
+    "key": "operating_cash_flow_ratio",
+    "label": "Operating cash flow ratio",
+    "category": "Liquidity",
+    "unit": "x",
+    "numerator": [
+     {
+      "key": "cf_oper_indirect__cash_flows_oper_activ_indirect"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "bs_cl__total_current_liabilities"
+     }
+    ]
+   },
+   {
+    "key": "debt_to_equity",
+    "label": "Debt to equity",
+    "category": "Leverage",
+    "unit": "x",
+    "numerator": [
+     {
+      "key": "bs_ncl__borrowings",
+      "optional": true
+     },
+     {
+      "key": "bs_cl__borrowings",
+      "optional": true
+     }
+    ],
+    "denominator": [
+     {
+      "key": "bs_equity__total_equity"
+     }
+    ]
+   },
+   {
+    "key": "liabilities_to_equity",
+    "label": "Liabilities to equity",
+    "category": "Leverage",
+    "unit": "x",
+    "numerator": [
+     {
+      "key": "bs_cl__total_liabilities"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "bs_equity__total_equity"
+     }
+    ]
+   },
+   {
+    "key": "debt_ratio",
+    "label": "Debt ratio (liabilities/assets)",
+    "category": "Leverage",
+    "unit": "%",
+    "numerator": [
+     {
+      "key": "bs_cl__total_liabilities"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "bs_ca__total_assets"
+     }
+    ]
+   },
+   {
+    "key": "equity_ratio",
+    "label": "Equity ratio",
+    "category": "Leverage",
+    "unit": "%",
+    "numerator": [
+     {
+      "key": "bs_equity__total_equity"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "bs_ca__total_assets"
+     }
+    ]
+   },
+   {
+    "key": "interest_coverage",
+    "label": "Interest coverage",
+    "category": "Leverage",
+    "unit": "x",
+    "numerator": [
+     {
+      "key": "is_pl__profit_loss_before_tax"
+     },
+     {
+      "key": "is_pl__finance_costs"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "is_pl__finance_costs"
+     }
+    ]
+   },
+   {
+    "key": "dso",
+    "label": "Days sales outstanding (DSO)",
+    "category": "Efficiency",
+    "unit": "days",
+    "numerator": [
+     {
+      "key": "bs_ca__trade_receivables"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "is_pl__sales_revenues"
+     }
+    ]
+   },
+   {
+    "key": "dio",
+    "label": "Days inventory outstanding (DIO)",
+    "category": "Efficiency",
+    "unit": "days",
+    "numerator": [
+     {
+      "key": "bs_ca__inventories"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "is_pl__cost_of_materials_consumed",
+      "optional": true
+     },
+     {
+      "key": "is_pl__purchases_of_stock_in_trade",
+      "optional": true
+     },
+     {
+      "key": "is_pl__changes_in_inventories",
+      "optional": true
+     }
+    ]
+   },
+   {
+    "key": "dpo",
+    "label": "Days payables outstanding (DPO)",
+    "category": "Efficiency",
+    "unit": "days",
+    "numerator": [
+     {
+      "key": "bs_cl__trade_payables_cp"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "is_pl__cost_of_materials_consumed",
+      "optional": true
+     },
+     {
+      "key": "is_pl__purchases_of_stock_in_trade",
+      "optional": true
+     },
+     {
+      "key": "is_pl__changes_in_inventories",
+      "optional": true
+     }
+    ]
+   },
+   {
+    "key": "operating_margin",
+    "label": "EBIT margin",
+    "category": "Profitability",
+    "unit": "%",
+    "numerator": [
+     {
+      "key": "is_pl__profit_loss_before_tax"
+     },
+     {
+      "key": "is_pl__finance_costs"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "is_pl__sales_revenues"
+     }
+    ]
+   },
+   {
+    "key": "net_margin",
+    "label": "Net profit margin",
+    "category": "Profitability",
+    "unit": "%",
+    "numerator": [
+     {
+      "key": "is_pl__profit_for_the_year"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "is_pl__sales_revenues"
+     }
+    ]
+   },
+   {
+    "key": "return_on_equity",
+    "label": "Return on equity (ROE)",
+    "category": "Profitability",
+    "unit": "%",
+    "numerator": [
+     {
+      "key": "is_pl__profit_for_the_year"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "bs_equity__total_equity"
+     }
+    ]
+   },
+   {
+    "key": "return_on_assets",
+    "label": "Return on assets (ROA)",
+    "category": "Profitability",
+    "unit": "%",
+    "numerator": [
+     {
+      "key": "is_pl__profit_for_the_year"
+     }
+    ],
+    "denominator": [
+     {
+      "key": "bs_ca__total_assets"
+     }
+    ]
+   }
+  ]
+ }
+}

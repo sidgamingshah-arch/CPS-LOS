@@ -29,6 +29,13 @@ import java.util.Map;
  * reported figure restated into the analysis currency. The period columns carry the length, the
  * annualisation factor and BOTH FX rates with their provenance, so every adjustment between the
  * statement and the ratios is visible on the same row.
+ *
+ * <p>The {@code Confidence} column is EMPTY wherever no confidence was ever stated — every derived
+ * line (a deterministic computation is not a measurement) and any input line whose caller omitted
+ * one. It used to print 1.00 for the former and 0.90 for the latter, which read, in a file a credit
+ * committee marks up, as measurements beside the genuinely measured cells. An empty cell is the
+ * truthful rendering of absence; a printed {@code 0.00} would be a stated confidence of zero, which
+ * is a different claim.
  */
 @Service
 public class SpreadExportService {
@@ -141,7 +148,7 @@ public class SpreadExportService {
                 ("Exported the financial spread as CSV: %d period(s), %d line row(s), %d ratio row(s)%s")
                         .formatted(a.periods().size(), lineRows, ratioRows,
                                 a.annualisation() == null || a.annualisation().isEmpty() ? ""
-                                        : "; annualised " + a.annualisation()),
+                                        : "; annualised " + OriginationService.annualisationSentence(a.annualisation())),
                 detail);
         return sb.toString();
     }

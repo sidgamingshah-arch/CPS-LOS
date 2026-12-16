@@ -13,7 +13,9 @@ the governance contract:
      A second, different document yields different values — confirming the parse is content-derived.
 
   B. NOTHING PERSISTED — the extract call creates no counterparty (the list count is unchanged and
-     no record with the extracted legal name exists) and stamps an AI audit event (advisory).
+     no record with the extracted legal name exists) and stamps a governed advisory audit event —
+     SYSTEM/engine with capability=counterparty-doc-extract and modelCall=false, because the parse
+     is pure regex and no model is or can be called on this path.
 
   C. CREATE STILL WORKS — a create using the human-reviewed suggestions persists a real
      counterparty whose identifiers round-trip (the suggest → edit → submit flow).
@@ -124,7 +126,7 @@ check("second document -> different legal name (content-derived, not a canned te
 check("second document -> its own CIN",
       sug2.get("cin") == "L17110GJ2008PLC654321", str(sug2.get("cin")))
 
-print("\n== B. Extraction persists nothing + stamps an AI audit event ==")
+print("\n== B. Extraction persists nothing + stamps a governed SYSTEM audit event ==")
 st, before = call("GET", "/counterparty/api/counterparties")
 before = must(st, before, "list before")
 count_before = len(before)
@@ -143,9 +145,27 @@ check("no counterparty exists with the extracted legal name (nothing persisted)"
 subject = urllib.parse.quote("Meridian Steel Manufacturing Private Limited")
 st, aud = call("GET", f"/counterparty/api/audit/subject?type=Counterparty&id={subject}")
 aud = must(st, aud, "audit subject")
-ai_events = [e for e in aud if e.get("eventType") == "COUNTERPARTY_DOC_EXTRACTED"]
-check("extract stamped an AI audit event (actorType AI)",
-      any(e.get("actorType") == "AI" for e in ai_events), str(ai_events[:1]))
+ex_events = [e for e in aud if e.get("eventType") == "COUNTERPARTY_DOC_EXTRACTED"]
+# CORRECTED (was: actorType == "AI"). Nothing on this path can call a model — the service has no
+# LlmClient and IdentityFieldParser is pure java.util.regex — so an AI stamp was false evidence of
+# a model decision on EVERY run. The honest shape is the governed-advisory one: SYSTEM/engine, with
+# the capability retained on the detail so the event still joins back to the AI_GOVERNANCE master.
+# Scoped to the NEWEST event, not any(): the subject here is the detected legal name rather than a
+# per-run reference, so a database that has served an earlier run still holds that run's rows, and
+# an all() over them would fail on history rather than on this build. /api/audit/subject returns
+# OrderByOccurredAtDesc, so ex_events[0] is the event this run just wrote. Restoring audit.ai on
+# this no-model path makes that newest event AI and fails the check.
+newest = ex_events[0] if ex_events else {}
+check("extract stamped SYSTEM/engine — never AI, because no model is or can be called here",
+      len(ex_events) >= 1
+      and newest.get("actorType") == "SYSTEM" and newest.get("actor") == "engine",
+      str([(e.get("actor"), e.get("actorType")) for e in ex_events[:3]]))
+check("extract audit keeps capability=counterparty-doc-extract + modelCall false (governed, not AI-drafted)",
+      len(ex_events) >= 1
+      and (newest.get("detail") or {}).get("capability") == "counterparty-doc-extract"
+      and (newest.get("detail") or {}).get("modelCall") is False
+      and "llmDrafted" not in (newest.get("detail") or {}),
+      str(newest.get("detail") or {}))
 
 print("\n== C. Create still works with the human-reviewed suggestions ==")
 st, cp = call("POST", "/counterparty/api/counterparties", {

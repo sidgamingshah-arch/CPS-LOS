@@ -3,6 +3,7 @@ package com.helix.risk.service;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.risk.client.ConfigClient;
 import com.helix.risk.client.OriginationClient;
 import com.helix.risk.dto.CreditInputsDto;
@@ -65,6 +66,14 @@ public class PricingExceptionService {
      */
     private final com.helix.common.workflow.TaskClient taskClient;
 
+    /** G1: the database lock behind the concession decision's check-then-act on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public PricingExceptionService(PricingExceptionRepository exceptions, PricingResultRepository pricingResults,
                                    RiskService risk, ConfigClient config, OriginationClient origination,
                                    FtpService ftpService, AuditService audit,
@@ -93,7 +102,7 @@ public class PricingExceptionService {
         governance.enforce(com.helix.common.governance.AiCapability.PRICING_EXCEPTION, in.jurisdiction());
         PricingResult pricing = pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElseThrow(() -> ApiException.notFound("No pricing for " + reference + " — price the deal first"));
-        Rating rating = risk.latestRating(reference);
+        Rating rating = risk.figuresOfRecord(reference);
         CapitalResult capital = risk.latestCapital(reference);
         RulePackDto pack = config.activePack(in.jurisdiction(), "PRICING");
 
@@ -190,6 +199,10 @@ public class PricingExceptionService {
 
     @Transactional
     public PricingException decide(Long id, boolean approve, String comment, String actor) {
+        // G1: two eligible approvers deciding the same concession at once serialise — the second waits, then reads
+        // the first one's decision, and the status switch below refuses it or moves on exactly as it would in turn.
+        // FIRST statement, before the read: a read before the lock returns an already-managed, stale row.
+        keyedLock.lock("pricing-exception-decision", id);
         PricingException pe = exceptions.findById(id)
                 .orElseThrow(() -> ApiException.notFound("No pricing exception: " + id));
         pe.setDecisionComment(comment);
@@ -204,7 +217,7 @@ public class PricingExceptionService {
                     pe.setDecidedAt(Instant.now());
                     audit.human(actor, "PRICING_EXCEPTION_REJECTED", "PricingException", String.valueOf(id),
                             "Rejected at L1", Map.of());
-                    return exceptions.save(pe);
+                    return closeMirrorIfDisposed(exceptions.save(pe), actor);
                 }
                 pe.setApproverL1(actor);
                 if (pe.getRequiredLevels() <= 1) {
@@ -218,7 +231,7 @@ public class PricingExceptionService {
                     audit.human(actor, "PRICING_EXCEPTION_L1_APPROVED", "PricingException", String.valueOf(id),
                             "Level-1 approved; pending level-2", Map.of());
                 }
-                return exceptions.save(pe);
+                return closeMirrorIfDisposed(exceptions.save(pe), actor);
             }
             case "PENDING_L2" -> {
                 if (actor.equalsIgnoreCase(pe.getProposedBy())) {
@@ -233,7 +246,7 @@ public class PricingExceptionService {
                     pe.setDecidedAt(Instant.now());
                     audit.human(actor, "PRICING_EXCEPTION_REJECTED", "PricingException", String.valueOf(id),
                             "Rejected at L2", Map.of());
-                    return exceptions.save(pe);
+                    return closeMirrorIfDisposed(exceptions.save(pe), actor);
                 }
                 pe.setApproverL2(actor);
                 pe.setStatus("APPROVED");
@@ -241,10 +254,28 @@ public class PricingExceptionService {
                 audit.human(actor, "PRICING_EXCEPTION_APPROVED", "Application", pe.getApplicationReference(),
                         "Approved concession %.0fbps (two levels)".formatted(pe.getConcessionBps()),
                         Map.of("concessionBps", pe.getConcessionBps()));
-                return exceptions.save(pe);
+                return closeMirrorIfDisposed(exceptions.save(pe), actor);
             }
             default -> throw ApiException.conflict("Pricing exception already " + pe.getStatus());
         }
+    }
+
+    /**
+     * A concession that is disposed of (APPROVED at its last level, or REJECTED at either) closes its
+     * PRICING_EXCEPTION_APPROVAL mirror — as THIS service on behalf of the decider. Nothing used to close a
+     * {@code PE:} row at all, so every concession stayed in its approver's queue after the decision. A row still
+     * PENDING_L2 stays open (the second approver still owes the act). Best-effort; a refusal is logged and
+     * audited by {@link com.helix.common.workflow.TaskClient#closeMirrorAfterCommit} (after commit). Authoritative figures untouched.
+     */
+    private PricingException closeMirrorIfDisposed(PricingException pe, String actor) {
+        if (taskClient != null && pe != null && pe.getId() != null
+                && ("APPROVED".equals(pe.getStatus()) || "REJECTED".equals(pe.getStatus()))) {
+            taskClient.closeMirrorAfterCommit(com.helix.common.workflow.TaskClient.MirrorClose.of("PricingException",
+                    pe.getApplicationReference(), "PRICING_EXCEPTION_APPROVAL", "PE:" + pe.getId(), actor,
+                    "PRICING_EXCEPTION_" + pe.getStatus(),
+                    "Concession #" + pe.getId() + " " + pe.getStatus() + " by " + actor));
+        }
+        return pe;
     }
 
     /**
@@ -270,7 +301,7 @@ public class PricingExceptionService {
         if (held < requiredRank) {
             throw ApiException.forbiddenAutonomy(
                     "Actor '" + actor + "' does not hold the '" + required
-                    + "' authority tier required to decide this concession (holds " + heldRoles
+                    + "' authority tier required to decide this concession (holds " + HumanText.sorted(heldRoles)
                     + ") — see the ACTOR_ROLE master");
         }
     }

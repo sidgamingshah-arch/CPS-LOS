@@ -1,0 +1,4 @@
+The borrower shall maintain a DSCR of not less than 1.30x, tested annually on audited accounts.
+Total debt to EBITDA shall not exceed 3.0x, tested semi-annually.
+The borrower shall maintain a current ratio of not less than 1.25x, tested annually.
+Interest coverage shall be not less than 3.0x, tested annually.

@@ -1,0 +1,65 @@
+== Migration over POPULATED rows: origination-service V106.5 ==
+  NOTE  started 2026-11-23T03:54:11Z; tree 4c3b7d7; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-reg18
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  origination-service.jar carries V106.5__application_status_basis.sql byte-identical to the source tree
+  PASS  origination-service.jar carries exactly the source tree's 9 migration(s)
+  NOTE  V106.5 = V106.5__application_status_basis.sql; predecessor V106; head V106.5; sha256 0933a223dc53d35d; jar built 2026-11-23T03:43:28Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base origination.db: Flyway head V106, 8 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V106.5 touches: added={'loan_applications': ['status_basis', 'status_decision_id', 'status_changed_at', 'status_attributed_to']} updated={} created=[] indexes=[]
+  NOTE  scratch /tmp/helix-mig-origination-service-106.5-atomfb89; private port 59041; every upstream (CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, DECISION_SERVICE_URL, FINEXTRACT_SERVICE_URL, LIMIT_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:50187 (dead)
+  NOTE  rows in the touched table(s) at the base: {'loan_applications': 31}
+  PASS  every table the migration touches is POPULATED in the copy
+
+== V2. Phase 1 — the floor: spring.flyway.target=106, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V106
+  PASS  nothing above V106 is applied (V106.5 has NOT run)
+  PASS  loan_applications does not yet carry the column(s) V106.5 adds
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=106.5: exactly V106.5 applies over the rows ==
+  PASS  the service STARTS with V106.5 applied over live rows
+  PASS  exactly V106.5 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  EVIDENCE  loan_applications: rows_before=31 rows_after=31
+  EVIDENCE  loan_applications: ids_before=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (31 ids)
+  EVIDENCE  loan_applications: ids_after =[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] … (31 ids)
+  PASS  loan_applications: same row count and the SAME ids (nothing lost, nothing added by the migration)
+  EVIDENCE  loan_applications: 21 pre-existing column(s) compared over 31 row(s); digest before=9ed35c2ced0dc4bcec60b4d7 after=9ed35c2ced0dc4bcec60b4d7
+  PASS  loan_applications: every pre-existing column of every row is byte-identical (value and storage type), ids included
+  PASS  loan_applications: the column ORDER of the pre-existing columns is unchanged (an ADD COLUMN appends)
+  PASS  loan_applications.status_basis exists after the migration
+  EVIDENCE  loan_applications.status_basis: declared `varchar(20)` -> type=varchar(20) notnull=0 default=None; on the 31 legacy row(s): NULL=31 non-NULL=0
+  PASS  loan_applications.status_basis: NULL on every legacy row — not recorded then, so not invented now
+  PASS  loan_applications.status_decision_id exists after the migration
+  EVIDENCE  loan_applications.status_decision_id: declared `bigint` -> type=bigint notnull=0 default=None; on the 31 legacy row(s): NULL=31 non-NULL=0
+  PASS  loan_applications.status_decision_id: NULL on every legacy row — not recorded then, so not invented now
+  PASS  loan_applications.status_changed_at exists after the migration
+  EVIDENCE  loan_applications.status_changed_at: declared `timestamp` -> type=timestamp notnull=0 default=None; on the 31 legacy row(s): NULL=31 non-NULL=0
+  PASS  loan_applications.status_changed_at: NULL on every legacy row — not recorded then, so not invented now
+  PASS  loan_applications.status_attributed_to exists after the migration
+  EVIDENCE  loan_applications.status_attributed_to: declared `varchar(80)` -> type=varchar(80) notnull=0 default=None; on the 31 legacy row(s): NULL=31 non-NULL=0
+  PASS  loan_applications.status_attributed_to: NULL on every legacy row — not recorded then, so not invented now
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 40 table(s) before, 40 after; 1943 row(s) before, 1943 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  EVIDENCE  indexes on loan_applications: ['idx_app_counterparty', 'sqlite_autoindex_loan_applications_1']
+
+== V5. Phase 3 — the FULL jar (head V106.5) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V106.5 applied)
+  PASS  the history reaches V106.5 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 38/38 entities
+  NOTE  no API profile for origination-service V106.5; the schema self-check is the entity-level read
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-reg18
+
+== Migration over populated rows — origination-service V106.5: 30 passed, 0 failed ==

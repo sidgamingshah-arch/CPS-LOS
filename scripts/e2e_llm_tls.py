@@ -11,7 +11,9 @@ This suite proves the two governed fixes hold end-to-end through the gateway:
   A. VISIBLE DEGRADE — with provider=none (no external model), extraction still returns HTTP 200
      with deterministic fields (the parser is authoritative and always runs) AND the response now
      carries an advisory signal aiStatus=DISABLED + aiNote, so the UI can surface the state instead
-     of a silent plain-fields result. The LLM is never a hard dependency.
+     of a silent plain-fields result. The LLM is never a hard dependency. The fixture document is
+     filename-only, so its fields are SYNTHETIC placeholders (model doc-intel-synthetic, null
+     confidences, overallConfidence null) — asserted as such, never as readings.
 
   B. RUNTIME CA-TRUST KEYS ACCEPTED — the new CA-trust keys (caBundle, trustStore,
      trustStorePassword, insecureSkipVerify) are accepted by the LLM_CONFIG admin master PUT without
@@ -142,9 +144,13 @@ def main():
     st, ext = call("POST", f"/origination/api/doc-intel/documents/{doc_id}/extract", actor="doc.intel")
     check("A: extraction returns HTTP 200 even with no LLM (fail-soft, never a hard dependency)", st == 200, f"HTTP {st} {ext}")
     fields = (ext or {}).get("fields") or {}
-    check("A: deterministic parser produced fields (parser is authoritative + always runs)",
+    # The document is filename-only (no source text), so since 5.3.10 the deterministic path records
+    # the per-type KEYS as labelled SYNTHETIC placeholders — never values at invented confidences.
+    check("A: the deterministic path still returns the per-type field keys (as synthetic placeholders)",
           isinstance(fields, dict) and len(fields) > 0
-          and {"reporting_period", "revenue", "ebitda", "auditor"}.issubset(set(fields.keys())),
+          and {"reporting_period", "revenue", "ebitda", "auditor"}.issubset(set(fields.keys()))
+          and all(isinstance(c, dict) and c.get("synthetic") is True and c.get("confidence") is None
+                  for c in fields.values()),
           f"keys={sorted(fields.keys())}")
     check("A: extraction stays an advisory SUGGESTED record (human confirm gate intact)",
           (ext or {}).get("status") == "SUGGESTED", (ext or {}).get("status"))
@@ -152,8 +158,14 @@ def main():
           (ext or {}).get("aiStatus") == "DISABLED", (ext or {}).get("aiStatus"))
     check("A: response carries a human-readable aiNote",
           isinstance((ext or {}).get("aiNote"), str) and (ext or {}).get("aiNote"), (ext or {}).get("aiNote"))
-    check("A: deterministic model tag is the built-in doc-intel parser (no external model)",
-          (ext or {}).get("model") in ("doc-intel-v1", "doc-intel-ocr-v1"), (ext or {}).get("model"))
+    check("A: a text-less document is tagged doc-intel-synthetic (no external model, nothing read)",
+          (ext or {}).get("model") == "doc-intel-synthetic" and (ext or {}).get("synthetic") is True
+          and (ext or {}).get("sourceStatus") == "NO_SOURCE_TEXT",
+          str({k: (ext or {}).get(k) for k in ("model", "synthetic", "sourceStatus")}))
+    # Absent, not zero: the response publishes null rather than a number. `"missing"` as the default
+    # keeps an absent key from passing as null.
+    check("A: overallConfidence is null on a synthetic extraction (never a number nobody measured)",
+          (ext or {}).get("overallConfidence", "missing") is None, repr((ext or {}).get("overallConfidence", "missing")))
 
     # ---- Phase B: the new runtime CA-trust keys are ACCEPTED by the LLM_CONFIG master ----
     print("\n== B. runtime CA-trust keys accepted by the LLM_CONFIG master (no truststore surgery, no restart) ==")

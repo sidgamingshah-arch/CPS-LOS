@@ -1,0 +1,800 @@
+[
+  {
+    "section_code": "p1_glcms_facts",
+    "section_name": "Credit Request \u2014 Key Facts (GLCMS Part 2)",
+    "source_doc_types": [
+      "cad_report",
+      "cbrb_report",
+      "covenant_compliance_certificate",
+      "esg_report",
+      "offer_letter",
+      "rac_criteria",
+      "trade_license",
+      "web_search"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Heading plus three markdown tables only, in the given order; no prose, no added or reordered rows; every cell filled with a value or [not provided]; optional single 'Sources not provided' line beneath.",
+    "checks": {
+      "materiality": false,
+      "structure": true,
+      "tables": 3,
+      "table_specs": [
+        {
+          "columns": [
+            "Field",
+            "Value"
+          ],
+          "rows": [
+            "Relationship /Obligor Name/s",
+            "Industry /Sub-industry (SIC)",
+            "Sector Strategy",
+            "Policy / RAC Exceptions",
+            "Moody's/S&P/Fitch",
+            "Business Unit (Sector)",
+            "Path & Timeline to 15%",
+            "Ultimate Ownership",
+            "Approval Level"
+          ],
+          "no_empty_cells": true
+        },
+        {
+          "columns": [
+            "Field",
+            "Value"
+          ],
+          "rows": [
+            "ESG Score",
+            "Rep Risk",
+            "Covenant Compliance",
+            "Market Cap",
+            "Originating Unit",
+            "CA No:",
+            "UID"
+          ],
+          "no_empty_cells": true
+        },
+        {
+          "columns": [
+            "Metric",
+            "Current",
+            "Proposed"
+          ],
+          "rows": [
+            "ORR",
+            "Stage",
+            "RAROC (%)",
+            "NIM (%)"
+          ],
+          "no_empty_cells": true
+        }
+      ],
+      "required_lines": [
+        "**Proposal Date:**",
+        "**Next Review Date:**"
+      ],
+      "max_extra_lines": 1
+    }
+  },
+  {
+    "section_code": "p1_group_credit_appetite",
+    "section_name": "Group Credit Appetite (AED'M)",
+    "source_doc_types": [
+      "cad_report",
+      "cbrb_report",
+      "offer_letter"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Heading plus one markdown table only, eight rows in the given order with Sub-Total and Grand Total banding retained; AED'M, one decimal place, decreases in brackets; no commentary except an optional single 'Sources not provided' line.",
+    "checks": {
+      "materiality": false,
+      "structure": true,
+      "tables": 1,
+      "table_specs": [
+        {
+          "columns": [
+            "Limit Type",
+            "Existing Approved Total Limits",
+            "Exposure (Utilization and Unused Commitments)",
+            "Proposed Total Limit (a)",
+            "Unallocated Appetite (b)",
+            "Proposed Group Credit Appetite (a)+(b)",
+            "Inc / (Dec) in GCA",
+            "W/in Which Limits Booked Elsewhere"
+          ],
+          "rows": [
+            "Funded Limit",
+            "Unfunded Limit",
+            "PSR Limit",
+            "Sub-Total",
+            "Single Issuer Risk",
+            "Debt Underwriting Limit",
+            "Grand Total",
+            "Settlement Limit"
+          ],
+          "totals": [
+            {
+              "row": "Sub-Total",
+              "of": [
+                "Funded Limit",
+                "Unfunded Limit",
+                "PSR Limit"
+              ]
+            },
+            {
+              "row": "Grand Total",
+              "of": [
+                "Sub-Total",
+                "Single Issuer Risk",
+                "Debt Underwriting Limit"
+              ]
+            }
+          ],
+          "decimals": 1,
+          "no_empty_cells": true
+        }
+      ],
+      "max_extra_lines": 1
+    }
+  },
+  {
+    "section_code": "p1_proposal_request",
+    "section_name": "Proposal / Request",
+    "source_doc_types": [
+      "cad_report",
+      "information_memorandum",
+      "offer_letter",
+      "rac_criteria",
+      "rm_email",
+      "trade_license"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown heading '### Proposal / Request' followed by short labelled bullets, no tables; maximum 120 words for an unchanged annual review."
+  },
+  {
+    "section_code": "p1_relationship_strategy",
+    "section_name": "Relationship Rationale - A. Relationship Strategy",
+    "source_doc_types": [
+      "cad_report",
+      "cbrb_report",
+      "offer_letter",
+      "product_memo",
+      "rm_email"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Two markdown headings then four labelled narrative blocks (1 Relationship rationale, 2 Wallet share, 3 Cross-sell, 4 Impact on RAROC); prose and short bullets only, no tables, and do not reproduce the section B economics table."
+  },
+  {
+    "section_code": "p1_relationship_economics",
+    "section_name": "Relationship Rationale - B. Relationship Economics / Profitability (AED'000)",
+    "source_doc_types": [
+      "cad_report",
+      "offer_letter",
+      "product_memo",
+      "rm_email"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Heading, one markdown table with the exact row bands (DIRECT APR COMPONENTS / GTX / GCF / GM / Sub-Total DIRECT APR / NIM / RAROC), then the four numbered notes; AED'000 for revenue rows, % for NIM and RAROC; comments as short bullets inside the final column only.",
+    "checks": {
+      "materiality": false,
+      "structure": true,
+      "tables": 1,
+      "table_specs": [
+        {
+          "column_count": 8,
+          "columns_start": [
+            "Products"
+          ],
+          "columns_end": [
+            "Timeline of Path to 15%",
+            "Mandatory Comments (bullet points)"
+          ],
+          "rows": [
+            "DIRECT APR COMPONENTS",
+            "GTX",
+            "CASA",
+            "Escrow Accounts",
+            "Funded Trade",
+            "Un-funded Trade",
+            "GCF",
+            "Credit and Lending",
+            "DCM",
+            "ECM",
+            "GM",
+            "Rates Hedging",
+            "FX (Flow & Derivatives)",
+            "Others (Commodity Hedging)",
+            "Fixed Deposits",
+            "Sub-Total DIRECT APR",
+            "NIM (Asset)",
+            "NIM (Liability)",
+            "NIM (Blended)",
+            "RAROC (%) Direct APR"
+          ],
+          "no_empty_cells": true
+        }
+      ],
+      "required_lines": [
+        "1. Path to 15%",
+        "2. Where applicable",
+        "3. State specifically",
+        "4. SOTL / SOTW"
+      ],
+      "max_extra_lines": 0
+    }
+  },
+  {
+    "section_code": "p1_credit_summary",
+    "section_name": "Credit Summary",
+    "source_doc_types": [
+      "annual_report",
+      "cad_report",
+      "cbrb_report",
+      "financial_spreads",
+      "trade_license"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Heading `Credit Summary` then exactly six markdown bullets, prose only, no tables, no sub-headings; hard cap 350 words."
+  },
+  {
+    "section_code": "p1_financials_at_a_glance",
+    "section_name": "Financials at a Glance",
+    "source_doc_types": [
+      "annual_report",
+      "financial_projections",
+      "financial_spreads",
+      "interim_report",
+      "results_announcement"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Heading then a single markdown table with the exact 10 columns and 5 rows; no prose except at most two lines beneath the table (currency/exchange rate, missing sources).",
+    "checks": {
+      "materiality": false,
+      "structure": true,
+      "tables": 1,
+      "table_specs": [
+        {
+          "column_count": 10,
+          "columns_end": [
+            "Revenues",
+            "EBITDA",
+            "Net Income",
+            "Total Assets",
+            "Gross Debt",
+            "TNW",
+            "Leverage (TOL/TNW)",
+            "Net Debt/EBIDTA",
+            "NCOA"
+          ],
+          "row_count": 5,
+          "decimals": 1,
+          "no_empty_cells": true
+        }
+      ],
+      "max_extra_lines": 2
+    }
+  },
+  {
+    "section_code": "p1_security_collateral_summary",
+    "section_name": "Security / Collateral",
+    "source_doc_types": [
+      "cad_report",
+      "insurance_report",
+      "legal_counsel_report",
+      "offer_letter",
+      "valuation_report"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Heading then at most five markdown bullets, prose only, no table; hard cap 180 words; must include an explicit cross-reference to the Attachments."
+  },
+  {
+    "section_code": "p1_material_exceptions",
+    "section_name": "Material Exceptions including any Franchise / Reputation Risk",
+    "source_doc_types": [
+      "cad_report",
+      "covenant_compliance_certificate",
+      "esg_report",
+      "offer_letter",
+      "rac_criteria"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Heading then at most four one-line markdown bullets (or the single 'no exceptions' line); no table; `NA` retained for empty categories; hard cap 150 words."
+  },
+  {
+    "section_code": "p1_recommendation",
+    "section_name": "Recommendation",
+    "source_doc_types": [
+      "cad_report",
+      "offer_letter",
+      "product_memo"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Heading then exactly 3-4 markdown bullets, conclusions only, no table, no sub-headings; hard cap 150 words."
+  },
+  {
+    "section_code": "p1_signoff",
+    "section_name": "Signed off / Recommended by",
+    "source_doc_types": [],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Heading plus a single 3-column x 3-row markdown grid with a blank header row; each cell shows the bold role label and an empty 'Name:' line; no prose, no signature or date lines, no populated names.",
+    "checks": {
+      "materiality": false,
+      "consistency": false,
+      "structure": true,
+      "tables": 1,
+      "table_specs": [
+        {
+          "columns": [
+            "",
+            "",
+            ""
+          ],
+          "rows": [
+            "RCO<br>Name:",
+            "Product RM (GTB/GM)<br>Name:",
+            "Site CEO<br>Name:"
+          ]
+        }
+      ],
+      "max_extra_lines": 0
+    }
+  },
+  {
+    "section_code": "p2_credit_structure",
+    "section_name": "Credit Structure / Facility Terms",
+    "source_doc_types": [
+      "cad_report",
+      "offer_letter",
+      "rm_email"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown. Exact heading '## Credit Structure / Facility Terms', then the Facility Summary Table with the given column headers in the given order (one row per facility plus a bold Total row), then the three narrative sub-headings in order. No preamble, no closing summary, no invented columns.",
+    "checks": {
+      "structure": true,
+      "tables": 1,
+      "table_specs": [
+        {
+          "columns": [
+            "Facility",
+            "Borrowing Entity",
+            "Existing Limit (AED'M)",
+            "Proposed Limit (AED'M)",
+            "Inc / (Dec)",
+            "Tenor / Expiry",
+            "Purpose",
+            "Pricing",
+            "Security / Support",
+            "Primary Repayment Source"
+          ],
+          "rows_required": [
+            "Total"
+          ],
+          "min_rows": 2,
+          "no_empty_cells": true
+        }
+      ],
+      "headings": [
+        "Facility Summary Table",
+        "Credit Structure, Primary and Secondary Repayment Sources",
+        "Material, Exceptional or Off-Market Terms and Structural Issues",
+        "Nature of Limits, Tenors and Pari-Passu Standing"
+      ],
+      "critic_prompt": "For THIS section, material means: a facility whose repayment source, tenor or security is unstated; an off-market or exceptional term not called out; or a pari-passu standing left undescribed where other lenders are present. The Facility Summary Table's completeness is checked structurally \u2014 judge the narrative, not the table."
+    }
+  },
+  {
+    "section_code": "p2_transaction_summary",
+    "section_name": "Transaction Summary (for New Transactions / New Money Proposals)",
+    "source_doc_types": [
+      "legal_counsel_report",
+      "offer_letter",
+      "product_memo",
+      "rm_email"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown. For an unchanged annual review the output is the single token 'NA' with no heading and no other text. Otherwise: exact heading '## Transaction Summary (for New Transactions / New Money Proposals)' followed by the four sub-headings in order; the transaction flow is a one-line arrow chain plus numbered steps (no image, no external diagram library)."
+  },
+  {
+    "section_code": "p2_ownership_management",
+    "section_name": "Ownership and Management Assessment",
+    "source_doc_types": [
+      "cad_report",
+      "governance_report",
+      "information_memorandum",
+      "marketing_reports",
+      "negative_screening",
+      "prospectus",
+      "trade_license"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": true,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown: section heading, then the six named sub-headings in order; the UBO table exactly as skeletoned, all other content short paragraphs or bullets; no additional tables."
+  },
+  {
+    "section_code": "p2_business_assessment",
+    "section_name": "Background and Business Assessment",
+    "source_doc_types": [
+      "cad_report",
+      "earnings_call",
+      "industry_report",
+      "information_memorandum",
+      "investor_presentation",
+      "management_discussion",
+      "marketing_reports",
+      "offtaker_agreement",
+      "prospectus",
+      "rm_email",
+      "technical_evaluation"
+    ],
+    "uses_industry_kpis": true,
+    "uses_external_context": true,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown: heading, then \"Group Level Summary\", then one \"Entity Level Information \u2014 [name]\" block per borrowing entity or sub-group with the four numbered points, then \"Peer Benchmarking\"; prose and bullets only, no tables."
+  },
+  {
+    "section_code": "p2_group_strategy",
+    "section_name": "Group Strategy",
+    "source_doc_types": [
+      "cad_report",
+      "earnings_call",
+      "information_memorandum",
+      "investor_presentation",
+      "management_discussion",
+      "rm_email"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": true,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown: heading, the literal line \"Bank Strategy \u2014 [out of scope]\", then a \"Group Strategy\" sub-heading with the three labelled bullet groups; bullets only, no tables, 4-8 bullets total."
+  },
+  {
+    "section_code": "p2_financial_analysis",
+    "section_name": "Financial Analysis (Historical and Interim Accounts; required at least annually)",
+    "source_doc_types": [
+      "annual_report",
+      "cad_report",
+      "cbrb_report",
+      "covenant_compliance_certificate",
+      "credit_rating",
+      "earnings_call",
+      "financial_projections",
+      "financial_spreads",
+      "industry_report",
+      "interim_report",
+      "results_announcement",
+      "web_search"
+    ],
+    "uses_industry_kpis": true,
+    "uses_external_context": true,
+    "uses_rac_parameters": true,
+    "rendering_hints": "Exact heading, then one markdown table per Material Obligor (6 columns, the 18 spec rows in the spec order and wording, indented sub-rows only under the Sector Specific Metrics and Covenant Compliance rows, [not provided] for unevidenced cells), then the six bold narrative sub-headings in order. All amounts USD'M; ratio rows show 'Annualized ' prefix in the interim column. No text outside this structure.",
+    "checks": {
+      "structure": true,
+      "tables": 1,
+      "table_specs": [
+        {
+          "column_count": 6,
+          "columns_start": [
+            "USD'M"
+          ],
+          "rows_required": [
+            "Sales Revenue",
+            "EBITDA",
+            "Net Profit",
+            "Tangible Net Worth",
+            "Total Debts (External)",
+            "Total Lease-adjusted Debt (if applicable)",
+            "Ending Cash + Mkt Securities",
+            "Total Assets",
+            "Net Operating Cash Flow (NOCF)",
+            "Capex",
+            "Working Capital Days (AR Days + Inventory Days \u2212 Supplier's Credit)",
+            "Gross Leverage (Debt/EBITDA) (x)",
+            "Net Leverage (Debt \u2212 Cash / EBITDA) (x)",
+            "Interest Cover Ratio (x)",
+            "Debt Service Cover Ratio (x)",
+            "Gearing (Total Liabilities inc contingencies esp for contractors) / Total Equity",
+            "Sector Specific Metrics (add as appropriate)",
+            "Covenant Compliance (add as appropriate)"
+          ],
+          "no_empty_cells": true
+        }
+      ],
+      "headings": [
+        "Performance drivers",
+        "Balance sheet, debt and cash generation",
+        "Forecast basis",
+        "Working capital cycle",
+        "Significant Increase in Credit Risk",
+        "Local Entity Review"
+      ],
+      "critic_prompt": "For THIS section, material means: a movement in revenue, EBITDA, net profit, debt or working capital days that is not explained by a named driver; a forecast whose basis or owner is not stated; a covenant whose compliance position is not given; or an SICR indicator present in the spreads and not addressed. Re-quoting a figure already visible in the table is NOT coverage \u2014 the omission is the missing 'why', not the missing number."
+    }
+  },
+  {
+    "section_code": "p2_cashflow_projections",
+    "section_name": "Cash Flow and Debt Servicing Projections (consistent with industry outlook)",
+    "source_doc_types": [
+      "annual_report",
+      "cad_report",
+      "covenant_compliance_certificate",
+      "financial_projections",
+      "financial_spreads",
+      "marketing_reports",
+      "offer_letter",
+      "offtaker_agreement",
+      "technical_evaluation",
+      "web_search"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Exact heading, then the one-line basis statement, the projection summary table (max five forecast-year columns, USD'M), the sensitivity/stress table, then the seven bold narrative sub-headings in order. Prose under each heading kept to 3-5 sentences; whole section under ~700 words of prose. 'NA' single-line output where the applicability gate is not met."
+  },
+  {
+    "section_code": "p2_banking_relationships",
+    "section_name": "Banking Relationships",
+    "source_doc_types": [
+      "account_conduct_report",
+      "aecb_report",
+      "annual_report",
+      "cad_report",
+      "cbrb_report"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Heading plus one markdown table only; no prose outside the table cells. Bank columns are dynamic, Total and SOTL always last.",
+    "checks": {
+      "materiality": false,
+      "structure": true,
+      "tables": 1,
+      "table_specs": [
+        {
+          "columns_start": [
+            "Bank"
+          ],
+          "columns_end": [
+            "Total",
+            "SOTL"
+          ],
+          "rows_required": [
+            "Total Limits (AEDM)",
+            "Security offered"
+          ],
+          "rows_prefixed": [
+            "CBRB",
+            "AECB"
+          ]
+        }
+      ],
+      "max_extra_lines": 0
+    }
+  },
+  {
+    "section_code": "p2_risk_rating",
+    "section_name": "Risk Rating Analysis",
+    "source_doc_types": [
+      "annual_report",
+      "cad_report",
+      "cbrb_report",
+      "credit_rating",
+      "financial_spreads",
+      "web_search"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown table with the five exact column headers, one row per entity, followed by 3-5 bullets; no other prose.",
+    "checks": {
+      "structure": true,
+      "tables": 1,
+      "table_specs": [
+        {
+          "columns": [
+            "Entity Name",
+            "Existing ORR",
+            "Model Output ORR (1H25)",
+            "Proposed ORR",
+            "Comments"
+          ],
+          "min_rows": 1,
+          "no_empty_cells": true
+        }
+      ],
+      "max_extra_lines": 8,
+      "critic_prompt": "For THIS section, material means: a proposed ORR that departs from the model output with no reason given, or an entity in the transaction with no rating row at all. Do not ask for portfolio or sector commentary; this section rates the obligors in front of it."
+    }
+  },
+  {
+    "section_code": "p2_account_conduct",
+    "section_name": "Account Conduct / Documentation",
+    "source_doc_types": [
+      "account_conduct_report",
+      "aecb_report",
+      "cad_report",
+      "cbrb_report",
+      "covenant_compliance_certificate",
+      "insurance_report",
+      "offer_letter",
+      "rm_email"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown. The section heading, then the three bolded sub-headings in the given order, each followed by short bullets (2-4). No tables unless a source provides a month-by-month conduct record. No preamble, no closing summary."
+  },
+  {
+    "section_code": "p2_security_collateral",
+    "section_name": "Security / Collateral Conditions",
+    "source_doc_types": [
+      "cad_report",
+      "cbrb_report",
+      "insurance_report",
+      "lease_contract",
+      "legal_counsel_report",
+      "offer_letter",
+      "valuation_report"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown. Heading, then the three bolded sub-headings in order. The two tables must appear with the exact columns given, one row per collateral item, empty cells as [not provided]; each table followed by short bullets. Tables must not be replaced by prose."
+  },
+  {
+    "section_code": "p2_policy_exceptions",
+    "section_name": "Policy Exception / Breaches",
+    "source_doc_types": [
+      "cad_report",
+      "cbrb_report",
+      "covenant_compliance_certificate",
+      "financial_spreads",
+      "legal_counsel_report",
+      "offer_letter",
+      "rac_criteria"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown table only, exactly three rows in the given order; two to four lines per cell, no prose before or after."
+  },
+  {
+    "section_code": "p2_key_risks_mitigants",
+    "section_name": "Key Risks and Mitigants (including Structural Subordination)",
+    "source_doc_types": [
+      "annual_report",
+      "cad_report",
+      "financial_projections",
+      "financial_spreads",
+      "industry_report",
+      "information_memorandum",
+      "legal_counsel_report",
+      "marketing_reports",
+      "offer_letter",
+      "web_search"
+    ],
+    "uses_industry_kpis": true,
+    "uses_external_context": true,
+    "uses_rac_parameters": true,
+    "rendering_hints": "Markdown prose. Heading, then the four numbered bolded sub-headings in the given order, each as bullets in the fixed 'Risk / Mitigant / Residual risk - basis of acceptance' pattern. No tables. Sub-section 4 capped at two or three material risks; whole section aimed at roughly 500-700 words."
+  },
+  {
+    "section_code": "p2_esg_assessment",
+    "section_name": "ESG Assessment",
+    "source_doc_types": [
+      "cad_report",
+      "esg_report",
+      "governance_report",
+      "negative_screening",
+      "offer_letter"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown table with a blank first column header, exactly three rows, then at most three bullets on transition / climate deliverables.",
+    "checks": {
+      "materiality": false,
+      "structure": true,
+      "tables": 1,
+      "table_specs": [
+        {
+          "columns": [
+            "",
+            "Existing",
+            "Proposed",
+            "Remarks"
+          ],
+          "rows": [
+            "ESG Score",
+            "ESG Risk Category (Acceptable / High / Severe)",
+            "ESG Assessment Date"
+          ],
+          "no_empty_cells": true
+        }
+      ],
+      "max_extra_lines": 3
+    }
+  },
+  {
+    "section_code": "p3_attachments",
+    "section_name": "Reference and Supporting Materials",
+    "source_doc_types": [
+      "cad_report",
+      "covenant_compliance_certificate",
+      "esg_report",
+      "financial_spreads",
+      "information_memorandum",
+      "legal_counsel_report",
+      "marketing_reports",
+      "offer_letter",
+      "product_memo",
+      "rac_criteria",
+      "rm_email",
+      "trade_license"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown only: the exact heading, the bracketed GRM/RCO note line, then the 13-row `Attachments | Comments` table in fixed order, then a single `Pack gaps:` line. No introductory or closing prose, no bullets, no extra rows or columns.",
+    "checks": {
+      "materiality": false,
+      "consistency": false,
+      "structure": true,
+      "tables": 1,
+      "table_specs": [
+        {
+          "columns": [
+            "Attachments",
+            "Comments"
+          ],
+          "rows": [
+            "CA Face",
+            "CAC Submission / Relationship Strategy / Client plan",
+            "Parental Support Statement / Annual Support Discussions",
+            "Business endorsement",
+            "Term Sheet & Legal Review",
+            "Company Structure & Organization",
+            "Industry Overview",
+            "Analyst Reports (if available)",
+            "Financial Spreads & ORR (3 years)",
+            "Covenant Compliance",
+            "TM-RAC",
+            "ESG",
+            "All Endorsements including from Sector and Product"
+          ],
+          "no_empty_cells": true
+        }
+      ],
+      "required_lines": [
+        "Pack gaps:"
+      ],
+      "max_extra_lines": 1
+    }
+  }
+]

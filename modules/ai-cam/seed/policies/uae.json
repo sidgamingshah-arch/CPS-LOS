@@ -1,0 +1,87 @@
+{
+  "country_code": "ae",
+  "name": "UAE Country Credit Policy (CBUAE)",
+  "description": "Additional requirements for facilities booked in the UAE, per the CBUAE Rulebook Credit Risk Management Standards",
+  "items": [
+    {
+      "code": "olmpl",
+      "category": "exposure",
+      "severity": "breach",
+      "requirement": "Group exposure must remain within the Obligor Level Maximum Permissible Limit (OLMPL) for the obligor's risk grade; any breach requires an exposure-management plan.",
+      "guidance": "State the de-risking plan (sell-down, credit derivatives, hedging) and the timeline to return within OLMPL.",
+      "evidence_doc_types": [
+        "cad_report",
+        "financial_spreads"
+      ],
+      "exception_family": "credit_policy",
+      "metric": "Group exposure as a share of the obligor's OLMPL",
+      "operator": "lte",
+      "threshold": "100",
+      "unit": "%",
+      "basis": "as_reported"
+    },
+    {
+      "code": "sicr_assessment",
+      "category": "regulatory",
+      "severity": "deviation",
+      "requirement": "Any Significant Increase in Credit Risk (SICR) flagged in CBUAE CRMS must be assessed and stated as pervasive or temporary, with the IFRS 9 stage confirmed.",
+      "guidance": "Reference the CRMS data and explain why the relationship remains acceptable.",
+      "evidence_doc_types": [
+        "cbrb_report"
+      ],
+      "exception_family": "credit_policy"
+    },
+    {
+      "code": "bureau_checks",
+      "category": "due_diligence",
+      "severity": "deviation",
+      "requirement": "Current AECB and Central Bank Risk Bureau (CBRB) reports must be obtained and their findings (credit score, total limits, outstandings, defaults/overdues, status) reflected in the memo.",
+      "guidance": "Reports older than 6 months must be refreshed.",
+      "evidence_doc_types": [
+        "aecb_report",
+        "cbrb_report"
+      ],
+      "exception_family": "credit_policy",
+      "metric": "Age of the AECB and CBRB reports at the proposal date",
+      "operator": "lte",
+      "threshold": "3",
+      "unit": "months",
+      "basis": "as_reported"
+    },
+    {
+      "code": "documentation_standards",
+      "category": "documentation",
+      "severity": "deviation",
+      "requirement": "Facility documentation (FOL), security documents, ISDA/CSA where applicable and insurance assignments must be executed, or a documented deferment obtained per CRMS guidelines.",
+      "guidance": "State each pending item, the deferment obtained and its expiry.",
+      "evidence_doc_types": [
+        "offer_letter",
+        "insurance_report"
+      ],
+      "exception_family": "documentation"
+    },
+    {
+      "code": "security_perfection",
+      "category": "security",
+      "severity": "breach",
+      "requirement": "Security must be perfected and registered, with a current valuation and LTV stated for tangible collateral.",
+      "guidance": "Flag perfection or enforcement issues explicitly.",
+      "evidence_doc_types": [
+        "offer_letter",
+        "legal_counsel_report"
+      ],
+      "exception_family": "documentation"
+    },
+    {
+      "code": "covenant_compliance",
+      "category": "monitoring",
+      "severity": "deviation",
+      "requirement": "A covenant compliance certificate must be on file for the latest test date, with any breach and its waiver status disclosed.",
+      "guidance": "",
+      "evidence_doc_types": [
+        "covenant_compliance_certificate"
+      ],
+      "exception_family": "credit_policy"
+    }
+  ]
+}

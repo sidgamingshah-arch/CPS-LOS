@@ -1,5 +1,6 @@
 package com.helix.workflow.service;
 
+import com.helix.common.actor.PrincipalKind;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
@@ -10,13 +11,19 @@ import com.helix.workflow.dto.TaskDtos.CreateTaskRequest;
 import com.helix.workflow.dto.TaskDtos.FanoutMember;
 import com.helix.workflow.dto.TaskDtos.FanoutRequest;
 import com.helix.workflow.dto.TaskDtos.FanoutResult;
+import com.helix.workflow.dto.TaskDtos.MirrorCloseRequest;
+import com.helix.workflow.dto.TaskDtos.MirrorCloseResult;
 import com.helix.workflow.dto.TaskDtos.SendBackResult;
 import com.helix.workflow.entity.QueueCursor;
 import com.helix.workflow.entity.WorkItem;
 import com.helix.workflow.entity.WorkItemEvent;
+import com.helix.workflow.entity.WorkflowInstance;
+import com.helix.workflow.entity.WorkflowStageState;
 import com.helix.workflow.repo.QueueCursorRepository;
 import com.helix.workflow.repo.WorkItemEventRepository;
 import com.helix.workflow.repo.WorkItemRepository;
+import com.helix.workflow.repo.WorkflowInstanceRepository;
+import com.helix.workflow.repo.WorkflowStageStateRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,6 +48,12 @@ import java.util.concurrent.ThreadLocalRandom;
  * never approves anything and holds no credit figures. Assignment is driven by the
  * {@code ASSIGNMENT_POOL} master (round-robin / least-loaded / manual), skipping
  * members who are out-of-office per the {@code OOO_CALENDAR} master.
+ *
+ * <p><b>The masters are read BEFORE the transaction, never inside it.</b> Every {@code @Transactional} path
+ * here that reads them runs pinned to a snapshot its caller took outside the transaction — the task
+ * controller ({@code WorkflowMasterClient.prefetched}) or the engine's own write transaction — so no
+ * config-service call is made while the single SQLite connection is held; an unpinned read inside a
+ * transaction is refused by the master client (it reads as empty, loudly).</p>
  */
 @Service
 public class WorkItemService {
@@ -61,16 +74,24 @@ public class WorkItemService {
     /** Optional — resolves an actor's directory roles for role-based pool gating. */
     private final ActorDirectory actorDirectory;
 
+    /** Read-only here: the deal's stage order, so a system-mirror close can retire its stage-entry rows. */
+    private final WorkflowInstanceRepository instances;
+    private final WorkflowStageStateRepository stageStates;
+
     public WorkItemService(WorkItemRepository items, WorkItemEventRepository events,
                            QueueCursorRepository cursors, WorkflowMasterClient masters,
                            AuditService audit,
-                           @Autowired(required = false) ActorDirectory actorDirectory) {
+                           @Autowired(required = false) ActorDirectory actorDirectory,
+                           WorkflowInstanceRepository instances,
+                           WorkflowStageStateRepository stageStates) {
         this.items = items;
         this.events = events;
         this.cursors = cursors;
         this.masters = masters;
         this.audit = audit;
         this.actorDirectory = actorDirectory;
+        this.instances = instances;
+        this.stageStates = stageStates;
     }
 
     // =============================================================== create
@@ -180,7 +201,13 @@ public class WorkItemService {
             created.add(saved);
             idx++;
         }
-        audit.human(actor == null ? "system" : actor, "TASK_FANOUT", "WorkItemGroup", groupId,
+        // ATTRIBUTION (defect fixed): this stamped a NAMED-HUMAN act unconditionally — with the
+        // literal "system" as the actor name when X-Actor was blank — while every WorkItemEvent
+        // row minted in the loop above carries `actorType`, which TaskController derives
+        // server-side and pins to SYSTEM for a system principal. A fan-out driven by a system
+        // integration was therefore recorded as a person's act on the one record an examiner
+        // reads. The stamp now follows the type those rows carry.
+        stampActed(actorType, actor, "TASK_FANOUT", "WorkItemGroup", groupId,
                 "Fanned out %d %s task(s) with join %s".formatted(created.size(), req.taskType(), policy),
                 Map.of("joinGroupId", groupId, "joinPolicy", policy, "count", created.size(),
                         "subjectRef", req.subjectRef()));
@@ -255,13 +282,24 @@ public class WorkItemService {
         }
         PoolSpec pool = resolvePool(wi.getQueueKey());
         boolean isAssignee = !blank(wi.getAssignee()) && wi.getAssignee().equalsIgnoreCase(actor);
+        boolean mayComplete = isAssignee || isSupervisor(pool, actor);
         // A mirror task holds no human assignee; when it is resolved via its dedupeKey (the
         // originating SYSTEM/TaskClient mirror-complete path) closing it carries no ownership,
-        // so a pool role is not required. A CLAIMED task keeps its assignee/supervisor gate.
-        boolean systemMirror = resolvedByDedupe && blank(wi.getAssignee());
-        if (!isAssignee && !isSupervisor(pool, actor) && !systemMirror) {
+        // so a pool role is not required — but it IS the system-mirror path, so only a SERVICE
+        // principal may take it (queue-closes-on-domain-act). It used to admit anybody: a person who
+        // was neither a pool member nor a supervisor could close a queue's unassigned work by naming
+        // its dedupe key. A CLAIMED task keeps its assignee/supervisor gate. Domain services now close
+        // their mirrors through mirrorClose(); this arm remains for an unassigned task named by key.
+        // NAMED: PrincipalKind's name rule reads an ABSENT actor as SERVICE, so a request that simply omits
+        // X-Actor would otherwise walk through the very arm this gate closes.
+        if (!mayComplete && resolvedByDedupe && blank(wi.getAssignee()) && !blank(actor)) {
+            mayComplete = principalKindOf(actor) == PrincipalKind.SERVICE;
+        }
+        if (!mayComplete) {
             throw ApiException.forbiddenAutonomy(
-                    "Only the current assignee or a pool supervisor may complete task " + ref);
+                    "Only the current assignee or a pool supervisor may complete task " + ref
+                    + (resolvedByDedupe && blank(wi.getAssignee())
+                    ? " (an unassigned mirror task closes by its dedupe key only for a SERVICE principal)" : ""));
         }
         Instant now = Instant.now();
         if (wi.getDueAt() != null && now.isAfter(wi.getDueAt())) {
@@ -269,8 +307,12 @@ public class WorkItemService {
         }
         wi.setStatus("COMPLETED");
         WorkItem saved = items.save(wi);
-        appendEvent(ref, "COMPLETED", actor, normalizeActorType(null, actor), note);
-        audit.human(actor == null ? "system" : actor, "TASK_COMPLETED", "WorkItem", ref,
+        // The dedupe-key arm above is the giveaway: this method KNOWS that path is a SERVICE principal
+        // closing a task that holds no human assignee, writes SYSTEM onto the WorkItemEvent row for
+        // exactly that case — and used to stamp audit.human for it anyway, naming "system" as the human.
+        String completedByType = normalizeActorType(null, actor);
+        appendEvent(ref, "COMPLETED", actor, completedByType, note);
+        stampActed(completedByType, actor, "TASK_COMPLETED", "WorkItem", ref,
                 "Completed " + wi.getTaskType() + " for " + wi.getSubjectRef(),
                 Map.of("subjectRef", str(wi.getSubjectRef()), "slaBreached", wi.isSlaBreached()));
 
@@ -283,6 +325,280 @@ public class WorkItemService {
             return new CompleteResult(saved, wi.getJoinGroupId(), wi.getJoinPolicy(), completed, total, satisfied);
         }
         return new CompleteResult(saved, null, null, null, null, null);
+    }
+
+    // =============================================================== system-mirror close (domain act)
+
+    /** The stage-entry hook's payload marker (WorkflowEngine.fireStageEntryHook). */
+    static final String STAGE_ENTRY_SOURCE = "WORKFLOW_STAGE_ENTRY";
+    /** Marker written on a row this path closed — what distinguishes it from a person's completion. */
+    public static final String SYSTEM_MIRROR_PATH = "SYSTEM_MIRROR";
+    private static final List<String> MIRROR_CLOSE_AS = List.of("COMPLETED", "WITHDRAWN");
+
+    /**
+     * QUEUE ROWS CLOSE WHEN THE DOMAIN ACT HAPPENS. A domain service closes the mirror task it opened, by
+     * its full mirror identity, because the domain act that task stood for has been performed. This is the
+     * path {@link #complete} could not serve: a mirror task the pool auto-assigned (approval.queue is
+     * ROUND_ROBIN) belongs to a person, so the old mirror-complete — posted as the DECIDER — was refused 403
+     * whenever the decider was not that assignee (a committee, another officer, the CAD checker), the client
+     * swallowed the refusal, and the row sat ASSIGNED forever beside a DECIDED decision.
+     *
+     * <h2>Who may call it</h2>
+     * <ul>
+     *   <li>ONLY a {@link PrincipalKind#SERVICE} principal ({@code system.<service>}, or a principal the
+     *       ACTOR_ROLE master declares {@code principalKind: SERVICE}). A HUMAN or an AI_AGENT is refused 403:
+     *       a person completes a task through {@link #complete} as its assignee or a pool supervisor, and this
+     *       path can never be used to close another person's task on a person's say-so.</li>
+     *   <li>A row whose payload records the service that opened it ({@code mirroredBy}, stamped by
+     *       TaskClient) may be closed only by THAT service — 403 otherwise, nothing mutated. A legacy row with
+     *       no such stamp is matched on its full identity (subjectType + subjectRef + taskType + dedupeKey).</li>
+     *   <li>{@code onBehalfOf} — who performed the domain act — is mandatory and is recorded on the row
+     *       ({@code completedBy} / {@code onBehalfOf} / {@code domainAct} / {@code completionPath}), on its
+     *       timeline event (SYSTEM) and on the audit stamp. The person's own act stays on the domain
+     *       service's trail (DECISION_RECORDED, CAD_COMPLETED, ...); this records its queue consequence.</li>
+     * </ul>
+     *
+     * <p>Idempotent: a second close finds nothing open and answers {@code ALREADY_CLOSED}; an identity with no
+     * row answers {@code NO_TASK} (200 — absence is information, not a refusal).</p>
+     */
+    @Transactional
+    public MirrorCloseResult mirrorClose(MirrorCloseRequest req, String actor) {
+        if (blank(actor)) {
+            throw ApiException.forbiddenAutonomy("The system-mirror close needs a NAMED service principal in"
+                    + " X-Actor (system.<service>) — a blank actor cannot be recorded as the closer");
+        }
+        PrincipalKind kind = principalKindOf(actor);
+        if (kind != PrincipalKind.SERVICE) {
+            throw ApiException.forbiddenAutonomy("The system-mirror close is a domain service closing its own"
+                    + " mirror task after the domain act; '" + actor + "' is "
+                    + (kind == null ? "an UNRESOLVED principal (directory unavailable)" : "a " + kind + " principal")
+                    + ". A person completes a task as its assignee or a pool supervisor via"
+                    + " POST /api/tasks/{ref}/complete");
+        }
+        if (req == null || blank(req.subjectType()) || blank(req.subjectRef()) || blank(req.taskType())
+                || blank(req.dedupeKey())) {
+            throw ApiException.badRequest("subjectType, subjectRef, taskType and dedupeKey (the mirror's full"
+                    + " identity) are required");
+        }
+        if (blank(req.onBehalfOf())) {
+            throw ApiException.badRequest("onBehalfOf — the principal who performed the domain act — is required");
+        }
+        String closeAs = blank(req.closeAs()) ? "COMPLETED" : req.closeAs().trim().toUpperCase(Locale.ROOT);
+        if (!MIRROR_CLOSE_AS.contains(closeAs)) {
+            throw ApiException.badRequest("closeAs must be COMPLETED or WITHDRAWN (got " + req.closeAs() + ")");
+        }
+        String key = req.dedupeKey().trim();
+        String reworkPrefix = key + ":rework:";
+        // The mirror, and any rework rows a send-back opened under it (same subject + task type).
+        List<WorkItem> family = items.findBySubjectTypeAndSubjectRefOrderByIdDesc(req.subjectType(), req.subjectRef())
+                .stream()
+                .filter(w -> req.taskType().equals(w.getTaskType()))
+                .filter(w -> key.equals(w.getDedupeKey())
+                        || (w.getDedupeKey() != null && w.getDedupeKey().startsWith(reworkPrefix)))
+                .toList();
+        List<WorkItem> open = family.stream().filter(w -> OPEN_STATES.contains(w.getStatus())).toList();
+        for (WorkItem w : open) {
+            Object owner = w.getPayload() == null ? null : w.getPayload().get("mirroredBy");
+            if (owner != null && !String.valueOf(owner).isBlank()
+                    && !String.valueOf(owner).equalsIgnoreCase(actor)) {
+                throw ApiException.forbiddenAutonomy("Task " + w.getTaskRef() + " (" + key + ") is the mirror of '"
+                        + owner + "', not of '" + actor + "' — a service closes only its own mirror tasks");
+            }
+        }
+        List<WorkItem> closed = new ArrayList<>();
+        for (WorkItem w : open) {
+            closed.add(closeAsMirror(w, closeAs, actor, req));
+        }
+        Instant stagesOpenedBefore = null;
+        if (!blank(req.stagesOpenedBefore())) {
+            stagesOpenedBefore = parseInstant(req.stagesOpenedBefore().trim());
+            if (stagesOpenedBefore == null) {
+                throw ApiException.badRequest("stagesOpenedBefore must be an ISO-8601 instant (got "
+                        + req.stagesOpenedBefore() + ")");
+            }
+        }
+        // The stage sweep rides ONLY on a mirror this caller actually holds under the named identity (open or
+        // already closed; stamped with this caller as mirroredBy, or a legacy row with no stamp). Without one,
+        // a service principal could name a made-up identity and retire any deal's stage rows.
+        boolean holdsMirror = family.stream().anyMatch(w -> {
+            Object owner = w.getPayload() == null ? null : w.getPayload().get("mirroredBy");
+            return owner == null || String.valueOf(owner).isBlank() || String.valueOf(owner).equalsIgnoreCase(actor);
+        });
+        List<WorkItem> stageRows = blank(req.stagesThrough()) || !holdsMirror
+                ? List.of() : closeStageRowsThrough(req.subjectRef(), req.stagesThrough().trim(),
+                        stagesOpenedBefore, actor, req);
+        String outcome = !closed.isEmpty() ? closeAs : (family.isEmpty() ? "NO_TASK" : "ALREADY_CLOSED");
+        return new MirrorCloseResult(outcome, actor, req.onBehalfOf(), req.domainAct(), closed, stageRows);
+    }
+
+    /**
+     * The engine's stage-entry rows for this deal whose stage sits at or before {@code throughStageKey} in the
+     * deal's own lifecycle (its instance's stage order). Without an instance — or when the instance has no
+     * such stage — only rows of exactly that stage are eligible. Only rows the engine minted
+     * ({@code payload.source == WORKFLOW_STAGE_ENTRY}) are touched, and the engine's stage state is NOT
+     * moved: the row is the queue's view of the deal; the stage machine stays the engine's. With
+     * {@code openedBefore}, a row created after that instant (a later re-entry) is left open.
+     */
+    private List<WorkItem> closeStageRowsThrough(String subjectRef, String throughStageKey, Instant openedBefore,
+                                                 String actor, MirrorCloseRequest req) {
+        Set<String> eligible = new java.util.HashSet<>();
+        eligible.add(throughStageKey);
+        WorkflowInstance wf = instances.findByApplicationReference(subjectRef).orElse(null);
+        if (wf != null) {
+            List<WorkflowStageState> ordered = stageStates.findByInstanceIdOrderByOrdinalAsc(wf.getId());
+            Integer through = ordered.stream().filter(s -> throughStageKey.equals(s.getStageKey()))
+                    .map(WorkflowStageState::getOrdinal).findFirst().orElse(null);
+            if (through != null) {
+                for (WorkflowStageState s : ordered) {
+                    if (s.getOrdinal() <= through) eligible.add(s.getStageKey());
+                }
+            }
+        }
+        List<WorkItem> out = new ArrayList<>();
+        for (WorkItem w : items.findBySubjectTypeAndSubjectRefOrderByIdDesc("WorkflowInstance", subjectRef)) {
+            if (!OPEN_STATES.contains(w.getStatus())) continue;
+            if (w.getTaskType() == null || !w.getTaskType().startsWith("STAGE_")) continue;
+            if (!eligible.contains(w.getTaskType().substring("STAGE_".length()))) continue;
+            Object source = w.getPayload() == null ? null : w.getPayload().get("source");
+            if (!STAGE_ENTRY_SOURCE.equals(source)) continue;
+            if (openedBefore != null && w.getCreatedAt() != null && w.getCreatedAt().isAfter(openedBefore)) continue;
+            out.add(closeAsMirror(w, "COMPLETED", actor, req));
+        }
+        return out;
+    }
+
+    /** Marker written on a stage-entry row the ENGINE closed because its stage closed (LIFECYCLE-PLAN §5.5). */
+    public static final String ENGINE_STAGE_CLOSED_PATH = "ENGINE_STAGE_CLOSED";
+    /** The principal the engine records as the closer of its own stage-entry rows. */
+    public static final String ENGINE_PRINCIPAL = "system.workflow-service";
+
+    /**
+     * ENGINE-OWNED STAGE ROWS CLOSE WHEN THEIR STAGE CLOSES, by any path (graft 4). Closes the open
+     * {@code STAGE_<stageKey>} entry rows the engine minted for this deal ({@code payload.source ==
+     * WORKFLOW_STAGE_ENTRY}), in the CALLER's transaction (same module, same DB; no REQUIRES_NEW).
+     * {@code stageKey == null} closes every open stage-entry row of the deal (an instance that ended).
+     *
+     * <p>{@code completedBy} is {@value #ENGINE_PRINCIPAL} (SYSTEM), {@code onBehalfOf} the human who acted
+     * (or the attributed human; the recorder when none is named). Idempotent with {@link #mirrorClose}:
+     * whichever runs second finds nothing open.</p>
+     *
+     * @param closeAs COMPLETED for a stage that COMPLETED, WITHDRAWN for a skip or an ended instance
+     * @return the rows closed (empty when none was open)
+     */
+    @Transactional
+    public List<WorkItem> closeEngineStageRows(String applicationReference, String stageKey, String closeAs,
+                                               String onBehalfOf, String domainAct, String stageCompletionBasis) {
+        List<WorkItem> out = new ArrayList<>();
+        if (blank(applicationReference)) return out;
+        String as = MIRROR_CLOSE_AS.contains(closeAs) ? closeAs : "COMPLETED";
+        for (WorkItem w : items.findBySubjectTypeAndSubjectRefOrderByIdDesc("WorkflowInstance", applicationReference)) {
+            if (!OPEN_STATES.contains(w.getStatus())) continue;
+            if (w.getTaskType() == null || !w.getTaskType().startsWith("STAGE_")) continue;
+            if (stageKey != null && !w.getTaskType().equals("STAGE_" + stageKey)) continue;
+            Object source = w.getPayload() == null ? null : w.getPayload().get("source");
+            if (!STAGE_ENTRY_SOURCE.equals(source)) continue;
+            out.add(closeAsEngine(w, as, blank(onBehalfOf) ? ENGINE_PRINCIPAL : onBehalfOf, domainAct,
+                    stageCompletionBasis));
+        }
+        return out;
+    }
+
+    private WorkItem closeAsEngine(WorkItem wi, String closeAs, String onBehalfOf, String domainAct, String basis) {
+        Instant now = Instant.now();
+        if (wi.getDueAt() != null && now.isAfter(wi.getDueAt())) {
+            wi.setSlaBreached(true);
+        }
+        String priorStatus = wi.getStatus();
+        String priorAssignee = wi.getAssignee();
+        boolean completed = "COMPLETED".equals(closeAs);
+        wi.setStatus(closeAs);
+        Map<String, Object> p = new LinkedHashMap<>(wi.getPayload() == null ? Map.of() : wi.getPayload());
+        p.put("completedBy", ENGINE_PRINCIPAL);
+        p.put("onBehalfOf", onBehalfOf);
+        p.put("domainAct", str(domainAct));
+        p.put("completionPath", ENGINE_STAGE_CLOSED_PATH);
+        p.put("stageCompletionBasis", str(basis));
+        p.put("closedAt", now.toString());
+        wi.setPayload(p);
+        WorkItem saved = items.save(wi);
+        appendEvent(saved.getTaskRef(), closeAs, ENGINE_PRINCIPAL, "SYSTEM",
+                "%s with its stage on behalf of %s (%s, %s)".formatted(completed ? "Closed" : "Withdrawn",
+                        onBehalfOf, blank(domainAct) ? "stage closed" : domainAct, str(basis)));
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("subjectRef", str(wi.getSubjectRef()));
+        detail.put("dedupeKey", str(wi.getDedupeKey()));
+        detail.put("completedBy", ENGINE_PRINCIPAL);
+        detail.put("onBehalfOf", onBehalfOf);
+        detail.put("domainAct", str(domainAct));
+        detail.put("completionPath", ENGINE_STAGE_CLOSED_PATH);
+        detail.put("stageCompletionBasis", str(basis));
+        detail.put("priorStatus", str(priorStatus));
+        detail.put("priorAssignee", str(priorAssignee));
+        stampActed("SYSTEM", ENGINE_PRINCIPAL, completed ? "TASK_COMPLETED" : "TASK_WITHDRAWN", "WorkItem",
+                saved.getTaskRef(), "%s %s for %s: its stage closed (%s), on behalf of %s".formatted(
+                        completed ? "Completed" : "Withdrew", wi.getTaskType(), wi.getSubjectRef(), str(basis),
+                        onBehalfOf), detail);
+        return saved;
+    }
+
+    /** Every work item of a deal (stage rows, DEC: and CAD: mirrors), oldest first, for the owner verdict. */
+    @Transactional(readOnly = true)
+    public List<WorkItem> forDeal(String applicationReference) {
+        return items.findBySubjectRefOrderByIdAsc(applicationReference);
+    }
+
+    private WorkItem closeAsMirror(WorkItem wi, String closeAs, String actor, MirrorCloseRequest req) {
+        Instant now = Instant.now();
+        if (wi.getDueAt() != null && now.isAfter(wi.getDueAt())) {
+            wi.setSlaBreached(true);
+        }
+        String priorAssignee = wi.getAssignee();
+        String priorStatus = wi.getStatus();
+        boolean completed = "COMPLETED".equals(closeAs);
+        wi.setStatus(closeAs);
+        Map<String, Object> p = new LinkedHashMap<>(wi.getPayload() == null ? Map.of() : wi.getPayload());
+        p.put("completedBy", actor);
+        p.put("onBehalfOf", req.onBehalfOf());
+        p.put("domainAct", str(req.domainAct()));
+        p.put("completionPath", SYSTEM_MIRROR_PATH);
+        p.put("closedAt", now.toString());
+        wi.setPayload(p);
+        WorkItem saved = items.save(wi);
+        String act = blank(req.domainAct()) ? "the domain act" : req.domainAct();
+        appendEvent(saved.getTaskRef(), closeAs, actor, "SYSTEM",
+                "%s on behalf of %s (%s)%s".formatted(completed ? "Closed" : "Withdrawn", req.onBehalfOf(), act,
+                        blank(req.note()) ? "" : " — " + req.note()));
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("subjectRef", str(wi.getSubjectRef()));
+        detail.put("dedupeKey", str(wi.getDedupeKey()));
+        detail.put("completedBy", actor);
+        detail.put("onBehalfOf", req.onBehalfOf());
+        detail.put("domainAct", str(req.domainAct()));
+        detail.put("completionPath", SYSTEM_MIRROR_PATH);
+        detail.put("priorStatus", str(priorStatus));
+        detail.put("priorAssignee", str(priorAssignee));
+        detail.put("slaBreached", wi.isSlaBreached());
+        stampActed("SYSTEM", actor, completed ? "TASK_COMPLETED" : "TASK_WITHDRAWN", "WorkItem", saved.getTaskRef(),
+                "%s %s for %s — %s, closed by %s on behalf of %s".formatted(completed ? "Completed" : "Withdrew",
+                        wi.getTaskType(), wi.getSubjectRef(), act, actor, req.onBehalfOf()),
+                detail);
+        return saved;
+    }
+
+    /**
+     * The principal's KIND: the system-principal name rule first (no directory read), then the governed
+     * ACTOR_ROLE directory. With no directory wired only the name rule can make a service; a fail-open outage
+     * answers {@code null} (unknown), which the caller refuses — an outage never mints a SERVICE.
+     */
+    private PrincipalKind principalKindOf(String actor) {
+        PrincipalKind byName = PrincipalKind.byName(actor);
+        if (byName != null) return byName;
+        if (actorDirectory == null) return PrincipalKind.HUMAN;
+        DirectoryPin.Pin pin = DirectoryPin.forActor(actor);
+        if (pin != null && pin.principalKind() != null) {
+            return pin.principalKind().get();   // read before the engine's write transaction opened (#302)
+        }
+        return actorDirectory.principalKind(actor);
     }
 
     // =============================================================== send-back (rework)
@@ -305,7 +621,8 @@ public class WorkItemService {
         }
         wi.setStatus("SENT_BACK");
         WorkItem original = items.save(wi);
-        appendEvent(taskRef, "SENT_BACK", actor, normalizeActorType(null, actor), note);
+        String sentBackByType = normalizeActorType(null, actor);
+        appendEvent(taskRef, "SENT_BACK", actor, sentBackByType, note);
 
         // Open a REWORK task back to the originator (or the queue if unknown), reworkCycle+1.
         int cycle = wi.getReworkCycle() + 1;
@@ -332,13 +649,15 @@ public class WorkItemService {
             rw.setStatus("OPEN");
         }
         WorkItem rework = items.save(rw);
-        appendEvent(rework.getTaskRef(), "CREATED", actor, normalizeActorType(null, actor),
+        appendEvent(rework.getTaskRef(), "CREATED", actor, sentBackByType,
                 "Rework cycle " + cycle + " from " + wi.getTaskRef());
         if (!blank(originator)) {
-            appendEvent(rework.getTaskRef(), "ASSIGNED", actor, normalizeActorType(null, actor),
+            appendEvent(rework.getTaskRef(), "ASSIGNED", actor, sentBackByType,
                     "Returned to originator " + originator);
         }
-        audit.human(actor, "TASK_SENT_BACK", "WorkItem", taskRef,
+        // Three WorkItemEvent rows above carry the derived actorType; the stamp said HUMAN
+        // regardless. A system principal that owns the task (its assignee) can reach this path.
+        stampActed(sentBackByType, actor, "TASK_SENT_BACK", "WorkItem", taskRef,
                 "Sent back %s; opened rework %s (cycle %d)".formatted(wi.getTaskType(), rework.getTaskRef(), cycle),
                 Map.of("reworkTaskRef", rework.getTaskRef(), "reworkCycle", cycle, "reason", str(note)));
         return new SendBackResult(original, rework);
@@ -365,8 +684,12 @@ public class WorkItemService {
         }
         wi.setStatus("WITHDRAWN");
         WorkItem saved = items.save(wi);
-        appendEvent(taskRef, "WITHDRAWN", actor, normalizeActorType(null, actor), note);
-        audit.human(actor, "TASK_WITHDRAWN", "WorkItem", taskRef,
+        // isCreator is the system arm here: a stage-entry / TaskClient mirror has createdBy
+        // "system", so the system principal that opened it may withdraw it — and did so as a
+        // "HUMAN" on the trail while the event row beside it said SYSTEM.
+        String withdrawnByType = normalizeActorType(null, actor);
+        appendEvent(taskRef, "WITHDRAWN", actor, withdrawnByType, note);
+        stampActed(withdrawnByType, actor, "TASK_WITHDRAWN", "WorkItem", taskRef,
                 "Withdrew " + wi.getTaskType() + " for " + wi.getSubjectRef(), Map.of("reason", str(note)));
         return saved;
     }
@@ -864,6 +1187,20 @@ public class WorkItemService {
 
     // =============================================================== membership / supervisor gates
 
+    /**
+     * Whether {@code queueKey}'s {@code ASSIGNMENT_POOL} routes work to {@code actor} — as a member
+     * or a supervisor, by name or by one of the pool's declared roles. These are EXACTLY the
+     * semantics {@link #claim} / {@link #complete} already apply to the stage-entry task a
+     * queue-keyed workflow stage mints, so "the routed owner of a stage" means one thing on both
+     * surfaces. {@code WorkflowEngine} uses it to admit a stage's routed owner on THAT stage alone.
+     * False for a blank queue, a blank actor, or a queue with no ACTIVE pool record.
+     */
+    public boolean routesTo(String queueKey, String actor) {
+        if (blank(queueKey) || blank(actor)) return false;
+        PoolSpec pool = resolvePool(queueKey);
+        return isMember(pool, actor) || isSupervisor(pool, actor);
+    }
+
     private boolean isMember(PoolSpec pool, String actor) {
         if (blank(actor)) return false;
         if (containsIgnoreCase(pool.members(), actor)) return true;
@@ -888,6 +1225,10 @@ public class WorkItemService {
     private Set<String> rolesFor(String actor) {
         if (actorDirectory == null) return null;
         try {
+            DirectoryPin.Pin pin = DirectoryPin.forActor(actor);
+            if (pin != null && pin.roles() != null) {
+                return pin.roles().get();   // the engine's write read it before its transaction opened (#302)
+            }
             return actorDirectory.rolesFor(actor);
         } catch (Exception e) {
             log.warn("ACTOR_ROLE lookup failed for {} ({}) — treating as no roles", actor, e.getMessage());
@@ -918,6 +1259,18 @@ public class WorkItemService {
         String summary = "Task %s opened for %s (%s)".formatted(wi.getTaskType(), wi.getSubjectRef(), wi.getStatus());
         Map<String, Object> detail = Map.of("taskRef", wi.getTaskRef(), "queueKey", str(wi.getQueueKey()),
                 "assignee", str(wi.getAssignee()), "subjectRef", str(wi.getSubjectRef()));
+        // ATTRIBUTION: like WorkflowEngine's stage stamp, this dispatches on a DECLARED actorType,
+        // not on any observation of a model — workflow-service has no LlmClient dependency and
+        // calls no model anywhere — so it is not the llmDrafted defect and must not be rewritten to
+        // audit.advisory(..). The AI arm is in fact currently UNREACHABLE: both callers of
+        // WorkItemService.create pin the actorType themselves — TaskController.derivedActorType
+        // returns only SYSTEM or HUMAN and deliberately overwrites whatever the request body sent
+        // ("a request body cannot forge SYSTEM/AI over the public HTTP boundary"), and
+        // WorkflowEngine.fireStageEntryHook hard-codes "SYSTEM". So no path, on any configuration,
+        // reaches audit.ai here, and the shipped default cannot manufacture an AI task-creation.
+        // The arm is kept rather than deleted precisely so that a future trusted in-process AI
+        // caller is attributed explicitly instead of falling into the `default -> engine` arm and
+        // being silently recorded as SYSTEM, which is the mis-attribution in the other direction.
         switch (actorType) {
             case "HUMAN" -> audit.human(actor, "TASK_CREATED", "WorkItem", wi.getTaskRef(), summary, detail);
             case "AI" -> audit.ai(actor, "TASK_CREATED", "WorkItem", wi.getTaskRef(), summary, detail);
@@ -940,6 +1293,36 @@ public class WorkItemService {
             sb.append(alphabet.charAt(ThreadLocalRandom.current().nextInt(alphabet.length())));
         }
         return sb.toString();
+    }
+
+    /**
+     * Stamp an act under the actorType this method already persisted on its WorkItem / WorkItemEvent
+     * rows, so the audit trail cannot contradict them. Four paths here stamped {@code audit.human}
+     * unconditionally — recording a named-human act for work a SYSTEM principal performed (a
+     * sweep, a stage-entry hook, a TaskClient mirror-complete), each contradicting a SYSTEM
+     * actorType written on a row in the same transaction. Under-claiming is the same defect
+     * mirrored, so the HUMAN and AI arms are kept rather than collapsing everything to engine.
+     *
+     * <p>{@code audit.engine} replaces the actor with the literal "engine", so the SYSTEM arm
+     * carries the real principal on the detail instead of losing it.</p>
+     */
+    private void stampActed(String actorType, String actor, String eventType, String subjectType,
+                            String subjectId, String summary, Map<String, Object> detail) {
+        switch (actorType == null ? "SYSTEM" : actorType) {
+            case "HUMAN" -> audit.human(actor, eventType, subjectType, subjectId, summary, detail);
+            case "AI" -> audit.ai(actor, eventType, subjectType, subjectId, summary,
+                    withPrincipal(detail, actor));
+            default -> audit.engine(eventType, subjectType, subjectId, summary,
+                    withPrincipal(detail, actor));
+        }
+    }
+
+    /** Copy of {@code detail} carrying the acting principal (Map.of(..) is immutable + null-hostile). */
+    private static Map<String, Object> withPrincipal(Map<String, Object> detail, String actor) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        if (detail != null) d.putAll(detail);
+        d.put("principal", blank(actor) ? "system" : actor);
+        return d;
     }
 
     private String normalizeActorType(String raw, String actor) {

@@ -238,9 +238,55 @@ check("ownership of record moved on the ACCEPTANCE — the notification reports 
 
 # ============================================================ 3. CAD alerts
 print("\n== 3. CAD_DEVIATION_RAISED / CAD_LIMIT_RELEASE — a deviation cannot clear itself ==")
-cad_ref = f"NOTIFY-CAD-{SUF}"
+
+
+def sanctioned_deal(tag):
+    """A REAL deal origination holds, rated, routed and APPROVED: a CAD case opens only on a deal that exists
+    (404 otherwise), and its limits are released only under an APPROVED credit decision (409 otherwise)."""
+    def ln(v):
+        return {"value": v, "sourceDocument": f"notify_{SUF}.pdf", "sourcePage": "P1", "confidence": 0.95}
+    st, c = call("POST", "/counterparty/api/counterparties", {
+        "legalName": f"Notify Steel {tag} {SUF} Pvt Ltd", "legalForm": "PRIVATE_LTD",
+        "registrationNo": f"NTFY{tag}{SUF}", "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
+        "sector": "MANUFACTURING", "country": "IN", "listedEntity": False, "regulatedFi": False, "pep": False,
+        "adverseMedia": False, "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
+    c = must(st, c, "cad counterparty")
+    st, a = call("POST", "/origination/api/applications", {
+        "counterpartyId": c["id"], "counterpartyRef": c["reference"], "counterpartyName": c["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+        "requestedAmount": 40_000_000, "currency": "INR", "tenorMonths": 48, "purpose": "notify CAD",
+        "collateralType": "PROPERTY", "collateralValue": 60_000_000, "secured": True}, actor="rm.user")
+    r = must(st, a, "cad application")["reference"]
+    must(*call("POST", f"/origination/api/applications/{r}/spread", {"periods": [
+        {"label": "FY2024", "gaap": "IND_AS", "currency": "INR", "lines": {
+            "REVENUE": ln(5e9), "COGS": ln(3.2e9), "OPERATING_EXPENSES": ln(0.9e9), "DEPRECIATION": ln(0.2e9),
+            "INTEREST_EXPENSE": ln(0.15e9), "TAX": ln(0.12e9), "TOTAL_ASSETS": ln(6e9), "CURRENT_ASSETS": ln(2.5e9),
+            "CASH": ln(0.6e9), "CURRENT_LIABILITIES": ln(1.5e9), "SHORT_TERM_DEBT": ln(0.5e9),
+            "LONG_TERM_DEBT": ln(1.2e9), "CURRENT_PORTION_LTD": ln(0.2e9), "NET_WORTH": ln(2.8e9),
+            "CFO": ln(0.7e9)}}]}, actor="analyst.user"), "cad spread")
+    must(*call("POST", f"/origination/api/applications/{r}/spread/confirm", actor="credit.officer"), "cad confirm")
+    must(*call("POST", f"/risk/api/risk/{r}/rate", actor="analyst.user"), "cad rate")
+    must(*call("POST", f"/risk/api/risk/{r}/rating/confirm", actor="cro"), "cad rating confirm")
+    d = must(*call("POST", f"/decision/api/decisions/{r}/route", actor="credit.ops"), "cad route")
+    if d.get("committeeMode"):
+        for m in ("cro", "credit.officer.bot"):   # both hold CREDIT_COMMITTEE + BOARD_COMMITTEE
+            d = must(*call("POST", f"/decision/api/decisions/{r}/decide",
+                           {"outcome": "APPROVE", "role": d["requiredAuthority"], "rationale": "notify CAD"},
+                           actor=m), "cad committee vote")
+            if d.get("status") == "DECIDED":
+                break
+    else:
+        d = must(*call("POST", f"/decision/api/decisions/{r}/decide",
+                       {"outcome": "APPROVE", "role": d["requiredAuthority"], "rationale": "notify CAD"},
+                       actor="credit.officer"), "cad decide")
+    return r, c["legalName"], d
+
+
+cad_ref, cad_name, cad_dec = sanctioned_deal("CAD")
+check("non-vacuity: the CAD deal exists in origination and its credit decision is DECIDED APPROVE",
+      cad_dec.get("status") == "DECIDED" and cad_dec.get("outcome") == "APPROVE", str(cad_dec.get("status")))
 st, cad = call("POST", "/decision/api/cad/cases",
-               {"applicationRef": cad_ref, "counterpartyName": f"Notify Steel Pvt Ltd {SUF}",
+               {"applicationRef": cad_ref, "counterpartyName": cad_name,
                 "cpType": "NEW"}, actor="cad.officer")
 cad = must(st, cad, "cad initiate")
 case_id = cad["cadCase"]["id"]
@@ -273,7 +319,9 @@ must(*call("POST", f"/decision/api/cad/deviations/{dev['id']}/decision",
 for it in items[1:]:
     call("POST", f"/decision/api/cad/items/{it['id']}",
          {"status": "COMPLIED", "docRef": "DMS-NOTIFY"}, actor="cad.officer")
-comp = must(*call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.officer"), "complete cad")
+# Completion and release are the CAD CHECKER's acts (CAD_OPS, and never whoever complied an item):
+# cad.maker holds CAD_OPS and complied nothing here.
+comp = must(*call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.maker"), "complete cad")
 check("the CAD checklist completes once every item is complied or waived",
       comp["cadCase"]["status"] == "COMPLETED", str(comp["cadCase"]["status"]))
 
@@ -281,7 +329,7 @@ check("no CAD_LIMIT_RELEASE notification before the release (nothing fires on co
       not notifications("decision", "CAD_LIMIT_RELEASE", cad_ref), "")
 rel = must(*call("POST", f"/decision/api/cad/cases/{case_id}/limit-release",
                  {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True,
-                  "comment": "ok"}, actor="cad.officer"), "limit release")
+                  "comment": "ok"}, actor="cad.maker"), "limit release")
 check("the limit release fires", rel["cadCase"]["status"] == "LIMIT_RELEASED", str(rel["cadCase"]["status"]))
 assert_governed("decision", "CAD_LIMIT_RELEASE", "Application", cad_ref,
                 {"reference": cad_ref, "lienMarked": "true"}, "CAD_LIMIT_RELEASE")

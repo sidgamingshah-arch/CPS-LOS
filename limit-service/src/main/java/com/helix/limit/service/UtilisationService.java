@@ -38,6 +38,14 @@ import java.util.Map;
 @Service
 public class UtilisationService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private final LimitNodeRepository nodes;
     private final UtilisationRepository ledger;
     private final LimitService limits;
@@ -148,6 +156,7 @@ public class UtilisationService {
 
     @Transactional
     public UtilisationResponse apply(UtilisationRequest req, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         List<ActionResult> results = new ArrayList<>();
         boolean allOk = true;
         for (UtilisationAction a : req.actions()) {
@@ -162,6 +171,17 @@ public class UtilisationService {
         LimitNode n = nodes.findByReference(a.lineId()).orElse(null);
         if (n == null || (cif != null && !cif.equals(n.getCif()))) {
             return new ActionResult(a.lineId(), a.action(), false, "Unknown line for CIF", 0, 0);
+        }
+        // P0-1d: a SANCTIONED line has been sanctioned but not yet RELEASED for utilisation (the
+        // governed pack key release_required_for_utilisation was on when the tree was built). No
+        // action of any kind books against it — not even an override — until a named human releases
+        // it. A hard 409, not a soft rejection row, so a product processor cannot mistake it for a
+        // headroom shortfall. Nodes built with the key off are never SANCTIONED, so this is
+        // unreachable there and the ledger behaves exactly as before.
+        if (LimitService.STATUS_SANCTIONED.equals(n.getStatus())) {
+            throw ApiException.conflict("SANCTIONED_NOT_RELEASED: limit line " + n.getReference() + " is SANCTIONED"
+                    + " and has not been released for utilisation — release it first"
+                    + " (POST /api/limits/by-application/" + n.getApplicationRef() + "/release)");
         }
         String action = a.action().toUpperCase();
         double amtBase = fx.toBase(a.amount(), a.currency() == null ? n.getCurrency() : a.currency());

@@ -123,9 +123,11 @@ automatically on rules, all with SoD."
 **3) Intelligent Document Capture (OCR + NLP) — `analyst.user` ★ real OCR** — Originate → **Doc
 Intelligence**, select Nair Auto, **Choose file → Upload & extract** the financial statement (§5
 doc A). Show the **extraction-method badge** (PDFBox / Text), the **extracted-text preview**, the
-**content-derived fields** (each with confidence + line citation), then **Confirm** (GovFlow: AI
-EXTRACTS → HUMAN CONFIRMS). *Line:* "It reads your actual PDF — numbers trace to lines in the file,
-not a template — and it's still a suggestion a human confirms."
+**content-derived fields** (each with confidence + line citation), then **Confirm** (GovFlow: PARSER
+EXTRACTS → HUMAN CONFIRMS, or MODEL-ENHANCED EXTRACTION when a provider answered). A file with no
+text gives a **SYNTHETIC** placeholder marked **NO SOURCE TEXT** — nothing read, no confidence, no
+spread drafted. *Line:* "It reads your actual PDF — numbers trace to lines in the file, not a
+template — and it's still a suggestion a human confirms."
 
 **4) Integration Hub — `demo.user`** — Configure & Govern → **Integration Hub**: summary tiles,
 inbound connector cards (Bureau/CRM/Screening green, Core Banking amber), outbound feeds
@@ -134,15 +136,19 @@ ingestion contract in, the symmetric export contract out, immutable audit in the
 
 **5) AI-Powered Financial Spreading — `analyst.user`** — Originate → **Financial Spreading**, select
 Nair Auto. Multi-period grid with per-cell **provenance dots**, computed rows, Ratios/Trends. Click
-**Populate grid from confirmed extraction** → **DRAFT** (AI EXTRACTS → ANALYST CONFIRMS); edit a cell
-→ **override needs a reason** and flips to DRAFT. *Line:* "AI extracts, the grid is human-confirmed,
-every override is reasoned."
+**Use built-in extraction (offline fallback)** → **DRAFT** (BUILT-IN FALLBACK · NO MODEL → ANALYST
+CONFIRMS); edit a cell → a **material override needs a reason** and flips to DRAFT. Past PRICING the
+screen shows **Financials locked** and the grid is read-only. *Line:* "Extraction drafts, the grid is
+human-confirmed, every material override is reasoned."
 
 **6) Security, Compliance & Audit — `demo.user` then a 2nd persona** — Configure & Govern → **Audit
 Trail** (filter HUMAN/AI/SYSTEM; every row names an actor). **AI Governance**: as `rm.user` propose
-disabling a capability (PENDING) → switch to `credit.officer` and **approve** (self-approve → 403);
-the capability leaves the nav. *Line:* "Immutable audit, field-level encryption at rest, maker-checker
-everywhere — AI is governed and can be switched off per jurisdiction."
+disabling a capability (PENDING); approving your own proposal is refused (**403**, maker ≠ checker);
+switch to `credit.officer` and **reject** it, so every capability stays on for the rest of the demo.
+(Do not approve it on stage: the off-switch acts on a whole capability, and Risk Lab and Pricing Lab
+host human decisions beside those capabilities. The per-action gate that fixes this is a Phase 1
+item.) *Line:* "Immutable audit, field-level encryption at rest, maker-checker everywhere — even a
+change to how AI is governed needs a second person."
 
 **7) GenAI Borrower Summarization — `analyst.user`/`demo.user`** — Assess & Decide → **AI Commentary**
 (grounded narrative + **Sources** citations; edit in the new **rich-text** editor) and **Credit
@@ -160,8 +166,10 @@ to the deterministic grade it never changed."
 decision** → *open cockpit* (or Assess & Decide → **Decision Cockpit**, pick a PENDING deal). One
 read-first screen: rating, RAROC (below-hurdle flag), covenants, AI summary, relationship exposure,
 sticky **Approve / Approve-with-conditions / Refer / Reject**. Show SoD: wrong-authority approve →
-**403**; a committee deal → **Committee Room** quorum + AI sanction letter. *Line:* "The approver
-sees everything on one screen and decides at the right delegated authority."
+**403**; a committee deal → **Committee Room**: two distinct members vote (the router cannot), the
+routing record names the decision mode and the DoA rule, and the sanction letter is rendered from the
+template. *Line:* "The approver sees everything on one screen and decides at the right delegated
+authority."
 
 **10) Demo-Ready Data & Test Cases — `demo.user`/`portfolio.manager`** — Overview → **Portfolio
 Dashboard**, then Limits & Portfolio → **MIS · Reports** and **Customer-360**. Grade distribution,
@@ -230,7 +238,7 @@ Upload docs B–E the same way to populate KYC/GST/bank/facility fields. *Line:*
 to a line in your document; it's a suggestion a human confirms — the AI never writes a figure."
 
 **Step 4 — Spread the financials. `analyst.user`**
-Originate → **Financial Spreading** → select the deal → **Populate grid from confirmed extraction**
+Originate → **Financial Spreading** → select the deal → **Use built-in extraction (offline fallback)**
 (uses the doc A extraction you confirmed) → lands a **DRAFT** spread. Fill/adjust the second period
 and any missing lines so the ratios compute, then **Confirm** the spread (authoritative gate).
 Overriding any cell **requires a reason** and flips back to DRAFT.
@@ -283,11 +291,13 @@ LLM configured these are **live** generations; the quoted figures are still verb
 Overview → **My Workspace** → **Awaiting my decision** → open the Deccan Cements deal in the
 **Decision Cockpit**. Review rating, RAROC, covenants, the AI summary, relationship exposure on one
 screen → **Approve** (or **Approve-with-conditions**). To show SoD, try approving at the wrong
-authority → **403**. If it routed to committee, cross to **Committee Room** for quorum voting + the
-AI-drafted sanction letter.
+authority → **403**. If it routed to committee, cross to **Committee Room**: the tier takes **two
+distinct members** holding the routed authority (on BOARD_COMMITTEE, `cro` then `demo.user`; the
+router `credit.ops` cannot vote), and the sanction letter is rendered from the template for a human to
+confirm.
 
 **Step 10 — Documents, CAD & sanction. `cad.maker` → `loan.checker`**
-Assess & Decide → **Doc Generation** → generate the **facility agreement** / **sanction letter**
+Documentation & Disbursement → **Document Generation** → generate the **facility agreement** / **sanction letter**
 (clause surgery + **confirm-lock**; **Print** to PDF, or download **Word/Excel**). Run the **CAD**
 checklist + 2-level waiver; **Document Execution** → tag the **signatory matrix** (INTERNAL/CUSTOMER)
 and track SENT → SIGNED → RECEIVED.
@@ -326,7 +336,7 @@ digit grouping** (`3,000,000,000`), not lakh/crore. On upload you can leave *dec
 |---|---|---|---|---|---|
 | **A. Audited financials** | **Doc Intelligence** | select the Deccan Cements app → **Choose file → Upload & extract → Confirm** | `analyst.user` | FINANCIAL_STATEMENT | revenue / ebitda / total_debt / reporting_period / auditor → confirmed extraction → **pull into Financial Spreading** |
 | **B. GST return** | **Doc Intelligence** | same, upload → extract | `analyst.user` | TAX_GST | gstin / annual_turnover → hygiene/turnover cross-check |
-| **C. Bank statement** | **Doc Intelligence** | same | `analyst.user` | BANK_STATEMENT | account_number / average_balance → conduct / Banking ASR |
+| **C. Bank statement** | **Doc Intelligence** | same | `analyst.user` | BANK_STATEMENT | account_number / average_balance → conduct / Account Statement Review |
 | **D. Incorporation / MOA** | **Doc Intelligence** | same | `analyst.user` | MOA_AOA (or KYC_ID) | legal_name / cin → KYC evidence |
 | **E. Facility agreement** | **Doc Intelligence** | same | `analyst.user` | FACILITY_DOC | borrower / facility_amount → docs/limits cross-check |
 | **F. Customer-submitted doc** | **Customer Portal** | paste the RFI token → **Upload document** | *"the customer"* (token, no login) | — (stored, not parsed) | stored in the governed **DMS**, tagged to the RFI thread; visible to `rm.user` in the query timeline |
@@ -408,5 +418,5 @@ FY2026 projected revenue: INR 4,900,000,000; projected EBITDA: INR 910,000,000.
   clean way to show the external surface without exposing anything internal.
 - If a showcase screen looks empty, the seed didn't run — re-run `python3 scripts/seed_demo_data.py`
   and confirm it prints the five showcase names.
-- Governance chips (AI · ADVISORY / HUMAN-GATED / DETERMINISTIC / RBAC) sit top-right on every
-  screen — point at them once and let them reinforce the story.
+- The chrome carries no governance slogans; point at the governance where it acts — an AI-drafted
+  output's badge, an UNCHANGED tag beside a figure of record, a gate's stated reason.

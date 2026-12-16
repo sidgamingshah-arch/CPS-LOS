@@ -1,5 +1,7 @@
 package com.helix.decision.service;
 
+import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.client.UpstreamClient.RulePackDto;
 import org.springframework.stereotype.Component;
 
@@ -40,7 +42,7 @@ public class DoaRouter {
             if (amountOk && gradeOk) {
                 base = authority;
                 matchedLevel = level;
-                matchedRule = "amount <= %.0f and grade >= %s -> %s".formatted(maxAmount, minGrade, authority);
+                matchedRule = "%s and grade >= %s -> %s".formatted(amountClause(maxAmount), minGrade, authority);
                 break;
             }
         }
@@ -52,17 +54,24 @@ public class DoaRouter {
             finalAuthority = Authorities.escalateOneLevel(base);
             rule = matchedRule + "; deviation present -> escalated to " + finalAuthority;
         }
+        refuseUnknownAuthority(finalAuthority, doaPack);
 
         // Committee / quorum + the NAMED committee tier are properties of the resolved (post-escalation)
         // tier's level. Absent keys -> single-approver (current behaviour), null label.
+        //
+        // A DECLARED COMMITTEE IS A COMMITTEE (refute minor 2). The quorum of a level declaring
+        // committee: true used to be max(1, its quorum or the pack default), so an individual tier a pack
+        // declared a committee at quorum 1 (or 0) routed a "committee" one signature closed. Every declared
+        // committee now takes the floor the committee-class invariant applies ({@link #committeeQuorum}:
+        // max(2, declared, committee_default_quorum)), for every caller of route(). A level declaring no
+        // committee is untouched: single approver, quorum 1.
         boolean committee = false;
         int quorum = 1;
-        int defaultQuorum = intVal(payload.get("committee_default_quorum"), 2);
         Map<String, Object> resolved = matchedLevel;
         for (Map<String, Object> level : levels) {
             if (finalAuthority.equalsIgnoreCase(String.valueOf(level.get("authority")))) {
                 committee = boolVal(level.get("committee"));
-                quorum = committee ? Math.max(1, intVal(level.get("quorum"), defaultQuorum)) : 1;
+                quorum = committee ? committeeQuorum(level, payload) : 1;
                 resolved = level;   // the escalated tier's level, when escalation changed the authority
                 break;
             }
@@ -70,6 +79,142 @@ public class DoaRouter {
         String committeeLabel = resolved == null ? null : str(resolved.get("committee_label"));
         String composition = resolved == null ? null : str(resolved.get("composition"));
         return new Routing(finalAuthority, rule, committee, quorum, committeeLabel, composition);
+    }
+
+    /**
+     * LIFTS a resolved routing to a HIGHER authority (B4 exposure-norm escalation): the authority becomes
+     * {@code authority} and its committee flag, quorum, named tier and composition are those of the pack's level for
+     * that authority — derived exactly as {@link #route} derives them for a tier it resolves to (absent level → single
+     * approver, null label; a declared committee takes {@link #committeeQuorum}). {@code reason} is appended to the
+     * rule text. The caller checks the authority is known and outranks the base; {@link #enforceCommitteeClass} is
+     * applied after, as for any credit-decision routing.
+     */
+    @SuppressWarnings("unchecked")
+    public Routing liftTo(Routing base, String authority, String reason, RulePackDto doaPack) {
+        Map<String, Object> payload = doaPack == null || doaPack.payload() == null ? Map.of() : doaPack.payload();
+        Object rawLevels = payload.get("levels");
+        List<Map<String, Object>> levels = rawLevels instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
+        boolean committee = false;
+        int quorum = 1;
+        Map<String, Object> resolved = null;
+        for (Map<String, Object> level : levels) {
+            if (level != null && authority.equalsIgnoreCase(String.valueOf(level.get("authority")))) {
+                committee = boolVal(level.get("committee"));
+                quorum = committee ? committeeQuorum(level, payload) : 1;
+                resolved = level;
+                break;
+            }
+        }
+        return new Routing(authority, base.ruleApplied() + reason, committee, quorum,
+                resolved == null ? null : str(resolved.get("committee_label")),
+                resolved == null ? null : str(resolved.get("composition")));
+    }
+
+    /** The same routing with {@code note} appended to its rule text — nothing else changes. */
+    public Routing annotate(Routing base, String note) {
+        return new Routing(base.requiredAuthority(), base.ruleApplied() + note, base.committee(), base.quorum(),
+                base.committeeLabel(), base.composition());
+    }
+
+    /**
+     * The amount half of a tier's rule text. A bounded tier keeps the {@code amount <= N} form every
+     * reader already parses. The open-ended top tier is seeded as {@code Double.MAX_VALUE}; formatting
+     * that with {@code %.0f} printed a 309-digit number into the decision, the audit trail and the
+     * sanction record, so an unbounded tier now says so in words. The routing comparison itself is
+     * untouched — this changes the TEXT only, and it does so for every caller of {@link #route}
+     * (credit decisions, ICR country review, notings, collections write-offs, facility amendments)
+     * whenever the unbounded tier is the one that matched.
+     */
+    static String amountClause(double maxAmount) {
+        if (Double.isInfinite(maxAmount) || Double.isNaN(maxAmount) || maxAmount >= UNBOUNDED_TIER_FLOOR) {
+            return "amount with no upper limit";
+        }
+        return "amount <= %.0f".formatted(maxAmount);
+    }
+
+    /** At or above this a tier's {@code max_amount} is a sentinel for "no ceiling", not a delegated limit. */
+    static final double UNBOUNDED_TIER_FLOOR = 1e300;
+
+    /** A committee is at least two distinct members: one member's approval is a single signature. */
+    public static final int MIN_COMMITTEE_QUORUM = 2;
+
+    /**
+     * THE COMMITTEE-CLASS INVARIANT (P0-3a). {@link #route} takes committee mode and quorum only from
+     * a level's {@code committee} key, and no seeded DOA_MATRIX level declares one — so the BOARD_COMMITTEE
+     * tier, the fall-through and the outage pack all routed a committee authority to ONE signatory.
+     * This lifts every committee-class authority ({@link Authorities#COMMITTEE_CLASS}) to committee mode
+     * with {@code quorum = max(2, the resolved level's declared quorum, committee_default_quorum)}.
+     *
+     * <p>Applied by credit-decision routing only ({@code DecisionService.initiate}), which convenes the
+     * engine's multi-actor gate for it. The authority, committee flag and quorum {@link #route} resolves
+     * are unchanged for its other callers (ICR country review, notings, collections write-offs, facility
+     * amendments): those flows have no committee gate yet, and moving them onto one is its own deferred
+     * item (P0-3b). What every caller of {@link #route} does see: the rule TEXT of the open-ended top tier
+     * ({@link #amountClause}), the refusal of an authority off the ladder ({@link #refuseUnknownAuthority}), and
+     * the committee floor on a level that itself DECLARES {@code committee: true} ({@link #committeeQuorum}) —
+     * a pack-declared committee, unlike a committee-class authority the pack left undeclared. Individual tiers
+     * ({@code RM_HEAD}, {@code CREDIT_OFFICER}) are returned untouched, and so are the named-tier label and
+     * composition — the invariant relabels nothing in the pack.</p>
+     */
+    @SuppressWarnings("unchecked")
+    public Routing enforceCommitteeClass(Routing routing, Map<String, Object> payload) {
+        if (routing == null || !Authorities.isCommitteeClass(routing.requiredAuthority())) {
+            return routing;
+        }
+        Map<String, Object> p = payload == null ? Map.of() : payload;
+        Object rawLevels = p.get("levels");
+        List<Map<String, Object>> levels = rawLevels instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
+        Map<String, Object> declaredLevel = null;
+        for (Map<String, Object> level : levels) {
+            if (level != null && routing.requiredAuthority().equalsIgnoreCase(String.valueOf(level.get("authority")))) {
+                declaredLevel = level;
+                break;
+            }
+        }
+        int quorum = committeeQuorum(declaredLevel, p);
+        if (routing.committee() && routing.quorum() == quorum) {
+            return routing;   // the pack already declared it exactly this strongly
+        }
+        return new Routing(routing.requiredAuthority(), routing.ruleApplied(), true, quorum,
+                routing.committeeLabel(), routing.composition());
+    }
+
+    /**
+     * THE QUORUM OF A COMMITTEE, wherever it comes from: {@code max(2, the level's declared quorum,
+     * committee_default_quorum)}. The one formula a committee-class authority ({@link #enforceCommitteeClass})
+     * and a level that DECLARES {@code committee: true} ({@link #route}) are both held to, so a committee is never
+     * a quorum of one, whatever a legacy (pre-validator) active pack declares. An absent or non-numeric quorum
+     * contributes nothing; the floor and the pack default still apply.
+     */
+    static int committeeQuorum(Map<String, Object> level, Map<String, Object> payload) {
+        int declared = level == null ? 0 : intVal(level.get("quorum"), 0);
+        int packDefault = intVal(payload == null ? null : payload.get("committee_default_quorum"),
+                MIN_COMMITTEE_QUORUM);
+        return Math.max(MIN_COMMITTEE_QUORUM, Math.max(declared, packDefault));
+    }
+
+    /**
+     * FAIL CLOSED ON AN AUTHORITY OFF THE LADDER (refute minor 1). {@link Authorities#rank} reads an authority it
+     * does not know as {@code -1}, and every rank check is {@code rank(role) >= rank(required)} — so a tier naming
+     * an authority off the {@link Authorities} ladder (a typo, a renamed committee, another system's vocabulary)
+     * was satisfiable by ANY role, the lowest included. config's {@code DoaMatrixValidator} refuses such a value in
+     * a new DOA_MATRIX draft (400) and at sign-off (409), but an ALREADY-ACTIVE pack is not re-judged there, so the
+     * router itself refuses to resolve to one: 409 naming the authority and the pack, and nothing is routed on it,
+     * for every caller of {@link #route}.
+     */
+    static void refuseUnknownAuthority(String authority, RulePackDto doaPack) {
+        if (Authorities.isKnown(authority)) {
+            return;
+        }
+        throw ApiException.conflict("UNKNOWN_AUTHORITY: the DOA_MATRIX " + packLabel(doaPack) + " resolves this"
+                + " exposure to authority '" + authority + "', which is not an authority of the delegated-authority"
+                + " ladder (" + HumanText.sorted(Authorities.known()) + ") — no role can be ranked against it, so"
+                + " nothing is routed on it. Correct the pack (config's DoaMatrixValidator refuses such a draft) and"
+                + " route again");
+    }
+
+    private static String packLabel(RulePackDto doaPack) {
+        return doaPack == null ? "(no pack)" : doaPack.code() + " v" + doaPack.version();
     }
 
     private static String str(Object o) {

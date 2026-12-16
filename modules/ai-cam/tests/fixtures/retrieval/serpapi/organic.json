@@ -1,0 +1,74 @@
+{
+  "search_metadata": {
+    "id": "6721c9e0d8a4b1f2c3e4a5b6",
+    "status": "Success",
+    "json_endpoint": "https://serpapi.com/searches/1f2e3d4c5b6a7980/6721c9e0d8a4b1f2c3e4a5b6.json",
+    "created_at": "2026-10-27 09:12:44 UTC",
+    "processed_at": "2026-10-27 09:12:44 UTC",
+    "google_url": "https://www.google.com/search?q=%22Halvorsen+Meridian+Holdings+PLC%22&oq=x&num=10&sourceid=chrome&ie=UTF-8",
+    "raw_html_file": "https://serpapi.com/searches/1f2e3d4c5b6a7980/6721c9e0d8a4b1f2c3e4a5b6.html",
+    "total_time_taken": 1.42
+  },
+  "search_parameters": {
+    "engine": "google",
+    "q": "\"Halvorsen Meridian Holdings PLC\" \"04821937\" \"annual report\"",
+    "google_domain": "google.com",
+    "gl": "uk",
+    "hl": "en",
+    "num": "10",
+    "device": "desktop"
+  },
+  "search_information": {
+    "query_displayed": "\"Halvorsen Meridian Holdings PLC\" \"04821937\" \"annual report\"",
+    "total_results": 1840,
+    "time_taken_displayed": 0.31,
+    "organic_results_state": "Results for exact spelling"
+  },
+  "organic_results": [
+    {
+      "position": 1,
+      "title": "Annual Report and Accounts 2025 - Halvorsen Meridian",
+      "link": "https://www.halvorsen-meridian.com/investors/annual-report-2025.pdf",
+      "redirect_link": "https://www.google.com/url?sa=t&url=https://www.halvorsen-meridian.com/investors/annual-report-2025.pdf",
+      "displayed_link": "https://www.halvorsen-meridian.com › investors",
+      "snippet": "Halvorsen Meridian Holdings PLC. Registered in England and Wales No. 04821937 ...",
+      "source": "Halvorsen Meridian"
+    },
+    {
+      "position": 2,
+      "title": "Annual Financial Report - Halvorsen Meridian Holdings PLC",
+      "link": "https://www.londonstockexchange.com/news-article/HMH/annual-financial-report/17012345",
+      "displayed_link": "https://www.londonstockexchange.com › news-article › HMH",
+      "snippet": "RNS Number : 4821X Halvorsen Meridian Holdings PLC ..."
+    },
+    {
+      "position": 3,
+      "title": "Annual Report and Accounts 2025 (page 3)",
+      "link": "https://www.halvorsen-meridian.com/investors/annual-report-2025.pdf#page=3",
+      "displayed_link": "https://www.halvorsen-meridian.com › investors",
+      "snippet": "Strategic report ..."
+    },
+    {
+      "position": 4,
+      "title": "Archive listing",
+      "link": "ftp://archive.halvorsen-meridian.com/reports/",
+      "snippet": "Index of /reports"
+    },
+    {
+      "position": 5,
+      "title": "Results centre | Halvorsen Meridian",
+      "link": "https://www.halvorsen-meridian.com/investors/results-centre",
+      "displayed_link": "https://www.halvorsen-meridian.com › investors › results-centre",
+      "snippet": "Annual report 2025, half-year results, presentations ..."
+    },
+    {
+      "position": 6,
+      "title": "",
+      "snippet": "no link at all"
+    }
+  ],
+  "pagination": {
+    "current": 1,
+    "next": "https://www.google.com/search?q=x&start=10"
+  }
+}

@@ -450,6 +450,14 @@ public class RiskNoteService {
                 model = r.model();
             }
         }
+        // ATTRIBUTION: audit.ai is correct here and must NOT be rewritten to audit.advisory(..).
+        // This event cannot be reached without a model having answered: `drafted` is only ever added
+        // to inside `if (r.usable())` above, and `r.usable()` is false for every non-model outcome
+        // (LlmResult.notConfigured() on provider 'none', LlmResult.failed(..) on an outage, and an
+        // empty/blank completion). So on the shipped default NOTHING is drafted, `drafted` stays
+        // empty, and this guard suppresses the event entirely rather than stamping a false AI act.
+        // There is no fallback branch to attribute: the deterministic path here is "leave the
+        // section as the human left it", which is not an output and is not audited.
         if (!drafted.isEmpty()) {
             audit.ai("risk-note", "RISK_NOTE_AI_DRAFTED", "Application", n.getSubjectRef(),
                     "AI drafted %d advisory section(s) of risk note %s — non-binding, rating unchanged"

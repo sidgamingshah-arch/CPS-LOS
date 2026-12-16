@@ -3,6 +3,7 @@ package com.helix.origination.service;
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.SourceSystem;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.origination.dto.IngestDtos.RawMarketDataFeed;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -103,7 +104,7 @@ public class MarketDataFetchSource {
         } catch (Exception e) {
             log.warn("Market-data live fetch failed for {} ({})", symbol, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "Market-data live fetch failed for " + symbol + ": " + e.getMessage());
+                    "Market-data live fetch failed for " + symbol + ": " + UpstreamErrors.reason("market-data vendor", e));
         }
     }
 

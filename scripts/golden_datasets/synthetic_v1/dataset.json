@@ -1,0 +1,131 @@
+{
+ "schema": "helix.eval.dataset/1",
+ "name": "synthetic-golden-v1",
+ "synthetic": true,
+ "provenance": "SYNTHETIC. Built for the harness's own regression from the demo case kit (docs/demo-case: the Schedule III statement layout and the Kestrel figures) and the Theme C suites' fixture spread (scripts/_ai_safety_harness.periods). Every company, figure and document is invented. It proves the harness measures correctly; it says nothing about a bank's own documents.",
+ "frozen": {
+  "fieldDefinitions": {
+   "revenue": {
+    "documentLabel": "Revenue from operations",
+    "spreadLine": "REVENUE",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "cogs": {
+    "documentLabel": "Cost of materials consumed",
+    "spreadLine": "COGS",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "operating_expenses": {
+    "documentLabel": "Other expenses",
+    "spreadLine": "OPERATING_EXPENSES",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "interest_expense": {
+    "documentLabel": "Finance costs",
+    "spreadLine": "INTEREST_EXPENSE",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "tax": {
+    "documentLabel": "Total tax expense",
+    "spreadLine": "TAX",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "total_assets": {
+    "documentLabel": "Total assets",
+    "spreadLine": "TOTAL_ASSETS",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "current_assets": {
+    "documentLabel": "Total current assets",
+    "spreadLine": "CURRENT_ASSETS",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "cash": {
+    "documentLabel": "Cash and cash equivalents",
+    "spreadLine": "CASH",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "current_liabilities": {
+    "documentLabel": "Total current liabilities",
+    "spreadLine": "CURRENT_LIABILITIES",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "long_term_debt": {
+    "documentLabel": "Long-term borrowings",
+    "spreadLine": "LONG_TERM_DEBT",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "short_term_debt": {
+    "documentLabel": "Short-term borrowings",
+    "spreadLine": "SHORT_TERM_DEBT",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "net_worth": {
+    "documentLabel": "Total equity",
+    "spreadLine": "NET_WORTH",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   },
+   "cfo": {
+    "documentLabel": "Net cash from operating activities",
+    "spreadLine": "CFO",
+    "unit": "INR",
+    "kind": "money",
+    "sign": "+"
+   }
+  },
+  "units": {
+   "money": "absolute currency units as printed (INR rupees; never lakh / crore scaled)",
+   "ratio": "times (x), as the spread engine computes it",
+   "pct": "a decimal ratio stated as a percentage"
+  },
+  "rounding": {
+   "money": 0,
+   "ratio": 2,
+   "pct": 2
+  },
+  "materiality": {
+   "money": 1,
+   "ratio": 0.005,
+   "pct": 0.005,
+   "note": "a stated figure matches when it is within this absolute difference of the label (pct in percentage points)"
+  },
+  "firstPassOnly": true,
+  "firstPassNote": "Only the first extraction, the first spread draft and the first draft of each claim section are scored; nothing is re-run, edited or retried before scoring."
+ },
+ "strata": [
+  "segment",
+  "sourceQuality"
+ ],
+ "cases": [
+  "cases/syn-01-midcorp-clean-below.json",
+  "cases/syn-02-midcorp-clean-equal.json",
+  "cases/syn-03-midcorp-noisy-above.json",
+  "cases/syn-04-sme-clean-conflict.json",
+  "cases/syn-05-midcorp-noisy-group.json",
+  "cases/syn-06-sme-clean-committee.json"
+ ]
+}

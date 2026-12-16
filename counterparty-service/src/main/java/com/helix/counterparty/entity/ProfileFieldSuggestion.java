@@ -23,7 +23,14 @@ import java.util.Map;
  * EXACT borrower-profile field name so the profile tab can pre-fill directly.
  *
  * <p><b>Governance:</b> this is a SUGGESTION, not a write. It is stamped {@code advisory = true}
- * and audited as an AI event on creation. It does NOT mutate the {@link Counterparty} profile —
+ * and audited as a SYSTEM event on creation — {@code ProfileSuggestionService} stamps
+ * {@code audit.engine("PROFILE_PREFILL_SUGGESTED", …)} with the governed capability on the detail,
+ * because counterparty-service injects no {@code LlmClient} on this path and therefore cannot call
+ * a model under ANY configuration: the fields arrive already extracted and are only re-keyed onto
+ * borrower-profile field names. This javadoc previously said "audited as an AI event", on the very
+ * entity the API returns — the same false attribution as an {@code audit.ai} stamp on a no-model
+ * run, in the place a reader of the contract would take it as authoritative. It does NOT mutate
+ * the {@link Counterparty} profile —
  * the authoritative profile write stays the counterparty's own audited human submit
  * ({@code PUT /profile}). A human reviews the suggestion, edits, and applies it via that gate;
  * this record is then dismissed. Nothing here is a credit figure.</p>

@@ -2,6 +2,7 @@ package com.helix.risk.client;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -87,7 +88,7 @@ public class RatingModifierUpstreamClient {
         } catch (Exception e) {
             log.warn("origination-service structure read failed for {} ({})", applicationReference, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "origination-service unavailable for the deal structure (" + e.getMessage()
+                    "origination-service unavailable for the deal structure (" + UpstreamErrors.reason("origination-service", e)
                             + ") — a support modifier must not be computed on a guessed participant list");
         }
     }

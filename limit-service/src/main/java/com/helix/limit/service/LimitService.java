@@ -3,7 +3,9 @@ package com.helix.limit.service;
 import com.helix.common.audit.AuditService;
 import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.common.money.Money;
+import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.limit.client.LimitUpstreamClient;
 import com.helix.limit.client.LimitUpstreamClient.CreditInputsDto;
 import com.helix.limit.client.LimitUpstreamClient.FacilityDto;
@@ -38,6 +40,14 @@ import java.util.UUID;
 @Service
 public class LimitService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(LimitService.class);
 
     private static final int MAX_LEVEL = 4;        // 5 levels: 0..4
@@ -68,14 +78,16 @@ public class LimitService {
     private final LimitUpstreamClient upstream;
     private final AuditService audit;
     private final FacilityTypeResolver facilityTypes;
+    private final com.helix.common.rbac.ActorDirectory roles;
 
     public LimitService(LimitNodeRepository nodes, FxService fx, LimitUpstreamClient upstream, AuditService audit,
-                        FacilityTypeResolver facilityTypes) {
+                        FacilityTypeResolver facilityTypes, com.helix.common.rbac.ActorDirectory roles) {
         this.nodes = nodes;
         this.fx = fx;
         this.upstream = upstream;
         this.audit = audit;
         this.facilityTypes = facilityTypes;
+        this.roles = roles;
     }
 
     /**
@@ -172,6 +184,7 @@ public class LimitService {
 
     @Transactional
     public LimitNode createRoot(CreateRootRequest req, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         LimitNode n = new LimitNode();
         n.setReference(ref());
         n.setCif(req.cif());
@@ -202,6 +215,7 @@ public class LimitService {
 
     @Transactional
     public LimitNode addChild(Long parentId, AddChildRequest req, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         LimitNode parent = get(parentId);
         int level = parent.getLevel() + 1;
         if (level > MAX_LEVEL) {
@@ -268,9 +282,28 @@ public class LimitService {
         return saved;
     }
 
-    /** Builds a limit tree (obligor → facilities → sub-limits) from an approved deal. */
+    /**
+     * Builds a limit tree (obligor → facilities → sub-limits) from an approved deal.
+     *
+     * <h3>The approving-decision guard (P0-1d)</h3>
+     * The deal's credit decision of record is re-read from decision-service (read-only; any read
+     * failure is a 502, fail-closed). A decision that EXISTS and is not DECIDED with APPROVE /
+     * CONDITIONAL_APPROVE — still PENDING_APPROVAL, or DECLINE / REFER — refuses the build with 409
+     * {@code NO_APPROVED_DECISION}: limits are never built on a deal that has been routed and not
+     * sanctioned. A deal with NO decision at all is refused only when the governed pack switch
+     * {@code approved_decision_required_for_build} (or {@code release_required_for_utilisation},
+     * which implies it) is on; with both keys absent — every seeded pack — it builds exactly as
+     * before, and the trail says {@code decisionBasis = NONE_ROUTED}.
+     *
+     * <h3>SANCTIONED nodes (P0-1d)</h3>
+     * Only when the pack key {@code release_required_for_utilisation = true}: every node is created
+     * SANCTIONED, cannot be utilised (409), and becomes ACTIVE only through
+     * {@link #releaseApplication} by a named human. With the key absent or false the nodes are created
+     * ACTIVE and the tree is byte-identical to the behaviour before the key existed.
+     */
     @Transactional
     public TreeView buildFromDeal(String applicationRef, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         CreditInputsDto ci = upstream.creditInputs(applicationRef);
         List<FacilityDto> facilities = upstream.facilities(applicationRef);
         if (facilities.isEmpty()) {
@@ -281,6 +314,18 @@ public class LimitService {
         if (exists) {
             throw ApiException.conflict("A limit tree already exists for " + applicationRef);
         }
+        LimitUpstreamClient.LimitLifecyclePolicy policy = upstream.lifecyclePolicy(ci.jurisdiction());
+        LimitUpstreamClient.DecisionOfRecord sanction = upstream.decisionOfRecord(applicationRef);
+        if (sanction != null && !sanction.approving()) {
+            throw ApiException.conflict("NO_APPROVED_DECISION: " + applicationRef + " has " + sanction.describe()
+                    + " — a limit tree is built only under an APPROVED sanction");
+        }
+        if (sanction == null && policy.decisionRequired()) {
+            throw ApiException.conflict("NO_APPROVED_DECISION: " + applicationRef + " has no credit decision — "
+                    + "the governed pack (" + policy.source() + ") requires an APPROVED sanction before a "
+                    + "limit tree is built");
+        }
+        String initialStatus = policy.releaseRequired() ? STATUS_SANCTIONED : STATUS_ACTIVE;
         // Facility legs may each be in a different currency; the obligor root cap must be
         // the sum of each leg CONVERTED to the platform base (INR) — exactly how child()
         // computes baseAmount (fx.toBase per leg). Summing raw native amounts and converting
@@ -304,6 +349,7 @@ public class LimitService {
         root.setSegment(ci.segment());
         root.setSector(ci.segment());
         root.setCountry(ci.jurisdiction());
+        markInitialStatus(root, initialStatus);
         root = nodes.save(root);
         root.setRootId(root.getId());
         root = nodes.save(root);
@@ -338,14 +384,16 @@ public class LimitService {
             // a draw to the correct limit node (multiple facilities of the same type
             // would otherwise collide on 'code').
             fac.setFacilityRef(f.reference());
+            markInitialStatus(fac, initialStatus);
             nodes.save(fac);
             int sOrd = 0;
             for (var s : f.sublimits() == null ? List.<LimitUpstreamClient.SublimitDto>of() : f.sublimits()) {
                 Revolving subRev = resolveRevolving(s.productType(), master);
                 if (!RevolvingSource.determined(subRev.source())) undetermined.add(s.productType());
-                child(fac, sOrd++, s.code(), s.productType(),
+                LimitNode sub = child(fac, sOrd++, s.code(), s.productType(),
                         facilityTypes.resolve(s.productType(), classifications), subRev,
                         s.amount(), s.currency(), s.tenorMonths(), null, s.fungible(), s.interchangeableGroup());
+                if (markInitialStatus(sub, initialStatus)) nodes.save(sub);
             }
         }
         // Say out loud, in the trail, how many of this tree's lines carry a revolving flag nobody
@@ -360,13 +408,196 @@ public class LimitService {
                     master.read() ? "authored no FACILITY_MASTER type for them" : "was unreadable");
         }
         audit.human(actor, "LIMIT_TREE_BUILT", "Limit", root.getReference(),
-                "Built limit tree for %s from %d facilities%s".formatted(applicationRef, facilities.size(),
+                "Built limit tree for %s from %d facilities%s%s".formatted(applicationRef, facilities.size(),
                         undetermined.isEmpty() ? ""
-                                : " (revolving UNDETERMINED for " + undetermined.size() + " line(s))"),
+                                : " (revolving UNDETERMINED for " + undetermined.size() + " line(s))",
+                        policy.releaseRequired() ? " — nodes SANCTIONED, awaiting a named-human release" : ""),
                 Map.of("applicationRef", applicationRef, "facilities", facilities.size(),
                         "facilityMasterRead", master.read(),
-                        "revolvingUndetermined", undetermined.size()));
+                        "revolvingUndetermined", undetermined.size(),
+                        "initialStatus", initialStatus,
+                        "decisionBasis", sanction == null ? "NONE_ROUTED" : sanction.describe(),
+                        "lifecyclePolicySource", policy.source()));
         return treeView(ci.counterpartyRef());
+    }
+
+    public static final String STATUS_SANCTIONED = "SANCTIONED";
+    public static final String STATUS_ACTIVE = "ACTIVE";
+
+    /**
+     * Applies the build-time status. ACTIVE leaves the node exactly as it always was (status ACTIVE,
+     * the three release columns NULL), so a flag-off tree is byte-identical; SANCTIONED marks it as
+     * awaiting a release. Returns whether anything changed.
+     */
+    private static boolean markInitialStatus(LimitNode n, String initialStatus) {
+        if (!STATUS_SANCTIONED.equals(initialStatus)) return false;
+        n.setStatus(STATUS_SANCTIONED);
+        n.setReleaseRequired(Boolean.TRUE);
+        return true;
+    }
+
+    /**
+     * The release (P0-1d): moves every SANCTIONED node of the deal to ACTIVE, the ONLY way a node
+     * built under {@code release_required_for_utilisation} becomes usable.
+     *
+     * <ul>
+     *   <li><b>A named human.</b> X-Actor is required (400 when absent); a system / engine principal
+     *       is refused with 403 {@code forbiddenAutonomy}. The release is stamped {@code audit.human}
+     *       and recorded on every node ({@code releasedBy}, {@code releasedAt}).</li>
+     *   <li><b>Under the sanction of record, re-read now.</b> The deal's credit decision must still
+     *       be DECIDED with APPROVE / CONDITIONAL_APPROVE (409 otherwise; 502 when decision-service
+     *       cannot be read) — a sanction that moved since the build does not release limits.</li>
+     *   <li><b>Only SANCTIONED nodes move.</b> A node that is FROZEN while it still awaits its
+     *       release is NOT released (a freeze outranks the release; unfreezing returns it to
+     *       SANCTIONED) and is listed in {@code skipped}. ACTIVE / CLOSED nodes are untouched.</li>
+     *   <li><b>Idempotent.</b> A replay transitions nothing and succeeds; a deal with no tree is a
+     *       404, and a tree with nothing awaiting release (a flag-off build) is a 409.</li>
+     * </ul>
+     */
+    @Transactional
+    public ApplicationStatusResult releaseApplication(String applicationRef, String reason, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        if (com.helix.common.actor.ActorIdentity.isAbsent(actor)) {
+            throw ApiException.badRequest("X-Actor is required to release limits — a release is a named human's act");
+        }
+        if (com.helix.common.actor.ActorIdentity.isSystemPrincipal(actor)) {
+            throw ApiException.forbiddenAutonomy("'" + actor + "' is a system principal, not a named human — "
+                    + "releasing a SANCTIONED limit for utilisation must be a person");
+        }
+        requireReleaser(actor);
+        List<LimitNode> all = nodesByApplication(applicationRef);
+        if (all.isEmpty()) {
+            throw ApiException.notFound("No limit tree for " + applicationRef);
+        }
+        boolean anyRequired = all.stream().anyMatch(n -> Boolean.TRUE.equals(n.getReleaseRequired()));
+        if (!anyRequired) {
+            throw ApiException.conflict("NOT_SANCTIONED: the limit tree for " + applicationRef + " was built ACTIVE "
+                    + "(release_required_for_utilisation was off) — there is nothing to release");
+        }
+        LimitUpstreamClient.DecisionOfRecord sanction = upstream.decisionOfRecord(applicationRef);
+        if (sanction == null || !sanction.approving()) {
+            throw ApiException.conflict("NO_APPROVED_DECISION: " + applicationRef + " has "
+                    + (sanction == null ? "no credit decision" : sanction.describe())
+                    + " — limits are released for utilisation only under an APPROVED sanction");
+        }
+        java.time.Instant now = java.time.Instant.now();
+        List<String> affected = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        for (LimitNode n : all) {
+            if (STATUS_SANCTIONED.equals(n.getStatus())) {
+                n.setStatus(STATUS_ACTIVE);
+                n.setReleasedBy(actor);
+                n.setReleasedAt(now);
+                nodes.save(n);
+                affected.add(n.getReference());
+            } else if (n.awaitingRelease()) {
+                skipped.add(n.getReference() + ":" + n.getStatus());
+            }
+        }
+        audit.human(actor, "LIMIT_SANCTION_RELEASED", "Application", applicationRef,
+                "Released %d/%d SANCTIONED limit node(s) for %s to ACTIVE under %s%s%s".formatted(
+                        affected.size(), all.size(), applicationRef, sanction.describe(),
+                        skipped.isEmpty() ? "" : " (" + skipped.size() + " still awaiting release: " + String.join(", ", skipped) + ")",
+                        reason == null || reason.isBlank() ? "" : " — " + reason),
+                Map.of("applicationRef", applicationRef, "affected", affected.size(), "total", all.size(),
+                        "skipped", skipped, "decisionId", sanction.id() == null ? "" : sanction.id(),
+                        "outcome", sanction.outcome() == null ? "" : sanction.outcome()));
+        return new ApplicationStatusResult(applicationRef, STATUS_ACTIVE, affected.size(), all.size(), affected);
+    }
+
+    /**
+     * The catalogue DEFAULT of the roles that may release a SANCTIONED limit — the CAD checker set
+     * decision-service's {@code CadService.limitRelease} requires. It now lives in helix-common as
+     * {@link ProtectedAction#LIMIT_RELEASE}; this alias is kept for existing readers. The gate itself reads
+     * {@code ActorDirectory.allowedRolesFor(LIMIT_RELEASE)}, so an ACTION_ROLE override applies.
+     */
+    public static final Set<String> RELEASE_ROLES = ProtectedAction.LIMIT_RELEASE.allowedRoles();
+
+    /**
+     * May this actor release limits at all? The role set is {@link ProtectedAction#LIMIT_RELEASE} as the
+     * ACTION_ROLE catalogue resolves it ({@code ActorDirectory.allowedRolesFor}: a non-empty ACTION_ROLE
+     * override, else the enum — the same rule every other ProtectedAction follows). Three gates sit above it
+     * that no override can relax: an outage is refused whatever the posture, an AI_AGENT holder is refused
+     * whatever its other roles, and an identity whose ACTOR_ROLE record DECLARES {@code principalKind}
+     * SERVICE or AI_AGENT ({@code ActorDirectory#principalKind}, P0-3c) is refused whatever its name looks
+     * like and whatever roles it holds — a release is a person's act, and a role grant does not make a
+     * service integration a person.
+     */
+    private void requireReleaser(String actor) {
+        Set<String> held = roles.rolesFor(actor);        // FAIL-CLOSED posture: 403 on a directory outage
+        if (held == null) {
+            // Governed FAIL-OPEN posture with no snapshot: still deny. A release lets money move, and is
+            // never granted on an outage whatever the posture.
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' cannot be authorised to release limits — "
+                    + "the ACTOR_ROLE directory is unavailable, and a limit is never released on an outage");
+        }
+        if (held.contains(com.helix.common.actor.PrincipalKind.AI_AGENT_ROLE)) {
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' holds the AI_AGENT role — an AI agent "
+                    + "cannot release a limit for utilisation");
+        }
+        // The DECLARED kind (the role check above already refused an AI_AGENT holder, so a non-human kind
+        // here is the record's own payload.principalKind). null = the directory could not say: refused, as
+        // an outage is.
+        com.helix.common.actor.PrincipalKind kind = roles.principalKind(actor);
+        if (kind == null) {
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' cannot be authorised to release limits — "
+                    + "its principal kind cannot be read from the ACTOR_ROLE directory, and a limit is never "
+                    + "released on an outage");
+        }
+        if (!kind.isHuman()) {
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' is declared principalKind " + kind.name()
+                    + " in the ACTOR_ROLE master — " + (kind == com.helix.common.actor.PrincipalKind.SERVICE
+                    ? "a service integration, not a named human, whatever its name looks like or roles it holds"
+                    : "an AI agent, whatever roles it holds")
+                    + "; releasing a SANCTIONED limit for utilisation must be a person");
+        }
+        Set<String> permitted = roles.allowedRolesFor(ProtectedAction.LIMIT_RELEASE);
+        if (held.stream().noneMatch(permitted::contains)) {
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' may not release limits: "
+                    + ProtectedAction.LIMIT_RELEASE.key() + " needs one of " + HumanText.sorted(permitted)
+                    + " (holds " + HumanText.sorted(held) + ") — see the ACTOR_ROLE + ACTION_ROLE masters");
+        }
+    }
+
+    /**
+     * Read-only release posture of a deal's tree: how many nodes await their release, by status, who
+     * released them and when. {@code releasedAt} is the LATEST release instant on the tree (ISO-8601; NULL
+     * when nothing has been released — always so on a tree built ACTIVE); {@code nodes} carries each node's
+     * own {@code releaseRequired} / {@code releasedBy} / {@code releasedAt} as stored (NULL where not
+     * stored). Additive: every earlier key is unchanged.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> releaseStatus(String applicationRef) {
+        List<LimitNode> all = nodesByApplication(applicationRef);
+        Map<String, Long> byStatus = new java.util.TreeMap<>();
+        for (LimitNode n : all) byStatus.merge(n.getStatus(), 1L, Long::sum);
+        long required = all.stream().filter(n -> Boolean.TRUE.equals(n.getReleaseRequired())).count();
+        long awaiting = all.stream().filter(LimitNode::awaitingRelease).count();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("applicationRef", applicationRef);
+        out.put("totalNodes", all.size());
+        out.put("releaseRequiredNodes", required);
+        out.put("awaitingRelease", awaiting);
+        out.put("released", required > 0 && awaiting == 0);
+        out.put("byStatus", byStatus);
+        out.put("releasedBy", all.stream().map(LimitNode::getReleasedBy).filter(java.util.Objects::nonNull)
+                .distinct().toList());
+        out.put("releasedAt", all.stream().map(LimitNode::getReleasedAt).filter(java.util.Objects::nonNull)
+                .max(java.util.Comparator.naturalOrder()).map(java.time.Instant::toString).orElse(null));
+        List<Map<String, Object>> perNode = new ArrayList<>();
+        for (LimitNode n : all) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("reference", n.getReference());
+            row.put("level", n.getLevel());
+            row.put("code", n.getCode());
+            row.put("status", n.getStatus());
+            row.put("releaseRequired", n.getReleaseRequired());
+            row.put("releasedBy", n.getReleasedBy());
+            row.put("releasedAt", n.getReleasedAt() == null ? null : n.getReleasedAt().toString());
+            perNode.add(row);
+        }
+        out.put("nodes", perNode);
+        return out;
     }
 
     private LimitNode child(LimitNode parent, int ordinal, String code, String productType, String classification,
@@ -457,6 +688,7 @@ public class LimitService {
     @Transactional
     public LimitNode resyncFacility(String applicationRef, String facilityRef, Double newAmount,
                                     Integer newTenorMonths, String amendmentRef, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         LimitNode node = nodeByFacility(applicationRef, facilityRef);
         BigDecimal oldAmount = node.getSanctionedAmount();
         BigDecimal delta = newAmount == null ? Money.ZERO : Money.sub(Money.of(newAmount), oldAmount);
@@ -537,6 +769,7 @@ public class LimitService {
      */
     @Transactional
     public RevolvingReresolution reresolveRevolving(String applicationRef, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         List<LimitNode> all = nodesByApplication(applicationRef);
         // UNSCOPED master rows only, for the same reason as addChild: the tree persists a COUNTRY,
         // not the jurisdiction the build resolved against, so there is nothing here that can be
@@ -647,14 +880,27 @@ public class LimitService {
                 round(Money.asDouble(n.getBaseAmount())), round(Money.asDouble(n.getOutstanding())), round(Money.asDouble(n.getReserved())), round(Money.asDouble(n.available())),
                 n.isFungible(), n.getInterchangeableGroup(), n.getStatus(), n.getTenorMonths(),
                 n.getExpiryDate() == null ? null : n.getExpiryDate().toString(), n.getSeniority(),
-                n.getRevolvingSource(), n.isRevolvingDetermined());
+                n.getRevolvingSource(), n.isRevolvingDetermined(),
+                n.getReleaseRequired(), n.getReleasedBy(),
+                n.getReleasedAt() == null ? null : n.getReleasedAt().toString());
     }
 
     // --------------------------------------------------------- maintenance
 
     @Transactional
     public LimitNode setStatus(Long id, String status, String reason, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         LimitNode n = get(id);
+        if (STATUS_ACTIVE.equals(status) && n.awaitingRelease()) {
+            // An unfreeze is not a release. A SANCTIONED node becomes ACTIVE only through the
+            // named-human release; a FROZEN node that still awaits its release goes back to SANCTIONED.
+            if (STATUS_SANCTIONED.equals(n.getStatus())) {
+                throw ApiException.conflict("SANCTIONED_NOT_RELEASED: limit line " + n.getReference()
+                        + " is SANCTIONED — it becomes ACTIVE only through the release "
+                        + "(POST /api/limits/by-application/{ref}/release), not an unfreeze");
+            }
+            status = STATUS_SANCTIONED;
+        }
         n.setStatus(status);
         audit.human(actor, "LIMIT_STATUS_CHANGED", "Limit", n.getReference(),
                 "Status -> %s%s".formatted(status, reason == null ? "" : " (" + reason + ")"),
@@ -664,6 +910,7 @@ public class LimitService {
 
     @Transactional
     public LimitNode extend(Long id, LocalDate expiry, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         LimitNode n = get(id);
         n.setExpiryDate(expiry);
         audit.human(actor, "LIMIT_EXTENDED", "Limit", n.getReference(),
@@ -682,6 +929,7 @@ public class LimitService {
     @Transactional
     public ApplicationStatusResult setApplicationStatus(String applicationRef, String targetStatus,
                                                         String reason, String actor) {
+        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         String target = targetStatus == null ? "" : targetStatus.toUpperCase();
         if (!target.equals("FROZEN") && !target.equals("ACTIVE")) {
             throw ApiException.badRequest("Application status must be FROZEN or ACTIVE, got " + targetStatus);
@@ -693,7 +941,15 @@ public class LimitService {
             if ("CLOSED".equals(s) || target.equals(s)) {
                 continue;   // never resurrect a closed limit; skip no-op transitions
             }
-            n.setStatus(target);
+            String to = target;
+            if (target.equals(STATUS_ACTIVE) && n.awaitingRelease()) {
+                // An unfreeze is not a release (P0-1d): a node built SANCTIONED and never released
+                // stays SANCTIONED, and a FROZEN one returns to SANCTIONED. Only the named-human
+                // release moves it to ACTIVE.
+                if (STATUS_SANCTIONED.equals(s)) continue;
+                to = STATUS_SANCTIONED;
+            }
+            n.setStatus(to);
             nodes.save(n);
             affected.add(n.getReference());
         }

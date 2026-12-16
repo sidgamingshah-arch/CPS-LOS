@@ -21,6 +21,16 @@ public final class References {
         return "FAC-" + randomBlock(7);
     }
 
+    /** G3: a retention sweep (governed by PromptNormaliser.PREFIXES like every generator). */
+    public static String forRetentionSweep() {
+        return "RSW-" + Year.now().getValue() + "-" + randomBlock(6);
+    }
+
+    /** G3: a data-subject request. */
+    public static String forDataSubjectRequest() {
+        return "DSR-" + Year.now().getValue() + "-" + randomBlock(6);
+    }
+
     private static String randomBlock(int len) {
         final String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
         StringBuilder sb = new StringBuilder(len);

@@ -80,8 +80,26 @@ cd frontend && npm install && npm run dev    # http://localhost:5173
 bash scripts/stop-all.sh
 ```
 
-On **Windows / PowerShell**, use the `.ps1` ports of the launch scripts (you may
-need `Set-ExecutionPolicy -Scope Process Bypass` once per session):
+On **Windows**, the one-click way:
+
+1. Install a JDK 21+ and Node 20+ once (`winget install EclipseAdoptium.Temurin.25.JDK`,
+   `winget install OpenJS.NodeJS.LTS`). Python 3.11+ (`winget install Python.Python.3.12`) is
+   optional: with it, FinExtract, AI CAM and Auto-scoring run too; without it, Helix uses their
+   labelled offline fallbacks.
+2. Double-click **`create-shortcuts.cmd`** once. It puts **Start Helix** and **Stop Helix**
+   buttons (with the Helix icon) on the Desktop and in Start › Helix; pin Start Helix to the
+   taskbar from the Start menu if you like.
+3. Click **Start Helix**. The first run builds the jars and installs everything (a few minutes).
+   Every later run starts all 10 services and the modules, opens the UI on
+   http://localhost:5173, and if Helix is already running just opens it. **Stop Helix** (or
+   pressing Enter in the Start window) stops it all.
+
+`start-helix.cmd` / `stop-helix.cmd` in the repo root are the same buttons without shortcuts.
+`start-helix.cmd -Rebuild -Seed -NoModules` passes flags through. Logs are in
+`%TEMP%\helix-*.log` (services) and `%TEMP%\cps-*.log` (modules).
+
+Or by hand, with the `.ps1` ports of the launch scripts (you may need
+`Set-ExecutionPolicy -Scope Process Bypass` once per session):
 
 ```powershell
 .\mvnw.cmd -DskipTests package
@@ -169,8 +187,17 @@ Default `none` preserves the `X-Actor`-header identity model byte-identical (per
 | `management.health.ldap.enabled` | `ldap` | leave `false` (default) unless you want the LDAP health probe |
 
 The SPA reads `/api/security/mode` (unauthenticated) and, in `oidc`, runs an Authorization-Code + PKCE
-login; in `none` it uses the persona/actor selector. The legacy demo token shim
-(`helix.auth.mode` / `helix.auth.secret` / `helix.auth.token-ttl-seconds`) is unchanged and independent.
+login; in `none` it uses the persona/actor selector. The gateway's own token check
+(`helix.auth.mode` / `helix.auth.secret` / `helix.auth.token-ttl-seconds`) is independent of it:
+
+| `HELIX_AUTH_MODE` | Behaviour at the gateway |
+|---|---|
+| `PERMISSIVE` (default, demo and e2e only) | A token-less request passes with the client's `X-Actor`: **the caller is whoever it says it is.** Never in a bank deployment. |
+| `ENFORCED` | Every request needs a bearer token except login, `/auth/mode`, `GET /config/api/security/mode` and the health / info probes; a client `X-Actor` is replaced by the token subject. Refuses to boot on the shipped dev secret or one under 32 characters (`GATEWAY_SECRET_FENCE`): set `HELIX_AUTH_SECRET` to the same value on the gateway and config-service. |
+
+A bank deployment runs `ENFORCED`, or `oidc` / `ldap` (a client `X-Actor` is then always stripped). Browser
+origins are an allowlist, `HELIX_ALLOWED_ORIGINS` (default loopback on any port). See
+`docs/REVIEW-RESPONSE-2026-12-13.md`.
 
 ### Field-level encryption at rest — `HELIX_FIELD_KEY`
 | Key | Default | Purpose |

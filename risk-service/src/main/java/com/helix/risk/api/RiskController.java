@@ -8,6 +8,8 @@ import com.helix.risk.dto.RiskDtos.ScoringApprovalSimulateRequest;
 import com.helix.risk.entity.CapitalResult;
 import com.helix.risk.entity.PricingResult;
 import com.helix.risk.entity.Rating;
+import com.helix.risk.service.PinnedPdPackResolver;
+import com.helix.risk.service.PricingAcceptanceService;
 import com.helix.risk.service.RiskService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,9 +29,14 @@ import java.util.Map;
 public class RiskController {
 
     private final RiskService risk;
+    private final PinnedPdPackResolver pinnedPdPacks;
+    private final PricingAcceptanceService pricingAcceptance;
 
-    public RiskController(RiskService risk) {
+    public RiskController(RiskService risk, PinnedPdPackResolver pinnedPdPacks,
+                          PricingAcceptanceService pricingAcceptance) {
         this.risk = risk;
+        this.pinnedPdPacks = pinnedPdPacks;
+        this.pricingAcceptance = pricingAcceptance;
     }
 
     // ---- rating ----
@@ -43,7 +50,10 @@ public class RiskController {
     @PostMapping("/{reference}/rating/override")
     public Rating override(@PathVariable String reference, @Valid @RequestBody OverrideRatingRequest req,
                            @RequestHeader(value = "X-Actor", defaultValue = "credit.officer") String actor) {
-        return risk.overrideRating(reference, req, actor);
+        // The rating's PINNED RATING_PD_MAP is read HERE, before the override's transaction opens:
+        // no new config-service call runs while the one-connection pool is held.
+        PinnedPdPackResolver.Prefetched pinned = pinnedPdPacks.prefetch(reference);
+        return risk.overrideRating(reference, req, actor, pinned);
     }
 
     @PostMapping("/{reference}/rating/confirm")
@@ -116,6 +126,28 @@ public class RiskController {
     public PricingResult price(@PathVariable String reference,
                                @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
         return risk.price(reference, actor);
+    }
+
+    /**
+     * A named person accepts the deal's price of record (owner decision D-L2 (d), 2026-12-03): the act the workflow's
+     * PRICING stage closes on. X-Actor is REQUIRED (400 — no default name stands in for a person); person-only (a
+     * SERVICE / AI_AGENT principal is 403); role-gated by {@code pricing-accept} (RM, CREDIT_OFFICER); 409 when the deal
+     * has no pricing, the stated {@code pricingId} was superseded by a re-price, the row is already accepted, or a
+     * concession on the deal is still pending. Writes only {@code acceptedBy} / {@code acceptedAt}; no figure moves.
+     */
+    @PostMapping("/{reference}/pricing/accept")
+    public PricingResult acceptPricing(@PathVariable String reference,
+                                       @RequestBody(required = false) PricingAcceptRequest req,
+                                       @RequestHeader(value = "X-Actor", required = false) String actor) {
+        if (actor == null || actor.isBlank()) {
+            throw com.helix.common.web.ApiException.badRequest("X-Actor is required: accepting the price of record is"
+                    + " a named person's act, and no default name stands in for one");
+        }
+        return pricingAcceptance.accept(reference, req == null ? null : req.pricingId(), actor.strip());
+    }
+
+    /** Optional accept body: the pricing row the person reviewed (refused 409 when a re-price superseded it). */
+    public record PricingAcceptRequest(Long pricingId) {
     }
 
     // ---- summary ----

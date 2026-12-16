@@ -4,6 +4,7 @@ import com.helix.common.audit.AuditEvent;
 import com.helix.common.model.Enums;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.counterparty.client.ConfigMasterClient;
 import com.helix.counterparty.client.DealClient;
 import com.helix.counterparty.client.LifecycleConfigClient;
@@ -202,7 +203,7 @@ public class CounterpartyLifecycleService {
         List<String> reopenable = strings(policy, "reopenableLifecycleStatuses");
         if (!containsCi(reopenable, cp.getLifecycleStatus())) {
             throw ApiException.conflict("Counterparty " + cp.getReference() + " is "
-                    + nz(cp.getLifecycleStatus()) + " — relending applies only to " + reopenable);
+                    + nz(cp.getLifecycleStatus()) + " — relending applies only to " + HumanText.list(reopenable));
         }
         if (!OBLIGOR.equals(cp.getRecordType())) {
             throw ApiException.conflict("Only an OBLIGOR may be relent to; " + cp.getReference()
@@ -264,7 +265,7 @@ public class CounterpartyLifecycleService {
         if (!req.overrideClosureBlock()) {
             throw ApiException.conflict("Relending to " + cp.getReference() + " is refused: "
                     + closure.basis()
-                    + (authority.isEmpty() ? "" : ". An actor holding one of " + authority
+                    + (authority.isEmpty() ? "" : ". An actor holding one of " + HumanText.list(authority)
                     + " may pass this block by setting overrideClosureBlock with a justification"));
         }
         if (authority.isEmpty()) {
@@ -278,8 +279,8 @@ public class CounterpartyLifecycleService {
         // it fails CLOSED when the directory cannot positively authorise the actor.
         if (held == null || held.isEmpty() || held.stream().noneMatch(h -> containsCi(authority, h))) {
             throw ApiException.forbiddenAutonomy("Actor '" + actor + "' is not authorised to override "
-                    + "a " + closure.category() + " closure block (needs one of " + authority
-                    + ", has " + (held == null ? "an unavailable directory" : held)
+                    + "a " + closure.category() + " closure block (needs one of " + HumanText.list(authority)
+                    + "; has " + (held == null ? "an unavailable directory" : HumanText.list(held))
                     + ") — see RELEND_POLICY.overrideAuthorityRoles");
         }
         String justification = req.overrideJustification();
@@ -637,13 +638,13 @@ public class CounterpartyLifecycleService {
     private void requireReclassifiable(Counterparty cp, Map<String, Object> policy) {
         List<String> types = strings(policy, "reclassifiableRecordTypes");
         if (!containsCi(types, cp.getRecordType())) {
-            throw ApiException.conflict("Segment reclassification applies to " + types
+            throw ApiException.conflict("Segment reclassification applies to " + HumanText.list(types)
                     + " records; " + cp.getReference() + " is " + nz(cp.getRecordType())
                     + " — use the credit-initiation flow instead");
         }
         List<String> statuses = strings(policy, "reclassifiableLifecycleStatuses");
         if (!containsCi(statuses, cp.getLifecycleStatus())) {
-            throw ApiException.conflict("Segment reclassification requires a " + statuses
+            throw ApiException.conflict("Segment reclassification requires a " + HumanText.list(statuses)
                     + " relationship; " + cp.getReference() + " is " + nz(cp.getLifecycleStatus())
                     + (CLOSED.equals(cp.getLifecycleStatus())
                     ? " — relend (reopen) it before it may be used for new business" : ""));
@@ -705,7 +706,7 @@ public class CounterpartyLifecycleService {
             return;
         }
         throw ApiException.forbiddenAutonomy("Actor '" + actor + "' holds only roles outside those "
-                + "permitted to " + what + " (needs one of " + allowed + ", has " + held
+                + "permitted to " + what + " (needs one of " + HumanText.list(allowed) + "; has " + HumanText.list(held)
                 + ") — see the policy master's " + policyKey);
     }
 
@@ -730,7 +731,7 @@ public class CounterpartyLifecycleService {
         }
         if (!containsCi(codes, target)) {
             throw ApiException.badRequest("Unknown segment '" + target + "' — the " + basis
-                    + " offers " + codes);
+                    + " offers " + HumanText.list(codes));
         }
     }
 

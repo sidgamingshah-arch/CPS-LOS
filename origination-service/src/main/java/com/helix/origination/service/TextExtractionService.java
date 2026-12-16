@@ -1,8 +1,6 @@
 package com.helix.origination.service;
 
-import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.text.PDFTextStripper;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -12,7 +10,9 @@ import org.springframework.web.client.RestClient;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Real text extraction from an uploaded document's actual bytes. This is the honest counterpart
@@ -59,6 +59,24 @@ public class TextExtractionService {
     @Value("${helix.ocr.tesseract.cmd:tesseract}")
     private String tesseractCmd;
 
+    /** E3: keep the spacing between a scanned table's cells (tesseract preserve_interword_spaces). */
+    @Value("${helix.ocr.tesseract.preserve-layout:false}")
+    private boolean tesseractPreserveLayout;
+
+    /**
+     * The governed egress allow-list (Theme C2): the {@code http} provider's host must be approved for the
+     * OCR channel (boot {@code helix.llm.egress.ocr-allowed-hosts} or an approved {@code LLM_EGRESS_ALLOWLIST}
+     * record) before a document's bytes leave.
+     */
+    private final com.helix.common.llm.LlmEgressPolicy egress;
+    private final com.helix.common.audit.AuditService audit;
+
+    public TextExtractionService(com.helix.common.llm.LlmEgressPolicy egress,
+                                 com.helix.common.audit.AuditService audit) {
+        this.egress = egress;
+        this.audit = audit;
+    }
+
     public ExtractedText extract(String fileName, String contentType, byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
             return new ExtractedText("", 0, "EMPTY", false, "No bytes to extract");
@@ -95,20 +113,19 @@ public class TextExtractionService {
     }
 
     private ExtractedText extractPdf(String fileName, String contentType, byte[] bytes) {
-        try (PDDocument doc = Loader.loadPDF(bytes)) {
-            int pages = doc.getNumberOfPages();
-            String text = new PDFTextStripper().getText(doc);
-            if (text != null && !text.isBlank()) {
-                return new ExtractedText(cap(text), pages, "PDFBOX", false, null);
-            }
-            // Blank strip => scanned / image-only PDF: fall through to the OCR provider.
-            ExtractedText ocr = runOcr(bytes, "Scanned/image PDF (no embedded text)");
-            return new ExtractedText(ocr.text(), pages, ocr.method(), ocr.ocrUsed(), ocr.note());
-        } catch (Exception e) {
-            log.warn("PDFBox extraction failed for {} ({}): {}", fileName, contentType, e.getMessage());
-            return new ExtractedText("", 0, "PDFBOX", false,
-                    "Could not parse the PDF (" + e.getMessage() + "); no text extracted.");
+        // The shared PDF text path (helix-common DocumentText): the same PDFBox strip the document integrity
+        // checks and the policy library read a document with.
+        com.helix.common.dms.DocumentText.Pdf pdf = com.helix.common.dms.DocumentText.pdf(bytes);
+        if (pdf.text() == null) {
+            log.warn("PDFBox extraction failed for {} ({}): {}", fileName, contentType, pdf.note());
+            return new ExtractedText("", 0, "PDFBOX", false, pdf.note());
         }
+        if (!pdf.text().isBlank()) {
+            return new ExtractedText(cap(pdf.text()), pdf.pageCount(), "PDFBOX", false, null);
+        }
+        // Blank strip => scanned / image-only PDF: fall through to the OCR provider.
+        ExtractedText ocr = runOcr(bytes, "Scanned/image PDF (no embedded text)");
+        return new ExtractedText(ocr.text(), pdf.pageCount(), ocr.method(), ocr.ocrUsed(), ocr.note());
     }
 
     /**
@@ -140,7 +157,12 @@ public class TextExtractionService {
             Files.write(in.toPath(), bytes);
             outBase = File.createTempFile("helix-ocr-out-", "");
             // tesseract writes <outBase>.txt
-            ProcessBuilder pb = new ProcessBuilder(tesseractCmd, in.getAbsolutePath(), outBase.getAbsolutePath());
+            // E3: preserve-layout keeps the runs of spaces between table cells (preserve_interword_spaces), so the page
+            // view can read a scanned table's columns; off by default (the shipped output is unchanged).
+            java.util.List<String> cmd = new java.util.ArrayList<>(java.util.List.of(tesseractCmd, in.getAbsolutePath(),
+                    outBase.getAbsolutePath()));
+            if (tesseractPreserveLayout) cmd.addAll(java.util.List.of("-c", "preserve_interword_spaces=1"));
+            ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(true);
             Process p = pb.start();
             boolean done = p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS);
@@ -172,6 +194,27 @@ public class TextExtractionService {
             return new ExtractedText("", 0, "OCR_HTTP", true,
                     "helix.ocr.provider=http but helix.ocr.http.url is not set; no text extracted.");
         }
+        // C2: no byte of the document leaves for a host the egress allow-list has not approved for OCR.
+        com.helix.common.llm.LlmEgressPolicy.Decision d = egress == null ? null
+                : egress.check(com.helix.common.llm.LlmEgressPolicy.Channel.OCR, ocrHttpUrl);
+        if (d != null && !d.allowed()) {
+            log.warn("HTTP OCR call refused: {}", d.reason());
+            try {
+                if (audit != null) {
+                    Map<String, Object> detail = new LinkedHashMap<>();
+                    detail.put("channel", "OCR");
+                    detail.put("host", d.host());
+                    detail.put("bytes", bytes.length);
+                    detail.put("bytesSent", 0);
+                    audit.engine("OCR_EGRESS_REFUSED", "AiSafety", d.host() == null ? "ocr" : d.host(),
+                            "Refused an OCR call: " + d.reason(), detail);
+                }
+            } catch (Exception e) {
+                log.warn("OCR egress audit failed: {}", e.getMessage());
+            }
+            return new ExtractedText("", 0, "OCR_HTTP", false,
+                    "OCR endpoint refused by the egress allow-list: " + d.reason() + "; no text extracted.");
+        }
         try {
             String text = RestClient.create().post()
                     .uri(ocrHttpUrl)
@@ -180,29 +223,50 @@ public class TextExtractionService {
                     .retrieve()
                     .body(String.class);
             String out = text == null ? "" : text;
+            // E3: an OCR answer that states its own structure ({"pages":[{"text", "tables":[{"rows":[[…]]}]}]}) is kept
+            // as text with its tables as tab-separated cells and its pages on form feeds, so the page view reads the
+            // rows and columns the OCR layer gave — never re-flowed into a sentence, never invented.
+            com.helix.common.dms.DocumentLayout.Layout ocrLayout = out.strip().startsWith("{")
+                    ? com.helix.common.dms.DocumentLayout.fromOcrJson(out.strip()) : null;
+            if (ocrLayout != null) {
+                String structured = ocrText(ocrLayout);
+                return new ExtractedText(cap(structured), ocrLayout.pages().size(), "OCR_HTTP", true,
+                        structured.isBlank() ? "OCR provider returned no text." : null);
+            }
             return new ExtractedText(cap(out), out.isBlank() ? 0 : 1, "OCR_HTTP", true,
                     out.isBlank() ? "OCR provider returned no text." : null);
         } catch (Exception e) {
             log.warn("HTTP OCR provider call failed ({}): {}", ocrHttpUrl, e.getMessage());
             return new ExtractedText("", 0, "OCR_HTTP", true,
-                    "OCR provider call failed (" + e.getMessage() + "); no text extracted.");
+                    "OCR provider call failed (" + UpstreamErrors.reason("OCR provider", e) + "); no text extracted.");
         }
     }
 
-    /** Heuristic: treat a decode as textual when it has no NUL and is mostly printable. */
-    private static boolean looksTextual(String s) {
-        if (s.isEmpty() || s.indexOf('\0') >= 0) {
-            return false;
-        }
-        int printable = 0;
-        int len = Math.min(s.length(), 4096);
-        for (int i = 0; i < len; i++) {
-            char c = s.charAt(i);
-            if (c == '\n' || c == '\r' || c == '\t' || c >= 0x20) {
-                printable++;
+    /** An OCR layout as text: each page's paragraphs, then each table row as tab-separated cells; pages on form feeds. */
+    static String ocrText(com.helix.common.dms.DocumentLayout.Layout layout) {
+        StringBuilder b = new StringBuilder();
+        for (com.helix.common.dms.DocumentLayout.Page p : layout.pages()) {
+            if (b.length() > 0) b.append("\n\f\n");
+            boolean first = true;
+            for (com.helix.common.dms.DocumentLayout.Block blk : p.blocks()) {
+                if (!first) b.append("\n\n");
+                first = false;
+                if (blk.isTable()) {
+                    for (int i = 0; i < blk.rows().size(); i++) {
+                        if (i > 0) b.append('\n');
+                        b.append(String.join("\t", blk.rows().get(i)));
+                    }
+                } else {
+                    b.append(blk.text());
+                }
             }
         }
-        return len > 0 && printable >= (int) (len * 0.85);
+        return b.toString();
+    }
+
+    /** Heuristic: treat a decode as textual when it has no NUL and is mostly printable (the shared rule). */
+    private static boolean looksTextual(String s) {
+        return com.helix.common.dms.DocumentText.looksTextual(s);
     }
 
     private static String cap(String s) {

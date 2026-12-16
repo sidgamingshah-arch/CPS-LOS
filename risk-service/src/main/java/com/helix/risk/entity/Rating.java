@@ -25,7 +25,10 @@ import java.util.Map;
 @Entity
 @Table(name = "ratings", indexes = {
         @Index(name = "idx_rating_app", columnList = "applicationReference"),
-        @Index(name = "idx_rating_segment", columnList = "segment")
+        @Index(name = "idx_rating_segment", columnList = "segment"),
+        // Documentation only (Flyway owns the schema): created by risk V109.
+        @Index(name = "idx_rating_pd_pin", columnList = "pdPackCode,pdPackVersion"),
+        @Index(name = "idx_rating_jur", columnList = "jurisdiction")
 })
 @Getter
 @Setter
@@ -155,6 +158,80 @@ public class Rating {
 
     @Column(length = 20)
     private String approvalStatus;
+
+    // ---- calibration pins (risk V109.15): the packs this row was rated under ----
+    // Every pin is NULLABLE: a row written before V109.15 carries only what its provenance text could
+    // truthfully be parsed into (pin_basis BACKFILLED), and NULL means "not recorded", never "none".
+    // Activating a new pack version changes no pin and no figure on an existing row: an override or
+    // a confirmed modifier remaps PD through the PINNED RATING_PD_MAP (PinnedPdPackResolver), and only
+    // a new scoring run (POST /rate) writes a row pinned to whatever is active then.
+
+    /** Jurisdiction of the credit inputs the row was scored on (scopes the calibration preview). */
+    @Column(length = 20)
+    private String jurisdiction;
+
+    /**
+     * config-service id of the RATING_PD_MAP this row's PD of record was last mapped through. Null
+     * for the built-in fallback (version 0 is not a pack) and for backfilled rows (the provenance
+     * text carries no id).
+     */
+    private Long pdPackId;
+
+    /** Code of that RATING_PD_MAP (the built-in fallback reads {@code fallback_rating_pd_map}). */
+    @Column(length = 100)
+    private String pdPackCode;
+
+    /** Its version; 0 = ConfigClient's built-in outage fallback table. */
+    private Integer pdPackVersion;
+
+    /** The LGD_MAP used at scoring (code + version; version 0 = built-in fallback). */
+    @Column(length = 100)
+    private String lgdPackCode;
+
+    private Integer lgdPackVersion;
+
+    /**
+     * The SCORECARD pack that actually scored the row, or ({@code BUILT_IN}, 0) when RatingEngine
+     * scored on its built-in constants (config down or the pack malformed).
+     */
+    @Column(length = 100)
+    private String scorecardPackCode;
+
+    private Integer scorecardPackVersion;
+
+    /** The model-of-record key, only when {@code gradeSource == MODEL_OF_RECORD}; null otherwise. */
+    @Column(length = 80)
+    private String modelKey;
+
+    /**
+     * The model instance's resolved MODEL_DEFINITION version at rating time, only for a
+     * model-of-record row. Under owner decision 17 the definition version FLOATS: the instance's
+     * composite may have been computed under an earlier version (no recorded version pins that
+     * computation), which the breakdown's {@code modelOfRecordPin} block states alongside the
+     * definition version resolved for the grade-of-record decision.
+     */
+    private Integer modelVersion;
+
+    /**
+     * Where the PD calibration came from: BUILT_IN (version 0) | PARTIAL_PACK (an active pack missing
+     * a grade — per-grade fallback kept, never swapped whole) | AUTOSCORING (the pack carries the
+     * config-half import evidence) | RULE_PACK (a hand-authored governed pack). Null on a backfilled
+     * row, where the text cannot tell these apart.
+     */
+    @Column(length = 40)
+    private String calibrationSource;
+
+    /** The source's own reference, verbatim (Auto-scoring: the revision id); null otherwise. */
+    @Column(length = 120)
+    private String calibrationRef;
+
+    /**
+     * STAMPED (written by RiskService.rate) | BACKFILLED (risk V109.15) | STAMPED_ON_MOVE (a legacy row
+     * whose PD pin was written by a later override / modifier; its LGD / scorecard / model pins, if
+     * any, keep their BACKFILLED origin).
+     */
+    @Column(length = 20)
+    private String pinBasis;
 
     @Convert(converter = JsonAttributeConverters.MapConverter.class)
     @Column(length = 8000)

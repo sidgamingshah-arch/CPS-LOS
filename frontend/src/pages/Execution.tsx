@@ -1,356 +1,344 @@
 /**
- * Execution — Document Execution Workflow + Signatory Matrix (CLoM R1-14 / F73-F74)
+ * Document Execution — execution workflow + signatory matrix (CLoM R1-14 / F73-F74).
  *
- * Tracks the signing / receipt of the documents generated for a deal. Pick a deal, pick
- * the generated documents to execute, and open an execution package. Each document runs an
- * execution lifecycle (PENDING → SENT → SIGNED → RECEIVED) with a facade e-sign envelope id
- * stamped on SENT, a per-document signatory matrix (INTERNAL / CUSTOMER sides, mark-signed),
- * and deferral / waiver tags. The package auto-completes once every document is received or
- * waived.
+ * Tracks the signing and receipt of the documents generated for a deal. Open an execution package
+ * over the deal's confirmed documents; each document runs PENDING → SENT → SIGNED → RECEIVED (one
+ * step at a time, server-enforced) with a facade e-sign envelope id stamped on SENT, a per-document
+ * signatory matrix (INTERNAL / CUSTOMER), and deferral / waiver tags. The package completes once
+ * every document is received or waived.
  *
- * Governance: execution tracks status only — the source generated document (content +
- * confirm-lock) is never edited here, so the authoritative document stays byte-identical.
- * Every transition is recorded against the acting human (X-Actor).
+ * Governance: execution tracks status only — the source generated document (content + confirm-lock)
+ * is never edited here, so it stays byte-identical. Every transition records the signed-in human.
  */
 
 import { useMemo, useState } from "react";
-import { docs, execution, origination } from "../api";
+import { docs, execution, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, EntityPicker, HumanBadge, Modal, statusTone, useAsync, Workspace } from "../ui";
+import {
+  AsyncState, Button, Card, DataTable, EmptyState, Field, GateButton, HumanBadge, Modal, NavLink, Notice, PageHeader,
+  RefusalNotice, RequireDeal, Select, StatusChip, DealInboxTabs, Unchanged, useAction, useAsync, useDeal, useFocus,
+} from "../ui";
 
-type GeneratedDocument = {
-  id: number;
-  title: string;
-  templateKey: string;
-  status: string;
-};
-
+type GeneratedDocument = { id: number; title: string; templateKey: string; status: string };
 type Signatory = {
-  id: number;
-  signatoryName: string;
-  signatoryRole?: string;
-  side: "INTERNAL" | "CUSTOMER";
-  status: "PENDING" | "SIGNED";
-  signedAt?: string;
+  id: number; signatoryName: string; signatoryRole?: string; side: "INTERNAL" | "CUSTOMER";
+  status: "PENDING" | "SIGNED"; signedAt?: string; signedBy?: string;
 };
-
 type DocumentExecution = {
-  id: number;
-  execRef: string;
-  docRef: string;
-  documentTitle: string;
+  id: number; execRef: string; docRef: string; documentTitle: string;
   status: "PENDING" | "SENT" | "SIGNED" | "RECEIVED";
-  esignEnvelopeId?: string;
-  deferralTag?: string;
-  waiverTag?: string;
+  esignEnvelopeId?: string; deferralTag?: string; waiverTag?: string;
 };
-
 type PackageView = {
-  executionPackage: { execRef: string; subjectRef: string; status: string; createdBy?: string };
+  executionPackage: { execRef: string; subjectRef: string; status: string; createdBy?: string; createdAt?: string };
   documents: { document: DocumentExecution; signatories: Signatory[] }[];
 };
 
 const STATUS_STEPS: DocumentExecution["status"][] = ["PENDING", "SENT", "SIGNED", "RECEIVED"];
-
-function docStatusTone(status: string): string {
-  if (status === "RECEIVED") return "ok";
-  if (status === "SIGNED") return "info";
-  if (status === "SENT") return "ai";
-  return "";
-}
+const ENROLLABLE = ["CONFIRMED", "ISSUED"];
+/** The inbox (All open, contract §2.4): ExecutionPackage is OPEN | IN_PROGRESS | COMPLETED. */
+const isOpenPackage = (p: any) => p?.status !== "COMPLETED";
 
 export default function Execution() {
-  const { actor, notify, ref: ctxRef } = useApp();
-  const apps = useAsync(() => origination.list(), []);
-  const [ref, setRef] = useState<string>(ctxRef ?? "");
+  const ctx = useApp();
+  const { ref } = useDeal();
   const [selected, setSelected] = useState<string | null>(null);
   const [building, setBuilding] = useState(false);
-
-  const packages = useAsync<any[]>(
-    () => (ref ? execution.list(ref) : Promise.resolve([])),
-    [ref],
-  );
-
-  const dealItems = (apps.data ?? []).map((a: any) => ({
-    id: a.reference,
-    label: a.reference,
-    sublabel: a.counterpartyName,
-    meta: a.status,
-  }));
-
-  const pkgList = packages.data ?? [];
-  const pkgItems = pkgList.map((p: any) => ({
-    id: p.execRef,
-    label: p.execRef,
-    sublabel: p.status,
-    meta: p.subjectRef,
-  }));
-
+  const [focusMissing, setFocusMissing] = useState<string | null>(null);
+  const [tab, setTab] = useState<"deal" | "all">("deal");
+  const [inboxTick, setInboxTick] = useState(0);
+  const inbox = useAsync<any[]>(() => execution.list(), [inboxTick]);
+  const openPackages = (inbox.data ?? []).filter(isOpenPackage);
+  // Focus package:<execRef>: a package of another deal moves the deal first (critic 12).
+  useFocus("package", (id) => {
+    setFocusMissing(null);
+    execution.view(id).then((v: PackageView) => {
+      const deal = v?.executionPackage?.subjectRef;
+      if (deal && deal !== ctx.ref) ctx.setDeal(deal);
+      setSelected(v.executionPackage.execRef);
+      setTab("deal");
+    }).catch(() => setFocusMissing(id));
+  });
+  const openFromInbox = (p: any) => {
+    if (p.subjectRef && p.subjectRef !== ctx.ref) ctx.setDeal(p.subjectRef);
+    setSelected(p.execRef);
+    setTab("deal");
+  };
   return (
-    <Workspace
-      picker={
-        <EntityPicker
-          label="Deal reference"
-          ariaLabel="Deal"
-          placeholder="— pick a deal —"
-          items={dealItems}
-          value={ref || null}
-          onChange={(v) => { setRef(v); setSelected(null); }}
-          loading={apps.loading}
-        />
-      }
-      actions={
-        <div className="btnrow">
-          <HumanBadge label="HUMAN-EXECUTED" />
-          <Button kind="ghost" disabled={!ref} onClick={() => setBuilding(true)}>+ Build package</Button>
-        </div>
-      }
-    >
-      {!ref ? (
-        <Card>
-          <EmptyState glyph="◧" title="Select a deal to track execution"
-            sub="Pick a deal above to track the signing / receipt of its generated documents." />
+    <div className="grid">
+      <PageHeader lanes={["human", "det"]} context="deal"
+        actions={<>
+          <GateButton allowed={!!ref} reason={ref ? null : "Pick a deal first"} onClick={() => { setTab("deal"); setBuilding(true); }}>+ Build package</GateButton>
+          <NavLink to="docversions" kind="chip">Document Versions →</NavLink>
+        </>} />
+      <DealInboxTabs active={tab} onChange={setTab} count={inbox.data ? openPackages.length : null} />
+      {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
+      {tab === "all" ? (
+        <Card title="Open execution packages" sub="Every package not yet completed. Click a package to open it on its deal.">
+          <AsyncState q={inbox} what="execution packages" isEmpty={(d) => (d ?? []).filter(isOpenPackage).length === 0}
+            empty={{ title: "No open execution packages", sub: "Completed packages stay on their deal's This deal tab." }}>
+            {(rows) => (
+              <DataTable<any> id="execution-inbox" rows={rows.filter(isOpenPackage)} rowKey={(p) => p.execRef}
+                rowClassName={(p) => (p.execRef === selected ? "is-selected" : undefined)} onRowClick={openFromInbox}
+                columns={[
+                  { key: "subjectRef", header: "Deal", nowrap: true, render: (p) => <span className="ref">{p.subjectRef ?? "—"}</span> },
+                  { key: "execRef", header: "Package", nowrap: true, render: (p) => <span className="ref">{p.execRef}</span> },
+                  { key: "status", header: "Status", render: (p) => <StatusChip status={p.status} /> },
+                  { key: "createdBy", header: "Opened by", render: (p) => p.createdBy ?? "—" },
+                  { key: "createdAt", header: "Opened", nowrap: true, render: (p) => fmt.dateTime(p.createdAt) },
+                ]} />
+            )}
+          </AsyncState>
         </Card>
       ) : (
-        <div className="grid">
-          <Card title="Document Execution" sub={`${pkgList.length} package(s) for ${ref}`}>
-            <div className="exec-gate">
-              <span>Execution tracks status only. The source generated document (content +
-                confirm-lock) is never edited — the authoritative document stays unchanged.</span>
-            </div>
-            <EntityPicker
-              label="Execution package"
-              ariaLabel="Execution package"
-              placeholder={pkgList.length ? "— pick a package —" : "No packages yet"}
-              items={pkgItems}
-              value={selected}
-              onChange={setSelected}
-              loading={packages.loading}
-            />
-          </Card>
-
-          {selected ? (
-            <PackageDetail execRef={selected} onChange={packages.reload} />
-          ) : (
-            <Card>
-              <EmptyState glyph="◰"
-                title={pkgList.length ? "Select a package to track execution" : "No execution packages yet"}
-                sub={pkgList.length
-                  ? "Pick a package above to open its documents — build the signatory matrix, mark signatures, drive the status stepper, and tag deferrals / waivers."
-                  : "Build one with +&nbsp;Build package from this deal's generated documents."} />
-            </Card>
+        <RequireDeal>
+          {(dealRef) => (
+            <Packages key={dealRef} dealRef={dealRef} selected={selected} setSelected={setSelected}
+              building={building} setBuilding={setBuilding} onChanged={() => setInboxTick((t) => t + 1)} />
           )}
-        </div>
+        </RequireDeal>
       )}
-
-      {building && ref && (
-        <Modal title="Build execution package"
-          sub="Select the generated documents to execute for this deal."
-          onClose={() => setBuilding(false)}>
-          <BuildPackage ref_={ref} actor={actor} notify={notify}
-            onDone={(execRef) => { setBuilding(false); packages.reload(); setSelected(execRef); }} />
-        </Modal>
-      )}
-    </Workspace>
+    </div>
   );
 }
 
-function BuildPackage({ ref_, actor, notify, onDone }: {
-  ref_: string; actor: string; notify: any; onDone: (execRef: string) => void;
+function Packages({ dealRef, selected, setSelected, building, setBuilding, onChanged }: {
+  dealRef: string; selected: string | null; setSelected: (s: string | null) => void;
+  building: boolean; setBuilding: (b: boolean) => void; onChanged?: () => void;
 }) {
-  const docList = useAsync<GeneratedDocument[]>(() => docs.list(ref_) as Promise<GeneratedDocument[]>, [ref_]);
-  const [picked, setPicked] = useState<Record<number, boolean>>({});
-  const [busy, setBusy] = useState(false);
-
-  const toggle = (id: number) => setPicked((p) => ({ ...p, [id]: !p[id] }));
-  const chosen = useMemo(
-    () => (docList.data ?? []).filter((d) => picked[d.id]),
-    [docList.data, picked],
-  );
-
-  const submit = async () => {
-    if (chosen.length === 0) { notify("Pick at least one document to execute.", true); return; }
-    setBusy(true);
-    try {
-      const body = {
-        subjectRef: ref_,
-        documents: chosen.map((d) => ({ docRef: String(d.id), title: d.title })),
-      };
-      const view = await execution.create(body, actor) as PackageView;
-      notify(`Execution package ${view.executionPackage.execRef} opened (${chosen.length} document(s)).`);
-      setPicked({});
-      onDone(view.executionPackage.execRef);
-    } catch (e: any) { notify(e.message, true); }
-    finally { setBusy(false); }
-  };
-
+  const packages = useAsync<any[]>(() => execution.list(dealRef), [dealRef]);
+  const list = packages.data ?? [];
+  const sel = list.find((p) => p.execRef === selected) ?? (list.length === 1 ? list[0] : null);
   return (
     <>
-      {docList.loading && <div className="loading">Loading…</div>}
-      {!docList.loading && (docList.data ?? []).length === 0 && (
-        <EmptyState glyph="◰" title="No generated documents on this deal"
-          sub="Generate documents in Doc Generation first, then return here to track their execution." />
-      )}
-      {(docList.data ?? []).length > 0 && (
-        <>
-          <table>
-            <thead><tr><th /><th>Title</th><th>Template</th><th>Doc status</th></tr></thead>
-            <tbody>
-              {(docList.data ?? []).map((d) => (
-                <tr key={d.id}>
-                  <td><input type="checkbox" checked={!!picked[d.id]} onChange={() => toggle(d.id)} /></td>
-                  <td>{d.title}</td>
-                  <td><Badge kind="info">{d.templateKey}</Badge></td>
-                  <td><Badge kind={d.status === "CONFIRMED" || d.status === "ISSUED" ? "ok" : "ai"}>{d.status}</Badge></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <Button onClick={submit} busy={busy} disabled={chosen.length === 0}>
-            Open package ({chosen.length})
-          </Button>
-        </>
+      <Card title="Execution packages on this deal">
+        <Notice kind="info">
+          Execution tracks status only. The source generated document and its confirm-lock are never edited here.
+        </Notice>
+        <div className="mt-8">
+          <AsyncState q={packages} what="execution packages" isEmpty={(d) => (d ?? []).length === 0}
+            empty={{
+              title: "No execution packages yet",
+              sub: "Build one from this deal's confirmed documents.",
+              action: <div className="row"><Button kind="ghost" onClick={() => setBuilding(true)}>+ Build package</Button><NavLink to="docgen">Generate documents first →</NavLink></div>,
+            }}>
+            {(rows) => (
+              <DataTable<any> id="execution-packages" minimal={rows.length <= 12} rows={rows} rowKey={(p) => p.execRef}
+                rowClassName={(p) => (sel?.execRef === p.execRef ? "is-selected" : undefined)}
+                onRowClick={(p) => setSelected(p.execRef)}
+                columns={[
+                  { key: "execRef", header: "Package", nowrap: true, render: (p) => <span className="ref">{p.execRef}</span> },
+                  { key: "status", header: "Status", render: (p) => <StatusChip status={p.status} /> },
+                  { key: "createdBy", header: "Opened by", render: (p) => p.createdBy ?? "—" },
+                  { key: "createdAt", header: "Opened", nowrap: true, render: (p) => fmt.dateTime(p.createdAt) },
+                ]} />
+            )}
+          </AsyncState>
+        </div>
+      </Card>
+      {sel
+        ? <PackageDetail key={sel.execRef} execRef={sel.execRef} onChange={() => { packages.reload(); onChanged?.(); }} />
+        : list.length > 1 && <Card><EmptyState glyph="◰" title="Select a package" sub="Pick a package above to track its documents." /></Card>}
+      {building && (
+        <BuildPackage dealRef={dealRef} onClose={() => setBuilding(false)}
+          onDone={(execRef) => { setBuilding(false); packages.reload(); onChanged?.(); setSelected(execRef); }} />
       )}
     </>
   );
 }
 
-function PackageDetail({ execRef, onChange }: { execRef: string; onChange: () => void }) {
-  const { actor, notify } = useApp();
-  const view = useAsync<PackageView>(() => execution.view(execRef), [execRef]);
-
-  const run = async (fn: () => Promise<any>, ok: string) => {
-    try { await fn(); notify(ok); view.reload(); onChange(); }
-    catch (e: any) { notify(e.message, true); }
-  };
-
-  if (view.loading) return <Card title="Loading…"><div className="loading" /></Card>;
-  const d = view.data!;
-  const p = d.executionPackage;
-
+function BuildPackage({ dealRef, onClose, onDone }: { dealRef: string; onClose: () => void; onDone: (execRef: string) => void }) {
+  const ctx = useApp();
+  const docList = useAsync<GeneratedDocument[]>(() => docs.list(dealRef) as Promise<GeneratedDocument[]>, [dealRef]);
+  const [picked, setPicked] = useState<Record<number, boolean>>({});
+  const { run, busy, refusal, refusalKind } = useAction();
+  const chosen = useMemo(() => (docList.data ?? []).filter((d) => picked[d.id]), [docList.data, picked]);
+  const submit = () => run(() => execution.create({
+    subjectRef: dealRef, documents: chosen.map((d) => ({ docRef: String(d.id), title: d.title })),
+  }, ctx.actor) as Promise<PackageView>, {
+    success: (v) => `Execution package ${v.executionPackage.execRef} opened (${chosen.length} document(s))`,
+    onDone: (v) => onDone(v.executionPackage.execRef),
+  });
   return (
-    <div className="grid">
-      <Card title={`Execution ${p.execRef}`} sub={`Deal ${p.subjectRef}${p.createdBy ? " · opened by " + p.createdBy : ""}`}
-        right={<Badge kind={statusTone(p.status)}>{p.status}</Badge>}>
-        <div className="exec-gate">
-          <HumanBadge label="STATUS-ONLY" />
-          <span>Each document runs PENDING → SENT → SIGNED → RECEIVED with a facade e-sign envelope
-            stamped on SENT. The package completes when every document is received or waived.</span>
-        </div>
-      </Card>
-
-      {d.documents.map(({ document: doc, signatories }) => (
-        <Card key={doc.id} title={doc.documentTitle}
-          sub={`doc ${doc.docRef}${doc.esignEnvelopeId ? " · envelope " + doc.esignEnvelopeId : ""}`}
-          right={<Badge kind={docStatusTone(doc.status)}>{doc.status}</Badge>}>
-
-          {/* Status stepper */}
-          <div className="exec-stepper">
-            {STATUS_STEPS.map((s, i) => {
-              const activeIdx = STATUS_STEPS.indexOf(doc.status);
-              const done = i <= activeIdx;
-              return (
-                <span key={s} className={`exec-step${done ? " done" : ""}${s === doc.status ? " current" : ""}`}>
-                  {i > 0 && <span className="exec-step-sep" aria-hidden="true">→</span>}
-                  {s}
-                </span>
-              );
-            })}
-          </div>
-
-          <div className="btnrow" style={{ marginTop: 8 }}>
-            {doc.status === "PENDING" && (
-              <Button kind="subtle" onClick={() => run(() => execution.setStatus(execRef, doc.id, { status: "SENT" }, actor), "Document sent for signature")}>Send</Button>
-            )}
-            {doc.status !== "RECEIVED" && doc.status !== "SIGNED" && (
-              <Button kind="subtle" onClick={() => run(() => execution.setStatus(execRef, doc.id, { status: "SIGNED" }, actor), "Document marked signed")}>Mark signed</Button>
-            )}
-            {doc.status !== "RECEIVED" && (
-              <Button kind="subtle" onClick={() => run(() => execution.setStatus(execRef, doc.id, { status: "RECEIVED" }, actor), "Document received")}>Mark received</Button>
-            )}
-            <Button kind="ghost" onClick={() => {
-              const tag = window.prompt("Deferral tag / reason:");
-              if (tag) run(() => execution.defer(execRef, doc.id, { deferralTag: tag }, actor), "Document deferred");
-            }}>Defer…</Button>
-            <Button kind="ghost" onClick={() => {
-              const tag = window.prompt("Waiver tag / reason:");
-              if (tag) run(() => execution.waive(execRef, doc.id, { waiverTag: tag }, actor), "Document waived");
-            }}>Waive…</Button>
-          </div>
-
-          {(doc.deferralTag || doc.waiverTag) && (
-            <div className="btnrow" style={{ marginTop: 6 }}>
-              {doc.deferralTag && <Badge kind="warn">Deferred · {doc.deferralTag}</Badge>}
-              {doc.waiverTag && <Badge kind="warn">Waived · {doc.waiverTag}</Badge>}
-            </div>
-          )}
-
-          {/* Signatory matrix */}
-          <h4 className="exec-matrix-title">Signatory matrix</h4>
-          {signatories.length === 0 ? (
-            <div className="muted">No signatories yet — add the parties expected to sign below.</div>
-          ) : (
-            <table>
-              <thead><tr><th>Signatory</th><th>Role</th><th>Side</th><th>Status</th><th /></tr></thead>
-              <tbody>
-                {signatories.map((s) => (
-                  <tr key={s.id}>
-                    <td>{s.signatoryName}</td>
-                    <td className="muted">{s.signatoryRole ?? "—"}</td>
-                    <td><Badge kind={s.side === "INTERNAL" ? "info" : ""}>{s.side}</Badge></td>
-                    <td><Badge kind={s.status === "SIGNED" ? "ok" : ""}>{s.status}</Badge></td>
-                    <td>
-                      {s.status === "PENDING" && (
-                        <button className="btn subtle"
-                          onClick={() => run(() => execution.sign(execRef, doc.id, s.id, actor), "Signature recorded")}>Mark signed</button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-
-          <AddSignatory execRef={execRef} docId={doc.id} actor={actor}
-            onAdded={() => { view.reload(); onChange(); }} notify={notify} />
-        </Card>
-      ))}
-    </div>
+    <Modal title="Build an execution package" sub={`Confirmed documents of ${dealRef}`} onClose={onClose}
+      footer={<>
+        <Button kind="subtle" onClick={onClose}>Cancel</Button>
+        <Button busy={busy} disabled={chosen.length === 0} onClick={submit}>Open package ({chosen.length})</Button>
+      </>}>
+      <AsyncState q={docList} what="generated documents" isEmpty={(d) => (d ?? []).length === 0}
+        empty={{ title: "No generated documents on this deal", sub: "Generate and confirm them first.", action: <NavLink to="docgen">Document Generation →</NavLink> }}>
+        {(rows) => (
+          <>
+            <Notice kind="info">Only a CONFIRMED or ISSUED document can be enrolled — its confirm-lock is the gate.</Notice>
+            <DataTable<GeneratedDocument> id="execution-build" minimal rows={rows} rowKey={(d) => String(d.id)}
+              columns={[
+                {
+                  key: "pick", header: "", sortable: false, filterable: false, csv: false, render: (d) => (
+                    <input type="checkbox" aria-label={`Execute ${d.title}`} disabled={!ENROLLABLE.includes(d.status)}
+                      checked={!!picked[d.id]} onChange={() => setPicked((p) => ({ ...p, [d.id]: !p[d.id] }))} />
+                  ),
+                },
+                { key: "title", header: "Title" },
+                { key: "templateKey", header: "Template", render: (d) => <span className="ref">{d.templateKey}</span> },
+                { key: "status", header: "Status", render: (d) => <StatusChip status={d.status} /> },
+              ]} />
+          </>
+        )}
+      </AsyncState>
+      {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
+    </Modal>
   );
 }
 
-function AddSignatory({ execRef, docId, actor, onAdded, notify }: {
-  execRef: string; docId: number; actor: string; onAdded: () => void; notify: any;
-}) {
+function PackageDetail({ execRef, onChange }: { execRef: string; onChange: () => void }) {
+  const ctx = useApp();
+  const view = useAsync<PackageView>(() => execution.view(execRef), [execRef]);
+  const { run, busy, refusal, refusalKind } = useAction();
+  const reload = () => { view.reload(); onChange(); };
+  return (
+    <AsyncState q={view} what={`execution package ${execRef}`}>
+      {(d) => {
+        const p = d.executionPackage;
+        const setStatus = (doc: DocumentExecution, status: string, label: string, confirmBody?: string) => run(
+          () => execution.setStatus(execRef, doc.id, { status }, ctx.actor),
+          {
+            confirm: confirmBody ? { title: `${label}?`, body: confirmBody, confirmLabel: label } : undefined,
+            success: `${doc.documentTitle}: ${status.toLowerCase()}`, reload,
+          },
+        );
+        const tag = (doc: DocumentExecution, kind: "defer" | "waive") => run((input) => {
+          const reason = String(input?.reason ?? "").trim();
+          return kind === "defer"
+            ? execution.defer(execRef, doc.id, { deferralTag: reason }, ctx.actor)
+            : execution.waive(execRef, doc.id, { waiverTag: reason }, ctx.actor);
+        }, {
+          confirm: {
+            title: kind === "defer" ? `Defer “${doc.documentTitle}”` : `Waive “${doc.documentTitle}”`,
+            tone: kind === "waive" ? "danger" : "default", confirmLabel: kind === "defer" ? "Defer" : "Waive",
+            body: "A deferred or waived document may be received without the full signing ceremony.",
+            fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }],
+          },
+          success: kind === "defer" ? "Document deferred" : "Document waived", reload,
+        });
+        const sign = (doc: DocumentExecution, s: Signatory) => run(() => execution.sign(execRef, doc.id, s.id, ctx.actor), {
+          confirm: { title: `Record ${s.signatoryName}'s signature?`, body: `${s.side} signatory${s.signatoryRole ? ` · ${s.signatoryRole}` : ""} on “${doc.documentTitle}”.`, confirmLabel: "Record signature" },
+          success: "Signature recorded", reload,
+        });
+        return (
+          <>
+            <Card title={`Package ${p.execRef}`} sub={`Opened by ${p.createdBy ?? "—"}`}
+              right={<div className="row gap-6"><HumanBadge label="HUMAN CONFIRMS" /><StatusChip status={p.status} /></div>}>
+              <div className="small muted">
+                Each document runs PENDING → SENT → SIGNED → RECEIVED with a facade e-sign envelope stamped on SENT. The package
+                completes when every document is received or waived.
+              </div>
+              {p.status === "COMPLETED" && (
+                <Notice kind="ok" title="Execution complete">
+                  Every document is received or waived. Next: <NavLink to="cad">CAD Checklist →</NavLink>{" "}
+                  <NavLink to="disbursement">Disbursement & CPs →</NavLink>
+                </Notice>
+              )}
+              {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
+            </Card>
+
+            {d.documents.map(({ document: doc, signatories }) => {
+              const tagged = !!(doc.deferralTag || doc.waiverTag);
+              const activeIdx = STATUS_STEPS.indexOf(doc.status);
+              return (
+                <Card key={doc.id} title={doc.documentTitle}
+                  sub={doc.esignEnvelopeId ? `e-sign envelope ${doc.esignEnvelopeId}` : undefined}
+                  right={<StatusChip status={doc.status} />}>
+                  <div className="row small">
+                    <span>Source document</span>
+                    {/^\d+$/.test(doc.docRef)
+                      ? <NavLink to="docgen" opts={{ focus: `doc:${doc.docRef}` }}><span className="ref">#{doc.docRef}</span></NavLink>
+                      : <span className="ref">{doc.docRef}</span>}
+                    <Unchanged label="SOURCE DOCUMENT · UNCHANGED" />
+                  </div>
+                  <div className="exec-stepper mt-8">
+                    {STATUS_STEPS.map((s, i) => (
+                      <span key={s} className={`exec-step${i <= activeIdx ? " done" : ""}${s === doc.status ? " current" : ""}`}>
+                        {i > 0 && <span className="exec-step-sep" aria-hidden="true">→</span>}
+                        {s}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="btnrow mt-8">
+                    {doc.status === "PENDING" && (
+                      <Button kind="subtle" size="sm" busy={busy} onClick={() => setStatus(doc, "SENT", "Send for signature")}>Send for signature</Button>
+                    )}
+                    {doc.status === "SENT" && (
+                      <Button kind="subtle" size="sm" busy={busy}
+                        onClick={() => setStatus(doc, "SIGNED", "Mark document signed", "Records that every party has signed this document.")}>Mark document signed</Button>
+                    )}
+                    {doc.status !== "RECEIVED" && (doc.status === "SIGNED" || tagged) && (
+                      <Button kind="subtle" size="sm" busy={busy}
+                        onClick={() => setStatus(doc, "RECEIVED", "Mark received", "Records receipt of the executed document.")}>Mark received</Button>
+                    )}
+                    {doc.status !== "RECEIVED" && (
+                      <>
+                        <Button kind="ghost" size="sm" busy={busy} onClick={() => tag(doc, "defer")}>Defer…</Button>
+                        <Button kind="ghost" size="sm" busy={busy} onClick={() => tag(doc, "waive")}>Waive…</Button>
+                      </>
+                    )}
+                  </div>
+                  {tagged && (
+                    <div className="row gap-6 mt-8">
+                      {doc.deferralTag && <StatusChip status="DEFERRED" label={`DEFERRED · ${doc.deferralTag}`} />}
+                      {doc.waiverTag && <StatusChip status="WAIVED" label={`WAIVED · ${doc.waiverTag}`} />}
+                    </div>
+                  )}
+                  <h4 className="exec-matrix-title">Signatory matrix</h4>
+                  <DataTable<Signatory> id={`execution-sigs-${doc.id}`} minimal rows={signatories} rowKey={(s) => String(s.id)}
+                    empty={doc.status === "RECEIVED" ? "No signatory was recorded on this document." : "No signatories yet — add the parties expected to sign below."}
+                    columns={[
+                      { key: "signatoryName", header: "Signatory" },
+                      { key: "signatoryRole", header: "Role", render: (s) => <span className="muted">{s.signatoryRole ?? "—"}</span> },
+                      { key: "side", header: "Side", render: (s) => <span className="badge info nowrap">{s.side}</span> },
+                      { key: "status", header: "Status", render: (s) => <StatusChip status={s.status} /> },
+                      { key: "signedAt", header: "Signed", nowrap: true, render: (s) => (s.signedAt ? fmt.dateTime(s.signedAt) : "—") },
+                      {
+                        key: "act", header: "", sortable: false, filterable: false, csv: false,
+                        render: (s) => (s.status === "PENDING"
+                          ? <Button kind="subtle" size="sm" busy={busy} onClick={() => sign(doc, s)}>Record signatory signature</Button>
+                          : null),
+                      },
+                    ]} />
+                  {doc.status !== "RECEIVED" && <AddSignatory execRef={execRef} docId={doc.id} onAdded={reload} />}
+                </Card>
+              );
+            })}
+          </>
+        );
+      }}
+    </AsyncState>
+  );
+}
+
+function AddSignatory({ execRef, docId, onAdded }: { execRef: string; docId: number; onAdded: () => void }) {
+  const ctx = useApp();
+  const { run, busy } = useAction();
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
-  const [side, setSide] = useState<"INTERNAL" | "CUSTOMER">("CUSTOMER");
-  const [busy, setBusy] = useState(false);
-
-  const submit = async () => {
-    if (!name.trim()) { notify("Signatory name is required.", true); return; }
-    setBusy(true);
-    try {
-      await execution.addSignatory(execRef, docId, { name: name.trim(), role: role.trim() || undefined, side }, actor);
-      notify("Signatory added.");
-      setName(""); setRole("");
-      onAdded();
-    } catch (e: any) { notify(e.message, true); }
-    finally { setBusy(false); }
-  };
-
+  const [side, setSide] = useState("");
+  const submit = () => run(() => execution.addSignatory(execRef, docId, { name: name.trim(), role: role.trim() || undefined, side }, ctx.actor), {
+    success: "Signatory added", onDone: () => { setName(""); setRole(""); setSide(""); onAdded(); },
+  });
   return (
-    <div className="exec-add-sig">
-      <input placeholder="Signatory name" value={name} onChange={(e) => setName(e.target.value)}
-        style={{ minWidth: 160 }} />
-      <input placeholder="Role (optional)" value={role} onChange={(e) => setRole(e.target.value)}
-        style={{ minWidth: 130 }} />
-      <select value={side} onChange={(e) => setSide(e.target.value as "INTERNAL" | "CUSTOMER")}
-        style={{ width: "auto" }}>
-        <option value="CUSTOMER">CUSTOMER</option>
-        <option value="INTERNAL">INTERNAL</option>
-      </select>
-      <Button kind="subtle" onClick={submit} busy={busy} disabled={!name.trim()}>Add signatory</Button>
+    <div className="mt-8">
+      <div className="form-grid">
+        <Field label="Signatory name" required>
+          <input value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="Role (optional)">
+          <input value={role} onChange={(e) => setRole(e.target.value)} />
+        </Field>
+        <Field label="Side" required>
+          <Select value={side} onChange={setSide} placeholder="Select…" autoSingle={false}
+            options={[{ code: "CUSTOMER", label: "Customer" }, { code: "INTERNAL", label: "Internal" }]} />
+        </Field>
+      </div>
+      <Button kind="subtle" size="sm" busy={busy} disabled={!name.trim() || !side} onClick={submit}>Add signatory</Button>
     </div>
   );
 }

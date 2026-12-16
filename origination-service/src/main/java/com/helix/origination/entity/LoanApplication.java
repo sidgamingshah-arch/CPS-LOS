@@ -77,6 +77,27 @@ public class LoanApplication {
     @Column(nullable = false, length = 30)
     private String status;             // Enums.ApplicationStatus name
 
+    /**
+     * Who wrote {@link #status}, and on what evidence (LIFECYCLE-PLAN §2.1, origination V106.5):
+     * {@code ORIGINATION} (create / spread / a human WITHDRAWN), {@code LIFECYCLE} (derived from
+     * decision-service's history by {@code StatusOfRecord}) or {@code ADMIN_PATCH} (the fenced test-stack
+     * fixture). NULL on a legacy row: unknown, and stated as such.
+     */
+    @Column(name = "status_basis", length = 20)
+    private String statusBasis;
+
+    /** The credit decision of record a {@code LIFECYCLE} status was derived from; null otherwise. */
+    @Column(name = "status_decision_id")
+    private Long statusDecisionId;
+
+    /** When the status last changed (null on a legacy row). */
+    @Column(name = "status_changed_at")
+    private Instant statusChangedAt;
+
+    /** The named actor the status change is attributed to (routedBy / decidedBy / the withdrawer). */
+    @Column(name = "status_attributed_to", length = 80)
+    private String statusAttributedTo;
+
     /** True once the analyst confirms the spread; reset by any material override. */
     private boolean spreadConfirmed;
 

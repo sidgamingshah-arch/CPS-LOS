@@ -41,9 +41,10 @@ public class PeerController {
                                    @RequestParam(required = false) Double raroc,
                                    @RequestParam(required = false) Double rate,
                                    @RequestParam(required = false) String excludeRef,
+                                   @RequestParam(required = false) String currency,
                                    @RequestHeader(value = "X-Actor", defaultValue = "portfolio.analyst") String actor) {
         return peers.benchmark(excludeRef, segment, sector, grade,
-                new SubjectMetrics(pd, lgd, ead, rwa, raroc, rate), actor);
+                new SubjectMetrics(pd, lgd, ead, rwa, raroc, rate), currency, actor);
     }
 
     /** Benchmark a BOOKED subject — cohort keys + metrics auto-filled from the book + RAROC tracking. */

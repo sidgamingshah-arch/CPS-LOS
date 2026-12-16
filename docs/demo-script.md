@@ -56,7 +56,7 @@ action-blocked refusal), and a dedicated **Audit & Compliance** closing beat.
 | 3 | Dashboard | 0:28 | One lifecycle, one workspace — composition · RAROC · ECL · watchlist |
 | 4 | Deal Workspace | 0:44 | AI-executed, human-gated, end to end; named accountable user |
 | 5 | Financial Spreading | 1:02 | Cell **provenance**; **override-with-reason gate**; per-period ratios |
-| 6 | Doc Intelligence | 1:24 | **AI extracts → human confirms**; multilingual; never auto-applied to figures |
+| 6 | Doc Intelligence | 1:24 | **The parser extracts (model-enhanced when a provider answers) → human confirms**; multilingual; never auto-applied to figures |
 | 7 | Risk Lab (screen) | 1:42 | RAG 86.2/100, explainable per-factor |
 | 8 | **Risk Lab signature split** | 2:00 | **AI · ADVISORY 86.2** ↔ **AUTHORITATIVE · AA · UNCHANGED** (full bleed) |
 | 9 | Pricing Lab (screen) | 2:16 | Authoritative pricing **PRESERVED**; goal-seek optimiser |
@@ -71,6 +71,15 @@ action-blocked refusal), and a dedicated **Audit & Compliance** closing beat.
 | 18 | Downstream Exports | 4:46 | ERM / Finance-GL / CPR feeds — idempotent, full envelope |
 | 19 | Audit & Compliance | 5:04 | 239 assertions · HUMAN/AI/SYSTEM stamped · named accountable user |
 | 20 | Close | 5:18–5:28 | Governed AI · Deterministic Figures · "AI You Can Defend To Regulators" |
+
+**Live-demo order.** When you present the running app instead of the viewer, follow the lifecycle
+order in `DEMO-MANUAL.md` §3: onboard the borrower → due diligence (KYC, screening, the group
+suggestion) → the application → document extraction (FinExtract, then Document Intelligence) →
+spreading → Risk Lab → Pricing Lab → proposal → decision (a committee tier takes two distinct
+members) → documents → audit trail. The viewer's deep-dive still plays Financial Spreading (5) before
+Doc Intelligence (6); its timings and embedded narration change only when the pitch assets are
+re-shot. Do not close on switching an AI capability off: that beat is pulled until the per-action
+AI gate lands (Phase 1), because the off-switch acts on screens that also host human decisions.
 
 ---
 
@@ -87,8 +96,12 @@ The UI itself carries the governance story, so the demo simply records it:
   One glance = "AI recommends, humans decide."
 - **Pricing Lab** carries a "price of record · **PRESERVED**" tag beside the
   authoritative pricing.
-- **Doc Intelligence / Doc Generation / AI Commentary** each show an
-  **AI DRAFTS/EXTRACTS → HUMAN CONFIRMS/APPROVES** flow badge.
+- **Document Intelligence / Document Generation / Proposal Commentary** each show a
+  **DRAFTS/EXTRACTS → HUMAN CONFIRMS/APPROVES** flow badge whose left half names what actually
+  produced the output on that run: the parser or the template on the shipped no-model default, a
+  model only when one answered.
+- A **DEMO ENVIRONMENT** banner sits above the promise strip on the demo stack (fictional data,
+  demo logins, the gateway's auth mode as reported).
 
 So whichever cut you record — or if you screen-record the live app directly — the
 AI-vs-human governance model reads in the chrome itself.

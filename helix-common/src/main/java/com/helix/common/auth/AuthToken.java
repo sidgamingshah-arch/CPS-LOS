@@ -40,7 +40,10 @@ public final class AuthToken {
     public static String mint(String secret, String subject, long ttlSeconds) {
         long now = System.currentTimeMillis();
         long exp = now + ttlSeconds * 1000L;
-        String payload = "sub=" + subject + "&iat=" + now + "&exp=" + exp;
+        // The subject is form-encoded (review SEC-07, 2026-12-13): a name holding "&" or "=" can no
+        // longer smuggle a second claim into the payload.
+        String payload = "sub=" + java.net.URLEncoder.encode(subject, StandardCharsets.UTF_8)
+                + "&iat=" + now + "&exp=" + exp;
         String p = ENC.encodeToString(payload.getBytes(StandardCharsets.UTF_8));
         String sig = ENC.encodeToString(hmac(secret, p));
         return p + "." + sig;
@@ -69,12 +72,14 @@ public final class AuthToken {
         }
         String sub = null;
         long iat = 0, exp = 0;
+        java.util.Set<String> seen = new java.util.HashSet<>();
         for (String kv : payload.split("&")) {
             int eq = kv.indexOf('=');
             if (eq < 0) continue;
             String k = kv.substring(0, eq), v = kv.substring(eq + 1);
+            if (!seen.add(k)) return Optional.empty();   // a repeated claim is never resolved by order
             switch (k) {
-                case "sub" -> sub = v;
+                case "sub" -> sub = decode(v);
                 case "iat" -> iat = parse(v);
                 case "exp" -> exp = parse(v);
                 default -> { }
@@ -84,6 +89,11 @@ public final class AuthToken {
         Claims c = new Claims(sub, iat, exp);
         if (c.isExpired()) return Optional.empty();
         return Optional.of(c);
+    }
+
+    private static String decode(String v) {
+        try { return java.net.URLDecoder.decode(v, StandardCharsets.UTF_8); }
+        catch (IllegalArgumentException e) { return null; }
     }
 
     private static long parse(String v) {

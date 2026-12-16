@@ -2,6 +2,7 @@ package com.helix.risk.service;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.risk.client.ConfigClient;
 import com.helix.risk.client.OriginationClient;
 import com.helix.risk.dto.CreditInputsDto;
@@ -499,7 +500,11 @@ public class RarocCaseService {
                 // specialised lending); a prospect has no spread, so the case declares it.
                 Map.of("DSCR", c.getAssumedDscr()),
                 Map.of(),
-                facilities, collaterals);
+                facilities, collaterals,
+                // Annualisation footing: a standalone case has NO spread and no reporting period, so
+                // nothing states one. Null, not 12 / 1.0 — the case is not asserting that its
+                // declared DSCR was measured over a full year.
+                null, null);
     }
 
     /** Seed from an application's credit-inputs snapshot (read-only; the deal is never written). */
@@ -635,7 +640,7 @@ public class RarocCaseService {
             throw ApiException.badRequest("moratoriumMonths cannot exceed tenorMonths");
         }
         if (c.getRepaymentProfile() != null && !REPAYMENT_PROFILES.contains(c.getRepaymentProfile())) {
-            throw ApiException.badRequest("repaymentProfile must be one of " + REPAYMENT_PROFILES);
+            throw ApiException.badRequest("repaymentProfile must be one of " + HumanText.list(REPAYMENT_PROFILES));
         }
         if (c.isSecured() && (c.getCollateralType() == null || c.getCollateralValue() <= 0)) {
             throw ApiException.badRequest("A secured case needs a collateralType and a positive "

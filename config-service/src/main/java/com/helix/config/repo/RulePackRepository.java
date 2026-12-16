@@ -21,4 +21,11 @@ public interface RulePackRepository extends JpaRepository<RulePack, Long> {
 
     /** Checker queue: inactive drafts (the fully-signed filter is applied in the service). */
     List<RulePack> findByActiveFalseOrderByJurisdictionAscTypeAscVersionDesc();
+
+    /**
+     * A version by pack code + version (risk-service's impact preview reads a draft this way).
+     * A list, not an Optional: (code, version) uniqueness is enforced by the authoring path, not by
+     * the schema, and a legacy duplicate must be reported rather than throw.
+     */
+    List<RulePack> findByCodeAndVersion(String code, int version);
 }

@@ -51,7 +51,15 @@ public class AuthenticatedActorHeaderFilter extends OncePerRequestFilter {
             return;
         }
 
-        String actor = auth.getName();
+        // Canonicalised at its source too, so the guarantee holds whichever filter supplies the
+        // header: this one overrides ActorHeaderCanonicalisationFilter's value in the secure
+        // profiles, and an identity provider is as free as an HTTP client to emit a name carrying
+        // a non-breaking space or a zero-width joiner.
+        String actor = com.helix.common.actor.ActorIdentity.canonicalise(auth.getName());
+        if (actor.isEmpty()) {            // named nobody once the invisibles are gone
+            chain.doFilter(request, response);
+            return;
+        }
         Set<String> roles = new TreeSet<>();
         for (GrantedAuthority ga : auth.getAuthorities()) {
             String r = ga.getAuthority();

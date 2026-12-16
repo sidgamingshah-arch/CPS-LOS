@@ -2,6 +2,7 @@ package com.helix.decision.service;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Grade ordering and delegated-authority hierarchy used by routing (PRD §8). */
 public final class Authorities {
@@ -25,6 +26,23 @@ public final class Authorities {
     public static final List<String> LADDER =
             List.of("RM_HEAD", "CREDIT_OFFICER", "CREDIT_COMMITTEE", "BOARD_COMMITTEE");
 
+    /**
+     * The COMMITTEE-CLASS authorities (P0-3a): a credit decision routed to one of these is a committee
+     * act by definition, whatever the DOA_MATRIX pack's level flags say, so it is decided by a quorum of
+     * at least two distinct members with the router excluded (see {@link DoaRouter#enforceCommitteeClass}).
+     *
+     * <p>An explicit set, NOT {@code rank >= rank(CREDIT_COMMITTEE)}: {@code CRO} shares that rank but is
+     * an individual officer, and a pack that ever names CRO as an authority must not be silently turned
+     * into a quorum of two. The individual tiers ({@code RM_HEAD}, {@code CREDIT_OFFICER}) are outside it
+     * whatever committee-like label a pack gives them — whether those tiers are committees is an open owner
+     * decision, not something this set decides.</p>
+     */
+    public static final Set<String> COMMITTEE_CLASS = Set.of("CREDIT_COMMITTEE", "BOARD_COMMITTEE");
+
+    public static boolean isCommitteeClass(String authority) {
+        return authority != null && COMMITTEE_CLASS.contains(authority.toUpperCase());
+    }
+
     public static int gradeIndex(String grade) {
         int i = GRADES.indexOf(grade == null ? "" : grade.toUpperCase());
         return i < 0 ? GRADES.size() - 1 : i;   // unknown grade treated as worst
@@ -32,6 +50,20 @@ public final class Authorities {
 
     public static int rank(String authority) {
         return RANK.getOrDefault(authority == null ? "" : authority.toUpperCase(), -1);
+    }
+
+    /**
+     * True only for an authority of the rank table. {@link #rank} reads anything else as {@code -1}, which every
+     * {@code rank(role) >= rank(required)} check then lets ANY role satisfy — so a REQUIRED authority must be
+     * known before it is ranked against (see {@code DoaRouter.refuseUnknownAuthority}).
+     */
+    public static boolean isKnown(String authority) {
+        return rank(authority) >= 0;
+    }
+
+    /** The authorities of the rank table (for naming them in a refusal). */
+    public static Set<String> known() {
+        return RANK.keySet();
     }
 
     /** Escalate an authority one rung up the ladder (capped at the top). */

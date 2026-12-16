@@ -1,0 +1,62 @@
+== Migration over POPULATED rows: decision-service V99.7.40 ==
+  NOTE  started 2026-11-23T01:07:09Z; tree 7c8a8ff; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-reg15
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  decision-service.jar carries V99.7.40__amendment_fx_snapshot.sql byte-identical to the source tree
+  PASS  decision-service.jar carries exactly the source tree's 17 migration(s)
+  NOTE  V99.7.40 = V99.7.40__amendment_fx_snapshot.sql; predecessor V99.6.7; head V99.7.47; sha256 d3b19af0b557849e; jar built 2026-11-23T00:55:13Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base decision.db: Flyway head V99.6.7, 15 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V99.7.40 touches: added={'facility_amendments': ['fx_snapshot']} updated={} created=[] indexes=[]
+  NOTE  scratch /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/d7/tmp/helix-mig-decision-service-99.7.40-oe9bldt5; private port 49429; every upstream (AICAM_SERVICE_URL, CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, LIMIT_SERVICE_URL, ORIGINATION_SERVICE_URL, RISK_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:35285 (dead)
+  NOTE  rows in the touched table(s) at the base: {'facility_amendments': 7}
+  PASS  every table the migration touches is POPULATED in the copy
+
+== V2. Phase 1 — the floor: spring.flyway.target=99.6.7, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V99.6.7
+  PASS  nothing above V99.6.7 is applied (V99.7.40 has NOT run)
+  PASS  facility_amendments does not yet carry the column(s) V99.7.40 adds
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=99.7.40: exactly V99.7.40 applies over the rows ==
+  PASS  the service STARTS with V99.7.40 applied over live rows
+  PASS  exactly V99.7.40 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  NOTE  schema self-check at V99.7.40 (below head V99.7.47): SCHEMA_DRIFT — 1 probe(s) miss a column a LATER migration adds: ['document_versions.drafted_by_capability']
+  PASS  no entity probe misses a column V99.7.40 itself adds
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  EVIDENCE  facility_amendments: rows_before=7 rows_after=7
+  EVIDENCE  facility_amendments: ids_before=[1, 2, 3, 4, 5, 6, 7]
+  EVIDENCE  facility_amendments: ids_after =[1, 2, 3, 4, 5, 6, 7]
+  PASS  facility_amendments: same row count and the SAME ids (nothing lost, nothing added by the migration)
+  EVIDENCE  facility_amendments: 21 pre-existing column(s) compared over 7 row(s); digest before=d721b1f7f736646d7ed46a6d after=d721b1f7f736646d7ed46a6d
+  PASS  facility_amendments: every pre-existing column of every row is byte-identical (value and storage type), ids included
+  PASS  facility_amendments: the column ORDER of the pre-existing columns is unchanged (an ADD COLUMN appends)
+  PASS  facility_amendments.fx_snapshot exists after the migration
+  EVIDENCE  facility_amendments.fx_snapshot: declared `clob` -> type=clob notnull=0 default=None; on the 7 legacy row(s): NULL=7 non-NULL=0
+  PASS  facility_amendments.fx_snapshot: NULL on every legacy row — not recorded then, so not invented now
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 50 table(s) before, 50 after; 4009 row(s) before, 4009 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  EVIDENCE  indexes on facility_amendments: ['idx_amend_app_facility', 'idx_amend_status']
+
+== V5. Phase 3 — the FULL jar (head V99.7.47) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V99.7.47 applied)
+  PASS  the history reaches V99.7.47 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 48/48 entities
+  PASS  [profile] GET /api/amendments/HLX-2026-86VKUH reads 200
+  PASS  [profile] GET /api/amendments/HLX-2026-HRWX4S reads 200
+  PASS  [profile] GET /api/amendments/HLX-2026-VER934 reads 200
+  PASS  [profile] GET /api/amendments/HLX-2026-WDJLFM reads 200
+  PASS  [profile] GET /api/amendments/HLX-2026-WUQU7A reads 200
+  PASS  [profile] every legacy amendment is served and reads fxSnapshot = null (not pinned, not invented)
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/data-reg15
+
+== Migration over populated rows — decision-service V99.7.40: 30 passed, 0 failed ==

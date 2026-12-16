@@ -4,6 +4,7 @@ import com.helix.decision.dto.DocGenDtos.AddClauseRequest;
 import com.helix.decision.dto.DocGenDtos.ConfirmRequest;
 import com.helix.decision.dto.DocGenDtos.EditClauseRequest;
 import com.helix.decision.dto.DocGenDtos.GenerateRequest;
+import com.helix.decision.dto.DocGenDtos.WithdrawRequest;
 import com.helix.decision.entity.GeneratedDocument;
 import com.helix.decision.service.DocGenService;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -78,15 +79,29 @@ public class DocGenController {
         return docs.editClause(id, clauseRef, req.text(), actor);
     }
 
+    /**
+     * The human confirm-lock. {@code X-Actor} is {@code required = false} rather than defaulted:
+     * these two transitions are the document's human gates, and a controller default would
+     * <b>fabricate the named principal</b> the gate exists to record — the frontend already refuses
+     * to do exactly that ("No identity → send NO X-Actor"). An absent or blank actor reaches the
+     * service and is refused 403 there, instead of silently becoming "credit.officer" in the trail.
+     */
     @PostMapping("/{id}/confirm")
     public GeneratedDocument confirm(@PathVariable Long id, @RequestBody(required = false) ConfirmRequest req,
-                                     @RequestHeader(value = "X-Actor", defaultValue = "credit.officer") String actor) {
+                                     @RequestHeader(value = "X-Actor", required = false) String actor) {
         return docs.confirm(id, req == null ? null : req.comment(), actor);
     }
 
+    /**
+     * Withdraws a document. On a confirm-LOCKED document this unwinds a completed two-human
+     * sign-off, so it requires a third named human and a {@code reason} — see
+     * {@link DocGenService#withdraw}. The body is optional (a DRAFT needs no reason); {@code X-Actor}
+     * is {@code required = false} for the reason given on {@link #confirm}.
+     */
     @PostMapping("/{id}/withdraw")
     public GeneratedDocument withdraw(@PathVariable Long id,
-                                      @RequestHeader(value = "X-Actor", defaultValue = "credit.officer") String actor) {
-        return docs.withdraw(id, actor);
+                                      @RequestBody(required = false) WithdrawRequest req,
+                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return docs.withdraw(id, req == null ? null : req.reason(), actor);
     }
 }

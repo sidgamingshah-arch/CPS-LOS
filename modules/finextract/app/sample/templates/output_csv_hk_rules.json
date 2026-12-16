@@ -1,0 +1,179 @@
+{
+ "schema_version": 1,
+ "rules_key": "output_csv_hk_rules",
+ "target_template_key": "output_csv_hk_v1",
+ "locale": "en",
+ "metadata": {
+  "name": "",
+  "version": "",
+  "changes": [],
+  "breaking_changes": []
+ },
+ "scope_selection": {
+  "note": "Absent from v1 and a common cause of silent mis-loads on HKEX filings.",
+  "entity_scope": {
+   "default": "consolidated",
+   "rule": "Where a statement prints Group and Company columns side by side, take the Group (consolidated) column. Record entity_scope on every fact. Never mix columns within one statement.",
+   "signals": [
+    "Group",
+    "Consolidated",
+    "本集團",
+    "綜合",
+    "Company",
+    "本公司"
+   ],
+   "company_only_markers": [
+    "Presence of bs_non_current_assets__investments_in_subsidiaries on the face is strong evidence the column is company-only, since consolidation eliminates it."
+   ]
+  },
+  "period_selection": {
+   "default": "current_reporting_period",
+   "rule": "Identify the current period from the column heading date, not from column position; HKEX filings are not consistently current-first. Load comparatives only into the comparative period slot.",
+   "restatement_rule": "Where a comparative column is labelled restated / 重列 / 經重列, load it as the comparative and set restated: true. Do not overwrite a previously loaded original comparative; keep both with a restatement flag."
+  },
+  "units_and_currency": {
+   "rule": "Resolve currency and scale from the statement header, not the cover page, and re-resolve per statement. Persist unit on every fact; never normalise scale silently.",
+   "signals": [
+    "RMB'000",
+    "人民幣千元",
+    "HK$'000",
+    "港幣千元",
+    "RMB million",
+    "人民幣百萬元",
+    "单位：元",
+    "单位：人民币元",
+    "单位：千元",
+    "单位：万元",
+    "单位：人民币万元",
+    "单位：人民币千元"
+   ],
+   "conflict": "If header scale and a printed subtotal are inconsistent by a factor of 1,000, trust neither: route the statement to review."
+  },
+  "column_guard": "Every fact carries the resolved (entity_scope, period, currency, unit). Two facts for the same canonical_key that differ on any of these are distinct facts, not duplicates."
+ },
+ "normalisation": {
+  "note": "Applied to every candidate row label and every alias before comparison. Folding is what allows a single Chinese alias to cover both scripts.",
+  "pipeline": [
+   "Unicode NFKC.",
+   "Traditional to Simplified fold (OpenCC t2s) applied to BOTH sides of the comparison, so 銷售成本 and 销售成本 collapse to one key.",
+   "Case fold (English).",
+   "Full-width to half-width punctuation; map ╱ ／ ⁄ to /; map （） to (); map 、 to , .",
+   "Strip footnote and note markers: trailing digits in parentheses, superscripts, '(note 12)', '附註12', '(附注12)'.",
+   "Strip leading numbering and bullets: '1.', '(a)', '一、', '－'.",
+   "Strip trailing colons and dashes used to introduce sub-captions ('Share of profits and losses of:').",
+   "Strip inline unit and currency annotations: \"RMB'000\", '人民幣千元', '(unaudited)', '（未經審核）'.",
+   "Collapse internal whitespace to a single space; strip zero-width characters and soft hyphens.",
+   "Join a wrapped caption to its continuation line before matching, then also retain the bare fragment as a fallback candidate."
+  ],
+  "wrapped_caption_rule": "On a bilingual HKEX statement a caption printed across two physical lines ('TOTAL COMPREHENSIVE' / '年內全面虧損總額' / 'LOSS FOR THE YEAR') must be reassembled from the value row upward before matching. Match the reassembled string first; only if that fails may the bare fragment be used, and then only against concepts whose include criteria explicitly admit the fragment."
+ },
+ "binding": {
+  "note": "Precedence is section-first. A concept can only claim a row printed inside one of its section_scope values.",
+  "order": [
+   "1. Resolve the statement (balance_sheet / profit_and_loss / cash_flow) from the page or table caption.",
+   "2. Resolve the printed section from the nearest preceding section header. If no header is resolvable, the row is unbound: route to review, never guess a section. (A row WITH a resolved section that no concept claims is not unbound — it is swept into that section's residual; see unbound_row_policy.)",
+   "3. Restrict the candidate concept set to concepts whose section_scope contains the resolved section.",
+   "4. Rule tier: exact normalised alias, then regex_hints, in descending match_priority. Any exclude_hints hit is a hard veto, not a score penalty.",
+   "5. Semantic tier over the restricted set only, using definition + include + exclude. Never over the full ontology.",
+   "6. Tie between concepts listed in each other's confusable_with: resolve with section_disambiguation; if still tied, emit both as candidates and route to review. Never pick by declaration order.",
+   "7. Residual sweep (see residual_framework) runs last, over rows no dedicated concept claimed.",
+   "8. Reconcile the section against its reported subtotal."
+  ],
+  "unbound_row_policy": "Route an unclaimed face value only to the residual for its resolved printed section. Never borrow a neighbouring concept or cross a section. After all mapping and gap-closing opportunities, the engine-level face_mapping_contract gives any remaining face value a unique engine_unclassified_face key outside the ontology/template namespaces. This keeps the row stored and reviewable without feeding it into an unrelated calculation. Verified non-additive aggregates replaced by mapped components remain evidence-only.",
+  "match_priority": "Integer 0-99, higher evaluated first. Long specific captions rank above short generic ones so 'Total assets less current liabilities' cannot be pre-empted by 'Total current liabilities' on token overlap. Residuals are 0 and unreachable by matching."
+ },
+ "netting_rules": [],
+ "decomposition_rules": [],
+ "residual_framework": {
+  "note": "One definition governing the 11 output-template subsection residuals. Each uses an existing template line; no template row is added.",
+  "applies_to": "every concept with value_scope: exclusive_residual",
+  "alias_matching": "disabled",
+  "population": "sweep_only",
+  "sweep": {
+   "runs": "after all dedicated concepts in the section have been resolved, before section reconciliation",
+   "candidate_set": "every printed value row on the FACE of the statement whose resolved section equals the residual's single section_scope value",
+   "eligibility": [
+    "The row printed a value for the selected entity_scope, period, currency and unit.",
+    "No dedicated concept whose section_scope contains this section claimed the row.",
+    "The row is not a section subtotal, statement total, section header, attribution caption, per-share figure, narrative row, note-reference-only row or truncated caption.",
+    "The row was printed INSIDE this section. A row printed in any other section is ineligible however similar its wording — there is no cross-section rescue.",
+    "The row's sign agrees with the section's sign_convention, where the section states one. A row signed against its section is evidence the SECTION is wrong, not the amount, so it goes to review rather than into the bucket — a cost swept into income moves the income subtotal and every total below it."
+   ],
+   "cross_section": false,
+   "notes_as_source": false,
+   "derivation": "forbidden",
+   "plug_behaviour": "forbidden — the residual is never computed as (reported subtotal − mapped children)",
+   "literal_others_caption": "A row captioned 'Others' / '其他' is simply one unmapped face row and sweeps in as a single component. It gets no privileged treatment and no dedicated concept."
+  },
+  "itemisation": {
+   "required": true,
+   "component_fields": [
+    "source_row_label",
+    "source_row_label_normalised",
+    "source_row_locale",
+    "value",
+    "sign_as_reported",
+    "source_fact_id",
+    "rejected_candidates"
+   ],
+   "aggregation": "sum_of_components",
+   "rule": "The residual's value is the arithmetic sum of its components. Original labels and signs are always retained; a swept row is never relabelled to 'Others'."
+  },
+  "reconciliation": {
+   "identity": "reported_section_subtotal − Σ(dedicated concepts in section) − Σ(residual components) = 0",
+   "tolerance": "one rounding unit per contributing row",
+   "on_failure": "Emit an unallocated_gap fact carrying the difference and route the section to review. Never adjust the residual, and never adjust a dedicated concept, to close the gap.",
+   "sections_without_reported_subtotal": "If the section prints no subtotal, the residual is still itemised but is flagged unreconciled and carries lower confidence."
+  },
+  "review_triggers": [
+   "|residual| exceeds 5% of |reported section subtotal|",
+   "any single component exceeds 2% of |reported section subtotal|",
+   "component count exceeds 6",
+   "a component label scored at or above the semantic threshold against a dedicated concept but was vetoed by exclude_hints",
+   "residual sign is opposite to the section's sign_convention",
+   "the section reconciliation emitted an unallocated_gap"
+  ],
+  "prohibitions": [
+   "Never a balancing plug.",
+   "Never populated by alias, regex or embedding match.",
+   "Never carries a value with no itemised components.",
+   "Never absorbs a row a dedicated concept could have claimed but was not tested for — all dedicated concepts in the section must be evaluated first.",
+   "Never spans sections, statements, periods, entity scopes or units."
+  ]
+ },
+ "global_rules": {
+  "credit_balance_lines": [],
+  "parent_child_allocation": [
+   "Build containment before populating concepts.",
+   "Never load a gross parent and its separately mapped children additively.",
+   "Residual = reported parent minus confirmed included children.",
+   "Subtract only on explicit inclusion wording, hierarchy, reconciliation or arithmetic support.",
+   "If containment is uncertain, retain the parent as evidence and route to review."
+  ],
+  "duplicate_fact_rule": "The same economic fact on the face and in a note is one fact with multiple evidence references, not two additive values. This also applies to two face captions that report the same amount (see equivalence blocks).",
+  "other_income_rule": "",
+  "others_policy": [],
+  "totals_policy": "Compute totals from mutually exclusive concept outputs. Use reported totals only for validation, never as an input to the components.",
+  "no_fabricated_split": "Never invent a decomposition. Where only a combined figure is reported, load the combined concept and leave the children empty. The one exception is a concept declaring sole_component_of: assigning a whole undifferentiated figure to a single child divides nothing, and it is refused as soon as any sibling child is evidenced on the face or in the subtotal's own note.",
+  "source_fact_id": "document_id|entity_scope|period|currency|unit|page|table_or_note|source_row_id",
+  "face_only_default": "Concepts default to face_only: true. Notes are evidence for a face amount, never an independent source of one, unless note_use is decomposition_allowed.",
+  "sign_convention": {
+   "stored_value": "The reported value after paren-to-negative conversion.",
+   "expenses_and_outflows": "Stored NEGATIVE. This is required by the template: pl_gross_profit = sum(revenue, cost_of_goods_sold) and pl_profit_before_exceptional_items_and_tax = sum(total_income, total_operating_cost, total_non_operating_expense) only hold if expense concepts carry a negative sign.",
+   "unsigned_source": "Where a filing prints expenses as unsigned positives in a by-nature list, negate on load and set sign_normalised: true on the fact so the transformation is auditable.",
+   "either": "Subtotals, working-capital movements, fair-value changes, share of results, OCI and net cash flows are sign-indeterminate. Retain the reported sign; never coerce.",
+   "validation": "A concept whose sign_convention is positive_expected or negative_expected but whose loaded value carries the opposite sign is a review trigger, not an auto-correction."
+  },
+  "mutually_exclusive_groups": []
+ },
+ "validation": {
+  "schema_version": 1,
+  "validation_key": "output_csv_hk_rules_validation",
+  "target_template_key": "output_csv_hk_v1",
+  "metadata": {},
+  "identities": [],
+  "cross_concept_guards": [],
+  "section_reconciliation": ""
+ },
+ "worked_examples": []
+}

@@ -64,11 +64,27 @@ import java.util.Set;
 @Service
 public class DocumentVersionService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(DocumentVersionService.class);
 
     /** Statuses that make the current version a confirm-LOCKED one. */
     private static final Set<String> LOCKED_STATUSES = Set.of("CONFIRMED", "ISSUED");
     private static final int MIN_SUPERSEDE_REASON = 10;
+
+    /**
+     * The governed capability that produces every committed snapshot: {@code commit} takes its html
+     * from {@code DocGenService.generatePrepopulated}, which stamps this same capability on its
+     * {@code DOCUMENT_GENERATED} event. Recorded on the version beside {@code modelDrafted}, which is
+     * what says whether a model authored any of it.
+     */
+    static final String PRODUCING_CAPABILITY = "doc-generator";
 
     private final DocumentVersionRepository versions;
     private final GeneratedDocumentRepository docs;
@@ -119,6 +135,7 @@ public class DocumentVersionService {
         String canonical = docGen.canonicalTemplateKey(templateKey);
         if (canonical == null) throw ApiException.notFound("No DOC_TEMPLATE_MASTER: " + templateKey);
         String chainRef = chainRef(reference, canonical);
+        keyedLock.lock("document-version", chainRef);   // G1: one current version per chain, next = current + 1
 
         DocumentVersion current = versions.findByChainRefAndCurrentTrue(chainRef).orElse(null);
         GeneratedDocument lockedSource = current == null ? null : sourceOf(current);
@@ -184,6 +201,10 @@ public class DocumentVersionService {
         v.setChangeSummary(changeSummary(next, current, changed, locked, reason));
         v.setCurrent(true);
         v.setGeneratedBy(actor);
+        // Authorship (D7 residue): the PRODUCING artefact's own flag, observed on the exact document
+        // whose html is snapshotted above — never inferred, and never re-read from the source later.
+        v.setModelDrafted(doc.isModelAuthored());
+        v.setDraftedByCapability(PRODUCING_CAPABILITY);
         DocumentVersion saved = versions.save(v);
 
         if (current != null) {
@@ -207,6 +228,8 @@ public class DocumentVersionService {
         detail.put("storedDocumentId", stored.getId());
         detail.put("prepopulatedFields", pack.fields().size());
         detail.put("changedFields", changed.size());
+        detail.put("modelDrafted", saved.getModelDrafted());
+        detail.put("draftedByCapability", saved.getDraftedByCapability());
         audit.engine("DOCUMENT_VERSION_COMMITTED", "DocumentVersion", chainRef,
                 "Committed version %d of %s (%d pre-populated fields, %d changed, sha256 %s)"
                         .formatted(next, chainRef, pack.fields().size(), changed.size(), sha.substring(0, 12)),

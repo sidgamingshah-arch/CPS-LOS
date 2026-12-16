@@ -1,0 +1,33 @@
+{
+  "_about": "Extra unit case-nav-case-view (the case state reads GET /decision/api/case/{ref} in ONE request; the per-endpoint reads are the fallback). Paths are relative to frontend/src. Every REQUIRED needle fails on the base e50e3f2 (checked with --expect-fail).",
+  "min": 20,
+  "required": [
+    ["api.ts", "export const caseView = (ref: string) => call<CaseView>(`/decision/api/case/${encodeURIComponent(ref)}`, \"GET\");", "api: the one case-view read"],
+    ["api.ts", "export type CaseViewSection = {", "api: CaseViewDtos.CaseSection typed"],
+    ["api.ts", "} & { [K in CaseViewSectionName]: CaseViewSection };", "api: every case-view section typed"],
+    ["case-state.ts", "const viewR = useRead<CaseView>(viewKey, listSettled ? `case|${ref}` : null, () => readCaseView(ref!));", "case state: ONE case-view read through the shared de-dup"],
+    ["case-state.ts", "const viewKey = listSettled ? caseKey(\"case\", ref!, version, bump) : null;", "case state: the case-view key keeps the deal-status version and the bump"],
+    ["case-state.ts", "function useFanOut(ref: string | undefined, active: boolean, fallbackError: string | null)", "case state: the per-endpoint reads only as the fallback"],
+    ["case-state.ts", "source: CaseStateSource;", "case state: the state names its source"],
+    ["case-view-facts.ts", "export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDeps): CaseViewMapped", "mapper: case view → CaseFacts"],
+    ["case-view-facts.ts", "if (s.state === \"NOT_STATED\") return { s: \"failed\", error: s.reason ?? `${s.name}: not stated` };", "mapper: NOT_STATED → failed with the server's reason"],
+    ["case-view-facts.ts", "if (s.state === \"NONE\") return s.reason ? { s: \"none\", reason: s.reason } : { s: \"none\" };", "mapper: NONE → none"],
+    ["case-view-facts.ts", "a decision-service without the case view", "mapper: a 404 is named as an older decision-service"],
+    ["case-view-facts.ts", "per-endpoint reads (fallback): ", "mapper: the fallback is named in the source"],
+    ["case-view-facts.ts", "capital: the case view carries no capital section (the risk summary's capital is not quoted)", "mapper: capital is NOT STATED, never 'not projected'"],
+    ["case-view-facts.ts", "a FINANCIALS_LOCKED reason is the financials lock's; every other reason is the", "mapper: the lock reasons split by the guards' own codes"],
+    ["case-rules.ts", "structureLock?: Fact<LockFact>;", "rules: the structure lock fact"],
+    ["case-rules.ts", "financialsLock?: Fact<LockFact>;", "rules: the financials lock fact"],
+    ["case-rules.ts", "Structure locked after routing — ${reason}", "rules: Request & structure quotes origination's lock reason"],
+    ["case-rules.ts", "Financials locked — ${reason}", "rules: Evidence & appraisal quotes origination's lock reason"],
+    ["case-rules.ts", "Structure open again: origination's lock verdict reads", "rules: a REFER the lock verdict opens is not shown locked"],
+    ["case-rules.ts", "export function countIn(f: CaseFacts, src: CountedSource, set: ReadonlySet<string>): number", "rules: counts where the source counted rather than listed"],
+    ["case-rules.ts", "amounts not stated (the case view quotes only the latest drawdown)", "rules: a partial drawdown sum is never shown as the total"],
+    ["case-rules.ts", "(counted by the case view)", "rules: a counted row's step invents no id"]
+  ],
+  "banned": [
+    ["case-view-facts.ts", "useAction(", "the case-view mapping never writes"],
+    ["case-view-facts.ts", "\"POST\"", "the case-view mapping issues no POST"],
+    ["case-state.ts", "\"POST\"", "the case state issues no POST"]
+  ]
+}

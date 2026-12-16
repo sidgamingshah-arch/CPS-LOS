@@ -86,7 +86,7 @@ def booked_deal(i, revenue, debt, amount):
             "CURRENT_LIABILITIES": fin(revenue * 0.3), "SHORT_TERM_DEBT": fin(debt * 0.3),
             "LONG_TERM_DEBT": fin(debt * 0.7), "CURRENT_PORTION_LTD": fin(debt * 0.1),
             "NET_WORTH": fin(revenue * 0.55), "CFO": fin(revenue * 0.14)}}]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/pricing", actor="pricing.analyst")

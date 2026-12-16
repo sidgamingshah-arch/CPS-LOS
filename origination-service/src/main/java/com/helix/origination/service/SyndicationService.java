@@ -55,6 +55,14 @@ import java.util.Set;
 @Service
 public class SyndicationService {
 
+    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     private static final Set<String> LENDER_ROLES = Set.of("LEAD_BANK", "PARTICIPANT_LENDER");
 
     private final DealStructureRepository structures;
@@ -275,6 +283,7 @@ public class SyndicationService {
     public Export.Envelope<Export.SyndicationParticipantLine> participantFeed(String reference, String actor) {
         String asOf = LocalDate.now().toString();
         String idempotencyKey = "SYND-" + reference + "-" + asOf;
+        keyedLock.lock("syndication-feed", idempotencyKey);   // G1: one batch per deal and day (uq_syndfeed_idem)
         SyndicationFeedBatch existing = feedBatches.findByIdempotencyKey(idempotencyKey).orElse(null);
         if (existing != null) {
             return decode(existing);

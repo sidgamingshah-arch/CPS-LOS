@@ -159,6 +159,23 @@ pdPack = must(st, pdPack, "RATING_PD_MAP pack")
 PD_BY_GRADE = pdPack["payload"]
 
 
+def pinned_pd_checks(tag, moved):
+    """Step 3b (risk half): a movement remaps PD through the rating's PINNED RATING_PD_MAP. In this
+    suite no pack is activated, so the pinned pack IS the active one -- the figures are unchanged; the
+    check proves the pin is what the remap read. Skipped (NOTE) on a build without the pins."""
+    if "pdPackId" not in moved:
+        print(f"  NOTE  {tag}: the rating exposes no calibration pins (pre-3b risk-service)")
+        return
+    st_p, pinned = call("GET", f"/config/api/rulepacks/{moved.get('pdPackId')}")
+    pinned = pinned if st_p == 200 and isinstance(pinned, dict) else {}
+    check(f"{tag}: the moved rating keeps its PD pin, and the pinned pack is the active one in this suite",
+          st_p == 200 and moved.get("pdPackId") == pdPack["id"] and moved.get("pdPackVersion") == pinned.get("version"),
+          f"{st_p} pin {moved.get('pdPackId')} v{moved.get('pdPackVersion')} vs active {pdPack['id']}")
+    check(f"{tag}: PD == the PINNED pack's PD for the new grade",
+          st_p == 200 and moved["pd"] == (pinned.get("payload") or {}).get(moved["finalGrade"]),
+          f"{moved.get('pd')} vs pinned {(pinned.get('payload') or {}).get(moved.get('finalGrade'))}")
+
+
 def expected_granted(before, anchor, kind_cap, already_uplift, model_grade):
     """
     INDEPENDENT re-computation of the engine's cap chain for an UPLIFT, applied in the same order:
@@ -234,7 +251,7 @@ def rated_deal(suffix, amount=40_000_000, segment=SEGMENT):
     ref = must(st, app, f"app {suffix}")["reference"]
     must(*call("POST", f"/origination/api/applications/{ref}/spread", SPREAD, actor="analyst.user"),
          f"spread {suffix}")
-    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user"),
+    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer"),
          f"spread confirm {suffix}")
     # Rating is BLOCKED (409) before the spread is analyst-confirmed — confirm first or rate fails.
     st, rating = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
@@ -488,6 +505,7 @@ check("model score / LGD / EAD byte-identical after the confirm",
 check("PD is remapped through the RATING_PD_MAP pack for the NEW grade (not recomputed ad hoc)",
       movedA["pd"] == PD_BY_GRADE.get(movedA["finalGrade"]),
       f"{movedA.get('pd')} vs pack {PD_BY_GRADE.get(movedA.get('finalGrade'))}")
+pinned_pd_checks("modifier confirm (A)", movedA)
 check("PD actually moved (the uplift is a real figure change, not cosmetic)",
       movedA["pd"] != snapA[2], f"{snapA[2]} vs {movedA.get('pd')}")
 check("the confirmation gate re-OPENED, exactly as an override re-opens it",
@@ -624,6 +642,7 @@ check("the downgrade left modelGrade byte-identical",
 check("the downgrade remapped PD through the pack for the worse grade",
       movedF["pd"] == PD_BY_GRADE.get(movedF["finalGrade"]) and movedF["pd"] > ratF0["pd"],
       f"{movedF.get('pd')} vs pack {PD_BY_GRADE.get(movedF.get('finalGrade'))}")
+pinned_pd_checks("modifier confirm (F)", movedF)
 check("the downgrade recorded its cumulative modifier notches (canonical: + = downgrade)",
       movedF.get("modifierNotches") == 2, str(movedF.get("modifierNotches")))
 

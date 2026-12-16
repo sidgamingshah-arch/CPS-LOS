@@ -1,0 +1,121 @@
+{
+  "country_code": "generic",
+  "name": "Group Credit Policy",
+  "description": "Bank-wide credit policy requirements applied to every application",
+  "items": [
+    {
+      "code": "kyc_ubo",
+      "category": "onboarding",
+      "severity": "breach",
+      "requirement": "KYC must be current and the ultimate beneficial owners identified with shareholding percentages and nationalities for every borrowing entity in the group.",
+      "guidance": "Obtain the KYC pack and UBO declaration before submission.",
+      "evidence_doc_types": [
+        "trade_license"
+      ],
+      "exception_family": "documentation"
+    },
+    {
+      "code": "audited_accounts_currency",
+      "category": "financials",
+      "severity": "deviation",
+      "requirement": "Audited financial statements must be no more than 12 months old at the proposal date, with interim accounts where the audit is older than 6 months.",
+      "guidance": "Where audited accounts are stale, obtain management accounts and an auditor completion timeline.",
+      "evidence_doc_types": [
+        "annual_report",
+        "financial_spreads"
+      ],
+      "exception_family": "credit_policy",
+      "metric": "Age of the latest audited accounts at the proposal date",
+      "operator": "lte",
+      "threshold": "12",
+      "unit": "months",
+      "basis": "as_reported"
+    },
+    {
+      "code": "approval_authority",
+      "category": "governance",
+      "severity": "breach",
+      "requirement": "The application must be submitted to the correct delegated approval level (IAA2 / IAA1 / CEC / BMC) for the proposed Group Credit Appetite.",
+      "guidance": "",
+      "evidence_doc_types": [
+        "cad_report"
+      ],
+      "exception_family": "credit_policy"
+    },
+    {
+      "code": "esg_assessment",
+      "category": "esg",
+      "severity": "deviation",
+      "requirement": "A current ESG assessment (score, risk category and assessment date) must be on file, with transition/climate deliverables where applicable.",
+      "guidance": "Obtain an updated ESG assessment where the existing one is over 12 months old.",
+      "evidence_doc_types": [
+        "esg_report"
+      ],
+      "exception_family": "credit_policy"
+    },
+    {
+      "code": "support_provider_assessment",
+      "category": "support",
+      "severity": "breach",
+      "requirement": "Where repayment is wholly or substantially dependent on a guarantor or credit insurer, that provider must be separately assessed and named — its audited financials on file, an internal rating assigned, and an external rating stated for an insurer or ECA. The obligor's own cover ratios do not satisfy this requirement.",
+      "guidance": "Where the support provider has not been assessed, the proposal is not ready for submission: obtain the provider's financials and rate it.",
+      "evidence_doc_types": [
+        "annual_report",
+        "web_search",
+        "cbrb_report"
+      ],
+      "exception_family": "credit_policy"
+    },
+    {
+      "code": "guarantee_documentation",
+      "category": "support",
+      "severity": "deviation",
+      "requirement": "A guarantee relied upon must be evidenced by an executed guarantee deed, and where the guarantor is incorporated outside the exposure country, by a legal opinion on enforceability against it.",
+      "guidance": "An unexecuted or unopined guarantee is not security; state it as an open condition precedent rather than a mitigant.",
+      "evidence_doc_types": [
+        "legal_counsel_report"
+      ],
+      "exception_family": "documentation"
+    },
+    {
+      "code": "insurance_cover_terms",
+      "category": "support",
+      "severity": "deviation",
+      "requirement": "Credit insurance or ECA cover relied upon must be evidenced by the policy or cover note, with the percentage of cover, exclusions, claim conditions and expiry date stated in the memo.",
+      "guidance": "Cover below 90%, or expiring inside the facility tenor, leaves an uncovered residual that must be sized and addressed.",
+      "evidence_doc_types": [
+        "insurance_report"
+      ],
+      "exception_family": "documentation"
+    },
+    {
+      "code": "structured_transaction_controls",
+      "category": "structure",
+      "severity": "deviation",
+      "requirement": "A structured transaction must document the ring-fenced cash flows, the collection and waterfall account structure, and the security trustee or account bank arrangements that control them.",
+      "guidance": "Where the structure is described but the account control is not documented, the ring-fence is not effective.",
+      "evidence_doc_types": [
+        "offer_letter",
+        "legal_counsel_report"
+      ],
+      "exception_family": "documentation"
+    },
+    {
+      "code": "annual_review_currency",
+      "category": "governance",
+      "severity": "deviation",
+      "requirement": "The relationship must be reviewed at least annually, with historical financials updated at each review.",
+      "guidance": "",
+      "evidence_doc_types": [
+        "cad_report",
+        "annual_report"
+      ],
+      "exception_family": "credit_policy",
+      "metric": "Months since the last full credit review",
+      "operator": "lte",
+      "threshold": "12",
+      "unit": "months",
+      "basis": "as_reported"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+-- R-U1: the AI/advisory invariant on the path that can set the GRADE OF RECORD.
+--
+-- A MODEL_DEFINITION flagged `ratingModelOfRecord: true` promotes a CONFIRMED model instance's
+-- composite to the authoritative grade (RiskService.rate -> modelOfRecordInstance). Until now an
+-- AI-sourced model answer scored exactly like a human-sourced one, so a pure `/model/suggest` run
+-- followed by `/model/confirm` could set the grade with no human having answered anything.
+--
+-- The structural half of the fix needs no schema: AnswerSnapshot now routes `source = 'AI'` rows
+-- into an advisory projection the deterministic evaluators never read. This column carries the
+-- governance half — WHO adopted an AI recommendation into a scored slot, so model confirm can
+-- enforce segregation of duties (the human who adopted may not also sign the composite).
+--
+-- Nullable with no default: an absent adopter is genuinely absent (the value was never AI-sourced),
+-- never a zero/empty one. Every pre-existing row is correctly null — nothing has passed through the
+-- adoption gate before it existed, so there is nothing to backfill.
+ALTER TABLE model_answers ADD COLUMN adopted_by varchar(80);

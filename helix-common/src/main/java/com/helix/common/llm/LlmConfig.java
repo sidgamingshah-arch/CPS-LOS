@@ -20,8 +20,18 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties(LlmProperties.class)
 public class LlmConfig {
 
+    /**
+     * {@code helix.llm.safety.withhold-unsafe-answers} (default true, boot-only): a model answer the boundary
+     * screens as unsafe (an override / role-change / exfiltration directive, an echo of the case data's
+     * approval / figure / status directive, a web address the data does not contain) is withheld and the
+     * capability falls back to its deterministic output. False only flags it (Theme C1).
+     */
     @Bean
-    public LlmClient llmClient(LlmConfigClient configClient, LlmUsageRecorder usageRecorder) {
-        return new GovernedLlmClient(configClient, usageRecorder);
+    public LlmClient llmClient(LlmConfigClient configClient, LlmUsageRecorder usageRecorder,
+                               LlmEgressPolicy egressPolicy,
+                               org.springframework.beans.factory.ObjectProvider<com.helix.common.audit.AuditService> audit,
+                               @org.springframework.beans.factory.annotation.Value(
+                                       "${helix.llm.safety.withhold-unsafe-answers:true}") boolean withholdUnsafeAnswers) {
+        return new GovernedLlmClient(configClient, usageRecorder, egressPolicy, audit, withholdUnsafeAnswers);
     }
 }

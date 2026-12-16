@@ -34,7 +34,9 @@ import java.util.Map;
  *       and carry a lower confidence).</li>
  *   <li><b>No persistence</b> — the extract call writes no counterparty and mutates no figure;
  *       the human edits the pre-filled form and submits it separately (the real, audited write).</li>
- *   <li><b>Audited</b> — each extraction stamps {@code audit.ai("counterparty-doc-extract", …)}.</li>
+ *   <li><b>Audited</b> — each extraction stamps {@code audit.engine("COUNTERPARTY_DOC_EXTRACTED", …)}
+ *       with {@code capability = counterparty-doc-extract} and {@code modelCall = false} on the
+ *       detail. SYSTEM, not AI: the parse is pure regex and no model is or can be called here.</li>
  * </ul>
  *
  * <p>Recognised fields are emitted into the suggestion's generic {@code fields} map keyed by the
@@ -129,9 +131,26 @@ public class DocFieldExtractionService {
         detail.put("contentDerived", contentDerived);
         detail.put("advisory", true);
         detail.put("persisted", false);
+        // ATTRIBUTION: no model is called anywhere on this path, and none CAN be — this service has
+        // no LlmClient dependency. Text comes out of PDFBox (or a UTF-8 decode) and every field is
+        // matched by IdentityFieldParser, a pure java.util.regex parser in helix-common that imports
+        // nothing but java.util and java.util.regex. So the trail records SYSTEM/engine; stamping
+        // audit.ai here fabricated evidence of a model decision that never happened, on EVERY run,
+        // not merely on the provider=none default. Note what this does NOT soften: nothing is
+        // persisted, every value is still a suggestion, and the human's separate submit remains the
+        // real audited write — honest attribution and the human gate are separate guarantees.
+        detail.put("modelCall", false);
+        // The governed capability that AUTHORISED this call (gated on DOC_INTEL above), kept on the
+        // SYSTEM branch so the event can still be joined back to the AI_GOVERNANCE master that
+        // permitted it — audit.engine stamps the actor as the literal "engine", which on its own
+        // would drop that link. "No model was called" and "this ran under the capability that may
+        // call one" are both true, and both needed. The VALUE is the same capability label the
+        // service's audit.ai calls used as their actor, so the key reads identically on the AI and
+        // SYSTEM branches of every counterparty advisory event and a suite can assert it by name.
+        detail.put("capability", "counterparty-doc-extract");
         // Subject is the detected legal name (or "unassigned") — no counterparty record exists yet.
         String subjectRef = legalName == null || legalName.isBlank() ? "unassigned" : legalName;
-        audit.ai("counterparty-doc-extract", "COUNTERPARTY_DOC_EXTRACTED", "Counterparty", subjectRef,
+        audit.engine("COUNTERPARTY_DOC_EXTRACTED", "Counterparty", subjectRef,
                 "Extracted %d field(s) from an uploaded %s (%s) — suggestion only, human confirm required; nothing persisted"
                         .formatted(fields.size(), type, method), detail);
 

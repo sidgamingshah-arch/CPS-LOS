@@ -751,7 +751,7 @@ def seed_lifecycle():
                {"periods": [_period("FY2024", 5e9), _period("FY2023", 4.5e9)]},
                actor="analyst.user"), "spread")
     must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm",
-               actor="analyst.user"), "confirm spread")
+               actor="credit.officer"), "confirm spread")
     must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), "rate")
     must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer"),
          "confirm rating")

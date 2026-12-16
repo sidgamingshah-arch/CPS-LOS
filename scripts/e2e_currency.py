@@ -22,6 +22,9 @@ Headline assertions:
     currency-consistency guard) rather than silently summed.
   * Level 1 and Level 2 share the same FX table (origination's fetched cross
     rate == limit-service's published rate).
+  * The deal envelope's totalProposedAmount is in the deal currency: a single-
+    currency deal is the plain sum; a mixed deal converts at limit-service FX
+    (with per-currency native totals); an unknown rate is null + a reason.
 """
 import json
 import sys
@@ -260,9 +263,15 @@ print("== 8. Level 2 — system currency: limit ledger reconciles to base ==")
 # live, refreshable source of truth that Level 1 also consumed above.
 st, before = call("GET", "/limits/api/limits/eod/fx")
 prev_aed = before["rates"].get("AED")
+# The table is shared with DoA routing, so only an ACTOR_ROLE TREASURY_OPS / MARKET_DATA holder writes it:
+# 'eod.batch' (no ACTOR_ROLE record) used to be accepted here and is now refused.
+st, deny_fx = call("POST", "/limits/api/limits/eod/fx/refresh",
+                   {"currency": "AED", "rate": prev_aed}, actor="eod.batch")
+check("FX refresh by an actor with no ACTOR_ROLE record (eod.batch) is refused 403",
+      st == 403 and "fx-rate-refresh" in str((deny_fx or {}).get("message", "")), f"{st} {deny_fx}")
 st, ref_fx = call("POST", "/limits/api/limits/eod/fx/refresh",
-                  {"currency": "AED", "rate": prev_aed}, actor="eod.batch")
-check("FX refresh accepted (idempotent re-post of the same rate)",
+                  {"currency": "AED", "rate": prev_aed}, actor="treasury.ops")
+check("FX refresh accepted (idempotent re-post of the same rate, by TREASURY_OPS)",
       st == 200, f"{st} {ref_fx}")
 st, after = call("GET", "/limits/api/limits/eod/fx")
 check("AED rate readable after refresh (system-currency table live)",
@@ -358,6 +367,70 @@ usd_new = next(p for p in a_new["periods"] if p["label"] == "FY2024")
 check("newly-approved dated point is used for matching period-end",
       usd_new["fxRateSource"] == "DATED_MASTER" and abs(usd_new["fxToPresentation"] - 84.1) < 1e-6,
       f"{usd_new.get('fxRateSource')} {usd_new.get('fxToPresentation')}")
+
+
+print("== 13. Deal envelope total is in the DEAL currency, never a raw cross-currency sum ==")
+# GET /applications/{ref}/envelope used to sum every facility amount as if all were one currency
+# (USD 2M + INR 250M = "252M"). It now converts at limit-service FX into the deal currency, publishes
+# the per-currency native totals, and states null + a reason when a rate is unknown. A single-
+# currency deal stays the plain sum (byte-identical). On the old code every basis/byCurrency key was
+# absent and the mixed total read 252,000,000 — both checks below fail there.
+def add_facility(ref, amount, ccy):
+    return call("POST", f"/origination/api/applications/{ref}/facilities",
+                {"facilityType": "WORKING_CAPITAL", "amount": amount, "currency": ccy, "tenorMonths": 12,
+                 "purpose": "Envelope-total currency check"}, actor="rm.user")
+
+
+ref_es, _ = new_deal("ENVS")
+must(*add_facility(ref_es, 50_000_000, "INR"), "add INR facility")
+st, env_s = call("GET", f"/origination/api/applications/{ref_es}/envelope")
+env_s = must(st, env_s, "single-currency envelope")
+check("single-currency deal: total is the plain sum, basis SINGLE_CURRENCY",
+      env_s.get("totalProposedAmount") == 300_000_000 and env_s.get("totalProposedBasis") == "SINGLE_CURRENCY"
+      and env_s.get("totalProposedReason") is None,
+      {k: env_s.get(k) for k in ("totalProposedAmount", "totalProposedBasis", "totalProposedReason")})
+check("single-currency deal: proposedByCurrency is {INR: 300M} and no FX rate was used",
+      env_s.get("proposedByCurrency") == {"INR": 300_000_000} and not env_s.get("totalProposedFxRates"),
+      {k: env_s.get(k) for k in ("proposedByCurrency", "totalProposedFxRates")})
+
+ref_em, _ = new_deal("ENVM")
+must(*add_facility(ref_em, 2_000_000, "USD"), "add USD facility")
+st, env_m = call("GET", f"/origination/api/applications/{ref_em}/envelope")
+env_m = must(st, env_m, "mixed-currency envelope")
+usd_inr = rates.get("USD", 0) / (rates.get("INR") or 1.0)
+expected_m = round(250_000_000 + round(2_000_000 * usd_inr, 2), 2)   # per-facility 2 dp, as routing rounds
+check("mixed deal: total converts the USD facility at limit-service FX into INR (not 252,000,000)",
+      env_m.get("totalProposedBasis") == "FX_CONVERTED" and env_m.get("totalProposedAmount") is not None
+      and abs(env_m["totalProposedAmount"] - expected_m) < 0.011 and env_m["totalProposedAmount"] != 252_000_000,
+      f"{env_m.get('totalProposedAmount')} vs {expected_m} ({env_m.get('totalProposedBasis')})")
+check("mixed deal: per-currency native totals are published (INR 250M, USD 2M)",
+      env_m.get("proposedByCurrency") == {"INR": 250_000_000, "USD": 2_000_000}, str(env_m.get("proposedByCurrency")))
+check("mixed deal: the USD->INR rate used is limit-service's published cross-rate",
+      abs((env_m.get("totalProposedFxRates") or {}).get("USD", -1) - usd_inr) < 1e-9,
+      f"{env_m.get('totalProposedFxRates')} vs {usd_inr}")
+check("mixed deal: the envelope still states the deal currency the total is in",
+      env_m.get("currency") == "INR", str(env_m.get("currency")))
+
+# A currency limit-service states no rate for: the total is NOT STATED (null) with a reason — never
+# an assumed 1.0 and never the raw sum.
+unknown = next((c for c in ("XAU", "KPW", "ZWL", "MNT", "BTN", "XDR") if c not in rates), None)
+if unknown is None:
+    print("  INFO  every candidate currency has a rate in this FX table — unknown-rate case not exercised")
+else:
+    ref_eu, _ = new_deal("ENVU")
+    st, fb = add_facility(ref_eu, 1_000_000, unknown)
+    if st != 200:
+        print(f"  INFO  origination refused a {unknown} facility ({st}) — unknown-rate case not reachable here")
+    else:
+        st, env_u = call("GET", f"/origination/api/applications/{ref_eu}/envelope")
+        env_u = must(st, env_u, "unknown-rate envelope")
+        check(f"unknown rate ({unknown}): total is null, basis FX_UNAVAILABLE, the reason names {unknown}",
+              env_u.get("totalProposedAmount") is None and env_u.get("totalProposedBasis") == "FX_UNAVAILABLE"
+              and unknown in str(env_u.get("totalProposedReason") or ""),
+              {k: env_u.get(k) for k in ("totalProposedAmount", "totalProposedBasis", "totalProposedReason")})
+        check(f"unknown rate ({unknown}): the native per-currency totals are still published",
+              env_u.get("proposedByCurrency") == {"INR": 250_000_000, unknown: 1_000_000},
+              str(env_u.get("proposedByCurrency")))
 
 
 print(f"\n== currency (two-level) e2e: {PASS} passed, {FAIL} failed ==")

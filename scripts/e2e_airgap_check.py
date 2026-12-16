@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""
+G2 — the on-prem / air-gapped kit, STACK-FREE (no service is started, nothing is read from the network).
+
+  1. scripts/airgap_check.py passes the shipped defaults (an empty environment) and exits 0;
+  2. it names each planted failure and exits 1: a non-loopback host on an egress channel, a model provider with no
+     base-url (the vendor's public endpoint), a model host not on the allow-list or not internal, an http OCR / scan
+     provider outside, a connector base-url outside, a cloud notification / co-edit transport, AI CAM's web search /
+     connector URL / proxy out, Auto-scoring's direct vendor model, a telemetry exporter; a local model on a declared
+     internal host on the allow-list PASSES;
+  3. the AI-BOM lists every capability (E3's doc-translation / document-qa included) with its human gate, models by
+     LABEL only — no cassette header's model identifier appears anywhere in it — every prompt site with a hash, the
+     prompt-normaliser version the code declares, each cassette's provenance;
+  4. the frontend SBOM is CycloneDX 1.5 built from package-lock.json (every versioned package, a purl each);
+  5. the Maven reactor manages the CycloneDX plugin and never binds it to a phase (an offline build does not need it);
+     the committed sbom/ files parse;
+  6. docs/DEPLOYMENT-AIR-GAPPED.md states the posture table, the local model behind the boundary, GPU sizing with its
+     assumptions, the offline build, the SBOM / AI-BOM and the self-check.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import airgap_check as AC  # noqa: E402
+import ai_bom  # noqa: E402
+import build_sbom  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PASS, FAIL = 0, 0
+
+
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  PASS  {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL  {name}  {detail}")
+
+
+def status(rep, cid):
+    for r in rep.rows:
+        if r["check"] == cid:
+            return r["status"]
+    return None
+
+
+def cli(env_lines, *args):
+    with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:
+        f.write("\n".join(env_lines) + "\n")
+        path = f.name
+    try:
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "airgap_check.py"), "--env-file", path, "--json", *args],
+                           capture_output=True, text=True)
+        return r.returncode, json.loads(r.stdout or "{}")
+    finally:
+        os.unlink(path)
+
+
+def main():
+    print("== e2e_airgap_check: G2 — no outbound by default, the self-check, SBOM and AI-BOM (stack-free) ==")
+
+    print("\n-- 1. the shipped defaults pass --")
+    rc, out = cli([])
+    check("an empty environment (the shipped defaults) passes every check, exit 0",
+          rc == 0 and out.get("failed") == 0 and len(out.get("checks") or []) >= 15, json.dumps(out)[:300])
+    ids = {c["check"] for c in out.get("checks") or []}
+    check("...the report names the egress, model, OCR, scan, connector, module and telemetry checks",
+          {"EGRESS_LLM", "EGRESS_OCR", "EGRESS_SCAN", "EGRESS_DATA", "LLM_BASE_URL", "OCR", "SCAN", "CONNECTORS",
+           "MODULE_AICAM", "MODULE_FINEXTRACT", "MODULE_AUTOSCORING", "TELEMETRY_ENV", "TELEMETRY_BUILD",
+           "TELEMETRY_FRONTEND", "TELEMETRY_ACTUATOR"} <= ids, str(sorted(ids)))
+
+    print("\n-- 2. each planted failure is named --")
+    planted = [
+        ({"HELIX_LLM_EGRESS_ALLOWED_HOSTS": "localhost,api.vendor.example"}, set(), "EGRESS_LLM"),
+        ({"HELIX_OCR_EGRESS_ALLOWED_HOSTS": "127.0.0.1,ocr.cloud.example"}, set(), "EGRESS_OCR"),
+        ({"HELIX_DATA_EGRESS_ALLOWED_HOSTS": "bureau.example.com"}, set(), "EGRESS_DATA"),
+        ({"HELIX_LLM_PROVIDER": "openai"}, set(), "LLM_BASE_URL"),
+        ({"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": "http://llm.bank.internal:8000/v1"},
+         {"llm.bank.internal"}, "LLM_BASE_URL"),
+        ({"HELIX_OCR_PROVIDER": "http", "HELIX_OCR_HTTP_URL": "https://ocr.cloud.example/v1"}, set(), "OCR"),
+        ({"HELIX_DMS_SCAN_PROVIDER": "http", "HELIX_DMS_SCAN_HTTP_URL": "https://scan.cloud.example"}, set(), "SCAN"),
+        ({"HELIX_BUREAU_BASE_URL": "https://bureau.example.com"}, set(), "CONNECTORS"),
+        ({"HELIX_NOTIFY_TRANSPORT": "graph"}, set(), "NOTIFY"),
+        ({"HELIX_COEDIT_PROVIDER": "graph"}, set(), "COEDIT"),
+        ({"CAM_CONNECTOR_SEARCH_PROVIDER": "serpapi"}, set(), "MODULE_AICAM"),
+        ({"CAM_CONNECTOR_NEWS_URL": "https://news.vendor.example/feed"}, set(), "MODULE_AICAM"),
+        ({"CAM_RETRIEVAL_HTTPS_PROXY": "http://proxy.bank:3128"}, set(), "MODULE_AICAM"),
+        ({"CAM_LLM_PROVIDER": "openai"}, set(), "MODULE_AICAM"),
+        ({"AUTOSCORING_LLM": "anthropic"}, set(), "MODULE_AUTOSCORING"),
+        ({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4317"}, set(), "TELEMETRY_ENV"),
+        ({"MANAGEMENT_TRACING_ENABLED": "true"}, set(), "TELEMETRY_ENV"),
+        ({"SENTRY_DSN": "https://key@sentry.example/1"}, set(), "TELEMETRY_ENV"),
+    ]
+    for env, internal, cid in planted:
+        rep = AC.run(env, internal)
+        check(f"{cid} FAILs on {', '.join(f'{k}={v}' for k, v in env.items())}", status(rep, cid) == "FAIL",
+              str([(r["check"], r["status"]) for r in rep.rows if r["status"] != "PASS"]))
+    rep = AC.run({"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": "http://llm.bank.internal:8000/v1",
+                  "HELIX_LLM_EGRESS_ALLOWED_HOSTS": "localhost,127.0.0.1,::1,llm.bank.internal",
+                  "CAM_LLM_PROVIDER": "openai", "CAM_GENAI_BASE_URL": "http://llm.bank.internal:8000/v1"},
+                 {"llm.bank.internal"})
+    check("a local model on a declared internal host that IS on the LLM allow-list passes (Helix and AI CAM)",
+          status(rep, "LLM_BASE_URL") == "PASS" and status(rep, "EGRESS_LLM") == "PASS" and status(rep, "MODULE_AICAM") == "PASS"
+          and not rep.failed(), str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
+    rc, out = cli(["HELIX_LLM_EGRESS_ALLOWED_HOSTS=localhost,api.vendor.example", "AUTOSCORING_LLM=anthropic"])
+    check("the CLI exits 1 and counts the failures", rc == 1 and out.get("failed") == 2, json.dumps(out)[:300])
+    rc, out = cli(["HELIX_LLM_PROVIDER=recorded"])
+    check("the test-only recorded lane is a WARN, never a PASS and never a hard failure",
+          rc == 0 and any(c["check"] == "LLM_BASE_URL" and c["status"] == "WARN" for c in out.get("checks") or []), json.dumps(out)[:300])
+
+    print("\n-- 3. the AI-BOM --")
+    bom = ai_bom.build()
+    text = json.dumps(bom)
+    keys = {c["key"] for c in bom["capabilities"]}
+    check("every governed capability is listed, E3's doc-translation and document-qa among them",
+          {"doc-intel", "policy-answer", "doc-translation", "document-qa"} <= keys and len(keys) >= 20, str(sorted(keys)))
+    check("...with the human gate that decides its output (doc-translation -> DocumentTranslation)",
+          any(c["key"] == "doc-translation" and c.get("humanGate") == "DocumentTranslation" for c in bom["capabilities"]), "")
+    ids_in_cassettes = set()
+    for d, _, files in os.walk(os.path.join(ROOT, "cassettes")):
+        for f in files:
+            if f.endswith(".json"):
+                src = (json.load(open(os.path.join(d, f), encoding="utf-8")).get("source") or {})
+                if src.get("model"):
+                    ids_in_cassettes.add(src["model"])
+    check("models are listed by LABEL only: no cassette header's model identifier appears in the AI-BOM",
+          ids_in_cassettes and not any(m in text for m in ids_in_cassettes) and all("label" in m for m in bom["models"]),
+          str(ids_in_cassettes))
+    norm = open(os.path.join(ROOT, "helix-common/src/main/java/com/helix/common/llm/PromptNormaliser.java")).read()
+    ver = re.search(r'VERSION\s*=\s*"([^"]+)"', norm).group(1)
+    check("the prompt-normaliser version is the one the code declares", bom["prompts"]["normaliserVersion"] == ver,
+          f"{bom['prompts']['normaliserVersion']} vs {ver}")
+    sites = {s["file"]: s for s in bom["prompts"]["sites"]}
+    check("every prompt site exists, carries a sha256 and the capabilities it names (the E3 sites included)",
+          all(os.path.exists(os.path.join(ROOT, f)) and len(s["sha256"]) == 64 for f, s in sites.items())
+          and "doc-translation" in (sites.get("origination-service/src/main/java/com/helix/origination/service/CrossLingualService.java") or {}).get("capabilities", [])
+          and "document-qa" in (sites.get("decision-service/src/main/java/com/helix/decision/service/DealDocumentQaService.java") or {}).get("capabilities", []),
+          str(list(sites)[:4]))
+    check("each committed cassette set's provenance (origin, provider kind, normaliser, note) is recorded",
+          bom["cassettes"] and all(c.get("origin") and c.get("normaliser") == ver and c.get("note") for c in bom["cassettes"]),
+          json.dumps(bom["cassettes"][:1])[:300])
+    check("the no-learning statement is part of the AI-BOM", "No autonomous learning" in bom.get("learning", ""), "")
+
+    print("\n-- 4. the frontend SBOM --")
+    fe = build_sbom.frontend_bom()
+    lock = json.load(open(os.path.join(ROOT, "frontend", "package-lock.json")))
+    versioned = [p for k, p in (lock.get("packages") or {}).items() if k and p.get("version")]
+    check("CycloneDX 1.5 from package-lock.json: one component per versioned package, each with a purl",
+          fe["bomFormat"] == "CycloneDX" and fe["specVersion"] == "1.5" and len(fe["components"]) == len(versioned)
+          and all(c["purl"].startswith("pkg:npm/") for c in fe["components"]), f"{len(fe['components'])} vs {len(versioned)}")
+    check("...react is in it as a required (runtime) dependency", any(c["name"] == "react" and c["scope"] == "required"
+          for c in fe["components"]), "")
+
+    print("\n-- 5. the Maven SBOM plugin and the committed BOMs --")
+    pom = open(os.path.join(ROOT, "pom.xml")).read()
+    pm = re.search(r"<pluginManagement>(.*?)</pluginManagement>", pom, re.S)
+    outside = re.sub(r"<pluginManagement>.*?</pluginManagement>", "", pom, flags=re.S)
+    check("the root pom manages the CycloneDX plugin and never binds it to a phase",
+          pm and "cyclonedx-maven-plugin" in pm.group(1) and "cyclonedx-maven-plugin" not in outside, "")
+    for f, kind in (("sbom/helix-maven.cdx.json", "CycloneDX"), ("sbom/helix-frontend.cdx.json", "CycloneDX"),
+                    ("sbom/helix-ai-bom.json", "Helix-AI-BOM")):
+        p = os.path.join(ROOT, f)
+        ok = os.path.exists(p)
+        doc = json.load(open(p)) if ok else {}
+        check(f"{f} is committed and parses ({kind})", ok and doc.get("bomFormat") == kind, str(doc.get("bomFormat")))
+    mv = json.load(open(os.path.join(ROOT, "sbom/helix-maven.cdx.json"))) if os.path.exists(os.path.join(ROOT, "sbom/helix-maven.cdx.json")) else {}
+    check("...the reactor SBOM lists the framework and library components (spring-boot, pdfbox, helix-common)",
+          {"spring-boot", "pdfbox"} <= {c.get("name") for c in mv.get("components") or []}, str(len(mv.get("components") or [])))
+
+    print("\n-- 6. the deployment guide --")
+    doc = open(os.path.join(ROOT, "docs/DEPLOYMENT-AIR-GAPPED.md")).read() if os.path.exists(
+        os.path.join(ROOT, "docs/DEPLOYMENT-AIR-GAPPED.md")) else ""
+    for needle in ("No outbound calls by default", "local open-weight model behind the one LLM boundary", "GPU sizing",
+                   "assumptions", "Offline build", "docker save", "SBOM and AI-BOM", "Startup self-check",
+                   "HELIX_LLM_EGRESS_ALLOWED_HOSTS"):
+        check(f"docs/DEPLOYMENT-AIR-GAPPED.md states '{needle}'", needle in doc, "")
+
+    print(f"\n== e2e_airgap_check: {PASS} passed, {FAIL} failed ==")
+    sys.exit(1 if FAIL else 0)
+
+
+if __name__ == "__main__":
+    main()

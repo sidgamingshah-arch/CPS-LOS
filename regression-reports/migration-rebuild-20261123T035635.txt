@@ -1,0 +1,52 @@
+== 0. Build a database at V1 ONLY, with no Flyway history (an adopted deployment) ==
+  PASS  the scratch database has the V1 schema and NO Flyway history (baseline-on-migrate path)
+  PASS  collaterals.application_id starts NOT NULL, as V1 declares it
+
+== 1. Fill it with rows BEFORE V2 ever runs — that is the whole point ==
+  NOTE  seeded 4 collateral row(s) and 2 revaluation row(s) at V1
+  PASS  the tables to be rebuilt are POPULATED (an empty rebuild proves nothing)
+
+== 2. Boot the real service against it — Flyway baselines V1 and applies the real V2 ==
+  PASS  the service STARTS with the rebuild applied over live rows
+  PASS  V1 was adopted as a BASELINE (not re-executed over the existing schema)
+  PASS  V2 applied and succeeded
+  PASS  no migration failed
+
+== 3. Every pre-existing row survived the drop-and-rename, byte-identical ==
+  PASS  collaterals: row count unchanged
+  PASS  collaterals: every V1 column of every row is byte-identical, ids included
+  PASS  collateral_revaluations: row count unchanged
+  PASS  collateral_revaluations: every V1 column of every row is byte-identical, ids included
+  PASS  the quoted `trigger` column kept its name and its values (a SQLite keyword survived)
+
+== 4. The NOT NULL really was relaxed, and the new shape is what the entity expects ==
+  PASS  collaterals.application_id is now NULLABLE
+  PASS  collateral_revaluations.application_reference is now NULLABLE
+  PASS  collaterals.counterparty_ref was added and is nullable (safe on a populated table)
+  PASS  collaterals.counterparty_name was added and is nullable (safe on a populated table)
+  PASS  collaterals.jurisdiction was added and is nullable (safe on a populated table)
+  PASS  collaterals.currency was added and is nullable (safe on a populated table)
+  PASS  collaterals.insurance_policy_ref was added and is nullable (safe on a populated table)
+  PASS  collaterals.climate_physical_band was added and is nullable (safe on a populated table)
+  PASS  collaterals.climate_confirmed_by was added and is nullable (safe on a populated table)
+
+== 5. The backfill is DERIVED, never invented ==
+  PASS  a deal-scoped row inherited its obligor from the owning application
+  PASS  a row whose application cannot be resolved is left NULL, not guessed
+
+== 6. Indexes are back and the new tables exist ==
+  PASS  index idx_collateral_app exists after the rebuild (DROP TABLE took the originals with it)
+  PASS  index idx_collateral_facility exists after the rebuild (DROP TABLE took the originals with it)
+  PASS  index idx_collateral_cp exists after the rebuild (DROP TABLE took the originals with it)
+  PASS  index idx_reval_collateral exists after the rebuild (DROP TABLE took the originals with it)
+  PASS  new table collateral_allocations created
+  PASS  new table collateral_cash_margins created
+  PASS  new table collateral_monitoring_items created
+  PASS  the temporary rebuild tables were renamed away, not left behind
+
+== 7. The relaxed column WORKS through the live API, and the id sequence continues ==
+  PASS  an obligor-level holding (application_id NULL) inserts through the live API — the relaxed NOT NULL is real, not merely declared
+  PASS  the id sequence CONTINUED from the copied high-water mark rather than restarting (a restart would collide with a surviving row)
+  PASS  creating it did not disturb any pre-existing row
+
+== rebuild migration safety: 34 passed, 0 failed ==

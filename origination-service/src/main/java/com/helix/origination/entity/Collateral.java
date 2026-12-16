@@ -136,6 +136,47 @@ public class Collateral {
 
     private LocalDate insuranceExpiry;
 
+    // ---------------------------------------------------------------- charge registry
+    // Everything in this block is written by a NAMED HUMAN, never by the COLLATERAL_REGISTRY feed.
+    // The registry's answer lands on its own advisory CollateralChargeSearch row; a registry-
+    // reported prior charge must not silently re-rank the bank's security, so the re-ranking is
+    // recorded here only when a human has ruled on the finding.
+
+    /**
+     * Registry-side identifier for this asset (title/survey number, vehicle registration, charge
+     * folio). Bound by a named human — the registry cannot be searched for an asset the bank has
+     * not identified, and guessing an identifier would produce a search of the wrong asset. NULL
+     * means this holding has never been bound, so it is reported UNSEARCHED (and named) by
+     * {@code chargePosture} rather than quietly excluded from the coverage count.
+     */
+    @Column(length = 120)
+    private String registryAssetId;
+
+    /**
+     * The bank's ruling on a registry-reported prior charge: {@code CONFIRMED} (the bank does rank
+     * behind someone) or {@code DISMISSED}. NULL means NO HUMAN HAS RULED — including after a
+     * registry search has reported one, which is the whole point: the feed surfaces, the human
+     * gates. It is never set by an ingest.
+     *
+     * <p>A SINGLE slot over many findings, so it is not the record of every ruling — each search
+     * row's own {@code reviewStatus} is, and the posture counts from those. A CONFIRMED value here is
+     * replaced only by a ruling that explicitly supersedes it; a later dismissal of another finding
+     * leaves it standing (see {@code CollateralRegistryService#reviewFinding}).
+     */
+    @Column(length = 20)
+    private String priorChargeStatus;
+
+    /** The bank's own charge ranking as the ruling human recorded it (1 = first charge). */
+    private Integer chargeRanking;
+
+    /** The {@code CollateralChargeSearch} the ruling was made against — the evidence trail. */
+    private Long priorChargeSearchId;
+
+    @Column(length = 120)
+    private String priorChargeConfirmedBy;
+
+    private Instant priorChargeConfirmedAt;
+
     // ---------------------------------------------------------------- climate risk (advisory)
     // Physical / transition risk bands for the asset. NON-AUTHORITATIVE until a second named
     // human confirms them ({@link #climateConfirmedBy} set) — the band values themselves come

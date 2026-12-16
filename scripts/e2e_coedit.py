@@ -74,6 +74,24 @@ MOCK = {
 
 
 class MockGraphHandler(BaseHTTPRequestHandler):
+    # HTTP/1.1, not the BaseHTTPRequestHandler default of HTTP/1.0 — this is the fix for a flake
+    # that failed this suite in three separate gate runs and passed on the re-runs in between.
+    #
+    # In HTTP/1.0 mode the server closes the socket after every response and advertises no
+    # keep-alive, while decision-service reaches it through Spring's RestClient, which POOLS
+    # connections and reuses them. So the token POST and the upload PUT would succeed on fresh
+    # sockets and the THIRD call — /workbook/createSession — would be handed a pooled socket the
+    # server had already closed, surfacing as "I/O error on POST" or "HTTP/1.1 header parser
+    # received no bytes" and a null workbookSessionId. Intermittent, because it depends entirely on
+    # whether the pool happened to reuse.
+    #
+    # Safe to switch because _send() already writes an accurate Content-Length on every response,
+    # which is exactly the precondition HTTP/1.1 keep-alive needs to find the end of a body.
+    #
+    # Worth fixing rather than re-running: a flaky suite in a 141-suite gate turns "Overall: FAIL"
+    # into noise, and noise is how a real failure gets waved through.
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, *args):
         pass  # quiet
 

@@ -1,0 +1,229 @@
+{
+ "note": "SYNTHETIC spread of record for the policy / claims probe: entered by the evaluator as a human spread and confirmed by the reviewer BEFORE anything is measured (the same figures as the Theme C suites' fixture). The derived-ratio labels in each case's expectedClaims were computed from these lines with the governed formula set and frozen.",
+ "periods": [
+  {
+   "label": "FY2024",
+   "gaap": "IND_AS",
+   "currency": "INR",
+   "lines": {
+    "REVENUE": {
+     "value": 5000000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "COGS": {
+     "value": 3200000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "OPERATING_EXPENSES": {
+     "value": 900000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "DEPRECIATION": {
+     "value": 200000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "INTEREST_EXPENSE": {
+     "value": 150000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "TAX": {
+     "value": 120000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "TOTAL_ASSETS": {
+     "value": 6000000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "CURRENT_ASSETS": {
+     "value": 2500000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "CASH": {
+     "value": 600000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "CURRENT_LIABILITIES": {
+     "value": 1500000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "SHORT_TERM_DEBT": {
+     "value": 500000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "LONG_TERM_DEBT": {
+     "value": 1200000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "CURRENT_PORTION_LTD": {
+     "value": 200000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "NET_WORTH": {
+     "value": 2800000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "CFO": {
+     "value": 700000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    }
+   }
+  },
+  {
+   "label": "FY2023",
+   "gaap": "IND_AS",
+   "currency": "INR",
+   "lines": {
+    "REVENUE": {
+     "value": 4500000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "COGS": {
+     "value": 2950000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "OPERATING_EXPENSES": {
+     "value": 850000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "DEPRECIATION": {
+     "value": 180000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "INTEREST_EXPENSE": {
+     "value": 160000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "TAX": {
+     "value": 100000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "TOTAL_ASSETS": {
+     "value": 5600000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "CURRENT_ASSETS": {
+     "value": 2300000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "CASH": {
+     "value": 500000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "CURRENT_LIABILITIES": {
+     "value": 1450000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "SHORT_TERM_DEBT": {
+     "value": 550000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "LONG_TERM_DEBT": {
+     "value": 1250000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "CURRENT_PORTION_LTD": {
+     "value": 200000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "NET_WORTH": {
+     "value": 2500000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    },
+    "CFO": {
+     "value": 600000000,
+     "sourceDocument": "synthetic_audited_financials.pdf",
+     "sourcePage": "P12",
+     "coordinates": "tbl1",
+     "confidence": 0.97
+    }
+   }
+  }
+ ]
+}

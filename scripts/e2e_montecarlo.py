@@ -87,7 +87,7 @@ st, _ = call("POST", f"/origination/api/applications/{ref}/spread", {"periods": 
         "LONG_TERM_DEBT": line(1.2e9), "CURRENT_PORTION_LTD": line(0.2e9),
         "NET_WORTH": line(2.8e9), "CFO": line(0.7e9)}}]}, actor="analyst.user")
 must(st, _, "spread")
-call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
 call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
 
@@ -131,7 +131,7 @@ check("re-run reproduces the same DSCR P50 (deterministic seed)", mc2["dscrP50"]
       f'{mc.get("dscrP50")} vs {mc2.get("dscrP50")}')
 check("re-run reproduces the same seed", mc2["seed"] == mc["seed"], "")
 
-print("== 5. Advisory invariant + AI audit stamp ==")
+print("== 5. Advisory invariant + deterministic audit stamp ==")
 st, after = call("GET", f"/risk/api/risk/{ref}")
 grade_after = must(st, after, "risk summary after")["rating"]["finalGrade"]
 check("authoritative grade UNCHANGED by the Monte-Carlo simulation", grade_after == grade_before,
@@ -141,8 +141,21 @@ check("simulation reports the authoritative grade read-only", mc.get("authoritat
 st, aud = call("GET", f"/risk/api/audit/subject?type=Application&id={ref}")
 aud = aud or []
 mcev = [e for e in aud if e.get("eventType") == "MONTE_CARLO_SIMULATED"]
-check("Monte-Carlo run stamped as an AI audit event", len(mcev) >= 1 and mcev[0].get("actorType") == "AI",
+# A seeded Monte-Carlo is a DETERMINISTIC computation — the same deal reproduces the
+# same bands (asserted above) and no model is called anywhere in the method. It used to
+# be stamped audit.ai, which recorded actorType=AI for arithmetic: a false attribution
+# that manufactures evidence of a model decision that never happened. Fails if the stamp
+# reverts to audit.ai, or if the simulation stops auditing itself at all.
+check("Monte-Carlo run present on the trail", len(mcev) >= 1,
       str([(e.get("eventType"), e.get("actorType")) for e in aud[:4]]))
+check("Monte-Carlo run stamped as a DETERMINISTIC engine event, never AI",
+      len(mcev) >= 1 and all(e.get("actorType") == "SYSTEM" for e in mcev)
+      and not any(e.get("actorType") == "AI" for e in mcev),
+      str([(e.get("actor"), e.get("actorType")) for e in mcev]))
+check("the event still names the engine that ran, and records that no model was called",
+      len(mcev) >= 1 and (mcev[0].get("detail") or {}).get("engine") == "monte-carlo-projection"
+      and (mcev[0].get("detail") or {}).get("modelCall") is False,
+      str(mcev[0].get("detail") if mcev else None))
 
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

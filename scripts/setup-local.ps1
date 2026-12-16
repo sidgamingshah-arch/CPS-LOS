@@ -3,20 +3,25 @@
 #  Double-click  start-helix.cmd  in the repo root, or run:
 #     powershell -ExecutionPolicy Bypass -File scripts\setup-local.ps1
 #
-#  Flags:  -Rebuild  force a fresh Maven build even if jars exist
-#          -Seed     also load demo obligors (needs Python 3)
+#  Flags:  -Rebuild    force a fresh Maven build even if jars exist
+#          -Seed       also load demo obligors (needs Python 3)
+#          -NoModules  skip the built-in Python modules (FinExtract, AI CAM, Auto-scoring)
 #          -NoBrowser / -NoFrontend  skip those steps
 #
-#  What it does: preflight JDK(21+)+Node -> build jars (matches your JDK major) ->
-#  npm install -> start all 10 services (health-gated) -> start the Vite UI in its
-#  own window -> open the browser. Leaves one window open; press Enter there to stop
-#  everything. Handles paths with spaces (OneDrive) and corporate execution policy.
+#  What it does: if Helix is already running, just opens it. Otherwise: preflight
+#  JDK(21+)+Node -> build jars (matches your JDK major) -> npm install -> start all 10
+#  services (health-gated) -> start the built-in modules if Python 3.11+ is installed ->
+#  start the Vite UI in its own window -> open the browser. Leaves one window open; press
+#  Enter there (or run stop-helix.cmd) to stop everything. Handles paths with spaces
+#  (OneDrive) and corporate execution policy. create-shortcuts.cmd puts Start / Stop
+#  buttons for this on the Desktop and in the Start menu.
 # =====================================================================================
 param(
   [switch]$Rebuild,
   [switch]$Seed,
   [switch]$NoBrowser,
-  [switch]$NoFrontend
+  [switch]$NoFrontend,
+  [switch]$NoModules
 )
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot\..").Path
@@ -27,6 +32,18 @@ function Ok($m)   { Write-Host "  [OK] $m" -ForegroundColor Green }
 function Die($m)  { Write-Host "`n  [X] $m`n" -ForegroundColor Red; Read-Host "Press Enter to close"; exit 1 }
 
 Say "`n=== Helix local setup ===`n"
+if ($NoModules) { $env:HELIX_SKIP_MODULES = "1" }
+
+# ---- 0. Already running? One click then just opens it, never a second copy ---------------
+function Test-Up($url) { try { Invoke-WebRequest -UseBasicParsing $url -TimeoutSec 2 | Out-Null; return $true } catch { return $false } }
+$backendUp = Test-Up "http://localhost:8080/actuator/health"
+if ($backendUp -and ($NoFrontend -or (Test-Up "http://localhost:5173"))) {
+  Ok "Helix is already running"
+  if (-not $NoBrowser -and -not $NoFrontend) { Start-Process "http://localhost:5173" }
+  Write-Host "  (to stop it, use stop-helix.cmd or the Stop Helix shortcut)"
+  Start-Sleep -Seconds 4
+  exit 0
+}
 
 # ---- 1. Preflight: Java 21+ -----------------------------------------------------------
 $javaCmd = Get-Command java -ErrorAction SilentlyContinue
@@ -51,6 +68,12 @@ if (-not $NoFrontend -and -not $node) {
   Die "Node.js not found on PATH. Install Node 20 LTS (e.g. 'winget install OpenJS.NodeJS.LTS'), reopen the terminal, and retry. Or re-run with -NoFrontend to start only the backend."
 }
 if ($node) { Ok "Node $((& node -v))" }
+
+# ---- 2b. Python (optional: the built-in modules) --------------------------------------
+if (-not $NoModules -and -not (Get-Command py -ErrorAction SilentlyContinue) -and -not (Get-Command python -ErrorAction SilentlyContinue)) {
+  Write-Host "  (Python 3.11+ not found: FinExtract, AI CAM and Auto-scoring will use their offline fallbacks." -ForegroundColor Yellow
+  Write-Host "   Install it with 'winget install Python.Python.3.12' to run them.)" -ForegroundColor Yellow
+}
 
 # ---- 3. Build the service jars --------------------------------------------------------
 $services = "config","counterparty","origination","risk","decision","portfolio","copilot","limit","workflow","gateway"
@@ -80,8 +103,12 @@ if (-not $NoFrontend -and -not (Test-Path "$fe\node_modules")) {
 }
 
 # ---- 5. Start the backend (health-gated) ----------------------------------------------
-Say "`nStarting backend services..."
-& "$root\scripts\run-all.ps1"
+if ($backendUp) {
+  Ok "Backend already running"
+} else {
+  Say "`nStarting backend services..."
+  & "$root\scripts\run-all.ps1"
+}
 
 # ---- 6. Optional demo data ------------------------------------------------------------
 if ($Seed) {
@@ -96,6 +123,7 @@ $feProc = $null
 if (-not $NoFrontend) {
   Say "Starting the UI (Vite) in a new window..."
   $feProc = Start-Process -FilePath "cmd.exe" -ArgumentList "/k","npm run dev" -WorkingDirectory $fe -PassThru
+  $feProc.Id | Set-Content "$env:TEMP\helix-ui.pid"   # stop-all.ps1 closes this window's whole tree
   # wait until Vite answers before opening the browser
   for ($i = 0; $i -lt 40; $i++) {
     try { Invoke-WebRequest -UseBasicParsing "http://localhost:5173" -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep -Seconds 1 }
@@ -109,11 +137,11 @@ Write-Host "  Helix is running." -ForegroundColor Green
 Write-Host "    UI       : http://localhost:5173"
 Write-Host "    Gateway  : http://localhost:8080"
 Write-Host "    Login    : demo.user  /  Helix@2026"
-Write-Host "    Logs     : $env:TEMP\helix-*.log"
+Write-Host "    Logs     : $env:TEMP\helix-*.log, $env:TEMP\cps-*.log"
+Write-Host "    Stop     : press Enter here, or run stop-helix.cmd"
 Write-Host "============================================================`n" -ForegroundColor Green
 
 Read-Host "Press Enter to STOP Helix (backend + UI)"
 Say "Stopping..."
-if ($feProc) { Stop-Process -Id $feProc.Id -Force -ErrorAction SilentlyContinue }
 & "$root\scripts\stop-all.ps1"
 Ok "Stopped."

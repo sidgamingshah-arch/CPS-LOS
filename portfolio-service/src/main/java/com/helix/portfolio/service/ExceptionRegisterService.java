@@ -2,6 +2,7 @@ package com.helix.portfolio.service;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.portfolio.client.PortfolioUpstreamClient;
 import com.helix.portfolio.dto.ExceptionDtos.ExceptionItem;
 import com.helix.portfolio.dto.ExceptionDtos.RollupResult;
@@ -100,7 +101,7 @@ public class ExceptionRegisterService {
                         null, str(r, "currentDueDate"), severity, status));
             }
         } catch (Exception e) {
-            warnings.add("covenant-tracking source unavailable: " + e.getMessage());
+            warnings.add(unreadable("Covenant tracking", e));
         }
     }
 
@@ -119,7 +120,7 @@ public class ExceptionRegisterService {
                         orDash(str(r, "description")), str(r, "owner"), str(r, "dueDate"), severity, status));
             }
         } catch (Exception e) {
-            warnings.add("MER source unavailable: " + e.getMessage());
+            warnings.add(unreadable("MER register", e));
         }
     }
 
@@ -137,7 +138,7 @@ public class ExceptionRegisterService {
                         str(r, "createdBy"), null, severity, status));
             }
         } catch (Exception e) {
-            warnings.add("CAD source unavailable: " + e.getMessage());
+            warnings.add(unreadable("CAD cases", e));
         }
     }
 
@@ -162,7 +163,7 @@ public class ExceptionRegisterService {
                         null, str(r, "expiryDate"), severity, str(r, "status")));
             }
         } catch (Exception e) {
-            warnings.add("limit source unavailable: " + e.getMessage());
+            warnings.add(unreadable("Limits", e));
         }
     }
 
@@ -175,8 +176,19 @@ public class ExceptionRegisterService {
                         orDash(s.getRationale()), null, null, orDash(s.getSeverity()), s.getStatus()));
             }
         } catch (Exception e) {
-            warnings.add("EWS source unavailable: " + e.getMessage());
+            warnings.add(unreadable("Early-warning signals", e));
         }
+    }
+
+    /**
+     * A source that could not be read, as a sentence: {@code "Covenant tracking (decision-service) could not
+     * be read: 400 Bad Request"} — the upstream's status and own message, never its body or a stack type.
+     */
+    static String unreadable(String source, Exception e) {
+        if (e instanceof PortfolioUpstreamClient.UpstreamUnavailable u) {
+            return source + " (" + u.service() + ") could not be read: " + u.reason();
+        }
+        return source + " could not be read: " + UpstreamErrors.reason(e);
     }
 
     // ---------------------------------------------------------------- ticklers (human-owned)

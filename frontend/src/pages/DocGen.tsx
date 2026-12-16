@@ -1,22 +1,29 @@
 /**
- * DocGen — Template-driven Document Generation with Clause Surgery
+ * Document Generation — template-driven documents with clause surgery and a human confirm-lock.
  *
- * Generates formal credit documents (sanction letters, term sheets, facility
- * agreements) from versioned templates held in decision-service. Each document
- * starts as a DRAFT with AI-assembled clauses; the credit officer can add
- * standard T&C clauses from the clause library, remove or inline-edit individual
- * clauses, and preview the full rendered HTML before committing. Nothing becomes
- * binding until a named human hits "Confirm" — that event is recorded in the
- * audit trail with the actor's identity (X-Actor header). Withdrawn documents
- * move to WITHDRAWN and cannot be edited. All AI-produced content carries an
- * explicit advisory label so users understand that the generation step is
- * advisory; the confirm gate is the human accountability checkpoint (PRD §11).
+ * Generates formal credit documents (sanction letters, term sheets, facility agreements) from
+ * versioned DOC_TEMPLATE_MASTER templates held in decision-service. Each document starts as a
+ * DRAFT whose clauses are rendered deterministically from the template; the credit officer can add
+ * T&C clauses from the library, remove or edit clauses, and preview the rendered document. Nothing
+ * becomes binding until a named human — not the generator — confirms it, which locks it.
+ *
+ * ATTRIBUTION: generation calls NO model, ever, under ANY configuration — DocGenService.generate
+ * renders every clause body from the template payload with deterministic variable substitution.
+ * The service's only model call is llmPolishClause, reached solely from addClause for a CUSTOM
+ * clause, and only when a provider is configured and answers; the per-clause `source` field then
+ * carries "· llm-polished" exactly on the clauses a model touched. So the AI claim belongs on an
+ * individual clause, never on the document.
  */
 
-import { useState } from "react";
-import { origination, docs, printing } from "../api";
+import { useEffect, useState } from "react";
+import { docs, fmt, printing } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, Field, GovFlow, RichText, Select, useAsync } from "../ui";
+import { sameActor, sodReason } from "../authz";
+import {
+  AsyncState, Badge, Button, Card, DataTable, DeterministicBadge, DocumentFrame, EmptyState, Field, GateButton, GovFlow,
+  HumanBadge, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, RichText, Select,
+  StatusChip, useAction, useAsync, useFocus, type AsyncResult,
+} from "../ui";
 
 /** Shape of a generated document as returned by docs.list / docs.generate */
 type GeneratedDocument = {
@@ -32,394 +39,313 @@ type GeneratedDocument = {
   status: "DRAFT" | "CONFIRMED" | "ISSUED" | "WITHDRAWN";
   advisory: string;
   generatedBy: string;
+  generatedAt?: string;
+  createdAt?: string;
   confirmedBy?: string;
   confirmedAt?: string;
+  // Set only once the document has actually been withdrawn — absent, never empty, on every other
+  // document, so a missing withdrawal is never rendered as a withdrawal by nobody.
+  withdrawnBy?: string;
+  withdrawnAt?: string;
+  withdrawReason?: string;
 };
 
-function statusBadgeKind(status: string): string {
-  if (status === "CONFIRMED" || status === "ISSUED") return "ok";
-  if (status === "WITHDRAWN") return "bad";
-  if (status === "DRAFT") return "ai";
-  return "info";
+const MIN_WITHDRAW_REASON = 10;
+
+/** The lane of one clause, read from its own `source` (contract §3.2: AI only when llm-polished). */
+function ClauseSource({ source, addedBy }: { source?: string; addedBy?: string }) {
+  const s = String(source ?? "template");
+  return (
+    <div className="row gap-6">
+      {s.includes("llm-polished")
+        // ui-contract: allow ai-badge-needs-reason — keyed on the clause's own server-set source ("llm-polished" only when a model polished it)
+        ? <ProvenanceBadge modelDrafted aiLabel="AI · POLISHED CLAUSE" />
+        : s.startsWith("TNC_MASTER")
+          ? <DeterministicBadge label="T&C LIBRARY" />
+          : s.startsWith("custom")
+            ? <Badge kind="info">CUSTOM TEXT</Badge>
+            : <DeterministicBadge label="TEMPLATE" />}
+      {s.includes("edited") && <Badge kind="info">EDITED</Badge>}
+      <span className="small muted">{s}{addedBy ? ` · added by ${addedBy}` : ""}</span>
+    </div>
+  );
 }
 
 export default function DocGen() {
-  const { actor, notify, ref: ctxRef } = useApp();
-
-  /* ── Deal selector ─────────────────────────────────────────── */
-  const apps = useAsync(() => origination.list(), []);
-  const [ref, setRef] = useState<string>(ctxRef ?? "");
-
-  /* ── Document list for selected deal ──────────────────────── */
-  const docList = useAsync<GeneratedDocument[]>(
-    () => (ref ? docs.list(ref) as Promise<GeneratedDocument[]> : Promise.resolve([])),
-    [ref],
-  );
-
-  /* ── Selected document (derived from list) ─────────────────── */
+  const ctx = useApp();
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const selectedDoc: GeneratedDocument | undefined =
-    (docList.data ?? []).find((d) => d.id === selectedId);
-
-  /* ── Template list ─────────────────────────────────────────── */
-  const templates = useAsync(() => docs.templates(), []);
-
-  /* ── T&C clause library ────────────────────────────────────── */
-  const tncClauses = useAsync(() => docs.tncClauses(), []);
-
-  /* ── Generate form state ───────────────────────────────────── */
-  const [genTemplate, setGenTemplate] = useState<string>("");
-  const [genBusy, setGenBusy] = useState(false);
-
-  const handleGenerate = async () => {
-    if (!ref || !genTemplate) { notify("Select a deal and a template first.", true); return; }
-    setGenBusy(true);
-    try {
-      const newDoc = await docs.generate(ref, { templateKey: genTemplate, variables: {} }, actor) as GeneratedDocument;
-      notify(`Document "${newDoc.title}" generated.`);
-      docList.reload();
-      setSelectedId(newDoc.id);
-    } catch (e: any) { notify(e.message, true); }
-    finally { setGenBusy(false); }
-  };
-
-  /* ── Add-clause form state ─────────────────────────────────── */
-  const [addClauseRef, setAddClauseRef] = useState<string>("");
-  const [addTncKey, setAddTncKey] = useState<string>("");
-  const [addTitle, setAddTitle] = useState<string>("");
-  const [addText, setAddText] = useState<string>("");
-  const [addPos, setAddPos] = useState<string>("");
-  const [addBusy, setAddBusy] = useState(false);
-
-  // The clause library is the primary selector — picking a library clause keys the
-  // new clause by its recordKey; the typed reference is only the custom-clause fallback.
-  const effectiveClauseRef = (addTncKey || addClauseRef).trim();
-
-  const handleAddClause = async () => {
-    if (!selectedDoc || !effectiveClauseRef) { notify("Pick a library clause or enter a clause reference.", true); return; }
-    setAddBusy(true);
-    try {
-      await docs.addClause(
-        selectedDoc.id,
-        {
-          clauseRef: effectiveClauseRef,
-          tncRecordKey: addTncKey || undefined,
-          customTitle: addTitle || undefined,
-          customText: addText || undefined,
-          position: addPos !== "" ? Number(addPos) : undefined,
-        },
-        actor,
-      );
-      notify("Clause added.");
-      setAddClauseRef(""); setAddTncKey(""); setAddTitle(""); setAddText(""); setAddPos("");
-      docList.reload();
-    } catch (e: any) { notify(e.message, true); }
-    finally { setAddBusy(false); }
-  };
-
-  /* ── Clause edit ───────────────────────────────────────────── */
-  const handleEditClause = async (clauseRef: string, currentText: string) => {
-    if (!selectedDoc) return;
-    const newText = window.prompt("Edit clause text:", currentText);
-    if (newText === null || newText === currentText) return;
-    try {
-      await docs.editClause(selectedDoc.id, clauseRef, { text: newText }, actor);
-      notify("Clause updated.");
-      docList.reload();
-    } catch (e: any) { notify(e.message, true); }
-  };
-
-  /* ── Clause remove ─────────────────────────────────────────── */
-  const handleRemoveClause = async (clauseRef: string) => {
-    if (!selectedDoc) return;
-    if (!window.confirm(`Remove clause "${clauseRef}"?`)) return;
-    try {
-      await docs.removeClause(selectedDoc.id, clauseRef, actor);
-      notify("Clause removed.");
-      docList.reload();
-    } catch (e: any) { notify(e.message, true); }
-  };
-
-  /* ── Confirm ───────────────────────────────────────────────── */
-  const handleConfirm = async () => {
-    if (!selectedDoc) return;
-    const comment = window.prompt("Confirm document — enter a comment (required):");
-    if (!comment) return;
-    try {
-      await docs.confirm(selectedDoc.id, { comment }, actor);
-      notify("Document confirmed.");
-      docList.reload();
-    } catch (e: any) { notify(e.message, true); }
-  };
-
-  /* ── Download PDF (print pipeline) ─────────────────────────── */
-  // Opens the backend print-optimised standalone HTML in a new window and lets the
-  // browser save it as a PDF. The rendering is a faithful copy of the authoritative
-  // document body — no clause or figure is recomputed.
-  const handleDownloadPdf = () => {
-    if (!selectedDoc) return;
-    printing.print(printing.documentHtml(selectedDoc.id, actor), notify);
-  };
-  // Word (.rtf) / Excel (SpreadsheetML) office output — the same authoritative body, no figure
-  // recomputed. Served as an attachment; the source document stays byte-identical.
-  const handleDownloadRtf = () => {
-    if (!selectedDoc) return;
-    printing.downloadDocument(selectedDoc.id, "rtf", actor, notify);
-  };
-  const handleDownloadExcel = () => {
-    if (!selectedDoc) return;
-    printing.downloadDocument(selectedDoc.id, "xlsx", actor, notify);
-  };
-
-  /* ── Withdraw ──────────────────────────────────────────────── */
-  const handleWithdraw = async () => {
-    if (!selectedDoc) return;
-    if (!window.confirm("Withdraw this document? This cannot be undone.")) return;
-    try {
-      await docs.withdraw(selectedDoc.id, actor);
-      notify("Document withdrawn.");
-      setSelectedId(null);
-      docList.reload();
-    } catch (e: any) { notify(e.message, true); }
-  };
-
-  const isDraft = selectedDoc?.status === "DRAFT";
-
+  const [focusMissing, setFocusMissing] = useState<string | null>(null);
+  // Focus doc:<id> (e.g. the Committee's sanction letter): a document of another deal moves the
+  // deal first, then is selected (critic 12).
+  useFocus("doc", (id) => {
+    setFocusMissing(null);
+    docs.get(Number(id)).then((d: any) => {
+      if (d?.applicationReference && d.applicationReference !== ctx.ref) ctx.setDeal(d.applicationReference);
+      setSelectedId(d.id);
+    }).catch(() => setFocusMissing(id));
+  });
   return (
     <div className="grid">
+      <PageHeader lanes={["ai", "human", "det"]} context="deal" />
+      {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
+      <RequireDeal>
+        {(ref) => <DocGenBody key={ref} dealRef={ref} selectedId={selectedId} setSelectedId={setSelectedId} />}
+      </RequireDeal>
+    </div>
+  );
+}
 
-      {/* ── Deal selector ── */}
-      <Card title="Document Generation" sub="Select a deal to manage its generated documents."
-        right={<GovFlow ai="AI DRAFTS" human="HUMAN CONFIRMS" note="confirmation locks the document" />}>
-        <Field label="Deal reference">
-          <Select value={ref} onChange={(v) => { setRef(v); setSelectedId(null); }} placeholder="— pick a deal —"
-            options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
-        </Field>
+function DocGenBody({ dealRef, selectedId, setSelectedId }: {
+  dealRef: string; selectedId: number | null; setSelectedId: (id: number | null) => void;
+}) {
+  const ctx = useApp();
+  const { run, busy, refusal, refusalKind } = useAction();
+  const docList = useAsync<GeneratedDocument[]>(() => docs.list(dealRef) as Promise<GeneratedDocument[]>, [dealRef]);
+  const templates = useAsync(() => docs.templates(), []);
+  const [genTemplate, setGenTemplate] = useState("");
+  const list = docList.data ?? [];
+  const selectedDoc = list.find((d) => d.id === selectedId);
+
+  const generate = () => run(
+    () => docs.generate(dealRef, { templateKey: genTemplate, variables: {} }, ctx.actor) as Promise<GeneratedDocument>,
+    { success: (d) => `Draft “${d.title}” generated`, reload: docList.reload, onDone: (d) => setSelectedId(d.id) },
+  );
+
+  return (
+    <>
+      <Card title="Generate a document" sub="Renders a DRAFT from the template; no model is called.">
+        <div className="form-grid">
+          <Field label="Template">
+            <Select value={genTemplate} onChange={setGenTemplate} placeholder="Select a template…"
+              options={(templates.data ?? []).map((t: any) => ({ code: String(t.recordKey), label: `${t.recordKey} (${t.format}) — ${(t.clauses ?? []).length} clauses` }))} />
+          </Field>
+        </div>
+        <Button onClick={generate} busy={busy} disabled={!genTemplate}>Generate draft</Button>
+        {templates.error && <Notice kind="err" title="Couldn't load templates">{templates.error}</Notice>}
+        <div className="mt-8">
+          <GovFlow lane="det" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS" note="generation calls no model; a different person confirms and the document locks" />
+        </div>
       </Card>
 
-      {!ref && (
-        <Card>
-          <EmptyState
-            glyph="◰"
-            title="Select a deal to draft documents"
-            sub="Pick an application above. Generation drafts from the template + clause library; nothing reaches the deal record until a named human confirms the draft."
-          />
-        </Card>
-      )}
-
-      {ref && (
-        <>
-          {/* ── Generate panel ── */}
-          <Card title="Generate document" sub="Pick a template and generate a new DRAFT.">
-            <div className="grid cols-2">
-              <Field label="Template">
-                <Select value={genTemplate} onChange={setGenTemplate} placeholder="— select template —"
-                  options={(templates.data ?? []).map((t: any) => ({ code: String(t.recordKey), label: `${t.recordKey} (${t.format}) — ${(t.clauses ?? []).length} clauses` }))} />
-              </Field>
-              <div style={{ display: "flex", alignItems: "flex-end" }}>
-                <Button onClick={handleGenerate} busy={genBusy} disabled={!genTemplate || !ref}>
-                  Generate
-                </Button>
-              </div>
-            </div>
-          </Card>
-
-          {/* ── Documents table ── */}
-          <Card
-            title="Documents"
-            sub={`${(docList.data ?? []).length} document(s) for ${ref}`}
-          >
-            {docList.loading && <div className="loading">Loading…</div>}
-            {!docList.loading && (docList.data ?? []).length === 0 && (
-              <EmptyState
-                glyph="◰"
-                title="No documents on this deal yet"
-                sub="Generate one above to begin. Drafts are AI-authored; a named human must confirm before the document is locked to the deal."
-              />
-            )}
-            {(docList.data ?? []).length > 0 && (
-              <table>
-                <thead>
-                  <tr>
-                    <th>Title</th>
-                    <th>Template</th>
-                    <th>Status</th>
-                    <th>Confirmed by</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(docList.data ?? []).map((d) => (
-                    <tr
-                      key={d.id}
-                      className="rowlink"
-                      onClick={() => setSelectedId(d.id === selectedId ? null : d.id)}
-                      style={d.id === selectedId ? { background: "var(--surface-raised, #f5f5f5)" } : undefined}
-                    >
-                      <td>{d.title}</td>
-                      <td><Badge kind="info">{d.templateKey}</Badge></td>
-                      <td><Badge kind={statusBadgeKind(d.status)}>{d.status}</Badge></td>
-                      <td className="muted">{d.confirmedBy ?? "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </Card>
-
-          {/* ── Document workspace ── */}
-          {selectedDoc && (
-            <>
-              {/* Header card */}
-              <Card
-                title={selectedDoc.title}
-                sub={`Generated by ${selectedDoc.generatedBy}${selectedDoc.confirmedBy ? ` · Confirmed by ${selectedDoc.confirmedBy}` : ""}`}
-                right={
-                  <div className="btnrow">
-                    <Badge kind="info">{selectedDoc.templateKey}</Badge>
-                    <Badge kind={statusBadgeKind(selectedDoc.status)}>{selectedDoc.status}</Badge>
-                    {isDraft && <Badge kind="ai">AI · advisory</Badge>}
-                  </div>
-                }
-              >
-                <div className="btnrow print-actions" style={{ marginTop: 8 }}>
-                  <Button kind="ghost" onClick={handleDownloadPdf}>Download PDF</Button>
-                  <Button kind="ghost" onClick={handleDownloadRtf}>Word (.rtf)</Button>
-                  <Button kind="ghost" onClick={handleDownloadExcel}>Excel</Button>
-                  {isDraft && <Button onClick={handleConfirm}>Confirm</Button>}
-                  {isDraft && <Button kind="danger" onClick={handleWithdraw}>Withdraw</Button>}
-                </div>
-              </Card>
-
-              {/* Two-column workspace */}
-              <div className="grid cols-2">
-
-                {/* Left — clauses */}
-                <div className="grid">
-                  <Card title="Clauses" sub="Ordered list of document clauses.">
-                    {selectedDoc.clauseOrder.length === 0 && (
-                      <div className="muted">No clauses in this document.</div>
-                    )}
-                    {selectedDoc.clauseOrder.length > 0 && (
-                      <table>
-                        <thead>
-                          <tr>
-                            <th className="num">#</th>
-                            <th>Title</th>
-                            <th>Source</th>
-                            {isDraft && <th>Actions</th>}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {selectedDoc.clauseOrder.map((cRef, idx) => {
-                            const cl = selectedDoc.clauses[cRef];
-                            if (!cl) return null;
-                            return (
-                              <tr key={cRef}>
-                                <td className="num">{idx + 1}</td>
-                                <td>
-                                  {cl.title}
-                                  {cl.editedBy && (
-                                    <small className="prov"> · edited by {cl.editedBy}</small>
-                                  )}
-                                </td>
-                                <td>
-                                  <small className="prov">{cl.source}{cl.addedBy ? ` · added by ${cl.addedBy}` : ""}</small>
-                                </td>
-                                {isDraft && (
-                                  <td>
-                                    <div className="btnrow">
-                                      <Button
-                                        kind="subtle"
-                                        onClick={() => handleEditClause(cRef, cl.text)}
-                                      >
-                                        Edit
-                                      </Button>
-                                      <Button
-                                        kind="danger"
-                                        onClick={() => handleRemoveClause(cRef)}
-                                      >
-                                        Remove
-                                      </Button>
-                                    </div>
-                                  </td>
-                                )}
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    )}
-                  </Card>
-
-                  {/* Add clause form — DRAFT only */}
-                  {isDraft && (
-                    <Card title="Add clause" sub="Pick a standard T&C clause from the library, or write a custom one.">
-                      {(tncClauses.data ?? []).length > 0 && (
-                        <Field label="T&C clause (library)" hint="Picking a library clause keys it automatically — no reference needed.">
-                          <Select value={addTncKey} onChange={setAddTncKey} placeholder="— custom clause —" autoSingle={false}
-                            options={(tncClauses.data ?? []).map((c: any) => ({ code: String(c.recordKey), label: `${c.recordKey}${c.appliesTo ? ` (${c.appliesTo})` : ""}` }))} />
-                        </Field>
-                      )}
-                      {!addTncKey && (
-                        <Field label="Clause reference" required>
-                          <input
-                            type="text"
-                            value={addClauseRef}
-                            onChange={(e) => setAddClauseRef(e.target.value)}
-                            placeholder="e.g. EVENTS_OF_DEFAULT"
-                          />
-                        </Field>
-                      )}
-                      <Field label="Custom title (optional)">
-                        <input
-                          type="text"
-                          value={addTitle}
-                          onChange={(e) => setAddTitle(e.target.value)}
-                          placeholder="Override clause title"
-                        />
-                      </Field>
-                      <Field label="Custom text (optional)" hint="Rich text — stored as markdown; no HTML is ever rendered.">
-                        <RichText
-                          value={addText}
-                          onChange={setAddText}
-                          rows={4}
-                          ariaLabel="Custom clause body text"
-                          placeholder="Override clause body text"
-                        />
-                      </Field>
-                      <Field label="Position (optional, 1-based)">
-                        <input
-                          type="number"
-                          value={addPos}
-                          onChange={(e) => setAddPos(e.target.value)}
-                          placeholder="Leave blank to append"
-                          min={1}
-                        />
-                      </Field>
-                      <Button onClick={handleAddClause} busy={addBusy} disabled={!effectiveClauseRef}>
-                        Add clause
-                      </Button>
-                    </Card>
-                  )}
-                </div>
-
-                {/* Right — HTML preview */}
-                <Card title="Document preview">
-                  {selectedDoc.html ? (
-                    <div
-                      className="helix-doc-preview"
-                      dangerouslySetInnerHTML={{ __html: selectedDoc.html }}
-                    />
-                  ) : (
-                    <div className="muted">No preview available.</div>
-                  )}
-                </Card>
-
-              </div>
-            </>
+      <Card title="Documents on this deal">
+        <AsyncState q={docList} what="documents" isEmpty={(d) => (d ?? []).length === 0}
+          empty={{ title: "No documents on this deal yet", sub: "Generate a draft above. A named human other than the generator confirms it before it locks." }}>
+          {(rows) => (
+            <DataTable<GeneratedDocument> id="docgen-docs" minimal={rows.length <= 12} rows={rows} rowKey={(d) => String(d.id)}
+              initialSort={{ key: "id", dir: "desc" }}
+              rowClassName={(d) => (d.id === selectedId ? "is-selected" : undefined)}
+              onRowClick={(d) => setSelectedId(d.id === selectedId ? null : d.id)}
+              columns={[
+                { key: "title", header: "Title" },
+                { key: "templateKey", header: "Template", render: (d) => <span className="ref">{d.templateKey}</span> },
+                { key: "status", header: "Status", render: (d) => <StatusChip status={d.status} /> },
+                { key: "generatedBy", header: "Generated by" },
+                { key: "confirmedBy", header: "Confirmed by", render: (d) => (d.confirmedBy ? <span className="row gap-6"><HumanBadge label="HUMAN CONFIRMS" />{d.confirmedBy}</span> : "—") },
+              ]} />
           )}
-        </>
+        </AsyncState>
+      </Card>
+
+      {selectedDoc && (
+        <DocumentWorkspace key={selectedDoc.id} doc={selectedDoc} reload={docList.reload} onWithdrawn={() => setSelectedId(null)} />
       )}
-    </div>
+      {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
+    </>
+  );
+}
+
+function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocument; reload: () => void; onWithdrawn: () => void }) {
+  const ctx = useApp();
+  const { run, busy, refusal, refusalKind } = useAction();
+  const tncClauses = useAsync(() => docs.tncClauses(), []);
+  const isDraft = doc.status === "DRAFT";
+  // Confirm-locked: a completed two-human sign-off stands behind the document.
+  const isLocked = doc.status === "CONFIRMED" || doc.status === "ISSUED";
+  const [editing, setEditing] = useState<{ ref: string; text: string } | null>(null);
+  useEffect(() => { if (!isDraft) setEditing(null); }, [isDraft]);
+
+  const confirmSod = sodReason(ctx.actor, { maker: doc.generatedBy, makerRole: "generator", rule: "GENERATOR ≠ CONFIRMER" });
+  const withdrawSod = isLocked
+    ? (sameActor(ctx.actor, doc.confirmedBy)
+      ? `You (${ctx.actor}) confirmed this document — a third person must withdraw it (SoD)`
+      : sameActor(ctx.actor, doc.generatedBy)
+        ? `You (${ctx.actor}) generated this document — a third person must withdraw it (SoD)`
+        : null)
+    : null;
+
+  const confirm = () => run((input) => docs.confirm(doc.id, { comment: String(input?.comment ?? "").trim() || undefined }, ctx.actor), {
+    confirm: {
+      title: `Confirm “${doc.title}”?`, confirmLabel: "Confirm and lock",
+      body: "Confirming locks the document: no clause can change afterwards, and only a third person can withdraw it.",
+      fields: [{ name: "comment", label: "Comment (optional)", kind: "textarea" }],
+    },
+    success: "Document confirmed — it is now locked", reload,
+  });
+  const withdraw = () => run((input) => docs.withdraw(doc.id, isLocked ? { reason: String(input?.reason ?? "").trim() } : undefined, ctx.actor), {
+    confirm: isLocked
+      ? {
+        title: "Withdraw a confirmed document", tone: "danger", confirmLabel: "Withdraw (unwinds sign-off)",
+        body: `This document was confirmed by ${doc.confirmedBy ?? "another person"}. Withdrawing unwinds that sign-off and is recorded.`,
+        fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true, min: MIN_WITHDRAW_REASON, hint: `At least ${MIN_WITHDRAW_REASON} characters.` }],
+      }
+      : { title: "Withdraw this draft?", tone: "danger", confirmLabel: "Withdraw draft", body: "A withdrawn draft cannot be edited or confirmed." },
+    success: "Document withdrawn", reload, onDone: () => onWithdrawn(),
+  });
+  const removeClause = (cRef: string, title: string) => run(() => docs.removeClause(doc.id, cRef, ctx.actor), {
+    confirm: { title: `Remove clause “${title}”?`, tone: "danger", confirmLabel: "Remove clause", body: "The clause leaves this draft; the template is unchanged." },
+    success: "Clause removed", reload,
+  });
+  const saveEdit = () => {
+    if (!editing) return;
+    run(() => docs.editClause(doc.id, editing.ref, { text: editing.text }, ctx.actor), {
+      success: "Clause updated", reload, onDone: () => setEditing(null),
+    });
+  };
+
+  const sub = `Generated by ${doc.generatedBy}`
+    + (doc.confirmedBy ? ` · confirmed by ${doc.confirmedBy}${doc.confirmedAt ? ` on ${fmt.dateTime(doc.confirmedAt)}` : ""}` : "")
+    + (doc.withdrawnBy ? ` · withdrawn by ${doc.withdrawnBy}${doc.withdrawReason ? ` (${doc.withdrawReason})` : ""}` : "");
+
+  return (
+    <>
+      <Card title={doc.title} sub={sub}
+        right={
+          <div className="row gap-6">
+            <DeterministicBadge label="TEMPLATE · DETERMINISTIC" />
+            <StatusChip status={doc.status} />
+            {isLocked && <HumanBadge label="HUMAN CONFIRMS" />}
+          </div>
+        }>
+        {isLocked && (
+          <Notice kind="ok" title="Confirm-locked">
+            {doc.confirmedBy} confirmed this document; its clauses can no longer change. Next:{" "}
+            <NavLink to="execution">Document Execution →</NavLink>
+          </Notice>
+        )}
+        <div className="btnrow print-actions mt-8">
+          <Button kind="ghost" size="sm" onClick={() => printing.print(printing.documentHtml(doc.id, ctx.actor), ctx.notify)}>Download PDF</Button>
+          <Button kind="ghost" size="sm" onClick={() => printing.downloadDocument(doc.id, "rtf", ctx.actor, ctx.notify)}>Word (.rtf)</Button>
+          <Button kind="ghost" size="sm" onClick={() => printing.downloadDocument(doc.id, "xlsx", ctx.actor, ctx.notify)}>Excel</Button>
+        </div>
+        <div className="btnrow mt-8">
+          {isDraft && (
+            <GateButton allowed={!confirmSod} reason={confirmSod} busy={busy} onClick={confirm}>Confirm…</GateButton>
+          )}
+          {/* A document confirmed in error must have a route out — so the action stays available past
+              the lock, where the server requires a third named human and a recorded reason. */}
+          {(isDraft || isLocked) && (
+            <GateButton kind="danger" allowed={!withdrawSod} reason={withdrawSod} busy={busy} onClick={withdraw}>
+              {isLocked ? "Withdraw (unwinds sign-off)…" : "Withdraw…"}
+            </GateButton>
+          )}
+        </div>
+        <div className="row mt-8 small">
+          <span className="muted">Related:</span>
+          <NavLink to="execution">Document Execution</NavLink>
+          <NavLink to="docversions">Document Versions</NavLink>
+          <NavLink to="doccompare">Document Compare</NavLink>
+        </div>
+        {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
+      </Card>
+
+      <div className="grid cols-2">
+        <div className="stack">
+          <Card title="Clauses" sub={isDraft ? "Edit or remove clauses while the document is a DRAFT." : "The document is no longer a draft — clauses are read-only."}>
+            <DataTable<string> id="docgen-clauses" minimal rows={doc.clauseOrder.filter((r) => !!doc.clauses[r])}
+              rowKey={(r) => r} empty="No clauses in this document."
+              rowClassName={(r) => (editing?.ref === r ? "is-selected" : undefined)}
+              columns={[
+                { key: "n", header: "#", align: "right", sortable: false, render: (r) => doc.clauseOrder.indexOf(r) + 1 },
+                {
+                  key: "title", header: "Clause", value: (r) => doc.clauses[r].title, render: (r) => {
+                    const cl = doc.clauses[r];
+                    return (
+                      <div>
+                        <div>{cl.title}{cl.editedBy && <span className="small muted"> · edited by {cl.editedBy}</span>}</div>
+                        <ClauseSource source={cl.source} addedBy={cl.addedBy} />
+                      </div>
+                    );
+                  },
+                },
+                ...(isDraft ? [{
+                  key: "actions", header: "Actions", sortable: false, filterable: false, csv: false, render: (r: string) => (
+                    <div className="btnrow">
+                      <Button kind="subtle" size="sm" onClick={() => setEditing({ ref: r, text: doc.clauses[r].text })}>Edit</Button>
+                      <Button kind="danger" size="sm" busy={busy} onClick={() => removeClause(r, doc.clauses[r].title)}>Remove…</Button>
+                    </div>
+                  ),
+                }] : []),
+              ]} />
+            {editing && isDraft && (
+              <Panel title={`Editing “${doc.clauses[editing.ref]?.title ?? editing.ref}”`} className="mt-8">
+                <RichText value={editing.text} onChange={(t) => setEditing({ ...editing, text: t })} rows={6} ariaLabel="Clause text" />
+                <div className="btnrow mt-8">
+                  <Button size="sm" busy={busy} disabled={editing.text === doc.clauses[editing.ref]?.text} onClick={saveEdit}>Save clause</Button>
+                  <Button kind="ghost" size="sm" onClick={() => setEditing(null)}>Cancel</Button>
+                </div>
+              </Panel>
+            )}
+          </Card>
+          {isDraft && <AddClause doc={doc} tnc={tncClauses} reload={reload} />}
+        </div>
+
+        <Card title="Document preview" right={<DeterministicBadge label="RENDERED FROM TEMPLATE" />}>
+          {doc.html
+            ? <DocumentFrame html={doc.html} title={`Preview of ${doc.title}`} maxHeight={720} />
+            : <EmptyState glyph="◰" title="No preview" sub="The server returned no rendered body for this document." />}
+        </Card>
+      </div>
+    </>
+  );
+}
+
+function AddClause({ doc, tnc, reload }: { doc: GeneratedDocument; tnc: AsyncResult<any[]>; reload: () => void }) {
+  const ctx = useApp();
+  const { run, busy } = useAction();
+  const [clauseRef, setClauseRef] = useState("");
+  const [tncKey, setTncKey] = useState("");
+  const [title, setTitle] = useState("");
+  const [text, setText] = useState("");
+  const [pos, setPos] = useState("");
+  // The clause library is the primary selector — picking a library clause keys the new clause by
+  // its recordKey; the typed reference is only the custom-clause fallback.
+  const effectiveRef = (tncKey || clauseRef).trim();
+  const ready = !!effectiveRef && (!!tncKey || !!text.trim());
+  const add = () => run(() => docs.addClause(doc.id, {
+    clauseRef: effectiveRef, tncRecordKey: tncKey || undefined, customTitle: title.trim() || undefined,
+    customText: text.trim() || undefined, position: pos !== "" ? Number(pos) : undefined,
+  }, ctx.actor), {
+    success: "Clause added", reload,
+    onDone: () => { setClauseRef(""); setTncKey(""); setTitle(""); setText(""); setPos(""); },
+  });
+  return (
+    <Card title="Add a clause" sub="A standard clause from the T&C library, or a custom one you write.">
+      {tnc.error && <Notice kind="warn" title="T&C library unavailable">{tnc.error} — only a custom clause can be added.</Notice>}
+      <div className="form-grid">
+        {(tnc.data ?? []).length > 0 && (
+          <Field label="T&C clause (library)" hint="A library clause keys itself — no reference needed.">
+            <Select value={tncKey} onChange={setTncKey} placeholder="Custom clause" autoSingle={false}
+              options={(tnc.data ?? []).map((c: any) => ({ code: String(c.recordKey), label: `${c.recordKey}${c.appliesTo ? ` (${c.appliesTo})` : ""}` }))} />
+          </Field>
+        )}
+        {!tncKey && (
+          <Field label="Clause reference" required>
+            <input type="text" value={clauseRef} onChange={(e) => setClauseRef(e.target.value)} placeholder="e.g. EVENTS_OF_DEFAULT" />
+          </Field>
+        )}
+        <Field label="Title (optional)">
+          <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Override the clause title" />
+        </Field>
+        <Field label="Position (optional, 1-based)">
+          <input type="number" value={pos} onChange={(e) => setPos(e.target.value)} placeholder="Blank appends" min={1} />
+        </Field>
+      </div>
+      {!tncKey && (
+        <Field label="Clause text" required hint="Stored as markdown; no HTML is ever rendered. With a model provider configured the wording may be polished — the clause is then marked AI.">
+          <RichText value={text} onChange={setText} rows={4} ariaLabel="Custom clause text" placeholder="The clause text" />
+        </Field>
+      )}
+      <Button busy={busy} disabled={!ready} onClick={add}>Add clause</Button>
+    </Card>
   );
 }

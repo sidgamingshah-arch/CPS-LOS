@@ -1,0 +1,22 @@
+-- Every named human who EARLIER disposed of a machine recommendation in this slot and whose stamp a
+-- later write replaced: a JSON list of actors (JsonAttributeConverters.StringListConverter), read by
+-- AnswerSnapshot into the per-question SET of disposers ModelEngine.confirm bars from confirming.
+--
+-- WHY: adopted_by and disposed_by are ONE actor each, and two writes replaced them. A discard on a
+--   slot that a re-suggest had refilled overwrote disposed_by, so the first discarder dropped off
+--   the row: A discards Q, /model/suggest writes a fresh recommendation into the value-less row, B
+--   discards that one, A types the machine's own value as their answer and confirms alone (live on
+--   71fe839: 200 CONFIRMED, confirmedBy = A). A fresh recommendation written over a row clears
+--   adopted_by the same way. The stamp each of those writes retires now lands here first, so a
+--   stamp leaves the CURRENT column without leaving the bar.
+--
+-- SHAPE: ADD COLUMN only, NULLABLE, no DDL default, no backfill. NULL reads as the empty list, and
+--   an existing row loses nothing: its adopted_by / disposed_by are still read exactly as before,
+--   and the stamps an earlier overwrite already destroyed are not recoverable from the row (the
+--   audit trail's MODEL_RECOMMENDATION_ADOPTED / _DISCARDED events still name them). Inventing a
+--   prior disposer would be inventing the accountability this column exists to record.
+--
+-- VERSION: V109.16 — strictly above risk-service's highest (V109.15), and below V109.20 / V109.30,
+--   which docs/REVIEW-ASSESSMENT.md's migration ledger reserves for plan phases 3c and 3e. Both
+--   sort above this file, so either may still apply after it.
+ALTER TABLE model_answers ADD COLUMN prior_disposers varchar(1000);

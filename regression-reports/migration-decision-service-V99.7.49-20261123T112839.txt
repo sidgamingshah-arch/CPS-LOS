@@ -1,0 +1,113 @@
+== Migration over POPULATED rows: decision-service V99.7.49 ==
+  NOTE  started 2026-11-23T11:24:58Z; tree b65d8e0; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/dec401/migbase
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  decision-service.jar carries V99.7.49__lifecycle_outbox.sql byte-identical to the source tree
+  PASS  decision-service.jar carries exactly the source tree's 19 migration(s)
+  NOTE  V99.7.49 = V99.7.49__lifecycle_outbox.sql; predecessor V99.7.48; head V99.7.49; sha256 7f1c7ffeaf76e008; jar built 2026-11-23T11:22:43Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base decision.db: Flyway head V99.7.48, 18 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V99.7.49 touches: added={} updated={} created=['lifecycle_outbox'] indexes=['idx_lifecycle_outbox_ref', 'idx_lifecycle_outbox_due', 'idx_lifecycle_outbox_act']
+  NOTE  scratch /tmp/helix-mig-decision-service-99.7.49-19koadb8; private port 49489; every upstream (AICAM_SERVICE_URL, CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, LIMIT_SERVICE_URL, ORIGINATION_SERVICE_URL, RISK_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:44087 (dead)
+  NOTE  rows in the touched table(s) at the base: {}
+  FAIL  every table the migration touches is POPULATED in the copy  {}
+
+== V2. Phase 1 — the floor: spring.flyway.target=99.7.48, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V99.7.48
+  PASS  nothing above V99.7.48 is applied (V99.7.49 has NOT run)
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=99.7.49: exactly V99.7.49 applies over the rows ==
+  PASS  the service STARTS with V99.7.49 applied over live rows
+  PASS  exactly V99.7.49 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 50 table(s) before, 51 after; 4240 row(s) before, 4240 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  PASS  the new table lifecycle_outbox exists
+  PASS  the new index idx_lifecycle_outbox_ref exists
+  PASS  the new index idx_lifecycle_outbox_due exists
+  PASS  the new index idx_lifecycle_outbox_act exists
+
+== V5. Phase 3 — the FULL jar (head V99.7.49) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V99.7.49 applied)
+  PASS  the history reaches V99.7.49 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 49/49 entities
+  NOTE  no API profile for decision-service V99.7.49; the schema self-check is the entity-level read
+  NOTE  scratch kept for inspection: /tmp/helix-mig-decision-service-99.7.49-19koadb8
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/dec401/migbase
+
+== Migration over populated rows — decision-service V99.7.49: 21 passed, 1 failed ==
+
+
+======================================================================================================
+ADDENDUM - the one FAIL above is a harness limitation, not a migration defect.
+V99.7.49 is CREATE-only (a NEW table lifecycle_outbox + 3 indexes; no existing row of any table is touched).
+scripts/e2e_flyway_migration.py counts only ALTER / UPDATE tables as "touched", so "every table the migration
+touches is POPULATED" needs bool(touched) and fails on an empty touched set (origination's CREATE-only V106.6
+hit the same limitation). What a CREATE-only migration must prove over live rows is the rest of V4: no
+pre-existing row deleted, every untouched table unchanged (4240 rows before / after over 50 tables), no index
+lost, the new table and its indexes exist, the full jar boots and the schema self-check reads 49/49 entities.
+Below: the SAME run (same jar, same read-only base copy) with only that one check widened to
+(bool(touched) or bool(plan["created"])), from a temporary copy of the harness (not committed, deleted after);
+the proposed harness diff goes to its owner.
+Base: a sqlite3-backup COPY of the shared stack's data-r21/decision.db (Flyway head V99.7.48, 31 CAD cases,
+303 credit decisions); the shared data dir was never written. Every private JVM ran -Xmx384m -XX:+UseSerialGC.
+======================================================================================================
+== Migration over POPULATED rows: decision-service V99.7.49 ==
+  NOTE  started 2026-11-23T11:23:13Z; tree b65d8e0; base (read-only) = /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/dec401/migbase
+
+== V0. The jar under test carries THIS migration (no stale build) ==
+  PASS  decision-service.jar carries V99.7.49__lifecycle_outbox.sql byte-identical to the source tree
+  PASS  decision-service.jar carries exactly the source tree's 19 migration(s)
+  NOTE  V99.7.49 = V99.7.49__lifecycle_outbox.sql; predecessor V99.7.48; head V99.7.49; sha256 7f1c7ffeaf76e008; jar built 2026-11-23T11:22:43Z
+
+== V1. The base copy is POPULATED and PRE-migration ==
+  NOTE  base decision.db: Flyway head V99.7.48, 18 applied, 0 failed
+  PASS  no failed migration in the base history
+  NOTE  V99.7.49 touches: added={} updated={} created=['lifecycle_outbox'] indexes=['idx_lifecycle_outbox_ref', 'idx_lifecycle_outbox_due', 'idx_lifecycle_outbox_act']
+  NOTE  scratch /tmp/helix-mig-decision-service-99.7.49-jtzt93pt; private port 51665; every upstream (AICAM_SERVICE_URL, CONFIG_SERVICE_URL, COUNTERPARTY_SERVICE_URL, LIMIT_SERVICE_URL, ORIGINATION_SERVICE_URL, RISK_SERVICE_URL, WORKFLOW_SERVICE_URL) -> 127.0.0.1:46275 (dead)
+  NOTE  rows in the touched table(s) at the base: {}
+  PASS  every table the migration touches is POPULATED in the copy (a CREATE-only migration touches none)
+
+== V2. Phase 1 — the floor: spring.flyway.target=99.7.48, then a CONTROL restart ==
+  PASS  the private service boots with the schema held at V99.7.48
+  PASS  nothing above V99.7.48 is applied (V99.7.49 has NOT run)
+  PASS  the control restart (same target, no migration) boots
+  NOTE  the control restart wrote nothing — any change below is the migration's
+  PASS  a plain restart touches none of the migration's tables (so their diff is the migration's alone)
+
+== V3. Phase 2 — spring.flyway.target=99.7.49: exactly V99.7.49 applies over the rows ==
+  PASS  the service STARTS with V99.7.49 applied over live rows
+  PASS  exactly V99.7.49 was applied in phase 2, and it succeeded
+  PASS  no migration in the history failed
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows
+
+== V4. Evidence — rows before / after, column identity, the added columns ==
+  PASS  no pre-existing row was DELETED from any table
+  PASS  every table the migration does NOT touch is unchanged, except what a plain restart also writes
+  EVIDENCE  whole database: 50 table(s) before, 51 after; 4240 row(s) before, 4240 after (flyway_schema_history excluded)
+  PASS  no index was lost (an ADD COLUMN / UPDATE rebuilds nothing)
+  PASS  the new table lifecycle_outbox exists
+  PASS  the new index idx_lifecycle_outbox_ref exists
+  PASS  the new index idx_lifecycle_outbox_due exists
+  PASS  the new index idx_lifecycle_outbox_act exists
+
+== V5. Phase 3 — the FULL jar (head V99.7.49) over the same rows; the live API reads them ==
+  PASS  the full jar boots over the migrated copy (every migration to V99.7.49 applied)
+  PASS  the history reaches V99.7.49 with no failure
+  PASS  schema self-check at the head: every mapped entity reads over the migrated rows (ok = true)
+  NOTE  schema self-check: OK — 49/49 entities
+  NOTE  no API profile for decision-service V99.7.49; the schema self-check is the entity-level read
+  NOTE  base data dir never written: /tmp/claude-0/-home-user-CPS-LOS/18ce8685-3747-5b23-9bed-bb188096aefb/scratchpad/dec401/migbase
+
+== Migration over populated rows — decision-service V99.7.49: 22 passed, 0 failed ==

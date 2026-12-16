@@ -46,12 +46,40 @@ public enum ProtectedAction {
     /** Author/edit a report definition draft (the master goes through maker-checker before ACTIVE). */
     REPORT_DEFINE("report-define",
             Set.of("CREDIT_OPS", "PORTFOLIO_OPS", "RISK_OFFICER", "MASTER_MAKER")),
-    /** Advance a workflow stage — the routed approver/owner of the next stage. */
+    /**
+     * Move a credit deal through ANY workflow stage (advance / record / convene a gate) — the
+     * operational roles whose act ROUTING a deal is. This set is deliberately NOT "whoever owns the
+     * stage": a stage that declares a {@code queueKey} additionally admits ITS routed owner (the
+     * members / supervisors of that queue's ASSIGNMENT_POOL — e.g. the analyst on SPREAD_CONFIRM)
+     * on that stage alone, which WorkflowEngine decides per stage. Widening this set to cover a
+     * stage owner would let that role move every stage.
+     */
     WORKFLOW_ADVANCE("workflow-advance",
             Set.of("RM", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD",
                    "TREASURY_OPS", "CAD_OPS", "COLLECTIONS_OPS", "CREDIT_COMMITTEE")),
+    /**
+     * Recording a vote on a multi-actor approval gate (WorkflowEngine.recordApproval). Every role
+     * here is one that can hold DELEGATED SANCTIONING AUTHORITY in the DoA matrix (rank >= 1 in
+     * decision-service's Authorities, plus CREDIT_HEAD); rank-0 first-line roles (RM, ANALYST) and
+     * the second line (COMPLIANCE) are deliberately absent. This is the engine's coarse gate only:
+     * whether a holder's rank meets THIS deal's required authority stays decision-service's call.
+     */
+    COMMITTEE_VOTE("committee-vote",
+            Set.of("RM_HEAD", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
+                   "BOARD_COMMITTEE")),
+
     /** Force a utilisation past an available / exposure / country-cap breach — a credit-risk override, not a system action. */
     LIMIT_OVERRIDE("limit-override", Set.of("CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE")),
+    /**
+     * Release a deal's SANCTIONED limit nodes for utilisation (limit-service
+     * {@code LimitService.releaseApplication}, P0-1d) — the act that lets money move against a sanction.
+     * The CAD checker set decision-service's {@code CadService.limitRelease} requires. Enforced HARD by
+     * limit-service through {@link ActorDirectory#allowedRolesFor} (so an ACTION_ROLE override follows the
+     * catalogue rules like every other key), on top of the gates no override can relax there: a named
+     * human, never a system principal or an AI_AGENT holder, and never on a directory outage whatever the
+     * posture.
+     */
+    LIMIT_RELEASE("limit-release", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN")),
     /**
      * Originate a prospect / loan application — a FIRST-LINE coverage act. Enforced with the SOFT
      * {@link ActorDirectory#requireRecognised} gate: an actor positively recognised as holding only
@@ -64,7 +92,216 @@ public enum ProtectedAction {
      * Confirm/reject an advisory Client Planning Template. The relationship owner (or the credit
      * officer over them) signs off the plan — NOT an analyst. Hard-gated: this is a named sign-off.
      */
-    CPT_REVIEW("cpt-review", Set.of("RM", "RM_HEAD", "CREDIT_OFFICER"));
+    CPT_REVIEW("cpt-review", Set.of("RM", "RM_HEAD", "CREDIT_OFFICER")),
+    /**
+     * Govern the credit-memo formats AI CAM drafts with (Theme A1, decision-service Memo templates): draft,
+     * submit, approve, reject, retire and roll back a memo template, section prompt or reference code list.
+     * HARD gate ({@link ActorDirectory#require}, fail-closed) and a HUMAN principal only; the module's own
+     * maker-checker (approver != author) applies on top. A credit-policy or credit-administration act, never
+     * a first-line one: who writes the format the memo is drafted in is not who drafts the memo.
+     */
+    MEMO_TEMPLATE_GOVERN("memo-template-govern", Set.of("POLICY_APPROVER", "CREDIT_ADMIN")),
+    /**
+     * The POLICY key of the two dual-control signatures on a rule-pack version (REVIEW-ASSESSMENT
+     * (i)#13). A pack activates only once a POLICY_APPROVER and a MODEL_RISK approver have both
+     * signed, and neither may be its author/importer. Enforced in config-service by
+     * {@code RulePackSignoffAuthority}, which reads the ACTOR_ROLE master IN-PROCESS (config-service
+     * owns the masters and deliberately carries no {@link ActorDirectory} bean). For these two keys
+     * config-service honours the role set declared HERE, not an ACTION_ROLE override: an override is
+     * a single maker-checker edit, and it must not be able to widen a dual-signed gate.
+     */
+    RULEPACK_SIGNOFF_POLICY("rulepack-signoff-policy", Set.of("POLICY_APPROVER")),
+    /** The MODEL-RISK key of the dual-control signatures on a rule-pack version; see {@link #RULEPACK_SIGNOFF_POLICY}. */
+    RULEPACK_SIGNOFF_MODEL_RISK("rulepack-signoff-model-risk", Set.of("MODEL_RISK")),
+    /**
+     * Comply (or re-open) a CAD checklist item — decision-service {@code CadService.updateItem}: the
+     * credit-administration MAKER lane. Enforced as a SOFT gate ({@link ActorDirectory#requireRecognised}):
+     * an actor the directory positively recognises with roles ALL outside this set (an RM, an analyst,
+     * compliance, a sanctioning officer or committee) is refused 403; an unroled CAD operator is not,
+     * because the shipped ACTOR_ROLE seed gives the operators who comply items no CAD role yet.
+     * Hardening it to {@link ActorDirectory#require} needs that seed first. WAIVED is never a value this
+     * action may write: a waiver is the two-level deviation flow's outcome, never a direct status edit.
+     */
+    CAD_ITEM_UPDATE("cad-item-update", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "CREDIT_OPS")),
+    /**
+     * Post a lifecycle EVENT to origination ({@code POST /api/applications/{ref}/lifecycle}, LIFECYCLE-PLAN
+     * §2.4). The role set is deliberately EMPTY: no person holds this action. Origination enforces it as
+     * {@code PrincipalKind == SERVICE} AND the caller in {@code helix.origination.lifecycle.callers}
+     * (default {@code system.decision-service}); the key is never resolved through
+     * {@link ActorDirectory#require}, so no ACTION_ROLE record can widen it. The event never chooses the
+     * status: origination re-reads decision-service's history and derives it.
+     */
+    APPLICATION_LIFECYCLE("application-lifecycle", Set.of()),
+    /**
+     * Withdraw an application ({@code PATCH /api/applications/{ref}/status} with WITHDRAWN, LIFECYCLE-PLAN
+     * §2.4): the one status a named human may still type. HARD gate ({@link ActorDirectory#require},
+     * fail-closed) and a HUMAN principal only; refused 409 after a binding credit decision.
+     */
+    APPLICATION_WITHDRAW("application-withdraw", Set.of("RM", "RM_HEAD", "CREDIT_OPS")),
+    /**
+     * Confirm a facility ASSESSMENT as the deal's assessment of record (risk-service
+     * {@code POST /api/assessments/{id}/confirm}; roadmap Theme B1–B3). The assessed limits are a
+     * deterministic engine run under a pinned ASSESSMENT_METHOD pack; confirming records the credit
+     * officer's acceptance of those workings and moves no figure. HARD gate ({@link ActorDirectory#require},
+     * fail-closed by default) behind a person-only check, and the confirmer may not be the analyst who ran
+     * the assessment (maker != checker, 403 {@code forbiddenAutonomy}).
+     */
+    ASSESSMENT_CONFIRM("assessment-confirm", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
+    /**
+     * Accept the deal's PRICE OF RECORD (risk-service {@code POST /api/risk/{ref}/pricing/accept}; owner decision
+     * D-L2 (d), 2026-12-03). The price is a deterministic engine run, so the PRICING stage had no human act to close
+     * on; this is that act. The relationship manager, who carries the price to the client, or the credit officer over
+     * the deal accepts it. HARD gate ({@link ActorDirectory#require}, fail-closed by default) behind a person-only
+     * check (a SERVICE or AI_AGENT principal is refused whatever roles it holds). Accepting moves no figure.
+     */
+    PRICING_ACCEPT("pricing-accept", Set.of("RM", "CREDIT_OFFICER")),
+    /**
+     * Send the deal to the bank's own rating system of record (roadmap D1, risk-service
+     * {@code POST /api/risk/{ref}/external-rating/request}): the outbound request is built from CPS's records of
+     * the deal through the governed field map, never re-keyed. HARD gate behind a person-only check; the request
+     * is refused (409) until the system's mandatory inputs are complete. Sending a request moves no figure.
+     */
+    EXTERNAL_RATING_REQUEST("external-rating-request", Set.of("RM", "ANALYST", "CREDIT_OFFICER")),
+    /**
+     * PROPOSE an override of the external grade of record, or a fallback to Helix's own confirmed rating when the
+     * system has insufficient data or is unavailable (roadmap D1). The MAKER of a maker-checker pair: a documented
+     * reason is required and nothing moves until a different person holding {@link #EXTERNAL_RATING_AUTHORISE}
+     * authorises it. HARD gate, person-only.
+     */
+    EXTERNAL_RATING_PROPOSE("external-rating-propose", Set.of("ANALYST", "CREDIT_OFFICER")),
+    /**
+     * AUTHORISE (or reject) a proposed override / fallback of the external grade of record (roadmap D1): the
+     * CHECKER, never the proposer (403). HARD gate, person-only. Authorising is the only act that puts an override
+     * or a fallback grade on record; the flag it carries is shown wherever the rating of record is shown.
+     */
+    EXTERNAL_RATING_AUTHORISE("external-rating-authorise", Set.of("CREDIT_OFFICER", "CREDIT_COMMITTEE", "CRO")),
+    /**
+     * Disposition a document-integrity finding (E1, helix-common {@code DocumentIntegrityService}): accept it with a
+     * reason, or reject the document. A control act over what the first line uploaded, so a SOFT gate
+     * ({@link ActorDirectory#requireRecognised}) narrowed to the control and credit-administration roles, behind a
+     * person-only check and the rule that the uploader never dispositions a finding on their own upload.
+     */
+    DOCUMENT_INTEGRITY_DISPOSITION("document-integrity-disposition",
+            Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "COMPLIANCE",
+                   "RISK_OFFICER", "ANALYST")),
+    /**
+     * Govern the policy and circular library (F1, decision-service {@code /api/policy-library}): upload a version
+     * for approval, publish or reject it (a DIFFERENT person than the uploader), withdraw a published one. HARD
+     * gate, a HUMAN principal only: what the bank's policy says is a credit-policy / credit-administration act.
+     */
+    POLICY_LIBRARY_GOVERN("policy-library-govern", Set.of("POLICY_APPROVER", "CREDIT_ADMIN")),
+    /**
+     * Ask the policy library a question (F1): cited answers drawn only from published, in-force documents. Every
+     * credit role; a SOFT gate ({@link ActorDirectory#requireRecognised}) keeps an identity recognised only outside
+     * credit out. Asking moves no figure, rule pack or status.
+     */
+    POLICY_LIBRARY_ASK("policy-library-ask",
+            Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
+                   "BOARD_COMMITTEE", "RISK_OFFICER", "POLICY_APPROVER", "CREDIT_ADMIN", "MODEL_RISK", "CAD_OPS",
+                   "CAD_HEAD", "COMPLIANCE", "PORTFOLIO")),
+    /**
+     * Read the decision memory BANK-WIDE (F2, decision-service {@code /api/decision-memory}): past decisions,
+     * amendments and closures of every counterparty, their proposals, conditions, deviations, covenants and memo
+     * narratives of record. The credit, risk, policy and book-oversight roles, whose work spans the whole book. A
+     * read scope, not an act: it moves no figure. An ACTION_ROLE override may narrow or widen it as data.
+     */
+    DECISION_MEMORY_BANKWIDE("decision-memory-bankwide",
+            Set.of("RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
+                   "BOARD_COMMITTEE", "RISK_OFFICER", "POLICY_APPROVER", "CREDIT_ADMIN", "MODEL_RISK", "PORTFOLIO")),
+    /**
+     * Read the decision memory for one's OWN BOOK only (F2): the decisions of counterparties the reader is the RM of
+     * record for (counterparty-service {@code rmId}, read at search time, so a reassignment moves the scope at once)
+     * and the decisions the reader routed or decided. An identity holding neither this nor
+     * {@link #DECISION_MEMORY_BANKWIDE} finds nothing.
+     */
+    DECISION_MEMORY_OWN_BOOK("decision-memory-own-book", Set.of("RM")),
+    /**
+     * Read company and industry intelligence (F3, decision-service {@code /api/company-intel}) and review its
+     * advisory narratives: every credit, risk, compliance and book role. A SOFT gate
+     * ({@link ActorDirectory#requireRecognised}) keeps an identity recognised only outside credit out; the review
+     * is person-only and never by the person who requested the draft.
+     */
+    COMPANY_INTEL("company-intel",
+            Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
+                   "BOARD_COMMITTEE", "RISK_OFFICER", "POLICY_APPROVER", "CREDIT_ADMIN", "MODEL_RISK", "COMPLIANCE",
+                   "PORTFOLIO")),
+    /**
+     * Act on a book opportunity (F4, decision-service {@code /api/opportunities}): record it TAKEN or DISMISSED with a
+     * reason, or link the application it converted into. HARD gate, a HUMAN principal only, and only by the
+     * counterparty's RM of record or an RM head. Acting records what a person decided; the platform contacts no one.
+     */
+    OPPORTUNITY_ACT("opportunity-act", Set.of("RM", "RM_HEAD")),
+    /**
+     * Approve (or reject) a supplier / customer LEAD drawn from a counterparty's value-chain data (F4), when the
+     * governed OPPORTUNITY_SCORING policy allows value-chain leads at all. The CHECKER of a maker-checker pair: never
+     * the RM who proposed the lead (403). HARD gate, person-only. An approved lead is permission for a named RM to
+     * approach; the platform contacts no one.
+     */
+    VALUE_CHAIN_LEAD_APPROVE("value-chain-lead-approve", Set.of("RM_HEAD")),
+    /**
+     * Fetch a counterparty's data from an external provider through the connector hub (D3, counterparty-service
+     * {@code /api/external-data}; origination-service for GSTN returns and Account Aggregator statements): MCA,
+     * bureau, CRILC, litigation, ratings, news. A call costs money against a licensed quota and sends the subject's
+     * identifiers out of the bank, so a HARD gate behind a person-only check. Fetching moves no figure of record.
+     */
+    EXTERNAL_DATA_FETCH("external-data-fetch",
+            Set.of("RM", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "COMPLIANCE", "PORTFOLIO")),
+    /**
+     * Grant a provider extra calls past its governed quota for the current period (D3): a named person, with a
+     * reason, takes responsibility for the spend. HARD gate, person-only.
+     */
+    EXTERNAL_DATA_QUOTA_OVERRIDE("external-data-quota-override", Set.of("CREDIT_ADMIN", "CREDIT_HEAD", "CRO")),
+    /**
+     * Run third-party report intelligence over a stored report (E2, origination-service
+     * {@code /api/applications/{ref}/third-party-reports}) and record a response to an observation. A first-line
+     * act, so a SOFT gate ({@link ActorDirectory#requireRecognised}) behind a person-only check; extraction is
+     * advisory and moves no figure of record.
+     */
+    THIRD_PARTY_REPORT_ANALYSE("third-party-report-analyse",
+            Set.of("RM", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CAD_OPS", "LIE", "PORTFOLIO", "LEGAL")),
+    /**
+     * Confirm (or reject) an extracted third-party report finding (E2) — the only act that puts an other lender's
+     * exposure into the deal's multiple-banking record. HARD gate, person-only, and never the person who ran the
+     * extraction.
+     */
+    THIRD_PARTY_FINDING_CONFIRM("third-party-finding-confirm",
+            Set.of("ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CAD_OPS")),
+    /**
+     * Close (or send back) a stock-audit / inspection observation after its response (E2): the CHECKER of the
+     * observation tracker, never the person who recorded the response. HARD gate, person-only.
+     */
+    REPORT_OBSERVATION_CLOSE("report-observation-close",
+            Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CAD_OPS", "CAD_HEAD", "CREDIT_HEAD", "RISK_OFFICER", "PORTFOLIO")),
+    /**
+     * Verify (or reject) a machine translation of a deal document (E3, origination {@code /api/doc-intel}): a named
+     * person compares it with the original side by side and records the outcome. Never the person who requested the
+     * translation (403). A SOFT gate ({@link ActorDirectory#requireRecognised}) narrowed to the roles that read deal
+     * documents; person-only. Verifying moves no figure: the original stays the document of record.
+     */
+    TRANSLATION_VERIFY("translation-verify",
+            Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CAD_OPS", "CAD_HEAD",
+                   "CREDIT_ADMIN", "COMPLIANCE", "LEGAL")),
+    /**
+     * Ask a question across one deal's documents (E3, decision-service {@code /api/deal-documents/{ref}/ask}): cited
+     * answers from the deal's own pages and tables, or an abstention. Every credit role; a SOFT gate keeps an identity
+     * recognised only outside credit out. Asking moves no figure or status.
+     */
+    DOCUMENT_QA("document-qa-ask",
+            Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
+                   "BOARD_COMMITTEE", "RISK_OFFICER", "CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "COMPLIANCE", "LEGAL",
+                   "PORTFOLIO")),
+    /**
+     * Run data protection (G3, counterparty-service {@code /api/privacy}): register and handle a data-subject request,
+     * export a person's data across services, request a retention sweep (a dry run), propose an erasure. The MAKER of
+     * every data-protection act. HARD gate, a HUMAN principal only.
+     */
+    DATA_PROTECTION_MANAGE("data-protection-manage", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE")),
+    /**
+     * Approve the EXECUTION of a retention sweep or an erasure (G3): the CHECKER, never the person who requested it
+     * (403). HARD gate, a HUMAN principal only. Execution archives or anonymises only what the governed RETENTION_RULE
+     * and the absence of a LEGAL_HOLD allow, never an audit trail and never a figure of record.
+     */
+    DATA_PROTECTION_APPROVE("data-protection-approve", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE", "CRO"));
 
     private final String key;
     private final Set<String> allowedRoles;

@@ -37,4 +37,11 @@ public interface RatingHistoryRepository extends JpaRepository<RatingHistory, Lo
     Optional<RatingHistory> findFirstByApplicationReferenceOrderByOccurredAtDescIdDesc(String applicationReference);
 
     boolean existsByApplicationReference(String applicationReference);
+
+    /**
+     * The latest transition of one event type on one rating row. Used for the PROPOSED row, whose
+     * PD pin (stamped at scoring, or backfilled by risk V109.15 from the scoring-time pdSource) names the
+     * calibration a rating was RATED under even when the rating row itself carries no PD pin.
+     */
+    Optional<RatingHistory> findFirstByRatingIdAndEventTypeOrderByIdDesc(Long ratingId, String eventType);
 }

@@ -31,6 +31,13 @@ public class CrmWriteBackService {
     private final AuditService audit;
     private final ObjectMapper mapper;
 
+    private com.helix.common.db.KeyedLock keyedLock;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
+        this.keyedLock = keyedLock;
+    }
+
     public CrmWriteBackService(CrmWriteBackRepository repo, CrmConnector connector, AuditService audit,
                                ObjectMapper mapper) {
         this.repo = repo;
@@ -55,6 +62,7 @@ public class CrmWriteBackService {
         String subjectKey = req.caseRef() != null && !req.caseRef().isBlank() ? req.caseRef() : req.subjectRef();
         String key = "CRM:CASE_STATUS:" + subjectKey + ":" + asOf;
 
+        if (keyedLock != null) keyedLock.lock("crm-writeback", key);   // G1: PostgreSQL; no-op on SQLite
         CrmWriteBack existing = repo.findByIdempotencyKey(key).orElse(null);
         if (existing != null) return existing;   // idempotent — never re-push the same day
 

@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
@@ -10,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,16 +30,45 @@ public class UpstreamClient {
     private final RestClient counterparty;
     private final RestClient origination;
     private final RestClient risk;
+    /**
+     * BOUNDED origination client for the WITHDRAWN guard on route / decide ({@link #applicationStrict}):
+     * connect 3 s / read 5 s by default. The route guard runs while the route lock is held, so an unbounded read
+     * of a hung origination stalled every other route and committee vote until they failed ROUTING_BUSY.
+     */
+    private final RestClient originationStrict;
+    /**
+     * Tighter still for the withdrawn callback's re-read ({@link #applicationStrictForCallback}): connect 1 s /
+     * read 3 s by default, so the callback answers inside origination's own wait with the mirror close included.
+     */
+    private final RestClient originationCallback;
+    private final int guardConnectMs;
+    private final int guardReadMs;
+    private final int callbackConnectMs;
+    private final int callbackReadMs;
     private final AuditService audit;
 
     public UpstreamClient(@Value("${helix.config-service.base-url}") String configUrl,
                           @Value("${helix.counterparty-service.base-url}") String counterpartyUrl,
                           @Value("${helix.origination-service.base-url}") String originationUrl,
                           @Value("${helix.risk-service.base-url}") String riskUrl,
+                          @Value("${helix.decision.lifecycle-sync.guard-connect-timeout-ms:3000}") int guardConnectMs,
+                          @Value("${helix.decision.lifecycle-sync.guard-read-timeout-ms:5000}") int guardReadMs,
+                          @Value("${helix.decision.lifecycle-sync.withdrawn-reread-connect-timeout-ms:1000}")
+                          int callbackConnectMs,
+                          @Value("${helix.decision.lifecycle-sync.withdrawn-reread-read-timeout-ms:3000}")
+                          int callbackReadMs,
                           AuditService audit) {
         this.config = RestClient.builder().baseUrl(configUrl).build();
         this.counterparty = RestClient.builder().baseUrl(counterpartyUrl).build();
         this.origination = RestClient.builder().baseUrl(originationUrl).build();
+        this.originationStrict = RestClient.builder().baseUrl(originationUrl)
+                .requestFactory(ApplicationLifecycleClient.bounded(guardConnectMs, guardReadMs)).build();
+        this.originationCallback = RestClient.builder().baseUrl(originationUrl)
+                .requestFactory(ApplicationLifecycleClient.bounded(callbackConnectMs, callbackReadMs)).build();
+        this.guardConnectMs = guardConnectMs;
+        this.guardReadMs = guardReadMs;
+        this.callbackConnectMs = callbackConnectMs;
+        this.callbackReadMs = callbackReadMs;
         this.risk = RestClient.builder().baseUrl(riskUrl).build();
         this.audit = audit;
     }
@@ -46,15 +77,24 @@ public class UpstreamClient {
     public record RulePackDto(String code, int version, Map<String, Object> payload) {
     }
 
+    /**
+     * Origination's credit inputs. {@code spreadConfirmed} is origination's own flag (true only while the
+     * latest spread version is maker-checker confirmed — a re-spread clears it, and a spread holding a
+     * SIMULATED cell can never set it); {@code Boolean} so an upstream that omits it reads as NOT
+     * confirmed rather than as a default {@code false} indistinguishable from a real answer.
+     * {@code counterpartyRef} identifies the obligor for the DoA obligor aggregate.
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record CreditInputsDto(String applicationReference, String counterpartyName, String jurisdiction,
                                   String segment, String facilityType, double requestedAmount, String currency,
-                                  int tenorMonths, Map<String, Double> ratios) {
+                                  int tenorMonths, Map<String, Double> ratios, Boolean spreadConfirmed,
+                                  String counterpartyRef) {
     }
 
+    /** {@code createdAt} is when the rating was computed (ISO-8601), compared with the spread chain. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record RatingDto(String finalGrade, String modelGrade, double pd, boolean overridden,
-                            boolean escalated, boolean confirmed) {
+                            boolean escalated, boolean confirmed, String createdAt) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -66,7 +106,21 @@ public class UpstreamClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record RiskSummaryDto(String applicationReference, RatingDto rating, CapitalDto capital, PricingDto pricing) {
+    public record RiskSummaryDto(String applicationReference, RatingDto rating, CapitalDto capital, PricingDto pricing,
+                                 Map<String, Object> ratingOfRecord) {
+        /**
+         * True when the rating of record is the bank's own rating system's grade (roadmap D1, EXTERNAL_OF_RECORD):
+         * risk-service states the lane; an absent block (an older risk-service) reads as Helix's own lane.
+         */
+        public boolean externalLane() {
+            return ratingOfRecord != null && "EXTERNAL".equals(String.valueOf(ratingOfRecord.get("lane")));
+        }
+
+        /** INTERNAL · EXTERNAL · EXTERNAL_OVERRIDE · FALLBACK_INTERNAL, as risk-service states it (null when absent). */
+        public String ratingFlag() {
+            return ratingOfRecord == null || ratingOfRecord.get("flag") == null ? null
+                    : String.valueOf(ratingOfRecord.get("flag"));
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -97,14 +151,18 @@ public class UpstreamClient {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record DealEnvelopeDto(String applicationReference, String counterpartyName, String jurisdiction,
-                                  String segment, double totalProposedAmount, String currency, int tenorMonths,
+                                  String segment, Double totalProposedAmount, String currency, int tenorMonths,
                                   List<FacilityViewDto> facilities, List<CollateralViewDto> collaterals,
                                   double totalCollateralCover, Map<String, Double> latestFinancials,
                                   Map<String, Double> ratios,
                                   /** Multi-period spread financials (latest first) for the MULTI-YEAR trend
                                    *  section. Null/empty when the upstream is older or the spread has no
                                    *  periods — the section degrades gracefully. */
-                                  List<PeriodFinancialsDto> periodFinancials) {
+                                  List<PeriodFinancialsDto> periodFinancials,
+                                  /** How origination computed totalProposedAmount (SINGLE_CURRENCY / FX_CONVERTED /
+                                   *  FX_UNAVAILABLE) and, when it is null, why — the total is never a raw
+                                   *  cross-currency sum and never a fabricated 0. */
+                                  String totalProposedBasis, String totalProposedReason) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -139,7 +197,13 @@ public class UpstreamClient {
         }
     }
 
-    /** Active master records of a type (e.g. CHECKLIST_MASTER) from config-service. */
+    /**
+     * Active master records of a type (e.g. CHECKLIST_MASTER) from config-service. FAIL-SOFT: any
+     * failure logs and answers an empty list, so a caller cannot tell "config-service is down" from
+     * "no record of this type exists". Callers for which that difference changes the outcome — an
+     * empty template list that would be recorded as a finding about the configuration — use
+     * {@link #mastersStrict(String)} instead.
+     */
     public List<MasterRecordDto> masters(String type) {
         try {
             MasterRecordDto[] arr = config.get().uri("/api/masters/{t}", type).retrieve().body(MasterRecordDto[].class);
@@ -148,6 +212,28 @@ public class UpstreamClient {
             log.warn("config masters {} unavailable ({})", type, e.getMessage());
             return List.of();
         }
+    }
+
+    /**
+     * Active master records of a type, FAIL-CLOSED: an unreachable or failing config-service is a
+     * {@code 502 BAD_GATEWAY} naming config-service, never an empty list. An empty list from this
+     * method therefore always means config-service answered and holds no record of the type.
+     *
+     * <p>Why both exist: {@link #masters(String)}'s empty answer during an outage reads, to a caller
+     * that records what it found, as a statement about the configuration. CP seeding did exactly that
+     * — it stamped CP_NO_TEMPLATE ("No CP_MASTER template declares a condition") for every facility
+     * of a deal while config-service was merely down, a false finding in an append-only trail.</p>
+     */
+    public List<MasterRecordDto> mastersStrict(String type) {
+        MasterRecordDto[] arr;
+        try {
+            arr = config.get().uri("/api/masters/{t}", type).retrieve().body(MasterRecordDto[].class);
+        } catch (Exception e) {
+            log.warn("config masters {} unavailable ({}) — failing closed", type, e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY,
+                    "config-service unavailable for " + type + " masters: " + UpstreamErrors.reason(e));
+        }
+        return arr == null ? List.of() : List.of(arr);
     }
 
     /** A single active master record carrying its version (for pinning). */
@@ -188,6 +274,14 @@ public class UpstreamClient {
         }
     }
 
+    /**
+     * The effective DOA_MATRIX for a jurisdiction, LENIENT: any failure answers the built-in
+     * {@link #fallbackDoa() conservative fallback}. Kept for the callers that read the matrix for
+     * something other than a credit decision or a facility amendment (the ICR country review, notings,
+     * collections write-offs, the read-only ladder view, the perfection switch). Credit-decision
+     * routing and amendments use {@link #doaMatrixStrict}: a missing pack is a governance gap, not an
+     * outage, and neither may be decided under a matrix nobody signed.
+     */
     public RulePackDto doaMatrix(String jurisdiction) {
         try {
             return config.get().uri(uri -> uri.path("/api/rulepacks")
@@ -195,9 +289,44 @@ public class UpstreamClient {
                             .queryParam("type", "DOA_MATRIX").build())
                     .retrieve().body(RulePackDto.class);
         } catch (Exception e) {
-            log.warn("config-service unreachable for DOA_MATRIX/{}; using fallback ({})", jurisdiction, e.getMessage());
+            log.warn("config-service unreachable for DOA_MATRIX/{}; using the conservative FALLBACK ({})",
+                    jurisdiction, e.getMessage());
             return fallbackDoa();
         }
+    }
+
+    /**
+     * The effective DOA_MATRIX for a jurisdiction, STRICT — for credit-decision routing and facility
+     * amendments, the two places a deal's sanctioned exposure is set.
+     * <ul>
+     *   <li>config-service's 404 ("No effective DOA_MATRIX rule pack for X") is a <b>409</b>: the
+     *       jurisdiction has no governed delegated-authority matrix, so nothing can be routed under it.
+     *       It used to be swallowed into the built-in fallback, which carried IN-RBI's thresholds — up to
+     *       2.5x looser than AE-CBUAE's — and routed the deal as if a pack existed.</li>
+     *   <li>any other failure (unreachable, 5xx, empty body) is a <b>502</b> naming config-service.</li>
+     * </ul>
+     */
+    public RulePackDto doaMatrixStrict(String jurisdiction) {
+        RulePackDto pack;
+        try {
+            pack = config.get().uri(uri -> uri.path("/api/rulepacks")
+                            .queryParam("jurisdiction", jurisdiction)
+                            .queryParam("type", "DOA_MATRIX").build())
+                    .retrieve().body(RulePackDto.class);
+        } catch (HttpClientErrorException.NotFound nf) {
+            throw ApiException.conflict("NO_GOVERNED_DOA: no effective DOA_MATRIX rule pack for jurisdiction '"
+                    + jurisdiction + "' — there is no governed delegated-authority matrix to route under, so"
+                    + " nothing is routed (author and dual-sign one in config-service)");
+        } catch (Exception e) {
+            log.warn("config-service unavailable for DOA_MATRIX/{} — failing closed ({})", jurisdiction, e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service unavailable for the DOA_MATRIX of '"
+                    + jurisdiction + "': " + UpstreamErrors.reason(e) + " — not routed under a fallback matrix");
+        }
+        if (pack == null || pack.payload() == null) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY,
+                    "config-service returned no DOA_MATRIX payload for '" + jurisdiction + "' — not routed");
+        }
+        return pack;
     }
 
     /** GROUP_GRADE method + params for a jurisdiction (D10). Fallback == the seeded default,
@@ -226,7 +355,7 @@ public class UpstreamClient {
             return origination.get().uri("/api/applications/{ref}/credit-inputs", reference)
                     .retrieve().body(CreditInputsDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+            throw readFailure("origination-service", "application " + reference, e);
         }
     }
 
@@ -235,7 +364,39 @@ public class UpstreamClient {
             return origination.get().uri("/api/applications/{ref}/envelope", reference)
                     .retrieve().body(DealEnvelopeDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+            throw readFailure("origination-service", "application " + reference, e);
+        }
+    }
+
+    // ---- module step 4: verbatim JSON reads for the CPS figures package (values never retyped) ----
+
+    /** The deal envelope as the upstream wrote it. 404 passes through; any other failure is a 502. */
+    public com.fasterxml.jackson.databind.JsonNode envelopeJson(String reference) {
+        try {
+            return origination.get().uri("/api/applications/{ref}/envelope", reference)
+                    .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
+        } catch (Exception e) {
+            throw readFailure("origination-service", "application " + reference, e);
+        }
+    }
+
+    /** The risk summary (rating / capital / pricing) as risk-service wrote it; 404 passes through, else 502. */
+    public com.fasterxml.jackson.databind.JsonNode riskSummaryJson(String reference) {
+        try {
+            return risk.get().uri("/api/risk/{ref}", reference)
+                    .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
+        } catch (Exception e) {
+            throw readFailure("risk-service", "risk summary for " + reference, e);
+        }
+    }
+
+    /** The spread version chain (versionNo, confirmed, confirmedBy, confirmedAt, source); 404 passes through, else 502. */
+    public com.fasterxml.jackson.databind.JsonNode spreadVersionsJson(String reference) {
+        try {
+            return origination.get().uri("/api/applications/{ref}/spread/versions", reference)
+                    .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
+        } catch (Exception e) {
+            throw readFailure("origination-service", "application " + reference, e);
         }
     }
 
@@ -243,7 +404,7 @@ public class UpstreamClient {
         try {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + e.getMessage());
+            throw readFailure("risk-service", "risk summary for " + reference, e);
         }
     }
 
@@ -301,15 +462,16 @@ public class UpstreamClient {
             // something further down threw. Surface it.
             log.warn("syndication allocate FAILED for {} draw {} — agency desk must re-trigger ({})",
                     reference, drawdownRef, e.getMessage());
+            String why = UpstreamErrors.reason("origination-service", e);
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("drawdownRef", drawdownRef);
             details.put("amount", amount);
             details.put("currency", currency == null ? "" : currency);
-            details.put("error", e.getMessage());
+            details.put("error", why);
             try {
                 audit.engine("SYNDICATION_ALLOCATION_SKIPPED", "Application", reference,
                         "Syndication allocation failed on release of " + drawdownRef
-                                + " — agency desk must re-trigger /allocate (" + e.getMessage() + ")",
+                                + " — agency desk must re-trigger /allocate (" + why + ")",
                         details);
             } catch (Exception auditErr) {
                 log.warn("could not stamp SYNDICATION_ALLOCATION_SKIPPED audit ({})", auditErr.getMessage());
@@ -335,13 +497,14 @@ public class UpstreamClient {
         } catch (Exception e) {
             log.warn("syndication reverse FAILED for {} draw {} — agency desk must re-trigger ({})",
                     reference, drawdownRef, e.getMessage());
+            String why = UpstreamErrors.reason("origination-service", e);
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("drawdownRef", drawdownRef);
-            details.put("error", e.getMessage());
+            details.put("error", why);
             try {
                 audit.engine("SYNDICATION_REVERSAL_SKIPPED", "Application", reference,
                         "Syndication allocation reversal failed for " + drawdownRef
-                                + " — agency desk must re-trigger (" + e.getMessage() + ")",
+                                + " — agency desk must re-trigger (" + why + ")",
                         details);
             } catch (Exception auditErr) {
                 log.warn("could not stamp SYNDICATION_REVERSAL_SKIPPED audit ({})", auditErr.getMessage());
@@ -366,9 +529,34 @@ public class UpstreamClient {
                     .body(body)
                     .retrieve().toBodilessEntity();
         } catch (Exception e) {
+            if (status(e) == 404) throw readFailure("origination-service",
+                    "facility " + facilityRef + " on application " + reference, e);
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "origination-service could not apply the amendment: " + e.getMessage());
+                    "origination-service could not apply the amendment: " + UpstreamErrors.reason(e));
         }
+    }
+
+    /**
+     * The refusal for a failed read of an application-scoped upstream. A plain 404 from a REACHABLE upstream
+     * is a 404 naming what it does not hold — {@code "origination-service has no application HLX-…"} (with the
+     * upstream's own message when it says more than that) — never "unavailable": the service answered. A 5xx,
+     * any other status, a connection failure or an unreadable answer stays {@code 502 "<service> unavailable:
+     * <reason>"}.
+     */
+    static ApiException readFailure(String service, String subject, Exception e) {
+        if (status(e) == 404) {
+            String said = UpstreamErrors.refusal(service, (RestClientResponseException) e).message();
+            String plain = said == null ? "" : said.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]", "");
+            String what = subject.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]", "");
+            boolean restates = plain.isEmpty() || plain.equals("no" + what) || plain.equals(what + "notfound");
+            return ApiException.notFound(service + " has no " + subject + (restates ? "" : " — " + said));
+        }
+        return new ApiException(HttpStatus.BAD_GATEWAY, service + " unavailable: " + UpstreamErrors.reason(service, e));
+    }
+
+    /** The HTTP status an upstream answered with, or -1 when it did not answer (unreachable, unreadable). */
+    private static int status(Exception e) {
+        return e instanceof RestClientResponseException r ? r.getStatusCode().value() : -1;
     }
 
     // ---- group / counterparty / per-counterparty applications lookup ----
@@ -388,10 +576,57 @@ public class UpstreamClient {
                                    List<GroupMemberDto> members, Map<String, Object> riskFlags) {
     }
 
+    /**
+     * One loan application as origination answers it. {@code statusBasis} / {@code statusDecisionId} /
+     * {@code statusAttributedTo} are origination's own record of who / what last moved the status
+     * (LIFECYCLE-PLAN §2.1: ORIGINATION | LIFECYCLE | ADMIN_PATCH, null on a legacy row); the withdrawn
+     * endpoint (§4.3) closes the approval row on behalf of {@code statusAttributedTo}.
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record LoanApplicationRefDto(String reference, String counterpartyRef,
                                         String counterpartyName, String status,
-                                        String createdAt) {
+                                        String createdAt, Double requestedAmount, String currency,
+                                        String statusBasis, Long statusDecisionId, String statusAttributedTo) {
+    }
+
+    /**
+     * STRICT read of one application ({@code GET /api/applications/{ref}}), for the lifecycle guards
+     * (LIFECYCLE-PLAN §4.2 / §4.3): a 404 is a 404 naming the application, anything else that is not an
+     * answer is a 502 — never a default status. Must be called outside any transaction. BOUNDED (connect 3 s /
+     * read 5 s by default): a hung origination is a 502, never a hang under the route lock.
+     */
+    public LoanApplicationRefDto applicationStrict(String reference) {
+        return applicationStrict(originationStrict, reference, guardConnectMs, guardReadMs);
+    }
+
+    /**
+     * {@link #applicationStrict} for the withdrawn callback (LIFECYCLE-PLAN §4.3), on the tighter
+     * {@link #originationCallback} bound (connect 1 s / read 3 s by default): origination waits on this callback,
+     * so its re-read plus the approval-row close must answer inside that wait.
+     */
+    public LoanApplicationRefDto applicationStrictForCallback(String reference) {
+        return applicationStrict(originationCallback, reference, callbackConnectMs, callbackReadMs);
+    }
+
+    private static LoanApplicationRefDto applicationStrict(RestClient client, String reference, int connectMs,
+                                                           int readMs) {
+        LoanApplicationRefDto app;
+        try {
+            app = client.get().uri("/api/applications/{ref}", reference)
+                    .retrieve().body(LoanApplicationRefDto.class);
+        } catch (Exception e) {
+            String timedOut = ApplicationLifecycleClient.timeoutReason(e, connectMs, readMs);
+            if (timedOut != null) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: it " + timedOut
+                        + " reading application " + reference);
+            }
+            throw readFailure("origination-service", "application " + reference, e);
+        }
+        if (app == null || app.status() == null) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: it answered application "
+                    + reference + " with no status");
+        }
+        return app;
     }
 
     public CounterpartyGroupDto groupByReference(String groupReference) {
@@ -402,7 +637,7 @@ public class UpstreamClient {
             throw ApiException.notFound("No group: " + groupReference);
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "counterparty-service unavailable for group " + groupReference + ": " + e.getMessage());
+                    "counterparty-service unavailable for group " + groupReference + ": " + UpstreamErrors.reason(e));
         }
     }
 
@@ -428,7 +663,7 @@ public class UpstreamClient {
             throw ApiException.notFound("No group: " + groupReference);
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "counterparty-service group exposure unavailable: " + e.getMessage());
+                    "counterparty-service group exposure unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -445,7 +680,41 @@ public class UpstreamClient {
             // can't be mistaken for a real "no applications" answer.
             throw new ApiException(HttpStatus.BAD_GATEWAY,
                     "origination-service unavailable for applications-by-counterparty "
-                            + counterpartyRef + ": " + e.getMessage());
+                            + counterpartyRef + ": " + UpstreamErrors.reason(e));
+        }
+    }
+
+    /**
+     * The comparable attributes of one loan application, as origination-service's own
+     * {@code LoanApplication} row carries them. This is the DEAL INDEX used by precedent
+     * retrieval: {@code sector}, {@code facilityType}, {@code jurisdiction} and
+     * {@code counterpartyRef} are not columns on decision-service's {@code credit_decisions}
+     * table, and fetching them per candidate would be one HTTP round-trip per historical
+     * decision in the book.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ApplicationIndexDto(String reference, Long counterpartyId, String counterpartyRef,
+                                      String counterpartyName, String jurisdiction, String segment,
+                                      String sector, String facilityType, double requestedAmount,
+                                      String currency, int tenorMonths, String status) {
+    }
+
+    /**
+     * Every application origination-service holds, as a comparable-attribute index.
+     *
+     * <p>One call for the whole candidate pool — see {@link ApplicationIndexDto}. A failure is
+     * surfaced as {@code BAD_GATEWAY} and never degraded to an empty index: an empty index would
+     * make every historical decision unreadable, which precedent retrieval would then report as
+     * "no comparable precedent" — an upstream outage dressed up as a finding about the book.
+     */
+    public List<ApplicationIndexDto> applicationIndex() {
+        try {
+            ApplicationIndexDto[] arr = origination.get().uri("/api/applications")
+                    .retrieve().body(ApplicationIndexDto[].class);
+            return arr == null ? List.of() : List.of(arr);
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable for the application index: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -465,7 +734,7 @@ public class UpstreamClient {
             throw ApiException.notFound("No counterparty: " + reference);
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "counterparty-service unavailable for " + reference + ": " + e.getMessage());
+                    "counterparty-service unavailable for " + reference + ": " + UpstreamErrors.reason(e));
         }
     }
 
@@ -550,15 +819,26 @@ public class UpstreamClient {
         return auditFor(counterparty, type, id);
     }
 
+    /**
+     * The outage fallback of the LENIENT {@link #doaMatrix} (never of {@link #doaMatrixStrict}). It must be
+     * at least as conservative as EVERY seeded pack, tier by tier: it used to carry IN-RBI's thresholds
+     * (50M / 250M / 1bn), so during a config outage an AE-CBUAE matter of 200M — a committee under its
+     * own pack (20M / 100M / 500M) — routed to one credit officer. The thresholds are now the MINIMUM per
+     * tier across the seeded packs, and the payload says it is a fallback ({@code fallback: true}), so a
+     * consumer can label what it routed under.
+     */
     private RulePackDto fallbackDoa() {
         Map<String, Object> payload = Map.of(
                 "levels", List.of(
-                        Map.of("max_amount", 50_000_000d, "min_grade", "BBB", "authority", "RM_HEAD"),
-                        Map.of("max_amount", 250_000_000d, "min_grade", "BB", "authority", "CREDIT_OFFICER"),
-                        Map.of("max_amount", 1_000_000_000d, "min_grade", "B", "authority", "CREDIT_COMMITTEE"),
+                        Map.of("max_amount", 20_000_000d, "min_grade", "BBB", "authority", "RM_HEAD"),
+                        Map.of("max_amount", 100_000_000d, "min_grade", "BB", "authority", "CREDIT_OFFICER"),
+                        Map.of("max_amount", 500_000_000d, "min_grade", "B", "authority", "CREDIT_COMMITTEE"),
                         Map.of("max_amount", Double.MAX_VALUE, "min_grade", "D", "authority", "BOARD_COMMITTEE")),
                 "deviation_escalates_one_level", true,
-                "below_hurdle_requires_escalation", true);
+                "below_hurdle_requires_escalation", true,
+                "fallback", true,
+                "note", "FALLBACK: config-service unreachable — the minimum threshold per tier across the seeded"
+                        + " DOA_MATRIX packs; not a governed pack");
         return new RulePackDto("fallback_doa_matrix", 0, payload);
     }
 }

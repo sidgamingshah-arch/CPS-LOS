@@ -11,6 +11,17 @@ Proves: resolution by sector/segment; the default leaves the standard chart
 untouched; an SME template adds an extra input line + formula-computed ratios
 that flow through the spread; a manufacturing (sector) template resolves; and
 the template is governed by maker-checker.
+
+Plus (section 3b, docs/KNOWN-DEFECTS.md D3) the AUTHORED-RATIO undefined-vs-zero story.
+StandardRatios.undefinedKeys() gave the standard set a way to tell safeDiv's fallback from a
+figure; an authored template ratio had none, so fin-sme's "PROMOTER_NET_WORTH / TOTAL_DEBT"
+published the same 0.0 for a borrower with NO DEBT (infinite cover) as for one with no promoter
+net worth (no cover) — the same conflation, in the same direction, one layer over. An undefined
+authored ratio is now OMITTED rather than published, which lands on the presence test every
+consumer already applies. Asserted as a PAIR on the same ratio key: the ~0-denominator deal's
+key is absent, the genuine-zero deal's key is present and exactly 0.0 — so the fix cannot pass
+by being over-applied to a zero RESULT, and the standard set's own ~0-denominator keys are
+asserted still present (its key list is an enforced invariant; an authored set has none).
 """
 import json
 import sys
@@ -144,6 +155,64 @@ check("standard ratios still present alongside the extras",
 line_keys = [c["taxonomyKey"] for c in a2["periods"][0]["lines"]]
 check("extra input line PROMOTER_NET_WORTH appears in the spread grid",
       "PROMOTER_NET_WORTH" in line_keys, str(line_keys))
+
+
+print("== 3b. An authored ratio whose denominator is ~0 is ABSENT, not a published 0.0 ==")
+# THE DEFECT (docs/KNOWN-DEFECTS.md D3). StandardRatios.undefinedKeys() gave the STANDARD set an
+# undefined-vs-zero story. An AUTHORED template ratio had none: FormulaEvaluator applies the same
+# safeDiv convention INSIDE the formula, so fin-sme's "PROMOTER_NET_WORTH / TOTAL_DEBT" published
+# exactly 0.0 both for a borrower with NO DEBT (cover is infinite — the strongest case there is)
+# and for one whose promoter net worth is genuinely nil (no cover at all — the weakest). The two
+# were indistinguishable, in the same direction that made the standard-set defect consequential.
+#
+# The pair below is the whole assertion: the SAME ratio key, the SAME published 0.0 before the fix,
+# now telling the two cases apart. Both deals are SME so both resolve fin-sme; both are created
+# here, which is this suite's own convention (every section books its own deal) and snapshots
+# nothing a later section reads.
+
+# (a) UNDEFINED: TOTAL_DEBT = SHORT_TERM_DEBT + LONG_TERM_DEBT = 0, so the denominator is ~0.
+ref_u = deal("D3U", "SME", "SERVICES")
+st, a_u = call("POST", f"/origination/api/applications/{ref_u}/spread",
+               {"periods": [{"label": "FY2024", "gaap": "IND_AS", "currency": "INR",
+                             "lines": base_lines({"PROMOTER_NET_WORTH": 3.0e9,
+                                                  "SHORT_TERM_DEBT": 0, "LONG_TERM_DEBT": 0,
+                                                  "CURRENT_PORTION_LTD": 0})}]}, actor="analyst.user")
+a_u = must(st, a_u, "debt-free SME spread")
+check("the debt-free SME deal is on the SME chart (so the authored ratio is in play)",
+      a_u.get("financialTemplate") == "fin-sme", str(a_u.get("financialTemplate")))
+l_u = {c["taxonomyKey"]: c["value"] for c in a_u["periods"][0]["lines"]}
+# Non-vacuity: pin the denominator at exactly 0 so the next check cannot pass for another reason.
+check("its derived TOTAL_DEBT really is 0 (the denominator under test)",
+      abs(l_u.get("TOTAL_DEBT", -1)) < 1e-6, str(l_u.get("TOTAL_DEBT")))
+r_u = a_u["periods"][0]["ratios"]
+# THE assertion. Pre-fix this key was present and read 0.0 — a borrower with no debt at all
+# reported the same promoter cover as one with none.
+check("PROMOTER_COVERAGE is OMITTED rather than published as safeDiv's 0.0",
+      "PROMOTER_COVERAGE" not in r_u, f"PROMOTER_COVERAGE={r_u.get('PROMOTER_COVERAGE')}")
+# Scoped: only the undefined one drops. ASSET_TURNOVER's denominator (TOTAL_ASSETS) is untouched.
+check("the template's OTHER authored ratio is unaffected (ASSET_TURNOVER = 0.833)",
+      abs(r_u.get("ASSET_TURNOVER", -1) - 0.833) < 0.01, str(r_u.get("ASSET_TURNOVER")))
+# And the STANDARD set still publishes every key even where IT is undefined — the asymmetry is
+# deliberate: StandardRatios.KEYS is an enforced invariant, so there the answer had to be a
+# separate method (undefinedKeys) rather than an omission. An authored set has no such invariant.
+check("the standard set still publishes its own ~0-denominator keys (its key set is an invariant)",
+      "CFO_TO_DEBT" in r_u and "FCF_TO_DEBT" in r_u, str(sorted(r_u.keys())))
+
+# (b) GENUINE ZERO: the denominator is real, the numerator is nil. This must still PUBLISH 0.0 —
+# it is a figure, and the worst one. If the fix were over-applied (e.g. suppressing on a zero
+# RESULT rather than a zero denominator) this check fails instead of (a).
+ref_z = deal("D3Z", "SME", "SERVICES")
+st, a_z = call("POST", f"/origination/api/applications/{ref_z}/spread",
+               {"periods": [{"label": "FY2024", "gaap": "IND_AS", "currency": "INR",
+                             "lines": base_lines({"PROMOTER_NET_WORTH": 0})}]}, actor="analyst.user")
+a_z = must(st, a_z, "no-promoter-worth SME spread")
+r_z = a_z["periods"][0]["ratios"]
+check("a GENUINE zero authored ratio is still PUBLISHED, as the figure it is",
+      "PROMOTER_COVERAGE" in r_z and abs(r_z["PROMOTER_COVERAGE"]) < 1e-9,
+      f"PROMOTER_COVERAGE={r_z.get('PROMOTER_COVERAGE')} keys={sorted(r_z.keys())}")
+check("so the two cases that both read 0.0 before are now DISTINGUISHABLE (absent != zero)",
+      ("PROMOTER_COVERAGE" in r_z) and ("PROMOTER_COVERAGE" not in r_u),
+      f"undefined-deal={r_u.get('PROMOTER_COVERAGE')} zero-deal={r_z.get('PROMOTER_COVERAGE')}")
 
 
 print("== 4. Manufacturing template: extra input + derived line via formula ==")

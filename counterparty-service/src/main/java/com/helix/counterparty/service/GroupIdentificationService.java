@@ -32,7 +32,10 @@ import java.util.stream.Collectors;
  * ownership resolution / group fetching"). Suggestions are advisory — the human
  * still calls {@code POST /counterparties/{id}/group/{groupId}} to actually tag,
  * which stamps {@code audit.human(...)}. This service only stamps
- * {@code audit.ai("group-identification", ...)} when it produces a suggestion.
+ * {@code audit.advisory(modelDrafted, "group-identification", ...)} when it produces a
+ * suggestion — stamped AI only when an advisory model actually drafted a rationale on that
+ * run, and SYSTEM/engine (with the capability retained on the detail) when the deterministic
+ * signals stood alone, which is the shipped {@code provider=none} default.
  *
  * <p>Scoring is a transparent fuzzy heuristic (no trained model) blending:
  * shared registration-number prefix, name-token jaccard, shared country/sector,
@@ -156,13 +159,19 @@ public class GroupIdentificationService {
         CounterpartyGroup current = subject.getGroupId() == null ? null
                 : groupById.get(subject.getGroupId());
 
+        // Computed HERE, before the result, so the response can publish the same observation the
+        // audit stamp below uses. `llmModels` is appended to inside draftGroupRationales /
+        // draftSiblingRationales above and ONLY on a usable LlmResult, so it is read after the
+        // calls that could fill it — never inferred from which provider is configured.
+        boolean modelDrafted = !llmModels.isEmpty();
+
         GroupSuggestionResult result = new GroupSuggestionResult(
                 subject.getId(), subject.getReference(), subject.getLegalName(),
                 subject.getGroupId(),
                 current == null ? null : current.getReference(),
                 groupOut, siblingOut, recommendation,
                 topScore,
-                true);
+                true, modelDrafted);
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("recommendation", recommendation);
@@ -170,11 +179,20 @@ public class GroupIdentificationService {
         detail.put("siblings", siblingOut.size());
         detail.put("topScore", result.topScore());
         detail.put("advisory", true);
-        if (!llmModels.isEmpty()) {
+        // ATTRIBUTION: this run's OWN observation of whether a model answered. `llmModels` is
+        // appended to inside draftGroupRationales / draftSiblingRationales above, and ONLY on a
+        // usable LlmResult — so an empty list means every rationale fell back to the deterministic
+        // signals and nothing but Java ran. It is read AFTER those calls, never inferred from which
+        // provider is configured. Stamping AI unconditionally (as this did) fabricated evidence of
+        // a model decision on the shipped provider=none default. Note what this does NOT soften:
+        // the candidates, similarity scores, recommendation and topScore were always deterministic,
+        // and a named human still tags the group.
+        if (modelDrafted) {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModels.get(llmModels.size() - 1));
         }
-        audit.ai("group-identification", "GROUP_SUGGESTED", "Counterparty", subject.getReference(),
+        audit.advisory(modelDrafted, "group-identification", "GROUP_SUGGESTED", "Counterparty",
+                subject.getReference(),
                 "Suggested %d group(s) + %d ungrouped sibling(s); recommendation=%s; top=%.3f"
                         .formatted(groupOut.size(), siblingOut.size(), recommendation, result.topScore()),
                 detail);
@@ -227,7 +245,8 @@ public class GroupIdentificationService {
                 + "signals and score supplied. Reuse the similarity score and every signal value verbatim — never "
                 + "invent or change a value, and never add or drop a candidate. This is a suggestion only: a named "
                 + "human still tags the group.";
-        String user = "Candidate " + kind + ": " + label
+        // C1: the candidate's label is an entered name — one plain, fence-neutral line.
+        String user = "Candidate " + kind + ": " + com.helix.common.llm.PromptFence.plain(label, 200)
                 + "\nSimilarity score (0..1 — do not change): " + String.format(Locale.UK, "%.3f", score)
                 + "\nComputed signals (source of truth): " + String.join("; ", signals);
         LlmResult r = safeComplete(LlmRequest.of("group-identification", system, user, subjectRef));

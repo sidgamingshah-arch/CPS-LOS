@@ -199,10 +199,86 @@ def make_app(cp, amount=48_000_000):
     return must(st, app, "create application")
 
 
-def set_status(ref, status):
-    st, a = call("PATCH", f"/origination/api/applications/{ref}/status", {"status": status},
-                 actor="credit.ops")
-    return must(st, a, f"set status {status}")
+# ---- the application status is DERIVED, never typed (P0-2c, LIFECYCLE-PLAN §7.3) ----------------------
+# The fixtures reach PENDING_APPROVAL / APPROVED through the REAL acts — a route on a rated, priced deal,
+# then a decide as the route's own required authority (committee-aware) — and WITHDRAWN through the one
+# status a person may still type: a HUMAN holding application-withdraw. Each derived status is asserted.
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+
+
+def committee_members(authority, router, quorum):
+    """`quorum` distinct seeded members holding `authority`'s rank (ACTOR_ROLE), never the router."""
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + \
+        ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+    out = []
+    for a in order:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def app_status(ref):
+    st, a = call("GET", f"/origination/api/applications/{ref}")
+    return must(st, a, f"read application {ref}")
+
+
+def route_deal(ref):
+    """The REAL route (credit.ops): the status is then DERIVED PENDING_APPROVAL from that decision."""
+    st, d = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
+    d = must(st, d, f"route {ref}")
+    a = app_status(ref)
+    check(f"{ref}: the ROUTE derives PENDING_APPROVAL (basis LIFECYCLE, statusDecisionId #{d.get('id')}) — never typed",
+          d.get("status") == "PENDING_APPROVAL" and a.get("status") == "PENDING_APPROVAL"
+          and a.get("statusBasis") == "LIFECYCLE" and a.get("statusDecisionId") == d.get("id"),
+          f"{d.get('status')} {a.get('status')} {a.get('statusBasis')} #{a.get('statusDecisionId')}")
+    return d
+
+
+def approve_deal(ref):
+    """Decide the routed deal APPROVE the way its route requires: the route's own authority as the role; one
+    named decider on a single-signatory tier, else one vote from each of quorumRequired distinct members."""
+    st, d = call("GET", f"/decision/api/decisions/{ref}")
+    d = must(st, d, f"read decision {ref}")
+    body = {"outcome": "APPROVE", "role": d.get("requiredAuthority"),
+            "rationale": "Within delegation (counterparty lifecycle fixture)."}
+    if not d.get("committeeMode"):
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor="credit.officer")
+    else:
+        out = d
+        for m in committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+            st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+            if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+                break
+    out = must(st, out, f"decide {ref}")
+    a = app_status(ref)
+    check(f"{ref}: DECIDED APPROVE as {d.get('requiredAuthority')} derives APPROVED (basis LIFECYCLE, "
+          f"statusDecisionId #{out.get('id')}) — never typed",
+          out.get("status") == "DECIDED" and out.get("outcome") == "APPROVE"
+          and a.get("status") == "APPROVED" and a.get("statusBasis") == "LIFECYCLE"
+          and a.get("statusDecisionId") == out.get("id"),
+          f"{out.get('status')}/{out.get('outcome')} {a.get('status')} {a.get('statusBasis')} "
+          f"#{a.get('statusDecisionId')}")
+    return out
+
+
+def withdraw_deal(ref, actor="rm.user"):
+    """WITHDRAWN is the one status a person may type (WITHDRAW_ONLY): a HUMAN holding application-withdraw
+    (RM / RM_HEAD / CREDIT_OPS). Withdrawing a PENDING deal also closes its pending decision post-commit."""
+    st, a = call("PATCH", f"/origination/api/applications/{ref}/status", {"status": "WITHDRAWN"}, actor=actor)
+    a = must(st, a, f"withdraw {ref} ({actor})")
+    check(f"{ref}: WITHDRAWN by {actor} (a person holding application-withdraw), attributed to them",
+          a.get("status") == "WITHDRAWN" and a.get("statusAttributedTo") == actor,
+          f"{a.get('status')} {a.get('statusAttributedTo')} {a.get('statusBasis')}")
+    return a
 
 
 # The spread payload, taken VERBATIM from the proven fixture (scripts/e2e_rating_validity.py).
@@ -233,7 +309,7 @@ def rate_and_price(ref):
     """Drive a deal to a confirmed rating + booked capital + pricing, so the invariants have a subject."""
     st, sp = call("POST", f"/origination/api/applications/{ref}/spread", SPREAD, actor="analyst.user")
     must(st, sp, "spread")
-    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user"),
+    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer"),
          "spread confirm")
     must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), "rate")
     must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer"),
@@ -402,9 +478,12 @@ check("the rating carries the segment it was produced under",
       BASELINE["ratingSegment"] == "MID_CORPORATE", str(BASELINE.get("ratingSegment")))
 
 ref_b = make_app(cp, amount=200_000_000)["reference"]  # already DECIDED -> REVIEW only
-set_status(ref_b, "APPROVED")
+rate_and_price(ref_b)                                  # a rated, priced deal ...
+route_deal(ref_b)                                      # ... routed through DoA ...
+approve_deal(ref_b)                                    # ... and DECIDED APPROVE: status derived APPROVED
 ref_c = make_app(cp, amount=50_000_000)["reference"]   # at the human approval gate -> BLOCKS
-set_status(ref_c, "PENDING_APPROVAL")
+rate_and_price(ref_c)
+dec_c = route_deal(ref_c)                              # ROUTED: status derived PENDING_APPROVAL
 
 elig = new_business(cp_id)
 check("an ACTIVE, KYC-verified obligor is eligible for new business",
@@ -424,7 +503,13 @@ st, none_yet = call("GET", f"/counterparty/api/counterparties/{cp_id}"
 check("the refused proposal changed nothing and persisted nothing",
       get_cp(cp_id)["segment"] == "MID_CORPORATE" and must(st, none_yet, "list") == [],
       f"{get_cp(cp_id).get('segment')} {none_yet}")
-set_status(ref_c, "WITHDRAWN")     # terminal -> IGNORED, so the block lifts
+withdraw_deal(ref_c)               # terminal -> IGNORED, so the block lifts (rm.user holds application-withdraw)
+st, dc = call("GET", f"/decision/api/decisions/{ref_c}")
+check("the withdrawal moves the APPLICATION only: the routed decision row itself is unchanged (decision-service "
+      "closes its approval queue row post-commit, never rewrites the decision)",
+      st == 200 and isinstance(dc, dict) and dc.get("id") == dec_c.get("id")
+      and dc.get("status") == "PENDING_APPROVAL" and app_status(ref_c).get("status") == "WITHDRAWN",
+      f"{st} {(dc or {}).get('status') if isinstance(dc, dict) else dc}")
 
 
 # ============================================================ 4. maker-checker
@@ -883,6 +968,37 @@ check("the only trace of both reclassifications on the deal is the (human-cleara
 check("every open flag names the CURRENT segment as its target, so nothing is stale-by-omission",
       all(f["toSegment"] == "SME" for f in flags_for_app(ref_a, "OPEN")),
       str([(f["flagType"], f["toSegment"]) for f in flags_for_app(ref_a, "OPEN")]))
+
+# P0-2c: no fixture TYPES a status the lifecycle owns — the only status PATCH is the WITHDRAWN act. The check
+# reads this file's own source: EVERY status-PATCH call must send exactly {"status": "WITHDRAWN"} (a variable body,
+# or any other literal, is a typed status), there must be at least one such call (so the check cannot pass
+# vacuously), and the retired typed-status helper must be neither defined nor called. Run against the pre-P0-2c
+# source (05c4f0e: the helper sent {"status": status} for APPROVED / PENDING_APPROVAL) it FAILS.
+import re as _re_p
+
+
+def typed_status_offenders(src):
+    """(offenders, withdrawn_calls) for a suite's source text."""
+    patch_call = _re_p.compile(r'call\(\s*"PATCH",\s*(f?"[^"\n]*/status")\s*,\s*(\{[^}\n]*\}|[A-Za-z_][\w.\[\]"\']*)')
+    offenders, withdrawn = [], 0
+    for m in patch_call.finditer(src):
+        body = " ".join(m.group(2).split())
+        if body == '{"status": "WITHDRAWN"}':
+            withdrawn += 1
+        else:
+            offenders.append(f"PATCH {m.group(1)} sends {body}")
+    helper = "set_" + "status"   # assembled, so this line is not itself a match
+    for m in _re_p.finditer(r"\b" + helper + r"\s*\(", src):
+        line = src.count("\n", 0, m.start()) + 1
+        offenders.append(f"line {line}: the retired typed-status helper {helper}(...)")
+    return offenders, withdrawn
+
+
+with open(__file__, encoding="utf-8") as _fh:
+    _offenders, _withdrawn = typed_status_offenders(_fh.read())
+check("P0-2c: every status PATCH this suite sends is exactly {\"status\": \"WITHDRAWN\"} (a person's act), at "
+      "least one is found, and no typed-status helper is defined or called",
+      not _offenders and _withdrawn >= 1, f"withdrawn calls {_withdrawn}; offenders {_offenders}")
 
 print(f"\n== counterparty lifecycle (R10-F): {PASS} passed, {FAIL} failed ==")
 sys.exit(1 if FAIL else 0)

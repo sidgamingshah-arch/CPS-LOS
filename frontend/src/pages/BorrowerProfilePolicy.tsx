@@ -1,7 +1,12 @@
 import { useMemo, useState } from "react";
-import { fmt, masters } from "../api";
+import { config, masters } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DeterministicBadge, Field, HumanBadge, InfoDot, Tabs, useAsync } from "../ui";
+import {
+  AsyncState, Badge, Button, Card, CodeSelect, DataTable, DeterministicBadge, Field, Fold, GateButton, HumanBadge,
+  NavLink, Notice, PageHeader, Panel, PendingApprovals, RefusalNotice, Select, StatusChip, TableScroll, Tabs,
+  useAction, useAsync,
+} from "../ui";
+import { JsonDiff, masterDecision, RationaleBox } from "../config-forms";
 import { PROFILE_POLICY_FIELDS, PROFILE_TAB_DEFS } from "./Counterparties";
 
 /**
@@ -15,9 +20,12 @@ import { PROFILE_POLICY_FIELDS, PROFILE_TAB_DEFS } from "./Counterparties";
  *
  * This is an ADMIN / deterministic surface — no AI in this path. Every save goes through the
  * generic Master-Data maker-checker workflow: the submission lands as PENDING_APPROVAL and a
- * DIFFERENT actor must approve it (SoD) before it becomes the active policy. We NEVER
- * auto-approve here; approval happens through the same governed queue (surfaced below and in
- * Master Data). Only fields where mandatory or hidden is true are emitted (compact overrides).
+ * DIFFERENT person must approve it (SoD) before it becomes the active policy. Nothing is
+ * auto-approved here; the checker decides in the pending queue below (the same queue Master Data
+ * shows across every type). Only fields where mandatory or hidden is true are emitted.
+ *
+ * HIDDEN WINS: a hidden field is never also mandatory. Ticking Hidden clears Mandatory and
+ * disables it; a stored record that carries both flags is shown — and re-emitted — as hidden only.
  */
 
 const MASTER_TYPE = "BORROWER_PROFILE_POLICY";
@@ -35,10 +43,34 @@ type OverrideMap = Record<string, Record<string, Override>>;
 
 const EMPTY: Override = { mandatory: false, hidden: false };
 
+/** The effective override: hidden wins, and a Yes/No field is never mandatory. */
+function effective(o: Override, fieldKey: string): Override {
+  return { hidden: o.hidden, mandatory: o.mandatory && !o.hidden && !BOOLEAN_POLICY_FIELDS.has(fieldKey) };
+}
+
+/** The record key a jurisdiction + segment scope resolves under (DEFAULT when neither is set). */
+function suggestedKey(jurisdiction: string, segment: string): string {
+  if (jurisdiction && segment) return `${jurisdiction}:${segment}`;
+  return jurisdiction || "DEFAULT";
+}
+
+function overridesOf(payload: any): OverrideMap {
+  const ov: OverrideMap = {};
+  for (const t of (payload?.tabs || [])) {
+    if (!t?.key) continue;
+    const m: Record<string, Override> = {};
+    for (const f of (t.fields || [])) if (f?.key) m[f.key] = { mandatory: !!f.mandatory, hidden: !!f.hidden };
+    ov[t.key] = m;
+  }
+  return ov;
+}
+
 export default function BorrowerProfilePolicy() {
-  const { actor, notify, nav } = useApp();
-  const records = useAsync<any[]>(() => masters.list(MASTER_TYPE).catch(() => []), []);
-  const pending = useAsync<any[]>(() => masters.pending().catch(() => []), []);
+  const { actor } = useApp();
+  const { run, busy, refusal, refusalKind } = useAction();
+  const records = useAsync<any[]>(() => masters.list(MASTER_TYPE), []);
+  const pending = useAsync<any[]>(() => masters.pending(), []);
+  const jurs = useAsync<any[]>(() => config.jurisdictions(), []);
 
   const [recordKey, setRecordKey] = useState("");
   const [jurisdiction, setJurisdiction] = useState("");
@@ -47,25 +79,26 @@ export default function BorrowerProfilePolicy() {
   const [overrides, setOverrides] = useState<OverrideMap>({});
   const [rationale, setRationale] = useState("");
   const [activeTab, setActiveTab] = useState(PROFILE_TAB_DEFS[0].key);
-  const [busy, setBusy] = useState(false);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [attempted, setAttempted] = useState(false);
 
   const activeRecords = records.data || [];
   const pendingForType = (pending.data || []).filter((p: any) => p.masterType === MASTER_TYPE);
+  const jurOptions = (jurs.data || []).map((j: any) => ({ code: String(j.code), label: `${j.code}${j.name ? ` · ${j.name}` : ""}` }));
 
   const reload = () => { records.reload(); pending.reload(); };
 
   const get = (tabKey: string, fieldKey: string): Override => overrides[tabKey]?.[fieldKey] || EMPTY;
 
-  // A field can't be both hidden AND mandatory — that's a contradiction; the last toggle wins and
-  // clears the other. Otherwise a straightforward per-field toggle into the override map.
+  // Hidden wins: ticking Hidden clears Mandatory (and the Mandatory box is disabled while hidden);
+  // ticking Mandatory is only possible on a visible field.
   const toggle = (tabKey: string, fieldKey: string, which: "mandatory" | "hidden") =>
     setOverrides((prev) => {
       const tab = { ...(prev[tabKey] || {}) };
       const cur: Override = { ...EMPTY, ...(tab[fieldKey] || {}) };
+      if (which === "mandatory" && cur.hidden) return prev;
       cur[which] = !cur[which];
-      if (which === "hidden" && cur.hidden) cur.mandatory = false;
-      if (which === "mandatory" && cur.mandatory) cur.hidden = false;
+      if (cur.hidden) cur.mandatory = false;
       tab[fieldKey] = cur;
       return { ...prev, [tabKey]: tab };
     });
@@ -76,17 +109,9 @@ export default function BorrowerProfilePolicy() {
     setJurisdiction(String(p.jurisdiction || rec?.jurisdiction || ""));
     setSegment(String(p.segment || ""));
     setLabel(String(p.label || ""));
-    const ov: OverrideMap = {};
-    for (const t of (p.tabs || [])) {
-      if (!t?.key) continue;
-      const m: Record<string, Override> = {};
-      for (const f of (t.fields || [])) {
-        if (f?.key) m[f.key] = { mandatory: !!f.mandatory, hidden: !!f.hidden };
-      }
-      ov[t.key] = m;
-    }
-    setOverrides(ov);
+    setOverrides(overridesOf(p));
     setRationale("");
+    setAttempted(false);
     setLoadedKey(String(rec?.recordKey || ""));
   };
 
@@ -97,19 +122,18 @@ export default function BorrowerProfilePolicy() {
     setLabel("");
     setOverrides({});
     setRationale("");
+    setAttempted(false);
     setLoadedKey(null);
   };
 
   // Always emit ALL seven tabs (matching the seeded shape) so the completeness meter keeps showing
-  // all tab chips; within each, list only the fields that carry an override (mandatory OR hidden).
+  // all tab chips; within each, list only the fields that carry an effective override.
   const buildTabs = () =>
     PROFILE_TAB_DEFS.map((t) => {
       const fields = (PROFILE_POLICY_FIELDS[t.key] || [])
         .map((f) => {
-          const o = get(t.key, f.key);
-          // Booleans can't be gated (false is a valid answer) — never emit mandatory for them.
-          const mandatory = !!o.mandatory && !BOOLEAN_POLICY_FIELDS.has(f.key);
-          return mandatory || o.hidden ? { key: f.key, mandatory, hidden: !!o.hidden } : null;
+          const o = effective(get(t.key, f.key), f.key);
+          return o.mandatory || o.hidden ? { key: f.key, mandatory: o.mandatory, hidden: o.hidden } : null;
         })
         .filter(Boolean);
       return { key: t.key, label: t.label, fields };
@@ -119,7 +143,7 @@ export default function BorrowerProfilePolicy() {
     let mand = 0, hid = 0;
     for (const t of PROFILE_TAB_DEFS) {
       for (const f of (PROFILE_POLICY_FIELDS[t.key] || [])) {
-        const o = get(t.key, f.key);
+        const o = effective(get(t.key, f.key), f.key);
         if (o.mandatory) mand += 1;
         if (o.hidden) hid += 1;
       }
@@ -128,204 +152,186 @@ export default function BorrowerProfilePolicy() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [overrides]);
 
-  const submit = async () => {
-    const key = recordKey.trim();
-    if (!key) { notify("Record key required (e.g. IN-RBI, DEFAULT, or JUR:SEGMENT)", true); return; }
-    setBusy(true);
-    try {
-      const payload = {
-        label: label.trim() || key,
-        jurisdiction: jurisdiction.trim(),
-        segment: segment.trim(),
-        tabs: buildTabs(),
-      };
-      const body: any = { recordKey: key, payload };
-      if (rationale.trim()) body.comment = rationale.trim();
-      const m = await masters.submit(MASTER_TYPE, body, actor);
-      notify(`Proposed ${MASTER_TYPE}/${key}${m?.version ? ` v${m.version}` : ""} — PENDING a different checker's approval (SoD)`);
-      reload();
-    } catch (e: any) { notify(e.message, true); } finally { setBusy(false); }
-  };
+  const key = recordKey.trim();
+  const supersedes = activeRecords.find((r: any) => r.recordKey === key) || null;
+  const keyError = attempted && !key ? "Record key is required (e.g. IN-RBI, DEFAULT, or JUR:SEGMENT)" : null;
+  const suggestion = suggestedKey(jurisdiction, segment);
 
-  const decide = async (id: number, fn: () => Promise<any>, ok: string) => {
-    try { await fn(); notify(ok); reload(); } catch (e: any) { notify(e.message, true); }
+  const submit = () => {
+    setAttempted(true);
+    if (!key || (supersedes && !rationale.trim())) return;
+    const payload = {
+      label: label.trim() || key,
+      jurisdiction: jurisdiction.trim(),
+      segment: segment.trim(),
+      tabs: buildTabs(),
+    };
+    const body: any = { recordKey: key, payload };
+    if (rationale.trim()) body.comment = rationale.trim();
+    run(() => masters.submit(MASTER_TYPE, body, actor), {
+      success: (m: any) => `Submitted ${MASTER_TYPE}/${key}${m?.version ? ` v${m.version}` : ""} for approval — a different person must approve it (SoD)`,
+      reload,
+    });
   };
 
   const tabFields = PROFILE_POLICY_FIELDS[activeTab] || [];
 
   return (
     <div className="grid">
-      <Card
-        title="Borrower Profile Policy · maker-checker"
-        sub="Field-level overrides for the seven borrower-profile tabs. Mark a field mandatory (hard-required, drives the deterministic completeness / sign-off gate) or hidden (removed from the profile screen). Fields left untouched stay visible + optional. Resolution is by record key (jurisdiction, JUR:SEGMENT, or DEFAULT)."
-        right={
-          <span className="btnrow">
-            <DeterministicBadge label="ADMIN · DETERMINISTIC" />
-            <HumanBadge label="MAKER-CHECKER" />
-            <Badge kind={pendingForType.length > 0 ? "warn" : ""}>{pendingForType.length} pending</Badge>
-          </span>
-        }
-      >
-        <div className="gate">
-          Saving proposes a new version through the generic Master-Data workflow — it lands as
-          PENDING_APPROVAL and a <strong>different actor</strong> must approve it (segregation of
-          duties) before it becomes the active policy. Nothing is auto-approved here.
-        </div>
-      </Card>
+      <PageHeader lanes={["human", "det"]} laneLabels={{ human: "MAKER-CHECKER", det: "DETERMINISTIC GATE" }}
+        status={pending.data
+          ? <StatusChip status={pendingForType.length ? "PENDING" : "NONE"} label={`${pendingForType.length} PENDING`} />
+          : null}
+        actions={<>
+          <Button onClick={startNew}>+ New policy</Button>
+          <NavLink to="counterparties" opts={{ focus: "tab:profile" }} kind="button">Borrower profile on Counterparties →</NavLink>
+        </>} />
 
       <div className="grid cols-2">
-        {/* -------- existing records -------- */}
-        <Card
-          title={`Active policies · ${MASTER_TYPE}`}
-          sub={records.loading ? "Loading…" : `${activeRecords.length} active record(s)`}
-          right={<Button kind="ghost" onClick={startNew}>+ New policy</Button>}
-        >
-          {activeRecords.length === 0 ? (
-            <div className="muted">No active policies yet — create one with + New policy. Until a policy exists, every profile field is visible + optional.</div>
-          ) : (
-            <div className="table-scroll">
-              <table>
-                <thead><tr><th>Record key</th><th>Label</th><th>Ver</th><th>Overrides</th><th /></tr></thead>
-                <tbody>
-                  {activeRecords.map((r: any) => {
-                    const nTabs = (r?.payload?.tabs || []).length;
-                    const nFields = (r?.payload?.tabs || []).reduce((a: number, t: any) => a + ((t?.fields || []).length), 0);
-                    return (
-                      <tr key={r.id}>
-                        <td><b>{r.recordKey}</b>{r.jurisdiction && <div className="muted" style={{ fontSize: 11 }}>{r.jurisdiction}</div>}</td>
-                        <td>{r?.payload?.label || "—"}</td>
-                        <td className="mono">v{r.version}</td>
-                        <td className="mono"><small>{nFields} field(s) · {nTabs} tab(s)</small></td>
-                        <td>
-                          <Button kind="ghost" onClick={() => loadRecord(r)}>
+        {/* -------- active records -------- */}
+        <Card title={`Active policies · ${MASTER_TYPE}`}
+          sub="Resolution is by record key: a jurisdiction, JUR:SEGMENT, or DEFAULT."
+          right={<DeterministicBadge label="OF RECORD" />}>
+          <AsyncState q={records} what="borrower-profile policies" isEmpty={(d) => d.length === 0}
+            empty={{
+              title: "No active borrower-profile policy",
+              sub: "Until one is approved, every profile field is visible and optional. Submit one with + New policy.",
+            }}>
+            {(rows) => (
+              <DataTable<any> id="bpp-records" rows={rows} rowKey={(r) => String(r.id)} initialPageSize={10}
+                rowClassName={(r) => (loadedKey === r.recordKey ? "is-selected" : undefined)}
+                columns={[
+                  { key: "recordKey", header: "Record key", nowrap: true,
+                    render: (r) => (
+                      <div className="stack gap-6">
+                        <span className="ref">{r.recordKey}</span>
+                        <span>
+                          <Button kind="ghost" size="sm" onClick={() => loadRecord(r)}>
                             {loadedKey === r.recordKey ? "Loaded" : "Load / edit"}
                           </Button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+                        </span>
+                      </div>
+                    ) },
+                  { key: "label", header: "Label", value: (r) => r?.payload?.label || "", render: (r) => r?.payload?.label || "—" },
+                  { key: "version", header: "Ver", align: "right", render: (r) => `v${r.version}` },
+                  { key: "overrides", header: "Overrides", align: "right", sortable: false,
+                    value: (r) => (r?.payload?.tabs || []).reduce((a: number, t: any) => a + ((t?.fields || []).length), 0),
+                    render: (r) => {
+                      const nFields = (r?.payload?.tabs || []).reduce((a: number, t: any) => a + ((t?.fields || []).length), 0);
+                      return <span className="mono small">{nFields} field(s)</span>;
+                    } },
+                  { key: "checker", header: "Approved by", sortable: false, render: (r) => <span className="ref">{r.checker || "—"}</span> },
+                ]} />
+            )}
+          </AsyncState>
         </Card>
 
         {/* -------- pending approvals (SoD) -------- */}
-        <Card
-          title="Pending approval"
-          sub={pendingForType.length === 0 ? "No pending policy changes." : `${pendingForType.length} pending · a different actor must approve (SoD)`}
-        >
-          {pendingForType.length === 0 ? (
-            <div className="muted">
-              Proposed changes appear here (and in Master Data) until a checker approves them.{" "}
-              <button className="btn subtle" style={{ fontSize: 11, padding: "2px 8px" }} onClick={() => nav("masters")}>Open Master Data</button>
-            </div>
-          ) : (
-            <div className="table-scroll">
-              <table>
-                <thead><tr><th>Key</th><th>Maker</th><th>When</th><th>Decide</th></tr></thead>
-                <tbody>
-                  {pendingForType.map((r: any) => {
-                    const isMaker = r.maker === actor;
-                    return (
-                      <tr key={r.id}>
-                        <td><b>{r.recordKey}</b> <span className="muted">v{r.version}</span></td>
-                        <td className="mono"><small>{r.maker}</small></td>
-                        <td className="mono"><small>{fmt.dateTime(r.makerAt)}</small></td>
-                        <td>
-                          <div className="btnrow">
-                            <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                              disabled={isMaker}
-                              title={isMaker ? "SoD: the maker cannot approve their own change" : undefined}
-                              onClick={() => decide(r.id, () => masters.approve(r.id, actor), "Policy approved — now active")}>Approve</button>
-                            <button className="btn danger" style={{ fontSize: 11, padding: "3px 8px" }}
-                              disabled={isMaker}
-                              onClick={() => { if (window.confirm(`Reject pending policy ${r.recordKey}?`)) decide(r.id, () => masters.reject(r.id, actor), "Rejected"); }}>Reject</button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+        <Card title="Pending approval" sub="Open the changes, then approve with an optional note or reject with a reason."
+          right={<HumanBadge label="MAKER-CHECKER" />}>
+          <PendingApprovals<any>
+            items={pendingForType} rowKey={(r) => String(r.id)} loading={pending.loading} error={pending.error}
+            reload={reload} title="Policy changes" maker={(r) => r.maker}
+            describe={(r) => ({
+              title: <span className="ref">{r.recordKey}</span>,
+              subtitle: `v${r.version}${r.payload?.label ? ` · ${r.payload.label}` : ""}`,
+              submittedAt: r.makerAt, rationale: r.comment || undefined,
+            })}
+            renderDiff={(r) => <PolicyDiff rec={r} active={activeRecords} />}
+            onApprove={(r, note) => masterDecision.approve(r.id, actor, note)}
+            onReject={(r, reason) => masterDecision.reject(r.id, actor, reason)}
+            empty="No borrower-profile policy change is waiting for approval." />
         </Card>
       </div>
 
       {/* -------- editor -------- */}
       <Card title={loadedKey ? `Edit policy · ${loadedKey}` : "New policy"}
-        sub="Set the record key + scope, then toggle Mandatory / Hidden per field. A field can’t be both — hidden wins.">
-        <div className="grid cols-3" style={{ alignItems: "end" }}>
-          <Field label="Record key" required hint="Jurisdiction (e.g. IN-RBI), JUR:SEGMENT, or DEFAULT">
-            <input value={recordKey} onChange={(e) => setRecordKey(e.target.value)} placeholder="e.g. IN-RBI" />
-          </Field>
-          <Field label="Jurisdiction" hint="Stored in the payload for reference">
-            <input value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)} placeholder="e.g. IN-RBI" />
+        sub="Set the record key and scope, then tick Mandatory or Hidden per field. A field cannot be both — hidden wins."
+        right={supersedes
+          ? <StatusChip status="CHANGED" label={`SUPERSEDES v${supersedes.version}`} />
+          : <StatusChip status="NEW" label="NEW RECORD KEY" />}>
+        <div className="form-grid">
+          <Field label="Jurisdiction" hint="Leave empty for a DEFAULT policy">
+            <Select value={jurisdiction} onChange={setJurisdiction} options={jurOptions} autoSingle={false}
+              placeholder={jurs.loading ? "Loading jurisdictions…" : "— none (DEFAULT) —"} ariaLabel="Jurisdiction" />
           </Field>
           <Field label="Segment (optional)">
-            <input value={segment} onChange={(e) => setSegment(e.target.value)} placeholder="e.g. MID_CORPORATE" />
+            <CodeSelect domain="SEGMENT" value={segment} onChange={setSegment} applyMasterDefault={false} autoSingle={false}
+              placeholder="— all segments —" ariaLabel="Segment" />
           </Field>
-          <Field label="Label" hint="Human-friendly name shown in the list">
+          <Field label="Record key" required error={keyError} hint={`Jurisdiction, JUR:SEGMENT, or DEFAULT · suggested ${suggestion}`}>
+            <input value={recordKey} onChange={(e) => setRecordKey(e.target.value)} placeholder={suggestion} />
+          </Field>
+          <Field label="Label" hint="Shown in the list">
             <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. India (RBI) borrower profile policy" />
           </Field>
-          <Field label="Change rationale (optional)">
-            <input value={rationale} onChange={(e) => setRationale(e.target.value)} placeholder="Why this change?" />
-          </Field>
-          <div className="btnrow" style={{ alignItems: "center" }}>
-            <Badge kind="warn">{totals.mand} mandatory</Badge>
-            <Badge kind="info">{totals.hid} hidden</Badge>
-          </div>
+        </div>
+        {jurs.error && <Notice kind="warn">Jurisdictions could not be loaded ({jurs.error}) — the jurisdiction picker is empty.</Notice>}
+        <div className="row small">
+          {key !== suggestion && (
+            <Button kind="subtle" size="sm" onClick={() => setRecordKey(suggestion)}>Use suggested key {suggestion}</Button>
+          )}
+          <Badge kind="info">{totals.mand} mandatory</Badge>
+          <Badge kind="info">{totals.hid} hidden</Badge>
         </div>
 
-        <div style={{ marginTop: 12 }}>
+        <div className="mt-12">
           <Tabs
             active={activeTab}
             onChange={setActiveTab}
             tabs={PROFILE_TAB_DEFS.map((t) => {
               const fields = PROFILE_POLICY_FIELDS[t.key] || [];
-              const n = fields.filter((f) => { const o = get(t.key, f.key); return o.mandatory || o.hidden; }).length;
-              return { key: t.key, label: <>{t.label}{n > 0 && <> <span className="badge info" style={{ fontSize: 10 }}>{n}</span></>}</> };
+              const n = fields.filter((f) => { const o = effective(get(t.key, f.key), f.key); return o.mandatory || o.hidden; }).length;
+              return { key: t.key, label: n > 0 ? `${t.label} · ${n}` : t.label };
             })}
           />
         </div>
 
-        <div className="table-scroll" style={{ marginTop: 8 }}>
+        <TableScroll>
+          {/* ui-contract: allow raw-table — BPP field grid: a Mandatory / Hidden checkbox matrix editor */}
           <table>
             <thead>
               <tr>
                 <th>Field</th>
-                <th style={{ width: 120 }}>Mandatory</th>
-                <th style={{ width: 120 }}>Hidden</th>
+                <th>Mandatory</th>
+                <th>Hidden</th>
                 <th>Effect</th>
               </tr>
             </thead>
             <tbody>
               {tabFields.map((f) => {
-                const o = get(activeTab, f.key);
+                const raw = get(activeTab, f.key);
+                const o = effective(raw, f.key);
+                const isBool = BOOLEAN_POLICY_FIELDS.has(f.key);
                 return (
                   <tr key={f.key}>
-                    <td><b>{f.label}</b><br /><small className="prov">{f.key}</small></td>
+                    <td><b>{f.label}</b><div className="mono small muted">{f.key}</div></td>
                     <td>
-                      {BOOLEAN_POLICY_FIELDS.has(f.key)
-                        ? <span className="muted" title="Yes/No fields can't be made mandatory — 'No' is a valid answer">n/a</span>
+                      {isBool
+                        ? <span className="muted small" title="Yes/No fields cannot be made mandatory — 'No' is a valid answer">n/a · Yes/No field</span>
                         : (
-                          <label className="inline">
-                            <input type="checkbox" style={{ width: "auto" }} checked={o.mandatory}
-                              onChange={() => toggle(activeTab, f.key, "mandatory")} /> required
-                          </label>
+                          <span className="ask-check">
+                            <label title={raw.hidden ? "Hidden wins — untick Hidden to make this field mandatory" : undefined}>
+                              <input type="checkbox" checked={o.mandatory} disabled={raw.hidden}
+                                aria-label={`${f.label} mandatory`} onChange={() => toggle(activeTab, f.key, "mandatory")} />
+                              <span className="small">required</span>
+                            </label>
+                          </span>
                         )}
                     </td>
                     <td>
-                      <label className="inline">
-                        <input type="checkbox" style={{ width: "auto" }} checked={o.hidden}
-                          onChange={() => toggle(activeTab, f.key, "hidden")} /> hidden
-                      </label>
+                      <span className="ask-check">
+                        <label>
+                          <input type="checkbox" checked={raw.hidden} aria-label={`${f.label} hidden`}
+                            onChange={() => toggle(activeTab, f.key, "hidden")} />
+                          <span className="small">hidden</span>
+                        </label>
+                      </span>
                     </td>
                     <td>
-                      {o.hidden ? <Badge kind="info">not shown</Badge>
-                        : (o.mandatory && !BOOLEAN_POLICY_FIELDS.has(f.key)) ? <Badge kind="warn">required *</Badge>
-                        : <span className="muted">visible · optional</span>}
+                      {o.hidden ? <Badge kind="info">NOT SHOWN</Badge>
+                        : o.mandatory ? <Badge kind="warn">REQUIRED *</Badge>
+                        : <span className="muted small">visible · optional</span>}
                     </td>
                   </tr>
                 );
@@ -335,50 +341,63 @@ export default function BorrowerProfilePolicy() {
               )}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
 
-        <div className="btnrow" style={{ marginTop: 12, alignItems: "center" }}>
-          <Button onClick={submit} busy={busy} disabled={!recordKey.trim()}>Propose policy (maker-checker)</Button>
-          <span className="sub">
-            Submits for a checker’s approval — a different actor must approve before it becomes active.
-            <InfoDot text="Only fields marked mandatory or hidden are stored (compact overrides). The submission enters the generic Master-Data PENDING queue; server-side enforces checker ≠ maker." />
-          </span>
+        <div className="mt-12">
+          <RationaleBox value={rationale} onChange={setRationale} show={attempted} required={!!supersedes}
+            label={supersedes ? `Change rationale (required — supersedes v${supersedes.version})` : "Rationale (optional for a new record key)"} />
+        </div>
+        <Notice kind="gate" lane="human" laneLabel="MAKER-CHECKER">
+          Submitting creates a PENDING_APPROVAL version through the Master-Data workflow. A different person must approve it
+          before it becomes the active policy; nothing is auto-approved. Only fields marked mandatory or hidden are stored.
+        </Notice>
+        {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule="MAKER ≠ CHECKER" />}
+        <div className="btnrow mt-12">
+          <GateButton allowed={!!actor} reason={!actor ? "Sign in as a named human first" : null} busy={busy} onClick={submit}>
+            Submit for approval
+          </GateButton>
         </div>
       </Card>
 
-      {/* -------- live preview -------- */}
-      <Card title="Preview" sub="What this policy does to each borrower-profile tab, at a glance.">
-        <div className="grid cols-2">
-          {PROFILE_TAB_DEFS.map((t) => {
-            const fields = PROFILE_POLICY_FIELDS[t.key] || [];
-            const mand = fields.filter((f) => get(t.key, f.key).mandatory);
-            const hid = fields.filter((f) => get(t.key, f.key).hidden);
-            return (
-              <div className="card" key={t.key} style={{ margin: 0 }}>
-                <div className="flexbetween">
-                  <b style={{ fontSize: 13 }}>{t.label}</b>
-                  <span className="btnrow">
-                    <Badge kind={mand.length ? "warn" : ""}>{mand.length} req</Badge>
-                    <Badge kind={hid.length ? "info" : ""}>{hid.length} hidden</Badge>
-                  </span>
-                </div>
-                {mand.length === 0 && hid.length === 0 ? (
-                  <div className="muted" style={{ marginTop: 6 }}>No overrides — all fields visible + optional.</div>
-                ) : (
-                  <div className="prov-chips" style={{ marginTop: 8 }}>
-                    {mand.map((f) => (
-                      <span key={`m-${f.key}`} className="prov-chip" style={{ borderColor: "var(--warn)", color: "var(--warn)" }}>* {f.label}</span>
-                    ))}
-                    {hid.map((f) => (
-                      <span key={`h-${f.key}`} className="prov-chip" style={{ opacity: 0.7 }}>⦸ {f.label}</span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </Card>
+      {/* -------- live preview (the tab labels above already carry each tab's count) -------- */}
+      <Fold label="Show what this policy does to each borrower-profile tab">
+        <Card title="Preview">
+          <div className="grid cols-2">
+            {PROFILE_TAB_DEFS.map((t) => {
+              const fields = PROFILE_POLICY_FIELDS[t.key] || [];
+              const mand = fields.filter((f) => effective(get(t.key, f.key), f.key).mandatory);
+              const hid = fields.filter((f) => effective(get(t.key, f.key), f.key).hidden);
+              return (
+                <Panel key={t.key} title={t.label}
+                  right={<span className="row gap-6"><Badge kind="info">{mand.length} req</Badge><Badge kind="info">{hid.length} hidden</Badge></span>}>
+                  {mand.length === 0 && hid.length === 0 ? (
+                    <div className="muted small">No overrides — all fields visible and optional.</div>
+                  ) : (
+                    <div className="chip-row">
+                      {mand.map((f) => <Badge key={`m-${f.key}`} kind="warn">* {f.label}</Badge>)}
+                      {hid.map((f) => <Badge key={`h-${f.key}`}>⦸ {f.label}</Badge>)}
+                    </div>
+                  )}
+                </Panel>
+              );
+            })}
+          </div>
+        </Card>
+      </Fold>
+    </div>
+  );
+}
+
+/** The pending payload against the active record it would supersede (same record key). */
+function PolicyDiff({ rec, active }: { rec: any; active: any[] }) {
+  const match = active.find((r) => r.recordKey === rec.recordKey && (r.jurisdiction || "") === (rec.jurisdiction || ""))
+    || active.find((r) => r.recordKey === rec.recordKey) || null;
+  return (
+    <div className="stack">
+      <div className="small muted">
+        {match ? `Supersedes active v${match.version} (approved by ${match.checker ?? "—"})` : "New record key — nothing active under it"}
+      </div>
+      <JsonDiff before={match ? match.payload : null} after={rec.payload} />
     </div>
   );
 }

@@ -22,7 +22,11 @@ import java.util.Map;
  * which this service never performs.
  *
  * <p><b>Advisory invariant:</b> {@link #suggest} persists a separate advisory entity
- * ({@code advisory = true}) and stamps {@code audit.ai(...)}; it mutates no {@link Counterparty}
+ * ({@code advisory = true}) and stamps {@code audit.engine(...)} — SYSTEM, because no model is or
+ * can be called here (this service has no {@code LlmClient} dependency): the fields arrive already
+ * extracted and human-confirmed from origination's doc-intel, which stamps its own event for that
+ * extraction. The detail keeps {@code capability} and {@code modelCall: false} so the event still
+ * joins back to the governed capability. It mutates no {@link Counterparty}
  * field and writes no figure of record. {@link #apply} / {@link #dismiss} are human gates that only
  * close the suggestion (the real profile write remains the human submit on the profile screen).</p>
  */
@@ -40,7 +44,20 @@ public class ProfileSuggestionService {
         this.audit = audit;
     }
 
-    /** Persist an advisory prefill suggestion for the counterparty (PENDING). Stamps an AI audit event. */
+    /**
+     * Persist an advisory prefill suggestion for the counterparty (PENDING). Stamps a SYSTEM /
+     * {@code engine} audit event carrying the governed capability and {@code modelCall: false}:
+     * this service calls no model and structurally cannot, so claiming AI here would manufacture
+     * evidence of a model decision that never happened.
+     *
+     * <p>Note what {@code modelCall: false} does and does not say. It is a statement about THIS
+     * ACT, in this service — not about the provenance of the field VALUES, which arrive from a
+     * confirmed DocExtraction upstream in origination-service and may well have been model-drafted
+     * there. The detail carries {@code sourceType} and a resolvable {@code sourceRef}
+     * ({@code APP-REF#extractionId}) precisely so that the extraction's own attribution is one hop
+     * away. Stamping AI here instead would both claim a call this service cannot make and
+     * double-count origination's.</p>
+     */
     @Transactional
     public ProfileFieldSuggestion suggest(String reference, String sourceType, String sourceRef,
                                           Map<String, Object> fields, String actor) {
@@ -65,7 +82,19 @@ public class ProfileSuggestionService {
         detail.put("fields", saved.getFields().size());
         detail.put("advisory", true);
         detail.put("persistedProfile", false);
-        audit.ai("borrower-profile-prefill", "PROFILE_PREFILL_SUGGESTED", "Counterparty", cp.getReference(),
+        // ATTRIBUTION: no model is called anywhere on this path, and none CAN be — this service has
+        // no LlmClient dependency at all. The fields arrive already extracted and already
+        // human-confirmed from origination's doc-intel; all this method does is copy them into a
+        // PENDING advisory row. Origination stamps its OWN event for the extraction that produced
+        // them, with its own honest attribution, and `sourceType` / `sourceRef` below are what an
+        // auditor follows to reach it — so attributing THIS act to AI would claim a model call
+        // counterparty-service structurally cannot make, and would double-count the one upstream.
+        detail.put("modelCall", false);
+        // The governed capability this advisory output belongs to, kept on the SYSTEM branch so the
+        // event can still be joined back to the AI_GOVERNANCE master (audit.engine stamps the actor
+        // as the literal "engine", which on its own would drop that link).
+        detail.put("capability", "borrower-profile-prefill");
+        audit.engine("PROFILE_PREFILL_SUGGESTED", "Counterparty", cp.getReference(),
                 "Advisory borrower-profile prefill from %s — %d field(s), human apply required (profile write unchanged)"
                         .formatted(saved.getSourceType(), saved.getFields().size()), detail);
         return saved;
