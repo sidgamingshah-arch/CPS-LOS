@@ -253,7 +253,7 @@ try:
             return ("eod",) + call(L, "POST", "/api/limits/eod/run", actor="eod.batch", timeout=120)
         if k in (1, 2):
             return ("two",) + two_tree(k)   # k=1 lines (M1, M2), k=2 lines (M2, M1): opposite orders
-        root, line = others[i % len(others)]
+        root, line = others[(i // 4) % len(others)]   # i = 3, 7, 11, … spreads over all four trees
         return ("one",) + draw(root["cif"], line["reference"], 10_000.0)
 
     out = parallel(32, mixed)
@@ -274,10 +274,11 @@ try:
           abs(m1["outstanding"] - l1) < 1 and abs(m2["outstanding"] - l2) < 1 and abs(l1 - 160_000) < 1
           and abs(l2 - 160_000) < 1, f"{m1} {m2} {l1} {l2}")
     st, runs = call(L, "GET", "/api/limits/eod/runs")
-    last = (runs or [{}])[0]
-    check(f"the EOD runs completed with no reconciliation variance on the drawn trees ({len(runs or [])} runs, last "
-          f"{last.get('totalNodes')} nodes, {last.get('varianceCount')} variance(s))",
-          st == 200 and len(runs) >= 8 and last.get("varianceCount") == 0, f"{st} {last}")
+    mine = (runs or [])[:8]   # newest first: the 8 EOD runs this section raced against the draws
+    last = (mine or [{}])[0]
+    check(f"every one of the 8 concurrent EOD runs completed with no reconciliation variance ({len(runs or [])} runs, "
+          f"variances {[r.get('varianceCount') for r in mine]})",
+          st == 200 and len(mine) == 8 and all(r.get("varianceCount") == 0 for r in mine), f"{st} {mine[:2]}")
 
     # ================================================================= d. one reference books once
     section("d. one transaction reference posted concurrently books once")

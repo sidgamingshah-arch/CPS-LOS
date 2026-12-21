@@ -285,7 +285,11 @@ Run the drill quarterly; record the time from crash to the first successful writ
   different trees of different obligors run in parallel. What still serialises: every draw on one tree (its root is one
   balance), every draw of one obligor across its trees (the single-name check reads the obligor's root), every draw
   under one CAPPED country (one counter row), and the EOD batch against every tree write while it runs (it locks the
-  whole book; run it off-peak). Ownership transfers and rule-pack / master-record writes are one lock each per
+  whole book; run it off-peak). EOD holds one transaction-scoped advisory lock PER TREE, and PostgreSQL's shared lock
+  table holds about `max_locks_per_transaction` (default 64) × `max_connections` entries: a book with more trees than
+  that fails the EOD with "out of shared memory". Size `max_locks_per_transaction` to the tree count (e.g. 256 ×
+  100 connections ≈ 25 600 trees) before the book grows past it; batching EOD per tree range is the follow-up if that is
+  not enough. Ownership transfers and rule-pack / master-record writes are one lock each per
   service. Correct, and enough for human-rate acts.
 * **Fairness across instances**: `ClusterLock` is fair within a JVM; across instances the database grants the waiter
   that polls first (bounded waits keep it live).

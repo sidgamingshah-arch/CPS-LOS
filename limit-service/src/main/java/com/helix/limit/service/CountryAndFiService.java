@@ -37,6 +37,35 @@ public class CountryAndFiService {
         this.locks = locks;
     }
 
+    /**
+     * The spelling a country's rows are STORED under (ENG-04 review): the normalised key, unless only a row written
+     * before the normaliser exists under the request's own spelling ({@code "in"}, {@code " IN"}, {@code "IN-RBI"}) —
+     * then that row is the cap, so an upgrade neither hides it nor writes a second row beside it. The lock key is
+     * always the normalised one. No stored row is rewritten.
+     */
+    private String storedCountry(String raw, String normalised) {
+        if (countries.findByCountry(normalised).isPresent() || raw == null) return normalised;
+        for (String legacy : new String[]{raw, raw.trim()}) {
+            if (!legacy.equals(normalised) && countries.findByCountry(legacy).isPresent()) return legacy;
+        }
+        return normalised;
+    }
+
+    /** The department row under {@code storedCountry}: the normalised code first, then the legacy spellings. */
+    private java.util.Optional<DepartmentLimit> findDepartment(String storedCountry, String rawCountry,
+                                                                String rawDepartment, String department) {
+        java.util.Optional<DepartmentLimit> d = departments.findByCountryAndDepartment(storedCountry, department);
+        if (d.isPresent() || rawDepartment == null) return d;
+        for (String c : new String[]{storedCountry, rawCountry, rawCountry == null ? null : rawCountry.trim()}) {
+            if (c == null) continue;
+            for (String dep : new String[]{rawDepartment, rawDepartment.trim()}) {
+                d = departments.findByCountryAndDepartment(c, dep);
+                if (d.isPresent()) return d;
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
     /** The country key of a request, through the ONE normaliser ({@link CountryKeys}); blank is a 400. */
     private static String requireCountry(String raw) {
         String c = CountryKeys.normalise(raw);
@@ -70,8 +99,9 @@ public class CountryAndFiService {
     public CountryLimit upsertCountry(String rawCountry, double limit, String currency, String externalRating, String actor) {
         String country = requireCountry(rawCountry);
         locks.lock(LimitLedgerLocks.country(country));   // ENG-04: the country cap (one row per country)
-        CountryLimit c = countries.findByCountry(country).orElseGet(CountryLimit::new);
-        c.setCountry(country);
+        String stored = storedCountry(rawCountry, country);
+        CountryLimit c = countries.findByCountry(stored).orElseGet(CountryLimit::new);
+        c.setCountry(stored);
         c.setOverallLimit(limit);
         c.setCurrency(currency);
         c.setExternalRating(externalRating);
@@ -90,18 +120,22 @@ public class CountryAndFiService {
         if (department == null) throw ApiException.badRequest("A department code is required");
         // ENG-04: the country cap covers its departments (the department sum is checked against it)
         locks.lock(LimitLedgerLocks.country(country));
-        countries.findByCountry(country).orElseThrow(() -> ApiException.notFound("No country limit: " + country));
-        double sumDept = departments.findByCountryOrderByDepartmentAsc(country).stream()
+        String stored = storedCountry(rawCountry, country);
+        countries.findByCountry(stored).orElseThrow(() -> ApiException.notFound("No country limit: " + country));
+        double sumDept = departments.findByCountryOrderByDepartmentAsc(stored).stream()
                 .filter(d -> !department.equals(CountryKeys.department(d.getDepartment())))
                 .mapToDouble(DepartmentLimit::getLimit).sum();
-        double countryCap = countries.findByCountry(country).get().getOverallLimit();
+        double countryCap = countries.findByCountry(stored).get().getOverallLimit();
         if (sumDept + limit > countryCap + 1e-6) {
             throw ApiException.badRequest("Department total %.0f + new %.0f exceeds country cap %.0f"
                     .formatted(sumDept, limit, countryCap));
         }
-        DepartmentLimit d = departments.findByCountryAndDepartment(country, department).orElseGet(DepartmentLimit::new);
-        d.setCountry(country);
-        d.setDepartment(department);
+        DepartmentLimit d = findDepartment(stored, rawCountry, rawDepartment, department).orElse(null);
+        if (d == null) {
+            d = new DepartmentLimit();
+            d.setCountry(stored);
+            d.setDepartment(department);
+        }
         d.setLimit(limit);
         d.setCurrency(currency);
         d.setCashCollateral(cashCollateral);
@@ -115,9 +149,10 @@ public class CountryAndFiService {
     @Transactional(readOnly = true)
     public Map<String, Object> countryView(String rawCountry) {
         String country = requireCountry(rawCountry);
-        CountryLimit c = countries.findByCountry(country)
+        String stored = storedCountry(rawCountry, country);
+        CountryLimit c = countries.findByCountry(stored)
                 .orElseThrow(() -> ApiException.notFound("No country limit: " + country));
-        List<DepartmentLimit> ds = departments.findByCountryOrderByDepartmentAsc(country);
+        List<DepartmentLimit> ds = departments.findByCountryOrderByDepartmentAsc(stored);
         double dSum = ds.stream().mapToDouble(DepartmentLimit::getLimit).sum();
         double dOsuc = ds.stream().mapToDouble(DepartmentLimit::getGrossOsuc).sum();
         return Map.of(
@@ -152,7 +187,8 @@ public class CountryAndFiService {
         if (!cif.equalsIgnoreCase(n.getCif())) {
             throw ApiException.badRequest("Line does not belong to CIF " + cif);
         }
-        DepartmentLimit dept = departments.findByCountryAndDepartment(country, department).orElse(null);
+        DepartmentLimit dept = findDepartment(storedCountry(rawCountry, country), rawCountry, rawDepartment, department)
+                .orElse(null);
         double amtBase = fx.toBase(amount, currency);
         boolean breaches = dept != null && (dept.getGrossOsuc() + amtBase > dept.getLimit() + 1e-6);
 
@@ -213,8 +249,12 @@ public class CountryAndFiService {
                 tx.getProductProcessor() == null ? "FI-WORKFLOW" : tx.getProductProcessor(),
                 tx.isBreachesLimit()), actor);
         // Roll dept gross OSUC if a department limit exists.
-        departments.findByCountryAndDepartment(CountryKeys.normalise(tx.getCountry()),
-                CountryKeys.department(tx.getDepartment())).ifPresent(d -> {
+        // A transaction submitted before the normaliser carries its raw spelling: find its department row either way.
+        String txCountry = CountryKeys.normalise(tx.getCountry());
+        String txDept = CountryKeys.department(tx.getDepartment());
+        (txCountry == null || txDept == null ? java.util.Optional.<DepartmentLimit>empty()
+                : findDepartment(storedCountry(tx.getCountry(), txCountry), tx.getCountry(), tx.getDepartment(), txDept))
+                .ifPresent(d -> {
             d.setGrossOsuc(d.getGrossOsuc() + tx.getBaseAmount());
             departments.save(d);
         });
