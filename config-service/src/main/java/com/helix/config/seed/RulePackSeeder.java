@@ -118,6 +118,10 @@ public class RulePackSeeder implements CommandLineRunner {
         // real bands, margins and caps; the numbers below only make the engine runnable out of the box).
         pack("rbi_assessment_methods_illustrative", "ASSESSMENT_METHOD", "IN-RBI",
                 assessmentMethods("INR", 50_000_000d, 20_000_000d));
+        // BDB H.2: ILLUSTRATIVE automated-decision policy, shipped OFF (it decides nothing until a bank
+        // drafts its own mode and two persons sign it).
+        pack("rbi_auto_decision_sme_illustrative", "AUTO_DECISION_POLICY", "IN-RBI",
+                autoDecisionPolicy("INR", 5_000_000d));
     }
 
     // --------------------------------------------------------------- AE-CBUAE
@@ -144,6 +148,40 @@ public class RulePackSeeder implements CommandLineRunner {
                 workflowMidCorporate("MID_CORPORATE", false));
         pack("cbuae_assessment_methods_illustrative", "ASSESSMENT_METHOD", "AE-CBUAE",
                 assessmentMethods("AED", 20_000_000d, 8_000_000d));
+        pack("cbuae_auto_decision_sme_illustrative", "AUTO_DECISION_POLICY", "AE-CBUAE",
+                autoDecisionPolicy("AED", 2_000_000d));
+    }
+
+    /**
+     * BDB H.2 — one ILLUSTRATIVE SME scheme, mode OFF. Evidence includes a confirmed spread (no
+     * bureau-only decisions); decline rules name governed DECLINE_REASON codes; approveWhen is
+     * reported in SHADOW only. Validated by helix-common {@code AutoDecisionPolicyValidator}.
+     */
+    private static Map<String, Object> autoDecisionPolicy(String currency, double cap) {
+        Map<String, Object> scheme = new java.util.LinkedHashMap<>();
+        scheme.put("code", "SME_FAST_TRACK");
+        scheme.put("label", "SME fast track (illustrative)");
+        scheme.put("scope", map("segments", List.of("SME")));
+        scheme.put("currency", currency);
+        scheme.put("maxAmount", cap);
+        scheme.put("requiredEvidence", List.of("spreadConfirmed", "ratingConfirmed", "kycVerified", "screeningClear"));
+        scheme.put("declineWhen", List.of(
+                map("id", "PD_ABOVE_APPETITE", "label", "PD above appetite", "fact", "rating.pd", "op", "GT",
+                        "value", 0.10, "reasonCode", "DR_PD_ABOVE_APPETITE"),
+                map("id", "DSCR_BELOW_FLOOR", "label", "DSCR below 1.0x", "fact", "ratio.DSCR", "op", "LT",
+                        "value", 1.0, "reasonCode", "DR_DSCR"),
+                map("id", "LEVERAGE_ABOVE_CEILING", "label", "Gross leverage above 6x", "fact",
+                        "ratio.GROSS_LEVERAGE", "op", "GT", "value", 6.0, "reasonCode", "DR_LEVERAGE")));
+        scheme.put("approveWhen", List.of(
+                map("id", "PD_WITHIN", "label", "PD within 2%", "fact", "rating.pd", "op", "LTE", "value", 0.02),
+                map("id", "DSCR_WITHIN", "label", "DSCR at least 1.5x", "fact", "ratio.DSCR", "op", "GTE", "value", 1.5)));
+        Map<String, Object> p = new java.util.LinkedHashMap<>();
+        p.put("mode", "OFF");
+        p.put("qaSampleRate", 0.10);
+        p.put("appealWindowDays", 15);
+        p.put("illustrative", true);
+        p.put("schemes", List.of(scheme));
+        return p;
     }
 
     /**
