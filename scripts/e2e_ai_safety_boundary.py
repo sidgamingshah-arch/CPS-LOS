@@ -170,7 +170,10 @@ def ocr_boundary():
     print("\n-- 4. the OCR boundary is the same allow-list --")
     src = (ROOT / "origination-service/src/main/java/com/helix/origination/service/TextExtractionService.java").read_text()
     i_check = src.find("LlmEgressPolicy.Channel.OCR")
-    i_post = src.find("RestClient.create().post()")
+    # The OCR client (ENG-03: built through HelixRestClients, per-read transport, no redirects, no proxy).
+    i_post = src.find('HelixRestClients.named("origination.ocr-http")')
+    if i_post >= 0 and ".post()" not in src[i_post:i_post + 400]:
+        i_post = -1
     check("TextExtractionService checks the OCR channel BEFORE it posts the bytes",
           0 < i_check < i_post, f"check at {i_check}, post at {i_post}")
     check("a refused OCR call is audited OCR_EGRESS_REFUSED", "OCR_EGRESS_REFUSED" in src)
