@@ -213,9 +213,26 @@ public class WorkflowEngine {
      */
     public WorkflowInstance materialise(String applicationReference, String jurisdiction,
                                          String segment, String actor) {
+        return materialise(applicationReference, jurisdiction, segment, actor, null);
+    }
+
+    /** As above; {@code facts} (Theme K) answer the stages' {@code when} predicates without reading the deal back. */
+    public WorkflowInstance materialise(String applicationReference, String jurisdiction,
+                                         String segment, String actor, Map<String, Object> facts) {
         Optional<WorkflowInstance> existing = instances.findByApplicationReference(applicationReference);
         if (existing.isPresent()) return existing.get();
-        WorkflowDefinitionDto def = definitions.resolve(jurisdiction, segment);
+        WorkflowDefinitionDto resolvedDef = definitions.resolve(jurisdiction, segment);
+        // Theme K: per-stage `when` predicates, evaluated once here, OUTSIDE the write transaction (the application
+        // is read only when a stage declares one).
+        WorkflowDefinitionDto def = StageWhen.filter(resolvedDef, () -> {
+            if (facts != null && !facts.isEmpty()) {
+                Map<String, Object> f = new java.util.LinkedHashMap<>(facts);
+                if (jurisdiction != null) f.putIfAbsent("jurisdiction", jurisdiction);
+                if (segment != null) f.putIfAbsent("segment", segment);
+                return new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(f);
+            }
+            return spreadMakers == null ? null : spreadMakers.application(applicationReference);
+        }).def();
         Map<String, List<WorkflowMasterClient.MasterRecordDto>> snap = masterSnapshot(def.stages().stream()
                 .anyMatch(st -> st.get("queueKey") != null && !String.valueOf(st.get("queueKey")).isBlank()));
         DirectoryPin.Pin pin = pinActor(actor);   // the actorType of the MATERIALISED row, read outside (#302)
@@ -388,9 +405,17 @@ public class WorkflowEngine {
             tx.setNote("Materialised " + def.stages().size() + " stages from " + def.code() + " v" + def.version());
             transitions.save(tx);
 
+            Map<String, Object> matDetail = new java.util.LinkedHashMap<>(Map.of("definitionCode", def.code(),
+                    "definitionVersion", def.version(),
+                    "jurisdiction", jurisdiction == null ? "" : jurisdiction,
+                    "segment", segment == null ? "" : segment,
+                    "stageCount", def.stages().size()));
+            boolean anyExcluded = def.excludedStages() != null && !def.excludedStages().isEmpty();
+            if (anyExcluded) matDetail.put("excludedStages", def.excludedStages());
             audit.engine("WORKFLOW_MATERIALISED", "WorkflowInstance", applicationReference,
-                    "Materialised " + def.stages().size() + " stages from " + def.code(),
-                    Map.of("definitionCode", def.code(), "definitionVersion", def.version(),
+                    "Materialised " + def.stages().size() + " stages from " + def.code()
+                            + (anyExcluded ? " (" + def.excludedStages().size() + " stage(s) excluded by their `when`)" : ""),
+                    anyExcluded ? matDetail : Map.of("definitionCode", def.code(), "definitionVersion", def.version(),
                             "jurisdiction", jurisdiction == null ? "" : jurisdiction,
                             "segment", segment == null ? "" : segment,
                             "stageCount", def.stages().size()));
@@ -1525,11 +1550,18 @@ public class WorkflowEngine {
      * would refuse an advance.</p>
      */
     public WorkflowInstance sendBack(String applicationReference, String toStageKey, String note, String actor) {
-        return writeTx(applicationReference, actor, null, () -> sendBackInTx(applicationReference, toStageKey, note, actor));
+        return sendBack(applicationReference, toStageKey, note, null, actor);
+    }
+
+    /** As above, with a governed RETURN_REASON code the caller already validated (Theme K; null = none). */
+    public WorkflowInstance sendBack(String applicationReference, String toStageKey, String note, String reasonCode,
+                                     String actor) {
+        return writeTx(applicationReference, actor, null,
+                () -> sendBackInTx(applicationReference, toStageKey, note, reasonCode, actor));
     }
 
     private WorkflowInstance sendBackInTx(String applicationReference, String toStageKey, String note,
-                                          String actor) {
+                                          String reasonCode, String actor) {
         if (toStageKey == null || toStageKey.isBlank()) {
             throw ApiException.badRequest("toStageKey is required to send a workflow back");
         }
@@ -1624,8 +1656,9 @@ public class WorkflowEngine {
         transitions.save(tx);
 
         stampActed(sentBackByType, actor, "WORKFLOW_SENT_BACK", applicationReference,
-                "Sent back from " + from + " to " + toStageKey, Map.of("from", from == null ? "" : from,
-                        "toStageKey", toStageKey));
+                "Sent back from " + from + " to " + toStageKey + (reasonCode == null ? "" : " (" + reasonCode + ")"),
+                reasonCode == null ? Map.of("from", from == null ? "" : from, "toStageKey", toStageKey)
+                        : Map.of("from", from == null ? "" : from, "toStageKey", toStageKey, "reasonCode", reasonCode));
         fireStageEntryHook(applicationReference, target, actor);
         return wf;
     }

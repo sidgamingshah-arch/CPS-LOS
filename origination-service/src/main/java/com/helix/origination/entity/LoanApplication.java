@@ -74,6 +74,10 @@ public class LoanApplication {
     private double collateralValue;
     private boolean secured;
 
+    /** Theme K / H: the product scheme tag the deal was originated under (NULL when none). */
+    @Column(name = "scheme", length = 80)
+    private String scheme;
+
     @Column(nullable = false, length = 30)
     private String status;             // Enums.ApplicationStatus name
 

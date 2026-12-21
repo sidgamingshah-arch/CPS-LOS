@@ -88,7 +88,7 @@ public class UpstreamClient {
     public record CreditInputsDto(String applicationReference, String counterpartyName, String jurisdiction,
                                   String segment, String facilityType, double requestedAmount, String currency,
                                   int tenorMonths, Map<String, Double> ratios, Boolean spreadConfirmed,
-                                  String counterpartyRef) {
+                                  String counterpartyRef, String sector, String scheme) {
     }
 
     /** {@code createdAt} is when the rating was computed (ISO-8601), compared with the spread chain. */

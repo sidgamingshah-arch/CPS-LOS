@@ -92,6 +92,10 @@ public class DecisionService {
     @org.springframework.beans.factory.annotation.Autowired
     private LifecycleOutbox lifecycleOutbox;
 
+    /** Theme K: the governed reason-code lists. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private ReasonCodeGuard reasonCodeGuard;
+
     /** The exposure-norm escalation (B4): limit-service evaluates the norms, a breach lifts the authority. */
     @org.springframework.beans.factory.annotation.Autowired
     private ExposureNormEscalation normEscalation;
@@ -241,8 +245,11 @@ public class DecisionService {
                 exposure.matrixCurrency());
         normEscalation.requireSameFx(what, exposure.basis().get("fxSnapshot"), normsSection);
 
+        // Theme K: the deal's configuration dimensions, for a DOA_MATRIX level scoped by segment / facility type /
+        // scheme / sector / amount band (a pack with no scoped level routes exactly as before).
+        com.helix.common.policy.DealSelector.Facts dealFacts = dealFacts(inputs, exposure);
         DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
-                !deviations.isEmpty(), doaPack);
+                !deviations.isEmpty(), doaPack, dealFacts);
         // A breached norm lifts the authority to the one the norm names (no breach: `routed` itself, unchanged).
         ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack);
         exposure.basis().put("exposureNorms", norms.section());
@@ -473,6 +480,18 @@ public class DecisionService {
             Object f = basis.get("facilities");
             return f instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
         }
+    }
+
+    /** The deal's facts a scoped DOA level is matched on: amounts in the matrix currency (the routed exposure). */
+    static com.helix.common.policy.DealSelector.Facts dealFacts(CreditInputsDto inputs, RoutedExposure exposure) {
+        java.util.LinkedHashSet<String> types = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> f : exposure.facilityLines()) {
+            Object t = f.get("facilityType");
+            if (t != null && !String.valueOf(t).isBlank()) types.add(String.valueOf(t));
+        }
+        if (types.isEmpty() && inputs.facilityType() != null) types.add(inputs.facilityType());
+        return com.helix.common.policy.DealSelector.Facts.of(inputs.jurisdiction(), inputs.segment(), types,
+                inputs.scheme(), inputs.sector(), exposure.amount(), exposure.matrixCurrency());
     }
 
     /** The deviations a routing escalates on (below hurdle, an overridden or escalated rating). */
@@ -864,6 +883,9 @@ public class DecisionService {
         // transaction. 409 APPLICATION_WITHDRAWN; 502 when origination cannot be read (a new availability
         // dependency of decide, switched off with the lifecycle sync).
         refuseWithdrawnApplication(reference, "decided");
+        // Theme K: a named reason code is validated against the governed DECLINE_REASON list here, outside any
+        // transaction and before the lock (unknown 400, config-service unreachable 502). Absent = unchanged.
+        final List<String> reasonCodes = declineReasonCodes(req);
         // EVERY decide — the single signature as well as a committee vote — is serialised with every route on
         // routeLock. A route reads the deal's latest decision, convenes the committee gate in the engine (which,
         // on a deal decided before, sends the lifecycle back and voids that round) and only then writes; a
@@ -885,7 +907,8 @@ public class DecisionService {
         }
         try {
             if (!latest(reference).isCommitteeMode()) {
-                CreditDecision decided = txTemplate.execute(status -> decideSingleSignatory(reference, req, actor));
+                CreditDecision decided = txTemplate.execute(status -> decideSingleSignatory(reference, req, actor,
+                        reasonCodes));
                 if (decided != null) {
                     return decided;
                 }
@@ -902,6 +925,17 @@ public class DecisionService {
         } finally {
             held.close();
         }
+    }
+
+    /** Theme K: the governed reason code a person's decide names (DECLINE only), validated; null when none. */
+    private List<String> declineReasonCodes(DecisionRequest req) {
+        if (req == null || req.reasonCode() == null || req.reasonCode().isBlank()) return null;
+        if (!"DECLINE".equalsIgnoreCase(req.outcome() == null ? "" : req.outcome().trim())) {
+            throw ApiException.badRequest("REASON_CODE_NOT_APPLICABLE: a reasonCode is a DECLINE_REASON and is named"
+                    + " only on a DECLINE (this decide is " + req.outcome() + "); nothing was recorded");
+        }
+        return reasonCodeGuard.require(com.helix.common.policy.ReasonCodes.DECLINE, List.of(req.reasonCode()),
+                "the decline");
     }
 
     /** What every decide is admitted on, before any write: the decision, the outcome and the decider's role. */
@@ -939,7 +973,8 @@ public class DecisionService {
      * having written nothing — when the deal's latest decision turns out to be a committee's (re-routed since
      * {@link #decide} looked), so it is decided as a committee vote outside this transaction instead.
      */
-    private CreditDecision decideSingleSignatory(String reference, DecisionRequest req, String actor) {
+    private CreditDecision decideSingleSignatory(String reference, DecisionRequest req, String actor,
+                                                 List<String> reasonCodes) {
         Admission a = admit(reference, req, actor);
         CreditDecision decision = a.decision();
         DecisionOutcome outcome = a.outcome();
@@ -958,15 +993,20 @@ public class DecisionService {
         decision.setRationale(req.rationale());
         decision.setConditions(req.conditions() == null ? List.of() : req.conditions());
         decision.setDissent(req.dissent());
+        if (reasonCodes != null) decision.setReasonCodes(reasonCodes);
         decision.setStatus("DECIDED");
         CreditDecision saved = decisions.save(decision);
         materialiseConditions(reference, outcome, req.conditionsPrecedent(), actor);
 
+        Map<String, Object> recorded = new LinkedHashMap<>();
+        recorded.put("outcome", outcome.name());
+        recorded.put("authority", qualifyingRole);
+        recorded.put("claimedRole", req.role() == null ? "" : req.role());
+        recorded.put("conditions", saved.getConditions());
+        recorded.put("amount", decision.getAmount());
+        if (reasonCodes != null) recorded.put("reasonCodes", reasonCodes);
         audit.human(actor, "DECISION_RECORDED", "Application", reference,
-                "%s by %s (%s; claimed %s)".formatted(outcome, actor, qualifyingRole, req.role()),
-                Map.of("outcome", outcome.name(), "authority", qualifyingRole,
-                        "claimedRole", req.role() == null ? "" : req.role(),
-                        "conditions", saved.getConditions(), "amount", decision.getAmount()));
+                "%s by %s (%s; claimed %s)".formatted(outcome, actor, qualifyingRole, req.role()), recorded);
         // In THIS transaction: the DECIDED event and its evidence commit with the decision, or not at all.
         lifecycleOutbox.enqueueDecided(saved);
         return saved;

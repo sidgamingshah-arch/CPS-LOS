@@ -53,6 +53,8 @@ public class MasterController {
     private com.helix.config.service.ExternalDataMasterValidator externalData;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.DataProtectionMasterValidator dataProtection;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.DecisioningMasterValidator decisioning;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
@@ -113,6 +115,8 @@ public class MasterController {
         // RETENTION_RULE (never acting before its own legal obligation ends), LEGAL_HOLD, PII_MASKING_POLICY and the
         // TRANSLATION_GLOSSARY language pairs.
         if (dataProtection != null) dataProtection.validate(masterType, recordKey, payload);
+        // Theme K / H: the reason-code lists, ELIGIBILITY_POLICY criteria and AUTO_DECISION_SUSPENSION records.
+        if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

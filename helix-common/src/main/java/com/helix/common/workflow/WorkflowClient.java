@@ -86,11 +86,22 @@ public class WorkflowClient {
 
     /** Materialise an instance for a new application; idempotent on applicationReference. */
     public void materialise(String applicationReference, String jurisdiction, String segment, String actor) {
+        materialise(applicationReference, jurisdiction, segment, actor, null);
+    }
+
+    /**
+     * As above, with the deal's facts (Theme K: facilityType, requestedAmount, currency, scheme, sector) for the
+     * definition's per-stage {@code when} predicates — sent by the creator, whose row may not be committed yet, so
+     * the engine never has to read it back. Null = the engine reads the application when a stage needs it.
+     */
+    public void materialise(String applicationReference, String jurisdiction, String segment, String actor,
+                            Map<String, Object> facts) {
         try {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("applicationReference", applicationReference);
             body.put("jurisdiction", jurisdiction);
             body.put("segment", segment);
+            if (facts != null && !facts.isEmpty()) body.put("facts", facts);
             client.post().uri("/api/workflow/instances")
                     .header("X-Actor", actor == null ? "system" : actor)
                     .body(body)

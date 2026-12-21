@@ -89,11 +89,19 @@ public class FacilityAmendmentService {
     public FacilityAmendment propose(String applicationReference, String facilityRef,
                                      Double newAmount, Integer newTenorMonths,
                                      String reason, String actor) {
+        return propose(applicationReference, facilityRef, newAmount, newTenorMonths, reason, null, actor);
+    }
+
+    /** As above, with a governed AMENDMENT_REASON code the caller already validated (Theme K; null = none). */
+    @Transactional
+    public FacilityAmendment propose(String applicationReference, String facilityRef,
+                                     Double newAmount, Integer newTenorMonths,
+                                     String reason, String reasonCode, String actor) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named human actor is required to propose an amendment");
         }
         roles.require(actor, ProtectedAction.FACILITY_AMEND_PROPOSE);
-        return proposeInternal(applicationReference, facilityRef, newAmount, newTenorMonths, reason, actor);
+        return proposeInternal(applicationReference, facilityRef, newAmount, newTenorMonths, reason, reasonCode, actor);
     }
 
     /**
@@ -105,6 +113,12 @@ public class FacilityAmendmentService {
     public FacilityAmendment proposeInternal(String applicationReference, String facilityRef,
                                              Double newAmount, Integer newTenorMonths,
                                              String reason, String actor) {
+        return proposeInternal(applicationReference, facilityRef, newAmount, newTenorMonths, reason, null, actor);
+    }
+
+    public FacilityAmendment proposeInternal(String applicationReference, String facilityRef,
+                                             Double newAmount, Integer newTenorMonths,
+                                             String reason, String reasonCode, String actor) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named human actor is required to propose an amendment");
         }
@@ -215,6 +229,7 @@ public class FacilityAmendmentService {
         a.setExposureNorms(normsRecord);
         a.setCurrency(facility.currency() == null ? "INR" : facility.currency().toUpperCase());
         a.setReason(reason);
+        if (reasonCode != null) a.setReasonCode(reasonCode);
         a.setRequiredAuthority(routing.requiredAuthority());
         a.setRuleApplied(routing.ruleApplied());
         a.setProposedBy(actor);
@@ -233,6 +248,7 @@ public class FacilityAmendmentService {
         detail.put("facilities", postAmendment.facilities());
         detail.put("doaPackCode", doaPack.code());
         detail.put("doaPackVersion", doaPack.version());
+        if (reasonCode != null) detail.put("reasonCode", reasonCode);
         detail.put("exposureNormsEvaluated", normsRecord != null);
         detail.put("exposureNormsBreached", normsBreached);
         if (normsRecord != null) detail.put("exposureNormEscalation", normsRecord.get("escalation"));

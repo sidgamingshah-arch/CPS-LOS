@@ -134,6 +134,18 @@ public class DoaMatrixValidator {
                 out.add(tier + ": must be an object with max_amount, min_grade and authority, got " + json(levels.get(i)));
                 continue;
             }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> asMap = (Map<String, Object>) level;
+            if (com.helix.common.policy.DealSelector.declaresAny(asMap)) {
+                // Theme K: a SCOPED level (segment / facility type / scheme / sector / amount band) is checked on its
+                // own — the ladder rules below (open-ended top, strictly increasing bands and authorities) are the
+                // unscoped ladder's, which every deal outside a scope still routes on.
+                out.addAll(scopedLevelProblems(tier, asMap));
+                if (i == n - 1) {
+                    out.add(tier + ": the top tier must be an unscoped tier (a scoped level can only precede the ladder)");
+                }
+                continue;
+            }
             Object rawAuth = level.get("authority");
             String authority = rawAuth == null ? null : String.valueOf(rawAuth).trim().toUpperCase(Locale.ROOT);
             Integer rank = authority == null ? null : AUTHORITY_RANK.get(authority);
@@ -238,6 +250,38 @@ public class DoaMatrixValidator {
                             + "committee and quorum would be defaulted, not governed");
                 }
             }
+        }
+        return out;
+    }
+
+    /** The checks a scoped DOA level must pass on its own (Theme K). */
+    private static List<String> scopedLevelProblems(String tier, Map<String, Object> level) {
+        List<String> out = new java.util.ArrayList<>(com.helix.common.policy.DealSelector.problems(level, tier));
+        Object rawAuth = level.get("authority");
+        String authority = rawAuth == null ? null : String.valueOf(rawAuth).trim().toUpperCase(Locale.ROOT);
+        String label = tier + " (scoped, " + (authority == null ? "no authority" : authority) + ")";
+        if (authority == null || !AUTHORITY_RANK.containsKey(authority)) {
+            out.add(label + ": unknown authority '" + rawAuth + "' — not an Authorities value ("
+                    + HumanText.sorted(AUTHORITY_RANK.keySet()) + ")");
+        }
+        Object rawGrade = level.get("min_grade");
+        String grade = rawGrade == null ? null : String.valueOf(rawGrade).trim().toUpperCase(Locale.ROOT);
+        if (grade == null || !GRADES.contains(grade)) {
+            out.add(label + ": min_grade " + json(rawGrade) + " is not a grade of the ladder (" + HumanText.list(GRADES) + ")");
+        }
+        Double max = numberOrNull(level.get("max_amount"));
+        if (max == null || max.isNaN() || max <= 0) {
+            out.add(label + ": max_amount must be a positive number, got " + json(level.get("max_amount")));
+        }
+        boolean committee = Boolean.TRUE.equals(level.get("committee"))
+                || "true".equalsIgnoreCase(String.valueOf(level.get("committee")));
+        Integer quorum = intOrNull(level.get("quorum"));
+        boolean committeeClass = authority != null && COMMITTEE_CLASS.contains(authority);
+        if (committeeClass && !committee) {
+            out.add(label + ": a committee-class authority must declare committee: true");
+        }
+        if ((committeeClass || committee) && (quorum == null || quorum < MIN_COMMITTEE_QUORUM)) {
+            out.add(label + ": a committee must declare an integer quorum >= " + MIN_COMMITTEE_QUORUM);
         }
         return out;
     }

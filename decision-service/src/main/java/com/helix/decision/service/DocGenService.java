@@ -185,15 +185,22 @@ public class DocGenService {
             enrichSanctionVars(reference, vars);
         }
 
-        List<String> clauseKeys = (List<String>) template.payload().getOrDefault("clauses",
-                List.of("definitions", "facility", "interest", "covenants", "events_of_default"));
+        // Theme K: an optional first-match `variants` list picks the clause set by deal facts
+        // (DealSelector keys). A template with no variants — every shipped one — is untouched.
+        Map<String, Object> variant = selectVariant(template.payload(), env);
+        Map<String, Object> clauseSource = variant != null ? variant : template.payload();
+        List<String> clauseKeys = (List<String>) clauseSource.getOrDefault("clauses",
+                template.payload().getOrDefault("clauses",
+                        List.of("definitions", "facility", "interest", "covenants", "events_of_default")));
+        String sourceLabel = variant != null
+                ? "template:" + templateKey + "#" + variant.get("id") : "template:" + templateKey;
         List<String> order = new ArrayList<>();
         Map<String, Object> clauses = new LinkedHashMap<>();
         for (String key : clauseKeys) {
             String body = renderTemplateClause(key, vars);
             order.add(key);
             // Template clauses are system-authored trusted HTML (see renderTemplateClause).
-            clauses.put(key, clauseRow(humanise(key), body, "template:" + templateKey, true));
+            clauses.put(key, clauseRow(humanise(key), body, sourceLabel, true));
         }
         // Pre-populated schedules append AFTER the template clauses; a clauseRef the template
         // already defines is left alone (the template wins on its own ground).
@@ -210,7 +217,8 @@ public class DocGenService {
         GeneratedDocument d = new GeneratedDocument();
         d.setApplicationReference(reference);
         d.setTemplateKey(templateKey);
-        d.setFormat(String.valueOf(template.payload().getOrDefault("format", "DOCX")));
+        d.setFormat(String.valueOf(variant != null && variant.get("format") != null
+                ? variant.get("format") : template.payload().getOrDefault("format", "DOCX")));
         d.setTitle(String.format("%s — %s", humanise(templateKey), env.counterpartyName()));
         d.setClauseOrder(order);
         d.setClauses(clauses);
@@ -225,6 +233,7 @@ public class DocGenService {
         detail.put("templateKey", templateKey);
         detail.put("clauses", order.size());
         detail.put("advisory", true);
+        if (variant != null) detail.put("variant", String.valueOf(variant.get("id")));
         // ATTRIBUTION: generation calls NO model, ever. Every clause body comes from
         // renderTemplateClause over the DOC_TEMPLATE_MASTER payload with deterministic variable
         // substitution, and the pre-populated schedules carry the DataPack's own figures; there is
@@ -610,6 +619,32 @@ public class DocGenService {
             throw ApiException.conflict("Document is " + d.getStatus() + " — only DRAFTs are editable");
         }
         return d;
+    }
+
+    /**
+     * First-match variant of a DOC_TEMPLATE_MASTER payload ({@code variants: [{id, when, clauses,
+     * format?}]}), matched on the deal's jurisdiction, segment, facility types and total. A variant
+     * whose {@code when} the facts cannot satisfy is skipped; none matching = the base template.
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> selectVariant(Map<String, Object> payload, DealEnvelopeDto env) {
+        if (payload == null || !(payload.get("variants") instanceof List<?> list) || list.isEmpty()) return null;
+        List<String> types = new ArrayList<>();
+        if (env != null && env.facilities() != null) {
+            for (FacilityViewDto f : env.facilities()) if (f.facilityType() != null) types.add(f.facilityType());
+        }
+        com.helix.common.policy.DealSelector.Facts facts = env == null ? null
+                : com.helix.common.policy.DealSelector.Facts.of(env.jurisdiction(), env.segment(), types,
+                        null, null, env.totalProposedAmount(), env.currency());
+        for (Object o : list) {
+            if (!(o instanceof Map<?, ?> m)) continue;
+            Object when = m.get("when");
+            Map<String, Object> sel = when instanceof Map<?, ?> w ? (Map<String, Object>) w : Map.of();
+            if (facts != null && com.helix.common.policy.DealSelector.matches(sel, facts)) {
+                return (Map<String, Object>) m;
+            }
+        }
+        return null;
     }
 
     private MasterRecordDto findTemplate(String key) {

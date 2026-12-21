@@ -27,6 +27,20 @@ public class DoaRouter {
 
     @SuppressWarnings("unchecked")
     public Routing route(double amount, String finalGrade, boolean hasDeviation, RulePackDto doaPack) {
+        return route(amount, finalGrade, hasDeviation, doaPack, null);
+    }
+
+    /**
+     * {@link #route} with the deal's configuration dimensions (Theme K). A level may carry optional
+     * {@link com.helix.common.policy.DealSelector} keys ({@code segments}, {@code facility_types}, {@code schemes},
+     * {@code sectors}, {@code min_amount_band} / {@code max_amount_band}): such a SCOPED level is considered only when
+     * the deal's facts match it, and is skipped otherwise — the levels are still read in order, first match wins. With
+     * {@code facts == null} (every caller but credit-decision routing) a scoped level never matches, so those callers
+     * route on the unscoped ladder exactly as before; a pack with no scoped level routes byte-identically.
+     */
+    @SuppressWarnings("unchecked")
+    public Routing route(double amount, String finalGrade, boolean hasDeviation, RulePackDto doaPack,
+                         com.helix.common.policy.DealSelector.Facts facts) {
         Map<String, Object> payload = doaPack.payload();
         List<Map<String, Object>> levels = (List<Map<String, Object>>) payload.getOrDefault("levels", List.of());
 
@@ -34,6 +48,7 @@ public class DoaRouter {
         String matchedRule = "amount/grade exceeded all delegated tiers";
         Map<String, Object> matchedLevel = null;
         for (Map<String, Object> level : levels) {
+            if (!applies(level, facts)) continue;
             double maxAmount = ((Number) level.get("max_amount")).doubleValue();
             String minGrade = (String) level.get("min_grade");
             String authority = (String) level.get("authority");
@@ -42,7 +57,8 @@ public class DoaRouter {
             if (amountOk && gradeOk) {
                 base = authority;
                 matchedLevel = level;
-                matchedRule = "%s and grade >= %s -> %s".formatted(amountClause(maxAmount), minGrade, authority);
+                matchedRule = "%s and grade >= %s -> %s".formatted(amountClause(maxAmount), minGrade, authority)
+                        + scopeClause(level);
                 break;
             }
         }
@@ -69,6 +85,7 @@ public class DoaRouter {
         int quorum = 1;
         Map<String, Object> resolved = matchedLevel;
         for (Map<String, Object> level : levels) {
+            if (!applies(level, facts)) continue;
             if (finalAuthority.equalsIgnoreCase(String.valueOf(level.get("authority")))) {
                 committee = boolVal(level.get("committee"));
                 quorum = committee ? committeeQuorum(level, payload) : 1;
@@ -108,6 +125,22 @@ public class DoaRouter {
         return new Routing(authority, base.ruleApplied() + reason, committee, quorum,
                 resolved == null ? null : str(resolved.get("committee_label")),
                 resolved == null ? null : str(resolved.get("composition")));
+    }
+
+    /** Whether a level is considered for this deal: unscoped always; scoped only when its dimensions match. */
+    static boolean applies(Map<String, Object> level, com.helix.common.policy.DealSelector.Facts facts) {
+        if (!com.helix.common.policy.DealSelector.declaresAny(level)) return true;
+        return facts != null && com.helix.common.policy.DealSelector.matches(level, facts);
+    }
+
+    /** The rule-text suffix of a scoped level (empty for an unscoped one, so legacy rule text is unchanged). */
+    private static String scopeClause(Map<String, Object> level) {
+        if (!com.helix.common.policy.DealSelector.declaresAny(level)) return "";
+        StringBuilder b = new StringBuilder(" [scoped level");
+        for (String k : com.helix.common.policy.DealSelector.keys()) {
+            if (level.containsKey(k)) b.append("; ").append(k).append("=").append(level.get(k));
+        }
+        return b.append("]").toString();
     }
 
     /** The same routing with {@code note} appended to its rule text — nothing else changes. */

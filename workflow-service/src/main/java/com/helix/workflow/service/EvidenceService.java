@@ -880,7 +880,9 @@ public class EvidenceService {
                 throw ApiException.conflict("EVIDENCE_NOT_FOUND: origination holds no application " + ref
                         + ", so there is no lifecycle to record " + ae.act() + " on");
             }
-            def = definitions.resolve(text(app, "jurisdiction"), text(app, "segment"));
+            final JsonNode appRead = app;
+            def = StageWhen.filter(definitions.resolve(text(app, "jurisdiction"), text(app, "segment")),
+                    () -> appRead).def();   // Theme K: per-stage `when` predicates
             boolean hasRole = ae.act().role != null && def.stages().stream().anyMatch(st ->
                     LifecycleRole.resolve(st.get("lifecycleRole"), String.valueOf(st.get("key"))) == ae.act().role);
             if (!hasRole) {
