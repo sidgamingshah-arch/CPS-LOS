@@ -73,7 +73,7 @@ public class BrandingValidator {
             new String[]{"#ffffff", "brand-deep"}, new String[]{"hero-ink", "brand-deep"});
     private static final Set<String> TOP = Set.of("productName", "tagline", "palette", "logo", "active");
     private static final Pattern HEX = Pattern.compile("#[0-9a-fA-F]{6}");
-    private static final Pattern REMOTE = Pattern.compile("(?i)(://|^\\s*//|url\\s*\\(|@import|javascript:|data:|\\\\)");
+    private static final Pattern REMOTE = Pattern.compile("(?i)(://|^\\s*//|url\\s*\\(|@import|javascript:|data:\\s*[a-z]+/|\\\\)");
     private static final Pattern DATA_URI = Pattern.compile("data:(image/png|image/jpeg);base64,([A-Za-z0-9+/=\\s]+)");
 
     public void validate(String masterType, String recordKey, Map<String, Object> payload) {

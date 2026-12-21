@@ -35,7 +35,8 @@ verified principal. Neither reads or changes a credential.
 | `helix.gateway.limits.rate.refill-per-second` | `HELIX_GATEWAY_LIMITS_RATE_REFILL_PER_SECOND` | `1000` |
 | `helix.gateway.limits.rate.routes.<routeId>.capacity` / `.refill-per-second` | `SPRING_APPLICATION_JSON` | — |
 | `helix.gateway.limits.size.enabled` | `HELIX_GATEWAY_LIMITS_SIZE_ENABLED` | `true` |
-| `helix.gateway.limits.size.max-bytes` | `HELIX_GATEWAY_LIMITS_SIZE_MAX_BYTES` | `52428800` (50 MiB, above every service's 30 MB multipart ceiling) |
+| `helix.gateway.limits.size.max-bytes` | `HELIX_GATEWAY_LIMITS_SIZE_MAX_BYTES` | `52428800` (50 MiB, above every Java service's 30 MB multipart ceiling and AI CAM's shipped 25 MB) |
+| `helix.gateway.limits.size.routes.autoscoring-module` | `HELIX_GATEWAY_LIMITS_SIZE_AUTOSCORING_BYTES` | `75497472` (72 MiB: Auto-scoring accepts a 64 MiB document body) |
 | `helix.gateway.limits.size.routes.<routeId>` | `SPRING_APPLICATION_JSON` | — |
 
 - **Rate:** a token bucket per (principal, route id). The principal is the `X-Actor` after authentication — the token's
@@ -46,7 +47,10 @@ verified principal. Neither reads or changes a credential.
 - **Bounded table.** Buckets idle 10 minutes AND refilled to capacity are swept (at most every 10 s, only once the table
   passes 10 000). At 50 000 buckets a NEW principal is counted on its caller address's bucket instead, so inventing a
   fresh `X-Actor` per request (PERMISSIVE) neither grows the table without bound nor escapes the limit past that point.
-  Under PERMISSIVE the limit is advisory; under ENFORCED it is per verified subject.
+  Under PERMISSIVE the limit is advisory; under ENFORCED it is per verified subject. Under `oidc` / `ldap` the gateway
+  strips the client `X-Actor` before this filter, so every caller is keyed on the socket address: behind one load
+  balancer, all users share one bucket per route. Until the limiter keys on the verified token there, raise the
+  limits for those modes or rely on the load balancer's own limiting.
 - **No forwarded header is trusted.** An unauthenticated request (login, `/auth/mode`) is keyed on the socket address;
   behind a load balancer every such caller shares the balancer's bucket. Keep the shipped generous capacity, or limit
   login at the balancer, which sees the real client.

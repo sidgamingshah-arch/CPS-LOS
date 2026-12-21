@@ -265,6 +265,25 @@ public class LifecycleNoticeService {
     /** What one delivery will enqueue: the internal notice, then one per applicant channel. */
     private record Plan(Map<String, Object> vars, List<String> roles, List<String> recipients, String counterpartyRef,
                         List<String[]> applicantLegs, String applicantOutcome) {
+        Plan withApplicantOutcome(String outcome) {
+            return new Plan(vars, roles, recipients, counterpartyRef, applicantLegs, outcome);
+        }
+    }
+
+    /** The only vars a customer-facing (applicant) notice may carry — never the rationale, decider, roles or conditions. */
+    static final List<String> APPLICANT_VARS = List.of("reference", "subjectRef", "counterpartyRef", "customerReasonText",
+            "amount", "currency", "facilityRef", "settlementText");
+
+    /** True when the customer-facing template is held and active; the engine's every-var fallback is never sent to one. */
+    private boolean applicantTemplateHeld(String templateKey, String jurisdiction) {
+        NotificationTemplateResolver t = resolver.getIfAvailable();
+        if (t == null) return false;
+        try {
+            return t.template(templateKey, jurisdiction).isPresent();
+        } catch (RuntimeException e) {
+            log.warn("applicant template {} could not be read: {}", templateKey, e.getMessage());
+            return false;
+        }
     }
 
     private Plan resolve(LifecycleNotice n) {
@@ -370,8 +389,18 @@ public class LifecycleNoticeService {
         else stamp(cur, NOTICE_NO_INTERNAL, ("%s notice for %s produced NO internal notification (no route role, "
                 + "no named recipient, or the engine suppressed it) — recorded, not silently counted as delivered")
                 .formatted(cur.getEventType(), cur.getSubjectRef()));
-        for (String[] leg : plan.applicantLegs()) {
-            Map<String, Object> v = new LinkedHashMap<>(plan.vars());
+        String applicantTemplate = cur.getEventType() + "_APPLICANT";
+        boolean applicantTemplateResolves = !plan.applicantLegs().isEmpty() && applicantTemplateHeld(applicantTemplate, cur.getJurisdiction());
+        if (!plan.applicantLegs().isEmpty() && !applicantTemplateResolves) {
+            // Never fall back to the engine's "every var" body for a customer: that body would carry the internal
+            // rationale and officer names. No template = no applicant leg, stated on the row.
+            plan = plan.withApplicantOutcome("NOT_STATED: no active " + applicantTemplate
+                    + " template could be read — the applicant was not told");
+        }
+        for (String[] leg : applicantTemplateResolves ? plan.applicantLegs() : List.<String[]>of()) {
+            // Customer-facing fields only (allow-list): never the rationale, decider, roles, conditions or notStated.
+            Map<String, Object> v = new LinkedHashMap<>();
+            for (String k : APPLICANT_VARS) if (plan.vars().get(k) != null) v.put(k, plan.vars().get(k));
             v.put("channel", leg[0]);
             Notification a = notifications.enqueueOnChannel(new NotificationService.Enqueue(cur.getEventType(),
                     cur.getEventType() + "_APPLICANT", cur.getSubjectType(), cur.getSubjectRef(),

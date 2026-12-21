@@ -154,6 +154,11 @@ helix:
       size:
         enabled: ${HELIX_GATEWAY_LIMITS_SIZE_ENABLED:true}
         max-bytes: ${HELIX_GATEWAY_LIMITS_SIZE_MAX_BYTES:52428800}
+        # Per route, where a module accepts more than the default: Auto-scoring reads a 64 MiB document body
+        # (server.py MAX_FILE_BODY); 72 MiB leaves room for the request framing. AI CAM's own cap (max_upload_mb,
+        # 25 MB as shipped) sits under the default; a deployment that raises it raises this too.
+        routes:
+          autoscoring-module: ${HELIX_GATEWAY_LIMITS_SIZE_AUTOSCORING_BYTES:75497472}
     # The services the API index lists: gateway prefix -> the same base URL the prefix's route uses.
     openapi:
       services:
