@@ -108,6 +108,15 @@ export function clearSession(): void {
   for (const k of SESSION_KEYS) sessionDel(k);
 }
 
+/* ---------------------------------------------------------------- a refused session */
+
+/**
+ * Fired (a window CustomEvent) by api.ts when the gateway refuses this tab's bearer with a 401 on a normal call. The
+ * shell answers with the sign-in-again dialog over the current page — never a reload, so the page and its unsent
+ * input stay (ENG-06). Detail: {path}.
+ */
+export const SESSION_REFUSED_EVENT = "helix:session-refused";
+
 /* ---------------------------------------------------------------- logout */
 
 export type LogoutOutcome = {

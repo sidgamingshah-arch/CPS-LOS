@@ -14,6 +14,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { masters } from "./api";
+import { qk, queryClient } from "./query";
 
 import { applyNomenclature, compileNomenclature, type Rules } from "./nomenclature-rules";
 
@@ -63,13 +64,16 @@ export function setNomenclature(records: any[]) {
 
 let lastLoad = 0;
 
-/** (Re)load the dictionary from the NOMENCLATURE master. A failure keeps the current one. */
+/**
+ * (Re)load the dictionary from the NOMENCLATURE master — a keyed query on the app's query client (query.ts), so
+ * concurrent loads share one request. A failure keeps the current one.
+ */
 export async function loadNomenclature(force = false): Promise<void> {
   const now = Date.now();
   if (!force && now - lastLoad < 30_000) return;
   lastLoad = now;
   try {
-    const recs = await masters.list("NOMENCLATURE");
+    const recs = await queryClient.fetchQuery({ queryKey: qk.nomenclature(), queryFn: () => masters.list("NOMENCLATURE"), staleTime: force ? 0 : 30_000 });
     setNomenclature(Array.isArray(recs) ? recs : []);
   } catch {
     // fail-open: names stay as they are

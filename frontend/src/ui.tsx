@@ -1,14 +1,15 @@
 import React, {
   forwardRef, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useCodes } from "./code-values";
 import { term, termNode, useNomenclature } from "./nomenclature";
 import {
   AppContext, useApp, canOpen, cannotOpenReason, buildHash, routeFor, type NavOpts,
 } from "./app-context";
 import { screenMeta, isSyndicatedDeal, stageEntry, SANCTIONED_LABEL, SYNDICATED_LABEL, type StageKey } from "./screens";
-import { counterparty as counterpartyApi, fmt, masters as mastersApi, origination, syndication } from "./api";
-import { isUnmasked, loadPiiPolicy, maskValue, piiRuleFor, usePiiPolicy } from "./pii";
+import { counterparty as counterpartyApi, fmt, origination, syndication } from "./api";
+import { isUnmasked, maskValue, piiRuleFor, usePiiPolicy } from "./pii";
 import {
   INCREMENTAL_NOT_STATED, caseRating, existingExposure, invalidateCaseHeader, proposedExposure, useCaseHeader, validityText,
   type CaseFigure,
@@ -338,24 +339,46 @@ export type AsyncResult<T> = {
   loading: boolean; reload: () => void;
 };
 
-/** Async data hook with a manual refresh trigger. */
+/**
+ * Async data hook with a manual refresh trigger — a query on the app's ONE QueryClient (query.ts, ENG-06), with the
+ * contract it always had:
+ *  - `data` is null until the first answer and then KEEPS the last answer — while a re-read is in flight (a deps
+ *    change, `reload`) and after a failed re-read, exactly as before;
+ *  - `error` / `errorStatus` describe the last settled read (cleared by a success);
+ *  - `loading` is true while a read is in flight (the first one, a deps change, a reload);
+ *  - `deps` work like React's: a change (Object.is per element) reads again; `reload()` reads again with the same deps.
+ * The key is the call site's own (useId) plus a generation that moves when deps change, so two screens never share an
+ * answer by accident; the shared reads are the keyed queries in query.ts. No retry, no refetch on focus.
+ */
 export function useAsync<T>(fn: () => Promise<T>, deps: any[] = []): AsyncResult<T> {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [errorStatus, setErrorStatus] = useState<number | undefined>(undefined);
-  const [loading, setLoading] = useState(true);
-  const [tick, setTick] = useState(0);
-  const reload = useCallback(() => setTick((t) => t + 1), []);
-  useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    fn().then((d) => { if (alive) { setData(d); setError(null); setErrorStatus(undefined); } })
-      .catch((e) => { if (alive) { setError(e?.message ?? String(e)); setErrorStatus(typeof e?.status === "number" ? e.status : undefined); } })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, tick]);
-  return { data, error, errorStatus, loading, reload };
+  const id = useId();
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  const depsRef = useRef<any[]>(deps);
+  const genRef = useRef(0);
+  if (depsRef.current.length !== deps.length || deps.some((d, i) => !Object.is(d, depsRef.current[i]))) {
+    depsRef.current = deps;
+    genRef.current += 1;
+  }
+  const q = useQuery({
+    queryKey: ["useAsync", id, genRef.current],
+    // Boxed: a read may answer undefined, which a query may not hold.
+    queryFn: async () => ({ v: await fnRef.current() }),
+    gcTime: 0,
+  });
+  const last = useRef<{ data: T | null; error: string | null; errorStatus: number | undefined }>({ data: null, error: null, errorStatus: undefined });
+  if (q.status === "success") {
+    last.current = { data: q.data.v, error: null, errorStatus: undefined };
+  } else if (q.status === "error") {
+    const e: any = q.error;
+    last.current = {
+      data: q.data ? q.data.v : last.current.data,
+      error: e?.message ?? String(e), errorStatus: typeof e?.status === "number" ? e.status : undefined,
+    };
+  }
+  const refetch = q.refetch;
+  const reload = useCallback(() => { void refetch(); }, [refetch]);
+  return { ...last.current, loading: q.isFetching || q.status === "pending", reload };
 }
 
 export type ToastKind = "ok" | "err" | "sod" | "authority" | "capability";
@@ -773,9 +796,8 @@ function DataTableInner<T>({
   const nomenclatureVersion = useNomenclature();
   // G3: a column keyed by a field the governed PII_MASKING_POLICY names (PAN, Aadhaar …) shows — and filters / exports —
   // the masked value for a reader without one of the policy's unmasked roles. Display only; nothing stored changes.
-  const { roles: viewerRoles } = useContext(AppContext);
-  const pii = usePiiPolicy();
-  useEffect(() => { void loadPiiPolicy(() => mastersApi.active("PII_MASKING_POLICY", "DEFAULT")); }, []);
+  const { roles: viewerRoles, actor: viewer } = useContext(AppContext);
+  const pii = usePiiPolicy(viewer);
   const columns = useMemo(() => columnsIn.map((c) => {
     const base = { ...c, header: term(c.header) };
     const rule = piiRuleFor(pii.policy, c.key);
@@ -1401,13 +1423,15 @@ export function QuickCreate({
    form, which carries risk-flag checkboxes QuickCreate can't express) and is
    externally-controlled via onClose. `wide` widens it for richer forms.
    ============================================================================ */
-export function Modal({ title, sub, onClose, wide, children, footer }: {
+export function Modal({ title, sub, onClose, wide, children, footer, dismissable = true }: {
   title: React.ReactNode;
   sub?: React.ReactNode;
   onClose: () => void;
   wide?: boolean;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  /** false: no ×, and neither Escape nor a click outside closes it (the footer's actions are the only way out). */
+  dismissable?: boolean;
 }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -1416,14 +1440,16 @@ export function Modal({ title, sub, onClose, wide, children, footer }: {
   // re-focused the first control after each keystroke. Focus returns to the opener on close.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  useEffect(() => trapDialog(dialogRef.current, () => onCloseRef.current(), { restoreFocus: true }), []);
+  const dismissRef = useRef(dismissable);
+  dismissRef.current = dismissable;
+  useEffect(() => trapDialog(dialogRef.current, () => { if (dismissRef.current) onCloseRef.current(); }, { restoreFocus: true }), []);
   return (
-    <div className="qc-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="qc-scrim" onMouseDown={(e) => { if (dismissable && e.target === e.currentTarget) onClose(); }}>
       <div className={`qc-modal${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={titleId}
         ref={dialogRef} onMouseDown={(e) => e.stopPropagation()}>
         <div className="qc-head">
           <div><h3 id={titleId}>{title}</h3>{sub && <div className="sub">{sub}</div>}</div>
-          <button className="qc-close" type="button" aria-label="Close" onClick={onClose}>×</button>
+          {dismissable && <button className="qc-close" type="button" aria-label="Close" onClick={onClose}>×</button>}
         </div>
         <div className="qc-body">{children}</div>
         {footer && <div className="qc-foot">{footer}</div>}

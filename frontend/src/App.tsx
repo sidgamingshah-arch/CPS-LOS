@@ -19,7 +19,7 @@ import {
 } from "./screens";
 import {
   Toast, ConfirmHost, PageHeader, RequireDeal,
-  EmptyState, NavLink, Badge, Button, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg,
+  EmptyState, NavLink, Badge, Button, Modal, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg,
 } from "./ui";
 import { useCaseState } from "./case-state";
 import { CaseFrameContext, type CaseFrameValue } from "./case-frame-context";
@@ -35,6 +35,7 @@ import PostureChip from "./pages/PostureChip";
 import NotificationBell from "./notification-center";
 import { ShellIcon } from "./shell-icons";
 import { prefetchAllCodes } from "./code-values";
+import { qk, queryClient, refetchAfterSignIn, resetForIdentity, useAuthMode, SESSION_REFUSED_EVENT } from "./query";
 import {
   CP_KEY, REF_KEY, VIEW_KEY, clearSession, recentDealsOf, sessionDel, sessionGet, sessionIdentity, sessionSet,
   sessionToken, setSessionIdentity, writeRecentDeals,
@@ -283,7 +284,7 @@ type GatewayIdentityProvider = { configured?: boolean; enforced?: boolean; kind?
  * disappears on an error or a silence. The gateway's own reason is quoted as reported.
  */
 function DemoBanner() {
-  const q = useAsync(() => auth.mode(), []);
+  const q = useAuthMode();
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -621,7 +622,8 @@ function InternalApp() {
   const [roles, setRoles] = useState<string[]>(() => (sessionToken() ? sessionIdentity().roles : []));
   // Recent deals: the signed-in actor's own list (per actor, localStorage; the effect below keeps it).
   const [recentDeals, setRecentDeals] = useState<string[]>(() => recentDealsOf(actor, RECENT_MAX));
-  if (token) setAuthToken(token);
+  // The api client reads the token from session.ts itself (restored there on the first read); it is never re-installed
+  // from this state on render, so a token the gateway refused stays forgotten until a sign-in again.
   const [msg, setMsg] = useState<ToastMsg | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(lsGet(NAV_COLLAPSE_KEY, "{}")) as Record<string, boolean>; } catch { return {}; }
@@ -654,7 +656,8 @@ function InternalApp() {
     // Conservative fallback: if the call fails we treat every capability as enabled (matches the
     // server's TTL'd client fallback), so a brief config-service outage doesn't blank the UI.
     try {
-      const m = await governance.resolved();
+      // A keyed query (query.ts): concurrent readers share one request; a refresh re-reads (staleTime 0).
+      const m = await queryClient.fetchQuery({ queryKey: qk.aiCapabilities(), queryFn: () => governance.resolved(), staleTime: 0 });
       const out: Record<string, boolean> = {};
       for (const [k, v] of Object.entries(m.capabilities || {})) out[k] = (v as any).enabled !== false;
       setAiEnabled(out);
@@ -671,7 +674,7 @@ function InternalApp() {
   const loadLlm = useCallback(async () => {
     const seq = ++llmSeq.current;
     try {
-      const c = await llm.getConfig();
+      const c = await queryClient.fetchQuery({ queryKey: qk.llmConfig(), queryFn: () => llm.getConfig(), staleTime: 0 });
       if (seq === llmSeq.current) setLlmProvider(c?.provider ? String(c.provider) : null);
     } catch {
       if (seq === llmSeq.current) setLlmProvider(null);
@@ -720,7 +723,7 @@ function InternalApp() {
   // Pull the config-driven role→workspace map (ROLE_WORKSPACE master) on boot.
   // Best-effort: any failure/empty simply leaves the baked-in fallback map in force.
   useEffect(() => {
-    masters.list("ROLE_WORKSPACE")
+    queryClient.fetchQuery({ queryKey: qk.roleWorkspace(), queryFn: () => masters.list("ROLE_WORKSPACE"), staleTime: 60_000 })
       .then((recs) => setRoleWorkspace(parseRoleWorkspaceMaster(recs)))
       .catch(() => setRoleWorkspace({}));
   }, []);
@@ -732,7 +735,8 @@ function InternalApp() {
     if (bootTokenCheckedRef.current || !token) return;
     bootTokenCheckedRef.current = true;
     let alive = true;
-    auth.me().catch((e: any) => {
+    // The identity read, keyed by the actor (query.ts qk.whoami): never another person's cached answer.
+    queryClient.fetchQuery({ queryKey: qk.whoami(actor), queryFn: () => auth.me(), staleTime: 60_000 }).catch((e: any) => {
       if (!alive || e?.status !== 401) return;
       clearSession();
       setAuthToken(null);
@@ -902,6 +906,8 @@ function InternalApp() {
   }, [ref, actor, token]);
 
   const onLogin = useCallback((tok: string, who: string, _displayName?: string, rolesArg: string[] = []) => {
+    // A new identity: no answer cached before it (pre-sign-in reads, another person's) is served to it.
+    void resetForIdentity();
     setAuthToken(tok);
     setToken(tok);
     setActor(who);
@@ -943,6 +949,39 @@ function InternalApp() {
     if (!m) { setView(land(ws.landing)); return; }
     if (m.nav && !isNavItemInScope(ws, m.scopeGroup, m.key)) setView(land(ws.landing));
   }, [roleWorkspace, navChoices]);
+  // ---- a refused session (ENG-06): the gateway answered 401 to this tab's bearer on a normal call. The sign-in-again
+  // dialog opens OVER the current page — the page, its state and any unsent form input stay; nothing reloads.
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    const onRefused = () => setRefused(true);
+    window.addEventListener(SESSION_REFUSED_EVENT, onRefused);
+    return () => window.removeEventListener(SESSION_REFUSED_EVENT, onRefused);
+  }, []);
+  const actorNow = useRef(actor);
+  actorNow.current = actor;
+  const onSignedInAgain = useCallback((tok: string, who: string, _displayName?: string, rolesArg: string[] = []) => {
+    if (who !== actorNow.current) {
+      // Someone else signed in: the page on screen is the previous person's work, so it is not handed over. The tab
+      // starts clean as the new person (their landing), with nothing cached from the previous one.
+      clearSession();
+      setAuthToken(tok);
+      setSessionIdentity(who, rolesArg);
+      void resetForIdentity();
+      try { window.history.replaceState(null, "", window.location.pathname); } catch { /* ignore */ }
+      window.location.reload();
+      return;
+    }
+    setAuthToken(tok);
+    setToken(tok);
+    setRoles(rolesArg);
+    setSessionIdentity(who, rolesArg);
+    setRefused(false);
+    // Every query re-reads under the new token (the refused ones included); the shell's own reads too.
+    void refetchAfterSignIn();
+    void refreshAi();
+    loadNomenclature(true);
+  }, [refreshAi]);
+
   const onLogout = useCallback(async () => {
     // Full teardown of THIS tab's session: tell the gateway (POST /auth/logout with the bearer, best effort — whatever
     // it answers, the tab forgets the token), drop this tab's session keys (sessionStorage; localStorage and every
@@ -1479,6 +1518,15 @@ function InternalApp() {
           not only from the sidebar. Hidden on the Credit Intel screen itself. */}
       {view !== "copilot" && canOpen("copilot", { aiEnabled, workspace }) && <CopilotDock reference={ref} launcherSlot={intelSlot} />}
       <ConfirmHost />
+      {refused && (
+        <Modal title="Your session has ended" dismissable={false} onClose={() => { /* not dismissable: sign in again or sign out */ }}
+          sub="The gateway no longer accepts this tab's sign-in. Sign in again to carry on: this page and anything you have typed stay as they are."
+          footer={<Button kind="subtle" onClick={() => { void onLogout(); }}>Sign out instead</Button>}>
+          <div data-session-refused>
+            <Login embedded actorHint={actor} onLogin={onSignedInAgain} />
+          </div>
+        </Modal>
+      )}
       {/* ui-contract: allow local-toast — the shell's single toast; pages call ctx.notify */}
       <Toast msg={msg} onClose={() => setMsg(null)} />
     </AppContext.Provider>

@@ -8,15 +8,15 @@ const GATEWAY: string =
 
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-import { clearSession, logout as sessionLogout, sessionToken, setSessionToken } from "./session";
+import { SESSION_REFUSED_EVENT, logout as sessionLogout, sessionToken, setSessionToken } from "./session";
 
 // The bearer is THIS tab's (session.ts, SEC-05): memory + sessionStorage, never the shared, long-lived store.
 export function setAuthToken(token: string | null) { setSessionToken(token); }
 const currentToken = () => sessionToken();
 
-// Auth endpoints that must NOT trigger the generic 401 → reload-to-Login interceptor:
+// Auth endpoints that must NOT trigger the generic 401 → sign-in-again interceptor:
 //  - the login POST mints a token, so a 401 there is a bad-credentials message, not an
-//    expired session (reloading would throw away the error the user needs to see);
+//    expired session;
 //  - /auth/me + /security/whoami are the boot token-validation probes — their 401 is
 //    handled explicitly by App's boot check (clear session + render Login, no reload),
 //    which keeps the flow single-owner and loop-free.
@@ -27,12 +27,13 @@ const AUTH_EXEMPT_PATHS = [
 ];
 const isAuthExempt = (path: string) => AUTH_EXEMPT_PATHS.some((p) => path.startsWith(p));
 
-// A restored/expired token that the gateway rejects (401) on a normal API call: drop the
-// persisted session and bounce to the Login gate. Guard on `authToken` presence so the
-// login request itself (no token yet) can never trigger a reload loop.
-function handleUnauthorized() {
-  clearSession();
-  try { window.location.reload(); } catch { /* non-browser env */ }
+// A restored/expired token that the gateway rejects (401) on a normal API call: forget the refused token and tell
+// the shell (SESSION_REFUSED_EVENT), which shows the sign-in-again dialog OVER the current page — never a reload, so
+// the page and its unsent form input survive (ENG-06). Guarded on a token having been sent, so the login request
+// itself (no token yet) can never trigger it.
+function handleUnauthorized(path: string) {
+  setSessionToken(null);
+  try { window.dispatchEvent(new CustomEvent(SESSION_REFUSED_EVENT, { detail: { path } })); } catch { /* non-browser env */ }
 }
 
 // Raise a request failure that also carries the HTTP status, so callers (e.g. App's boot
@@ -143,7 +144,7 @@ async function call<T>(path: string, method: Method, body?: unknown, actor = "")
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(); });
+  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path); });
 }
 
 // Multipart POST for real file uploads. Deliberately does NOT set Content-Type — the browser sets
@@ -155,7 +156,7 @@ async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T>
   if (actor) headers["X-Actor"] = actor;
   { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
   const res = await fetch(GATEWAY + path, { method: "POST", headers, body: form });
-  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(); });
+  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path); });
 }
 
 // ANONYMOUS calls for the external counterparty portal (critic correction 3). The one-time token

@@ -17,9 +17,11 @@
     "work:selftest": "node scripts/work-items-selftest.mjs",
     "nomenclature:selftest": "node scripts/nomenclature-selftest.mjs",
     "workbench:selftest": "node scripts/workbench-selftest.mjs",
-    "session:selftest": "node scripts/session-selftest.mjs"
+    "session:selftest": "node scripts/session-selftest.mjs",
+    "e2e:stackfree:query": "node e2e/stackfree_query.mjs"
   },
   "dependencies": {
+    "@tanstack/react-query": "5.108.6",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
