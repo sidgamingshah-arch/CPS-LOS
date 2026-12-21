@@ -113,6 +113,38 @@ public class TaskClient {
     }
 
     /**
+     * Theme J: {@link #createTask} that REPORTS a failure instead of only logging it, so a scheduled caller can stamp
+     * the miss on its own trail and retry on the next tick (the mirror is idempotent on its dedupe key). Returns null
+     * on success, else the reason.
+     */
+    public String tryCreateTask(String subjectType, String subjectRef, String taskType, String queueKey,
+                                String assignee, String dedupeKey, Integer slaHours,
+                                String actor, Map<String, Object> payload) {
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("subjectType", subjectType);
+            body.put("subjectRef", subjectRef);
+            body.put("taskType", taskType);
+            body.put("queueKey", queueKey);
+            body.put("assignee", assignee);
+            body.put("dedupeKey", dedupeKey);
+            body.put("slaHours", slaHours);
+            body.put("actorType", "SYSTEM");
+            Map<String, Object> p = new LinkedHashMap<>(payload == null ? Map.of() : payload);
+            p.putIfAbsent("mirroredBy", servicePrincipal);
+            body.put("payload", p);
+            client.post().uri("/api/tasks")
+                    .header("X-Actor", actor == null ? "system" : actor)
+                    .body(body)
+                    .retrieve().toBodilessEntity();
+            return null;
+        } catch (Exception e) {
+            log.warn("task mirror failed for {}/{}/{} ({})", subjectType, subjectRef, taskType, e.getMessage());
+            return String.valueOf(e.getMessage());
+        }
+    }
+
+    /**
      * Fan out N sibling tasks under one join group ({@code ALL} / {@code ANY} /
      * {@code QUORUM:n}). Each member is a map that may carry {@code queueKey},
      * {@code assignee}, {@code priority}, {@code slaHours}, {@code payload}.

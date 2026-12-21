@@ -1866,21 +1866,65 @@ public class WorkflowEngine {
         this.clusterLock = clusterLock;
     }
 
-    /** Scheduled sweep — flags stages past their slaDueAt and rolls up to the instance. */
+    /** Theme J: the SLA notices (about-to-breach, breach, escalating reminders); absent only in a slice. */
+    private SlaNoticeService slaNotices;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setSlaNotices(SlaNoticeService slaNotices) {
+        this.slaNotices = slaNotices;
+    }
+
+    /**
+     * Scheduled sweep — flags stages past their slaDueAt and rolls up to the instance, then (Theme J) sends the SLA
+     * notices the open clocks owe. Not transactional itself: the flagging runs in its own short transaction and the
+     * notice pass outside it (it reads the masters first, then enqueues each notice in its own).
+     */
     @Scheduled(cron = "${helix.workflow.sla-sweep-cron:0 */5 * * * *}")
-    @Transactional
     public void slaSweep() {
         try {
             // G1: one instance sweeps per tick on PostgreSQL (the others skip it); in-JVM try-lock on SQLite.
-            if (clusterLock == null) slaSweepNow();
-            else clusterLock.runIfFree("workflow.sla-sweep", this::slaSweepNow);
+            if (clusterLock == null) slaSweepWithNotices(null, null);
+            else clusterLock.runIfFree("workflow.sla-sweep", () -> slaSweepWithNotices(null, null));
         } catch (Exception e) {
-            // Never let the sweep crash the scheduler.
+            // Never let the sweep crash the scheduler — but never drop the failure silently either.
+            org.slf4j.LoggerFactory.getLogger(WorkflowEngine.class)
+                    .warn("scheduled SLA sweep failed ({}) — the next tick retries", e.getMessage());
         }
     }
 
-    @Transactional
+    /** The flagging pass and its count, as before (callers that read only {@code flagged}). */
     public int slaSweepNow() {
+        Object f = slaSweepWithNotices(null, null).get("flagged");
+        return f instanceof Number n ? n.intValue() : 0;
+    }
+
+    /**
+     * The SLA sweep: the flagging pass at the real clock (a short transaction), then the notice pass. {@code asOf}
+     * (with {@code subjectRef}) evaluates ONLY the notice pass at another instant for one subject — the test / ops
+     * "what does this clock owe at T" — and never flags a stage. Never throws on the notice pass.
+     */
+    public Map<String, Object> slaSweepWithNotices(Instant asOf, String subjectRef) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (asOf == null) {
+            Integer flagged = txTemplate.execute(s -> flagOverdueStages());
+            out.put("flagged", flagged == null ? 0 : flagged);
+        } else {
+            out.put("flagged", 0);
+        }
+        if (slaNotices != null && !org.springframework.transaction.support.TransactionSynchronizationManager
+                .isActualTransactionActive()) {
+            try {
+                out.put("notices", slaNotices.sweep(asOf == null ? Instant.now() : asOf, subjectRef, asOf != null));
+            } catch (RuntimeException e) {
+                log.warn("SLA notice pass failed ({}) — the flags stand; the next sweep retries the notices",
+                        e.getMessage());
+                out.put("notices", Map.of("failed", e.getMessage() == null ? "error" : e.getMessage()));
+            }
+        }
+        return out;
+    }
+
+    private int flagOverdueStages() {
         Instant cutoff = Instant.now();
         List<WorkflowStageState> overdue = stages.findBySlaDueAtBeforeAndStatusIn(
                 cutoff, List.of("IN_PROGRESS", "PENDING", "BLOCKED"));

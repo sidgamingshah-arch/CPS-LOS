@@ -114,6 +114,8 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "SETTLED", "FINAL", "FINALISED", "CONVERTED", "ACTIVE", "LIVE", "ENABLED", "ONLINE", "ELIGIBLE", "SATISFIED",
     "RECONCILES", "FULLY_SEARCHED", "MEETS_HURDLE", "WITHIN_DP", "STANDARD", "STAGE_1", "OK", "STRONG", "ADDED",
     "DISBURSED", "LIMIT_RELEASED", "LIE_CERTIFIED", "DRAWN", "FUNDED",
+    // Theme J: an SLA clock inside its governed share; a lifecycle notice handed to the notifications outbox
+    "ON_TRACK", "ENQUEUED",
     // case navigator (contract §5): a sanction is the decision's approving outcome of record
     "SANCTIONED",
     // lifecycle (LIFECYCLE-PLAN §6.2): a stage closed on the domain act's evidence
@@ -148,7 +150,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // E3: a machine translation nobody has verified yet, an original shown without a translation; G3: a sweep previewed
     // (dry run), an erasure proposed, a request partly fulfilled, a row kept under a retention obligation or a hold
     "UNVERIFIED", "NOT_TRANSLATED", "PREVIEWED", "ERASURE_PROPOSED", "PARTIALLY_FULFILLED", "REFUSED_OBLIGATION",
-    "REFUSED_LEGAL_HOLD", "REFUSED_PURPOSE_ACTIVE", "BLOCKED_BY_HOLD", "NOT_YET_DUE"],
+    "REFUSED_LEGAL_HOLD", "REFUSED_PURPOSE_ACTIVE", "BLOCKED_BY_HOLD", "NOT_YET_DUE",
+    // Theme J: an SLA clock past its governed about-to-breach share; a notice the applicant could not be sent
+    "ABOUT_TO_BREACH", "NOT_ROUTED"],
   bad: ["REJECTED", "DECLINED", "DECLINE", "FAILED", "FAIL", "BREACH", "BREACHED", "OVERDUE", "EXPIRED", "BLOCKED",
     "FROZEN", "SHORTFALL", "BELOW_HURDLE", "CONFLICTED", "WRITTEN_OFF", "NPA", "STAGE_3", "SEVERE", "CRITICAL", "LOSS",
     "EXIT", "REMOVED", "INSECURE", "NOT_ELIGIBLE", "DOES_NOT_RECONCILE", "UNREACHABLE",

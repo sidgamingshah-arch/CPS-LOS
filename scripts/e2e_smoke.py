@@ -2739,5 +2739,20 @@ st, dd = call("GET", f"/counterparty/api/initiation/prospects/{cp_id}/dedup")
 check("E5: dedup echoes the configured identifierFields from DEDUP_RULES",
       st == 200 and "registrationNo" in (dd.get("identifierFields") or []), str(dd.get("identifierFields")))
 
+# J — lifecycle notices (Theme J; full suite: e2e_lifecycle_notifications). The route above recorded ONE notice,
+# enqueued after commit, and no notification path moves the decision of record.
+print("== J. Lifecycle notices: the route notified once; sweeps are registered ==")
+st, jrows = call("GET", f"/decision/api/notifications/lifecycle-notices?subjectRef={ref}")
+jrouted = [r for r in (jrows or []) if r.get("eventType") == "LIFECYCLE_ROUTED"] if st == 200 else []
+check("J: the routed deal has a LIFECYCLE_ROUTED notice row, ENQUEUED (at least one route)",
+      bool(jrouted) and all(r.get("status") == "ENQUEUED" for r in jrouted), str(jrouted[:1]))
+st, jd0 = call("GET", f"/decision/api/decisions/{ref}")
+call("POST", "/decision/api/notifications/lifecycle-notices/sweep", actor="credit.ops")
+st, jd1 = call("GET", f"/decision/api/decisions/{ref}")
+check("J: a notice sweep leaves the decision of record unchanged",
+      (jd0 or {}).get("status") == (jd1 or {}).get("status") and (jd0 or {}).get("outcome") == (jd1 or {}).get("outcome"))
+st, jsw = call("GET", "/decision/api/sweeps")
+check("J: the MER sweep is registered on a schedule", st == 200 and "mer-sweep" in (jsw or {}).get("registered", []))
+
 print(f"\nRESULT: {PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

@@ -51,6 +51,9 @@ function EventChip({ event }: { event?: string }) {
 const isOpenState = (r: any) => !TERMINAL.includes((r.status || "").toUpperCase());
 const isOverdue = (r: any) => isOpenState(r) && !!r.dueAt && new Date(r.dueAt).getTime() < Date.now();
 
+/** The server's derived SLA state (Theme J: past the governed share of slaHours), shown only while not breached. */
+const isAboutToBreach = (r: any) => isOpenState(r) && r.slaState === "ABOUT_TO_BREACH" && !isOverdue(r);
+
 function slaCell(r: any) {
   if (!r.dueAt) return <span className="muted">—</span>;
   const breached = r.slaBreached || isOverdue(r);
@@ -58,6 +61,7 @@ function slaCell(r: any) {
     <span className="row gap-6 nowrap">
       <span className="ref">{fmt.dateTime(r.dueAt)}</span>
       {breached && <StatusChip status="BREACHED" />}
+      {!breached && isAboutToBreach(r) && <StatusChip status="ABOUT_TO_BREACH" />}
     </span>
   );
 }
@@ -386,7 +390,8 @@ function TaskDetail({ taskRef, onChange }: { taskRef: string; onChange: () => vo
           ["Assignee", t.assignee ? <span className="ref">{t.assignee}</span> : <StatusChip status="OPEN" label="UNCLAIMED" />],
           ["Priority", String(t.priority ?? 5)],
           ["SLA", <>{t.slaHours ? `${t.slaHours}h` : "—"}{t.dueAt ? <> · due {fmt.dateTime(t.dueAt)}</> : null}
-            {(t.slaBreached || isOverdue(t)) && <> <StatusChip status="BREACHED" /></>}</>],
+            {(t.slaBreached || isOverdue(t)) && <> <StatusChip status="BREACHED" /></>}
+            {!(t.slaBreached || isOverdue(t)) && isAboutToBreach(t) && <> <StatusChip status="ABOUT_TO_BREACH" /></>}</>],
           ["Rework cycle", t.reworkCycle ? <StatusChip status="WARN" label={`×${t.reworkCycle}`} /> : "0 · first pass"],
           ...(t.joinGroupId ? [["Fan-out / join", <><span className="ref">{t.joinGroupId}</span> · policy <b>{t.joinPolicy}</b></>] as [ReactNode, ReactNode]] : []),
           ["Created by", <span className="ref">{t.createdBy || "—"}</span>],

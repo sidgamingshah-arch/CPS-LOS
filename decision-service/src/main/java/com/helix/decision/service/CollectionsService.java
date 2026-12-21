@@ -38,6 +38,10 @@ import java.util.Set;
 @Service
 public class CollectionsService {
 
+    /** Theme J: lifecycle notices (absent in a slice without helix-common's notice outbox). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private LifecycleNotices lifecycleNotices;
+
     private static final int STAGE_2_DPD = 30;
     private static final int STAGE_3_DPD = 90;
 
@@ -431,6 +435,8 @@ public class CollectionsService {
         c.setClosedAt(Instant.now());
         c.setClosureNote(comment);
         CollectionsCase saved = repo.save(c);
+        // Theme J: the WRITTEN_OFF notice, recorded in this transaction; delivered after the commit, never blocking it.
+        if (lifecycleNotices != null) lifecycleNotices.writtenOff(saved);
         audit.human(actor, "COLLECTIONS_WRITTEN_OFF", "CollectionsCase", String.valueOf(id),
                 "Wrote off %.2f %s on %s under %s authority — limit ledger released (%s)".formatted(
                         c.getWriteOffAmount(), c.getCurrency(), c.getFacilityRef(),

@@ -39,6 +39,10 @@ import java.util.Map;
 @Service
 public class DisbursementService {
 
+    /** Theme J: lifecycle notices (absent in a slice without helix-common's notice outbox). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private LifecycleNotices lifecycleNotices;
+
     private final DisbursementRepository repo;
     private final RepaymentRepository repayments;
     private final ConditionPrecedentService cps;
@@ -448,6 +452,8 @@ public class DisbursementService {
         d.setReleasedAt(Instant.now());
         d.setUtilisationRef(txnRef);
         Disbursement saved = repo.save(d);
+        // Theme J: the DISBURSED notice, recorded in this transaction; delivered after the commit, never blocking it.
+        if (lifecycleNotices != null) lifecycleNotices.disbursed(saved);
 
         // If this is a syndicated deal, the agent allocates the funded draw pro-rata
         // across lenders. Best-effort + idempotent — never blocks the release.

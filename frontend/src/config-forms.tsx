@@ -143,6 +143,27 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
     fields: [
       { name: "roles", label: "Recipient roles", type: "tags", required: true,
         hint: "comma-separated, e.g. RM, CREDIT_OFFICER" },
+      { name: "applicant", label: "Also notify the applicant", type: "checkbox",
+        hint: "Lifecycle events only: the applicant is told on the channels in their governed channel preference." },
+    ],
+  },
+  APPLICANT_CHANNEL_PREFERENCE: {
+    keyHint: "the counterparty reference, e.g. CP-000123",
+    fields: [
+      { name: "channels", label: "Channels", type: "tags", required: true, hint: "EMAIL and / or SMS, in order" },
+      { name: "email", label: "E-mail address", type: "text", hint: "required when EMAIL is chosen" },
+      { name: "phone", label: "Mobile number", type: "text", hint: "required when SMS is chosen" },
+      { name: "active", label: "Active", type: "checkbox", default: true },
+    ],
+  },
+  SLA_NOTICE_POLICY: {
+    keyHint: "DEFAULT",
+    fields: [
+      { name: "aboutToBreachShare", label: "About-to-breach share of SLA", type: "number", required: true,
+        hint: "a ratio strictly between 0 and 1, e.g. 0.8 = notify at 80% of the SLA hours" },
+      { name: "reminderEveryHours", label: "Breach reminder every (hours)", type: "number" },
+      { name: "maxReminders", label: "Maximum breach reminders", type: "number" },
+      { name: "escalateUpHierarchy", label: "Each reminder one hierarchy level higher", type: "checkbox", default: true },
     ],
   },
   NEGATIVE_LIST: {
