@@ -60,11 +60,12 @@ public class RevocationCache {
                            @Value("${helix.auth.revocation.refresh-seconds:10}") long refreshSeconds,
                            @Value("${helix.auth.revocation.max-staleness-seconds:60}") long maxStalenessSeconds,
                            @Value("${helix.auth.revocation.timeout-ms:3000}") long timeoutMs) {
-        this.client = WebClient.builder().baseUrl(configServiceUrl).build();
         this.serviceActor = serviceActor;
         this.refreshEvery = Duration.ofSeconds(Math.max(1, refreshSeconds));
         this.maxStaleness = Duration.ofSeconds(Math.max(1, maxStalenessSeconds));
         this.callTimeout = Duration.ofMillis(Math.max(100, timeoutMs));
+        // ENG-03: connect and response bounded on the client too (helix.auth.revocation.timeout-ms).
+        this.client = BoundedWebClients.build(configServiceUrl, callTimeout, callTimeout);
     }
 
     @EventListener(ApplicationReadyEvent.class)
