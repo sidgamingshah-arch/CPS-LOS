@@ -1,5 +1,6 @@
 package com.helix.common.notify;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.HumanText;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
@@ -93,7 +94,7 @@ public class SmsTransport implements NotificationTransport {
             synchronized (this) {
                 c = client;
                 if (c == null) {
-                    c = RestClient.builder().baseUrl(gatewayUrl).build();
+                    c = HelixRestClients.build("common.sms-transport", gatewayUrl);
                     client = c;
                 }
             }

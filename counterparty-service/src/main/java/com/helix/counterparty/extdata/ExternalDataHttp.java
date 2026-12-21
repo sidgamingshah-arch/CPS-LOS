@@ -1,5 +1,6 @@
 package com.helix.counterparty.extdata;
 
+import com.helix.common.http.HelixRestClients;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -19,11 +20,11 @@ import java.time.Duration;
 @Component
 public class ExternalDataHttp {
 
-    private final HttpClient http = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(3))
-            .followRedirects(HttpClient.Redirect.NEVER)
-            .version(HttpClient.Version.HTTP_1_1)
-            .build();
+    private final HttpClient http = HelixRestClients.named("counterparty.external-data-provider")
+            .jdk(b -> b.followRedirects(HttpClient.Redirect.NEVER).version(HttpClient.Version.HTTP_1_1))
+            .connectDefault(Duration.ofSeconds(3))
+            .readPerRequest("the EXTERNAL_DATA_PROVIDER record's timeoutMs, min 500 ms")
+            .httpClient();
 
     /** The provider's answer: its status and its exact bytes. */
     public record Answer(int status, byte[] body) {

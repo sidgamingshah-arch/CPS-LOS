@@ -1,5 +1,6 @@
 package com.helix.common.governance;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -65,7 +66,7 @@ public class AiGovernanceClient {
                               @Value("${helix.ai-governance.fail-closed-capabilities:"
                                       + "doc-intel,collateral-intel,rag-overlay,macro-impact}")
                               String failClosedCsv) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("common.ai-governance-client", baseUrl);
         this.ttlSeconds = ttlSeconds;
         this.failClosed = Arrays.stream(failClosedCsv.split(","))
                 .map(String::trim).filter(s -> !s.isEmpty())

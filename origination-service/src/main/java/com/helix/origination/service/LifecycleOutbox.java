@@ -1,5 +1,6 @@
 package com.helix.origination.service;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.UpstreamErrors;
 import com.helix.common.workflow.WorkflowClient;
@@ -10,7 +11,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.NestedExceptionUtils;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -138,7 +138,16 @@ public class LifecycleOutbox {
         // timeout: the workflow evidence post by WorkflowClient's bounds, the decision callback by this class's.
         long workflowBoundMs = workflow == null ? 0L
                 : Math.max(1, workflowConnectTimeoutMs) + Math.max(1, workflowEvidenceReadTimeoutMs);
-        long decisionBoundMs = 3000L + Math.max(1, withdrawnReadTimeoutSeconds) * 1000L;
+        // The read timeout of the WITHDRAWN callback must outlast the callee's worst case (decision's
+        // /lifecycle/withdrawn re-reads the application and closes its queue mirror, bounded there): a shorter wait
+        // records a failure for a call that then succeeds, and the two trails disagree about one act.
+        HelixRestClients.Spec callback = HelixRestClients.named("origination.lifecycle-decision-callback")
+                .jdk(b -> b.version(java.net.http.HttpClient.Version.HTTP_1_1))
+                .connectDefault(Duration.ofSeconds(3))
+                .legacyRead("helix.origination.lifecycle.withdrawn-read-timeout-seconds",
+                        Duration.ofSeconds(withdrawnReadTimeoutSeconds));
+        HelixRestClients.Timeouts ct = callback.timeouts();
+        long decisionBoundMs = ct.connect().millis() + ct.read().millis();
         long inFlight = workflowBoundMs + decisionBoundMs + 2000L;
         this.firstAttemptGuardMs = firstAttemptGuardMs >= 0 ? firstAttemptGuardMs : Math.max(this.backoffBaseMs, inFlight);
         if (immediate && this.firstAttemptGuardMs < inFlight) {
@@ -146,14 +155,7 @@ public class LifecycleOutbox {
                     + "worst case ({} ms): the sweep may re-post a row whose first attempt is still in flight (the "
                     + "receivers are idempotent) — a test setting", this.firstAttemptGuardMs, inFlight);
         }
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
-                .version(java.net.http.HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofSeconds(3)).build());
-        // The read timeout of the WITHDRAWN callback must outlast the callee's worst case (decision's
-        // /lifecycle/withdrawn re-reads the application and closes its queue mirror, bounded there): a shorter wait
-        // records a failure for a call that then succeeds, and the two trails disagree about one act.
-        f.setReadTimeout(Duration.ofSeconds(Math.max(1, withdrawnReadTimeoutSeconds)));
-        this.decisionService = RestClient.builder().requestFactory(f).baseUrl(decisionBaseUrl).build();
+        this.decisionService = callback.build(decisionBaseUrl);
     }
 
     public boolean workflowConfigured() {

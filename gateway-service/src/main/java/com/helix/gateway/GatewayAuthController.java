@@ -50,6 +50,7 @@ public class GatewayAuthController {
     private final String idpKind;          // OIDC_JWKS | OIDC_ISSUER | LDAP | null
     private final String notConfiguredReason;
     private final long probeTtlSeconds;
+    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(3);
     private final WebClient probeClient;
     private volatile Probe lastProbe;
     private final RevocationCache revocations;
@@ -87,7 +88,8 @@ public class GatewayAuthController {
         this.idpKind = kind;
         this.notConfiguredReason = why;
         this.probeTtlSeconds = Math.max(0, probeTtlSeconds);
-        this.probeClient = WebClient.builder().baseUrl(configServiceUrl).build();
+        // ENG-03: connect and response bounded on the client as well as by the probe's Mono.timeout (3 s).
+        this.probeClient = BoundedWebClients.build(configServiceUrl, PROBE_TIMEOUT, PROBE_TIMEOUT);
     }
 
     @GetMapping("/auth/mode")
@@ -133,7 +135,7 @@ public class GatewayAuthController {
         }
         return probeClient.get().uri(PROBE_PATH)
                 .exchangeToMono(resp -> Mono.just(resp.statusCode().value()))
-                .timeout(Duration.ofSeconds(3))
+                .timeout(PROBE_TIMEOUT)
                 .map(status -> new Probe(status == 401 || status == 403 ? "REFUSED_TOKENLESS"
                         : status >= 200 && status < 300 ? "ACCEPTED_TOKENLESS" : "UNEXPECTED_STATUS",
                         status, Instant.now()))

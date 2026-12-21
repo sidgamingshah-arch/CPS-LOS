@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -29,7 +30,7 @@ public class AnnexureTypeMasterClient {
     private final RestClient config;
 
     public AnnexureTypeMasterClient(@Value("${helix.config-service.base-url}") String configUrl) {
-        this.config = RestClient.builder().baseUrl(configUrl).build();
+        this.config = HelixRestClients.build("decision.config", configUrl);
     }
 
     /** One template section (materialised into the annexure's section map at create-time). */

@@ -1,12 +1,12 @@
 package com.helix.config.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -35,12 +35,10 @@ public class LimitFxClient {
     private final String baseUrl;
 
     public LimitFxClient(@Value("${helix.limit-service.base-url:http://localhost:8088}") String baseUrl) {
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder()
-                        .version(HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(Duration.ofSeconds(3)).build());
-        factory.setReadTimeout(Duration.ofSeconds(10));
-        this.http = RestClient.builder().requestFactory(factory).baseUrl(baseUrl).build();
+        this.http = HelixRestClients.named("config.limit-fx")
+                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(10))
+                .build(baseUrl);
         this.baseUrl = baseUrl;
     }
 

@@ -1,5 +1,6 @@
 package com.helix.common.llm;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.util.EncryptedStringConverter;
 import org.slf4j.Logger;
@@ -47,7 +48,7 @@ public class LlmConfigClient {
         this.boot = boot;
         this.ttlMs = ttlMs;
         this.client = (baseUrl == null || baseUrl.isBlank())
-                ? null : RestClient.builder().baseUrl(baseUrl.trim()).build();
+                ? null : HelixRestClients.build("common.llm-config-client", baseUrl.trim());
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

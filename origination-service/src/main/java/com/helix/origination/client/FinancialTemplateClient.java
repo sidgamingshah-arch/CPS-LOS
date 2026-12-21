@@ -1,12 +1,12 @@
 package com.helix.origination.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.taxonomy.CanonicalChart;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
@@ -36,12 +36,9 @@ public class FinancialTemplateClient {
         // transaction holds the service's SINGLE SQLite connection. Without a timeout, an
         // unresponsive config-service would stall the connection for the JDK default (effectively
         // forever), blocking every other writer in the service rather than failing one request.
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory();
-        factory.setReadTimeout(Duration.ofSeconds(5));
-        this.config = RestClient.builder()
-                .requestFactory(factory)
-                .baseUrl(baseUrl)
-                .build();
+        this.config = HelixRestClients.named("origination.financial-template")
+                .readDefault(Duration.ofSeconds(5))
+                .build(baseUrl);
     }
 
     public record Line(String key, String label) { }

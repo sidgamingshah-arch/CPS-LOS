@@ -1,16 +1,14 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
-import java.net.http.HttpClient;
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -47,22 +45,13 @@ public class ApplicationLifecycleClient {
             @Value("${helix.origination-service.base-url}") String originationUrl,
             @Value("${helix.decision.lifecycle-sync.origination-connect-timeout-ms:3000}") int connectTimeoutMs,
             @Value("${helix.decision.lifecycle-sync.origination-read-timeout-ms:10000}") int readTimeoutMs) {
-        this.origination = RestClient.builder().baseUrl(originationUrl)
-                .requestFactory(bounded(connectTimeoutMs, readTimeoutMs)).build();
-        this.connectTimeoutMs = connectTimeoutMs;
-        this.readTimeoutMs = readTimeoutMs;
-    }
-
-    /**
-     * A JDK HTTP client (the transport an unconfigured {@code RestClient} already used) with a connect and a read
-     * bound. Shared by this service's lifecycle clients.
-     */
-    public static JdkClientHttpRequestFactory bounded(int connectTimeoutMs, int readTimeoutMs) {
-        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(Math.max(1, connectTimeoutMs)))
-                .build();
-        JdkClientHttpRequestFactory rf = new JdkClientHttpRequestFactory(http);
-        rf.setReadTimeout(Duration.ofMillis(Math.max(1, readTimeoutMs)));
-        return rf;
+        HelixRestClients.Spec spec = HelixRestClients.named("decision.origination-lifecycle")
+                .legacyConnectMs("helix.decision.lifecycle-sync.origination-connect-timeout-ms", connectTimeoutMs)
+                .legacyReadMs("helix.decision.lifecycle-sync.origination-read-timeout-ms", readTimeoutMs);
+        HelixRestClients.Timeouts t = spec.timeouts();
+        this.origination = spec.build(originationUrl);
+        this.connectTimeoutMs = (int) t.connect().millis();
+        this.readTimeoutMs = (int) t.read().millis();
     }
 
     /**

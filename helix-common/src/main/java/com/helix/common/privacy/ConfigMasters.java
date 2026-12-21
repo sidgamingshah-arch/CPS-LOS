@@ -1,9 +1,9 @@
 package com.helix.common.privacy;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.UpstreamErrors;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -37,10 +37,10 @@ public final class ConfigMasters {
 
     public ConfigMasters(String baseUrl) {
         this.configured = baseUrl != null && !baseUrl.isBlank();
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(2)).build());
-        f.setReadTimeout(Duration.ofSeconds(8));
-        this.client = configured ? RestClient.builder().requestFactory(f).baseUrl(baseUrl).build() : null;
+        this.client = configured ? HelixRestClients.named("common.privacy-config-masters")
+                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .defaults(Duration.ofSeconds(2), Duration.ofSeconds(8))
+                .build(baseUrl) : null;
     }
 
     public boolean configured() {

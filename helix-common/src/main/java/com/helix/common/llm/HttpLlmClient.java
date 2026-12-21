@@ -1,5 +1,6 @@
 package com.helix.common.llm;
 
+import com.helix.common.http.HelixRestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -87,26 +88,32 @@ public class HttpLlmClient implements LlmClient {
         // Honour the JVM's default proxy selector (https.proxyHost / http.nonProxyHosts, …) so a
         // corporate proxy is used exactly as it was under the previous HttpURLConnection factory —
         // the JDK HttpClient does NOT pick up system proxies unless a selector is set explicitly.
-        HttpClient.Builder hcb = HttpClient.newBuilder()
-                .connectTimeout(timeout)
-                // Never follow a redirect: an approved host must not be able to bounce a call (and the
-                // prompt it carries) to a host the egress allow-list never approved (Theme C2).
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .proxy(java.net.ProxySelector.getDefault());
+        SSLContext sslContext = null;
         try {
-            SSLContext ssl = buildSslContext(props);   // null → keep the JVM default trust (unchanged)
-            if (ssl != null) {
-                hcb.sslContext(ssl);
+            sslContext = buildSslContext(props);   // null → keep the JVM default trust (unchanged)
+            if (sslContext != null) {
                 trustMode = props.isInsecureSkipVerify() ? "INSECURE-skip-verify" : "custom-ca(+system)";
             }
         } catch (Exception e) {
             // Never throw from TLS setup: fall back to default JVM trust so the client still constructs.
             log.warn("LLM TLS trust setup failed ({}) — falling back to default JVM trust", e.toString());
         }
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(hcb.build());
-        factory.setReadTimeout(timeout);
-
-        RestClient.Builder builder = RestClient.builder().requestFactory(factory);
+        final SSLContext ssl = sslContext;
+        RestClient.Builder builder = HelixRestClients.named("llm.provider")
+                .jdk(hcb -> {
+                    // Never follow a redirect: an approved host must not be able to bounce a call (and the
+                    // prompt it carries) to a host the egress allow-list never approved (Theme C2).
+                    hcb.followRedirects(HttpClient.Redirect.NEVER)
+                            .proxy(java.net.ProxySelector.getDefault());
+                    if (ssl != null) {
+                        hcb.sslContext(ssl);
+                    }
+                })
+                // helix.llm.timeout-ms (LLM_CONFIG's timeoutMs overlays it) bounds both the connect and the read.
+                .legacyConnect("helix.llm.timeout-ms", timeout)
+                .legacyRead("helix.llm.timeout-ms", timeout)
+                .why("a model call: the provider generates the whole answer before it responds")
+                .builder();
         if (props.getBaseUrl() != null && !props.getBaseUrl().isBlank()) {
             builder.baseUrl(props.getBaseUrl().trim());
         }

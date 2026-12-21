@@ -1,11 +1,11 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
@@ -106,10 +106,9 @@ public class PortfolioReadClient {
     public PortfolioReadClient(
             @Value("${helix.portfolio-service.base-url:${PORTFOLIO_SERVICE_URL:http://localhost:8086}}")
             String baseUrl) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(CONNECT_TIMEOUT);
-        factory.setReadTimeout(READ_TIMEOUT);
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+        this.client = HelixRestClients.named("risk.portfolio").urlConnection()
+                .defaults(CONNECT_TIMEOUT, READ_TIMEOUT)
+                .build(baseUrl);
     }
 
     /**

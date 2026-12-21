@@ -1,5 +1,6 @@
 package com.helix.workflow.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
@@ -7,12 +8,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -36,14 +35,14 @@ public class DecisionEvidenceClient {
     public DecisionEvidenceClient(@Value("${helix.decision-service.base-url:http://localhost:8085}") String url,
                                   @Value("${helix.workflow.evidence.connect-timeout-ms:3000}") long connectMs,
                                   @Value("${helix.workflow.evidence.read-timeout-ms:5000}") long readMs) {
-        this.decision = RestClient.builder().baseUrl(url).requestFactory(factory(connectMs, readMs)).build();
+        this.decision = evidence("workflow.evidence.decision", connectMs, readMs).build(url);
     }
 
-    static SimpleClientHttpRequestFactory factory(long connectMs, long readMs) {
-        SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
-        f.setConnectTimeout(Duration.ofMillis(connectMs));
-        f.setReadTimeout(Duration.ofMillis(readMs));
-        return f;
+    /** The evidence readers' shared shape: HttpURLConnection, bounded by helix.workflow.evidence.*. */
+    static HelixRestClients.Spec evidence(String name, long connectMs, long readMs) {
+        return HelixRestClients.named(name).urlConnection()
+                .legacyConnectMs("helix.workflow.evidence.connect-timeout-ms", connectMs)
+                .legacyReadMs("helix.workflow.evidence.read-timeout-ms", readMs);
     }
 
     /** The deal's credit-decision history as decision-service records it (newest first, as it answers). */

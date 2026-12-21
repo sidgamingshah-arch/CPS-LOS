@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
@@ -25,7 +26,7 @@ public class LimitClient {
     private final RestClient client;
 
     public LimitClient(@Value("${helix.limit-service.base-url}") String baseUrl) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("decision.limit", baseUrl);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

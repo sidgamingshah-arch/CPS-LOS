@@ -1,5 +1,6 @@
 package com.helix.common.validate;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,7 +48,7 @@ public class ConfigValidator {
 
     public ConfigValidator(@Value("${helix.config-service.base-url}") String baseUrl,
                            @Value("${helix.validation.cache-ttl-seconds:5}") long ttlSeconds) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("common.config-validator", baseUrl);
         this.ttlSeconds = ttlSeconds;
     }
 

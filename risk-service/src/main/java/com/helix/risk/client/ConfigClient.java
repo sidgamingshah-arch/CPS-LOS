@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.risk.dto.RulePackDto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,7 +22,7 @@ public class ConfigClient {
     private final RestClient client;
 
     public ConfigClient(@Value("${helix.config-service.base-url}") String baseUrl) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("risk.config", baseUrl);
     }
 
     public RulePackDto activePack(String jurisdiction, String type) {

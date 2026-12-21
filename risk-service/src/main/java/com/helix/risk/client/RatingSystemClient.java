@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.helix.common.web.ApiException;
@@ -45,22 +46,22 @@ public class RatingSystemClient {
     private final RestClient origination;
     private final RestClient counterparty;
     private final Set<String> allowedHosts;
-    private final HttpClient http = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(3))
-            .followRedirects(HttpClient.Redirect.NEVER)
-            .build();
+    private final HttpClient http = HelixRestClients.named("risk.internal-rating-system")
+            .jdk(b -> b.followRedirects(HttpClient.Redirect.NEVER))
+            .connectDefault(Duration.ofSeconds(3))
+            .readPerRequest("the rating system record's timeoutMs, min 500 ms")
+            .httpClient();
 
     public RatingSystemClient(@Value("${helix.config-service.base-url}") String configUrl,
                               @Value("${helix.origination-service.base-url}") String originationUrl,
                               @Value("${helix.counterparty-service.base-url:http://localhost:8082}") String counterpartyUrl,
                               @Value("${helix.risk.internal-rating.allowed-hosts:localhost,127.0.0.1}") String hosts) {
-        org.springframework.http.client.SimpleClientHttpRequestFactory f =
-                new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        f.setConnectTimeout(Duration.ofSeconds(3));
-        f.setReadTimeout(Duration.ofSeconds(15));
-        this.config = RestClient.builder().baseUrl(configUrl).requestFactory(f).build();
-        this.origination = RestClient.builder().baseUrl(originationUrl).requestFactory(f).build();
-        this.counterparty = RestClient.builder().baseUrl(counterpartyUrl).requestFactory(f).build();
+        this.config = HelixRestClients.named("risk.internal-rating.config").urlConnection()
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(15)).build(configUrl);
+        this.origination = HelixRestClients.named("risk.internal-rating.origination").urlConnection()
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(15)).build(originationUrl);
+        this.counterparty = HelixRestClients.named("risk.internal-rating.counterparty").urlConnection()
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(15)).build(counterpartyUrl);
         this.allowedHosts = new LinkedHashSet<>();
         Arrays.stream(hosts == null ? new String[0] : hosts.split(","))
                 .map(s -> s.trim().toLowerCase(Locale.ROOT)).filter(s -> !s.isEmpty()).forEach(allowedHosts::add);
