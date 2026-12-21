@@ -31,7 +31,10 @@ const isAuthExempt = (path: string) => AUTH_EXEMPT_PATHS.some((p) => path.starts
 // the shell (SESSION_REFUSED_EVENT), which shows the sign-in-again dialog OVER the current page — never a reload, so
 // the page and its unsent form input survive (ENG-06). Guarded on a token having been sent, so the login request
 // itself (no token yet) can never trigger it.
-function handleUnauthorized(path: string) {
+function handleUnauthorized(path: string, sentToken: string | null) {
+  // A late 401 for a token that is no longer this tab's (the person has since signed in again) says nothing about the
+  // current session: it must neither forget the new token nor reopen the dialog.
+  if (!sentToken || currentToken() !== sentToken) return;
   setSessionToken(null);
   try { window.dispatchEvent(new CustomEvent(SESSION_REFUSED_EVENT, { detail: { path } })); } catch { /* non-browser env */ }
 }
@@ -144,7 +147,7 @@ async function call<T>(path: string, method: Method, body?: unknown, actor = "")
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path); });
+  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path, authToken); });
 }
 
 // Multipart POST for real file uploads. Deliberately does NOT set Content-Type — the browser sets
@@ -156,7 +159,7 @@ async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T>
   if (actor) headers["X-Actor"] = actor;
   { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
   const res = await fetch(GATEWAY + path, { method: "POST", headers, body: form });
-  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path); });
+  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path, authToken); });
 }
 
 // ANONYMOUS calls for the external counterparty portal (critic correction 3). The one-time token

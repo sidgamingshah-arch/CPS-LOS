@@ -130,15 +130,24 @@ export type LogoutOutcome = {
  * Sign this tab out: `POST /auth/logout` with this tab's bearer (best effort — whatever it answers, the tab forgets the
  * token), then clear this tab's session. Another tab's session and every localStorage value are left as they are.
  */
+/** How long Logout waits for the gateway to record the sign-out before clearing the tab anyway. */
+export const LOGOUT_TIMEOUT_MS = 5000;
+
 export async function logout(gateway: string, fetchImpl: typeof fetch = fetch): Promise<LogoutOutcome> {
   const token = sessionToken();
   let status = 0;
   if (token) {
     try {
-      const res = await fetchImpl(`${gateway}/auth/logout`, {
-        method: "POST", headers: { Authorization: `Bearer ${token}` }, credentials: "omit",
-      });
-      status = res.status;
+      // Bounded: a gateway that never answers must not leave the tab signed in (the tab is cleared regardless).
+      const ctl = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), LOGOUT_TIMEOUT_MS) : null;
+      try {
+        const res = await fetchImpl(`${gateway}/auth/logout`, {
+          method: "POST", headers: { Authorization: `Bearer ${token}` }, credentials: "omit",
+          signal: ctl?.signal,
+        });
+        status = res.status;
+      } finally { if (timer) clearTimeout(timer); }
     } catch { status = 0; }
   }
   clearSession();

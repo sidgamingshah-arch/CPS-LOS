@@ -1374,8 +1374,12 @@ export function DialogShell({
     </RDialog.Root>
   );
 }
-/** A dialog is busy while a control inside it is (Button busy renders aria-busy="true"). */
-const hasBusyControl = (el: HTMLElement | null) => !!el?.querySelector('[aria-busy="true"]');
+/**
+ * A dialog is busy while an ACTION inside it is: a button that is busy (`<Button busy>` renders aria-busy="true" on its
+ * <button>). A loading skeleton (LoadingState, a DataTable still reading) is aria-busy too, but it is a read, not an
+ * action, and must not lock the dialog open.
+ */
+const hasBusyControl = (el: HTMLElement | null) => !!el?.querySelector('button[aria-busy="true"]');
 
 /* ============================================================================
    QuickCreate — a reusable "＋ Quick create" modal (gap #52). A compact,

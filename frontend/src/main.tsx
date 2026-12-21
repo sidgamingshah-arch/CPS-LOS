@@ -3,8 +3,12 @@ import ReactDOM from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import App from "./App";
 import { queryClient } from "./query";
+import { migrateLegacyStorage } from "./session";
 import "./styles.css";
 import "./studio.css";
+
+// SEC-05: an old build's localStorage token is deleted at boot, on every route (the portal included), never used.
+migrateLegacyStorage();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

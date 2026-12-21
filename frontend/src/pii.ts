@@ -54,7 +54,10 @@ export function usePiiPolicy(actor: string): { policy: PiiPolicy; source: "MASTE
       .then((rec: any) => asPolicy(rec?.payload ?? rec))
       // ui-contract: allow optional-read — the governed policy is an override; unread, the built-in default stays (BUILT_IN_DEFAULT)
       .catch(() => null),
-    staleTime: Infinity,
+    // An unread policy (null) is re-read soon rather than cached for the session: the built-in default applies only
+    // until the governed one can be read.
+    staleTime: (query) => (query.state.data == null ? 30_000 : Infinity),
+    refetchInterval: (query) => (query.state.data == null ? 30_000 : false),
   });
   const p = q.data ?? null;
   return { policy: p ?? BUILT_IN_PII_POLICY, source: p ? "MASTER" : "BUILT_IN_DEFAULT", version: q.dataUpdatedAt };

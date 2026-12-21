@@ -69,12 +69,24 @@ export function useRbacPosture(svc: string) {
  * as someone else, reload the tab, which empties the cache outright. In-flight reads are left to finish (cancelling
  * them would fail the shell's own loads at sign-in).
  */
-export function resetForIdentity(): Promise<void> {
-  queryClient.removeQueries({ predicate: (q) => q.getObserversCount() === 0 && q.state.fetchStatus !== "fetching" });
-  return queryClient.invalidateQueries();
+/**
+ * Which queries re-read after a sign-in: every shared, keyed read; a page's own `useAsync` read only when the gateway
+ * REFUSED it (401 — it never ran, so re-running it is the read the page already asked for). A `useAsync` read that
+ * answered, or failed for any other reason, re-runs only on its deps or an explicit reload, as before ENG-06: some of
+ * them POST (a preview, a suggestion), and a sign-in must not repeat one without the person asking.
+ */
+function reReadAfterSignIn(q: { queryKey: readonly unknown[]; state: { status: string; error: unknown } }): boolean {
+  if (q.queryKey[0] !== "useAsync") return true;
+  const e: any = q.state.error;
+  return q.state.status === "error" && e?.status === 401;
 }
 
-/** After a sign-in again over the same page: every query re-reads (the refused ones included). */
+export function resetForIdentity(): Promise<void> {
+  queryClient.removeQueries({ predicate: (q) => q.getObserversCount() === 0 && q.state.fetchStatus !== "fetching" });
+  return queryClient.invalidateQueries({ predicate: reReadAfterSignIn });
+}
+
+/** After a sign-in again over the same page: the shared reads and the refused page reads re-read. */
 export function refetchAfterSignIn(): Promise<void> {
-  return queryClient.invalidateQueries();
+  return queryClient.invalidateQueries({ predicate: reReadAfterSignIn });
 }
