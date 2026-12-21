@@ -22,6 +22,7 @@ import {
   EmptyState, NavLink, Badge, Button, Modal, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg,
 } from "./ui";
 import { useCaseState } from "./case-state";
+import { SCREEN_LOADERS, loadScreen, prefetchSiblings, warmAllScreens } from "./screen-loaders";
 import { CaseFrameContext, type CaseFrameValue } from "./case-frame-context";
 import { CaseFrame, CaseNavSection, caseOpenTarget } from "./case-frame";
 import WorkbenchTabs from "./workbench-tabs";
@@ -42,92 +43,17 @@ import {
 } from "./session";
 
 /*
- * Pages load on first use (docs/WORKBENCH-IA-PLAN.md wave W0). Every page below is its own chunk, fetched the
- * first time its route renders, behind the ONE Suspense boundary around the page area (renderView). The shell
- * stays in the entry chunk: Login, My Workspace (RoleDashboard, the landing), the counterparty portal, the case
- * frame, the rail and screens panel, the palette, the notification bell and the Credit Intel dock.
+ * Pages load on first use (docs/WORKBENCH-IA-PLAN.md wave W0). Every page is its own chunk, fetched the first time
+ * its route renders, behind the ONE Suspense boundary around the page area (renderView). The loaders are declared
+ * once, by screen key, in screen-loaders.ts (ENG-09); the React.lazy pages are built from that table, so a chunk a
+ * prefetch already fetched renders without a second request. The shell stays in the entry chunk: Login, My
+ * Workspace (RoleDashboard, the landing), the counterparty portal, the case frame, the rail and screens panel, the
+ * palette, the notification bell and the Credit Intel dock.
  */
-const Dashboard = lazy(() => import("./pages/Dashboard"));
-const RulePacks = lazy(() => import("./pages/RulePacks"));
-const CalibrationPreview = lazy(() => import("./pages/CalibrationPreview"));
-const Governance = lazy(() => import("./pages/Governance"));
-const Disbursement = lazy(() => import("./pages/Disbursement"));
-const Counterparties = lazy(() => import("./pages/Counterparties"));
-const Deals = lazy(() => import("./pages/Deals"));
-const DealWorkspace = lazy(() => import("./pages/DealWorkspace"));
-const DecisionCockpit = lazy(() => import("./pages/DecisionCockpit"));
-const AuditLog = lazy(() => import("./pages/AuditLog"));
-const Copilot = lazy(() => import("./pages/Copilot"));
-const Mis = lazy(() => import("./pages/Mis"));
-const Customer360 = lazy(() => import("./pages/Customer360"));
-const Exposures = lazy(() => import("./pages/Exposures"));
-const Cad = lazy(() => import("./pages/Cad"));
-const Perfection = lazy(() => import("./pages/Perfection"));
-const Monitoring = lazy(() => import("./pages/Monitoring"));
-const MonitoringArtifacts = lazy(() => import("./pages/MonitoringArtifacts"));
-const Escrow = lazy(() => import("./pages/Escrow"));
-const GlobalCashflow = lazy(() => import("./pages/GlobalCashflow"));
-const Exceptions = lazy(() => import("./pages/Exceptions"));
-const Srm = lazy(() => import("./pages/Srm"));
-const Limits = lazy(() => import("./pages/Limits"));
-const Masters = lazy(() => import("./pages/Masters"));
-const MemoTemplates = lazy(() => import("./pages/MemoTemplates"));
-const PolicyLibrary = lazy(() => import("./pages/PolicyLibrary"));
-const DataProtection = lazy(() => import("./pages/DataProtection"));
-const DecisionMemory = lazy(() => import("./pages/DecisionMemory"));
-const CompanyIntel = lazy(() => import("./pages/CompanyIntel"));
-const Opportunities = lazy(() => import("./pages/Opportunities"));
-const DataConnectors = lazy(() => import("./pages/DataConnectors"));
-const ThirdPartyReports = lazy(() => import("./pages/ThirdPartyReports"));
-const BorrowerProfilePolicy = lazy(() => import("./pages/BorrowerProfilePolicy"));
-const LlmConfig = lazy(() => import("./pages/LlmConfig"));
-const LlmUsage = lazy(() => import("./pages/LlmUsage"));
-const Structuring = lazy(() => import("./pages/Structuring"));
-const Scf = lazy(() => import("./pages/Scf"));
-const Syndication = lazy(() => import("./pages/Syndication"));
-const SyndicationIm = lazy(() => import("./pages/SyndicationIm"));
-const DocIntel = lazy(() => import("./pages/DocIntel"));
-const RiskLab = lazy(() => import("./pages/RiskLab"));
-const RiskNotes = lazy(() => import("./pages/RiskNotes"));
-const CreditProposal = lazy(() => import("./pages/CreditProposal"));
-const DocCompare = lazy(() => import("./pages/DocCompare"));
-const ApprovalRules = lazy(() => import("./pages/ApprovalRules"));
-const DocGen = lazy(() => import("./pages/DocGen"));
-const Execution = lazy(() => import("./pages/Execution"));
-const Commentary = lazy(() => import("./pages/Commentary"));
-const Covenants = lazy(() => import("./pages/Covenants"));
-const PricingLab = lazy(() => import("./pages/PricingLab"));
-const RarocCase = lazy(() => import("./pages/RarocCase"));
-const Spreading = lazy(() => import("./pages/Spreading"));
-const Exports = lazy(() => import("./pages/Exports"));
-const IntegrationHub = lazy(() => import("./pages/IntegrationHub"));
-const Groups = lazy(() => import("./pages/Groups"));
-const Cpt = lazy(() => import("./pages/Cpt"));
-const WorkflowTracker = lazy(() => import("./pages/WorkflowTracker"));
-const Casework = lazy(() => import("./pages/Casework"));
-const TatReports = lazy(() => import("./pages/TatReports"));
-const ReportBuilder = lazy(() => import("./pages/ReportBuilder"));
-const RatingTransitions = lazy(() => import("./pages/RatingTransitions"));
-const RarocRollup = lazy(() => import("./pages/RarocRollup"));
-const CompanyRating = lazy(() => import("./pages/CompanyRating"));
-const ModelBuilder = lazy(() => import("./pages/ModelBuilder"));
-const FormulaBuilder = lazy(() => import("./pages/FormulaBuilder"));
-const Projections = lazy(() => import("./pages/Projections"));
-const Assessment = lazy(() => import("./pages/Assessment"));
-const Committee = lazy(() => import("./pages/Committee"));
-const Coi = lazy(() => import("./pages/Coi"));
-const DrawingPower = lazy(() => import("./pages/DrawingPower"));
-const Notifications = lazy(() => import("./pages/Notifications"));
-const Notings = lazy(() => import("./pages/Notings"));
-const Annexures = lazy(() => import("./pages/Annexures"));
-const IpNotes = lazy(() => import("./pages/IpNotes"));
-const BankingAsr = lazy(() => import("./pages/BankingAsr"));
-const SourceFeeds = lazy(() => import("./pages/SourceFeeds"));
-const IcrCountryReview = lazy(() => import("./pages/IcrCountryReview"));
-const RatingQuestionnaire = lazy(() => import("./pages/RatingQuestionnaire"));
-const CollateralJourney = lazy(() => import("./pages/CollateralJourney"));
-const DocVersions = lazy(() => import("./pages/DocVersions"));
-const RatingModifiers = lazy(() => import("./pages/RatingModifiers"));
+const LAZY_PAGES: Record<string, React.LazyExoticComponent<React.ComponentType<any>>> = Object.fromEntries(
+  Object.keys(SCREEN_LOADERS).map((key) => [key, lazy(() => loadScreen(key)!)]),
+);
+const DealWorkspace = LAZY_PAGES.workspace as React.LazyExoticComponent<React.ComponentType<{ reference: string }>>;
 
 /**
  * The shell. Navigation, the command palette, the workbench tab strip and every page title are derived
@@ -146,87 +72,8 @@ const RatingModifiers = lazy(() => import("./pages/RatingModifiers"));
 /** Routed screens (key → element). `workspace` and `notfound` are handled in renderView. */
 const ROUTES: Record<string, () => React.ReactElement> = {
   home: () => <RoleDashboard />,
-  dashboard: () => <Dashboard />,
-  copilot: () => <Copilot />,
-  counterparties: () => <Counterparties />,
-  groups: () => <Groups />,
-  cpt: () => <Cpt />,
-  sourcefeeds: () => <SourceFeeds />,
-  ipnotes: () => <IpNotes />,
-  deals: () => <Deals />,
-  structuring: () => <Structuring />,
-  spreading: () => <Spreading />,
-  docintel: () => <DocIntel />,
-  bankingasr: () => <BankingAsr />,
-  collateraljourney: () => <CollateralJourney />,
-  scf: () => <Scf />,
-  syndication: () => <Syndication />,
-  syndicationim: () => <SyndicationIm />,
-  risklab: () => <RiskLab />,
-  ratingquestionnaire: () => <RatingQuestionnaire />,
-  ratingmodifiers: () => <RatingModifiers />,
-  projections: () => <Projections />,
-  assessment: () => <Assessment />,
-  risknotes: () => <RiskNotes />,
-  pricinglab: () => <PricingLab />,
-  raroccase: () => <RarocCase />,
-  creditproposal: () => <CreditProposal />,
-  commentary: () => <Commentary />,
-  annexures: () => <Annexures />,
-  doccompare: () => <DocCompare />,
-  cockpit: () => <DecisionCockpit />,
-  committee: () => <Committee />,
-  coi: () => <Coi />,
-  notings: () => <Notings />,
-  cad: () => <Cad />,
-  docgen: () => <DocGen />,
-  docversions: () => <DocVersions />,
-  execution: () => <Execution />,
-  perfection: () => <Perfection />,
-  disbursement: () => <Disbursement />,
-  drawingpower: () => <DrawingPower />,
-  limits: () => <Limits />,
-  icrcountry: () => <IcrCountryReview />,
-  monitoring: () => <Monitoring />,
-  covenants: () => <Covenants />,
-  srm: () => <Srm />,
-  monitoringartifacts: () => <MonitoringArtifacts />,
-  escrow: () => <Escrow />,
-  exceptions: () => <Exceptions />,
-  customer360: () => <Customer360 />,
-  exposures: () => <Exposures />,
-  globalcashflow: () => <GlobalCashflow />,
-  mis: () => <Mis />,
-  reportbuilder: () => <ReportBuilder />,
-  ratingtransitions: () => <RatingTransitions />,
-  companyrating: () => <CompanyRating />,
-  rarocrollup: () => <RarocRollup />,
-  exports: () => <Exports />,
-  casework: () => <Casework />,
-  workflowtracker: () => <WorkflowTracker />,
-  tatreports: () => <TatReports />,
-  rulepacks: () => <RulePacks />,
-  calibrationpreview: () => <CalibrationPreview />,
-  masters: () => <Masters />,
-  memotemplates: () => <MemoTemplates />,
-  policylibrary: () => <PolicyLibrary />,
-  dataprotection: () => <DataProtection />,
-  decisionmemory: () => <DecisionMemory />,
-  companyintel: () => <CompanyIntel />,
-  opportunities: () => <Opportunities />,
-  dataconnectors: () => <DataConnectors />,
-  thirdpartyreports: () => <ThirdPartyReports />,
-  borrowerprofilepolicy: () => <BorrowerProfilePolicy />,
-  modelbuilder: () => <ModelBuilder />,
-  formulabuilder: () => <FormulaBuilder />,
-  approvalrules: () => <ApprovalRules />,
-  governance: () => <Governance />,
-  llmconfig: () => <LlmConfig />,
-  llmusage: () => <LlmUsage />,
-  integrationhub: () => <IntegrationHub />,
-  notifications: () => <Notifications />,
-  audit: () => <AuditLog />,
   portal: () => <Portal />,
+  ...Object.fromEntries(Object.entries(LAZY_PAGES).filter(([key]) => key !== "workspace").map(([key, Page]) => [key, () => <Page />])),
   // The five stage hubs are retired (docs/WORKBENCH-IA-PLAN.md W2): their status and readiness are the case frame's
   // stage summary strip, and a `#/stage-<x>` link redirects to that stage's landing (redirectTarget below).
 };
@@ -234,34 +81,12 @@ const ROUTES: Record<string, () => React.ReactElement> = {
 /** The page area while a page's chunk loads: an empty, busy block that holds the page's place (no text). */
 const PageLoading = () => <div className="page-loading" aria-busy="true" />;
 
-/**
- * Warm the page chunks once the shell is up. Pages load on first use (W0), and a page whose chunk has not arrived
- * yet shows the quiet placeholder — never the PREVIOUS page under the new title (the page area's Suspense is keyed
- * by the view, see renderView). Fetching every page chunk while the browser is idle makes that placeholder rare.
- * Skipped when the reader asked to save data; failures are ignored (the page still loads on first use).
+/*
+ * Warming (ENG-09, screen-loaders.ts): when a workbench tab opens, its sibling tabs' chunks are fetched first while
+ * the browser is idle; after sign-in every other page chunk follows, a few at a time. A page whose chunk has not
+ * arrived yet shows the quiet placeholder — never the PREVIOUS page under the new title (the page area's Suspense is
+ * keyed by the view, see renderView). Off on the dev server and under Save-Data; failures are ignored.
  */
-const PAGE_CHUNKS = import.meta.glob("./pages/*.tsx");
-let pagesWarmed = false;
-function warmPageChunks() {
-  if (pagesWarmed) return;
-  pagesWarmed = true;
-  // The dev server serves pages unbundled: warming every page there means thousands of module requests per load.
-  // Production builds (one chunk per page) are what warming is for.
-  if (import.meta.env.DEV) return;
-  const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection;
-  if (conn?.saveData) return;
-  const queue = Object.values(PAGE_CHUNKS);
-  const idle = (cb: () => void) => {
-    const ric = (window as unknown as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
-    if (ric) ric(cb, { timeout: 2000 }); else window.setTimeout(cb, 200);
-  };
-  const next = () => {
-    const batch = queue.splice(0, 4);
-    if (batch.length === 0) return;
-    Promise.allSettled(batch.map((load) => (load as () => Promise<unknown>)())).then(() => idle(next));
-  };
-  idle(next);
-}
 
 /*
  * Portal is owned by another unit; until it declares these props it ignores them. The shell
@@ -1017,6 +842,12 @@ function InternalApp() {
   useEffect(() => { if (view !== "notfound" && view !== "portal") sessionSet(VIEW_KEY, view); }, [view]);
   // The tab last used in each workbench: where #/wb-<key> (the tree, quick access, a palette workbench row) reopens it.
   useEffect(() => { if (token) rememberTab(view); }, [view, token]);
+  // A workbench tab opened: its sibling tabs' chunks are fetched while idle, ahead of the general warm-up (ENG-09).
+  useEffect(() => {
+    if (!token) return;
+    const wb = workbenchOf(view);
+    if (wb) prefetchSiblings(view, workbenchTabs(wb, (k) => canOpen(k, scopeRef.current)).map((t) => t.key));
+  }, [view, token]);
   useEffect(() => { sessionSet(REF_KEY, ref ?? ""); }, [ref]);
   useEffect(() => { sessionSet(CP_KEY, cp ?? ""); }, [cp]);
   // Resolve the active deal's counterparty name for the topbar chip (best-effort).
@@ -1240,8 +1071,8 @@ function InternalApp() {
     [canOpenView]);
   // The Credit Intel launcher lives in the top bar (a portal target the dock renders its launcher into).
   const [intelSlot, setIntelSlot] = useState<HTMLElement | null>(null);
-  // Signed in: warm the page chunks while idle (see warmPageChunks).
-  useEffect(() => { if (token) warmPageChunks(); }, [token]);
+  // Signed in: warm the page chunks while idle (screen-loaders.ts).
+  useEffect(() => { if (token) warmAllScreens(); }, [token]);
 
   // No token → the front door. Everything behind it requires a verified identity.
   if (!token) return <Login onLogin={onLogin} />;
