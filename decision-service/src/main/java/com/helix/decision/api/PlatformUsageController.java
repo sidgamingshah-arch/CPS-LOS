@@ -88,26 +88,31 @@ public class PlatformUsageController {
         Map<String, Object> mine = new LinkedHashMap<>(ApiUsageController.snapshot(registry, self));
         mine.put("status", "READ");
         services.add(mine);
-        for (Map.Entry<String, RestClient> en : remotes.entrySet()) {
-            try {
-                Map<String, Object> r = en.getValue().get().uri("/api/platform/api-usage")
-                        .headers(h -> {
-                            h.set("X-Actor", actor);
-                            if (authorization != null && !authorization.isBlank()) h.set("Authorization", authorization);
-                        })
-                        .retrieve().body(new ParameterizedTypeReference<Map<String, Object>>() { });
-                Map<String, Object> row = new LinkedHashMap<>(r == null ? Map.of() : r);
-                row.putIfAbsent("service", en.getKey());
-                row.put("status", "READ");
-                services.add(row);
-            } catch (Exception e) {
-                log.warn("API usage: {} unreadable: {}", en.getKey(), e.toString());
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("service", en.getKey());
-                row.put("status", "NOT_STATED");
-                row.put("reason", en.getKey() + "'s API usage could not be read: " + UpstreamErrors.reason(e));
-                services.add(row);
+        // Read every service at once under one overall deadline: a slow or absent service is NOT_STATED, never a hang.
+        Map<String, java.util.concurrent.CompletableFuture<Map<String, Object>>> pending = new LinkedHashMap<>();
+        try (java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            for (Map.Entry<String, RestClient> en : remotes.entrySet()) {
+                pending.put(en.getKey(), java.util.concurrent.CompletableFuture.supplyAsync(
+                        () -> readOne(en.getKey(), en.getValue(), actor, authorization), pool));
             }
+            long deadline = System.nanoTime() + OVERALL_DEADLINE.toNanos();
+            for (Map.Entry<String, java.util.concurrent.CompletableFuture<Map<String, Object>>> en : pending.entrySet()) {
+                long left = Math.max(0, deadline - System.nanoTime());
+                try {
+                    services.add(en.getValue().get(left, java.util.concurrent.TimeUnit.NANOSECONDS));
+                } catch (java.util.concurrent.TimeoutException e) {
+                    en.getValue().cancel(true);
+                    services.add(notStated(en.getKey(), en.getKey() + "'s API usage did not answer within "
+                            + OVERALL_DEADLINE.toSeconds() + " s"));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    services.add(notStated(en.getKey(), "the read was interrupted"));
+                } catch (java.util.concurrent.ExecutionException e) {
+                    services.add(notStated(en.getKey(), en.getKey() + "'s API usage could not be read: "
+                            + UpstreamErrors.reason(e.getCause() == null ? e : e.getCause())));
+                }
+            }
+            pool.shutdownNow();
         }
         long requests = 0, client = 0, server = 0;
         double weighted = 0;
@@ -161,5 +166,33 @@ public class PlatformUsageController {
 
     private static long num(Object o) {
         return o instanceof Number n ? n.longValue() : 0L;
+    }
+
+    private static final Duration OVERALL_DEADLINE = Duration.ofSeconds(12);
+
+    private Map<String, Object> readOne(String name, RestClient client, String actor, String authorization) {
+        try {
+            Map<String, Object> r = client.get().uri("/api/platform/api-usage")
+                    .headers(h -> {
+                        h.set("X-Actor", actor);
+                        if (authorization != null && !authorization.isBlank()) h.set("Authorization", authorization);
+                    })
+                    .retrieve().body(new ParameterizedTypeReference<Map<String, Object>>() { });
+            Map<String, Object> row = new LinkedHashMap<>(r == null ? Map.of() : r);
+            row.putIfAbsent("service", name);
+            row.put("status", "READ");
+            return row;
+        } catch (Exception e) {
+            log.warn("API usage: {} unreadable: {}", name, e.toString());
+            return notStated(name, name + "'s API usage could not be read: " + UpstreamErrors.reason(e));
+        }
+    }
+
+    private static Map<String, Object> notStated(String name, String reason) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("service", name);
+        row.put("status", "NOT_STATED");
+        row.put("reason", reason);
+        return row;
     }
 }

@@ -81,7 +81,7 @@ public class MetricsScrapeListener implements SmartLifecycle {
                     }
                 }
             });
-            s.setExecutor(Executors.newSingleThreadExecutor(r -> {
+            s.setExecutor(Executors.newFixedThreadPool(2, r -> { // two: one slow scraper does not block the next
                 Thread t = new Thread(r, "helix-metrics-scrape");
                 t.setDaemon(true);
                 return t;

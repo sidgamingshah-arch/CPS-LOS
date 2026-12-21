@@ -192,6 +192,8 @@ public class BrandingValidator {
         if (t.indexOf('<') >= 0 || t.indexOf('>') >= 0) throw bad(field + " may not contain < or > — it is text, never markup");
         for (int i = 0; i < t.length(); i++) {
             if (Character.isISOControl(t.charAt(i))) throw bad(field + " may not contain control characters");
+            if (Character.getType(t.charAt(i)) == Character.FORMAT)
+                throw bad(field + " may not contain invisible formatting characters (direction overrides, zero-width marks)");
         }
         if (REMOTE.matcher(t).find()) {
             throw bad(field + " may not hold an address or a style reference — branding is stored, never linked");

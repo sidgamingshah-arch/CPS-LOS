@@ -65,6 +65,8 @@ public class SecurityController {
                 if (b != null && !b.isEmpty()) out.put("branding", b);
             } catch (RuntimeException e) {
                 // the sign-in screen must load whatever the branding read does: the shipped look is shown instead
+                org.slf4j.LoggerFactory.getLogger(SecurityController.class)
+                        .warn("branding read failed, the shipped look is served: {}", e.toString());
             }
         }
         return out;

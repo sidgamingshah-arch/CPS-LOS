@@ -133,6 +133,8 @@ try:
         ("a remote address in the tagline", "DEFAULT", {"productName": "Bank", "tagline": "see https://evil.example"},
          "never linked"),
         ("a style reference in the product name", "DEFAULT", {"productName": "url(x)"}, "never linked"),
+        ("a direction override in the product name", "DEFAULT", {"productName": "Bank\u202eknaB"},
+         "invisible formatting characters"),
         ("a colour that is not #rrggbb", "DEFAULT", {"productName": "Bank", "palette": {"ink": "red"}}, "#rrggbb"),
         ("an unknown token", "DEFAULT", {"productName": "Bank", "palette": {"font": "#000000"}}, "is not brandable"),
         ("ink below AA on the page (names the pair and ratio)", "DEFAULT",

@@ -1381,7 +1381,7 @@ function InternalApp() {
                 aria-label={`${brand.productName} — My Workspace`} title={brand.productName} data-branded="true">
                 {brand.logo
                   ? <img className="logo brand-logo-img" src={brand.logo.dataUri} alt={brand.logo.alt} />
-                  : <span className="logo">{brand.productName.charAt(0).toUpperCase()}</span>}
+                  : <span className="logo">{(Array.from(brand.productName)[0] ?? "").toUpperCase()}</span>}
                 <span className="brand-name"><b>{brand.productName}</b><small>{brand.tagline ?? "Wholesale credit workspace"}</small></span>
               </a>
             ) : (

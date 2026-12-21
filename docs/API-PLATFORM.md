@@ -15,7 +15,9 @@ shipped settings nothing that ran before is refused, and with no BRANDING record
   operation counts, or `UNAVAILABLE` with the reason). It is an ordinary gateway ROUTE (`id: openapi-index`), not a
   gateway controller, so every global filter runs first: under `HELIX_AUTH_MODE=ENFORCED` it needs a bearer like any
   other read, and the authentication filter's open-path list is unchanged. The index reads each document with the
-  caller's own identity. A write to it is 405.
+  caller's own identity. A write to it is 405. It forwards the caller's bearer to each URL in
+  `helix.gateway.openapi.services`, so list only the internal service addresses there (the same ones the routes use);
+  it is not cached, so each read regenerates nine documents — it is meant for integrators, not for polling.
 - Under the oidc / ldap profiles the services are resource servers and `/v3/api-docs` needs a credential there too
   (`HelixSecurityConfig` opens only the health / info probes).
 - The Python modules (FinExtract, AI CAM, Auto-scoring) are not in the index.
@@ -41,9 +43,17 @@ verified principal. Neither reads or changes a credential.
   by changing names (the demo posture is not a security boundary) — else the caller's address. An empty bucket is
   **429** `{"code":"RATE_LIMITED","message":"Rate limit reached for principal '…' on route … Retry after N s."}` with a
   `Retry-After`. CORS preflights are never counted.
+- **Bounded table.** Buckets idle 10 minutes AND refilled to capacity are swept (at most every 10 s, only once the table
+  passes 10 000). At 50 000 buckets a NEW principal is counted on its caller address's bucket instead, so inventing a
+  fresh `X-Actor` per request (PERMISSIVE) neither grows the table without bound nor escapes the limit past that point.
+  Under PERMISSIVE the limit is advisory; under ENFORCED it is per verified subject.
+- **No forwarded header is trusted.** An unauthenticated request (login, `/auth/mode`) is keyed on the socket address;
+  behind a load balancer every such caller shares the balancer's bucket. Keep the shipped generous capacity, or limit
+  login at the balancer, which sees the real client.
 - **Size:** a declared `Content-Length` over the limit, or a chunked body once its bytes pass it, is **413**
   `{"code":"PAYLOAD_TOO_LARGE","message":"Request body … is larger than the N-byte limit on route …"}` before it reaches a
-  service.
+  service. For a chunked body the bytes up to the limit have already been streamed to the service when the 413 is
+  returned; the service sees an aborted, incomplete request and stores nothing from it.
 - **Per instance.** The buckets live in the gateway's memory (no Redis or other shared store). Behind a load balancer of
   N gateways a principal can reach up to N × the configured rate; a restart empties the buckets. A bank that needs one
   limit across instances puts it in front (its API manager / load balancer) or sets each instance to rate / N.
@@ -68,7 +78,8 @@ verified principal. Neither reads or changes a credential.
 ### How a bank scrapes it
 
 1. Give each process its own scrape port, e.g. gateway 9180, config 9181 … workflow 9189
-   (`HELIX_METRICS_SCRAPE_PORT=918x`).
+   (`HELIX_METRICS_SCRAPE_PORT=918x` in EACH process's own environment). Never set one value for every JVM: only the
+   first to start binds it, the others log an error and are not scrapeable.
 2. Either run the Prometheus agent on the same host and keep the loopback default, or bind to the host's management
    interface (`HELIX_METRICS_SCRAPE_ADDRESS=10.20.0.15`) and allow only the Prometheus server to reach that port
    (firewall / security group / Kubernetes NetworkPolicy). Never publish it on the public or user-facing network;
@@ -82,7 +93,8 @@ verified principal. Neither reads or changes a credential.
   (5xx) errors and latency per endpoint (method + URI template) since it started (`IN_PROCESS_SINCE_START`).
 - `GET /decision/api/platform/usage`: the aggregate across the nine services. Fail-soft: a service that cannot be read is
   `NOT_STATED` with the reason, never zero. Requests and errors add; a mean is re-weighted by requests; a percentile or a
-  max is never added.
+  max is never added. The eight remote reads run at once under one 12-second deadline; a service that has not answered
+  by then is `NOT_STATED` ("did not answer within 12 s").
 - Both are authorised reads: a named reader (`X-Actor`, 400 otherwise) holding `api-usage-read`
   (`ProtectedAction.API_USAGE_READ`: ACCESS_ADMIN, CREDIT_ADMIN, CRO, RISK_OFFICER, COMPLIANCE; 403 otherwise; an
   `ACTION_ROLE` record may change it as data). config-service, which has no ActorDirectory, checks the same roles in
@@ -98,7 +110,9 @@ verified principal. Neither reads or changes a credential.
   `ink`, `body`, `ocean-8`, `ocean-7`, `accent-ink`, `accent-quiet`, `brand-deep`, `brand-deep-line`, `hero-ink`; the
   provenance lanes (`ai`, `human`, `det` and `-soft`) are refused by name; twelve text pairs must meet WCAG AA 4.5 : 1
   (the refusal names each failing pair and its ratio); the logo is a stored PNG / JPEG data URI that decodes as its
-  declared type, ≤ 8 KB, 16–256 px (SVG refused); no remote address, style reference or unknown field anywhere.
+  declared type, ≤ 8 KB, 16–256 px (SVG refused); no remote address, style reference, invisible formatting character
+  (direction override, zero-width mark) or unknown field anywhere. The open read re-validates a record once per
+  id + version (cached), and a record that fails is logged and not served.
 - Applied by the frontend (`branding.ts`): the tokens as inline custom properties on `<html>` (they win over
   `:root[data-skin="studio"]`; `ocean-8` also drives `--ocean-6`, the primary button; `brand-deep` / `brand-deep-line` /
   `hero-ink` also drive `--surface-dark` / `--surface-dark-2` / `--on-dark-soft`), the brand mark, the sign-in page and
