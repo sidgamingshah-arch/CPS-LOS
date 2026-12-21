@@ -957,7 +957,7 @@ public class DecisionService {
                         + " to a single signatory (decision #" + a.decision().getId() + ") while this decide was"
                         + " being admitted — nothing was recorded; decide again");
             }
-            if (!reasonCodes.isEmpty()) {
+            if (reasonCodes != null && !reasonCodes.isEmpty()) {
                 // A committee's outcome is the engine round's, finalised by the SYSTEM; a member's reason code has no
                 // place on it yet, so it is refused rather than silently dropped (Theme K, recorded in the handoff).
                 throw ApiException.badRequest("REASON_CODE_COMMITTEE_UNSUPPORTED: a decline reason code is recorded on"
