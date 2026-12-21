@@ -18,7 +18,7 @@
 #   CPS_EMBEDDED=1 is set too, and ports 8080-8089 / 5173 are refused, as there. The one difference
 #   is the bind address: AUTOSCORING_HOST=0.0.0.0 inside the container (cps-run.sh's own comment
 #   names that case); docker-compose.yml publishes no port for it.
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \

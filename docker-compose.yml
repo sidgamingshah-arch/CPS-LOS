@@ -33,9 +33,21 @@ x-service-build: &service-build
   context: .
   dockerfile: docker/Dockerfile.service
 
+# Health of every Java service (review SEC-06): docker/HealthProbe.java, compiled into the service
+# image (the Temurin JRE has no curl / wget), healthy only on HTTP 200 with top-level status UP from
+# the service's own /actuator/health on its SERVER_PORT (connect 2 s, read 3 s, no proxy).
+x-java-health: &java-health
+  interval: 10s
+  timeout: 10s
+  start_period: 180s
+  retries: 12
+
 services:
   config-service:
     build: { <<: *service-build, args: { SERVICE: config-service } }
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "java", "-Xmx32m", "-XX:TieredStopAtLevel=1", "-cp", "/opt/helix-probe", "HealthProbe", "http://127.0.0.1:8081/actuator/health"]
     security_opt: ["no-new-privileges:true"]
     environment:
       LIMIT_SERVICE_URL: http://limit-service:8088
@@ -55,6 +67,9 @@ services:
 
   counterparty-service:
     build: { <<: *service-build, args: { SERVICE: counterparty-service } }
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "java", "-Xmx32m", "-XX:TieredStopAtLevel=1", "-cp", "/opt/helix-probe", "HealthProbe", "http://127.0.0.1:8082/actuator/health"]
     security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8082"
@@ -86,6 +101,9 @@ services:
 
   origination-service:
     build: { <<: *service-build, args: { SERVICE: origination-service } }
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "java", "-Xmx32m", "-XX:TieredStopAtLevel=1", "-cp", "/opt/helix-probe", "HealthProbe", "http://127.0.0.1:8083/actuator/health"]
     security_opt: ["no-new-privileges:true"]
     environment:
       DECISION_SERVICE_URL: http://decision-service:8085
@@ -113,6 +131,9 @@ services:
 
   risk-service:
     build: { <<: *service-build, args: { SERVICE: risk-service } }
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "java", "-Xmx32m", "-XX:TieredStopAtLevel=1", "-cp", "/opt/helix-probe", "HealthProbe", "http://127.0.0.1:8084/actuator/health"]
     security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8084"
@@ -130,6 +151,9 @@ services:
 
   decision-service:
     build: { <<: *service-build, args: { SERVICE: decision-service } }
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "java", "-Xmx32m", "-XX:TieredStopAtLevel=1", "-cp", "/opt/helix-probe", "HealthProbe", "http://127.0.0.1:8085/actuator/health"]
     security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8085"
@@ -158,6 +182,9 @@ services:
 
   portfolio-service:
     build: { <<: *service-build, args: { SERVICE: portfolio-service } }
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "java", "-Xmx32m", "-XX:TieredStopAtLevel=1", "-cp", "/opt/helix-probe", "HealthProbe", "http://127.0.0.1:8086/actuator/health"]
     security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8086"
@@ -173,6 +200,9 @@ services:
 
   copilot-service:
     build: { <<: *service-build, args: { SERVICE: copilot-service } }
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "java", "-Xmx32m", "-XX:TieredStopAtLevel=1", "-cp", "/opt/helix-probe", "HealthProbe", "http://127.0.0.1:8087/actuator/health"]
     security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8087"
@@ -189,6 +219,9 @@ services:
 
   limit-service:
     build: { <<: *service-build, args: { SERVICE: limit-service } }
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "java", "-Xmx32m", "-XX:TieredStopAtLevel=1", "-cp", "/opt/helix-probe", "HealthProbe", "http://127.0.0.1:8088/actuator/health"]
     security_opt: ["no-new-privileges:true"]
     environment:
       DECISION_SERVICE_URL: http://decision-service:8085
@@ -204,6 +237,9 @@ services:
 
   workflow-service:
     build: { <<: *service-build, args: { SERVICE: workflow-service } }
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "java", "-Xmx32m", "-XX:TieredStopAtLevel=1", "-cp", "/opt/helix-probe", "HealthProbe", "http://127.0.0.1:8089/actuator/health"]
     security_opt: ["no-new-privileges:true"]
     environment:
       ORIGINATION_SERVICE_URL: http://origination-service:8083
@@ -225,6 +261,9 @@ services:
 
   gateway-service:
     build: { <<: *service-build, args: { SERVICE: gateway-service } }
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "java", "-Xmx32m", "-XX:TieredStopAtLevel=1", "-cp", "/opt/helix-probe", "HealthProbe", "http://127.0.0.1:8080/actuator/health"]
     security_opt: ["no-new-privileges:true"]
     environment:
       SERVER_PORT: "8080"
@@ -253,16 +292,18 @@ services:
     # The UI's way in to every module (the /finextract/**, /aicam/**, /autoscoring/** routes): the
     # gateway is on each module's private network.
     networks: [default, finextract-net, aicam-net, autoscoring-net]
+    # The gateway starts once every service it routes to answers its health check (the modules
+    # excepted: see the comment above).
     depends_on:
-      - config-service
-      - counterparty-service
-      - origination-service
-      - risk-service
-      - decision-service
-      - portfolio-service
-      - copilot-service
-      - limit-service
-      - workflow-service
+      config-service: { condition: service_healthy }
+      counterparty-service: { condition: service_healthy }
+      origination-service: { condition: service_healthy }
+      risk-service: { condition: service_healthy }
+      decision-service: { condition: service_healthy }
+      portfolio-service: { condition: service_healthy }
+      copilot-service: { condition: service_healthy }
+      limit-service: { condition: service_healthy }
+      workflow-service: { condition: service_healthy }
 
   # ---- built-in Python modules (modules/*) -------------------------------------------------
   # Each mirrors its modules/<m>/cps-run.sh (see the Dockerfile's header for the flag-by-flag
@@ -321,8 +362,18 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_GATEWAY_URL: http://localhost:8080
-    ports: ["5173:80"]
-    depends_on: [gateway-service]
+    # nginx-unprivileged listens on 8080 inside the container (non-root, review SEC-06); the host
+    # port stays 5173.
+    ports: ["5173:8080"]
+    depends_on:
+      gateway-service: { condition: service_healthy }
+    # busybox wget ships in the alpine nginx image; loopback, no proxy.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
 
 # One private network per built-in module: the module, CPS's gateway and the module's
 # server-to-server CPS callers, nothing else (see the header). `internal: true` also gives the

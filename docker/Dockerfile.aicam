@@ -23,7 +23,7 @@
 #   CAM_CPS_TRUSTED_CLIENTS, which docker-compose.yml sets.
 #   The operator file modules/ai-cam/.env.cps is NOT read here (and is kept out of the image by
 #   .dockerignore); under compose its KEY=VALUE lines belong in the service's environment.
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \

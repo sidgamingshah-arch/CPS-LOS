@@ -117,6 +117,31 @@ docker compose up --build
 # Gateway: http://localhost:8080
 ```
 
+**Images and the supply chain** (review SEC-06):
+
+- **Pinned.** Every GitHub action in `.github/workflows/` is pinned to a full commit SHA, with the
+  release tag in a trailing comment (`uses: actions/checkout@<sha> # v4.4.0`). Every base image (each
+  Dockerfile's `FROM`, each compose file's `image:`) is pinned by its multi-arch index digest
+  (`python:3.11-slim@sha256:...`). `python3 scripts/check_pinned_supply_chain.py` fails CI on anything
+  unpinned (`--selftest` proves its rules).
+- **Bumping.** Don't edit a pin by hand. Dependabot (`.github/dependabot.yml`) opens weekly PRs for
+  the actions, Maven, npm, every Dockerfile directory and the compose files. Each PR carries the new
+  SHA or digest and goes through CI. To pin something new by hand, resolve the action's tag with
+  `git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>*'` (use the peeled `^{}` commit of
+  an annotated tag). Resolve an image's digest from the registry's `Docker-Content-Digest` header for
+  the tag's index manifest. Never guess either one.
+- **Health checks.** The Temurin JRE image has no curl or wget, so `docker/Dockerfile.service`
+  compiles `docker/HealthProbe.java` (JDK only) in a build stage and ships the class. A service is
+  healthy only when its own `/actuator/health` on its `SERVER_PORT` answers HTTP 200 with top-level
+  `status` `UP`. The probe uses no proxy, follows no redirect, and times out after 2 s to connect and
+  3 s to read. Every Java service in `docker-compose.yml` has a `healthcheck:`. The gateway starts
+  only once all nine services are `service_healthy`, and the UI only once the gateway is. The Python
+  modules' images carry their own `HEALTHCHECK`s on their health endpoints, written in Python.
+- **Non-root.** The services run as uid 10001. The UI is `nginxinc/nginx-unprivileged`, which runs as
+  uid 101 and listens on **8080** inside the container. Compose still publishes it on host port 5173
+  (`5173:8080`). Its build stage installs dependencies with `npm ci`, so the image gets exactly what
+  `package-lock.json` locks.
+
 ### Option C — Prebuilt jars (no Maven, no Docker)
 
 If you can't run Maven locally (no admin / locked-down JDK / wrong major

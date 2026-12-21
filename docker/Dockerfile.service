@@ -1,7 +1,17 @@
 # Generic runtime image for any Helix Spring Boot service.
 # Build context is the repo root; pass the module name as SERVICE.
 # Requires the jar to be pre-built: `mvn -DskipTests package`.
-FROM eclipse-temurin:25-jre
+#
+# Base images are pinned by digest (review SEC-06); Dependabot (.github/dependabot.yml) proposes the
+# bumps, and scripts/check_pinned_supply_chain.py fails CI on an unpinned FROM.
+
+# The health probe, compiled once: the JRE image below has no javac (and no curl / wget), so the
+# probe ships as a class file and runs on the JRE (docker/HealthProbe.java).
+FROM eclipse-temurin:25-jdk@sha256:a3004be8af9de358fb952d3535a3c3475d16d32430b9dff29f91a6fb8f9c8677 AS probe
+COPY docker/HealthProbe.java /src/HealthProbe.java
+RUN mkdir -p /out && javac --release 17 -d /out /src/HealthProbe.java
+
+FROM eclipse-temurin:25-jre@sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a
 ARG SERVICE
 WORKDIR /app
 ENV HELIX_DATA_DIR=/data
@@ -10,7 +20,12 @@ ENV HELIX_DATA_DIR=/data
 # `chown -R 10001 /data`.
 RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin helix \
  && mkdir -p /data && chown helix /data
+COPY --from=probe --chown=root:root /out/HealthProbe.class /opt/helix-probe/HealthProbe.class
 COPY --chown=root:root ${SERVICE}/target/${SERVICE}.jar /app/app.jar
 USER 10001
 EXPOSE 8080
+# Healthy only on HTTP 200 with top-level status UP from the service's own /actuator/health, on
+# SERVER_PORT (default 8080). docker-compose.yml states the port explicitly per service.
+HEALTHCHECK --interval=10s --timeout=10s --start-period=180s --retries=12 \
+  CMD ["java", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xmx32m", "-Xshare:auto", "-cp", "/opt/helix-probe", "HealthProbe"]
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

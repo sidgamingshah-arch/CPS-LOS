@@ -15,7 +15,7 @@
 #   The one difference is the bind address: 0.0.0.0 inside the container (cps-run.sh binds
 #   127.0.0.1), because the CPS services reach it over the compose network. docker-compose.yml
 #   publishes NO port for it — CPS's gateway (/finextract/**) is the way in, as on loopback.
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
