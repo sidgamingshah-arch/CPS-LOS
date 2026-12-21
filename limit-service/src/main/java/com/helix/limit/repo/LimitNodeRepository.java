@@ -2,6 +2,8 @@ package com.helix.limit.repo;
 
 import com.helix.limit.entity.LimitNode;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.Optional;
@@ -22,4 +24,30 @@ public interface LimitNodeRepository extends JpaRepository<LimitNode, Long> {
     List<LimitNode> findByApplicationRefOrderByLevelAscOrdinalAsc(String applicationRef);
 
     Optional<LimitNode> findByApplicationRefAndFacilityRef(String applicationRef, String facilityRef);
+
+    // ---- ENG-04 identifying projections: scalars, never entities (nothing enters the persistence context), read
+    // before the partition lock to derive its keys. A root id / CIF / country never changes once a node exists.
+
+    @Query("select coalesce(n.rootId, n.id) from LimitNode n where n.id = :id")
+    Optional<Long> rootIdOfNode(@Param("id") Long id);
+
+    @Query("select coalesce(n.rootId, n.id) from LimitNode n where n.reference = :reference")
+    Optional<Long> rootIdOfReference(@Param("reference") String reference);
+
+    @Query("select distinct coalesce(n.rootId, n.id) from LimitNode n where n.applicationRef = :applicationRef")
+    List<Long> rootIdsOfApplication(@Param("applicationRef") String applicationRef);
+
+    @Query("select coalesce(n.rootId, n.id) from LimitNode n "
+            + "where n.applicationRef = :applicationRef and n.facilityRef = :facilityRef")
+    Optional<Long> rootIdOfFacility(@Param("applicationRef") String applicationRef,
+                                    @Param("facilityRef") String facilityRef);
+
+    @Query("select distinct coalesce(n.rootId, n.id) from LimitNode n")
+    List<Long> allRootIds();
+
+    @Query("select n.cif from LimitNode n where n.id = :id")
+    Optional<String> cifOfNode(@Param("id") Long id);
+
+    @Query("select n.country from LimitNode n where n.id = :id")
+    Optional<String> countryOfNode(@Param("id") Long id);
 }

@@ -38,12 +38,12 @@ import java.util.Map;
 @Service
 public class UtilisationService {
 
-    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
-    private com.helix.common.db.KeyedLock keyedLock;
+    /** G1 / ENG-04: the partitioned ledger locks on PostgreSQL (no-op on SQLite) — key map in {@link LimitLedgerLocks}. */
+    private LimitLedgerLocks locks;
 
     @org.springframework.beans.factory.annotation.Autowired
-    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
-        this.keyedLock = keyedLock;
+    void setLocks(LimitLedgerLocks locks) {
+        this.locks = locks;
     }
 
     private final LimitNodeRepository nodes;
@@ -154,9 +154,27 @@ public class UtilisationService {
         return new ValidationResult(success, lineId, msg, checks, round(Money.asDouble(n.available())), FxService.BASE, terms);
     }
 
+    /**
+     * Applies the actions. ENG-04: before anything is read, ONE {@code lockAll} takes, for every action, its
+     * transaction ref (the idempotency check-then-insert), and its line's tree (the balance roll-up to the root),
+     * obligor (the single-name check reads the obligor's root) and, when its country has a cap row, that country cap
+     * (the accrual) — derived from the
+     * line's identifying columns, read as scalar projections; {@link #applyOne} re-checks each against the line it
+     * then reads. Utilisations on different trees of different obligors in different countries never wait for each
+     * other; the same tree, obligor or country is serial, as it was on SQLite.
+     */
     @Transactional
     public UtilisationResponse apply(UtilisationRequest req, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        if (locks.enforcing()) {
+            List<com.helix.common.db.KeyedLock.Key> keys = new ArrayList<>();
+            for (UtilisationAction a : req.actions()) {
+                if (a.transactionRef() != null && !a.transactionRef().isBlank()) {
+                    keys.add(LimitLedgerLocks.transactionRef(a.transactionRef()));
+                }
+                keys.addAll(locks.lineKeys(a.lineId()));
+            }
+            locks.lockAll(keys);
+        }
         List<ActionResult> results = new ArrayList<>();
         boolean allOk = true;
         for (UtilisationAction a : req.actions()) {
@@ -172,6 +190,9 @@ public class UtilisationService {
         if (n == null || (cif != null && !cif.equals(n.getCif()))) {
             return new ActionResult(a.lineId(), a.action(), false, "Unknown line for CIF", 0, 0);
         }
+        // ENG-04: the line read under the lock must be in a partition this request locked up front.
+        locks.requireTree(n);
+        locks.requireObligor(n.getCif());
         // P0-1d: a SANCTIONED line has been sanctioned but not yet RELEASED for utilisation (the
         // governed pack key release_required_for_utilisation was on when the tree was built). No
         // action of any kind books against it — not even an override — until a named human releases
@@ -302,9 +323,7 @@ public class UtilisationService {
 
     /** Normalise the obligor root's country ("IN-RBI" jurisdiction, or plain "IN") to the CountryLimit key ("IN"). */
     static String countryKey(String raw) {
-        if (raw == null || raw.isBlank()) return null;
-        int dash = raw.indexOf('-');
-        return (dash > 0 ? raw.substring(0, dash) : raw).trim().toUpperCase();
+        return CountryKeys.normalise(raw);
     }
 
     /** D8: accrue/release the drawn base amount against the obligor's country cap; no-op when none configured. */
@@ -313,6 +332,7 @@ public class UtilisationService {
         String ck = countryKey(root(drawnNode).getCountry());
         if (ck == null) return;
         countryLimits.findByCountry(ck).ifPresent(cl -> {
+            locks.requireCountry(ck);   // ENG-04: a cap row is accrued only under its key (409 if it appeared late)
             cl.setOutstanding(Math.max(0d, cl.getOutstanding() + delta));
             countryLimits.save(cl);
         });

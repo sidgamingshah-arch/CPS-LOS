@@ -66,6 +66,7 @@ public class DatabaseInfoController {
         out.put("flywayLocations", flywayLocations);
         out.put("poolMaximum", poolMax.isBlank() ? null : poolMax);
         out.put("concurrencyGuards", vendor.isPostgres() ? "DATABASE_ADVISORY_LOCKS" : "SINGLE_WRITER_CONNECTION");
+        out.put("keyedLockNamespaces", List.copyOf(KeyedLock.namespaces()));
         MigrationParity p = parity.getIfAvailable();
         if (p != null) {
             MigrationParity.Verdict v = p.current();
