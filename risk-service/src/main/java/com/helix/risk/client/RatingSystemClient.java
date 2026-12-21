@@ -49,7 +49,7 @@ public class RatingSystemClient {
     private final HttpClient http = HelixRestClients.named("risk.internal-rating-system")
             .jdk(b -> b.followRedirects(HttpClient.Redirect.NEVER))
             .connectDefault(Duration.ofSeconds(3))
-            .readPerRequest("the rating system record's timeoutMs, min 500 ms")
+            .readPerRequest("the rating system record's timeoutMs, min 500 ms, whole exchange incl. body")
             .httpClient();
 
     public RatingSystemClient(@Value("${helix.config-service.base-url}") String configUrl,
@@ -141,7 +141,7 @@ public class RatingSystemClient {
                 .header("X-Request-Id", requestId)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body))
                 .build();
-        HttpResponse<byte[]> r = http.send(req, HttpResponse.BodyHandlers.ofByteArray());
+        HttpResponse<byte[]> r = HelixRestClients.send(http, req, HttpResponse.BodyHandlers.ofByteArray());
         return new Answer(r.statusCode(), r.body() == null ? "" : new String(r.body(), StandardCharsets.UTF_8));
     }
 }

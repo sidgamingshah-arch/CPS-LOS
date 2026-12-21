@@ -48,14 +48,15 @@ public class AiCamClient {
     public AiCamClient(@Value("${helix.aicam.base-url:http://localhost:8092}") String baseUrl,
                        @Value("${helix.aicam.read-timeout-seconds:60}") int readTimeoutSeconds,
                        ObjectMapper json) {
-        // HTTP/1.1, not the JDK default: the JDK client offers an h2c upgrade on a plain
-        // http POST, which the module's server (uvicorn) answers "Invalid HTTP request".
+        // ENG-03: HttpURLConnection (HTTP/1.1 only: never the h2c upgrade the module's uvicorn refuses), so the read timeout bounds the memo export's body as well;
+        // no redirect and no proxy, as on the JDK client it replaces.
         this.http = HelixRestClients.named("decision.aicam")
-                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .urlConnection().noRedirects().noProxy()
                 .connectDefault(Duration.ofSeconds(3))
                 .legacyRead("helix.aicam.read-timeout-seconds", Duration.ofSeconds(readTimeoutSeconds))
                 .why("AI CAM drafts / exports the memo narrative with model calls; a run can take a minute")
                 .build(baseUrl);
+        // The probe stays on the JDK client, pinned to HTTP/1.1 (no h2c upgrade offer).
         this.probe = HelixRestClients.named("decision.aicam-probe")
                 .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
                 .defaults(Duration.ofSeconds(3), Duration.ofSeconds(5))

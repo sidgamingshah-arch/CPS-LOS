@@ -14,6 +14,14 @@ repository (comments and string literals removed) and fails on any other constru
   new SimpleClientHttpRequestFactory( / new JdkClientHttpRequestFactory(
                                                      a request factory built by hand
   .openConnection( / .openStream(                    a raw URLConnection
+  RestClient.Builder (unless taken straight from HelixRestClients), WebClient.Builder,
+  ClientHttpRequestFactoryBuilder / ClientHttpRequestFactories / ClientHttpRequestFactorySettings
+                                                     an injected or derived builder
+  .mutate( / .clone( on a RestClient / WebClient (builder) variable
+  import static ...HttpClient.newBuilder / RestClient.builder / ...  a bare factory call
+
+The source is matched with comments and strings removed and whitespace collapsed (a line map keeps file:line), so
+a call split over lines (`RestClient\n    .builder()`) is caught.
 
 except inside ALLOWLIST below, where every entry says why.
 
@@ -29,21 +37,38 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# Matched over the NORMALISED source (comments and strings blanked, whitespace removed except a single space
+# between two word characters), so a call split across lines (`RestClient\n    .builder()`) is caught too.
 PATTERNS = {
-    "RestClient.builder": re.compile(r"\bRestClient\s*\.\s*builder\s*\("),
-    "RestClient.create": re.compile(r"\bRestClient\s*\.\s*create\s*\("),
-    "HttpClient.newBuilder": re.compile(r"\bHttpClient\s*\.\s*newBuilder\s*\("),
-    "HttpClient.newHttpClient": re.compile(r"\bHttpClient\s*\.\s*newHttpClient\s*\("),
-    "HttpClient.create": re.compile(r"\bHttpClient\s*\.\s*create\s*\("),
-    "WebClient.builder": re.compile(r"\bWebClient\s*\.\s*builder\s*\("),
-    "WebClient.create": re.compile(r"\bWebClient\s*\.\s*create\s*\("),
-    "new RestTemplate": re.compile(r"\bnew\s+RestTemplate\s*\("),
+    "RestClient.builder": re.compile(r"\bRestClient\.builder\("),
+    "RestClient.create": re.compile(r"\bRestClient\.create\("),
+    "HttpClient.newBuilder": re.compile(r"\bHttpClient\.newBuilder\("),
+    "HttpClient.newHttpClient": re.compile(r"\bHttpClient\.newHttpClient\("),
+    "HttpClient.create": re.compile(r"\bHttpClient\.create\("),
+    "WebClient.builder": re.compile(r"\bWebClient\.builder\("),
+    "WebClient.create": re.compile(r"\bWebClient\.create\("),
+    "new RestTemplate": re.compile(r"\bnew (?:[\w.]+\.)?RestTemplate\("),
     "RestTemplateBuilder": re.compile(r"\bRestTemplateBuilder\b"),
-    "new SimpleClientHttpRequestFactory": re.compile(r"\bnew\s+(?:[\w.]+\.)?SimpleClientHttpRequestFactory\s*\("),
-    "new JdkClientHttpRequestFactory": re.compile(r"\bnew\s+(?:[\w.]+\.)?JdkClientHttpRequestFactory\s*\("),
-    "openConnection": re.compile(r"\.\s*openConnection\s*\("),
-    "openStream": re.compile(r"\.\s*openStream\s*\("),
+    "new SimpleClientHttpRequestFactory": re.compile(r"\bnew (?:[\w.]+\.)?SimpleClientHttpRequestFactory\("),
+    "new JdkClientHttpRequestFactory": re.compile(r"\bnew (?:[\w.]+\.)?JdkClientHttpRequestFactory\("),
+    "openConnection": re.compile(r"\.openConnection\("),
+    "openStream": re.compile(r"\.openStream\("),
+    # an injected / derived builder: a RestClient.Builder that is not taken straight from HelixRestClients, a
+    # WebClient.Builder, Boot's request-factory builders
+    "RestClient.Builder": re.compile(r"\bRestClient\.Builder\b(?! \w+=HelixRestClients\.)"),
+    "WebClient.Builder": re.compile(r"\bWebClient\.Builder\b"),
+    "ClientHttpRequestFactoryBuilder": re.compile(r"\bClientHttpRequestFactoryBuilder\b"),
+    "ClientHttpRequestFactories": re.compile(r"\bClientHttpRequestFactories\b"),
+    "ClientHttpRequestFactorySettings": re.compile(r"\bClientHttpRequestFactorySettings\b"),
+    # a static import of a client factory method (`newBuilder()` / `builder()` / `create()` called bare)
+    "static-imported client factory": re.compile(
+        r"\bimport static (?:java\.net\.http\.HttpClient|org\.springframework\.web\.client\.RestClient|"
+        r"org\.springframework\.web\.reactive\.function\.client\.WebClient|reactor\.netty\.http\.client\.HttpClient)"
+        r"\.(?:\*|newBuilder|newHttpClient|builder|create)\b"),
 }
+
+# `.mutate()` / `.clone()` on a variable declared as one of these types re-derives a client outside the helper.
+CLIENT_TYPES = re.compile(r"\b(?:RestClient|WebClient)(?:\.Builder)?(?:<[^>]*>)? (\w+)\b")
 
 # path (relative to the repository root, '/'-separated) -> {pattern name: why it is allowed}
 ALLOWLIST = {
@@ -92,6 +117,27 @@ def strip_java(text):
     return "".join(out)
 
 
+def normalise(code):
+    """(text, line_of) — whitespace removed except one space between word characters; line_of[k] is the
+    1-based source line of text[k]."""
+    out, lines = [], []
+    line, pending_space, prev = 1, False, ""
+    for c in code:
+        if c.isspace():
+            if c == "\n":
+                line += 1
+            pending_space = True
+            continue
+        if pending_space and prev and (prev.isalnum() or prev == "_") and (c.isalnum() or c == "_"):
+            out.append(" ")
+            lines.append(line)
+        pending_space = False
+        out.append(c)
+        lines.append(line)
+        prev = c
+    return "".join(out), lines
+
+
 def scan_file(path, rel):
     try:
         with open(path, encoding="utf-8") as f:
@@ -99,12 +145,22 @@ def scan_file(path, rel):
     except (OSError, UnicodeDecodeError) as e:
         return [(rel, 0, "unreadable", str(e))]
     allowed = ALLOWLIST.get(rel, {})
-    found = []
-    for lineno, line in enumerate(code.split("\n"), 1):
-        for name, rx in PATTERNS.items():
-            if rx.search(line) and name not in allowed:
-                found.append((rel, lineno, name, line.strip()))
-    return found
+    text, line_of = normalise(code)
+    src_lines = code.split("\n")
+    found = set()
+    for name, rx in PATTERNS.items():
+        if name in allowed:
+            continue
+        for m in rx.finditer(text):
+            found.add((line_of[m.start()], name))
+    if "mutate/clone of a client builder" not in allowed:
+        for ident in {m.group(1) for m in CLIENT_TYPES.finditer(text)}:
+            for m in re.finditer(r"\b" + re.escape(ident) + r"\.(?:mutate|clone)\(", text):
+                found.add((line_of[m.start()], "mutate/clone of a client builder"))
+        for m in re.finditer(r"\bRestClient\.builder\(\)\.(?:mutate|clone)\(|HelixRestClients\.[\w.()\"<>-]*?\.builder\(\)\.clone\(", text):
+            found.add((line_of[m.start()], "mutate/clone of a client builder"))
+    return [(rel, ln, name, src_lines[ln - 1].strip() if 0 < ln <= len(src_lines) else "")
+            for ln, name in sorted(found)]
 
 
 def java_files(root):
@@ -162,6 +218,37 @@ class Bad {
 """, ["RestClient.builder", "RestClient.create", "HttpClient.newBuilder", "HttpClient.newHttpClient",
       "WebClient.create", "new RestTemplate", "new SimpleClientHttpRequestFactory",
       "new JdkClientHttpRequestFactory", "openConnection", "HttpClient.create"]),
+    "svc-a/src/main/java/a/Split.java": ("""
+class Split {
+    RestClient a = RestClient
+            .builder()
+            .build();
+    java.net.http.HttpClient b = java.net.http.HttpClient
+        .newBuilder().build();
+    Object c = new
+        RestTemplate();
+}
+""", ["RestClient.builder", "HttpClient.newBuilder", "new RestTemplate"]),
+    "svc-a/src/main/java/a/Derived.java": ("""
+import static java.net.http.HttpClient.newBuilder;
+class Derived {
+    private final RestClient client;
+    Derived(RestClient.Builder injected, WebClient.Builder web) {
+        this.client = injected.build();
+    }
+    Object f = ClientHttpRequestFactoryBuilder.jdk().build();
+    Object g = ClientHttpRequestFactories.get(settings);
+    RestClient copy(RestClient base) { return base.mutate().build(); }
+    Object h = newBuilder().build();
+}
+""", ["static-imported client factory", "RestClient.Builder", "WebClient.Builder", "ClientHttpRequestFactoryBuilder",
+      "ClientHttpRequestFactories", "mutate/clone of a client builder"]),
+    "svc-a/src/main/java/a/Exchange.java": ("""
+class Exchange {
+    Object a(ServerWebExchange exchange) { return exchange.mutate().build(); }
+    RestClient.Builder b = HelixRestClients.named("svc.ok").builder();
+}
+""", []),
     "svc-a/src/main/java/a/Good.java": ("""
 /** RestClient.builder() in javadoc is fine; so is HttpClient.newBuilder(). */
 class Good {

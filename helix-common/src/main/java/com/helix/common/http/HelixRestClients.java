@@ -10,14 +10,22 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestTemplate;
 
+import java.io.IOException;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -41,6 +49,29 @@ import java.util.regex.Pattern;
  * applies) and a WARN names the property and the value applied instead. Durations take Spring's forms
  * ({@code 5s}, {@code PT30S}; a bare number is milliseconds).</p>
  *
+ * <p><b>Units.</b> {@code helix.http.*} values are Durations: {@code 5s}, {@code PT30S}, or a bare number of
+ * MILLISECONDS. An older property keeps its own unit, named by its suffix ({@code -ms} milliseconds,
+ * {@code -seconds} seconds). A resolved read timeout under {@value #SUSPICIOUS_READ_MS} ms or connect timeout
+ * under {@value #SUSPICIOUS_CONNECT_MS} ms is applied but WARNed as a likely units mistake (e.g. {@code 30}
+ * meant as seconds).</p>
+ *
+ * <p><b>What the read timeout bounds, per transport.</b></p>
+ * <ul>
+ *   <li>{@link Transport#URL_CONNECTION} ({@code HttpURLConnection}): an IDLE bound on every socket read,
+ *       headers and body. A peer that sends its headers and then stalls times out (measured: within about twice
+ *       the read timeout, the stalled read and then the connection's close); a large body that keeps arriving is
+ *       never cut off. Used for every client that moves a document's bytes or a large body.</li>
+ *   <li>{@link Transport#JDK} ({@code JdkClientHttpRequestFactory}): the JDK request timeout bounds only the
+ *       wait for the response HEADERS; Spring 6.1+ adds its own deadline that closes the body stream, so the
+ *       read timeout is a TOTAL deadline for the whole exchange, body included (measured: a stalled body fails
+ *       at the read timeout). Right for small JSON answers; a large transfer would be cut off mid-way however
+ *       steadily it arrives, which is why large-body clients use URL_CONNECTION. This rests on Spring's
+ *       {@code JdkClientHttpRequest} timeout handler, not on the JDK.</li>
+ *   <li>{@link Transport#JDK_HTTP_CLIENT} (a bare JDK client): {@code HttpRequest.timeout} bounds the headers
+ *       only, so call {@link #send} rather than {@code HttpClient.send}: it bounds the whole exchange, body
+ *       included, by the request's timeout.</li>
+ * </ul>
+ *
  * <p>Every resolution is recorded in a small in-memory table (name, owning class, transport, each value and
  * its source), served read-only at {@code GET /api/governance/http/clients} on every service.</p>
  */
@@ -51,6 +82,12 @@ public final class HelixRestClients {
     public static final String PREFIX = "helix.http";
     public static final long BUILT_IN_CONNECT_MS = 5_000L;
     public static final long BUILT_IN_READ_MS = 30_000L;
+    public static final long SUSPICIOUS_READ_MS = 1_000L;
+    public static final long SUSPICIOUS_CONNECT_MS = 100L;
+    /** The unit statement served with the table. */
+    public static final String UNITS = "helix.http.* and helix.http.clients.<name>.*: a Duration (5s, PT30S) or a "
+            + "bare number of milliseconds; an older property: the unit its suffix names (-ms milliseconds, "
+            + "-seconds seconds); the table states every value in milliseconds";
     private static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9.\\-]*");
 
     private static volatile PropertyResolver environment;
@@ -87,9 +124,41 @@ public final class HelixRestClients {
         return out;
     }
 
+    /**
+     * {@code client.send(request, handler)} bounded END TO END by the request's own timeout: the JDK applies
+     * {@code HttpRequest.timeout} only until the response headers arrive, so a body that stalls after them would
+     * otherwise block forever. A request with no timeout is sent as is. Exceptions are those of {@code send}
+     * (an overrun is an {@link HttpTimeoutException}).
+     */
+    public static <T> HttpResponse<T> send(HttpClient client, HttpRequest request, HttpResponse.BodyHandler<T> handler)
+            throws IOException, InterruptedException {
+        Duration t = request.timeout().orElse(null);
+        if (t == null) {
+            return client.send(request, handler);
+        }
+        CompletableFuture<HttpResponse<T>> f = client.sendAsync(request, handler);
+        try {
+            return f.get(t.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            f.cancel(true);
+            throw new HttpTimeoutException("no complete response (headers and body) within " + t.toMillis() + " ms");
+        } catch (InterruptedException e) {
+            f.cancel(true);
+            throw e;
+        } catch (ExecutionException e) {
+            Throwable c = e.getCause();
+            if (c instanceof IOException io) {
+                throw io;
+            }
+            if (c instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new IOException(c);
+        }
+    }
+
     /** The service-wide default as resolved now (levels 4 and 5). */
     public static Resolved serviceDefault(String kind) {
-        long builtIn = "connect-timeout".equals(kind) ? BUILT_IN_CONNECT_MS : BUILT_IN_READ_MS;
         List<String> skipped = new ArrayList<>();
         Resolved out = serviceDefault(kind, skipped);
         warn(skipped, out, "the service default");
@@ -99,7 +168,7 @@ public final class HelixRestClients {
     private static Resolved serviceDefault(String kind, List<String> skipped) {
         long builtIn = "connect-timeout".equals(kind) ? BUILT_IN_CONNECT_MS : BUILT_IN_READ_MS;
         Long global = fromProperty(PREFIX + "." + kind, skipped);
-        return global != null ? new Resolved(global, PREFIX + "." + kind)
+        return global != null ? new Resolved(global, PREFIX + "." + kind + " [Duration; bare number = ms]")
                 : new Resolved(builtIn, "built-in default");
     }
 
@@ -109,9 +178,13 @@ public final class HelixRestClients {
     }
 
     public enum Transport {
-        /** {@link JdkClientHttpRequestFactory} over a {@code java.net.http.HttpClient} (Spring's own default). */
+        /**
+         * {@link JdkClientHttpRequestFactory} over a {@code java.net.http.HttpClient} (Spring's own default). Its
+         * read timeout is a total deadline for the exchange, body included, through Spring's own timeout handler
+         * (the JDK's request timeout alone covers the headers only) — see the class note.
+         */
         JDK,
-        /** {@link SimpleClientHttpRequestFactory} ({@code HttpURLConnection}). */
+        /** {@link SimpleClientHttpRequestFactory} ({@code HttpURLConnection}); an idle bound on every read, body too. */
         URL_CONNECTION,
         /** A bare {@code java.net.http.HttpClient}: connect on the client, read applied per request. */
         JDK_HTTP_CLIENT
@@ -146,6 +219,9 @@ public final class HelixRestClients {
         private Transport transport = Transport.JDK;
         private Consumer<HttpClient.Builder> customizer;
         private String perRequestRead;
+        private String legacyLabel;
+        private boolean followRedirects = true;
+        private boolean noProxy;
 
         private Spec(String name) {
             if (name == null || !NAME.matcher(name).matches()) {
@@ -191,6 +267,33 @@ public final class HelixRestClients {
             return legacyRead(property, Duration.ofMillis(millis));
         }
 
+        /**
+         * The label shown for the older property when its value can also come from elsewhere (e.g. the
+         * {@code LLM_CONFIG} master overlaying {@code helix.llm.timeout-ms}); no "(its default)" claim is made.
+         */
+        public Spec legacyLabel(String label) {
+            this.legacyLabel = label;
+            return this;
+        }
+
+        /**
+         * URL_CONNECTION only: never follow a redirect (Spring's factory follows one on GET) — what a client moved
+         * here from the JDK transport, which never follows one, must keep.
+         */
+        public Spec noRedirects() {
+            this.followRedirects = false;
+            return this;
+        }
+
+        /**
+         * URL_CONNECTION only: connect directly, ignoring the JVM's proxy properties — what a client moved here from
+         * the JDK transport (which uses no proxy unless given a selector) must keep.
+         */
+        public Spec noProxy() {
+            this.noProxy = true;
+            return this;
+        }
+
         /** Why this client carries a long bound (shown in the table and the inventory). */
         public Spec why(String reason) {
             this.reason = reason;
@@ -228,7 +331,20 @@ public final class HelixRestClients {
         public ClientHttpRequestFactory requestFactory() {
             Timeouts t = resolveAndRecord(transport);
             if (transport == Transport.URL_CONNECTION) {
-                SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
+                final boolean follow = followRedirects;
+                SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory() {
+                    @Override
+                    protected void prepareConnection(java.net.HttpURLConnection connection, String httpMethod)
+                            throws IOException {
+                        super.prepareConnection(connection, httpMethod);
+                        if (!follow) {
+                            connection.setInstanceFollowRedirects(false);
+                        }
+                    }
+                };
+                if (noProxy) {
+                    f.setProxy(java.net.Proxy.NO_PROXY);
+                }
                 f.setConnectTimeout(t.connect().duration());
                 f.setReadTimeout(t.read().duration());
                 return f;
@@ -283,6 +399,16 @@ public final class HelixRestClients {
             Resolved c = resolve("connect-timeout", legacyConnectProp, legacyConnect, codeConnect);
             Resolved r = resolve("read-timeout", legacyReadProp, legacyRead, codeRead);
             String owner = owner();
+            if (r.millis() < SUSPICIOUS_READ_MS && WARNED.add("low-read|" + name + "|" + r.millis())) {
+                log.warn("HTTP client {}: read timeout {} ms (from {}) is under {} ms — applied, but likely a units "
+                        + "mistake (a bare number in helix.http.* is milliseconds)", name, r.millis(), r.source(),
+                        SUSPICIOUS_READ_MS);
+            }
+            if (c.millis() < SUSPICIOUS_CONNECT_MS && WARNED.add("low-connect|" + name + "|" + c.millis())) {
+                log.warn("HTTP client {}: connect timeout {} ms (from {}) is under {} ms — applied, but likely a "
+                        + "units mistake (a bare number in helix.http.* is milliseconds)", name, c.millis(),
+                        c.source(), SUSPICIOUS_CONNECT_MS);
+            }
             Entry e = perRequestRead != null && as == Transport.JDK_HTTP_CLIENT
                     ? new Entry(name, owner, as.name(), c.millis(), c.source(), null, "per request: " + perRequestRead,
                             reason)
@@ -303,19 +429,23 @@ public final class HelixRestClients {
             String clientKey = PREFIX + ".clients." + name + "." + kind;
             Long v = fromProperty(clientKey, skipped);
             if (v != null) {
-                return new Resolved(v, clientKey);
+                return new Resolved(v, clientKey + " [Duration; bare number = ms]");
             }
             if (legacyProp != null && legacyValue != null) {
                 if (legacyValue > 0) {
+                    if (legacyLabel != null) {
+                        return new Resolved(legacyValue, legacyLabel + " [" + unitOf(legacyProp) + "]");
+                    }
                     PropertyResolver env = environment;
                     boolean set = env != null && env.containsProperty(legacyProp);
-                    return new Resolved(legacyValue, set ? legacyProp : legacyProp + " (its default)");
+                    return new Resolved(legacyValue, (set ? legacyProp : legacyProp + " (its default)")
+                            + " [" + unitOf(legacyProp) + "]");
                 }
                 skipped.add(legacyProp + "=" + legacyValue + "ms");
             }
             if (codeValue != null) {
                 if (codeValue > 0) {
-                    return new Resolved(codeValue, "client default");
+                    return new Resolved(codeValue, "client default [code]");
                 }
                 skipped.add("client default=" + codeValue + "ms");
             }
@@ -328,6 +458,16 @@ public final class HelixRestClients {
                     .filter(cn -> !cn.startsWith(HelixRestClients.class.getName()))
                     .findFirst().orElse("unknown"));
         }
+    }
+
+    static String unitOf(String property) {
+        if (property.endsWith("-ms") || property.endsWith("Ms")) {
+            return "milliseconds";
+        }
+        if (property.endsWith("-seconds") || property.endsWith("Seconds")) {
+            return "seconds";
+        }
+        return "as the property declares";
     }
 
     /** A positive millisecond value from the environment, or null (absent, or WARNed and skipped). */

@@ -79,7 +79,8 @@ public class GraphCoEditProvider implements CoEditProvider {
         this.uploadFolder = uploadFolder;
         this.graphBaseUrl = trimTrailingSlash(graphBaseUrl);
         this.tokenClient = HelixRestClients.build("common.graph-co-edit-token", trimTrailingSlash(tokenUrl));
-        this.graphClient = HelixRestClients.named("common.graph-co-edit")
+        // ENG-03: HttpURLConnection, so the read timeout bounds a document's bytes too.
+        this.graphClient = HelixRestClients.named("common.graph-co-edit").urlConnection().noRedirects().noProxy()
                 .readDefault(java.time.Duration.ofSeconds(60))
                 .why("uploads / downloads a whole document to and from the Graph drive")
                 .build(null);

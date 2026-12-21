@@ -216,7 +216,8 @@ public class TextExtractionService {
                     "OCR endpoint refused by the egress allow-list: " + d.reason() + "; no text extracted.");
         }
         try {
-            String text = HelixRestClients.named("origination.ocr-http")
+            // ENG-03: HttpURLConnection, so the read timeout bounds the OCR text body too.
+            String text = HelixRestClients.named("origination.ocr-http").urlConnection().noRedirects().noProxy()
                     .readDefault(java.time.Duration.ofSeconds(120))
                     .why("an OCR service reads every page of a scanned document before it answers")
                     .build(null).post()

@@ -8,7 +8,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
-import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -50,8 +49,9 @@ public class DataProtectionPeers {
 
     private void add(String name, String url) {
         if (url == null || url.isBlank()) return;
+        // ENG-03: HttpURLConnection (HTTP/1.1 only), so the read timeout bounds a subject export's body as well.
         peers.put(name, HelixRestClients.named("counterparty.privacy-peer")
-                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .urlConnection().noRedirects().noProxy()
                 .defaults(Duration.ofSeconds(3), Duration.ofSeconds(60))
                 .why("a retention sweep / erasure executes on every row of the peer service, each re-checked")
                 .build(url));
