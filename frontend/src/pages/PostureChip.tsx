@@ -1,5 +1,4 @@
-import { governance } from "../api";
-import { useAsync } from "../ui";
+import { useRbacPosture } from "../query";
 
 /**
  * Identity-cluster chip showing the RBAC directory-outage posture (G7) — fail-open vs fail-closed.
@@ -9,8 +8,8 @@ import { useAsync } from "../ui";
  * a deferred backend item), and the title says so.
  */
 export default function PostureChip() {
-  // ui-contract: allow optional-read — a missing posture simply hides the chip
-  const { data } = useAsync(() => governance.posture("decision").catch(() => null), []);
+  // A keyed query (query.ts): one read of the posture, shared; a failure reads null and hides the chip.
+  const { data } = useRbacPosture("decision");
   // The shipped, normal posture (fail-closed) needs no chip on every user's screen; only a fail-open
   // posture — a directory outage would ALLOW actions — is worth a warning beside "Signed in as".
   if (!data || data.failClosed) return null;

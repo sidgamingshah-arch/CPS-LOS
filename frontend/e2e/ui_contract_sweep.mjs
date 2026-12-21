@@ -274,7 +274,7 @@ async function sidebarBaseline() {
           items: Array.from(document.querySelectorAll(".sidebar .nav-group a.nav-item[data-view]"))
             .flatMap((a) => (a.hasAttribute("data-tabs") ? (a.getAttribute("data-tabs") || "").split(/\s+/).filter(Boolean) : [a.getAttribute("data-view")])),
           landing: document.querySelector(".content")?.getAttribute("data-view"),
-          roles: localStorage.getItem("helix.roles"),
+          roles: sessionStorage.getItem("helix.roles"),
         }));
         const add = BASELINE.deltas?.[persona]?.add ?? [];
         const remove = new Set(BASELINE.deltas?.[persona]?.remove ?? []);

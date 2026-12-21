@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { auth, security, setAuthToken, type SecurityMode } from "../api";
 import { beginOidcLogin, completeOidcLogin, isOidcCallback } from "../oidc";
+import { takeLogoutNote } from "../session";
+import { qk, queryClient } from "../query";
 import { ACTORS } from "../app-context";
 import { Button, Field, Select } from "../ui";
 
@@ -25,19 +27,28 @@ const DEMO_PASSWORD = "Helix@2026";
  * .auth-* classes exist yet; the two inline styles are page geometry only (a foundation follow-up
  * asks for .auth-shell / .auth-card so they can go).
  */
-export default function Login({ onLogin }: { onLogin: (token: string, actor: string, displayName: string, roles: string[]) => void }) {
-  const [username, setUsername] = useState("demo.user");
+export default function Login({ onLogin, embedded, actorHint }: {
+  onLogin: (token: string, actor: string, displayName: string, roles: string[]) => void;
+  /** Rendered inside the sign-in-again dialog (ENG-06): the form only, no full-page shell, no logout note. */
+  embedded?: boolean;
+  /** The identity to preselect (the person whose session the gateway refused). */
+  actorHint?: string;
+}) {
+  const [username, setUsername] = useState(actorHint || "demo.user");
   const [password, setPassword] = useState(DEMO_PASSWORD);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [mode, setMode] = useState<SecurityMode | null>(null);
   const inFlight = useRef(false);
+  // A logout the server could not record (SEC-05): one quiet line, once. The tab forgot its token either way.
+  const [logoutNote] = useState<string | null>(() => (embedded ? null : takeLogoutNote()));
 
   // Resolve the security mode, and — if we've landed back from an IdP redirect — finish the
   // OIDC exchange automatically.
   useEffect(() => {
     let cancelled = false;
-    security.mode()
+    // A keyed query (query.ts): the mode is read once and shared with every other reader.
+    queryClient.fetchQuery({ queryKey: qk.securityMode(), queryFn: () => security.mode(), staleTime: 5 * 60_000 })
       .then(async (m) => {
         if (cancelled) return;
         setMode(m);
@@ -87,6 +98,41 @@ export default function Login({ onLogin }: { onLogin: (token: string, actor: str
   }
 
   const oidc = mode?.oidc === true;
+  const actorOptions = ACTORS.includes(username) ? ACTORS : [username, ...ACTORS];
+
+  const card = oidc ? (
+    <>
+      <h3>{embedded ? "Sign in again" : "Sign in"}</h3>
+      <p className="portal-lede">
+        Single sign-on is enabled. You&apos;ll be redirected to your identity provider; your verified
+        identity and roles drive every action and every segregation-of-duties check.
+      </p>
+      {err && <div className="alert err" role="alert">{err}</div>}
+      <Button busy={busy} onClick={submitSso}>Sign in with SSO</Button>
+    </>
+  ) : (
+    <form onSubmit={(e) => { e.preventDefault(); submitPassword(); }}>
+      {!embedded && <h3>Sign in</h3>}
+      <Field label="User">
+        <Select value={username} onChange={setUsername} options={actorOptions.map((a) => ({ code: a, label: a }))} />
+      </Field>
+      <Field label="Password">
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus
+          autoComplete="current-password" />
+      </Field>
+      {err && <div className="alert err" role="alert">{err}</div>}
+      <div className="mt-12">
+        <Button type="submit" busy={busy}>Sign in</Button>
+      </div>
+      {!embedded && (
+        <p className="portal-lede mt-16 mb-0 small">
+          Demo personas map to RBAC roles. Shared demo password: <span className="mono">{DEMO_PASSWORD}</span>.
+          Your verified login is the identity every write and every segregation-of-duties check uses.
+        </p>
+      )}
+    </form>
+  );
+  if (embedded) return <div className="stack" data-sign-in-again>{card}</div>;
 
   return (
     // ui-contract: allow inline-style — page geometry (full-height centring + 16px gutter); no .auth-shell class exists yet
@@ -98,36 +144,8 @@ export default function Login({ onLogin }: { onLogin: (token: string, actor: str
         </div>
 
         <div className="portal-card">
-          {oidc ? (
-            <>
-              <h3>Sign in</h3>
-              <p className="portal-lede">
-                Single sign-on is enabled. You&apos;ll be redirected to your identity provider; your verified
-                identity and roles drive every action and every segregation-of-duties check.
-              </p>
-              {err && <div className="alert err" role="alert">{err}</div>}
-              <Button busy={busy} onClick={submitSso}>Sign in with SSO</Button>
-            </>
-          ) : (
-            <form onSubmit={(e) => { e.preventDefault(); submitPassword(); }}>
-              <h3>Sign in</h3>
-              <Field label="User">
-                <Select value={username} onChange={setUsername} options={ACTORS.map((a) => ({ code: a, label: a }))} />
-              </Field>
-              <Field label="Password">
-                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus
-                  autoComplete="current-password" />
-              </Field>
-              {err && <div className="alert err" role="alert">{err}</div>}
-              <div className="mt-12">
-                <Button type="submit" busy={busy}>Sign in</Button>
-              </div>
-              <p className="portal-lede mt-16 mb-0 small">
-                Demo personas map to RBAC roles. Shared demo password: <span className="mono">{DEMO_PASSWORD}</span>.
-                Your verified login is the identity every write and every segregation-of-duties check uses.
-              </p>
-            </form>
-          )}
+          {logoutNote && <p className="portal-lede small" role="status" data-logout-note>{logoutNote}</p>}
+          {card}
         </div>
       </div>
     </div>
