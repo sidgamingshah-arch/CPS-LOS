@@ -44,8 +44,9 @@ public class NoticeMasterReader {
 
     public NoticeMasterReader(@Value("${helix.config-service.base-url}") String baseUrl,
                               @Value("${helix.notify.cache-ttl-seconds:10}") long ttlSeconds) {
-        // ENG-03: a named, bounded client (2 s connect / 5 s read, overridable per client).
-        this.client = HelixRestClients.named("notify.config-masters")
+        // ENG-03: a named, bounded client (2 s connect / 5 s read, overridable per client), on the transport it
+        // always used (HttpURLConnection: an idle read bound; it followed redirects and honoured the JVM proxy).
+        this.client = HelixRestClients.named("notify.config-masters").urlConnection()
                 .defaults(java.time.Duration.ofSeconds(2), java.time.Duration.ofSeconds(5)).build(baseUrl);
         this.ttlSeconds = ttlSeconds;
     }

@@ -121,7 +121,8 @@ public class AutoDecisionService {
     /** ENG-03: a named, bounded client (3 s connect / 8 s read, overridable per client). */
     private static RestClient client(String name, String base) {
         return HelixRestClients.named(name)
-                .defaults(java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(8)).build(base);
+                .defaults(java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(8))
+                .jdk(b -> b.version(java.net.http.HttpClient.Version.HTTP_1_1)).build(base);
     }
 
     /** What routing does next. {@code decided} non-null = the deal was auto-declined: return it, route nothing. */

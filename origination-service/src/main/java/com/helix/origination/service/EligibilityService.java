@@ -76,7 +76,8 @@ public class EligibilityService {
         this.tx = new TransactionTemplate(txm);
         // ENG-03: a named, bounded client (3 s connect / 10 s read, overridable per client).
         this.counterpartyService = HelixRestClients.named("origination.eligibility.counterparty")
-                .defaults(java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(10)).build(cpBase);
+                .defaults(java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(10))
+                .jdk(b -> b.version(java.net.http.HttpClient.Version.HTTP_1_1)).build(cpBase);
     }
 
     /** The routing check's answer. */

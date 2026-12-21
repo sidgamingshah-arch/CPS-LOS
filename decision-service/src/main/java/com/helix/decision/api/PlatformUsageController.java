@@ -72,7 +72,8 @@ public class PlatformUsageController {
         urls.put("workflow-service", workflow);
         // ENG-03: one named, bounded client per service (3 s connect / 10 s read, overridable per client).
         urls.forEach((k, u) -> remotes.put(k, HelixRestClients.named("decision.platform-usage." + k)
-                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(10)).build(u)));
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(10))
+                .jdk(b -> b.version(java.net.http.HttpClient.Version.HTTP_1_1)).build(u)));
     }
 
     @GetMapping
