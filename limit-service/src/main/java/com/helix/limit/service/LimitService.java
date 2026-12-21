@@ -40,12 +40,15 @@ import java.util.UUID;
 @Service
 public class LimitService {
 
-    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
-    private com.helix.common.db.KeyedLock keyedLock;
+    /**
+     * G1 / ENG-04: the partitioned ledger locks behind this service's check-then-act sections on PostgreSQL (no-op
+     * on SQLite) — the key map is {@link LimitLedgerLocks}.
+     */
+    private LimitLedgerLocks locks;
 
     @org.springframework.beans.factory.annotation.Autowired
-    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
-        this.keyedLock = keyedLock;
+    void setLocks(LimitLedgerLocks locks) {
+        this.locks = locks;
     }
 
     private static final Logger log = LoggerFactory.getLogger(LimitService.class);
@@ -184,7 +187,9 @@ public class LimitService {
 
     @Transactional
     public LimitNode createRoot(CreateRootRequest req, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        // ENG-04: a new tree for the obligor (its own tree key does not exist until the insert, and nobody can see
+        // it before the commit); the obligor key orders it against the obligor's utilisations.
+        locks.lock(LimitLedgerLocks.obligor(req.cif()));
         LimitNode n = new LimitNode();
         n.setReference(ref());
         n.setCif(req.cif());
@@ -215,8 +220,9 @@ public class LimitService {
 
     @Transactional
     public LimitNode addChild(Long parentId, AddChildRequest req, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        locks.lockTreeOfNode(parentId);   // ENG-04: the parent's tree, before the parent / sibling reads
         LimitNode parent = get(parentId);
+        locks.requireTree(parent);
         int level = parent.getLevel() + 1;
         if (level > MAX_LEVEL) {
             throw ApiException.badRequest("Maximum limit-tree depth is %d levels".formatted(MAX_LEVEL + 1));
@@ -303,8 +309,11 @@ public class LimitService {
      */
     @Transactional
     public TreeView buildFromDeal(String applicationRef, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
         CreditInputsDto ci = upstream.creditInputs(applicationRef);
+        // ENG-04: "a tree is built once per deal" is a check-then-insert on the application (reference key); the new
+        // tree belongs to the obligor (obligor key). Taken after the upstream read that names the obligor (an HTTP
+        // call, not a read of anything this lock protects) and before the first read of the limit tables.
+        locks.lock(LimitLedgerLocks.application(applicationRef), LimitLedgerLocks.obligor(ci.counterpartyRef()));
         List<FacilityDto> facilities = upstream.facilities(applicationRef);
         if (facilities.isEmpty()) {
             throw ApiException.badRequest("No facilities to build a limit tree for " + applicationRef);
@@ -456,7 +465,7 @@ public class LimitService {
      */
     @Transactional
     public ApplicationStatusResult releaseApplication(String applicationRef, String reason, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        locks.lockTreesOfApplication(applicationRef);   // ENG-04: every tree of the deal, before its nodes are read
         if (com.helix.common.actor.ActorIdentity.isAbsent(actor)) {
             throw ApiException.badRequest("X-Actor is required to release limits — a release is a named human's act");
         }
@@ -466,6 +475,7 @@ public class LimitService {
         }
         requireReleaser(actor);
         List<LimitNode> all = nodesByApplication(applicationRef);
+        all.forEach(locks::requireTree);   // ENG-04: a tree that appeared after the lock is a 409, never unlocked
         if (all.isEmpty()) {
             throw ApiException.notFound("No limit tree for " + applicationRef);
         }
@@ -688,8 +698,9 @@ public class LimitService {
     @Transactional
     public LimitNode resyncFacility(String applicationRef, String facilityRef, Double newAmount,
                                     Integer newTenorMonths, String amendmentRef, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        locks.lockTreeOfFacility(applicationRef, facilityRef);   // ENG-04: the facility's tree (the delta rolls to its root)
         LimitNode node = nodeByFacility(applicationRef, facilityRef);
+        locks.requireTree(node);
         BigDecimal oldAmount = node.getSanctionedAmount();
         BigDecimal delta = newAmount == null ? Money.ZERO : Money.sub(Money.of(newAmount), oldAmount);
         if (newAmount != null && delta.signum() != 0) {
@@ -769,8 +780,9 @@ public class LimitService {
      */
     @Transactional
     public RevolvingReresolution reresolveRevolving(String applicationRef, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        locks.lockTreesOfApplication(applicationRef);   // ENG-04: every tree of the deal, before its nodes are read
         List<LimitNode> all = nodesByApplication(applicationRef);
+        all.forEach(locks::requireTree);   // ENG-04: a tree that appeared after the lock is a 409, never unlocked
         // UNSCOPED master rows only, for the same reason as addChild: the tree persists a COUNTRY,
         // not the jurisdiction the build resolved against, so there is nothing here that can be
         // trusted to select a jurisdiction override. Re-reading origination-service for the real
@@ -889,8 +901,9 @@ public class LimitService {
 
     @Transactional
     public LimitNode setStatus(Long id, String status, String reason, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        locks.lockTreeOfNode(id);   // ENG-04: the node's tree
         LimitNode n = get(id);
+        locks.requireTree(n);
         if (STATUS_ACTIVE.equals(status) && n.awaitingRelease()) {
             // An unfreeze is not a release. A SANCTIONED node becomes ACTIVE only through the
             // named-human release; a FROZEN node that still awaits its release goes back to SANCTIONED.
@@ -910,8 +923,9 @@ public class LimitService {
 
     @Transactional
     public LimitNode extend(Long id, LocalDate expiry, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        locks.lockTreeOfNode(id);   // ENG-04: the node's tree
         LimitNode n = get(id);
+        locks.requireTree(n);
         n.setExpiryDate(expiry);
         audit.human(actor, "LIMIT_EXTENDED", "Limit", n.getReference(),
                 "Expiry extended to " + expiry, Map.of("expiry", expiry.toString()));
@@ -929,12 +943,13 @@ public class LimitService {
     @Transactional
     public ApplicationStatusResult setApplicationStatus(String applicationRef, String targetStatus,
                                                         String reason, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        locks.lockTreesOfApplication(applicationRef);   // ENG-04: every tree of the deal, before its nodes are read
         String target = targetStatus == null ? "" : targetStatus.toUpperCase();
         if (!target.equals("FROZEN") && !target.equals("ACTIVE")) {
             throw ApiException.badRequest("Application status must be FROZEN or ACTIVE, got " + targetStatus);
         }
         List<LimitNode> all = nodesByApplication(applicationRef);
+        all.forEach(locks::requireTree);   // ENG-04: a tree that appeared after the lock is a 409, never unlocked
         List<String> affected = new ArrayList<>();
         for (LimitNode n : all) {
             String s = n.getStatus();

@@ -29,12 +29,19 @@ import java.util.UUID;
 @Service
 public class CountryAndFiService {
 
-    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
-    private com.helix.common.db.KeyedLock keyedLock;
+    /** G1 / ENG-04: the partitioned ledger locks on PostgreSQL (no-op on SQLite) — key map in {@link LimitLedgerLocks}. */
+    private LimitLedgerLocks locks;
 
     @org.springframework.beans.factory.annotation.Autowired
-    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
-        this.keyedLock = keyedLock;
+    void setLocks(LimitLedgerLocks locks) {
+        this.locks = locks;
+    }
+
+    /** The country key of a request, through the ONE normaliser ({@link CountryKeys}); blank is a 400. */
+    private static String requireCountry(String raw) {
+        String c = CountryKeys.normalise(raw);
+        if (c == null) throw ApiException.badRequest("A country code is required");
+        return c;
     }
 
     private final CountryLimitRepository countries;
@@ -60,8 +67,9 @@ public class CountryAndFiService {
     // -------------------------------------------------------- country / department
 
     @Transactional
-    public CountryLimit upsertCountry(String country, double limit, String currency, String externalRating, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+    public CountryLimit upsertCountry(String rawCountry, double limit, String currency, String externalRating, String actor) {
+        String country = requireCountry(rawCountry);
+        locks.lock(LimitLedgerLocks.country(country));   // ENG-04: the country cap (one row per country)
         CountryLimit c = countries.findByCountry(country).orElseGet(CountryLimit::new);
         c.setCountry(country);
         c.setOverallLimit(limit);
@@ -75,12 +83,16 @@ public class CountryAndFiService {
     }
 
     @Transactional
-    public DepartmentLimit upsertDepartment(String country, String department, double limit, String currency,
+    public DepartmentLimit upsertDepartment(String rawCountry, String rawDepartment, double limit, String currency,
                                             double cashCollateral, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        String country = requireCountry(rawCountry);
+        String department = CountryKeys.department(rawDepartment);
+        if (department == null) throw ApiException.badRequest("A department code is required");
+        // ENG-04: the country cap covers its departments (the department sum is checked against it)
+        locks.lock(LimitLedgerLocks.country(country));
         countries.findByCountry(country).orElseThrow(() -> ApiException.notFound("No country limit: " + country));
         double sumDept = departments.findByCountryOrderByDepartmentAsc(country).stream()
-                .filter(d -> !d.getDepartment().equalsIgnoreCase(department))
+                .filter(d -> !department.equals(CountryKeys.department(d.getDepartment())))
                 .mapToDouble(DepartmentLimit::getLimit).sum();
         double countryCap = countries.findByCountry(country).get().getOverallLimit();
         if (sumDept + limit > countryCap + 1e-6) {
@@ -89,7 +101,7 @@ public class CountryAndFiService {
         }
         DepartmentLimit d = departments.findByCountryAndDepartment(country, department).orElseGet(DepartmentLimit::new);
         d.setCountry(country);
-        d.setDepartment(department.toUpperCase());
+        d.setDepartment(department);
         d.setLimit(limit);
         d.setCurrency(currency);
         d.setCashCollateral(cashCollateral);
@@ -101,7 +113,8 @@ public class CountryAndFiService {
     }
 
     @Transactional(readOnly = true)
-    public Map<String, Object> countryView(String country) {
+    public Map<String, Object> countryView(String rawCountry) {
+        String country = requireCountry(rawCountry);
         CountryLimit c = countries.findByCountry(country)
                 .orElseThrow(() -> ApiException.notFound("No country limit: " + country));
         List<DepartmentLimit> ds = departments.findByCountryOrderByDepartmentAsc(country);
@@ -125,17 +138,21 @@ public class CountryAndFiService {
     // --------------------------------------------------- FI transaction workflow
 
     @Transactional
-    public FiTransaction submitFi(String cif, String country, String department, String lineId, String facilityType,
+    public FiTransaction submitFi(String cif, String rawCountry, String rawDepartment, String lineId, String facilityType,
                                   double amount, String currency, String productProcessor, String bookingUnit,
                                   String transactionRef, double cashMargin, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        String country = requireCountry(rawCountry);
+        String department = CountryKeys.department(rawDepartment);
+        if (department == null) throw ApiException.badRequest("A department code is required");
+        // ENG-04: the breach flag reads the department's gross OSUC under the country cap
+        locks.lock(LimitLedgerLocks.country(country));
         // The line must belong to the CIF; capture line for base-currency norms.
         LimitNode n = nodes.findByReference(lineId)
                 .orElseThrow(() -> ApiException.notFound("Unknown line: " + lineId));
         if (!cif.equalsIgnoreCase(n.getCif())) {
             throw ApiException.badRequest("Line does not belong to CIF " + cif);
         }
-        DepartmentLimit dept = departments.findByCountryAndDepartment(country, department.toUpperCase()).orElse(null);
+        DepartmentLimit dept = departments.findByCountryAndDepartment(country, department).orElse(null);
         double amtBase = fx.toBase(amount, currency);
         boolean breaches = dept != null && (dept.getGrossOsuc() + amtBase > dept.getLimit() + 1e-6);
 
@@ -143,7 +160,7 @@ public class CountryAndFiService {
         tx.setFid("FID-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase());
         tx.setCif(cif);
         tx.setCountry(country);
-        tx.setDepartment(department.toUpperCase());
+        tx.setDepartment(department);
         tx.setLineId(lineId);
         tx.setFacilityType(facilityType);
         tx.setAmount(amount);
@@ -166,8 +183,11 @@ public class CountryAndFiService {
 
     @Transactional
     public FiTransaction decideFi(Long id, boolean approve, Double approvedRate, String comment, String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        // ENG-04: the FI record (decided once), the utilisation it books and the department cap it rolls, all in one
+        // ordered acquisition before the record is read; the nested utilisation re-takes its subset (re-entrant).
+        locks.lockAll(locks.fiDecisionKeys(id));
         FiTransaction tx = fiTx.findById(id).orElseThrow(() -> ApiException.notFound("No FI tx: " + id));
+        locks.requireCountry(tx.getCountry());
         if (!"PENDING_APPROVAL".equals(tx.getStatus())) {
             throw ApiException.conflict("FI tx already decided");
         }
@@ -193,7 +213,8 @@ public class CountryAndFiService {
                 tx.getProductProcessor() == null ? "FI-WORKFLOW" : tx.getProductProcessor(),
                 tx.isBreachesLimit()), actor);
         // Roll dept gross OSUC if a department limit exists.
-        departments.findByCountryAndDepartment(tx.getCountry(), tx.getDepartment()).ifPresent(d -> {
+        departments.findByCountryAndDepartment(CountryKeys.normalise(tx.getCountry()),
+                CountryKeys.department(tx.getDepartment())).ifPresent(d -> {
             d.setGrossOsuc(d.getGrossOsuc() + tx.getBaseAmount());
             departments.save(d);
         });

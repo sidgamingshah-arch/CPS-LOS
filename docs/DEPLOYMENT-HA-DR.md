@@ -98,6 +98,9 @@ SQLite behaviour):
 * `KeyedLock.lock(namespace, key)` — `pg_advisory_xact_lock`, first statement of the transaction: a second
   transaction on the same key waits until the first commits, then reads what it wrote — the losing request gets the
   same answer it got on SQLite (a replay, a 409 naming the winner), across every instance. Bounded (409 `BUSY`).
+  `KeyedLock.lockAll(keys)` takes several keys in one global order (no deadlock between overlapping sets; the
+  ordering rule is under limit-service's key map below); its namespaces must be `KeyedLock.register`ed, and every
+  namespace in use is listed on `GET /api/schema/database` (`keyedLockNamespaces`).
 * `ClusterLock` — the in-JVM fair lock the platform used (`routeLock`, the sweeps' `synchronized`) PLUS, on
   PostgreSQL, a session advisory lock on a held connection: a second instance waits too; if the holder dies its
   connection drops and the lock goes with it (a lease that expires with its holder). `runIfFree` is the scheduler form.
@@ -114,18 +117,51 @@ answer **409**, never 500 (`GlobalExceptionHandler`, matched on SQLSTATE only, s
 | a CRM write-back once per case and day; a syndication feed once per deal and day | `CrmWriteBackService`, `SyndicationService` | `KeyedLock` + `uq_crm_idem` / `uq_syndfeed_idem` | — |
 | an outbox row is claimed and marked once | decision / origination `LifecycleOutbox` | per-row and per-act `KeyedLock`; the sweep under `ClusterLock` | sweep waits for an outside holder |
 | routes and decides never interleave | `DecisionService.routeLock` | `ClusterLock` `decision.credit-route` (was in-JVM only — safe for one instance, not two) | 10 routes over TWO instances: 10 decisions, no ROUTING_MOVED; a route waits for an outside holder |
-| utilisation never exceeds the line; outstanding = ledger; a transaction ref books once; country limit outstanding; a tree is built once | `UtilisationService`, `LimitService`, `EodService`, `CountryAndFiService` | `KeyedLock` `limit-ledger` on every ledger / tree / EOD / country / FI write — the same serial order as SQLite (per-obligor parallelism is a later optimisation) | 20 parallel 1/10-of-headroom draws: exactly 10 confirmed, outstanding = ledger; 10 replays of one ref: 1 booking |
+| utilisation never exceeds the line; outstanding = ledger; a transaction ref books once; country limit outstanding; a tree is built once; an FI transaction is decided once | `UtilisationService`, `LimitService`, `EodService`, `CountryAndFiService` | `KeyedLock.lockAll` on the PARTITIONS each write reads-then-writes (ENG-04, key map below): its tree(s), obligor, transaction / deal / FI reference and country cap — one ordered acquisition, first statements of the transaction | 20 parallel 1/10-of-headroom draws: exactly 10 confirmed, outstanding = ledger; 10 replays of one ref: 1 booking [5]; different trees run in parallel, the same tree waits, opposite-order two-tree draws + EOD never deadlock, one ref across two trees books once, 4 approvals of one FI tx decide once (`e2e_limit_ledger_partition`) |
 | version lines (`max + 1`) and one ACTIVE version per line | rule packs (draft, import, sign-off, preview ack), master records (submit, approve, reject), credit proposals, CPT, document versions, IM (`imRef`), escrow budget lines, AI CAM narrative versions | `KeyedLock` per line; `idx_im_ref`, `ux_docver_chain_version` | 10 parallel submits: versions 1..10 |
 | one workflow instance, one exposure per deal | `WorkflowEngine.materialiseWith`, `PortfolioService.register` | `KeyedLock` per deal (the unique `application_reference` existed — the lock makes the loser read the winner, 200 not 409) | 10 + 10 parallel: one row each |
 | CAD complete / limit release once per case | `CadService` | `KeyedLock` per case before the in-transaction re-check | — |
 | a reference names one record | `References` (random), artifact / escrow / GCF / execution / perfection / annexure / query refs | random 6-8 characters; the declared uniques made physical (G1 indexes); counterparty / deal references were unique already | — |
-| one limit per country / country × department | `CountryAndFiService` upsert | ledger lock + `idx_country` / `idx_dept` | — |
+| one limit per country / country × department | `CountryAndFiService` upsert | `limit-cap` `COUNTRY/<ISO>` (the key through `CountryKeys.normalise`, as the row) + `idx_country` / `idx_dept` | ' sg ' / 'sg-mas' name the SG cap (`e2e_limit_ledger_partition`) |
 | seeders insert once | config seeders, counterparty backfill | `StartupSerialiser`: the runners of a service run on one instance at a time | two config instances booted at once seed once [9] |
 | one CURRENT external-data record per (counterparty, domain); a provider answer lands once | D3 `ExternalDataHub` (counterparty), `FinancialDataService` (origination) | `KeyedLock` on (counterparty, domain) before the supersede-then-insert, + the ingest key lock | — |
 | a decision-memory entry is upserted by its key | F2 `DecisionMemoryIndexer` | `KeyedLock` per entry key (`idx_dm_entry_key` was unique already: the loser waits instead of a 409) | — |
 | a value-chain lead is proposed once per (source, relation, name) | F4 `OpportunityService` | the duplicate check repeated inside the write transaction under a per-source `KeyedLock` (it ran before the transaction: a race on SQLite too, now closed on both) | — |
 | a conditional sign-off / acceptance | `markAccepted`, `markSignedOff` | already atomic (`UPDATE … WHERE … IS NULL`): safe as is | — |
 | the audit append | `AuditService` | insert-only, identity ids, no chain: safe as is | — |
+
+**limit-service's ledger key map (ENG-04).** The one `limit-ledger:all` key is gone. Every write takes exactly the
+partitions it reads-then-writes, in ONE `KeyedLock.lockAll` call as the first statements of its transaction
+(`LimitLedgerLocks`, the key map in code):
+
+| Namespace | Key | Protects | Taken by |
+|---|---|---|---|
+| `limit-tree` | the tree's ROOT node id (`coalesce(root_id, id)`) | every node of the tree (balances, sanctioned / base amounts, status, expiry, children, revolving provenance) and the tree's ledger rows the EOD reconciles | utilisation (the line's tree), add child, freeze / unfreeze, extend, resync after an amendment, release / freeze / re-resolve by application (EVERY tree of the deal), FI decision (via its utilisation), EOD (EVERY tree) |
+| `limit-obligor` | the CIF, trimmed | the obligor-wide reads a utilisation makes (the single-name check on the obligor's root) and the creation of a tree for the obligor | utilisation, create root, build from deal |
+| `limit-reference` | `TXN/<transactionRef>` · `APP/<applicationRef>` · `FI/<fi id>` | an idempotency check-then-insert: a transaction ref books once (on whichever tree), a deal's tree is built once, an FI transaction is decided once | utilisation with a ref; build from deal; FI decision (its `FI/` key and its FID as `TXN/`) |
+| `limit-cap` | `COUNTRY/<ISO>` | the country cap row and its departments (outstanding, the department sum under the cap, gross OSUC) | country / department upsert, FI submit, FI decision, a utilisation of a line whose root's country has a cap row |
+
+* **Ordering rule.** `lockAll` sorts the keys by the two ints the advisory lock is taken on —
+  `(namespace.hashCode(), String.valueOf(key).hashCode())`, signed — de-duplicates equal pairs and takes them in that
+  order, so two transactions with overlapping sets meet on the lowest shared key and cannot deadlock (a nested call,
+  e.g. the FI decision's utilisation, re-takes a subset it holds: re-entrant, no wait). Several candidate roots (a deal
+  with more than one tree, EOD's whole book) are all locked; equal hashes are one lock, ordered by the key's text. A
+  hash collision only over-serialises. A NEW key taken after a higher one is logged (`KeyedLock`) and, should it
+  deadlock, is PostgreSQL's 40P01 → 409.
+* **Deriving the keys before the lock.** A write names a node / line / deal / FI transaction, not its tree. It reads
+  only the identifying columns first, as scalar projections that load no entity (root id, the root's CIF and country —
+  none of which any write changes once the node exists), locks, THEN reads the entities and re-checks
+  (`requireTree` / `requireObligor` / `requireCountry`): a node that appeared in between is a 409 `LOCK_SET_MOVED`,
+  retried, never an unprotected write. EOD locks every tree it projected and leaves a tree committed after that out of
+  the run (logged; the next run revalues it).
+* **One country key.** `CountryKeys.normalise` (trim, drop a `-<regulator>` suffix, upper-case: `IN-RBI` → `IN`) is
+  used by every country-limit read, write, comparison and the `limit-cap` key; a department code is trimmed and
+  upper-cased the same way.
+* Only a country with a cap ROW is a lock: utilisations of different obligors in an uncapped country do not wait for
+  each other; under one capped country they serialise on the cap (it is one counter). Reads (`/view`, `/validate`, the
+  fungibility / interchangeable roll-up, `/exposure`, the norms evaluation) take no lock.
+* `scripts/e2e_limit_ledger_partition.py` (its own private cluster, config + limit-service only, ~3 min) holds a tree key from an outside psql session and shows the other
+  tree's draw complete while the held one waits; on SQLite every one of these calls is a no-op that issues no query.
 
 The G1 indexes are migrations `V<major>.100` (decision `V99.8.100`) `g1_concurrency_guarantees` on BOTH lines — the
 `.100` slot sorts above every `.99` / `.9x` of the same line, so a later migration of those services takes `.101` or
@@ -227,7 +263,8 @@ Run the drill quarterly; record the time from crash to the first successful writ
 | RATING_PD_MAP coverage scan | risk | once at startup | SAFE: read-only; each instance reports its own scan |
 | PD calibration / DoA matrix health | config | once at startup | SAFE: read-only warnings |
 | seeders and backfills | config, counterparty | at startup | SAFE: `StartupSerialiser` (`<service>.startup`) |
-| EOD batch, escalation sweeps, CRILC, exports | limit, decision, portfolio | on demand (API) | SAFE: idempotent per day under the ledger / export keys |
+| EOD batch | limit | on demand (API) | SAFE: one `lockAll` over EVERY `limit-tree` key (ENG-04) — it waits for in-flight writes on any tree and single-tree writes wait for it; one global order, so it never deadlocks with them; a tree created after its key projection joins the next run |
+| escalation sweeps, CRILC, exports | decision, portfolio | on demand (API) | SAFE: idempotent per day under the export keys |
 
 ## 8. What is NOT HA yet
 
@@ -244,8 +281,12 @@ Run the drill quarterly; record the time from crash to the first successful writ
   S3 store (`helix.dms.store=s3`) or a shared volume. The recorded-provider cassette directory is test-only.
 * **The built-in modules** (FinExtract, AI CAM and its services, Auto-scoring) keep their own SQLite stores
   (SQLAlchemy URLs); each owning service falls back to its labelled built-in path while one is down. Not covered by G1.
-* **Lock granularity**: the limit ledger is one serial lock (SQLite's throughput, not more); ownership transfers and
-  rule-pack / master-record writes are one lock each per service. Correct, and enough for human-rate acts.
+* **Lock granularity**: the limit ledger is partitioned by tree, obligor, reference and country cap (ENG-04, §4):
+  different trees of different obligors run in parallel. What still serialises: every draw on one tree (its root is one
+  balance), every draw of one obligor across its trees (the single-name check reads the obligor's root), every draw
+  under one CAPPED country (one counter row), and the EOD batch against every tree write while it runs (it locks the
+  whole book; run it off-peak). Ownership transfers and rule-pack / master-record writes are one lock each per
+  service. Correct, and enough for human-rate acts.
 * **Fairness across instances**: `ClusterLock` is fair within a JVM; across instances the database grants the waiter
   that polls first (bounded waits keep it live).
 * **The residual human gates** listed at the end of §4.
