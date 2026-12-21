@@ -112,6 +112,8 @@ const TYPES: MasterType[] = [
 
   { key: "EMAIL_TEMPLATE", label: "Email templates", family: "Notifications" },
   { key: "NOTIFICATION_ROUTE", label: "Notification routes", family: "Notifications" },
+  { key: "APPLICANT_CHANNEL_PREFERENCE", label: "Applicant channel preference", family: "Notifications" },
+  { key: "SLA_NOTICE_POLICY", label: "SLA notice policy", family: "Notifications" },
 
   { key: "AI_GOVERNANCE", label: "AI capability switches", family: "AI & Reporting" },
   // LLM_CONFIG carries the provider's encrypted credentials: it is listed so an administrator can

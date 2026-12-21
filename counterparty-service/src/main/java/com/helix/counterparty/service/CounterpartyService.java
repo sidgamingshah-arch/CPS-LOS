@@ -35,6 +35,10 @@ import java.util.stream.Collectors;
 @Service
 public class CounterpartyService {
 
+    /** Theme J: the lifecycle notice outbox (helix-common); absent only in a slice without it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.notify.LifecycleNoticeService lifecycleNotices;
+
     private static final Logger log = LoggerFactory.getLogger(CounterpartyService.class);
 
     /** VALIDATION_PARAMETER domain for statutory identifier formats (PAN/GSTIN/LEI/CIN). */
@@ -219,6 +223,23 @@ public class CounterpartyService {
         Counterparty saved = repository.save(cp);
         audit.human(actor, "COUNTERPARTY_CLOSED", "Counterparty", cp.getReference(),
                 "Relationship closed: " + reason, Map.of("reason", reason));
+        // Theme J: the CLOSED notice, recorded in this transaction; delivered after the commit, never blocking it.
+        if (lifecycleNotices != null) {
+            Map<String, Object> v = new java.util.LinkedHashMap<>();
+            v.put("counterpartyRef", saved.getReference());
+            v.put("counterpartyName", saved.getLegalName() == null ? "Not stated" : saved.getLegalName());
+            v.put("closedBy", actor == null ? "Not stated" : actor);
+            v.put("reason", reason);
+            java.util.List<String> people = new java.util.ArrayList<>();
+            if (saved.getRmId() != null && !saved.getRmId().isBlank()) people.add(saved.getRmId().strip());
+            if (actor != null && !actor.isBlank() && people.stream().noneMatch(actor.strip()::equalsIgnoreCase)) {
+                people.add(actor.strip());
+            }
+            lifecycleNotices.record(new com.helix.common.notify.LifecycleNoticeService.Notice("LIFECYCLE_CLOSED",
+                    "Counterparty", saved.getReference(), "closed:" + saved.getReference() + ":" + saved.getId()
+                            + ":" + java.time.Instant.now().toEpochMilli(), null, saved.getReference(), people, v,
+                    "system.counterparty-service"));
+        }
         return saved;
     }
 

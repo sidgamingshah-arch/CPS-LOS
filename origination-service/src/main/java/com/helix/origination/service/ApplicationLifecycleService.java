@@ -63,6 +63,24 @@ import java.util.TreeSet;
 @Service
 public class ApplicationLifecycleService {
 
+    /** Theme J: the lifecycle notice outbox (helix-common); absent only in a slice without it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.notify.LifecycleNoticeService lifecycleNotices;
+
+    /** Records the WITHDRAWN notice in the withdrawal's own transaction (no HTTP call; delivered after commit). */
+    private void recordWithdrawnNotice(LoanApplication app, String actor) {
+        if (lifecycleNotices == null || app == null) return;
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("reference", app.getReference());
+        v.put("counterpartyName", app.getCounterpartyName() == null ? "Not stated" : app.getCounterpartyName());
+        v.put("withdrawnBy", actor == null ? "Not stated" : actor);
+        v.put("reason", "not recorded on the status change");
+        lifecycleNotices.record(new com.helix.common.notify.LifecycleNoticeService.Notice("LIFECYCLE_WITHDRAWN",
+                "Application", app.getReference(), "withdrawn:" + app.getReference(), app.getJurisdiction(),
+                app.getCounterpartyRef(), actor == null ? java.util.List.of() : java.util.List.of(actor), v,
+                "system.origination-service"));
+    }
+
     private static final Logger log = LoggerFactory.getLogger(ApplicationLifecycleService.class);
 
     /** This service's own principal, for the post-commit WITHDRAWN calls. */
@@ -890,7 +908,11 @@ public class ApplicationLifecycleService {
             } else {
                 audit.human(actor, "APPLICATION_STATUS_CHANGED", "Application", app.getReference(), summary, d);
             }
-            if (outboxIds != null) outboxIds.addAll(outbox.enqueueWithdrawn(app.getReference()));
+            if (outboxIds != null) {
+                outboxIds.addAll(outbox.enqueueWithdrawn(app.getReference()));
+                // Theme J: the WITHDRAWN notice, beside the withdrawal's outbox rows in this transaction.
+                recordWithdrawnNotice(out, actor);
+            }
             return out;
         });
         if (saved == null) {

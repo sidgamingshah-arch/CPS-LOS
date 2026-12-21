@@ -107,6 +107,24 @@ public class LifecycleOutbox {
         this.keyedLock = keyedLock;
     }
 
+    /** Theme J: the act's lifecycle notices, recorded beside its outbox rows in the same transaction. */
+    private LifecycleNotices notices;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setNotices(LifecycleNotices notices) {
+        this.notices = notices;
+    }
+
+    /** Records the act's notice; a failure to BUILD it is logged, never the act's failure (the write joins the act). */
+    private void notice(Runnable r) {
+        if (notices == null) return;
+        try {
+            r.run();
+        } catch (IllegalStateException | IllegalArgumentException | NullPointerException e) {
+            log.warn("lifecycle notice could not be built ({}) — the act stands, no notice is owed", e.getMessage());
+        }
+    }
+
     private com.helix.common.db.ClusterLock.Held sweepMutex() {
         try {
             com.helix.common.db.ClusterLock.Held h = clusterLock.acquire("decision.lifecycle-outbox.sweep",
@@ -173,12 +191,14 @@ public class LifecycleOutbox {
     public void enqueueRouted(com.helix.decision.entity.CreditDecision d) {
         if (d == null || d.getId() == null || !"PENDING_APPROVAL".equals(d.getStatus())) return;
         enqueue(d.getApplicationReference(), "ROUTED", d.getId(), "CREDIT_DECISION_ROUTED", "decision:" + d.getId());
+        notice(() -> notices.routed(d));
     }
 
     /** A decide committed DECIDED: DECIDED to origination, CREDIT_DECISION_DECIDED to workflow. */
     public void enqueueDecided(com.helix.decision.entity.CreditDecision d) {
         if (d == null || d.getId() == null || !"DECIDED".equals(d.getStatus())) return;
         enqueue(d.getApplicationReference(), "DECIDED", d.getId(), "CREDIT_DECISION_DECIDED", "decision:" + d.getId());
+        notice(() -> notices.decided(d));
     }
 
     /** A CAD completion / limit release committed: workflow evidence only (the status graph has no CAD state). */

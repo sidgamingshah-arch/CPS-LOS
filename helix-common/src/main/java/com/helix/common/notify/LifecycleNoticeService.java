@@ -71,6 +71,7 @@ public class LifecycleNoticeService {
     private final TransactionTemplate tx;
     private final ObjectProvider<NoticeMasterReader> masters;
     private final ObjectProvider<LifecycleNoticeEnricher> enrichers;
+    private final ObjectProvider<NotificationTemplateResolver> resolver;
     private final boolean enabled;
     private final boolean immediate;
     private final int maxAttempts;
@@ -88,6 +89,7 @@ public class LifecycleNoticeService {
                                   AuditService audit, PlatformTransactionManager txm,
                                   ObjectProvider<NoticeMasterReader> masters,
                                   ObjectProvider<LifecycleNoticeEnricher> enrichers,
+                                  ObjectProvider<NotificationTemplateResolver> resolver,
                                   @Value("${helix.notify.lifecycle.enabled:true}") boolean enabled,
                                   @Value("${helix.notify.lifecycle.immediate:true}") boolean immediate,
                                   @Value("${helix.notify.lifecycle.max-attempts:12}") int maxAttempts,
@@ -101,6 +103,7 @@ public class LifecycleNoticeService {
         this.tx = new TransactionTemplate(txm);
         this.masters = masters;
         this.enrichers = enrichers;
+        this.resolver = resolver;
         this.enabled = enabled;
         this.immediate = immediate;
         this.maxAttempts = Math.max(1, maxAttempts);
@@ -258,7 +261,7 @@ public class LifecycleNoticeService {
     }
 
     /** What one delivery will enqueue: the internal notice, then one per applicant channel. */
-    private record Plan(Map<String, Object> vars, List<String> recipients, String counterpartyRef,
+    private record Plan(Map<String, Object> vars, List<String> roles, List<String> recipients, String counterpartyRef,
                         List<String[]> applicantLegs, String applicantOutcome) {
     }
 
@@ -337,7 +340,14 @@ public class LifecycleNoticeService {
             }
         }
         if (cpRef != null) vars.putIfAbsent("counterpartyRef", cpRef);
-        return new Plan(vars, List.copyOf(recipients), cpRef, legs, applicantOutcome);
+        // Roles: the route's (NOTIFICATION_ROUTE) plus any role the act itself addresses (e.g. the routed authority).
+        LinkedHashSet<String> roles = new LinkedHashSet<>();
+        NotificationTemplateResolver r = resolver.getIfAvailable();
+        if (r != null) roles.addAll(r.recipientRoles(n.getEventType(), n.getJurisdiction()));
+        if (vars.get("addressedRoles") instanceof List<?> extra) {
+            for (Object o : extra) if (o != null && !String.valueOf(o).isBlank()) roles.add(String.valueOf(o).strip());
+        }
+        return new Plan(vars, List.copyOf(roles), List.copyOf(recipients), cpRef, legs, applicantOutcome);
     }
 
     private LifecycleNotice enqueue(Long id, Plan plan) {
@@ -352,8 +362,8 @@ public class LifecycleNoticeService {
         List<String> ids = new ArrayList<>();
         Notification internal = notifications.enqueue(new NotificationService.Enqueue(cur.getEventType(),
                 cur.getEventType(), cur.getSubjectType(), cur.getSubjectRef(), cur.getDedupeKey(),
-                cur.getJurisdiction(), plan.vars(), null, plan.recipients().isEmpty() ? null : plan.recipients()),
-                SENDER);
+                cur.getJurisdiction(), plan.vars(), plan.roles().isEmpty() ? null : plan.roles(),
+                plan.recipients().isEmpty() ? null : plan.recipients()), SENDER);
         if (internal != null && internal.getId() != null) ids.add(String.valueOf(internal.getId()));
         for (String[] leg : plan.applicantLegs()) {
             Map<String, Object> v = new LinkedHashMap<>(plan.vars());

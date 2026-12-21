@@ -9,6 +9,7 @@ import com.helix.workflow.service.WorkflowEngine;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -219,11 +220,38 @@ public class WorkflowController {
         return engine.slaBreaches();
     }
 
+    /**
+     * The SLA sweep: flags overdue stages ({@code flagged}, as before) and sends the SLA notices the open clocks owe
+     * ({@code notices}: about-to-breach, breach, escalating reminders — each once per clock and state). TEST / OPS:
+     * {@code asOf} (an ISO instant, with {@code subjectRef}) evaluates only the notice pass at that instant for that
+     * one subject and flags nothing; it exists only where {@code helix.notify.test-enqueue-enabled=true}.
+     */
     @PostMapping("/sla-sweep")
-    public Map<String, Object> sweep() {
-        int n = engine.slaSweepNow();
-        return Map.of("flagged", n);
+    public Map<String, Object> sweep(@RequestParam(required = false) String asOf,
+                                     @RequestParam(required = false) String subjectRef) {
+        if (asOf == null || asOf.isBlank()) {
+            return engine.slaSweepWithNotices(null, null);
+        }
+        if (!slaAsOfEnabled) {
+            throw com.helix.common.web.ApiException.badRequest("asOf is a test / ops evaluation, available only with"
+                    + " helix.notify.test-enqueue-enabled=true");
+        }
+        if (subjectRef == null || subjectRef.isBlank()) {
+            throw com.helix.common.web.ApiException.badRequest("asOf needs subjectRef: a what-if is evaluated for one"
+                    + " subject, never the whole book");
+        }
+        java.time.Instant at;
+        try {
+            at = java.time.Instant.parse(asOf.strip());
+        } catch (java.time.format.DateTimeParseException e) {
+            throw com.helix.common.web.ApiException.badRequest("asOf must be an ISO-8601 instant, e.g."
+                    + " 2026-12-21T10:00:00Z");
+        }
+        return engine.slaSweepWithNotices(at, subjectRef.strip());
     }
+
+    @org.springframework.beans.factory.annotation.Value("${helix.notify.test-enqueue-enabled:false}")
+    private boolean slaAsOfEnabled;
 
     /**
      * Test/ops hook for the generalized auto-movement sweep (config-driven auto-advance /

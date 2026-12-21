@@ -867,7 +867,9 @@ function DueCell({ t, nowMs }: { t: WorkItemRow; nowMs: number }) {
       {t.slaBreached
         ? <StatusChip status="OVERDUE" label="SLA BREACHED" title="The server's SLA flag (slaBreached)" />
         // tone: a due date passed in the browser's clock is a check, not a server status — warn (contract §8.6)
-        : past && <StatusChip label="PAST DUE · CHECKED IN BROWSER" tone="warn" title="dueAt is before now in this browser's clock; the server has not flagged an SLA breach" />}
+        : past ? <StatusChip label="PAST DUE · CHECKED IN BROWSER" tone="warn" title="dueAt is before now in this browser's clock; the server has not flagged an SLA breach" />
+        // Theme J: the server's derived state — past the governed about-to-breach share of the task's SLA hours
+        : t.slaState === "ABOUT_TO_BREACH" && <StatusChip status="ABOUT_TO_BREACH" title="Past the governed share of this task's SLA hours (SLA notice policy); the SLA sweep notifies the assignee" />}
     </span>
   );
 }

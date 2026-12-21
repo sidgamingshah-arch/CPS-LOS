@@ -116,4 +116,18 @@ public class WorkItem {
 
     @UpdateTimestamp
     private Instant updatedAt;
+
+    /**
+     * Theme J: the SLA clock's derived state for an open task — ON_TRACK, ABOUT_TO_BREACH (past the governed share of
+     * slaHours, SLA_NOTICE_POLICY) or BREACHED (past dueAt); null for a closed task or one with no SLA. Computed on
+     * read, never stored; nothing reads it back into the task.
+     */
+    @jakarta.persistence.Transient
+    @com.fasterxml.jackson.annotation.JsonProperty("slaState")
+    public String getSlaState() {
+        if (!"OPEN".equals(status) && !"ASSIGNED".equals(status)) return null;
+        String st = com.helix.workflow.service.SlaNoticeService.state(dueAt, slaHours, Instant.now(),
+                com.helix.workflow.service.SlaNoticeService.currentShare());
+        return com.helix.workflow.service.SlaNoticeService.NO_SLA.equals(st) ? null : st;
+    }
 }
