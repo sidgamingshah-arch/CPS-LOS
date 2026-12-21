@@ -136,7 +136,7 @@ export default function Branding() {
         <Button busy={busy} disabled={!productName.trim() || checks.some((c) => !c.ok) || badFormat.length > 0} onClick={submit}>
           Send for approval
         </Button>
-        <p><NavLink to="masters">Open the Master Data approval queue</NavLink></p>
+        <p><NavLink to="masters" kind="button">Open the Master Data approval queue</NavLink></p>
       </Card>
     </div>
   );
