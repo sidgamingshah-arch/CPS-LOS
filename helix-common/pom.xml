@@ -84,5 +84,26 @@
             <artifactId>pdfbox</artifactId>
             <version>3.0.3</version>
         </dependency>
+
+        <!-- Theme L (API platform): every service publishes its OpenAPI document at /v3/api-docs (springdoc's
+             api-docs starter only — no Swagger UI, no web jar, nothing fetched at run time). Under a secured
+             profile the document needs a credential like any other read (HelixSecurityConfig opens only the
+             health / info probes). -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-api</artifactId>
+            <version>${springdoc.version}</version>
+        </dependency>
+        <!-- Theme L (observability): the Prometheus registry, a PULL-only registry (nothing is pushed anywhere).
+             Its scrape is served only by helix-common's internal MetricsScrapeListener, on a separate, loopback-bound,
+             opt-in port — never on the service port and never routed by the gateway (docs/API-PLATFORM.md). -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
     </dependencies>
 </project>
