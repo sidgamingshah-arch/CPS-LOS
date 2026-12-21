@@ -3,4 +3,8 @@
 export function go() {
   nav("deals", "all"); // @fire
   ctx.nav("limits", "status:OPEN"); // @fire
+  nav("deals", `all:${x}`); // @fire
+  nav("deals", `status:${x}`); // @fire
+  nav("deals", "status:" + x); // @fire
+  nav("deals", ("all") as string); // @fire
 }

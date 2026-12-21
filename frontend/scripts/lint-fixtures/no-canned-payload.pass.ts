@@ -7,3 +7,4 @@ export const c = { note: "Waived: collateral topped up" };
 export const d = { name: "drawAmount", label: "Amount", required: true };
 export const e = { lienMarked: ticked };
 export const f = { name: "comment", initial: "" };
+export const fields = [{ name: "amount", label: "Amount" }, { name: "note", initial: "" }];
