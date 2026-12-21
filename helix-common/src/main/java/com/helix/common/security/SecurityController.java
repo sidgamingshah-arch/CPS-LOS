@@ -34,6 +34,9 @@ import java.util.TreeSet;
 public class SecurityController {
 
     private final HelixSecurityProperties props;
+    /** Theme N: config-service's active BRANDING for the sign-in screen (absent on every other service). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private BrandingSource branding;
 
     public SecurityController(HelixSecurityProperties props) {
         this.props = props;
@@ -55,6 +58,14 @@ public class SecurityController {
             oidc.put("scopes", spa.getScopes());
             oidc.put("redirectUri", spa.getRedirectUri());
             out.put("oidcClient", oidc);
+        }
+        if (branding != null) {
+            try {
+                Map<String, Object> b = branding.activeBranding();
+                if (b != null && !b.isEmpty()) out.put("branding", b);
+            } catch (RuntimeException e) {
+                // the sign-in screen must load whatever the branding read does: the shipped look is shown instead
+            }
         }
         return out;
     }

@@ -46,6 +46,8 @@ public class MasterController {
     private final com.helix.config.service.RatingSystemMasterValidator ratingSystems;
     private final com.helix.config.service.AiMeasurementMasterValidator aiMeasurement;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.BrandingValidator branding;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.DocumentValidityRuleValidator validityRules;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.OpportunityScoringValidator opportunityScoring;
@@ -113,6 +115,9 @@ public class MasterController {
         // RETENTION_RULE (never acting before its own legal obligation ends), LEGAL_HOLD, PII_MASKING_POLICY and the
         // TRANSLATION_GLOSSARY language pairs.
         if (dataProtection != null) dataProtection.validate(masterType, recordKey, payload);
+        // Theme N: BRANDING (one DEFAULT record: product name, a stored PNG / JPEG logo, Studio palette tokens with WCAG AA
+        // text contrast; the provenance lanes and any remote reference refused).
+        if (branding != null) branding.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

@@ -81,8 +81,8 @@ public class ApiUsageController {
         }
     }
 
-    /** The usage of one registry, grouped per method + URI template. Package-visible for the gateway-free tests. */
-    static Map<String, Object> snapshot(MeterRegistry registry, String service) {
+    /** The usage of one registry, grouped per method + URI template (decision-service reads its own in process). */
+    public static Map<String, Object> snapshot(MeterRegistry registry, String service) {
         Map<String, Agg> by = new TreeMap<>();
         for (Timer t : registry.find("http.server.requests").timers()) {
             String uri = tag(t, "uri");
