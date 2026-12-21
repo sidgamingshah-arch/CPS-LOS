@@ -13,6 +13,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
+import com.helix.auth.SessionToken;
 import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
@@ -94,14 +95,23 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
             java.util.regex.Pattern.compile("/[A-Za-z0-9-]+/actuator/(?:health|info)");
 
     private final String secret;
+    private final String issuer;
+    private final String audience;
+    private final RevocationCache revocations;
     private final boolean enforced;
     private final boolean resourceServerMode;
 
     public AuthGlobalFilter(@Value("${helix.auth.secret:helix-dev-secret-change-me}") String secret,
                             @Value("${helix.auth.mode:PERMISSIVE}") String mode,
                             @Value("${helix.security.mode:none}") String securityMode,
-                            @Value("${helix.auth.allow-dev-secret:false}") boolean allowDevSecret) {
+                            @Value("${helix.auth.allow-dev-secret:false}") boolean allowDevSecret,
+                            @Value("${helix.auth.issuer:" + SessionToken.DEFAULT_ISSUER + "}") String issuer,
+                            @Value("${helix.auth.audience:" + SessionToken.DEFAULT_AUDIENCE + "}") String audience,
+                            RevocationCache revocations) {
         this.secret = secret;
+        this.issuer = issuer;
+        this.audience = audience;
+        this.revocations = revocations;
         this.enforced = "ENFORCED".equalsIgnoreCase(mode);
         // In oidc/ldap the downstream services are OAuth2 resource servers that validate the
         // JWT themselves. The gateway must NOT HMAC-verify (a different token format) — it
@@ -140,6 +150,14 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest req = exchange.getRequest();
+        // Review SEC-07: config-service's signed-out list is the gateway's own SERVICE-only dependency. The route
+        // block matches the literal path only; a doubled slash (/config/api//auth/revocations) or a ;param
+        // reaches the same endpoint once config-service normalises it, so the decision is made here on the
+        // normalised form, in every posture, before anything else.
+        if (isRevocationListPath(req.getURI().getPath())) {
+            return respond(exchange, HttpStatus.FORBIDDEN, "Forbidden",
+                    "The signed-out sessions list is the gateway's own dependency; no client reaches it");
+        }
         if (resourceServerMode) {
             // Forward the token (if any) untouched and ALWAYS strip a client X-Actor: the resource
             // server sets it from the validated claims, and with no token it refuses protected paths
@@ -171,19 +189,20 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
 
         if (authz != null && authz.startsWith("Bearer ")) {
             String token = authz.substring("Bearer ".length()).trim();
-            Optional<GatewayAuthToken.Claims> claims = GatewayAuthToken.verify(secret, token);
+            Optional<SessionToken.Claims> claims = SessionToken.verify(secret, token, issuer, audience);
             if (claims.isEmpty()) {
                 return reject(exchange, "Invalid or expired token");
             }
-            String subject = claims.get().subject();
-            // Inject the verified actor; strip any client-supplied X-Actor first.
-            ServerWebExchange mutated = exchange.mutate()
-                    .request(r -> r.headers(h -> {
-                        h.remove("X-Actor");
-                        h.set("X-Actor", subject);
-                    }))
-                    .build();
-            return chain.filter(mutated);
+            // Review SEC-07: a signed-out token is refused. Under ENFORCED a stale revocation list fails closed
+            // (one immediate refresh is tried first); PERMISSIVE applies whatever list it holds.
+            if (enforced && revocations.isStale()) {
+                return revocations.refreshNow().flatMap(ok -> revocations.isStale()
+                        ? respond(exchange, HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable",
+                                "REVOCATION_LIST_STALE: the gateway cannot read the signed-out sessions from"
+                                        + " config-service, so no bearer is accepted until it can")
+                        : forward(exchange, chain, claims.get()));
+            }
+            return forward(exchange, chain, claims.get());
         }
 
         // No bearer token: refused under ENFORCED whatever the method; PERMISSIVE keeps the demo contract.
@@ -191,6 +210,22 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
             return reject(exchange, "Authentication required: present a bearer token");
         }
         return chain.filter(exchange);
+    }
+
+    /** A verified bearer: refused when signed out, else forwarded with the subject injected as X-Actor. */
+    private Mono<Void> forward(ServerWebExchange exchange, GatewayFilterChain chain, SessionToken.Claims claims) {
+        if (revocations.isRevoked(claims.tokenId())) {
+            return reject(exchange, "Token revoked: the session was signed out");
+        }
+        String subject = claims.subject();
+        // Inject the verified actor; strip any client-supplied X-Actor first.
+        ServerWebExchange mutated = exchange.mutate()
+                .request(r -> r.headers(h -> {
+                    h.remove("X-Actor");
+                    h.set("X-Actor", subject);
+                }))
+                .build();
+        return chain.filter(mutated);
     }
 
     /**
@@ -229,6 +264,21 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         if (rawPath.equals(LOGIN_PATH) || rawPath.equals(MODE_PATH)) return true;
         return (HttpMethod.GET.equals(method) || HttpMethod.HEAD.equals(method))
                 && (rawPath.equals(SECURITY_MODE_PATH) || OPEN_PROBE_PATH.matcher(rawPath).matches());
+    }
+
+    /** The revocation list's path, after decoding, dropping ;params and empty / {@code .} segments, case-insensitively. */
+    static boolean isRevocationListPath(String decodedPath) {
+        if (decodedPath == null) return false;
+        StringBuilder norm = new StringBuilder();
+        for (String seg : decodedPath.split("/")) {
+            int semi = seg.indexOf(';');
+            String s = (semi >= 0 ? seg.substring(0, semi) : seg).trim();
+            if (s.isEmpty() || s.equals(".")) continue;
+            norm.append('/').append(s.toLowerCase(java.util.Locale.ROOT));
+        }
+        String n = norm.toString();
+        return n.equals("/config/api/auth/revocations") || n.startsWith("/config/api/auth/revocations/")
+                || n.contains("/api/auth/revocations") && n.startsWith("/config/");
     }
 
     /** True when any segment of the (decoded) path is {@code .} or {@code ..}, ignoring {@code ;} parameters. */

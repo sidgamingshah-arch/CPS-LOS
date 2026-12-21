@@ -22,6 +22,7 @@
     </properties>
 
     <modules>
+        <module>helix-auth</module>
         <module>helix-common</module>
         <module>config-service</module>
         <module>counterparty-service</module>
@@ -55,6 +56,11 @@
                 <groupId>org.xerial</groupId>
                 <artifactId>sqlite-jdbc</artifactId>
                 <version>${sqlite-jdbc.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.helix</groupId>
+                <artifactId>helix-auth</artifactId>
+                <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.helix</groupId>

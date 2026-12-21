@@ -52,6 +52,7 @@ public class GatewayAuthController {
     private final long probeTtlSeconds;
     private final WebClient probeClient;
     private volatile Probe lastProbe;
+    private final RevocationCache revocations;
 
     public GatewayAuthController(@Value("${helix.auth.mode:PERMISSIVE}") String mode,
                                  @Value("${helix.security.mode:none}") String securityMode,
@@ -60,7 +61,9 @@ public class GatewayAuthController {
                                  @Value("${helix.security.jwt-secret:}") String jwtSecret,
                                  @Value("${helix.security.ldap.url:}") String ldapUrl,
                                  @Value("${CONFIG_SERVICE_URL:http://localhost:8081}") String configServiceUrl,
-                                 @Value("${helix.auth.idp-probe-ttl-seconds:30}") long probeTtlSeconds) {
+                                 @Value("${helix.auth.idp-probe-ttl-seconds:30}") long probeTtlSeconds,
+                                 RevocationCache revocations) {
+        this.revocations = revocations;
         this.mode = mode == null ? "PERMISSIVE" : mode.toUpperCase();
         this.securityMode = securityMode == null ? "none" : securityMode.toLowerCase();
         String kind = null;
@@ -116,6 +119,9 @@ public class GatewayAuthController {
         out.put("enforced", "ENFORCED".equals(mode));
         out.put("securityMode", securityMode);
         out.put("identityProvider", idp);
+        // Review SEC-07: the signed-out sessions list this gateway depends on (config-service), and its state.
+        // Under ENFORCED a STALE / NEVER_LOADED list refuses every bearer request (503) until it is read again.
+        out.put("revocations", revocations.view());
         return out;
     }
 

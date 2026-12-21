@@ -28,6 +28,14 @@ spring:
           default-filters:
             - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials
           routes:
+            # Review SEC-07: config-service's signed-out list is the gateway's own SERVICE-only dependency
+            # (RevocationCache / POST /auth/logout call it directly). No client reaches it through here.
+            - id: config-auth-revocations-blocked
+              uri: no://op
+              predicates:
+                - Path=/config/api/auth/revocations,/config/api/auth/revocations/**
+              filters:
+                - SetStatus=403
             - id: config-service
               uri: ${CONFIG_SERVICE_URL:http://localhost:8081}
               predicates:
