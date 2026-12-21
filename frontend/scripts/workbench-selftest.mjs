@@ -258,9 +258,9 @@ t("no palette label shows a raw key", P.every((e) => !/^wb-|^[a-z]+$/.test(e.lab
 
 /* ================================================================== 8. the last-used store; dependency-free */
 console.log("== 8. the last-used store ==");
-const hadLs = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+const hadLs = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
 const store = new Map();
-Object.defineProperty(globalThis, "localStorage", {
+Object.defineProperty(globalThis, "sessionStorage", {
   configurable: true, writable: true,
   value: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
 });
@@ -276,14 +276,15 @@ store.set(W.LAST_TAB_KEY, JSON.stringify({ "wb-risk": "pricinglab", "wb-nope": "
 t("junk in the store (an unknown workbench, a non-string) is dropped", eq(W.loadLastTabs(), { "wb-risk": "pricinglab" }));
 store.set(W.LAST_TAB_KEY, "{not json");
 t("an unreadable store reads as empty, never throws", eq(W.loadLastTabs(), {}) && W.lastTab("wb-risk") === undefined);
-Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("blocked"); } });
+Object.defineProperty(globalThis, "sessionStorage", { configurable: true, get() { throw new Error("blocked"); } });
 let threw = false;
 try { W.rememberTab("risklab"); W.loadLastTabs(); } catch { threw = true; }
 t("a blocked store never throws (best-effort)", !threw && eq(W.loadLastTabs(), {}));
-if (hadLs) Object.defineProperty(globalThis, "localStorage", hadLs); else delete globalThis.localStorage;
-const appSrc = fs.readFileSync(path.join(SRC, "App.tsx"), "utf8");
-t("the last-used store is a session key (wiped at logout with the working set)",
-  W.LAST_TAB_KEY === "helix.wb.lastTab" && /const SESSION_KEYS = \[[^\]]*\bLAST_TAB_KEY\b[^\]]*\]/.test(appSrc));
+if (hadLs) Object.defineProperty(globalThis, "sessionStorage", hadLs); else delete globalThis.sessionStorage;
+const sessSrc = fs.readFileSync(path.join(SRC, "session.ts"), "utf8");
+t("the last-used store is a per-tab session key (sessionStorage; wiped at this tab's logout with the working set)",
+  W.LAST_TAB_KEY === "helix.wb.lastTab" && /LAST_TAB_KEY = "helix\.wb\.lastTab"/.test(sessSrc)
+  && /SESSION_KEYS[^=]*= \[[^\]]*\bLAST_TAB_KEY\b[^\]]*\]/.test(sessSrc) && !/localStorage/.test(W.loadLastTabs.toString() + W.rememberTab.toString()));
 const wbSrc = fs.readFileSync(path.join(SRC, "workbenches.ts"), "utf8");
 t("workbenches.ts has no import statement (dependency-free: the selftest and the lint load it directly)",
   !/^\s*import\s/m.test(wbSrc) && !/\brequire\(/.test(wbSrc));

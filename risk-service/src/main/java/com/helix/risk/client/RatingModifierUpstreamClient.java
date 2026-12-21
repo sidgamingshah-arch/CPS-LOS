@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
@@ -34,7 +35,7 @@ public class RatingModifierUpstreamClient {
     private final RestClient origination;
 
     public RatingModifierUpstreamClient(@Value("${helix.origination-service.base-url}") String baseUrl) {
-        this.origination = RestClient.builder().baseUrl(baseUrl).build();
+        this.origination = HelixRestClients.build("risk.origination", baseUrl);
     }
 
     /** One party to the deal, as captured by origination-service. */

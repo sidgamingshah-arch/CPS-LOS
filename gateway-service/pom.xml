@@ -15,6 +15,12 @@
     <description>API gateway — single entry point routing to all Helix services</description>
 
     <dependencies>
+        <!-- Review SEC-07 + ENG-05: the ONE session-token codec config-service mints with (no runtime dependency,
+             so the reactive gateway takes none of the servlet stack with it). -->
+        <dependency>
+            <groupId>com.helix</groupId>
+            <artifactId>helix-auth</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.cloud</groupId>
             <artifactId>spring-cloud-starter-gateway-server-webflux</artifactId>

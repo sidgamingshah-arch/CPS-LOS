@@ -1,5 +1,6 @@
 package com.helix.common.notify;
 
+import com.helix.common.http.HelixRestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -37,7 +38,7 @@ public class NotificationTemplateResolver {
 
     public NotificationTemplateResolver(@Value("${helix.config-service.base-url}") String baseUrl,
                                         @Value("${helix.notify.cache-ttl-seconds:10}") long ttlSeconds) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("common.notification-template-resolver", baseUrl);
         this.ttlSeconds = ttlSeconds;
     }
 

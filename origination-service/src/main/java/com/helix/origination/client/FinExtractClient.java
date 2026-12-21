@@ -1,5 +1,6 @@
 package com.helix.origination.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.ApiException;
@@ -10,13 +11,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
-import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.Map;
 
@@ -48,14 +47,13 @@ public class FinExtractClient {
                             ObjectMapper json) {
         // Explicit timeouts: an upload is read and integrity-checked synchronously by the module, so
         // the read timeout is generous; the connect timeout is short so a stopped module fails fast.
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder()
-                        // HTTP/1.1, not the JDK default: the JDK client offers an h2c upgrade on a plain
-                        // http POST, which the module's server (uvicorn) answers "Invalid HTTP request".
-                        .version(HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(Duration.ofSeconds(3)).build());
-        factory.setReadTimeout(Duration.ofSeconds(60));
-        this.http = RestClient.builder().requestFactory(factory).baseUrl(baseUrl).build();
+        // ENG-03: HttpURLConnection (HTTP/1.1 only: never the h2c upgrade the module's uvicorn refuses), so the read timeout bounds the statement bytes as well; no
+        // redirect and no proxy, as on the JDK client it replaces.
+        this.http = HelixRestClients.named("origination.finextract")
+                .urlConnection().noRedirects().noProxy()
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(60))
+                .why("FinExtract reads, integrity-checks and extracts the uploaded statement synchronously")
+                .build(baseUrl);
         this.json = json;
         this.baseUrl = baseUrl;
     }

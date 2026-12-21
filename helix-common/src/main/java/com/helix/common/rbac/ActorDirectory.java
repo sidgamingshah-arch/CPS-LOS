@@ -1,5 +1,6 @@
 package com.helix.common.rbac;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.security.AuthContext;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
@@ -7,11 +8,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -100,10 +99,10 @@ public class ActorDirectory {
         // Bounded: a TTL refresh can happen while a caller's transaction holds the single SQLite connection
         // (workflow engine / task paths), so a hung config-service must become a bounded failure — the
         // fail-closed posture then refuses — never an indefinitely held connection.
-        SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
-        f.setConnectTimeout(Duration.ofMillis(connectMs));
-        f.setReadTimeout(Duration.ofMillis(readMs));
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(f).build();
+        this.client = HelixRestClients.named("common.actor-directory").urlConnection()
+                .legacyConnectMs("helix.rbac.connect-timeout-ms", connectMs)
+                .legacyReadMs("helix.rbac.read-timeout-ms", readMs)
+                .build(baseUrl);
         this.ttlSeconds = ttlSeconds;
         this.postureTtlSeconds = postureTtlSeconds;
         this.failClosedDefault = failClosedDefault;

@@ -1,5 +1,6 @@
 package com.helix.copilot.client;
 
+import com.helix.common.http.HelixRestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -26,7 +27,7 @@ public class BookCurrencyReads {
     private final RestClient portfolio;
 
     public BookCurrencyReads(@Value("${helix.portfolio-service.base-url}") String portfolioUrl) {
-        this.portfolio = RestClient.builder().baseUrl(portfolioUrl).build();
+        this.portfolio = HelixRestClients.build("copilot.portfolio", portfolioUrl);
     }
 
     /** Every booked exposure (with its {@code currency} and computed {@code stage}), or null when unreadable. */

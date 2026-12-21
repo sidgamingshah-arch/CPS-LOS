@@ -11,6 +11,12 @@ spring:
       # prefix is deprecated). Starter: spring-cloud-starter-gateway-server-webflux.
       server:
         webflux:
+          # Review ENG-03: every proxied call is bounded. connect-timeout (ms) and response-timeout apply to
+          # every route; a route known to be long carries its own `metadata` response-timeout (ms) below, and
+          # the inventory (docs/HTTP-CLIENT-INVENTORY.md) states why. Before ENG-03 there was no bound at all.
+          httpclient:
+            connect-timeout: ${HELIX_GATEWAY_CONNECT_TIMEOUT_MS:5000}
+            response-timeout: ${HELIX_GATEWAY_RESPONSE_TIMEOUT:120s}
           globalcors:
             cors-configurations:
               '[/**]':
@@ -28,36 +34,99 @@ spring:
           default-filters:
             - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials
           routes:
+            # Review SEC-07: config-service's signed-out list is the gateway's own SERVICE-only dependency
+            # (RevocationCache / POST /auth/logout call it directly). No client reaches it through here.
+            - id: config-auth-revocations-blocked
+              uri: no://op
+              predicates:
+                - Path=/config/api/auth/revocations,/config/api/auth/revocations/**
+              filters:
+                - SetStatus=403
             - id: config-service
               uri: ${CONFIG_SERVICE_URL:http://localhost:8081}
               predicates:
                 - Path=/config/**
               filters:
                 - StripPrefix=1
+            # ENG-03: the data-protection hub (a sweep / erasure runs on every peer, 60 s each), the external data hub
+            # (several providers in turn, each bounded by its own record) and the paths that make model calls
+            # (profile suggestions, UBO, screening run / rationale / ingest, AI group identification).
+            - id: counterparty-service-long
+              uri: ${COUNTERPARTY_SERVICE_URL:http://localhost:8082}
+              predicates:
+                - Path=/counterparty/api/privacy/**,/counterparty/api/external-data/**,/counterparty/api/counterparties/by-reference/*/profile/suggestions,/counterparty/api/counterparties/*/ubo,/counterparty/api/counterparties/*/screening/run,/counterparty/api/counterparties/screening/*/rationale,/counterparty/api/counterparties/*/ingest/screening,/counterparty/api/initiation/counterparties/*/group/suggest
+              filters:
+                - StripPrefix=1
+              metadata:
+                response-timeout: 600000
             - id: counterparty-service
               uri: ${COUNTERPARTY_SERVICE_URL:http://localhost:8082}
               predicates:
                 - Path=/counterparty/**
               filters:
                 - StripPrefix=1
+            # ENG-03: origination paths that extract or translate whole documents or make model calls (FinExtract, doc
+            # intelligence and its translations, collateral intelligence, third-party reports, OCR and classification
+            # on upload, the spreading suggestion, banking ASR summaries, inbound mail).
+            - id: origination-service-long
+              uri: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
+              predicates:
+                - Path=/origination/api/applications/*/fin-extract/**,/origination/api/doc-intel/**,/origination/api/collateral-intel/**,/origination/api/applications/*/third-party-reports/**,/origination/api/third-party-reports/**,/origination/api/applications/*/documents/**,/origination/api/applications/*/spread,/origination/api/banking-asr/**,/origination/api/inbound-mail/**
+              filters:
+                - StripPrefix=1
+              metadata:
+                response-timeout: 600000
             - id: origination-service
               uri: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
               predicates:
                 - Path=/origination/**
               filters:
                 - StripPrefix=1
+            # ENG-03: Auto-scoring answers (one model call per qualitative question; risk reads the module for 180 s) and
+            # the advisory paths that make model calls (RAG, macro impact, the pricing optimiser, the rating
+            # explanation narrative, risk notes).
+            - id: risk-service-long
+              uri: ${RISK_SERVICE_URL:http://localhost:8084}
+              predicates:
+                - Path=/risk/api/risk/*/model/suggest,/risk/api/risk/*/model/suggest/**,/risk/api/risk/*/rag,/risk/api/risk/*/macro-impact,/risk/api/risk/*/pricing/optimise,/risk/api/risk/*/rating/explain/**,/risk/api/risk-notes/**
+              filters:
+                - StripPrefix=1
+              metadata:
+                response-timeout: 300000
             - id: risk-service
               uri: ${RISK_SERVICE_URL:http://localhost:8084}
               predicates:
                 - Path=/risk/**
               filters:
                 - StripPrefix=1
+            # ENG-03: decision-service paths that aggregate many reads or make model calls, several in sequence (the
+            # decision memory rebuild, company intelligence, the RM book, AI CAM memo runs, cited answers, commentary,
+            # CPT, covenant intelligence, document generation, group decisioning, the credit proposal and sanction
+            # letter, annexures, ICR commentary, rationale synthesis, CAD document verification, the case view,
+            # telemetry). Rule: a route's response timeout is at least the called service's worst-case chain.
+            - id: decision-service-long
+              uri: ${DECISION_SERVICE_URL:http://localhost:8085}
+              predicates:
+                - Path=/decision/api/decision-memory/**,/decision/api/company-intel/**,/decision/api/opportunities/**,/decision/api/aicam/**,/decision/api/policy-library/**,/decision/api/deal-documents/**,/decision/api/commentary/**,/decision/api/cpt/**,/decision/api/case/**,/decision/api/ai/telemetry,/decision/api/ai/telemetry/**,/decision/api/covenants/intel/**,/decision/api/docs/**,/decision/api/decisions/groups/**,/decision/api/decisions/*/credit-proposal/generate,/decision/api/decisions/*/sanction-letter,/decision/api/annexures/**,/decision/api/icr/**,/decision/api/rationale/**,/decision/api/cad/cases/*/items/*/verify-doc
+              filters:
+                - StripPrefix=1
+              metadata:
+                response-timeout: 900000
             - id: decision-service
               uri: ${DECISION_SERVICE_URL:http://localhost:8085}
               predicates:
                 - Path=/decision/**
               filters:
                 - StripPrefix=1
+            # ENG-03: the EWS agent (a scan drafts a model rationale per signal; scan-all walks the book).
+            - id: portfolio-service-long
+              uri: ${PORTFOLIO_SERVICE_URL:http://localhost:8086}
+              predicates:
+                - Path=/portfolio/api/portfolio/ews/**,/portfolio/api/portfolio/exposures/*/ews/**
+              filters:
+                - StripPrefix=1
+              metadata:
+                response-timeout: 600000
             - id: portfolio-service
               uri: ${PORTFOLIO_SERVICE_URL:http://localhost:8086}
               predicates:
@@ -70,6 +139,18 @@ spring:
                 - Path=/copilot/**
               filters:
                 - StripPrefix=1
+              metadata:
+                # ENG-03: the copilot fans out to every service and may make a model call.
+                response-timeout: 300000
+            # ENG-03: the EOD batch revalues and reconciles the whole book.
+            - id: limit-service-long
+              uri: ${LIMIT_SERVICE_URL:http://localhost:8088}
+              predicates:
+                - Path=/limits/api/limits/eod/**
+              filters:
+                - StripPrefix=1
+              metadata:
+                response-timeout: 600000
             - id: limit-service
               uri: ${LIMIT_SERVICE_URL:http://localhost:8088}
               predicates:
@@ -111,6 +192,9 @@ spring:
               filters:
                 - StripPrefix=1
                 - RemoveRequestHeader=X-CPS-Roles
+              metadata:
+                # ENG-03: FinExtract extracts a whole statement synchronously.
+                response-timeout: 300000
             - id: aicam-module
               uri: ${AICAM_SERVICE_URL:http://localhost:8092}
               predicates:
@@ -118,6 +202,9 @@ spring:
               filters:
                 - StripPrefix=1
                 - RemoveRequestHeader=X-CPS-Roles
+              metadata:
+                # ENG-03: AI CAM drafts memo narrative with model calls.
+                response-timeout: 300000
             # Auto-scoring's CPS answers endpoint is server-to-server only: risk-service calls the
             # module directly with the deal's documents. Through the gateway a browser could post a
             # package of its own choosing and have it answered as the deal's, so it is refused here.
@@ -134,6 +221,9 @@ spring:
               filters:
                 - StripPrefix=1
                 - RemoveRequestHeader=X-CPS-Roles
+              metadata:
+                # ENG-03: Auto-scoring makes one model call per question.
+                response-timeout: 300000
 
 management:
   endpoints:

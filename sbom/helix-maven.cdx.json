@@ -3,7 +3,7 @@
   "specVersion" : "1.5",
   "version" : 1,
   "metadata" : {
-    "timestamp" : "2026-12-21T13:31:53Z",
+    "timestamp" : "2026-12-21T16:44:47Z",
     "lifecycles" : [
       {
         "phase" : "build"
@@ -76,6 +76,15 @@
     ]
   },
   "components" : [
+    {
+      "type" : "library",
+      "bom-ref" : "pkg:maven/com.helix/helix-auth@0.1.0?type=jar",
+      "group" : "com.helix",
+      "name" : "helix-auth",
+      "version" : "0.1.0",
+      "description" : "The session-token codec: minted by config-service, verified by the gateway (JDK only, no runtime dependency)",
+      "purl" : "pkg:maven/com.helix/helix-auth@0.1.0?type=jar"
+    },
     {
       "type" : "library",
       "bom-ref" : "pkg:maven/com.helix/helix-common@0.1.0?type=jar",
@@ -10031,6 +10040,7 @@
     {
       "ref" : "pkg:maven/com.helix/helix-platform@0.1.0?type=pom",
       "dependsOn" : [
+        "pkg:maven/com.helix/helix-auth@0.1.0?type=jar",
         "pkg:maven/com.helix/helix-common@0.1.0?type=jar",
         "pkg:maven/com.helix/config-service@0.1.0?type=jar",
         "pkg:maven/com.helix/counterparty-service@0.1.0?type=jar",
@@ -10045,8 +10055,13 @@
       ]
     },
     {
+      "ref" : "pkg:maven/com.helix/helix-auth@0.1.0?type=jar",
+      "dependsOn" : [ ]
+    },
+    {
       "ref" : "pkg:maven/com.helix/helix-common@0.1.0?type=jar",
       "dependsOn" : [
+        "pkg:maven/com.helix/helix-auth@0.1.0?type=jar",
         "pkg:maven/org.springframework.boot/spring-boot-starter-web@3.5.16?type=jar",
         "pkg:maven/org.flywaydb/flyway-core@11.7.2?type=jar",
         "pkg:maven/org.springframework.boot/spring-boot-starter-data-jpa@3.5.16?type=jar",
@@ -10971,6 +10986,7 @@
     {
       "ref" : "pkg:maven/com.helix/gateway-service@0.1.0?type=jar",
       "dependsOn" : [
+        "pkg:maven/com.helix/helix-auth@0.1.0?type=jar",
         "pkg:maven/org.springframework.cloud/spring-cloud-starter-gateway-server-webflux@4.3.5?type=jar",
         "pkg:maven/org.springframework.boot/spring-boot-starter-actuator@3.5.16?type=jar",
         "pkg:maven/io.micrometer/micrometer-registry-prometheus@1.15.12?type=jar"

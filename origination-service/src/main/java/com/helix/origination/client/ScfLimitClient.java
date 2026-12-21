@@ -1,5 +1,6 @@
 package com.helix.origination.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,7 +26,7 @@ public class ScfLimitClient {
     private final RestClient client;
 
     public ScfLimitClient(@Value("${helix.limit-service.base-url:http://localhost:8088}") String baseUrl) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("origination.limit", baseUrl);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

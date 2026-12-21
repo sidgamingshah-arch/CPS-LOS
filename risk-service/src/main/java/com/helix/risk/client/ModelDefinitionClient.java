@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
@@ -27,7 +28,7 @@ public class ModelDefinitionClient {
     private final RestClient config;
 
     public ModelDefinitionClient(@Value("${helix.config-service.base-url}") String baseUrl) {
-        this.config = RestClient.builder().baseUrl(baseUrl).build();
+        this.config = HelixRestClients.build("risk.config", baseUrl);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

@@ -11,14 +11,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
+import com.helix.common.http.HelixRestClients;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.RestClient;
 
-import java.net.http.HttpClient;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -62,9 +61,6 @@ public class PlatformUsageController {
         this.registry = registry;
         this.directory = directory;
         this.self = self;
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(3)).build());
-        f.setReadTimeout(Duration.ofSeconds(10));
         Map<String, String> urls = new LinkedHashMap<>();
         urls.put("config-service", config);
         urls.put("counterparty-service", counterparty);
@@ -74,7 +70,9 @@ public class PlatformUsageController {
         urls.put("copilot-service", copilot);
         urls.put("limit-service", limit);
         urls.put("workflow-service", workflow);
-        urls.forEach((k, u) -> remotes.put(k, RestClient.builder().requestFactory(f).baseUrl(u).build()));
+        // ENG-03: one named, bounded client per service (3 s connect / 10 s read, overridable per client).
+        urls.forEach((k, u) -> remotes.put(k, HelixRestClients.named("decision.platform-usage." + k)
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(10)).build(u)));
     }
 
     @GetMapping

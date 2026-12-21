@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""ENG-03: the outbound timeouts hold against a peer that stalls (needs the built jars; binds only free ports).
+
+  1. BODY STALL. A stub answers 200 + headers + 10 of 100 body bytes, then stalls. Through HelixRestClients with a
+     2 s read timeout, the URL_CONNECTION transport, the JDK transport and a bare JDK client sent through
+     HelixRestClients.send must each give up (scripts/http_timeouts/BodyStall.java, run against the helix-common
+     embedded in config-service's jar).
+  2. GATEWAY. A private gateway (free port) routes /workflow and /copilot to a stub that answers after 4 s, with the
+     global response timeout set to 2 s: /workflow must 504 at ~2 s, /copilot (route metadata 300 s) must 200.
+
+Usage: python3 scripts/e2e_http_timeouts.py   (after mvn -DskipTests package). Standard library only.
+"""
+import http.server
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FAILS = []
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
+    if not ok:
+        FAILS.append(name)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def stall_server():
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(16)
+
+    def handle(c):
+        try:
+            c.recv(65536)
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 100\r\n\r\n0123456789")
+            time.sleep(15)
+        except OSError:
+            pass
+        finally:
+            c.close()
+
+    def loop():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=handle, args=(c,), daemon=True).start()
+
+    threading.Thread(target=loop, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+class Slow(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        time.sleep(4)
+        b = b'{"ok":true}'
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+        except OSError:
+            pass
+
+    def log_message(self, *a):
+        pass
+
+
+def body_stall():
+    print("== 1. a body that stalls after the headers times out on every transport")
+    jar = os.path.join(ROOT, "config-service", "target", "config-service.jar")
+    with tempfile.TemporaryDirectory() as d:
+        with zipfile.ZipFile(jar) as z:
+            for n in z.namelist():
+                if n.startswith("BOOT-INF/lib/") and n.endswith(".jar"):
+                    z.extract(n, d)
+        port = stall_server()
+        cp = os.path.join(d, "BOOT-INF", "lib", "*")
+        p = subprocess.run(["java", "-cp", cp, os.path.join(ROOT, "scripts", "http_timeouts", "BodyStall.java"),
+                            str(port)], capture_output=True, text=True, timeout=120)
+    got = {}
+    for line in p.stdout.splitlines():
+        parts = line.split(maxsplit=2)
+        if len(parts) == 3 and parts[0].isupper():
+            got[parts[0]] = (float(parts[1]), parts[2])
+    for case, limit in (("URL_CONNECTION", 6.0), ("JDK", 3.5), ("JDK_HTTP_CLIENT_SEND", 3.5)):
+        secs, outcome = got.get(case, (None, "NOT RUN"))
+        check(f"{case}: a stalled body is given up within {limit} s at a 2 s read timeout",
+              secs is not None and outcome.startswith("THREW") and secs < limit, f"{secs} s, {outcome}")
+    if not got:
+        print(p.stderr[-2000:])
+
+
+def gateway():
+    print("== 2. the gateway bounds every route; a long route's metadata outlasts the global bound")
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    up = f"http://127.0.0.1:{srv.server_address[1]}"
+    port = free_port()
+    env = dict(os.environ, SERVER_PORT=str(port), WORKFLOW_SERVICE_URL=up, COPILOT_SERVICE_URL=up,
+               HELIX_GATEWAY_RESPONSE_TIMEOUT="2s")
+    log = tempfile.NamedTemporaryFile(prefix="gw-", suffix=".log", delete=False)
+    proc = subprocess.Popen(["java", "-jar", os.path.join(ROOT, "gateway-service", "target", "gateway-service.jar")],
+                            env=env, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(90):
+            try:
+                with urllib.request.urlopen(base + "/actuator/health", timeout=2) as r:
+                    if r.status == 200:
+                        break
+            except (urllib.error.URLError, OSError):
+                time.sleep(1)
+
+        def get(path):
+            t0 = time.time()
+            try:
+                with urllib.request.urlopen(base + path, timeout=30) as r:
+                    return r.status, time.time() - t0
+            except urllib.error.HTTPError as e:
+                return e.code, time.time() - t0
+
+        st, secs = get("/workflow/api/x")
+        check("a route under the global 2 s bound answers 504 at ~2 s", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
+        st, secs = get("/copilot/api/x")
+        check("a route with metadata response-timeout outlasts it (200 after the stub's 4 s)",
+              st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
+    finally:
+        proc.terminate()
+        proc.wait(timeout=30)
+        srv.shutdown()
+
+
+if __name__ == "__main__":
+    body_stall()
+    gateway()
+    print("e2e_http_timeouts: " + ("OK" if not FAILS else f"{len(FAILS)} FAILED"))
+    sys.exit(1 if FAILS else 0)

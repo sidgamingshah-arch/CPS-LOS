@@ -1,16 +1,14 @@
 package com.helix.common.workflow;
 
+import com.helix.common.http.HelixRestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
-import java.net.http.HttpClient;
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -48,13 +46,18 @@ public class WorkflowClient {
                           @Value("${helix.workflow-service.connect-timeout-ms:3000}") int connectTimeoutMs,
                           @Value("${helix.workflow-service.read-timeout-ms:10000}") int readTimeoutMs,
                           @Value("${helix.workflow-service.evidence-read-timeout-ms:20000}") int evidenceReadTimeoutMs) {
-        HttpClient http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofMillis(Math.max(1, connectTimeoutMs))).build();
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(bounded(http, readTimeoutMs)).build();
-        this.evidenceClient = RestClient.builder().baseUrl(baseUrl)
-                .requestFactory(bounded(http, evidenceReadTimeoutMs)).build();
-        this.connectTimeoutMs = connectTimeoutMs;
-        this.evidenceReadTimeoutMs = evidenceReadTimeoutMs;
+        this.client = HelixRestClients.named("common.workflow-client")
+                .legacyConnectMs("helix.workflow-service.connect-timeout-ms", connectTimeoutMs)
+                .legacyReadMs("helix.workflow-service.read-timeout-ms", readTimeoutMs)
+                .build(baseUrl);
+        HelixRestClients.Spec evidence = HelixRestClients.named("common.workflow-evidence")
+                .legacyConnectMs("helix.workflow-service.connect-timeout-ms", connectTimeoutMs)
+                .legacyReadMs("helix.workflow-service.evidence-read-timeout-ms", evidenceReadTimeoutMs)
+                .why("the engine makes several sequential bounded reads of the act's owner before it answers");
+        HelixRestClients.Timeouts et = evidence.timeouts();
+        this.evidenceClient = evidence.build(baseUrl);
+        this.connectTimeoutMs = (int) et.connect().millis();
+        this.evidenceReadTimeoutMs = (int) et.read().millis();
     }
 
     /**
@@ -76,12 +79,6 @@ public class WorkflowClient {
             }
         }
         return null;
-    }
-
-    private static JdkClientHttpRequestFactory bounded(HttpClient http, int readTimeoutMs) {
-        JdkClientHttpRequestFactory rf = new JdkClientHttpRequestFactory(http);
-        rf.setReadTimeout(Duration.ofMillis(Math.max(1, readTimeoutMs)));
-        return rf;
     }
 
     /** Materialise an instance for a new application; idempotent on applicationReference. */

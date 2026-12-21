@@ -1,0 +1,40 @@
+# Dependabot (review SEC-06): every GitHub action and base image is pinned by commit SHA / digest
+# (scripts/check_pinned_supply_chain.py fails CI otherwise), so the bumps arrive here as weekly pull
+# requests that keep the pin and update the trailing tag comment. Each one goes through ci.yml like any PR.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+
+  # Every directory that holds a Dockerfile (FROM lines are pinned by digest).
+  - package-ecosystem: docker
+    directories:
+      - /docker
+      - /frontend
+      - /modules/ai-cam
+      - /modules/finextract
+    schedule:
+      interval: weekly
+
+  # The compose files' image: lines (pinned by digest too).
+  - package-ecosystem: docker-compose
+    directories:
+      - /
+      - /modules/ai-cam
+    schedule:
+      interval: weekly

@@ -1,12 +1,12 @@
 package com.helix.config.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
@@ -35,13 +35,12 @@ public class RiskPreviewClient {
     private final String baseUrl;
 
     public RiskPreviewClient(@Value("${helix.risk-service.base-url:http://localhost:8084}") String baseUrl) {
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder()
-                        .version(HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(Duration.ofSeconds(3)).build());
         // The preview walks the jurisdiction's book; generous, but bounded.
-        factory.setReadTimeout(Duration.ofSeconds(20));
-        this.http = RestClient.builder().requestFactory(factory).baseUrl(baseUrl).build();
+        this.http = HelixRestClients.named("config.risk-preview")
+                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(20))
+                .why("the calibration impact preview re-rates the jurisdiction's book")
+                .build(baseUrl);
         this.baseUrl = baseUrl;
     }
 

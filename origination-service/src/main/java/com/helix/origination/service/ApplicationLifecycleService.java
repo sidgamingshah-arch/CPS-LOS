@@ -1,5 +1,6 @@
 package com.helix.origination.service;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.actor.PrincipalKind;
 import com.helix.common.audit.AuditService;
 import com.helix.common.model.Enums.ApplicationStatus;
@@ -22,7 +23,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -146,11 +146,10 @@ public class ApplicationLifecycleService {
             if (!s.isBlank()) rr.add(s.strip().toUpperCase(Locale.ROOT));
         }
         this.reconcileRoles = Set.copyOf(rr);
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
-                .version(java.net.http.HttpClient.Version.HTTP_1_1)
-                .connectTimeout(java.time.Duration.ofSeconds(3)).build());
-        f.setReadTimeout(java.time.Duration.ofSeconds(10));
-        this.counterpartyService = RestClient.builder().requestFactory(f).baseUrl(counterpartyBaseUrl).build();
+        this.counterpartyService = HelixRestClients.named("origination.lifecycle-counterparty")
+                .jdk(b -> b.version(java.net.http.HttpClient.Version.HTTP_1_1))
+                .defaults(java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(10))
+                .build(counterpartyBaseUrl);
     }
 
     // ================================================================== POST /{ref}/lifecycle

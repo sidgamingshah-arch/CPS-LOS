@@ -1,5 +1,6 @@
 package com.helix.decision.service;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
@@ -50,7 +51,7 @@ public class RoutingFxPin {
     private final RestClient client;
 
     public RoutingFxPin(@Value("${helix.limit-service.base-url}") String baseUrl) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("decision.limit", baseUrl);
     }
 
     /**

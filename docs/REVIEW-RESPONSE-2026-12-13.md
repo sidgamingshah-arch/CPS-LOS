@@ -5,6 +5,11 @@ CONFIRMED (the code did what the review says), PARTLY (true in part, or true onl
 posture we do not ship to a bank), or NOT CONFIRMED. **Status**: FIXED in this change,
 PLANNED (with the plan), or ACCEPTED (a deliberate design choice, with the reason).
 
+> **Update 2026-12-21.** The items this change left PLANNED are now FIXED on branch
+> `claude/bdb-w1-d-review-fixes`; the commits are named in the tables and described under
+> "Follow-up (2026-12-21)" at the end. The "Planned" and "Plans" sections below are kept as the
+> original record. The one item still open is the shipped default posture (Planned item 1).
+
 ## Security
 
 | ID | Finding | Verdict | Status |
@@ -13,9 +18,9 @@ PLANNED (with the plan), or ACCEPTED (a deliberate design choice, with the reaso
 | SEC-02 | X-Actor spoofing; token-less reads pass under ENFORCED; insecure defaults | CONFIRMED | FIXED (see the PERMISSIVE note) |
 | SEC-03 | Compose publishes 8081-8089; AI CAM trusts every RFC 1918 range | CONFIRMED | FIXED |
 | SEC-04 | `/actuator/**` open on every service | CONFIRMED (only `health,info` were exposed, but the open rule covered the whole tree) | FIXED |
-| SEC-05 | Tokens in localStorage; `setItem("")`; OIDC without `finally` cleanup or nonce | CONFIRMED | `removeItem`, nonce and `finally`: FIXED. Moving the token out of localStorage: PLANNED |
-| SEC-06 | CI: `-DskipTests`, workflow-service missing, unpinned actions, workflow-wide `contents: write`, no PR CI, no container hardening | CONFIRMED | FIXED, except SHA-pinning the actions: PLANNED |
-| SEC-07 | Token subject not encoded; no jti / iss / aud | CONFIRMED | Encoding and repeated-claim refusal: FIXED. jti / iss / aud: PLANNED |
+| SEC-05 | Tokens in localStorage; `setItem("")`; OIDC without `finally` cleanup or nonce | CONFIRMED | FIXED — the bearer is in memory + per-tab `sessionStorage` (`57116be`, `6382519`) |
+| SEC-06 | CI: `-DskipTests`, workflow-service missing, unpinned actions, workflow-wide `contents: write`, no PR CI, no container hardening | CONFIRMED | FIXED — actions SHA-pinned, images by digest, Dependabot, non-root UI, health probes (`78d92ad`, `314631c`) |
+| SEC-07 | Token subject not encoded; no jti / iss / aud | CONFIRMED | FIXED — jti / iss / aud, logout and a persisted revocation list (`54980de`, `2ef56d1`) |
 
 ### What changed
 
@@ -104,14 +109,14 @@ separate change (below), not done blind.
 | ID | Finding | Verdict | Status |
 |---|---|---|---|
 | ENG-01 | Nine services for one team | PARTLY — the split follows the credit lifecycle and lets the figure engines (risk, limits, portfolio) deploy and scale apart from the AI-facing ones; the cost is real | ACCEPTED, revisit at G1 HA |
-| ENG-02 | SQLite workarounds (pool 1, rebuild migrations) | CONFIRMED | PLANNED: PostgreSQL profile (G1) is the bank target; SQLite stays for demo / laptop |
-| ENG-03 | `RestClient` without timeouts | CONFIRMED — 134 `RestClient.builder()` sites, timeouts set in only 39 files | PLANNED |
-| ENG-04 | Global `limit-ledger` "all" lock | CONFIRMED | PLANNED |
-| ENG-05 | `AuthToken` duplicated in the gateway | CONFIRMED (the reactive gateway does not depend on servlet helix-common) | PLANNED |
-| ENG-06 | Manual fetch state; `window.location.reload` on 401 | CONFIRMED | PLANNED |
-| ENG-07 | Hand-rolled table / dialog primitives | PARTLY — they carry the governance contract (provenance, SoD reasons); a headless library would sit under them, not replace them | PLANNED |
-| ENG-08 | Regex lint | CONFIRMED | PLANNED |
-| ENG-09 | Lazy-chunk waterfalls | CONFIRMED | PLANNED |
+| ENG-02 | SQLite workarounds (pool 1, rebuild migrations) | CONFIRMED | FIXED for a bank deployment by G1: the PostgreSQL profile (`HELIX_DB=postgres`, pool 10, twin migrations, HA / DR drills in `e2e_postgres_profile`) exists; SQLite stays the demo / laptop default, with its workarounds, by design |
+| ENG-03 | `RestClient` without timeouts | CONFIRMED — 134 `RestClient.builder()` sites, timeouts set in only 39 files | FIXED (`896ded0`, `eb0cca1`, `831948f`) |
+| ENG-04 | Global `limit-ledger` "all" lock | CONFIRMED | FIXED (`2a6c329`, `1ace569`) |
+| ENG-05 | `AuthToken` duplicated in the gateway | CONFIRMED (the reactive gateway does not depend on servlet helix-common) | FIXED — one `helix-auth` codec (`54980de`) |
+| ENG-06 | Manual fetch state; `window.location.reload` on 401 | CONFIRMED | FIXED (`2c87612`, `6382519`) |
+| ENG-07 | Hand-rolled table / dialog primitives | PARTLY — they carry the governance contract (provenance, SoD reasons); a headless library would sit under them, not replace them | FIXED — Radix Dialog and TanStack Table under the same primitives (`a9e748e`, `6382519`) |
+| ENG-08 | Regex lint | CONFIRMED | FIXED — the lint runs on the TypeScript syntax tree (`758ed20`, `e6f6ab1`) |
+| ENG-09 | Lazy-chunk waterfalls | CONFIRMED | FIXED (`60e184c`) |
 
 ### Plans
 
@@ -143,3 +148,63 @@ separate change (below), not done blind.
   time, with the existing fixture files as its tests.
 - **ENG-09.** Prefetch a workbench's tab chunks when its first tab opens. Add `modulepreload` for
   the shell's own chunks. Measure with the browser suites' timing.
+
+## Follow-up (2026-12-21)
+
+What was built for each item that this change had left PLANNED. Per-unit verification is in
+`docs/handoff/lane-d.md`.
+
+- **SEC-07 + ENG-05** (`54980de`, `2ef56d1`).
+  - One dependency-free codec, `helix-auth` `SessionToken`. config-service mints with it (through
+    helix-common `AuthToken`) and the gateway verifies with it; `GatewayAuthToken` is gone.
+  - Every token carries `jti`, `iss` and `aud` (`helix.auth.issuer` / `helix.auth.audience`), and all
+    six claims are required. The token is refused for a wrong issuer or audience, a repeated claim, a
+    bad signature, expiry, or an `iat` in the future.
+  - `POST /auth/logout` on the gateway answers 204. It answers 401 with no bearer, an invalid one or
+    one already revoked, and 409 under oidc / ldap (sign out at the identity provider).
+  - Revocations are persisted in config-service (`auth_revocations`, V2.140 on both migration lines)
+    behind a SERVICE-only endpoint. The gateway blocks that endpoint for every path spelling. Rows
+    past expiry are purged hourly.
+  - The gateway keeps a refreshed copy of the list. Under ENFORCED a stale copy fails closed (503
+    `REVOCATION_LIST_STALE`); PERMISSIVE is unchanged.
+- **SEC-06 remainder** (`78d92ad`, `314631c`).
+  - Every action is pinned to a commit SHA and every base image to a digest.
+    `scripts/check_pinned_supply_chain.py` enforces this in CI.
+  - `dependabot.yml` added.
+  - The UI image is `nginx-unprivileged` on 8080, installed with `npm ci`.
+  - Compose health checks use a JRE-only Java probe, and the gateway waits for the services to be
+    healthy.
+- **ENG-03** (`896ded0`, `eb0cca1`, `831948f`).
+  - Every outbound client is built through helix-common `HelixRestClients`:
+    - `helix.http.*` defaults, with per-client overrides;
+    - the older timeout properties still honoured;
+    - a non-positive value stated with a WARN, never silently "no timeout";
+    - a suspected units mistake warned about.
+  - Large-body clients use a per-read transport.
+  - The gateway bounds every route, with long routes for the model-backed calls.
+  - `scripts/check_http_client_timeouts.py` runs in CI.
+  - The inventory is `docs/HTTP-CLIENT-INVENTORY.md`.
+- **ENG-04** (`2a6c329`, `1ace569`).
+  - The one `limit-ledger:all` lock is replaced by keys partitioned by tree, obligor, reference and
+    country cap (`LimitLedgerLocks`).
+  - Keys are taken in one `KeyedLock.lockAll` in a single global order, and `lock` registers its
+    namespace.
+  - Country codes go through one normaliser (`CountryKeys`). Rows stored under an older spelling are
+    still found.
+  - PostgreSQL drill: `e2e_limit_ledger_partition`.
+  - The key map is in `docs/DEPLOYMENT-HA-DR.md` §4, §7 and §8.
+- **SEC-05 + ENG-06 + ENG-07 + ENG-09** (`57116be`, `2c87612`, `a9e748e`, `60e184c`, `6382519`).
+  - The bearer lives in memory and the tab's `sessionStorage`; a legacy localStorage token is
+    deleted at boot. Logout calls `/auth/logout`, and one tab signing out never wipes another tab's
+    work.
+  - One TanStack Query client. A 401 opens a sign-in-again dialog over the page instead of reloading.
+  - The dialogs run on Radix Dialog and `DataTable` on TanStack Table, with the governance contract
+    unchanged. The keyboard rules are in `docs/UI-CONTRACT.md` §7.7.
+  - A screen-to-chunk registry drives idle prefetch of a workbench's sibling tabs, and the vendor
+    chunks are modulepreloaded.
+- **ENG-08** (`758ed20`, `e6f6ab1`).
+  - `ui-contract-lint.mjs` runs on the TypeScript compiler API, with a fixture self-test in CI.
+  - `docs/UI-LINT-EQUIVALENCE.md` records rule-by-rule equivalence with the regex version.
+- **Still open.**
+  - The shipped default posture is still PERMISSIVE (Planned item 1).
+  - An httpOnly session cookie, the second step of Planned item 2.

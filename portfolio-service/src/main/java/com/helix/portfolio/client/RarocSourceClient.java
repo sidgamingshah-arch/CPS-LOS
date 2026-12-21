@@ -1,5 +1,6 @@
 package com.helix.portfolio.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
@@ -7,11 +8,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -56,11 +55,14 @@ public class RarocSourceClient {
                              @Value("${helix.limit-service.base-url}") String limitUrl,
                              @Value("${helix.raroc-rollup.connect-timeout-ms:3000}") long connectMs,
                              @Value("${helix.raroc-rollup.read-timeout-ms:20000}") long readMs) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofMillis(connectMs));
-        factory.setReadTimeout(Duration.ofMillis(readMs));
-        this.risk = RestClient.builder().baseUrl(riskUrl).requestFactory(factory).build();
-        this.limit = RestClient.builder().baseUrl(limitUrl).requestFactory(factory).build();
+        this.risk = HelixRestClients.named("portfolio.raroc.risk").urlConnection()
+                .legacyConnectMs("helix.raroc-rollup.connect-timeout-ms", connectMs)
+                .legacyReadMs("helix.raroc-rollup.read-timeout-ms", readMs)
+                .build(riskUrl);
+        this.limit = HelixRestClients.named("portfolio.raroc.limit").urlConnection()
+                .legacyConnectMs("helix.raroc-rollup.connect-timeout-ms", connectMs)
+                .legacyReadMs("helix.raroc-rollup.read-timeout-ms", readMs)
+                .build(limitUrl);
     }
 
     // ------------------------------------------------------------------ risk-service

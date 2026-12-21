@@ -1,5 +1,6 @@
 package com.helix.workflow.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.workflow.dto.WorkflowDefinitionDto;
 import org.slf4j.Logger;
@@ -34,7 +35,7 @@ public class DefinitionClient {
     private final RestClient config;
 
     public DefinitionClient(@Value("${helix.config-service.base-url}") String configUrl) {
-        this.config = RestClient.builder().baseUrl(configUrl).build();
+        this.config = HelixRestClients.build("workflow.config", configUrl);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

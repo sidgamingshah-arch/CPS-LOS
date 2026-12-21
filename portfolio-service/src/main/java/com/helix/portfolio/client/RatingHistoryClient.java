@@ -1,5 +1,6 @@
 package com.helix.portfolio.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
@@ -41,7 +42,7 @@ public class RatingHistoryClient {
     private final RestClient risk;
 
     public RatingHistoryClient(@Value("${helix.risk-service.base-url}") String riskUrl) {
-        this.risk = RestClient.builder().baseUrl(riskUrl).build();
+        this.risk = HelixRestClients.build("portfolio.risk", riskUrl);
     }
 
     /**

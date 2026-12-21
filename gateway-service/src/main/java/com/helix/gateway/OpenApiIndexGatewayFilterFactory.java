@@ -53,11 +53,10 @@ public class OpenApiIndexGatewayFilterFactory extends AbstractGatewayFilterFacto
 
     public OpenApiIndexGatewayFilterFactory(@Value("${helix.gateway.openapi.timeout-seconds:20}") long timeoutSeconds) {
         super(Object.class);
-        this.client = WebClient.builder()
-                .exchangeStrategies(ExchangeStrategies.builder()
-                        .codecs(c -> c.defaultCodecs().maxInMemorySize(32 * 1024 * 1024)).build())
-                .build();
         this.timeout = Duration.ofSeconds(Math.max(1, timeoutSeconds));
+        // ENG-03: connect and response bounded on the client as well as by each fetch's Mono.timeout.
+        Duration connect = timeout.compareTo(Duration.ofSeconds(5)) < 0 ? timeout : Duration.ofSeconds(5);
+        this.client = BoundedWebClients.build(null, connect, timeout, 32 * 1024 * 1024);
     }
 
     public Map<String, String> getServices() { return services; }

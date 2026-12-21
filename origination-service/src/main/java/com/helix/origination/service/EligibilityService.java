@@ -17,7 +17,7 @@ import com.helix.origination.entity.LoanApplication;
 import com.helix.origination.repo.EligibilityAssessmentRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
+import com.helix.common.http.HelixRestClients;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -74,11 +74,9 @@ public class EligibilityService {
         this.roles = roles;
         this.audit = audit;
         this.tx = new TransactionTemplate(txm);
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
-                .version(java.net.http.HttpClient.Version.HTTP_1_1)
-                .connectTimeout(java.time.Duration.ofSeconds(3)).build());
-        f.setReadTimeout(java.time.Duration.ofSeconds(10));
-        this.counterpartyService = RestClient.builder().requestFactory(f).baseUrl(cpBase).build();
+        // ENG-03: a named, bounded client (3 s connect / 10 s read, overridable per client).
+        this.counterpartyService = HelixRestClients.named("origination.eligibility.counterparty")
+                .defaults(java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(10)).build(cpBase);
     }
 
     /** The routing check's answer. */

@@ -4,7 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import com.helix.common.http.HelixRestClients;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.client.RestClient;
@@ -44,10 +44,9 @@ public class NoticeMasterReader {
 
     public NoticeMasterReader(@Value("${helix.config-service.base-url}") String baseUrl,
                               @Value("${helix.notify.cache-ttl-seconds:10}") long ttlSeconds) {
-        SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
-        f.setConnectTimeout(2000);
-        f.setReadTimeout(5000);
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(f).build();
+        // ENG-03: a named, bounded client (2 s connect / 5 s read, overridable per client).
+        this.client = HelixRestClients.named("notify.config-masters")
+                .defaults(java.time.Duration.ofSeconds(2), java.time.Duration.ofSeconds(5)).build(baseUrl);
         this.ttlSeconds = ttlSeconds;
     }
 

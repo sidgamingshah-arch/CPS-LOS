@@ -8,12 +8,15 @@ const GATEWAY: string =
 
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-let authToken: string | null = null;
-export function setAuthToken(token: string | null) { authToken = token; }
+import { SESSION_REFUSED_EVENT, logout as sessionLogout, sessionToken, setSessionToken } from "./session";
 
-// Auth endpoints that must NOT trigger the generic 401 → reload-to-Login interceptor:
+// The bearer is THIS tab's (session.ts, SEC-05): memory + sessionStorage, never the shared, long-lived store.
+export function setAuthToken(token: string | null) { setSessionToken(token); }
+const currentToken = () => sessionToken();
+
+// Auth endpoints that must NOT trigger the generic 401 → sign-in-again interceptor:
 //  - the login POST mints a token, so a 401 there is a bad-credentials message, not an
-//    expired session (reloading would throw away the error the user needs to see);
+//    expired session;
 //  - /auth/me + /security/whoami are the boot token-validation probes — their 401 is
 //    handled explicitly by App's boot check (clear session + render Login, no reload),
 //    which keeps the flow single-owner and loop-free.
@@ -24,17 +27,16 @@ const AUTH_EXEMPT_PATHS = [
 ];
 const isAuthExempt = (path: string) => AUTH_EXEMPT_PATHS.some((p) => path.startsWith(p));
 
-// A restored/expired token that the gateway rejects (401) on a normal API call: drop the
-// persisted session and bounce to the Login gate. Guard on `authToken` presence so the
-// login request itself (no token yet) can never trigger a reload loop.
-function handleUnauthorized() {
-  try {
-    localStorage.removeItem("helix.token");
-    localStorage.removeItem("helix.actor");
-    localStorage.removeItem("helix.roles");
-  } catch { /* ignore */ }
-  authToken = null;
-  try { window.location.reload(); } catch { /* non-browser env */ }
+// A restored/expired token that the gateway rejects (401) on a normal API call: forget the refused token and tell
+// the shell (SESSION_REFUSED_EVENT), which shows the sign-in-again dialog OVER the current page — never a reload, so
+// the page and its unsent form input survive (ENG-06). Guarded on a token having been sent, so the login request
+// itself (no token yet) can never trigger it.
+function handleUnauthorized(path: string, sentToken: string | null) {
+  // A late 401 for a token that is no longer this tab's (the person has since signed in again) says nothing about the
+  // current session: it must neither forget the new token nor reopen the dialog.
+  if (!sentToken || currentToken() !== sentToken) return;
+  setSessionToken(null);
+  try { window.dispatchEvent(new CustomEvent(SESSION_REFUSED_EVENT, { detail: { path } })); } catch { /* non-browser env */ }
 }
 
 // Raise a request failure that also carries the HTTP status, so callers (e.g. App's boot
@@ -134,33 +136,35 @@ async function readJson<T>(res: Response, onFail?: () => void): Promise<T> {
 }
 
 async function call<T>(path: string, method: Method, body?: unknown, actor = ""): Promise<T> {
+  const authToken = currentToken();
   const hadToken = !!authToken;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   // No identity → send NO X-Actor (never fabricate a default principal); a real login sets it.
   if (actor) headers["X-Actor"] = actor;
-  if (authToken) headers["Authorization"] = "Bearer " + authToken;
+  { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
   const res = await fetch(GATEWAY + path, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(); });
+  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path, authToken); });
 }
 
 // Multipart POST for real file uploads. Deliberately does NOT set Content-Type — the browser sets
 // the multipart boundary itself. Forwards X-Actor + the bearer token exactly like call().
 async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T> {
+  const authToken = currentToken();
   const hadToken = !!authToken;
   const headers: Record<string, string> = {};
   if (actor) headers["X-Actor"] = actor;
-  if (authToken) headers["Authorization"] = "Bearer " + authToken;
+  { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
   const res = await fetch(GATEWAY + path, { method: "POST", headers, body: form });
-  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(); });
+  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path, authToken); });
 }
 
 // ANONYMOUS calls for the external counterparty portal (critic correction 3). The one-time token
-// in the PATH is the only credential: an internal user's Bearer token (restored from localStorage
-// on a shared browser) and X-Actor must never ride along on a portal request, so these two never
+// in the PATH is the only credential: an internal user's Bearer token (this tab's session, possibly
+// a shared browser) and X-Actor must never ride along on a portal request, so these two never
 // read `authToken` or take an actor. A 401 here is a bad/expired token, never a session to tear down.
 async function callAnon<T>(path: string, method: Method, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -186,6 +190,8 @@ export const auth = {
   me: () => call<{ actor: string; roles: string[]; expiresAtMillis: number }>(
     "/config/api/auth/me", "GET"),
   mode: () => call<{ mode: string; enforced: boolean; securityMode?: string }>("/auth/mode", "GET"),
+  /** Sign THIS tab out at the gateway (POST /auth/logout with the bearer) and forget its session, whatever the answer. */
+  logout: () => sessionLogout(GATEWAY),
 };
 
 // ---- SSO / real authentication (helix.security.mode: none | oidc | ldap) ----
@@ -617,7 +623,7 @@ export const integrity = {
   fileUrl: async (svc: IntegritySvc, storedId: number, actor: string, watermarked: boolean): Promise<string> => {
     const headers: Record<string, string> = {};
     if (actor) headers["X-Actor"] = actor;
-    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
     const res = await fetch(`${GATEWAY}/${svc}/api/documents/${storedId}${watermarked ? "/watermarked" : ""}`, { headers });
     if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()));
     return URL.createObjectURL(await res.blob());
@@ -663,7 +669,7 @@ export const policyLibrary = {
   fileUrl: async (id: number, actor: string): Promise<string> => {
     const headers: Record<string, string> = {};
     if (actor) headers["X-Actor"] = actor;
-    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
     const res = await fetch(`${GATEWAY}/decision/api/policy-library/documents/${id}/file`, { headers });
     if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()));
     return URL.createObjectURL(await res.blob());
@@ -2731,7 +2737,7 @@ async function fetchText(path: string, actor = ""): Promise<string> {
   const headers: Record<string, string> = {};
   // No identity → send NO X-Actor (never fabricate a default principal), consistent with call()/postForm().
   if (actor) headers["X-Actor"] = actor;
-  if (authToken) headers["Authorization"] = "Bearer " + authToken;
+  { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
   const res = await fetch(GATEWAY + path, { method: "GET", headers });
   const text = await res.text();
   // The error body is the ApiError JSON (or a proxy's HTML) — its message, with the status attached so
@@ -2795,7 +2801,7 @@ export const printing = {
   ): Promise<void> => {
     try {
       const headers: Record<string, string> = { "X-Actor": actor };
-      if (authToken) headers["Authorization"] = "Bearer " + authToken;
+      { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
       const res = await fetch(GATEWAY + path, { method: "GET", headers });
       if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()) || "Download failed");
       const blob = await res.blob();
@@ -3825,7 +3831,7 @@ export const finExtract = {
   pageImage: async (ref: string, id: number, page: number, actor: string): Promise<string> => {
     const headers: Record<string, string> = {};
     if (actor) headers["X-Actor"] = actor;
-    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
     const res = await fetch(`${GATEWAY}/origination/api/applications/${ref}/fin-extract/${id}/pages/${page}`, { headers });
     // The module's own reason (ApiError.message) when it states one — never its raw body.
     if (!res.ok) fail(res.status, `Source page ${page} unavailable — ${errorMessageFrom(res.status, res.statusText, await res.text())}`);
@@ -4013,7 +4019,7 @@ export const aicam = {
   documentUrl: async (ref: string, memoId: number, docId: number, actor: string): Promise<string> => {
     const headers: Record<string, string> = {};
     if (actor) headers["X-Actor"] = actor;
-    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
     const res = await fetch(`${GATEWAY}/decision/api/aicam/applications/${ref}/memos/${memoId}/documents/${docId}/file`, { headers });
     if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()));
     return URL.createObjectURL(await res.blob());

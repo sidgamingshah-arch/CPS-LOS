@@ -1,5 +1,6 @@
 package com.helix.common.notify;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
@@ -9,7 +10,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.client.RestClient;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -664,7 +664,7 @@ public class NotificationService {
             body.put("subjectType", n.getSubjectType());
             body.put("subjectRef", n.getSubjectRef());
             body.put("eventType", n.getEventType());
-            RestClient.create().post().uri(url)
+            HelixRestClients.build("common.notification-action-route", null).post().uri(url)
                     .header("X-Actor", actor == null ? "system" : actor)
                     .body(body)
                     .retrieve().toBodilessEntity();

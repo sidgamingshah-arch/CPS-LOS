@@ -44,12 +44,14 @@ import java.util.TreeSet;
 @Service
 public class EodService {
 
-    /** G1: the database lock behind this service's check-then-act sections on PostgreSQL (no-op on SQLite). */
-    private com.helix.common.db.KeyedLock keyedLock;
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(EodService.class);
+
+    /** G1 / ENG-04: the partitioned ledger locks on PostgreSQL (no-op on SQLite) — key map in {@link LimitLedgerLocks}. */
+    private LimitLedgerLocks locks;
 
     @org.springframework.beans.factory.annotation.Autowired
-    void setKeyedLock(com.helix.common.db.KeyedLock keyedLock) {
-        this.keyedLock = keyedLock;
+    void setLocks(LimitLedgerLocks locks) {
+        this.locks = locks;
     }
 
     private static final double TOLERANCE = 0.01;
@@ -218,9 +220,16 @@ public class EodService {
     // The FX table is persisted (G1): a rate / proposal write and its audit row share this transaction, so a rollback
     // undoes both — the table never holds a rate the trail does not explain.
 
+    /**
+     * The EOD batch. ENG-04: it revalues and reconciles EVERY tree, so it takes every tree key in one ordered
+     * {@code lockAll} (the root ids read as a projection first) before any node is read: it waits for the writes in
+     * flight on any tree, and single-tree writes wait for it; it never deadlocks with them (one global order). A tree
+     * committed between that projection and the node read is NOT locked, so it is left out of this run (logged) and
+     * revalued by the next one — never revalued without its lock.
+     */
     @Transactional
     public EodBatchRun runEod(String actor) {
-        keyedLock.lock("limit-ledger", "all");   // G1: every ledger / tree write is serialised, as on SQLite
+        Set<Long> lockedTrees = locks.lockAllTrees();
         LocalDate today = LocalDate.now();
         EodBatchRun run = new EodBatchRun();
         run.setRunDate(today);
@@ -233,6 +242,15 @@ public class EodService {
         EodBatchRun saved = runs.save(run);
 
         List<LimitNode> all = nodes.findAll();
+        if (locks.enforcing()) {
+            int before = all.size();
+            all = all.stream().filter(n -> lockedTrees.contains(n.getRootId() == null ? n.getId() : n.getRootId()))
+                    .toList();
+            if (all.size() != before) {
+                log.info("EOD: {} node(s) of tree(s) created after the run took its locks are left to the next run",
+                        before - all.size());
+            }
+        }
         saved.setTotalNodes(all.size());
 
         // 1. Currency revaluation pass

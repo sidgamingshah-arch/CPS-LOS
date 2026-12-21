@@ -50,8 +50,10 @@ public class GatewayAuthController {
     private final String idpKind;          // OIDC_JWKS | OIDC_ISSUER | LDAP | null
     private final String notConfiguredReason;
     private final long probeTtlSeconds;
+    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(3);
     private final WebClient probeClient;
     private volatile Probe lastProbe;
+    private final RevocationCache revocations;
 
     public GatewayAuthController(@Value("${helix.auth.mode:PERMISSIVE}") String mode,
                                  @Value("${helix.security.mode:none}") String securityMode,
@@ -60,7 +62,9 @@ public class GatewayAuthController {
                                  @Value("${helix.security.jwt-secret:}") String jwtSecret,
                                  @Value("${helix.security.ldap.url:}") String ldapUrl,
                                  @Value("${CONFIG_SERVICE_URL:http://localhost:8081}") String configServiceUrl,
-                                 @Value("${helix.auth.idp-probe-ttl-seconds:30}") long probeTtlSeconds) {
+                                 @Value("${helix.auth.idp-probe-ttl-seconds:30}") long probeTtlSeconds,
+                                 RevocationCache revocations) {
+        this.revocations = revocations;
         this.mode = mode == null ? "PERMISSIVE" : mode.toUpperCase();
         this.securityMode = securityMode == null ? "none" : securityMode.toLowerCase();
         String kind = null;
@@ -84,7 +88,8 @@ public class GatewayAuthController {
         this.idpKind = kind;
         this.notConfiguredReason = why;
         this.probeTtlSeconds = Math.max(0, probeTtlSeconds);
-        this.probeClient = WebClient.builder().baseUrl(configServiceUrl).build();
+        // ENG-03: connect and response bounded on the client as well as by the probe's Mono.timeout (3 s).
+        this.probeClient = BoundedWebClients.build(configServiceUrl, PROBE_TIMEOUT, PROBE_TIMEOUT);
     }
 
     @GetMapping("/auth/mode")
@@ -116,6 +121,9 @@ public class GatewayAuthController {
         out.put("enforced", "ENFORCED".equals(mode));
         out.put("securityMode", securityMode);
         out.put("identityProvider", idp);
+        // Review SEC-07: the signed-out sessions list this gateway depends on (config-service), and its state.
+        // Under ENFORCED a STALE / NEVER_LOADED list refuses every bearer request (503) until it is read again.
+        out.put("revocations", revocations.view());
         return out;
     }
 
@@ -127,7 +135,7 @@ public class GatewayAuthController {
         }
         return probeClient.get().uri(PROBE_PATH)
                 .exchangeToMono(resp -> Mono.just(resp.statusCode().value()))
-                .timeout(Duration.ofSeconds(3))
+                .timeout(PROBE_TIMEOUT)
                 .map(status -> new Probe(status == 401 || status == 403 ? "REFUSED_TOKENLESS"
                         : status >= 200 && status < 300 ? "ACCEPTED_TOKENLESS" : "UNEXPECTED_STATUS",
                         status, Instant.now()))

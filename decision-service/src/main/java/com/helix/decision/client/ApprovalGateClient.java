@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
@@ -47,7 +48,7 @@ public class ApprovalGateClient {
 
     public ApprovalGateClient(@Value("${helix.workflow-service.base-url}") String workflowUrl,
                               @Value("${helix.decision.approval-gate-stage:APPROVAL}") String gateStageKey) {
-        this.workflow = RestClient.builder().baseUrl(workflowUrl).build();
+        this.workflow = HelixRestClients.build("decision.workflow", workflowUrl);
         this.gateStageKey = gateStageKey;
     }
 

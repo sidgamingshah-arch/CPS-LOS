@@ -1,5 +1,6 @@
 package com.helix.portfolio.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
@@ -33,7 +34,7 @@ public class BookFxClient {
     private final RestClient limit;
 
     public BookFxClient(@Value("${helix.limit-service.base-url}") String limitUrl) {
-        this.limit = RestClient.builder().baseUrl(limitUrl).build();
+        this.limit = HelixRestClients.build("portfolio.limit", limitUrl);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

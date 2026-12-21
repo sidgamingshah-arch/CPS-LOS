@@ -15,6 +15,11 @@
     <description>Shared canonical model, audit, and web concerns</description>
 
     <dependencies>
+        <!-- Review SEC-07 + ENG-05: the session-token codec, shared with the gateway (AuthToken delegates to it). -->
+        <dependency>
+            <groupId>com.helix</groupId>
+            <artifactId>helix-auth</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>

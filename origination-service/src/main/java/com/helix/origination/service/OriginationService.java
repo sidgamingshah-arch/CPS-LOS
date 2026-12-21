@@ -1,5 +1,6 @@
 package com.helix.origination.service;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.audit.AuditService;
 import com.helix.common.dms.DocumentStoreService;
 import com.helix.common.dms.StoredDocument;
@@ -73,7 +74,6 @@ import java.util.stream.Collectors;
 import java.time.Instant;
 import java.time.LocalDate;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -239,14 +239,10 @@ public class OriginationService {
         this.tx = new TransactionTemplate(txm);
         // Explicit timeouts: the lock read is fail-CLOSED, so an unresponsive decision-service must
         // fail one request quickly (502) rather than stall it on the JDK's effectively-infinite default.
-        JdkClientHttpRequestFactory decisionFactory = new JdkClientHttpRequestFactory(
-                java.net.http.HttpClient.newBuilder()
-                        .version(java.net.http.HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(java.time.Duration.ofSeconds(3))
-                        .build());
-        decisionFactory.setReadTimeout(java.time.Duration.ofSeconds(5));
-        this.decisionService = RestClient.builder()
-                .requestFactory(decisionFactory).baseUrl(decisionBaseUrl).build();
+        this.decisionService = HelixRestClients.named("origination.decision-locks")
+                .jdk(b -> b.version(java.net.http.HttpClient.Version.HTTP_1_1))
+                .defaults(java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(5))
+                .build(decisionBaseUrl);
         this.counterparties = counterparties;
         this.llm = llm;
         this.fieldPolicy = fieldPolicy;

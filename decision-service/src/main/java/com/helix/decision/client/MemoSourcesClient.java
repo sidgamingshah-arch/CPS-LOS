@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
@@ -31,13 +32,15 @@ public class MemoSourcesClient {
                              @Value("${helix.aicam.sources.read-timeout-ms:20000}") int readMs) {
         // BOUNDED: the figures package reads these on every assembly, so a hung upstream is a stated
         // "could not be read" (fail-soft) or a 502, never a hang.
-        org.springframework.http.client.SimpleClientHttpRequestFactory f =
-                new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        f.setConnectTimeout(java.time.Duration.ofMillis(connectMs));
-        f.setReadTimeout(java.time.Duration.ofMillis(readMs));
-        this.origination = RestClient.builder().baseUrl(originationUrl).requestFactory(f).build();
-        this.counterparty = RestClient.builder().baseUrl(counterpartyUrl).requestFactory(f).build();
-        this.portfolio = RestClient.builder().baseUrl(portfolioUrl).requestFactory(f).build();
+        this.origination = sources("decision.memo-sources.origination", connectMs, readMs).build(originationUrl);
+        this.counterparty = sources("decision.memo-sources.counterparty", connectMs, readMs).build(counterpartyUrl);
+        this.portfolio = sources("decision.memo-sources.portfolio", connectMs, readMs).build(portfolioUrl);
+    }
+
+    private static HelixRestClients.Spec sources(String name, int connectMs, int readMs) {
+        return HelixRestClients.named(name).urlConnection()
+                .legacyConnectMs("helix.aicam.sources.connect-timeout-ms", connectMs)
+                .legacyReadMs("helix.aicam.sources.read-timeout-ms", readMs);
     }
 
     /** The application row (status, counterpartyRef, requestedAmount, ...). */

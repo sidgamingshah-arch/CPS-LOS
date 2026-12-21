@@ -22,7 +22,12 @@ HMAC branch (HELIX_SECURITY_MODE unset). It never restarts or reconfigures the s
     reached a service, and with which X-Actor, is observed directly.
   The private gateway inherits this process's environment, so it verifies tokens with the same
   helix.auth.secret as the shared config-service that mints them (the default, unless
-  HELIX_AUTH_SECRET is exported for both). HELIX_GATEWAY_JAR runs it against another build (e.g. the
+  HELIX_AUTH_SECRET is exported for both). It also depends on that config-service for the SIGNED-OUT
+  SESSIONS list (review SEC-07): an ENFORCED gateway reads config-service's SERVICE-only
+  GET /api/auth/revocations every few seconds and, while the list is stale or was never read, refuses
+  every BEARER request with 503 REVOCATION_LIST_STALE (open paths and token-less 401s are unaffected).
+  Section 1 asserts the list is FRESH before any bearer check below runs; e2e_auth_session covers the
+  stale and logout behaviour itself. HELIX_GATEWAY_JAR runs it against another build (e.g. the
   pre-fix jar, to watch 2-4 fail).
 
 Proves:
@@ -236,6 +241,16 @@ try:
     check("GET /auth/mode on the private gateway reports ENFORCED (HMAC branch, securityMode none)",
           st == 200 and mode.get("enforced") is True and mode.get("mode") == "ENFORCED"
           and str(mode.get("securityMode", "none")).lower() == "none", f"{st} {t[:200]}")
+
+    # The revocation-list dependency (review SEC-07): every bearer check below needs it FRESH.
+    rv = {}
+    for _ in range(30):
+        rv = (as_json(hcall("GET", GWB + "/auth/mode")[1]) or {}).get("revocations") or {}
+        if rv.get("state") == "FRESH":
+            break
+        time.sleep(0.5)
+    check("the private gateway's signed-out sessions list, read from config-service, is FRESH",
+          rv.get("state") == "FRESH" and "config-service" in str(rv.get("source")), str(rv))
 
     # A token, minted through the private gateway (login is open under ENFORCED).
     st, t = hcall("POST", GWB + "/config/api/auth/login", {"username": "treasury.ops", "password": DEMO_PASSWORD})

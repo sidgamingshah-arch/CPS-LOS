@@ -43,7 +43,7 @@ const shot = async (page, name, sel) => {
   catch (e) { console.log(`  NOTE  screenshot ${name} not taken (${String(e?.message ?? e).split("\n")[0]})`); }
 };
 const results = [];
-const signedIn = async (page, who) => { const a = await page.evaluate(() => localStorage.getItem("helix.actor")); if (a !== who) throw new Error(`signed in as ${a}, not ${who}`); };
+const signedIn = async (page, who) => { const a = await page.evaluate(() => sessionStorage.getItem("helix.actor")); if (a !== who) throw new Error(`signed in as ${a}, not ${who}`); };
 const ok = (name, cond, detail = "") => { results.push([name, !!cond, detail]); console.log(`  ${cond ? "PASS" : "FAIL"}  ${name}${cond ? "" : "  " + detail}`); };
 // 1. rm.head on the counterparty: Reassign… and Reassign an RM's book…
 {

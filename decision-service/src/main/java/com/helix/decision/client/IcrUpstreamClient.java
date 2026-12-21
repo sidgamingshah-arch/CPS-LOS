@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
@@ -39,9 +40,9 @@ public class IcrUpstreamClient {
     public IcrUpstreamClient(@Value("${helix.origination-service.base-url}") String originationUrl,
                              @Value("${helix.risk-service.base-url}") String riskUrl,
                              @Value("${helix.limit-service.base-url}") String limitUrl) {
-        this.origination = RestClient.builder().baseUrl(originationUrl).build();
-        this.risk = RestClient.builder().baseUrl(riskUrl).build();
-        this.limits = RestClient.builder().baseUrl(limitUrl).build();
+        this.origination = HelixRestClients.build("decision.origination", originationUrl);
+        this.risk = HelixRestClients.build("decision.risk", riskUrl);
+        this.limits = HelixRestClients.build("decision.limit", limitUrl);
     }
 
     /**

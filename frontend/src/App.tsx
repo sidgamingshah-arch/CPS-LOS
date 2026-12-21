@@ -15,14 +15,15 @@ import {
 import {
   SCREENS, screenMeta, isScreen, type ScreenMeta,
   CASE_WIDE, RETIRED_HUBS, hubRedirect, isHubKey, isStageKey, journeyOf, stageEntry, stageLabel, stageOf, type StageKey,
-  LAST_TAB_KEY, aliasHash, aliasTarget, isWorkbenchKey, lastTab, paletteEntries, rememberTab, shortcutTarget,
+  aliasHash, aliasTarget, isWorkbenchKey, lastTab, paletteEntries, rememberTab, shortcutTarget,
   workbenchMeta, workbenchOf, workbenchShortcuts, workbenchTabs, workbenchesByTier, type Workbench,
 } from "./screens";
 import {
   Toast, ConfirmHost, PageHeader, RequireDeal,
-  EmptyState, NavLink, Badge, Button, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg,
+  EmptyState, NavLink, Badge, Button, Modal, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg,
 } from "./ui";
 import { useCaseState } from "./case-state";
+import { SCREEN_LOADERS, loadScreen, prefetchSiblings, warmAllScreens } from "./screen-loaders";
 import { CaseFrameContext, type CaseFrameValue } from "./case-frame-context";
 import { CaseFrame, CaseNavSection, caseOpenTarget } from "./case-frame";
 import WorkbenchTabs from "./workbench-tabs";
@@ -36,96 +37,24 @@ import PostureChip from "./pages/PostureChip";
 import NotificationBell from "./notification-center";
 import { ShellIcon } from "./shell-icons";
 import { prefetchAllCodes } from "./code-values";
+import { qk, queryClient, refetchAfterSignIn, resetForIdentity, useAuthMode, SESSION_REFUSED_EVENT } from "./query";
+import {
+  CP_KEY, REF_KEY, VIEW_KEY, clearSession, recentDealsOf, sessionDel, sessionGet, sessionIdentity, sessionSet,
+  sessionToken, setSessionIdentity, writeRecentDeals,
+} from "./session";
 
 /*
- * Pages load on first use (docs/WORKBENCH-IA-PLAN.md wave W0). Every page below is its own chunk, fetched the
- * first time its route renders, behind the ONE Suspense boundary around the page area (renderView). The shell
- * stays in the entry chunk: Login, My Workspace (RoleDashboard, the landing), the counterparty portal, the case
- * frame, the rail and screens panel, the palette, the notification bell and the Credit Intel dock.
+ * Pages load on first use (docs/WORKBENCH-IA-PLAN.md wave W0). Every page is its own chunk, fetched the first time
+ * its route renders, behind the ONE Suspense boundary around the page area (renderView). The loaders are declared
+ * once, by screen key, in screen-loaders.ts (ENG-09); the React.lazy pages are built from that table, so a chunk a
+ * prefetch already fetched renders without a second request. The shell stays in the entry chunk: Login, My
+ * Workspace (RoleDashboard, the landing), the counterparty portal, the case frame, the rail and screens panel, the
+ * palette, the notification bell and the Credit Intel dock.
  */
-const Dashboard = lazy(() => import("./pages/Dashboard"));
-const RulePacks = lazy(() => import("./pages/RulePacks"));
-const CalibrationPreview = lazy(() => import("./pages/CalibrationPreview"));
-const Governance = lazy(() => import("./pages/Governance"));
-const Disbursement = lazy(() => import("./pages/Disbursement"));
-const Counterparties = lazy(() => import("./pages/Counterparties"));
-const Deals = lazy(() => import("./pages/Deals"));
-const DealWorkspace = lazy(() => import("./pages/DealWorkspace"));
-const DecisionCockpit = lazy(() => import("./pages/DecisionCockpit"));
-const AuditLog = lazy(() => import("./pages/AuditLog"));
-const Copilot = lazy(() => import("./pages/Copilot"));
-const Mis = lazy(() => import("./pages/Mis"));
-const Customer360 = lazy(() => import("./pages/Customer360"));
-const Exposures = lazy(() => import("./pages/Exposures"));
-const Cad = lazy(() => import("./pages/Cad"));
-const Perfection = lazy(() => import("./pages/Perfection"));
-const Monitoring = lazy(() => import("./pages/Monitoring"));
-const MonitoringArtifacts = lazy(() => import("./pages/MonitoringArtifacts"));
-const Escrow = lazy(() => import("./pages/Escrow"));
-const GlobalCashflow = lazy(() => import("./pages/GlobalCashflow"));
-const Exceptions = lazy(() => import("./pages/Exceptions"));
-const Srm = lazy(() => import("./pages/Srm"));
-const Limits = lazy(() => import("./pages/Limits"));
-const Masters = lazy(() => import("./pages/Masters"));
-const MemoTemplates = lazy(() => import("./pages/MemoTemplates"));
-const PolicyLibrary = lazy(() => import("./pages/PolicyLibrary"));
-const DataProtection = lazy(() => import("./pages/DataProtection"));
-const DecisionMemory = lazy(() => import("./pages/DecisionMemory"));
-const CompanyIntel = lazy(() => import("./pages/CompanyIntel"));
-const Opportunities = lazy(() => import("./pages/Opportunities"));
-const DataConnectors = lazy(() => import("./pages/DataConnectors"));
-const ThirdPartyReports = lazy(() => import("./pages/ThirdPartyReports"));
-const BorrowerProfilePolicy = lazy(() => import("./pages/BorrowerProfilePolicy"));
-const LlmConfig = lazy(() => import("./pages/LlmConfig"));
-const LlmUsage = lazy(() => import("./pages/LlmUsage"));
-const Structuring = lazy(() => import("./pages/Structuring"));
-const Scf = lazy(() => import("./pages/Scf"));
-const Syndication = lazy(() => import("./pages/Syndication"));
-const SyndicationIm = lazy(() => import("./pages/SyndicationIm"));
-const DocIntel = lazy(() => import("./pages/DocIntel"));
-const RiskLab = lazy(() => import("./pages/RiskLab"));
-const RiskNotes = lazy(() => import("./pages/RiskNotes"));
-const CreditProposal = lazy(() => import("./pages/CreditProposal"));
-const DocCompare = lazy(() => import("./pages/DocCompare"));
-const ApprovalRules = lazy(() => import("./pages/ApprovalRules"));
-const DocGen = lazy(() => import("./pages/DocGen"));
-const Execution = lazy(() => import("./pages/Execution"));
-const Commentary = lazy(() => import("./pages/Commentary"));
-const Covenants = lazy(() => import("./pages/Covenants"));
-const PricingLab = lazy(() => import("./pages/PricingLab"));
-const RarocCase = lazy(() => import("./pages/RarocCase"));
-const Spreading = lazy(() => import("./pages/Spreading"));
-const Exports = lazy(() => import("./pages/Exports"));
-const IntegrationHub = lazy(() => import("./pages/IntegrationHub"));
-const ApiUsage = lazy(() => import("./pages/ApiUsage"));
-const Branding = lazy(() => import("./pages/Branding"));
-const Groups = lazy(() => import("./pages/Groups"));
-const Cpt = lazy(() => import("./pages/Cpt"));
-const WorkflowTracker = lazy(() => import("./pages/WorkflowTracker"));
-const Casework = lazy(() => import("./pages/Casework"));
-const TatReports = lazy(() => import("./pages/TatReports"));
-const ReportBuilder = lazy(() => import("./pages/ReportBuilder"));
-const RatingTransitions = lazy(() => import("./pages/RatingTransitions"));
-const RarocRollup = lazy(() => import("./pages/RarocRollup"));
-const CompanyRating = lazy(() => import("./pages/CompanyRating"));
-const ModelBuilder = lazy(() => import("./pages/ModelBuilder"));
-const FormulaBuilder = lazy(() => import("./pages/FormulaBuilder"));
-const Projections = lazy(() => import("./pages/Projections"));
-const Assessment = lazy(() => import("./pages/Assessment"));
-const Committee = lazy(() => import("./pages/Committee"));
-const Coi = lazy(() => import("./pages/Coi"));
-const DrawingPower = lazy(() => import("./pages/DrawingPower"));
-const Notifications = lazy(() => import("./pages/Notifications"));
-const Notings = lazy(() => import("./pages/Notings"));
-const Annexures = lazy(() => import("./pages/Annexures"));
-const IpNotes = lazy(() => import("./pages/IpNotes"));
-const BankingAsr = lazy(() => import("./pages/BankingAsr"));
-const SourceFeeds = lazy(() => import("./pages/SourceFeeds"));
-const IcrCountryReview = lazy(() => import("./pages/IcrCountryReview"));
-const RatingQuestionnaire = lazy(() => import("./pages/RatingQuestionnaire"));
-const CollateralJourney = lazy(() => import("./pages/CollateralJourney"));
-const DocVersions = lazy(() => import("./pages/DocVersions"));
-const RatingModifiers = lazy(() => import("./pages/RatingModifiers"));
+const LAZY_PAGES: Record<string, React.LazyExoticComponent<React.ComponentType<any>>> = Object.fromEntries(
+  Object.keys(SCREEN_LOADERS).map((key) => [key, lazy(() => loadScreen(key)!)]),
+);
+const DealWorkspace = LAZY_PAGES.workspace as React.LazyExoticComponent<React.ComponentType<{ reference: string }>>;
 
 /**
  * The shell. Navigation, the command palette, the workbench tab strip and every page title are derived
@@ -144,89 +73,8 @@ const RatingModifiers = lazy(() => import("./pages/RatingModifiers"));
 /** Routed screens (key → element). `workspace` and `notfound` are handled in renderView. */
 const ROUTES: Record<string, () => React.ReactElement> = {
   home: () => <RoleDashboard />,
-  dashboard: () => <Dashboard />,
-  copilot: () => <Copilot />,
-  counterparties: () => <Counterparties />,
-  groups: () => <Groups />,
-  cpt: () => <Cpt />,
-  sourcefeeds: () => <SourceFeeds />,
-  ipnotes: () => <IpNotes />,
-  deals: () => <Deals />,
-  structuring: () => <Structuring />,
-  spreading: () => <Spreading />,
-  docintel: () => <DocIntel />,
-  bankingasr: () => <BankingAsr />,
-  collateraljourney: () => <CollateralJourney />,
-  scf: () => <Scf />,
-  syndication: () => <Syndication />,
-  syndicationim: () => <SyndicationIm />,
-  risklab: () => <RiskLab />,
-  ratingquestionnaire: () => <RatingQuestionnaire />,
-  ratingmodifiers: () => <RatingModifiers />,
-  projections: () => <Projections />,
-  assessment: () => <Assessment />,
-  risknotes: () => <RiskNotes />,
-  pricinglab: () => <PricingLab />,
-  raroccase: () => <RarocCase />,
-  creditproposal: () => <CreditProposal />,
-  commentary: () => <Commentary />,
-  annexures: () => <Annexures />,
-  doccompare: () => <DocCompare />,
-  cockpit: () => <DecisionCockpit />,
-  committee: () => <Committee />,
-  coi: () => <Coi />,
-  notings: () => <Notings />,
-  cad: () => <Cad />,
-  docgen: () => <DocGen />,
-  docversions: () => <DocVersions />,
-  execution: () => <Execution />,
-  perfection: () => <Perfection />,
-  disbursement: () => <Disbursement />,
-  drawingpower: () => <DrawingPower />,
-  limits: () => <Limits />,
-  icrcountry: () => <IcrCountryReview />,
-  monitoring: () => <Monitoring />,
-  covenants: () => <Covenants />,
-  srm: () => <Srm />,
-  monitoringartifacts: () => <MonitoringArtifacts />,
-  escrow: () => <Escrow />,
-  exceptions: () => <Exceptions />,
-  customer360: () => <Customer360 />,
-  exposures: () => <Exposures />,
-  globalcashflow: () => <GlobalCashflow />,
-  mis: () => <Mis />,
-  reportbuilder: () => <ReportBuilder />,
-  ratingtransitions: () => <RatingTransitions />,
-  companyrating: () => <CompanyRating />,
-  rarocrollup: () => <RarocRollup />,
-  exports: () => <Exports />,
-  casework: () => <Casework />,
-  workflowtracker: () => <WorkflowTracker />,
-  tatreports: () => <TatReports />,
-  rulepacks: () => <RulePacks />,
-  calibrationpreview: () => <CalibrationPreview />,
-  masters: () => <Masters />,
-  memotemplates: () => <MemoTemplates />,
-  policylibrary: () => <PolicyLibrary />,
-  dataprotection: () => <DataProtection />,
-  decisionmemory: () => <DecisionMemory />,
-  companyintel: () => <CompanyIntel />,
-  opportunities: () => <Opportunities />,
-  dataconnectors: () => <DataConnectors />,
-  thirdpartyreports: () => <ThirdPartyReports />,
-  borrowerprofilepolicy: () => <BorrowerProfilePolicy />,
-  modelbuilder: () => <ModelBuilder />,
-  formulabuilder: () => <FormulaBuilder />,
-  approvalrules: () => <ApprovalRules />,
-  governance: () => <Governance />,
-  llmconfig: () => <LlmConfig />,
-  llmusage: () => <LlmUsage />,
-  integrationhub: () => <IntegrationHub />,
-  apiusage: () => <ApiUsage />,
-  branding: () => <Branding />,
-  notifications: () => <Notifications />,
-  audit: () => <AuditLog />,
   portal: () => <Portal />,
+  ...Object.fromEntries(Object.entries(LAZY_PAGES).filter(([key]) => key !== "workspace").map(([key, Page]) => [key, () => <Page />])),
   // The five stage hubs are retired (docs/WORKBENCH-IA-PLAN.md W2): their status and readiness are the case frame's
   // stage summary strip, and a `#/stage-<x>` link redirects to that stage's landing (redirectTarget below).
 };
@@ -234,34 +82,12 @@ const ROUTES: Record<string, () => React.ReactElement> = {
 /** The page area while a page's chunk loads: an empty, busy block that holds the page's place (no text). */
 const PageLoading = () => <div className="page-loading" aria-busy="true" />;
 
-/**
- * Warm the page chunks once the shell is up. Pages load on first use (W0), and a page whose chunk has not arrived
- * yet shows the quiet placeholder — never the PREVIOUS page under the new title (the page area's Suspense is keyed
- * by the view, see renderView). Fetching every page chunk while the browser is idle makes that placeholder rare.
- * Skipped when the reader asked to save data; failures are ignored (the page still loads on first use).
+/*
+ * Warming (ENG-09, screen-loaders.ts): when a workbench tab opens, its sibling tabs' chunks are fetched first while
+ * the browser is idle; after sign-in every other page chunk follows, a few at a time. A page whose chunk has not
+ * arrived yet shows the quiet placeholder — never the PREVIOUS page under the new title (the page area's Suspense is
+ * keyed by the view, see renderView). Off on the dev server and under Save-Data; failures are ignored.
  */
-const PAGE_CHUNKS = import.meta.glob("./pages/*.tsx");
-let pagesWarmed = false;
-function warmPageChunks() {
-  if (pagesWarmed) return;
-  pagesWarmed = true;
-  // The dev server serves pages unbundled: warming every page there means thousands of module requests per load.
-  // Production builds (one chunk per page) are what warming is for.
-  if (import.meta.env.DEV) return;
-  const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection;
-  if (conn?.saveData) return;
-  const queue = Object.values(PAGE_CHUNKS);
-  const idle = (cb: () => void) => {
-    const ric = (window as unknown as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
-    if (ric) ric(cb, { timeout: 2000 }); else window.setTimeout(cb, 200);
-  };
-  const next = () => {
-    const batch = queue.splice(0, 4);
-    if (batch.length === 0) return;
-    Promise.allSettled(batch.map((load) => (load as () => Promise<unknown>)())).then(() => idle(next));
-  };
-  idle(next);
-}
 
 /*
  * Portal is owned by another unit; until it declares these props it ignores them. The shell
@@ -284,7 +110,7 @@ type GatewayIdentityProvider = { configured?: boolean; enforced?: boolean; kind?
  * disappears on an error or a silence. The gateway's own reason is quoted as reported.
  */
 function DemoBanner() {
-  const q = useAsync(() => auth.mode(), []);
+  const q = useAuthMode();
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -409,12 +235,11 @@ const lsGet = (k: string, fallback: string) => {
 };
 const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 const lsDel = (k: string) => { try { localStorage.removeItem(k); } catch { /* ignore */ } };
-/* Wipe every auth/session key. Pure UI-preference keys (helix.nav.*, helix.dt.*,
-   helix.copilot.*) are identity-free and deliberately left intact. Recent deals, the active
-   counterparty and the tab last used in each workbench are the previous user's working set, so
-   they go too. */
-const SESSION_KEYS = ["helix.token", "helix.actor", "helix.roles", "helix.view", "helix.ref", "helix.cp", "helix.recentDeals", LAST_TAB_KEY];
-const clearSessionStorage = () => { for (const k of SESSION_KEYS) lsDel(k); };
+/* The session — token, identity, this tab's screen / deal / counterparty and last workbench tabs — is per TAB
+   (session.ts, SEC-05: memory + sessionStorage, never localStorage); a logout clears only this tab's. Pure
+   UI-preference keys (helix.nav.*, helix.dt.*, helix.copilot.*) are identity-free and stay in localStorage; recent
+   deals are a per-actor map there (session.ts RECENT_DEALS_KEY), so they survive the logout and never show to
+   another actor. */
 const RECENT_MAX = 8;
 /** The screens panel's collapsed tiers ({tier: collapsed}); v3 since the tree lists workbench tiers, not display groups. */
 const NAV_COLLAPSE_KEY = "helix.nav.collapsed.v3";
@@ -502,16 +327,17 @@ function redirectTarget(key: string, can: (k: string) => boolean): string | unde
  */
 function bootCanOpen(): (key: string) => boolean {
   let roles: string[] = [];
-  try { const v = JSON.parse(lsGet("helix.roles", "[]")); if (Array.isArray(v)) roles = v.map(String); } catch { /* none */ }
-  const workspace = resolveWorkspace(lsGet("helix.actor", ""), roles, {});
+  const id = sessionIdentity();
+  roles = id.roles;
+  const workspace = resolveWorkspace(id.actor, roles, {});
   return (key) => canOpen(key, { aiEnabled: {}, workspace });
 }
 
 /** The route on load: the URL hash wins over localStorage; a filter-shaped stored ref is dropped. */
 function bootRoute(): BootRoute {
-  let storedRef = lsGet("helix.ref", "") || undefined;
-  if (isFilterShaped(storedRef)) { lsDel("helix.ref"); storedRef = undefined; }
-  const storedCp = lsGet("helix.cp", "") || undefined;
+  let storedRef = sessionGet(REF_KEY) || undefined;
+  if (isFilterShaped(storedRef)) { sessionDel(REF_KEY); storedRef = undefined; }
+  const storedCp = sessionGet(CP_KEY) || undefined;
   const h = parseHash(window.location.hash);
   if (h) {
     let ref = h.ref;
@@ -528,7 +354,7 @@ function bootRoute(): BootRoute {
     };
   }
   // A view stored before the hubs were retired (helix.view = stage-…) reopens at that stage's landing.
-  const storedRaw = lsGet("helix.view", "dashboard");
+  const storedRaw = sessionGet(VIEW_KEY, "dashboard");
   const stored = isHubKey(storedRaw) ? redirectTarget(storedRaw, bootCanOpen()) ?? "dashboard" : storedRaw;
   const view = isScreen(stored) && stored !== "portal" && stored !== "notfound" ? stored : "dashboard";
   return { view, ref: storedRef, cp: storedCp };
@@ -583,8 +409,8 @@ function InternalApp() {
     const stored = readNavModes();
     const o = takeNavOverride();
     if (!o) return stored;
-    const who = lsGet("helix.actor", "");
-    if (who && lsGet("helix.token", "")) { const next = { ...stored, [who]: o }; writeNavModes(next); return next; }
+    const who = sessionIdentity().actor;
+    if (who && sessionToken()) { const next = { ...stored, [who]: o }; writeNavModes(next); return next; }
     // Held for the next sign-in — persisted, so a reload of the Login screen keeps it.
     pendingNav.current = o;
     lsSet(NAV_PENDING_KEY, o);
@@ -612,20 +438,18 @@ function InternalApp() {
   /** A redirect key → the canonical screen it opens under the CURRENT scope (redirectTarget). */
   const resolveAlias = useCallback((key: string): string | undefined =>
     redirectTarget(key, (k) => canOpen(k, scopeRef.current)), []);
-  const [recentDeals, setRecentDeals] = useState<string[]>(() => {
-    try { const v = JSON.parse(lsGet("helix.recentDeals", "[]")); return Array.isArray(v) ? v.slice(0, RECENT_MAX) : []; } catch { return []; }
-  });
-  // Auth: token + logged-in identity. The token is restored into the api client on
-  // boot; without one the app renders the Login screen.
-  const [token, setToken] = useState<string | null>(() => lsGet("helix.token", "") || null);
+  // Auth: token + logged-in identity, this TAB's (session.ts: memory + sessionStorage). Without a token the app
+  // renders the Login screen. An older build's token in localStorage is removed on this first read, never adopted.
+  const [token, setToken] = useState<string | null>(() => sessionToken());
   // No default identity — a fresh visit has NO actor until a real login sets the username.
-  const [actor, setActor] = useState(() => lsGet("helix.actor", ""));
+  const [actor, setActor] = useState(() => (sessionToken() ? sessionIdentity().actor : ""));
   // The acting identity's roles (from the ACTOR_ROLE master, echoed at login).
-  // Restored from localStorage on reload so role-scope survives a refresh.
-  const [roles, setRoles] = useState<string[]>(() => {
-    try { return JSON.parse(lsGet("helix.roles", "[]")) as string[]; } catch { return []; }
-  });
-  if (token) setAuthToken(token);
+  // Restored from this tab's session on reload so role-scope survives a refresh.
+  const [roles, setRoles] = useState<string[]>(() => (sessionToken() ? sessionIdentity().roles : []));
+  // Recent deals: the signed-in actor's own list (per actor, localStorage; the effect below keeps it).
+  const [recentDeals, setRecentDeals] = useState<string[]>(() => recentDealsOf(actor, RECENT_MAX));
+  // The api client reads the token from session.ts itself (restored there on the first read); it is never re-installed
+  // from this state on render, so a token the gateway refused stays forgotten until a sign-in again.
   const [msg, setMsg] = useState<ToastMsg | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(lsGet(NAV_COLLAPSE_KEY, "{}")) as Record<string, boolean>; } catch { return {}; }
@@ -658,7 +482,8 @@ function InternalApp() {
     // Conservative fallback: if the call fails we treat every capability as enabled (matches the
     // server's TTL'd client fallback), so a brief config-service outage doesn't blank the UI.
     try {
-      const m = await governance.resolved();
+      // A keyed query (query.ts): concurrent readers share one request; a refresh re-reads (staleTime 0).
+      const m = await queryClient.fetchQuery({ queryKey: qk.aiCapabilities(), queryFn: () => governance.resolved(), staleTime: 0 });
       const out: Record<string, boolean> = {};
       for (const [k, v] of Object.entries(m.capabilities || {})) out[k] = (v as any).enabled !== false;
       setAiEnabled(out);
@@ -675,7 +500,7 @@ function InternalApp() {
   const loadLlm = useCallback(async () => {
     const seq = ++llmSeq.current;
     try {
-      const c = await llm.getConfig();
+      const c = await queryClient.fetchQuery({ queryKey: qk.llmConfig(), queryFn: () => llm.getConfig(), staleTime: 0 });
       if (seq === llmSeq.current) setLlmProvider(c?.provider ? String(c.provider) : null);
     } catch {
       if (seq === llmSeq.current) setLlmProvider(null);
@@ -733,7 +558,7 @@ function InternalApp() {
   // Pull the config-driven role→workspace map (ROLE_WORKSPACE master) on boot.
   // Best-effort: any failure/empty simply leaves the baked-in fallback map in force.
   useEffect(() => {
-    masters.list("ROLE_WORKSPACE")
+    queryClient.fetchQuery({ queryKey: qk.roleWorkspace(), queryFn: () => masters.list("ROLE_WORKSPACE"), staleTime: 60_000 })
       .then((recs) => setRoleWorkspace(parseRoleWorkspaceMaster(recs)))
       .catch(() => setRoleWorkspace({}));
   }, []);
@@ -745,9 +570,10 @@ function InternalApp() {
     if (bootTokenCheckedRef.current || !token) return;
     bootTokenCheckedRef.current = true;
     let alive = true;
-    auth.me().catch((e: any) => {
+    // The identity read, keyed by the actor (query.ts qk.whoami): never another person's cached answer.
+    queryClient.fetchQuery({ queryKey: qk.whoami(actor), queryFn: () => auth.me(), staleTime: 60_000 }).catch((e: any) => {
       if (!alive || e?.status !== 401) return;
-      clearSessionStorage();
+      clearSession();
       setAuthToken(null);
       setToken(null);
       setActor("");
@@ -903,23 +729,25 @@ function InternalApp() {
     lastUrlView.current = view;
   }, [token, view, unknownKey, ref, filter, focus, cp, hashSeq]);
 
-  // Record recent deals (most recent first, max 8).
+  // Record recent deals (most recent first, max 8) in the signed-in actor's own list; another actor's sign-in reads
+  // theirs (recent deals are per actor, never shown to the next person).
   useEffect(() => {
-    if (!ref) return;
-    setRecentDeals((prev) => {
-      if (prev[0] === ref) return prev;
-      const next = [ref, ...prev.filter((r) => r !== ref)].slice(0, RECENT_MAX);
-      lsSet("helix.recentDeals", JSON.stringify(next));
-      return next;
-    });
-  }, [ref]);
+    if (!actor || !token) { setRecentDeals([]); return; }
+    const prev = recentDealsOf(actor, RECENT_MAX);
+    if (!ref || prev[0] === ref) { setRecentDeals(prev); return; }
+    const next = [ref, ...prev.filter((r) => r !== ref)].slice(0, RECENT_MAX);
+    writeRecentDeals(actor, next);
+    setRecentDeals(next);
+  }, [ref, actor, token]);
 
   const onLogin = useCallback((tok: string, who: string, _displayName?: string, rolesArg: string[] = []) => {
+    // A new identity: no answer cached before it (pre-sign-in reads, another person's) is served to it.
+    void resetForIdentity();
     setAuthToken(tok);
     setToken(tok);
     setActor(who);
     setRoles(rolesArg);
-    lsSet("helix.roles", JSON.stringify(rolesArg));
+    setSessionIdentity(who, rolesArg);
     // A ?nav= opened on the Login screen is the choice of whoever signs in next (and only theirs).
     let choices = navChoices;
     if (pendingNav.current) {
@@ -956,11 +784,45 @@ function InternalApp() {
     if (!m) { setView(land(ws.landing)); return; }
     if (m.nav && !isNavItemInScope(ws, m.scopeGroup, m.key)) setView(land(ws.landing));
   }, [roleWorkspace, navChoices]);
-  const onLogout = useCallback(() => {
-    // Full teardown: drop every auth/session key, reset the api client + all in-memory identity
-    // state, clear the URL hash so the next person does not land on this user's deal, then
-    // hard-reload so no stale component/context survives into the next session.
-    clearSessionStorage();
+  // ---- a refused session (ENG-06): the gateway answered 401 to this tab's bearer on a normal call. The sign-in-again
+  // dialog opens OVER the current page — the page, its state and any unsent form input stay; nothing reloads.
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    const onRefused = () => setRefused(true);
+    window.addEventListener(SESSION_REFUSED_EVENT, onRefused);
+    return () => window.removeEventListener(SESSION_REFUSED_EVENT, onRefused);
+  }, []);
+  const actorNow = useRef(actor);
+  actorNow.current = actor;
+  const onSignedInAgain = useCallback((tok: string, who: string, _displayName?: string, rolesArg: string[] = []) => {
+    if (who !== actorNow.current) {
+      // Someone else signed in: the page on screen is the previous person's work, so it is not handed over. The tab
+      // starts clean as the new person (their landing), with nothing cached from the previous one.
+      clearSession();
+      setAuthToken(tok);
+      setSessionIdentity(who, rolesArg);
+      void resetForIdentity();
+      try { window.history.replaceState(null, "", window.location.pathname); } catch { /* ignore */ }
+      window.location.reload();
+      return;
+    }
+    setAuthToken(tok);
+    setToken(tok);
+    setRoles(rolesArg);
+    setSessionIdentity(who, rolesArg);
+    setRefused(false);
+    // Every query re-reads under the new token (the refused ones included); the shell's own reads too.
+    void refetchAfterSignIn();
+    void refreshAi();
+    loadNomenclature(true);
+  }, [refreshAi]);
+
+  const onLogout = useCallback(async () => {
+    // Full teardown of THIS tab's session: tell the gateway (POST /auth/logout with the bearer, best effort — whatever
+    // it answers, the tab forgets the token), drop this tab's session keys (sessionStorage; localStorage and every
+    // other tab are untouched), reset the api client + all in-memory identity state, clear the URL hash so the next
+    // person does not land on this user's deal, then hard-reload so no stale component/context survives.
+    await auth.logout();
     setAuthToken(null);
     setToken(null);
     setActor("");
@@ -987,11 +849,17 @@ function InternalApp() {
   useEffect(() => { prefetchAllCodes(); }, []);
 
   // Persist UI state so a reload lands you where you left off (the URL hash still wins).
-  useEffect(() => { if (view !== "notfound" && view !== "portal") lsSet("helix.view", view); }, [view]);
+  useEffect(() => { if (view !== "notfound" && view !== "portal") sessionSet(VIEW_KEY, view); }, [view]);
   // The tab last used in each workbench: where #/wb-<key> (the tree, quick access, a palette workbench row) reopens it.
   useEffect(() => { if (token) rememberTab(view); }, [view, token]);
-  useEffect(() => { lsSet("helix.ref", ref ?? ""); }, [ref]);
-  useEffect(() => { lsSet("helix.cp", cp ?? ""); }, [cp]);
+  // A workbench tab opened: its sibling tabs' chunks are fetched while idle, ahead of the general warm-up (ENG-09).
+  useEffect(() => {
+    if (!token) return;
+    const wb = workbenchOf(view);
+    if (wb) prefetchSiblings(view, workbenchTabs(wb, (k) => canOpen(k, scopeRef.current)).map((t) => t.key));
+  }, [view, token]);
+  useEffect(() => { sessionSet(REF_KEY, ref ?? ""); }, [ref]);
+  useEffect(() => { sessionSet(CP_KEY, cp ?? ""); }, [cp]);
   // Resolve the active deal's counterparty name for the topbar chip (best-effort).
   useEffect(() => {
     let alive = true;
@@ -1002,9 +870,7 @@ function InternalApp() {
     }
     return () => { alive = false; };
   }, [ref, token]);
-  useEffect(() => { lsSet("helix.actor", actor); }, [actor]);
-  useEffect(() => { lsSet("helix.roles", JSON.stringify(roles)); }, [roles]);
-  useEffect(() => { if (token) lsSet("helix.token", token); }, [token]);
+  useEffect(() => { if (token) setSessionIdentity(actor, roles); }, [token, actor, roles]);
   useEffect(() => { lsSet(NAV_COLLAPSE_KEY, JSON.stringify(collapsed)); }, [collapsed]);
   useEffect(() => { lsSet(NAV_PANEL_PIN_KEY, panelPinned ? "1" : "0"); }, [panelPinned]);
 
@@ -1216,8 +1082,8 @@ function InternalApp() {
     [canOpenView]);
   // The Credit Intel launcher lives in the top bar (a portal target the dock renders its launcher into).
   const [intelSlot, setIntelSlot] = useState<HTMLElement | null>(null);
-  // Signed in: warm the page chunks while idle (see warmPageChunks).
-  useEffect(() => { if (token) warmPageChunks(); }, [token]);
+  // Signed in: warm the page chunks while idle (screen-loaders.ts).
+  useEffect(() => { if (token) warmAllScreens(); }, [token]);
 
   // No token → the front door. Everything behind it requires a verified identity.
   if (!token) return <Login onLogin={onLogin} />;
@@ -1504,6 +1370,15 @@ function InternalApp() {
           not only from the sidebar. Hidden on the Credit Intel screen itself. */}
       {view !== "copilot" && canOpen("copilot", { aiEnabled, workspace }) && <CopilotDock reference={ref} launcherSlot={intelSlot} />}
       <ConfirmHost />
+      {refused && (
+        <Modal title="Your session has ended" dismissable={false} onClose={() => { /* not dismissable: sign in again or sign out */ }}
+          sub="The gateway no longer accepts this tab's sign-in. Sign in again to carry on: this page and anything you have typed stay as they are."
+          footer={<Button kind="subtle" onClick={() => { void onLogout(); }}>Sign out instead</Button>}>
+          <div data-session-refused>
+            <Login embedded actorHint={actor} onLogin={onSignedInAgain} />
+          </div>
+        </Modal>
+      )}
       {/* ui-contract: allow local-toast — the shell's single toast; pages call ctx.notify */}
       <Toast msg={msg} onClose={() => setMsg(null)} />
     </AppContext.Provider>

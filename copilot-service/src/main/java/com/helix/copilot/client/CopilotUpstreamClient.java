@@ -1,5 +1,6 @@
 package com.helix.copilot.client;
 
+import com.helix.common.http.HelixRestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -37,14 +38,14 @@ public class CopilotUpstreamClient {
             @Value("${helix.limit-service.base-url}") String limitUrl,
             @Value("${helix.workflow-service.base-url}") String workflowUrl,
             @Value("${helix.config-service.base-url}") String configUrl) {
-        this.counterparty = RestClient.builder().baseUrl(counterpartyUrl).build();
-        this.origination = RestClient.builder().baseUrl(originationUrl).build();
-        this.risk = RestClient.builder().baseUrl(riskUrl).build();
-        this.decision = RestClient.builder().baseUrl(decisionUrl).build();
-        this.portfolio = RestClient.builder().baseUrl(portfolioUrl).build();
-        this.limit = RestClient.builder().baseUrl(limitUrl).build();
-        this.workflow = RestClient.builder().baseUrl(workflowUrl).build();
-        this.config = RestClient.builder().baseUrl(configUrl).build();
+        this.counterparty = HelixRestClients.build("copilot.counterparty", counterpartyUrl);
+        this.origination = HelixRestClients.build("copilot.origination", originationUrl);
+        this.risk = HelixRestClients.build("copilot.risk", riskUrl);
+        this.decision = HelixRestClients.build("copilot.decision", decisionUrl);
+        this.portfolio = HelixRestClients.build("copilot.portfolio", portfolioUrl);
+        this.limit = HelixRestClients.build("copilot.limit", limitUrl);
+        this.workflow = HelixRestClients.build("copilot.workflow", workflowUrl);
+        this.config = HelixRestClients.build("copilot.config", configUrl);
     }
 
     @SuppressWarnings("unchecked")

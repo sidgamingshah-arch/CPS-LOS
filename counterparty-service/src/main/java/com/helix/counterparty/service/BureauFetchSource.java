@@ -1,5 +1,6 @@
 package com.helix.counterparty.service;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.SourceSystem;
 import com.helix.common.web.ApiException;
@@ -49,7 +50,7 @@ public class BureauFetchSource {
         this.path = path;
         this.liveVendor = liveVendor;
         this.payloadVersion = payloadVersion;
-        this.http = this.baseUrl.isBlank() ? null : RestClient.builder().baseUrl(this.baseUrl).build();
+        this.http = this.baseUrl.isBlank() ? null : HelixRestClients.build("counterparty.bureau-fetch-source", this.baseUrl);
         if (this.baseUrl.isBlank()) {
             log.info("Bureau fetch source in SIMULATED mode (helix.bureau.base-url unset) — no egress");
         } else {

@@ -22,7 +22,7 @@ import com.helix.decision.repo.CreditDecisionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
+import com.helix.common.http.HelixRestClients;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -113,17 +113,15 @@ public class AutoDecisionService {
         this.outbox = outbox;
         this.reasonCodes = reasonCodes;
         this.tx = new TransactionTemplate(txm);
-        this.config = client(configUrl);
-        this.counterparty = client(counterpartyUrl);
-        this.portfolio = client(portfolioUrl);
+        this.config = client("decision.auto-decision.config", configUrl);
+        this.counterparty = client("decision.auto-decision.counterparty", counterpartyUrl);
+        this.portfolio = client("decision.auto-decision.portfolio", portfolioUrl);
     }
 
-    private static RestClient client(String base) {
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
-                .version(java.net.http.HttpClient.Version.HTTP_1_1)
-                .connectTimeout(java.time.Duration.ofSeconds(3)).build());
-        f.setReadTimeout(java.time.Duration.ofSeconds(8));
-        return RestClient.builder().requestFactory(f).baseUrl(base).build();
+    /** ENG-03: a named, bounded client (3 s connect / 8 s read, overridable per client). */
+    private static RestClient client(String name, String base) {
+        return HelixRestClients.named(name)
+                .defaults(java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(8)).build(base);
     }
 
     /** What routing does next. {@code decided} non-null = the deal was auto-declined: return it, route nothing. */

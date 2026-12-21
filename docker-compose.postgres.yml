@@ -13,8 +13,9 @@
 #   every data service: HELIX_DB=postgres and a MULTI-HOST URL (primary, replica; targetServerType=primary), so after
 #               a failover (`pg_ctl promote` on the replica, docs §6) each pool reconnects to whichever node accepts
 #               writes — no service config change, no restart
-# Health checks gate the services on a primary that answers pg_isready. This is a reference topology for one host;
-# a bank runs the same settings on its managed PostgreSQL / Patroni cluster (docs §5).
+# Health checks gate the services on a primary that answers pg_isready. The postgres image is pinned by digest
+# (review SEC-06; Dependabot proposes the bumps). The Java services keep docker-compose.yml's health checks.
+# This is a reference topology for one host; a bank runs the same settings on its managed PostgreSQL / Patroni cluster (docs §5).
 
 x-postgres-service: &postgres-service
   HELIX_DB: postgres
@@ -29,7 +30,7 @@ x-pg-depends: &pg-depends
 
 services:
   pg-primary:
-    image: postgres:16
+    image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
     environment:
       POSTGRES_USER: helix
       POSTGRES_PASSWORD: ${HELIX_DB_PASSWORD:?set HELIX_DB_PASSWORD}
@@ -49,7 +50,7 @@ services:
       retries: 30
 
   pg-replica:
-    image: postgres:16
+    image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
     environment:
       PGPASSWORD: ${HELIX_PG_REPLICATION_PASSWORD:?set HELIX_PG_REPLICATION_PASSWORD}
       HELIX_PG_PRIMARY_HOST: pg-primary

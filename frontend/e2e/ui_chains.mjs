@@ -321,8 +321,8 @@ async function landingState(page, mark) {
       // the case navigator: the frame (if any), the active deal and the explicit counterparty the shell holds
       frame: (() => { const f = document.querySelector(".content > .case-frame"); return f ? { stage: f.getAttribute("data-stage"), ref: f.getAttribute("data-ref") } : null; })(),
       navMode: document.querySelector(".nav")?.getAttribute("data-nav-mode") ?? null,
-      activeRef: (() => { try { return localStorage.getItem("helix.ref") || null; } catch { return null; } })(),
-      activeCp: (() => { try { return localStorage.getItem("helix.cp") || null; } catch { return null; } })(),
+      activeRef: (() => { try { return sessionStorage.getItem("helix.ref") || null; } catch { return null; } })(),
+      activeCp: (() => { try { return sessionStorage.getItem("helix.cp") || null; } catch { return null; } })(),
     };
   }, mark);
 }

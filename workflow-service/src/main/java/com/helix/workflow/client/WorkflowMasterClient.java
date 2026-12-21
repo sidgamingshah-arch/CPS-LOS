@@ -1,15 +1,14 @@
 package com.helix.workflow.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.client.RestClient;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -59,10 +58,10 @@ public class WorkflowMasterClient {
     public WorkflowMasterClient(@Value("${helix.config-service.base-url}") String baseUrl,
                                 @Value("${helix.workflow.masters.connect-timeout-ms:2000}") long connectMs,
                                 @Value("${helix.workflow.masters.read-timeout-ms:3000}") long readMs) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofMillis(connectMs));
-        factory.setReadTimeout(Duration.ofMillis(readMs));
-        this.config = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+        this.config = HelixRestClients.named("workflow.masters").urlConnection()
+                .legacyConnectMs("helix.workflow.masters.connect-timeout-ms", connectMs)
+                .legacyReadMs("helix.workflow.masters.read-timeout-ms", readMs)
+                .build(baseUrl);
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -9,7 +10,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
@@ -60,19 +60,20 @@ public class AutoscoringClient {
         // HTTP/1.1 pinned: the JDK client otherwise offers an h2c upgrade on a plain http POST, which a
         // small stdlib server can answer as an invalid request. Connect is short so a stopped module
         // fails fast; read is long because with a live model the module makes one call per question.
-        this.http = RestClient.builder().requestFactory(factory(readTimeoutSeconds)).baseUrl(baseUrl).build();
-        this.healthHttp = RestClient.builder().requestFactory(factory(3)).baseUrl(baseUrl).build();
+        HelixRestClients.Spec spec = HelixRestClients.named("risk.autoscoring")
+                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .connectDefault(Duration.ofSeconds(3))
+                .legacyRead("helix.autoscoring.read-timeout-seconds", Duration.ofSeconds(readTimeoutSeconds))
+                .why("with a live model the Auto-scoring module makes one model call per qualitative question");
+        long readMs = spec.timeouts().read().millis();
+        this.http = spec.build(baseUrl);
+        this.healthHttp = HelixRestClients.named("risk.autoscoring-health")
+                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(3))
+                .build(baseUrl);
         this.json = json;
         this.baseUrl = baseUrl;
-        this.readTimeoutSeconds = readTimeoutSeconds;
-    }
-
-    private static JdkClientHttpRequestFactory factory(int readSeconds) {
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofSeconds(3)).build());
-        f.setReadTimeout(Duration.ofSeconds(readSeconds));
-        return f;
+        this.readTimeoutSeconds = (int) Math.max(1, readMs / 1000);
     }
 
     /**

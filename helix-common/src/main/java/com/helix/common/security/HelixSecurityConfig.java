@@ -113,9 +113,15 @@ public class HelixSecurityConfig {
 
     private JwtDecoder jwtDecoder(HelixSecurityProperties props) {
         if (StringUtils.hasText(props.getJwkSetUri())) {
-            return NimbusJwtDecoder.withJwkSetUri(props.getJwkSetUri()).build();
+            // ENG-03: the key-set fetch is bounded (Nimbus' own RestTemplate would carry no timeout).
+            return NimbusJwtDecoder.withJwkSetUri(props.getJwkSetUri())
+                    .restOperations(com.helix.common.http.HelixRestClients.named("common.oidc-jwks")
+                            .urlConnection().restTemplate())
+                    .build();
         }
         if (StringUtils.hasText(props.getIssuerUri())) {
+            // Not converted (ENG-03 inventory): JwtDecoders' discovery + issuer validation builds its own client
+            // and offers no injection point; a deployment that needs the fetch bounded sets jwk-set-uri.
             return JwtDecoders.fromIssuerLocation(props.getIssuerUri());
         }
         if (StringUtils.hasText(props.getJwtSecret())) {

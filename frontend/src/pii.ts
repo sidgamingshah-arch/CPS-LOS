@@ -6,10 +6,13 @@
  * value masked whole — in every DataTable column keyed by that field, its filter text and its CSV, for a reader who
  * holds none of the policy's `unmaskedRoles`. Masking changes what a list SHOWS, never what is stored or sent.
  *
- * The policy is read once from config-service (Master Data → PII_MASKING_POLICY / DEFAULT, maker-checker); when it
- * cannot be read the shipped default below applies, labelled BUILT_IN_DEFAULT (byte-identical to the Java seed).
+ * The policy is read once per identity from config-service (Master Data → PII_MASKING_POLICY / DEFAULT, maker-checker)
+ * as a keyed query; when it cannot be read the shipped default below applies, labelled BUILT_IN_DEFAULT
+ * (byte-identical to the Java seed).
  */
-import { useSyncExternalStore } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { masters } from "./api";
+import { qk } from "./query";
 
 export type PiiRule = { kind: string; label?: string; fields: string[]; pattern?: string; keepLast?: number };
 export type PiiPolicy = { identifiers: PiiRule[]; unmaskedRoles: string[]; maskChar?: string };
@@ -26,17 +29,6 @@ export const BUILT_IN_PII_POLICY: PiiPolicy = {
   maskChar: "•",
 };
 
-let policy: PiiPolicy = BUILT_IN_PII_POLICY;
-let source: "MASTER" | "BUILT_IN_DEFAULT" = "BUILT_IN_DEFAULT";
-let version = 0;
-let loading: Promise<void> | null = null;
-const listeners = new Set<() => void>();
-
-function emit() {
-  version++;
-  listeners.forEach((l) => l());
-}
-
 function asPolicy(p: any): PiiPolicy | null {
   if (!p || !Array.isArray(p.identifiers)) return null;
   return {
@@ -49,30 +41,26 @@ function asPolicy(p: any): PiiPolicy | null {
   };
 }
 
-/** Read the governed policy once (a failed read keeps the built-in default, labelled). */
-export function loadPiiPolicy(fetcher: () => Promise<any>): Promise<void> {
-  if (loading) return loading;
-  loading = fetcher().then((rec) => {
-    const p = asPolicy(rec?.payload ?? rec);
-    if (p) {
-      policy = p;
-      source = "MASTER";
-      emit();
-    }
-    // ui-contract: allow optional-read — the governed policy is an override; unread, the built-in default stays (BUILT_IN_DEFAULT)
-  }).catch(() => {});
-  return loading;
-}
-
-function subscribe(l: () => void) {
-  listeners.add(l);
-  return () => listeners.delete(l);
-}
-
-/** The policy in force (re-renders when the governed record arrives). */
-export function usePiiPolicy(): { policy: PiiPolicy; source: string; version: number } {
-  const v = useSyncExternalStore(subscribe, () => version, () => version);
-  return { policy, source, version: v };
+/**
+ * The policy in force for `actor`: a keyed query on the app's query client (query.ts `qk.piiPolicy(actor)`), read
+ * once per identity and shared by every list on screen. The key carries the actor, so a different person never reads
+ * the previous person's cached answer, and the cache is reset when the identity changes (query.ts resetForIdentity).
+ * Until the master answers, and when it cannot be read, the built-in default applies, labelled BUILT_IN_DEFAULT.
+ */
+export function usePiiPolicy(actor: string): { policy: PiiPolicy; source: "MASTER" | "BUILT_IN_DEFAULT"; version: number } {
+  const q = useQuery({
+    queryKey: qk.piiPolicy(actor),
+    queryFn: () => masters.active("PII_MASKING_POLICY", "DEFAULT")
+      .then((rec: any) => asPolicy(rec?.payload ?? rec))
+      // ui-contract: allow optional-read — the governed policy is an override; unread, the built-in default stays (BUILT_IN_DEFAULT)
+      .catch(() => null),
+    // An unread policy (null) is re-read soon rather than cached for the session: the built-in default applies only
+    // until the governed one can be read.
+    staleTime: (query) => (query.state.data == null ? 30_000 : Infinity),
+    refetchInterval: (query) => (query.state.data == null ? 30_000 : false),
+  });
+  const p = q.data ?? null;
+  return { policy: p ?? BUILT_IN_PII_POLICY, source: p ? "MASTER" : "BUILT_IN_DEFAULT", version: q.dataUpdatedAt };
 }
 
 export function piiRuleFor(p: PiiPolicy, fieldKey: string): PiiRule | null {

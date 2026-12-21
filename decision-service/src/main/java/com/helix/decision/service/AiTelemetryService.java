@@ -1,5 +1,6 @@
 package com.helix.decision.service;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.llm.LlmTelemetry;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
@@ -9,7 +10,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
@@ -72,9 +72,6 @@ public class AiTelemetryService {
         this.self = self;
         this.upstream = upstream;
         this.aiCam = aiCam;
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(3)).build());
-        f.setReadTimeout(Duration.ofSeconds(20));
         Map<String, String> urls = new LinkedHashMap<>();
         urls.put("config", config);
         urls.put("counterparty", counterparty);
@@ -84,7 +81,10 @@ public class AiTelemetryService {
         urls.put("copilot", copilot);
         urls.put("limit", limit);
         urls.put("workflow", workflow);
-        urls.forEach((k, u) -> remotes.put(k, RestClient.builder().requestFactory(f).baseUrl(u).build()));
+        urls.forEach((k, u) -> remotes.put(k, HelixRestClients.named("decision.ai-telemetry." + k)
+                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(20))
+                .build(u)));
     }
 
     public Map<String, Object> telemetry(String from, String to, String bucket) {

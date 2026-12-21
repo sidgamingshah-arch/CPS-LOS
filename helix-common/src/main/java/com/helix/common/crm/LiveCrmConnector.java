@@ -1,5 +1,6 @@
 package com.helix.common.crm;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.export.Export;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
@@ -33,7 +34,7 @@ public class LiveCrmConnector implements CrmConnector {
                             @Value("${helix.crm.path:/cases/status}") String path,
                             @Value("${helix.crm.auth-header:}") String authHeader,
                             @Value("${helix.crm.auth-token:}") String authToken) {
-        this.http = RestClient.builder().baseUrl(baseUrl).build();
+        this.http = HelixRestClients.build("common.live-crm-connector", baseUrl);
         this.path = path;
         this.authHeader = authHeader;
         this.authToken = authToken;

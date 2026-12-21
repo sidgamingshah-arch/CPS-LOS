@@ -1,5 +1,6 @@
 package com.helix.limit.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
@@ -7,12 +8,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -47,21 +46,16 @@ public class LimitUpstreamClient {
                                @Value("${helix.counterparty-service.base-url:http://localhost:8082}") String counterpartyUrl,
                                @Value("${helix.limit.upstream.connect-timeout-ms:3000}") int connectTimeoutMs,
                                @Value("${helix.limit.upstream.read-timeout-ms:5000}") int readTimeoutMs) {
-        this.counterparty = RestClient.builder().baseUrl(counterpartyUrl)
-                .requestFactory(timeouts(connectTimeoutMs, readTimeoutMs)).build();
-        this.origination = RestClient.builder().baseUrl(originationUrl)
-                .requestFactory(timeouts(connectTimeoutMs, readTimeoutMs)).build();
-        this.config = RestClient.builder().baseUrl(configUrl)
-                .requestFactory(timeouts(connectTimeoutMs, readTimeoutMs)).build();
-        this.decision = RestClient.builder().baseUrl(decisionUrl)
-                .requestFactory(timeouts(connectTimeoutMs, readTimeoutMs)).build();
+        this.counterparty = upstream("limit.counterparty", connectTimeoutMs, readTimeoutMs).build(counterpartyUrl);
+        this.origination = upstream("limit.origination", connectTimeoutMs, readTimeoutMs).build(originationUrl);
+        this.config = upstream("limit.config", connectTimeoutMs, readTimeoutMs).build(configUrl);
+        this.decision = upstream("limit.decision", connectTimeoutMs, readTimeoutMs).build(decisionUrl);
     }
 
-    private static SimpleClientHttpRequestFactory timeouts(int connectMs, int readMs) {
-        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        rf.setConnectTimeout(Duration.ofMillis(connectMs));
-        rf.setReadTimeout(Duration.ofMillis(readMs));
-        return rf;
+    private static HelixRestClients.Spec upstream(String name, int connectMs, int readMs) {
+        return HelixRestClients.named(name).urlConnection()
+                .legacyConnectMs("helix.limit.upstream.connect-timeout-ms", connectMs)
+                .legacyReadMs("helix.limit.upstream.read-timeout-ms", readMs);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

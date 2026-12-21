@@ -1,5 +1,6 @@
 package com.helix.common.nomenclature;
 
+import com.helix.common.http.HelixRestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -48,7 +49,7 @@ public class Nomenclature {
 
     public Nomenclature(@Value("${helix.config-service.base-url}") String baseUrl,
                         @Value("${helix.nomenclature.cache-ttl-seconds:5}") long ttlSeconds) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("common.nomenclature", baseUrl);
         this.ttlSeconds = ttlSeconds;
     }
 
