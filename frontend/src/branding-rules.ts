@@ -17,7 +17,7 @@ export const BRAND_TOKENS: Record<string, string[]> = {
   canvas: ["--canvas"],
   ink: ["--ink"],
   body: ["--body"],
-  "ocean-8": ["--ocean-8"],
+  "ocean-8": ["--ocean-8", "--ocean-6"],   // the accent; the primary button paints in --ocean-6
   "ocean-7": ["--ocean-7"],
   "accent-ink": ["--accent-ink"],
   "accent-quiet": ["--accent-quiet"],
