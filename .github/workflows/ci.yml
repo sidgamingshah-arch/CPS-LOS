@@ -73,5 +73,6 @@ jobs:
           npm run work:selftest
           npm run nomenclature:selftest
           npm run workbench:selftest
+          npm run lint:selftest
       - name: Production build
         run: npm run build
