@@ -101,8 +101,14 @@ public class UpstreamClient {
     public record CapitalDto(double rwa, double capitalRequired, String exposureClass) {
     }
 
+    /**
+     * The pricing row risk-service's summary states. {@code id} / {@code createdAt} identify the row the figures came
+     * from and {@code acceptedBy} / {@code acceptedAt} say whether a named person accepted it as the price of record
+     * (D-L2); each is null when the upstream does not state it (an older risk-service), never invented.
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record PricingDto(double recommendedRate, double raroc, double hurdleRaroc, boolean belowHurdle) {
+    public record PricingDto(double recommendedRate, double raroc, double hurdleRaroc, boolean belowHurdle,
+                             Long id, String createdAt, String acceptedBy, String acceptedAt) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

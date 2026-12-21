@@ -23,6 +23,12 @@ import java.util.TreeMap;
  * rule that cannot be evaluated (its fact unstated) with none holding is a REFER. With no decline rule
  * holding, the result is AUTO_APPROVE only when every approveWhen condition passes (reported, never
  * acted on this week), else REFER.</p>
+ *
+ * <p>A fact the caller leaves out is NOT_EVALUATED, so the caller states a fact only when it is final (a KYC
+ * still in progress or a screening hit still open is left out, never passed as false). The evaluator checks
+ * a decline rule's reason code for shape only; that the code is still an ACTIVE DECLINE_REASON is the
+ * caller's check at decision time (decision-service {@code AutoDecisionService}), since the list can change
+ * after the pack was signed and this class reads nothing.</p>
  */
 public final class AutoDecisionEvaluator {
 

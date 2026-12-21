@@ -226,7 +226,7 @@ public class DecisionService {
         if (!risk.rating().confirmed()) {
             throw ApiException.conflict("Cannot route for approval: rating is not yet approver-confirmed");
         }
-        refuseStaleRating(reference, risk.rating());
+        com.fasterxml.jackson.databind.JsonNode spreadVersions = refuseStaleRating(reference, risk.rating());
 
         List<String> deviations = deviationsOf(risk);
 
@@ -261,7 +261,7 @@ public class DecisionService {
         AutoDecisionService.Step auto = autoDecision == null ? AutoDecisionService.Step.REFER
                 : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
                         exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations, normsSection,
-                        eligibility, exposure.basis()), actor);
+                        eligibility, exposure.basis(), spreadVersions), actor);
         if (auto.decided() != null) return auto.decided();
         if (Boolean.TRUE.equals(eligibility.get("blocking"))) {
             throw ApiException.conflict("ELIGIBILITY_NOT_MET: cannot route " + reference + " — eligibility policy "
@@ -805,9 +805,10 @@ public class DecisionService {
      * timestamped by origination and every rating by risk-service; a spread version created after the
      * rating means the rating predates the spread of record, so the deal is refused (409) until it is
      * re-rated. The version chain is read strictly (502); a rating with no computation time cannot be shown
-     * to be current and is refused too.
+     * to be current and is refused too. Returns the chain it read (the automated lane pins the spread of record
+     * from it, BDB H.0 rule 5), so it is not read twice.
      */
-    private void refuseStaleRating(String reference, UpstreamClient.RatingDto rating) {
+    private com.fasterxml.jackson.databind.JsonNode refuseStaleRating(String reference, UpstreamClient.RatingDto rating) {
         Instant ratedAt = instant(rating.createdAt());
         if (ratedAt == null) {
             throw ApiException.conflict("RATING_STALE: cannot route " + reference + " — the rating of record carries"
@@ -832,6 +833,7 @@ public class DecisionService {
                     + " was created at " + latest + ", after the rating of record was computed (" + ratedAt
                     + "); the grade is that of an earlier spread. Re-rate the confirmed spread before routing");
         }
+        return versions;
     }
 
     private static Instant instant(String iso) {

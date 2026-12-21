@@ -1,11 +1,16 @@
 package com.helix.decision.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.helix.common.audit.AuditService;
 import com.helix.common.autodecision.AutoDecisionEvaluator;
 import com.helix.common.autodecision.AutoDecisionPolicyValidator;
+import com.helix.common.model.Enums;
 import com.helix.common.policy.DealSelector;
+import com.helix.common.policy.ReasonCodes;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.common.web.UpstreamErrors;
+import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.CreditInputsDto;
 import com.helix.decision.client.UpstreamClient.RiskSummaryDto;
 import com.helix.decision.entity.AutoDecision;
@@ -30,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * BDB H.3 — the automated decision path, inside {@link DecisionService#initiate} before DoA routing, under the
@@ -46,6 +52,12 @@ import java.util.Map;
  *       decisionMode AUTOMATED, decidedBy {@code policy:<code>@<version>}, authorisedBy the pack's two signers,
  *       with its reason codes and pins, through the lifecycle outbox. Anything else is REFER.</li>
  * </ul>
+ *
+ * <p>H.0 rule 4: an input that is missing or not final is UNSTATED, never false — KYC is a fact only when VERIFIED
+ * or REJECTED, screening only when no hit awaits a person — so a rule on it is NOT_EVALUATED and the deal REFERs.
+ * A decline's reason codes must still be ACTIVE on the governed DECLINE_REASON list at decision time (read
+ * strictly; a retired code or an unreadable list is REFER). The pins name the spread version and the pricing row
+ * the facts came from (NOT_STATED with the reason when the read does not state them).</p>
  *
  * <p>The actor is {@code system.auto-decision}, a declared SERVICE: it can pass no person-only gate, and there
  * is no endpoint that decides "as system" — the human decide path is untouched. Idempotent per application +
@@ -64,6 +76,7 @@ public class AutoDecisionService {
     private final CreditDecisionRepository decisions;
     private final AuditService audit;
     private final LifecycleOutbox outbox;
+    private final ReasonCodeGuard reasonCodes;
     private final TransactionTemplate tx;
     private final RestClient config;
     private final RestClient counterparty;
@@ -73,9 +86,23 @@ public class AutoDecisionService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.common.db.KeyedLock keyedLock;
 
+    /** Screening dispositions that clear a hit (Enums.ScreeningDisposition): a person found it not adverse. */
+    static final Set<String> SCREENING_CLEAR = Set.of(Enums.ScreeningDisposition.FALSE_POSITIVE.name(),
+            Enums.ScreeningDisposition.TRUE_POSITIVE_CLEARED.name());
+    /**
+     * The terminal ADVERSE disposition: the relationship is exited. ESCALATED is NOT here — it is the hit sent to the
+     * MLRO, awaiting their call (counterparty-service still blocks KYC on it, as on OPEN), so it is not final.
+     */
+    static final Set<String> SCREENING_ADVERSE = Set.of(Enums.ScreeningDisposition.EXIT.name());
+
+    /** Refer-reason prefixes produced by a governed register's state at decision time (not by the pack's rules). */
+    static final String SUSPENDED = "SUSPENDED:";
+    static final String REASON_CODE_INACTIVE = "REASON_CODE_INACTIVE:";
+    static final String REASON_CODES_UNREADABLE = "REASON_CODES_UNREADABLE:";
+
     public AutoDecisionService(AutoDecisionRepository autoDecisions, AutoDecisionShadowRepository shadows,
                                CreditDecisionRepository decisions, AuditService audit, LifecycleOutbox outbox,
-                               PlatformTransactionManager txm,
+                               ReasonCodeGuard reasonCodes, PlatformTransactionManager txm,
                                @Value("${helix.config-service.base-url}") String configUrl,
                                @Value("${helix.counterparty-service.base-url}") String counterpartyUrl,
                                @Value("${helix.portfolio-service.base-url:http://localhost:8086}") String portfolioUrl) {
@@ -84,6 +111,7 @@ public class AutoDecisionService {
         this.decisions = decisions;
         this.audit = audit;
         this.outbox = outbox;
+        this.reasonCodes = reasonCodes;
         this.tx = new TransactionTemplate(txm);
         this.config = client(configUrl);
         this.counterparty = client(counterpartyUrl);
@@ -107,11 +135,15 @@ public class AutoDecisionService {
     public record PendingShadow(Map<String, Object> pack, AutoDecisionEvaluator.Result result, Map<String, Object> pins) {
     }
 
-    /** The facts routing already read, handed over so nothing is read twice. */
+    /**
+     * The facts routing already read, handed over so nothing is read twice. {@code spreadVersions} is the spread
+     * version chain routing's stale-rating check read (origination {@code GET /api/applications/{ref}/spread/versions},
+     * oldest first), from which the spread of record is pinned.
+     */
     public record RouteFacts(String reference, CreditInputsDto inputs, RiskSummaryDto risk, double amount,
                              String amountCurrency, List<String> facilityTypes, List<String> deviations,
                              Map<String, Object> normsSection, Map<String, Object> eligibility,
-                             Map<String, Object> exposureBasis) {
+                             Map<String, Object> exposureBasis, JsonNode spreadVersions) {
     }
 
     // ================================================================ the routing hook
@@ -142,10 +174,12 @@ public class AutoDecisionService {
         String suspension = suspended(code, r.schemeCode());
         Map<String, Object> pins = pins(pack, f, evidenceNotes);
         if (suspension != null) {
-            List<String> refer = new ArrayList<>(r.referReasons());
-            refer.add(0, "SUSPENDED: " + suspension);
-            r = new AutoDecisionEvaluator.Result(AutoDecisionEvaluator.Outcome.REFER, r.schemeCode(), List.of(),
-                    List.of(), refer, r.ruleResults(), r.inputs(), r.fingerprint());
+            r = referredByRegister(r, SUSPENDED + " " + suspension);
+        } else if (r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_DECLINE) {
+            // The pack's codes were checked against the ACTIVE DECLINE_REASON list when it was drafted and signed; a
+            // code retired since must not reach a customer. Read at decision time, strictly: unreadable = REFER.
+            String inactive = inactiveReasonCodes(r, code, version);
+            if (inactive != null) r = referredByRegister(r, inactive);
         }
         if ("SHADOW".equals(mode)) return new Step(null, new PendingShadow(pack, r, pins));
         if (!"DECLINE_ONLY".equals(mode)) {
@@ -245,13 +279,21 @@ public class AutoDecisionService {
                 payload, deal, evidence, facts);
         String recordedOutcome = a.getOutcome();
         String replayed = r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_DECLINE ? "AUTO_DECLINE" : "REFER";
-        boolean suspendedAtTheTime = a.getReferReasons() != null
-                && a.getReferReasons().stream().anyMatch(x -> x.startsWith("SUSPENDED:"));
+        List<String> recordedReasons = a.getReferReasons() == null ? List.of() : a.getReferReasons();
+        boolean suspendedAtTheTime = recordedReasons.stream().anyMatch(x -> x.startsWith(SUSPENDED));
+        boolean reasonCodeInactiveAtTheTime = recordedReasons.stream()
+                .anyMatch(x -> x.startsWith(REASON_CODE_INACTIVE) || x.startsWith(REASON_CODES_UNREADABLE));
+        // A REFER a register produced at the time (a suspension, a retired / unreadable DECLINE_REASON) is not the
+        // pack's outcome: the pack's own outcome and codes are those of the stored rule results, which is what the
+        // replay — over the pinned pack and the stored inputs, never today's registers — must reproduce.
+        boolean byRegister = (suspendedAtTheTime || reasonCodeInactiveAtTheTime) && "REFER".equals(recordedOutcome);
+        List<String> recordedCodes = byRegister ? wouldBeReasonCodes(stored.get("ruleResults"))
+                : a.getReasonCodes() == null ? List.of() : a.getReasonCodes();
         String recordedFp = stored.get("evaluationFingerprint") != null
                 ? String.valueOf(stored.get("evaluationFingerprint")) : a.getFingerprint();
         boolean reproduced = r.fingerprint().equals(recordedFp)
-                && (replayed.equals(recordedOutcome) || (suspendedAtTheTime && "REFER".equals(recordedOutcome)))
-                && java.util.Objects.equals(r.reasonCodes(), a.getReasonCodes() == null ? List.of() : a.getReasonCodes());
+                && (replayed.equals(recordedOutcome) || byRegister)
+                && java.util.Objects.equals(r.reasonCodes(), recordedCodes);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", a.getId());
         out.put("applicationReference", a.getApplicationReference());
@@ -264,6 +306,7 @@ public class AutoDecisionService {
         out.put("recordedFingerprint", recordedFp);
         out.put("replayedFingerprint", r.fingerprint());
         out.put("suspendedAtTheTime", suspendedAtTheTime);
+        out.put("reasonCodeInactiveAtTheTime", reasonCodeInactiveAtTheTime);
         out.put("reproduced", reproduced);
         out.put("ruleResults", r.ruleResults());
         out.put("writesNothing", true);
@@ -391,12 +434,16 @@ public class AutoDecisionService {
 
     /**
      * The evaluation row's key: the evaluator's fingerprint (facts, evidence, deal) plus the mode, the outcome and
-     * whether a suspension produced it. The evaluator's own fingerprint is kept in {@code inputs.evaluationFingerprint}
-     * for replay.
+     * which governed register's state at the time produced it (a suspension, a retired or unreadable DECLINE_REASON;
+     * "-" when none — so every key formed before the reason-code check is unchanged). The evaluator's own
+     * fingerprint is kept in {@code inputs.evaluationFingerprint} for replay.
      */
     static String rowKey(AutoDecisionEvaluator.Result r, String mode, String outcome) {
-        boolean suspended = r.referReasons().stream().anyMatch(x -> x.startsWith("SUSPENDED:"));
-        String raw = r.fingerprint() + "|" + mode + "|" + outcome + "|" + (suspended ? "SUSPENDED" : "-");
+        String register = "-";
+        if (r.referReasons().stream().anyMatch(x -> x.startsWith(SUSPENDED))) register = "SUSPENDED";
+        else if (r.referReasons().stream().anyMatch(x -> x.startsWith(REASON_CODE_INACTIVE))) register = "REASON_CODE_INACTIVE";
+        else if (r.referReasons().stream().anyMatch(x -> x.startsWith(REASON_CODES_UNREADABLE))) register = "REASON_CODES_UNREADABLE";
+        String raw = r.fingerprint() + "|" + mode + "|" + outcome + "|" + register;
         try {
             byte[] h = java.security.MessageDigest.getInstance("SHA-256")
                     .digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -483,29 +530,48 @@ public class AutoDecisionService {
         } else {
             evidence.put("eligibilityPassed", false);
         }
-        // KYC + screening: counterparty-service, read by the counterparty reference. Unreadable = not evidenced.
+        // KYC + screening: counterparty-service, read by the counterparty reference. H.0 rule 4: a missing or NOT-FINAL
+        // input is unstated — the fact is left out, so a rule on it is NOT_EVALUATED and the deal REFERs — never read as
+        // false. Only a terminal state is a fact: KYC VERIFIED / REJECTED; screening every hit cleared / a hit exited.
+        // The evidence flag (is it evidenced as good?) is true only for the positive terminal state.
+        Map<String, Object> cp = null;
         try {
-            Map<String, Object> cp = counterparty.get().uri("/api/counterparties/by-reference/{r}", in.counterpartyRef())
+            cp = counterparty.get().uri("/api/counterparties/by-reference/{r}", in.counterpartyRef())
                     .retrieve().body(Map.class);
-            Object kyc = cp == null ? null : cp.get("kycStatus");
-            boolean verified = "VERIFIED".equals(String.valueOf(kyc));
-            facts.put("kycVerified", verified);
-            evidence.put("kycVerified", verified);
-            Object id = cp == null ? null : cp.get("id");
-            List<Map<String, Object>> hits = id == null ? null
-                    : counterparty.get().uri("/api/counterparties/{id}/screening", id).retrieve().body(List.class);
-            if (hits == null) throw new IllegalStateException("no screening read");
-            boolean clear = hits.stream().noneMatch(h -> {
-                String disp = String.valueOf(h.get("disposition"));
-                return !"FALSE_POSITIVE".equals(disp) && !"TRUE_POSITIVE_CLEARED".equals(disp);
-            });
-            facts.put("screeningClear", clear);
-            evidence.put("screeningClear", clear);
+            if (cp == null) throw new IllegalStateException("counterparty-service answered no counterparty record");
         } catch (RuntimeException e) {
-            evidence.putIfAbsent("kycVerified", false);
-            evidence.put("screeningClear", false);
-            notes.add("counterparty KYC / screening: " + UpstreamErrors.reason("counterparty-service", e));
+            cp = null;
+            notes.add("counterparty KYC / screening: " + UpstreamErrors.reason("counterparty-service", e)
+                    + " — kycVerified and screeningClear are not stated");
         }
+        Object kycStatus = cp == null ? null : cp.get("kycStatus");
+        Boolean kyc = kycFact(kycStatus);
+        if (kyc != null) facts.put("kycVerified", kyc);
+        else if (cp != null) notes.add("KYC status " + (kycStatus == null ? "not stated" : kycStatus)
+                + " is not final — kycVerified is not stated");
+        evidence.put("kycVerified", Boolean.TRUE.equals(kyc));
+        Boolean clear = null;
+        Object id = cp == null ? null : cp.get("id");
+        if (id != null) {
+            try {
+                List<Map<String, Object>> hits = counterparty.get().uri("/api/counterparties/{id}/screening", id)
+                        .retrieve().body(List.class);
+                if (hits == null) throw new IllegalStateException("counterparty-service answered no screening list");
+                clear = screeningFact(hits);
+                if (clear == null) {
+                    long pending = hits.stream().filter(h -> screeningPending(h.get("disposition"))).count();
+                    notes.add(pending + " screening hit(s) await a person's disposition (OPEN / ESCALATED)"
+                            + " — screeningClear is not stated");
+                }
+            } catch (RuntimeException e) {
+                notes.add("screening: " + UpstreamErrors.reason("counterparty-service", e)
+                        + " — screeningClear is not stated");
+            }
+        } else if (cp != null) {
+            notes.add("screening: the counterparty record states no id — screeningClear is not stated");
+        }
+        if (clear != null) facts.put("screeningClear", clear);
+        evidence.put("screeningClear", Boolean.TRUE.equals(clear));
         // EWS: portfolio-service; a deal not yet booked holds no signal (an empty list).
         try {
             List<Map<String, Object>> sig = portfolio.get().uri("/api/portfolio/exposures/{r}/ews", f.reference())
@@ -539,6 +605,8 @@ public class AutoDecisionService {
             rating.put("createdAt", f.risk().rating().createdAt());
             p.put("rating", rating);
         }
+        p.put("spreadOfRecord", spreadPin(f.spreadVersions()));
+        p.put("pricing", pricingPin(f.risk().pricing()));
         if (f.exposureBasis() != null && f.exposureBasis().get("fxSnapshot") != null) {
             p.put("fxSnapshot", f.exposureBasis().get("fxSnapshot"));
         }
@@ -553,6 +621,142 @@ public class AutoDecisionService {
         p.put("amountCurrency", f.amountCurrency());
         if (!notes.isEmpty()) p.put("evidenceNotStated", notes);
         return p;
+    }
+
+    /**
+     * The spread of record the ratios and {@code spreadConfirmed} came from (H.0 rule 5): the latest version of the
+     * chain routing read, when that chain states it confirmed — origination's {@code spreadConfirmed} is true only
+     * while the latest version is. Anything else is NOT_STATED with the reason; no version is invented.
+     */
+    static Map<String, Object> spreadPin(JsonNode versions) {
+        JsonNode latest = null;
+        if (versions != null && versions.isArray()) {
+            for (JsonNode v : versions) {
+                if (v == null || !v.hasNonNull("versionNo") || !v.get("versionNo").canConvertToInt()) continue;
+                if (latest == null || v.get("versionNo").asInt() > latest.get("versionNo").asInt()) latest = v;
+            }
+        }
+        if (latest == null) {
+            return notStated("the spread version chain (origination spread/versions) states no version");
+        }
+        int no = latest.get("versionNo").asInt();
+        if (!latest.path("confirmed").asBoolean(false)) {
+            return notStated("the latest spread version v" + no + " is not stated confirmed by the version chain");
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("versionNo", no);
+        m.put("createdAt", text(latest.get("createdAt")));
+        m.put("confirmedBy", text(latest.get("confirmedBy")));
+        m.put("confirmedAt", text(latest.get("confirmedAt")));
+        m.put("source", "origination GET /api/applications/{ref}/spread/versions");
+        return m;
+    }
+
+    /**
+     * The pricing row {@code pricing.raroc} / {@code pricing.belowHurdle} came from, by id, as risk-service's summary
+     * states it, with whether a named person accepted it as the price of record. NOT_STATED when the summary states
+     * no pricing row or no id for it.
+     */
+    static Map<String, Object> pricingPin(UpstreamClient.PricingDto pricing) {
+        if (pricing == null) return notStated("risk-service's summary states no pricing for the deal");
+        if (pricing.id() == null) return notStated("risk-service's summary states no id for its pricing row");
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("pricingResultId", pricing.id());
+        m.put("createdAt", pricing.createdAt());
+        m.put("priceOfRecordAccepted", pricing.acceptedBy() != null && !pricing.acceptedBy().isBlank());
+        if (pricing.acceptedBy() != null) m.put("acceptedBy", pricing.acceptedBy());
+        if (pricing.acceptedAt() != null) m.put("acceptedAt", pricing.acceptedAt());
+        m.put("source", "risk GET /api/risk/{ref} pricing");
+        return m;
+    }
+
+    private static Map<String, Object> notStated(String reason) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("status", "NOT_STATED");
+        m.put("reason", reason);
+        return m;
+    }
+
+    private static String text(JsonNode n) {
+        return n == null || n.isNull() ? null : n.asText();
+    }
+
+    /**
+     * KYC as a fact of record: VERIFIED = true, REJECTED = false (the terminal states). NOT_STARTED, IN_PROGRESS,
+     * PENDING_REVIEW, RE_KYC_DUE, an unknown or absent status = null (not final: unstated, never false).
+     */
+    static Boolean kycFact(Object status) {
+        String s = status == null ? null : String.valueOf(status).trim().toUpperCase(Locale.ROOT);
+        if (Enums.KycStatus.VERIFIED.name().equals(s)) return Boolean.TRUE;
+        if (Enums.KycStatus.REJECTED.name().equals(s)) return Boolean.FALSE;
+        return null;
+    }
+
+    /**
+     * Screening as a fact of record: null while any hit awaits a person (OPEN, ESCALATED, or a disposition this lane
+     * does not know) — an automated decline is never formed on an unreviewed hit; else false when a hit was EXITED;
+     * else true (every hit cleared, or none raised).
+     */
+    static Boolean screeningFact(List<Map<String, Object>> hits) {
+        if (hits == null) return null;
+        boolean adverse = false;
+        for (Map<String, Object> h : hits) {
+            Object d = h == null ? null : h.get("disposition");
+            if (screeningPending(d)) return null;
+            if (SCREENING_ADVERSE.contains(String.valueOf(d).trim().toUpperCase(Locale.ROOT))) adverse = true;
+        }
+        return !adverse;
+    }
+
+    private static boolean screeningPending(Object disposition) {
+        String d = disposition == null ? "" : String.valueOf(disposition).trim().toUpperCase(Locale.ROOT);
+        return !SCREENING_CLEAR.contains(d) && !SCREENING_ADVERSE.contains(d);
+    }
+
+    /**
+     * A REFER of the evaluation {@code r} because of a governed register's state at decision time: the pack's rule
+     * results, inputs and fingerprint are kept (replay reproduces them), nothing is decided.
+     */
+    private static AutoDecisionEvaluator.Result referredByRegister(AutoDecisionEvaluator.Result r, String reason) {
+        List<String> refer = new ArrayList<>(r.referReasons());
+        refer.add(0, reason);
+        return new AutoDecisionEvaluator.Result(AutoDecisionEvaluator.Outcome.REFER, r.schemeCode(), List.of(),
+                List.of(), refer, r.ruleResults(), r.inputs(), r.fingerprint());
+    }
+
+    /**
+     * Null when every reason code the firing rule(s) name is an ACTIVE DECLINE_REASON now; else the refer reason. The
+     * list is read strictly (ReasonCodeGuard): an outage is REFER with the reason, never a decision on a code the
+     * platform cannot show is still governed.
+     */
+    private String inactiveReasonCodes(AutoDecisionEvaluator.Result r, String packCode, int packVersion) {
+        Map<String, Map<String, Object>> usable;
+        try {
+            usable = reasonCodes.usable(ReasonCodes.DECLINE);
+        } catch (RuntimeException e) {
+            return REASON_CODES_UNREADABLE + " the DECLINE_REASON list cannot be read ("
+                    + UpstreamErrors.reason("config-service", e) + "), so no automated decline is formed on "
+                    + HumanText.list(r.reasonCodes());
+        }
+        List<String> inactive = ReasonCodes.unknown(r.reasonCodes(), usable);
+        if (inactive.isEmpty()) return null;
+        return REASON_CODE_INACTIVE + " " + HumanText.list(inactive) + " " + (inactive.size() == 1 ? "is" : "are")
+                + " no longer an active DECLINE_REASON code (named by decline rule(s) " + HumanText.list(r.ruleIds())
+                + " of " + packCode + " v" + packVersion + ", retired since it was signed) — a person decides";
+    }
+
+    /** The reason codes the stored rule results' decline rules that held name (the pack's own outcome), in order. */
+    private static List<String> wouldBeReasonCodes(Object ruleResults) {
+        List<String> out = new ArrayList<>();
+        if (!(ruleResults instanceof List<?> rows)) return out;
+        for (Object o : rows) {
+            if (!(o instanceof Map<?, ?> m)) continue;
+            if (!"declineWhen".equals(String.valueOf(m.get("list"))) || !"PASS".equals(String.valueOf(m.get("status")))) continue;
+            if (m.get("reasonCode") == null) continue;
+            String c = String.valueOf(m.get("reasonCode")).trim().toUpperCase(Locale.ROOT);
+            if (!out.contains(c)) out.add(c);
+        }
+        return out;
     }
 
     private static String signers(Map<String, Object> pack) {

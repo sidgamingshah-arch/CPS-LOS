@@ -12,7 +12,12 @@ Asserts, through the gateway on the integrated stack:
     route is the ordinary human route; a deal in scope whose decline rule holds is AUTO_DECLINED — DECIDED / DECLINE,
     decisionMode AUTOMATED, decidedBy policy:<code>@<v>, authorisedBy the two signers, reason codes, pins — the
     application is DECLINED, the trail names system.auto-decision (SYSTEM), a re-route is refused, and the replay
-    reproduces the evaluation and writes nothing;
+    reproduces the evaluation and writes nothing; the pins name the spread version and the pricing row by id;
+  * H.0 rule 4 — a not-final input is UNSTATED, never false: a decline rule on kycVerified FALSE REFERs a deal whose
+    KYC is IN_PROGRESS, a decline rule on screeningClear FALSE REFERs a deal with an OPEN hit, and still declines a
+    deal whose hit was EXITed (the terminal adverse disposition);
+  * a DECLINE_REASON retired after the pack was signed is never written: the firing rule REFERs naming
+    REASON_CODE_INACTIVE, and the replay reproduces the pack's own outcome, marking the register at the time;
   * SHADOW records the would-be outcome beside the human route and decides nothing;
   * the human decide endpoint still refuses a non-person (system.auto-decision), and there is no
     "decide as system" endpoint.
@@ -208,6 +213,19 @@ def run(_provider):
     pins = dec.get("pins") or {}
     check("pins carry the pack, both signers and the rating", (pins.get("policyPack") or {}).get("version") == version
           and pins.get("policySignedOffBy") == POLICY_SIGNER and (pins.get("rating") or {}).get("finalGrade"), pins)
+    # H.0 rule 5: the spread and the price the facts came from, by version / id, as their owners state them.
+    chain = must(*call("GET", f"/origination/api/applications/{ref_d}/spread/versions"), "spread versions")
+    latest_sv = max(chain, key=lambda v: v.get("versionNo") or 0) if isinstance(chain, list) and chain else {}
+    sp = pins.get("spreadOfRecord") or {}
+    check("pins name the spread of record by version (the chain's latest, confirmed version)",
+          latest_sv.get("confirmed") is True and sp.get("versionNo") == latest_sv.get("versionNo")
+          and sp.get("confirmedBy") == latest_sv.get("confirmedBy") and sp.get("status") != "NOT_STATED", (sp, latest_sv))
+    risk_now = must(*call("GET", f"/risk/api/risk/{ref_d}"), "risk summary")
+    priced = (risk_now or {}).get("pricing") or {}
+    pp = pins.get("pricing") or {}
+    check("pins name the pricing row the facts came from, by id, and whether it is the accepted price of record",
+          pp.get("pricingResultId") is not None and pp.get("pricingResultId") == priced.get("id")
+          and pp.get("priceOfRecordAccepted") is bool(priced.get("acceptedBy")), (pp, priced.get("id")))
     trail = H.audit("decision", "Application", ref_d)
     made = [e for e in trail if e.get("eventType") == "AUTO_DECISION_MADE"]
     check("AUTO_DECISION_MADE by system.auto-decision (SYSTEM, deterministic, no model call)", made
@@ -263,6 +281,110 @@ def run(_provider):
                         "payload": {"packCode": CODE, "suspended": False, "reason": "lane A e2e lifted"}}, actor="config.admin"),
                  "lift suspension")
     must(*call("POST", f"/config/api/masters/records/{srec2['id']}/approve", actor="config.checker"), "approve lift")
+
+    print("== 8b. H.0 rule 4: a not-final KYC / screening input is unstated — REFER, never a decline ==")
+    # Neither kycVerified nor screeningClear is REQUIRED evidence here, so only the decline rules can act on them: the
+    # fact must be left out (NOT_EVALUATED -> REFER) while it is not final, never read as false.
+    activate(policy(scheme={
+        "requiredEvidence": ["spreadConfirmed", "ratingConfirmed"],
+        "declineWhen": [
+            {"id": "KYC_NOT_VERIFIED", "label": "KYC not verified", "fact": "kycVerified", "op": "FALSE",
+             "reasonCode": "DR_CREDIT_POLICY"},
+            {"id": "SCREENING_NOT_CLEAR", "label": "Screening not clear", "fact": "screeningClear", "op": "FALSE",
+             "reasonCode": "DR_CREDIT_POLICY"}]}), "DECLINE_ONLY on the KYC / screening facts")
+
+    def automated(ref):
+        hist = must(*call("GET", f"/decision/api/decisions/{ref}/history"), f"history {ref}")
+        return [h for h in (hist if isinstance(hist, list) else []) if h.get("decisionMode") == "AUTOMATED"]
+
+    # 8b-i. KYC IN_PROGRESS (a counterparty whose KYC was never verified)
+    cp_k = H.make_cp("LAKycWip", "rm.user", segment="SME", kyc=False)
+    _, cp_k_now = call("GET", f"/counterparty/api/counterparties/by-reference/{cp_k['reference']}")
+    check("the counterparty's KYC is IN_PROGRESS (not final)",
+          isinstance(cp_k_now, dict) and cp_k_now.get("kycStatus") == "IN_PROGRESS", (cp_k_now or {}).get("kycStatus")
+          if isinstance(cp_k_now, dict) else cp_k_now)
+    ref_k = deal(cp_k)
+    r_k = must(*call("POST", f"/decision/api/decisions/{ref_k}/route", actor="credit.ops"), "route KYC in progress")
+    assert_human_route("KYC IN_PROGRESS", r_k)
+    e_k = evaluations(ref_k)["evaluations"]
+    check("KYC IN_PROGRESS + a kycVerified FALSE decline rule: REFER naming the rule NOT_EVALUATED (never AUTO_DECLINE)",
+          len(e_k) == 1 and e_k[0]["outcome"] == "REFER" and e_k[0].get("decisionId") is None
+          and any(x.startswith("NOT_EVALUATED") and "KYC_NOT_VERIFIED" in x for x in e_k[0]["referReasons"]), e_k)
+    facts_k = ((e_k[0].get("inputs") or {}).get("facts") or {}) if e_k else {}
+    check("kycVerified is left out of the stored facts (unstated, not false)", "kycVerified" not in facts_k, facts_k)
+    notes_k = ((e_k[0].get("pins") or {}).get("evidenceNotStated") or []) if e_k else []
+    check("the pins say why kycVerified is not stated (IN_PROGRESS is not final)",
+          any("IN_PROGRESS" in str(n) and "kycVerified" in str(n) for n in notes_k), notes_k)
+    check("KYC IN_PROGRESS: nothing was decided automatically", automated(ref_k) == [])
+
+    # 8b-ii. an OPEN screening hit (KYC verified; the screening run always raises a weak name match, OPEN)
+    cp_o = H.make_cp("LAScrOpen", "rm.user", segment="SME")
+    ref_o = deal(cp_o)
+    hits_o = must(*call("POST", f"/counterparty/api/counterparties/{cp_o['id']}/screening/run",
+                        actor="compliance.officer"), "screening run")
+    check("the screening run left a hit OPEN", isinstance(hits_o, list)
+          and any(h.get("disposition") == "OPEN" for h in hits_o), hits_o)
+    r_o = must(*call("POST", f"/decision/api/decisions/{ref_o}/route", actor="credit.ops"), "route with an open hit")
+    assert_human_route("open screening hit", r_o)
+    e_o = evaluations(ref_o)["evaluations"]
+    check("an OPEN hit + a screeningClear FALSE decline rule: REFER naming the rule NOT_EVALUATED",
+          len(e_o) == 1 and e_o[0]["outcome"] == "REFER" and e_o[0].get("decisionId") is None
+          and any(x.startswith("NOT_EVALUATED") and "SCREENING_NOT_CLEAR" in x for x in e_o[0]["referReasons"]), e_o)
+    facts_o = ((e_o[0].get("inputs") or {}).get("facts") or {}) if e_o else {}
+    check("an OPEN hit: screeningClear unstated, kycVerified stated true (VERIFIED is final)",
+          "screeningClear" not in facts_o and facts_o.get("kycVerified") is True, facts_o)
+    check("an OPEN hit: nothing was decided automatically", automated(ref_o) == [])
+
+    # 8b-iii. control: a hit EXITED (the terminal adverse disposition) is a stated false, and the rule declines
+    cp_x = H.make_cp("LAScrExit", "rm.user", segment="SME")
+    ref_x = deal(cp_x)
+    hits_x = must(*call("POST", f"/counterparty/api/counterparties/{cp_x['id']}/screening/run",
+                        actor="compliance.officer"), "screening run (exit)")
+    for h in hits_x if isinstance(hits_x, list) else []:
+        must(*call("POST", f"/counterparty/api/counterparties/screening/{h['id']}/disposition",
+                   {"disposition": "EXIT", "note": "lane A e2e: relationship exited"}, actor="compliance.officer"),
+             f"exit hit {h['id']}")
+    st, d_x = call("POST", f"/decision/api/decisions/{ref_x}/route", actor="credit.ops")
+    d_x = d_x if isinstance(d_x, dict) else {}
+    check("every hit EXITED + a screeningClear FALSE decline rule: AUTO_DECLINE (a final adverse fact still decides)",
+          st == 200 and d_x.get("status") == "DECIDED" and d_x.get("outcome") == "DECLINE"
+          and d_x.get("decisionMode") == "AUTOMATED" and d_x.get("reasonCodes") == ["DR_CREDIT_POLICY"], (st, d_x))
+    e_x = evaluations(ref_x)["evaluations"]
+    facts_x = ((e_x[0].get("inputs") or {}).get("facts") or {}) if e_x else {}
+    check("an EXITED hit: screeningClear is stated false", facts_x.get("screeningClear") is False, facts_x)
+
+    print("== 8c. a DECLINE_REASON retired after the pack was signed: REFER, never a decline on it ==")
+    rc = f"DR_LA{SUF}"
+    reason_payload = {"label": "Lane A retirable reason", "customerText": "Your application is outside our current appetite."}
+    rrec = must(*call("POST", "/config/api/masters/DECLINE_REASON",
+                      {"recordKey": rc, "jurisdiction": None, "payload": reason_payload}, actor="config.admin"),
+                "submit decline reason")
+    must(*call("POST", f"/config/api/masters/records/{rrec['id']}/approve", actor="config.checker"), "approve decline reason")
+    activate(policy(scheme={"declineWhen": [{"id": "PD_ABOVE_RC", "label": "PD above appetite", "fact": "rating.pd",
+                                             "op": "GT", "value": 0.0, "reasonCode": rc}]}), "pack naming the retirable code")
+    retire = must(*call("POST", "/config/api/masters/DECLINE_REASON",
+                        {"recordKey": rc, "jurisdiction": None, "payload": dict(reason_payload, active=False)},
+                        actor="config.admin"), "retire decline reason")
+    must(*call("POST", f"/config/api/masters/records/{retire['id']}/approve", actor="config.checker"), "approve retirement")
+    _, codes = call("GET", "/config/api/masters/DECLINE_REASON")
+    now = [c for c in (codes if isinstance(codes, list) else []) if c.get("recordKey") == rc]
+    check("the code's record of record says active:false (retired after the pack was signed)",
+          len(now) == 1 and (now[0].get("payload") or {}).get("active") is False, now)
+    cp_r = H.make_cp("LARetired", "rm.user", segment="SME")
+    ref_r = deal(cp_r)
+    r_r = must(*call("POST", f"/decision/api/decisions/{ref_r}/route", actor="credit.ops"), "route under a retired code")
+    assert_human_route("retired reason code", r_r)
+    e_r = evaluations(ref_r)["evaluations"]
+    check("a retired code: REFER naming REASON_CODE_INACTIVE and the code; no decision linked",
+          len(e_r) == 1 and e_r[0]["outcome"] == "REFER" and e_r[0].get("decisionId") is None
+          and any(x.startswith("REASON_CODE_INACTIVE") and rc in x for x in e_r[0]["referReasons"]), e_r)
+    check("a retired code: nothing was decided automatically and no customer reason was written",
+          automated(ref_r) == [] and not (e_r and e_r[0].get("reasonCodes")), e_r[:1])
+    rep_r = must(*call("GET", f"/decision/api/auto-decisions/{e_r[0]['id']}/replay"), "replay the retired-code REFER") if e_r else {}
+    check("the replay reproduces the pack's own outcome on the stored inputs and marks the register at the time",
+          rep_r.get("reproduced") is True and rep_r.get("replayedOutcome") == "AUTO_DECLINE"
+          and rep_r.get("recordedOutcome") == "REFER" and rep_r.get("reasonCodeInactiveAtTheTime") is True
+          and rep_r.get("replayedReasonCodes") == [rc], rep_r)
 
     print("== 9. SHADOW: recorded, decides nothing ==")
     activate(policy(mode="SHADOW"), "SHADOW")

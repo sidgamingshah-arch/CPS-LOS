@@ -57,6 +57,31 @@ Frontend: `npm run build` OK; `ui-contract-lint --strict` on every changed file:
 
 Independent review (code-reviewer subagent, given the diff only). Fixed: scoped DOA levels on amendments / norm lifts / the preview; REFER rows fail-soft and append-only (row key = evaluation fingerprint + mode + outcome + suspension; the evaluation fingerprint is kept in `inputs.evaluationFingerprint` for replay); a committee vote carrying a reason code is 400 `REASON_CODE_COMMITTEE_UNSUPPORTED` rather than silently dropped; closed selectors on stage `when` and template variants; workflow facts only from a SERVICE; strict decimals in both field-policy parsers; origination requires the policy and signers on an automated row; replay of a missing pinned pack is 404; SHADOW rows show their would-be outcome.
 
+### Review round 2 (verified by compiling and static checks only)
+
+- **A not-final input is unstated, never false (H.0 rule 4).** `AutoDecisionService.gather` states `kycVerified`
+  only for a terminal KYC status (VERIFIED = true, REJECTED = false). NOT_STARTED, IN_PROGRESS, PENDING_REVIEW,
+  RE_KYC_DUE and an unreadable counterparty leave it out, so a rule on it is NOT_EVALUATED and the deal REFERs.
+  `screeningClear` is left out while any hit is OPEN or ESCALATED (sent to the MLRO, not final) or the read
+  failed. It is false when a hit was EXITed and true when every hit was cleared (FALSE_POSITIVE /
+  TRUE_POSITIVE_CLEARED) or none was raised. The evidence flags stay false unless the positive terminal state
+  holds, and the reason goes into `pins.evidenceNotStated`.
+- **A retired DECLINE_REASON is never written.** When a decline rule fires, the ACTIVE DECLINE_REASON list is
+  read at decision time, strictly (`ReasonCodeGuard`). If any code is inactive the result is REFER
+  `REASON_CODE_INACTIVE`; if the list is unreadable it is REFER `REASON_CODES_UNREADABLE`. This also applies in
+  SHADOW. The REFER keeps the pack's rule results. Replay reproduces the pack's own outcome from them and reports
+  `reasonCodeInactiveAtTheTime`. The same change fixes a SUSPENDED would-be decline, which used to replay as not
+  reproduced. Row keys formed before this change are unchanged.
+- **Pins.** `pins.spreadOfRecord` is the latest version of the spread chain that routing's stale-rating check
+  read, with its versionNo, confirmedBy and confirmedAt. `pins.pricing` is the pricing row of risk-service's
+  summary: `pricingResultId`, `createdAt`, `priceOfRecordAccepted` and acceptedBy / acceptedAt when stated. Either
+  is `{status: NOT_STATED, reason}` when its source does not state it.
+- New assertions in `e2e_auto_decisioning`: the §7 pins; §8b (KYC IN_PROGRESS with a `kycVerified FALSE` rule
+  REFERs; an OPEN hit with a `screeningClear FALSE` rule REFERs; an EXITed hit still AUTO_DECLINEs); §8c (a code
+  retired after sign-off REFERs, and replay reproduces). **Not run.** The shared stack was busy with a full
+  regression, so only `mvn -o -Dmaven.compiler.release=21 -pl decision-service -am compile`,
+  `check_migration_parity.py` (no migrations) and `py_compile` were run.
+
 ### Not run, and why
 - `scripts/e2e_postgres_profile.py` (with the new section 4i, parallel routes of one scheme deal across two decision instances, expecting one AUTO_DECLINE row and one AUTOMATED decision) was **written but not run**. It boots a private PostgreSQL cluster and takes about 20 minutes; it did not fit this lane's time box. Run it before merging.
 - The full `scripts/run_regression.py` was not run; the nearest suites listed above were.
