@@ -245,9 +245,17 @@ public class DoaRouter {
         if (!com.helix.common.policy.DealSelector.declaresAny(level)) return "";
         StringBuilder b = new StringBuilder(" [scoped level");
         for (String k : com.helix.common.policy.DealSelector.keys()) {
-            if (level.containsKey(k)) b.append("; ").append(k).append("=").append(level.get(k));
+            if (level.containsKey(k)) b.append("; ").append(k).append(" ").append(scopeValue(level.get(k)));
         }
         return b.append("]").toString();
+    }
+
+    /** A selector value as people read it: a list joined, a number in plain digits (never {@code 5.0E7}). */
+    private static String scopeValue(Object v) {
+        if (v instanceof Number n && !(v instanceof Integer || v instanceof Long)) {
+            return java.math.BigDecimal.valueOf(n.doubleValue()).stripTrailingZeros().toPlainString();
+        }
+        return HumanText.value(v);
     }
 
     /** The same routing with {@code note} appended to its rule text — nothing else changes. */

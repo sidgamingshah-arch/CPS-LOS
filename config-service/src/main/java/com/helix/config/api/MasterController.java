@@ -57,6 +57,7 @@ public class MasterController {
     private com.helix.config.service.DataProtectionMasterValidator dataProtection;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.NotificationGovernanceValidator notificationGovernance;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.DecisioningMasterValidator decisioning;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
