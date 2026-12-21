@@ -261,9 +261,10 @@ const calleeText = (call, code) => code.slice(call.expression.getStart(), call.e
 /**
  * The page files App.tsx routes: a default import `import X from "./pages/Y"` or a lazy page
  * `const X = lazy(() => import("./pages/Y"))` / `React.lazy(…)` (App.tsx, plan wave W0), rendered as a
- * JSX element inside the ROUTES map, plus DealWorkspace wherever App.tsx renders it.
+ * JSX element inside the ROUTES map, plus DealWorkspace wherever App.tsx renders it — and, when App.tsx builds
+ * its lazy pages from screen-loaders.ts's SCREEN_LOADERS (ENG-09), every page that table loads.
  */
-export function routedFrom(appText) {
+export function routedFrom(appText, loadersText = null) {
   const sf = parse(appText, "App.tsx", true);
   const imports = new Map();
   const nodes = allNodes(sf);
@@ -294,7 +295,31 @@ export function routedFrom(appText) {
     }
   }
   tagsUnder(sf, (t) => { if (t === "DealWorkspace" && imports.has(t)) out.add(imports.get(t)); });
+  const usesLoaders = nodes.some((n) => n.kind === K.Identifier && n.text === "SCREEN_LOADERS");
+  if (usesLoaders && loadersText != null) for (const f of loadedPagesFrom(loadersText)) out.add(f);
   out.delete("src/pages/Portal.tsx"); // the external portal renders its own shell, not a PageHeader
+  return out;
+}
+
+/** The page files screen-loaders.ts's SCREEN_LOADERS loads: each `key: () => import("./pages/Y")`. */
+export function loadedPagesFrom(loadersText) {
+  const sf = parse(loadersText, "screen-loaders.ts", false);
+  const PAGE = /^\.\/pages\/(\w+)$/;
+  const out = new Set();
+  for (const n of allNodes(sf)) {
+    if (n.kind !== K.VariableDeclaration || n.name.kind !== K.Identifier || n.name.text !== "SCREEN_LOADERS") continue;
+    const obj = unwrap(n.initializer);
+    if (!obj || obj.kind !== K.ObjectLiteralExpression) continue;
+    for (const prop of obj.properties) {
+      const fn = prop.kind === K.PropertyAssignment ? unwrap(prop.initializer) : null;
+      if (!fn || fn.kind !== K.ArrowFunction) continue;
+      const body = unwrap(fn.body);
+      if (body?.kind === K.CallExpression && body.expression.kind === K.ImportKeyword && isStringLike(body.arguments[0])) {
+        const m = PAGE.exec(body.arguments[0].text);
+        if (m) out.add(`src/pages/${m[1]}.tsx`);
+      }
+    }
+  }
   return out;
 }
 
@@ -1130,7 +1155,10 @@ async function main() {
   const journeyHost = files.some((f) => rel(f) === "src/case-stages.ts") ? "src/case-stages.ts" : "src/screens.ts";
   const workbenchHost = files.some((f) => rel(f) === "src/workbenches.ts") ? "src/workbenches.ts" : "src/screens.ts";
   const appPath = path.join(SRC, "App.tsx");
-  const ROUTED = fs.existsSync(appPath) ? routedFrom(fs.readFileSync(appPath, "utf8")) : new Set();
+  const loadersPath = path.join(SRC, "screen-loaders.ts");
+  const ROUTED = fs.existsSync(appPath)
+    ? routedFrom(fs.readFileSync(appPath, "utf8"), fs.existsSync(loadersPath) ? fs.readFileSync(loadersPath, "utf8") : null)
+    : new Set();
 
   const results = files.map((abs) => {
     const file = rel(abs);

@@ -18,7 +18,7 @@ import fs from "fs";
 import path from "path";
 import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
-import { lintSource, inlineStyleCount, RULES, WARN_RULES, registryFrom, journeyProblemsFrom, workbenchProblemsFrom } from "./ui-contract-lint.mjs";
+import { lintSource, inlineStyleCount, RULES, WARN_RULES, registryFrom, journeyProblemsFrom, workbenchProblemsFrom, routedFrom, loadedPagesFrom } from "./ui-contract-lint.mjs";
 import { SCREENS, model } from "./lint-fixtures/place-model.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -211,6 +211,21 @@ const rel = (f) => `scripts/lint-fixtures/${f}`;
   const ms = Date.now() - t0;
   ok(r.status === 0, "CLI: the whole default tree is clean under --strict", r.stdout.split("\n").slice(-6).join("\n"));
   ok(ms < 15000, `CLI: the whole tree lints in a few seconds (${ms} ms)`);
+}
+
+/* ------------------------------------------------------------------ routed files (one-page-header reach) */
+
+{
+  // App.tsx builds its lazy pages from screen-loaders.ts (ENG-09): the routed set must follow that table, or
+  // one-page-header silently checks only the shell's pages.
+  const app = fs.readFileSync(path.join(FRONTEND, "src/App.tsx"), "utf8");
+  const loaders = fs.readFileSync(path.join(FRONTEND, "src/screen-loaders.ts"), "utf8");
+  const loaded = loadedPagesFrom(loaders);
+  const routed = routedFrom(app, loaders);
+  ok(loaded.size > 50, `routed: screen-loaders.ts loads the routed pages (${loaded.size})`);
+  ok([...loaded].filter((f) => f !== "src/pages/Portal.tsx").every((f) => routed.has(f)), "routed: every page SCREEN_LOADERS loads is a routed file");
+  ok(routed.has("src/pages/RiskLab.tsx") && routed.has("src/pages/DealWorkspace.tsx"), "routed: RiskLab and DealWorkspace are routed");
+  ok(routedFrom(app).size < routed.size, "routed: without screen-loaders.ts the set is smaller (the table is read, not assumed)");
 }
 
 /* ------------------------------------------------------------------ coverage */
