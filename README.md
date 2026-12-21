@@ -137,6 +137,11 @@ docker compose up --build
   3 s to read. Every Java service in `docker-compose.yml` has a `healthcheck:`. The gateway starts
   only once all nine services are `service_healthy`, and the UI only once the gateway is. The Python
   modules' images carry their own `HEALTHCHECK`s on their health endpoints, written in Python.
+  This fails closed on purpose: a service whose health stays DOWN (any DOWN component counts, since
+  the services report details) keeps the gateway and the UI from starting, and `docker compose up`
+  ends with "dependency failed to start" naming it. Each Java service gets about ten minutes
+  (`start_period` 300 s, then 20 checks 15 s apart) before that happens; `docker compose ps` and the
+  service's log say which component is DOWN.
 - **Non-root.** The services run as uid 10001. The UI is `nginxinc/nginx-unprivileged`, which runs as
   uid 101 and listens on **8080** inside the container. Compose still publishes it on host port 5173
   (`5173:8080`). Its build stage installs dependencies with `npm ci`, so the image gets exactly what

@@ -7,7 +7,11 @@ Fails (exit 1, one `file:line: reason` per offence) when:
     SHA). A local action (`./...`) is allowed. A `docker://` action must carry `@sha256:<64 hex>`;
   * a Dockerfile `FROM` has no `@sha256:<64 hex>` digest. `FROM scratch` and `FROM <stage>` naming
     an earlier `AS <stage>` of the same file are allowed;
-  * a compose file's `image:` has no `@sha256:<64 hex>` digest.
+  * a compose file's `image:` has no `@sha256:<64 hex>` digest;
+  * a workflow job's `container:` / `services:` `image:` has no digest (same rule as compose);
+  * a Dockerfile `COPY --from=<image>` or `RUN --mount=...,from=<image>` names an external image (not an
+    earlier stage, not a stage index) without a digest;
+  * a composite action under .github/actions/**/action.y*ml has an unpinned `uses:`.
 
 Files scanned: every `Dockerfile`, `Dockerfile.*` and `*.Dockerfile`, and every
 `docker-compose*.y*ml` / `compose*.y*ml`, anywhere under the repository root (node_modules, .git,
@@ -35,8 +39,10 @@ SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "target", "__pycac
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 ACTION_REF = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@(?P<ref>[^@\s]+)$")
-USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<v>.*?)\s*$")
-IMAGE_LINE = re.compile(r"^\s*(?:-\s+)?image:\s*(?P<v>.*?)\s*$")
+USES_LINE = re.compile(r"""^\s*(?:-\s+)?["']?uses["']?:\s*(?P<v>.*?)\s*$""")
+IMAGE_LINE = re.compile(r"""^\s*(?:-\s+)?["']?image["']?:\s*(?P<v>.*?)\s*$""")
+FROM_FLAG = re.compile(r"--from=(?P<v>[^\s]+)", re.IGNORECASE)
+MOUNT_FROM = re.compile(r"--mount=\S*?\bfrom=(?P<v>[^,\s]+)", re.IGNORECASE)
 FROM_LINE = re.compile(r"^\s*FROM\s+(?P<rest>.+?)\s*$", re.IGNORECASE)
 
 
@@ -71,6 +77,8 @@ def check_workflow(path: Path, text: str) -> list[str]:
                 out.append(f"{path}:{n}: action {v!r} is not owner/repo[/path]@<ref>")
             elif not SHA40.match(a.group("ref")):
                 out.append(f"{path}:{n}: action {v!r} is pinned to {a.group('ref')!r}, not a 40-hex commit SHA")
+    # A job's `container:` / `services:` image is pulled like a compose image: same rule.
+    out += check_compose(path, text)
     return out
 
 
@@ -98,6 +106,12 @@ def check_dockerfile(path: Path, text: str) -> list[str]:
     for n, line in _logical_lines(text):
         m = FROM_LINE.match(line)
         if not m:
+            for rx, what in ((FROM_FLAG, "COPY --from"), (MOUNT_FROM, "RUN --mount from")):
+                for f in rx.finditer(line):
+                    ref = f.group("v").strip("'\"")
+                    if ref.isdigit() or ref.lower() in stages or DIGEST.search(ref):
+                        continue
+                    out.append(f"{path}:{n}: {what}={ref} names an image that is not pinned by @sha256:<64 hex>")
             continue
         tokens = [t for t in m.group("rest").split() if not t.startswith("--")]
         if not tokens:
@@ -143,6 +157,11 @@ def scan(root: Path) -> tuple[list[str], int]:
             if p.suffix in (".yml", ".yaml") and p.is_file():
                 files += 1
                 problems += check_workflow(p.relative_to(root), p.read_text(encoding="utf-8"))
+    acts = root / ".github" / "actions"
+    if acts.is_dir():
+        for p in sorted(acts.rglob("action.y*ml")):
+            files += 1
+            problems += check_workflow(p.relative_to(root), p.read_text(encoding="utf-8"))
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for name in sorted(filenames):
@@ -180,6 +199,9 @@ BAD_WORKFLOWS = {
     "no ref": "      - uses: actions/checkout\n",
     "uppercase sha": f"      - uses: actions/checkout@{SHA.upper()}\n",
     "docker no digest": "      - uses: docker://alpine:3.20\n",
+    "job container image": "jobs:\n  b:\n    container:\n      image: node:22\n",
+    "job service image": "jobs:\n  b:\n    services:\n      pg:\n        image: postgres:16\n",
+    "quoted uses key": '      - "uses": actions/checkout@v4\n',
     "tag in comment only": "      - uses: actions/checkout@v4 # " + SHA + "\n",
 }
 GOOD_DOCKERFILE = f"""
@@ -187,6 +209,9 @@ FROM node:22-alpine@{DG} AS build
 RUN true
 FROM --platform=linux/amd64 eclipse-temurin:25-jre@{DG}
 COPY --from=build /a /b
+COPY --from=0 /a /c
+COPY --from=busybox:1.36@{DG} /bin/busybox /b
+RUN --mount=type=bind,from=build,target=/x true
 FROM build AS again
 FROM scratch
 FROM \\
@@ -199,6 +224,8 @@ BAD_DOCKERFILES = {
     "stage used before defined": f"FROM later\nFROM python@{DG} AS later\n",
     "continued, unpinned": "FROM \\\n  python:3.11-slim\n",
     "platform flag, unpinned": "FROM --platform=linux/amd64 node:22\n",
+    "COPY --from an external image": f"FROM python@{DG}\nCOPY --from=busybox:latest /bin/busybox /b\n",
+    "RUN --mount from an external image": f"FROM python@{DG}\nRUN --mount=type=bind,from=node:22,target=/n true\n",
 }
 GOOD_COMPOSE = f"""
 services:
@@ -213,6 +240,7 @@ BAD_COMPOSES = {
     "tag": "services:\n  a:\n    image: postgres:16\n",
     "quoted tag": "services:\n  a:\n    image: 'postgres:16-alpine'\n",
     "no tag": "services:\n  a:\n    image: postgres\n",
+    "quoted key": 'services:\n  a:\n    "image": postgres:16\n',
 }
 
 
@@ -252,9 +280,13 @@ def selftest() -> int:
         (r / "docker" ).mkdir()
         (r / "docker" / "Dockerfile.api").write_text("# header\nFROM python:3.11-slim\n")
         (r / "compose.override.yaml").write_text(BAD_COMPOSES["tag"])
+        (r / ".github" / "actions" / "setup").mkdir(parents=True)
+        (r / ".github" / "actions" / "setup" / "action.yml").write_text(
+            "runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@v4\n")
         probs, n = scan(r)
         expect("dirty tree fails", probs, True)
-        want = {f"{Path('docker/Dockerfile.api')}:2", "compose.override.yaml:3"}
+        want = {f"{Path('docker/Dockerfile.api')}:2", "compose.override.yaml:3",
+                f"{Path('.github/actions/setup/action.yml')}:4"}
         got = {pr.split(": ", 1)[0] for pr in probs}
         ok = got == want
         print(f"  {'PASS' if ok else 'FAIL'}  report names file:line ({sorted(got)})")

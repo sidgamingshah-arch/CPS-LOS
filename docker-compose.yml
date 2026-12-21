@@ -36,11 +36,13 @@ x-service-build: &service-build
 # Health of every Java service (review SEC-06): docker/HealthProbe.java, compiled into the service
 # image (the Temurin JRE has no curl / wget), healthy only on HTTP 200 with top-level status UP from
 # the service's own /actuator/health on its SERVER_PORT (connect 2 s, read 3 s, no proxy).
+# Ten JVMs boot at once (first run: Flyway + seeding), so the budget is generous: start_period plus
+# retries x interval is about 10 minutes before a service is declared unhealthy and `up` gives up.
 x-java-health: &java-health
-  interval: 10s
+  interval: 15s
   timeout: 10s
-  start_period: 180s
-  retries: 12
+  start_period: 300s
+  retries: 20
 
 services:
   config-service:
