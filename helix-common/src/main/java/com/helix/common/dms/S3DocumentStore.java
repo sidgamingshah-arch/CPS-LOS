@@ -1,5 +1,6 @@
 package com.helix.common.dms;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
@@ -48,7 +49,10 @@ public class S3DocumentStore implements DocumentStore {
     private static final DateTimeFormatter SCOPE_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
 
-    private final RestClient http = RestClient.builder().build();
+    private final RestClient http = HelixRestClients.named("common.s3-document-store")
+            .readDefault(java.time.Duration.ofSeconds(60))
+            .why("puts / gets a whole document's bytes")
+            .build(null);
     private final String endpoint;
     private final String region;
     private final String bucket;

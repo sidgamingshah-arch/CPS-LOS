@@ -20,8 +20,7 @@ public class RiskEvidenceClient {
     public RiskEvidenceClient(@Value("${helix.risk-service.base-url:http://localhost:8084}") String url,
                               @Value("${helix.workflow.evidence.connect-timeout-ms:3000}") long connectMs,
                               @Value("${helix.workflow.evidence.read-timeout-ms:5000}") long readMs) {
-        this.risk = RestClient.builder().baseUrl(url)
-                .requestFactory(DecisionEvidenceClient.factory(connectMs, readMs)).build();
+        this.risk = DecisionEvidenceClient.evidence("workflow.evidence.risk", connectMs, readMs).build(url);
     }
 
     /** The deal's risk summary, or null when risk-service holds nothing for it. */

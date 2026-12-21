@@ -1,5 +1,6 @@
 package com.helix.common.fieldaccess;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,7 +47,7 @@ public class FieldAccessService {
 
     public FieldAccessService(@Value("${helix.config-service.base-url}") String baseUrl,
                               @Value("${helix.fieldaccess.cache-ttl-seconds:5}") long ttlSeconds) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("common.field-access-service", baseUrl);
         this.ttlSeconds = ttlSeconds;
     }
 

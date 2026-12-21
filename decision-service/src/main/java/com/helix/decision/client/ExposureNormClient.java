@@ -1,17 +1,16 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -37,10 +36,10 @@ public class ExposureNormClient {
     public ExposureNormClient(@Value("${helix.limit-service.base-url}") String baseUrl,
                               @Value("${helix.decision.exposure-norms.connect-timeout-ms:3000}") int connectMs,
                               @Value("${helix.decision.exposure-norms.read-timeout-ms:10000}") int readMs) {
-        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        rf.setConnectTimeout(Duration.ofMillis(connectMs));
-        rf.setReadTimeout(Duration.ofMillis(readMs));
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(rf).build();
+        this.client = HelixRestClients.named("decision.exposure-norms").urlConnection()
+                .legacyConnectMs("helix.decision.exposure-norms.connect-timeout-ms", connectMs)
+                .legacyReadMs("helix.decision.exposure-norms.read-timeout-ms", readMs)
+                .build(baseUrl);
     }
 
     /**

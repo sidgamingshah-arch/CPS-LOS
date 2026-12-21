@@ -1,5 +1,6 @@
 package com.helix.config.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.ApiException;
@@ -8,7 +9,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
@@ -61,14 +61,12 @@ public class AutoscoringClient {
 
     public AutoscoringClient(@Value("${helix.autoscoring.base-url:http://localhost:8093}") String baseUrl,
                              ObjectMapper json) {
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder()
-                        // HTTP/1.1, not the JDK default: the JDK client offers an h2c upgrade on plain
-                        // http, which a stdlib Python server does not speak.
-                        .version(HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(Duration.ofSeconds(3)).build());
-        factory.setReadTimeout(Duration.ofSeconds(15));
-        this.http = RestClient.builder().requestFactory(factory).baseUrl(baseUrl).build();
+        // HTTP/1.1, not the JDK default: the JDK client offers an h2c upgrade on plain
+        // http, which a stdlib Python server does not speak.
+        this.http = HelixRestClients.named("config.autoscoring")
+                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(15))
+                .build(baseUrl);
         this.json = json;
         this.baseUrl = baseUrl;
     }

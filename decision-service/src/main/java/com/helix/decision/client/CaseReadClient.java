@@ -1,11 +1,11 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
@@ -57,19 +57,18 @@ public class CaseReadClient {
                           @Value("${helix.limit-service.base-url}") String limitUrl,
                           @Value("${helix.workflow-service.base-url}") String workflowUrl,
                           @Value("${helix.counterparty-service.base-url}") String counterpartyUrl) {
-        this.origination = client(originationUrl);
-        this.risk = client(riskUrl);
-        this.limits = client(limitUrl);
-        this.workflow = client(workflowUrl);
-        this.counterparty = client(counterpartyUrl);
+        this.origination = client("decision.case-read.origination", originationUrl);
+        this.risk = client("decision.case-read.risk", riskUrl);
+        this.limits = client("decision.case-read.limit", limitUrl);
+        this.workflow = client("decision.case-read.workflow", workflowUrl);
+        this.counterparty = client("decision.case-read.counterparty", counterpartyUrl);
     }
 
-    private static RestClient client(String baseUrl) {
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(Duration.ofSeconds(3)).build());
-        f.setReadTimeout(Duration.ofSeconds(10));
-        return RestClient.builder().requestFactory(f).baseUrl(baseUrl).build();
+    private static RestClient client(String name, String baseUrl) {
+        return HelixRestClients.named(name)
+                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(10))
+                .build(baseUrl);
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
@@ -57,7 +58,7 @@ public class RatingModifierPolicyClient {
 
     public RatingModifierPolicyClient(@Value("${helix.config-service.base-url}") String baseUrl,
                                       @Value("${helix.rating-modifier.cache-ttl-seconds:5}") long ttlSeconds) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("risk.config", baseUrl);
         this.ttlSeconds = ttlSeconds;
     }
 

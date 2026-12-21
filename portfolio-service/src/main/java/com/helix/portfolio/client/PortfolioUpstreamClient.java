@@ -1,5 +1,6 @@
 package com.helix.portfolio.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
@@ -32,12 +33,12 @@ public class PortfolioUpstreamClient {
                                    @Value("${helix.risk-service.base-url}") String riskUrl,
                                    @Value("${helix.decision-service.base-url}") String decisionUrl,
                                    @Value("${helix.limit-service.base-url}") String limitUrl) {
-        this.config = RestClient.builder().baseUrl(configUrl).build();
-        this.counterparty = RestClient.builder().baseUrl(counterpartyUrl).build();
-        this.origination = RestClient.builder().baseUrl(originationUrl).build();
-        this.risk = RestClient.builder().baseUrl(riskUrl).build();
-        this.decision = RestClient.builder().baseUrl(decisionUrl).build();
-        this.limit = RestClient.builder().baseUrl(limitUrl).build();
+        this.config = HelixRestClients.build("portfolio.config", configUrl);
+        this.counterparty = HelixRestClients.build("portfolio.counterparty", counterpartyUrl);
+        this.origination = HelixRestClients.build("portfolio.origination", originationUrl);
+        this.risk = HelixRestClients.build("portfolio.risk", riskUrl);
+        this.decision = HelixRestClients.build("portfolio.decision", decisionUrl);
+        this.limit = HelixRestClients.build("portfolio.limit", limitUrl);
     }
 
     private RestClient client(String svc) {

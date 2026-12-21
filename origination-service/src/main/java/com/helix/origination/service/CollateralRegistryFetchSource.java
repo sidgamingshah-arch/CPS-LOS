@@ -1,5 +1,6 @@
 package com.helix.origination.service;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.SourceSystem;
 import com.helix.common.web.ApiException;
@@ -60,7 +61,7 @@ public class CollateralRegistryFetchSource {
         this.liveVendor = liveVendor;
         this.payloadVersion = payloadVersion;
         this.registryName = registryName;
-        this.http = this.baseUrl.isBlank() ? null : RestClient.builder().baseUrl(this.baseUrl).build();
+        this.http = this.baseUrl.isBlank() ? null : HelixRestClients.build("origination.collateral-registry-fetch-source", this.baseUrl);
         if (this.baseUrl.isBlank()) {
             log.info("Collateral-registry source in SIMULATED mode "
                     + "(helix.collateral-registry.base-url unset) — no egress");

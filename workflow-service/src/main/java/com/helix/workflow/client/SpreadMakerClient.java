@@ -1,16 +1,15 @@
 package com.helix.workflow.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
-import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Optional;
@@ -44,10 +43,10 @@ public class SpreadMakerClient {
     public SpreadMakerClient(@Value("${helix.origination-service.base-url:http://localhost:8083}") String originationUrl,
                              @Value("${helix.workflow.maker-check.connect-timeout-ms:2000}") long connectMs,
                              @Value("${helix.workflow.maker-check.read-timeout-ms:5000}") long readMs) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofMillis(connectMs));
-        factory.setReadTimeout(Duration.ofMillis(readMs));
-        this.origination = RestClient.builder().baseUrl(originationUrl).requestFactory(factory).build();
+        this.origination = HelixRestClients.named("workflow.spread-maker").urlConnection()
+                .legacyConnectMs("helix.workflow.maker-check.connect-timeout-ms", connectMs)
+                .legacyReadMs("helix.workflow.maker-check.read-timeout-ms", readMs)
+                .build(originationUrl);
     }
 
     /**

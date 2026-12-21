@@ -1,9 +1,9 @@
 package com.helix.counterparty.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.UpstreamErrors;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
@@ -50,10 +50,11 @@ public class DataProtectionPeers {
 
     private void add(String name, String url) {
         if (url == null || url.isBlank()) return;
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(3)).build());
-        f.setReadTimeout(Duration.ofSeconds(60));
-        peers.put(name, RestClient.builder().requestFactory(f).baseUrl(url).build());
+        peers.put(name, HelixRestClients.named("counterparty.privacy-peer")
+                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(60))
+                .why("a retention sweep / erasure executes on every row of the peer service, each re-checked")
+                .build(url));
     }
 
     /** The peer services, in a fixed order (counterparty-service itself is served in-process by the hub). */

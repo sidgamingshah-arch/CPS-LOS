@@ -1,5 +1,6 @@
 package com.helix.portfolio.client;
 
+import com.helix.common.http.HelixRestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -32,7 +33,7 @@ public class EscrowThresholdClient {
     private final RestClient config;
 
     public EscrowThresholdClient(@Value("${helix.config-service.base-url}") String configUrl) {
-        this.config = RestClient.builder().baseUrl(configUrl).build();
+        this.config = HelixRestClients.build("portfolio.config", configUrl);
     }
 
     /**

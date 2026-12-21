@@ -1,5 +1,6 @@
 package com.helix.common.notify;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.helix.common.web.HumanText;
@@ -83,8 +84,8 @@ public class GraphMailTransport implements NotificationTransport {
         this.scope = scope;
         this.graphBaseUrl = trimTrailingSlash(graphBaseUrl);
         this.saveToSentItems = saveToSentItems;
-        this.tokenClient = RestClient.builder().baseUrl(trimTrailingSlash(tokenUrl)).build();
-        this.graphClient = RestClient.builder().build();
+        this.tokenClient = HelixRestClients.build("common.graph-mail-token", trimTrailingSlash(tokenUrl));
+        this.graphClient = HelixRestClients.build("common.graph-mail", null);
     }
 
     @Override

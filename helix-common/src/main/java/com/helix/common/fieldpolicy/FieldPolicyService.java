@@ -1,5 +1,6 @@
 package com.helix.common.fieldpolicy;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.ApiException;
 import com.helix.common.nomenclature.Nomenclature;
 import org.slf4j.Logger;
@@ -56,7 +57,7 @@ public class FieldPolicyService {
 
     public FieldPolicyService(@Value("${helix.config-service.base-url}") String baseUrl,
                               @Value("${helix.fieldpolicy.cache-ttl-seconds:5}") long ttlSeconds) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("common.field-policy-service", baseUrl);
         this.ttlSeconds = ttlSeconds;
     }
 

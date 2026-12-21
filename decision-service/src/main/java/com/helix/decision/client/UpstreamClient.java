@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.audit.AuditService;
@@ -58,18 +59,24 @@ public class UpstreamClient {
                           @Value("${helix.decision.lifecycle-sync.withdrawn-reread-read-timeout-ms:3000}")
                           int callbackReadMs,
                           AuditService audit) {
-        this.config = RestClient.builder().baseUrl(configUrl).build();
-        this.counterparty = RestClient.builder().baseUrl(counterpartyUrl).build();
-        this.origination = RestClient.builder().baseUrl(originationUrl).build();
-        this.originationStrict = RestClient.builder().baseUrl(originationUrl)
-                .requestFactory(ApplicationLifecycleClient.bounded(guardConnectMs, guardReadMs)).build();
-        this.originationCallback = RestClient.builder().baseUrl(originationUrl)
-                .requestFactory(ApplicationLifecycleClient.bounded(callbackConnectMs, callbackReadMs)).build();
-        this.guardConnectMs = guardConnectMs;
-        this.guardReadMs = guardReadMs;
-        this.callbackConnectMs = callbackConnectMs;
-        this.callbackReadMs = callbackReadMs;
-        this.risk = RestClient.builder().baseUrl(riskUrl).build();
+        this.config = HelixRestClients.build("decision.config", configUrl);
+        this.counterparty = HelixRestClients.build("decision.counterparty", counterpartyUrl);
+        this.origination = HelixRestClients.build("decision.origination", originationUrl);
+        HelixRestClients.Spec guard = HelixRestClients.named("decision.origination-guard")
+                .legacyConnectMs("helix.decision.lifecycle-sync.guard-connect-timeout-ms", guardConnectMs)
+                .legacyReadMs("helix.decision.lifecycle-sync.guard-read-timeout-ms", guardReadMs);
+        HelixRestClients.Spec callback = HelixRestClients.named("decision.origination-withdrawn-reread")
+                .legacyConnectMs("helix.decision.lifecycle-sync.withdrawn-reread-connect-timeout-ms", callbackConnectMs)
+                .legacyReadMs("helix.decision.lifecycle-sync.withdrawn-reread-read-timeout-ms", callbackReadMs);
+        HelixRestClients.Timeouts gt = guard.timeouts();
+        HelixRestClients.Timeouts ct = callback.timeouts();
+        this.originationStrict = guard.build(originationUrl);
+        this.originationCallback = callback.build(originationUrl);
+        this.guardConnectMs = (int) gt.connect().millis();
+        this.guardReadMs = (int) gt.read().millis();
+        this.callbackConnectMs = (int) ct.connect().millis();
+        this.callbackReadMs = (int) ct.read().millis();
+        this.risk = HelixRestClients.build("decision.risk", riskUrl);
         this.audit = audit;
     }
 

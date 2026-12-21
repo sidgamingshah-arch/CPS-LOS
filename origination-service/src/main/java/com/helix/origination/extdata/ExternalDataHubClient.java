@@ -1,5 +1,6 @@
 package com.helix.origination.extdata;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.ApiException;
@@ -29,12 +30,11 @@ public class ExternalDataHubClient {
     private final ObjectMapper json = new ObjectMapper();
 
     public ExternalDataHubClient(@Value("${helix.counterparty-service.base-url}") String baseUrl) {
-        org.springframework.http.client.SimpleClientHttpRequestFactory f =
-                new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        f.setConnectTimeout(Duration.ofSeconds(3));
         // the hub may try several providers in turn, each bounded by its own timeout
-        f.setReadTimeout(Duration.ofSeconds(90));
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(f).build();
+        this.client = HelixRestClients.named("origination.external-data-hub").urlConnection()
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(90))
+                .why("the hub may try several providers in turn (EXTERNAL_DATA_ROUTING), each bounded by its own timeout")
+                .build(baseUrl);
     }
 
     public Map<String, Object> retrieve(Map<String, Object> body, String actor) {

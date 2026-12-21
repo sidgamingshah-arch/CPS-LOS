@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.helix.common.web.ApiException;
 import com.helix.risk.dto.CalibrationDtos.RulePackView;
@@ -8,7 +9,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
@@ -44,14 +44,12 @@ public class RulePackReadClient {
     private final RestClient http;
 
     public RulePackReadClient(@Value("${helix.config-service.base-url}") String baseUrl) {
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder()
-                        // HTTP/1.1 pinned, as on every server-to-server client in CPS: the JDK default
-                        // offers an h2c upgrade on plain http, which not every peer answers sanely.
-                        .version(HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(Duration.ofSeconds(3)).build());
-        factory.setReadTimeout(Duration.ofSeconds(10));
-        this.http = RestClient.builder().requestFactory(factory).baseUrl(baseUrl).build();
+        // HTTP/1.1 pinned, as on every server-to-server client in CPS: the JDK default
+        // offers an h2c upgrade on plain http, which not every peer answers sanely.
+        this.http = HelixRestClients.named("risk.rulepack-read")
+                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(10))
+                .build(baseUrl);
     }
 
     /** {@code GET /api/rulepacks/{id}} — any version, active or not. */

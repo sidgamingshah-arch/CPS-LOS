@@ -1,5 +1,6 @@
 package com.helix.common.llm;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -102,7 +103,7 @@ public class LlmEgressPolicy {
         boot.put(Channel.DATA, hosts(dataHosts));
         this.ttlMs = ttlMs;
         this.client = configBaseUrl == null || configBaseUrl.isBlank()
-                ? null : RestClient.builder().baseUrl(configBaseUrl.trim()).build();
+                ? null : HelixRestClients.build("common.llm-egress-policy", configBaseUrl.trim());
         log.info("LLM egress allow-list: LLM={} OCR={} SCAN={} DATA={} masterConsulted={}", boot.get(Channel.LLM),
                 boot.get(Channel.OCR), boot.get(Channel.SCAN), boot.get(Channel.DATA), client != null);
     }

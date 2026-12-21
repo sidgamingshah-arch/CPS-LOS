@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,7 +30,7 @@ public class BorrowerHistoryClient {
     private final RestClient client;
 
     public BorrowerHistoryClient(@Value("${helix.origination-service.base-url}") String baseUrl) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("risk.origination", baseUrl);
     }
 
     /** One prior application of the same borrower (unknown fields ignored — a tolerant view). */

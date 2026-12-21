@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.risk.service.MasterScale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,7 +47,7 @@ public class RatingValidityPolicyClient {
     private final RestClient client;
 
     public RatingValidityPolicyClient(@Value("${helix.config-service.base-url}") String baseUrl) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("risk.config", baseUrl);
     }
 
     /** The rating attributes the policy rules select on (all read-only copies of the rating). */

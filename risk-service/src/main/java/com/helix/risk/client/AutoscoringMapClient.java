@@ -1,12 +1,12 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.risk.model.AutoscoringAnswers.QuestionMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
@@ -35,10 +35,9 @@ public class AutoscoringMapClient {
     private final RestClient config;
 
     public AutoscoringMapClient(@Value("${helix.config-service.base-url}") String baseUrl) {
-        SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
-        f.setConnectTimeout(Duration.ofSeconds(2));
-        f.setReadTimeout(Duration.ofSeconds(5));
-        this.config = RestClient.builder().baseUrl(baseUrl).requestFactory(f).build();
+        this.config = HelixRestClients.named("risk.autoscoring-map").urlConnection()
+                .defaults(Duration.ofSeconds(2), Duration.ofSeconds(5))
+                .build(baseUrl);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
