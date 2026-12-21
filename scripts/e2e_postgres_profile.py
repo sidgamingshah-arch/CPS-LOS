@@ -618,6 +618,60 @@ try:
     st, b = call(U("portfolio"), "POST", "/api/exports/cpr", actor="export.batch")
     check("...and the same export succeeds once the key is free", st == 200, f"{st} {msg(b)}")
 
+    # 4i (BDB H.3) the automated decision lane under a race: parallel routes of ONE scheme-tagged deal across BOTH
+    # decision instances under an active DECLINE_ONLY pack -> exactly one automated decision and one evaluation row.
+    adcode = f"g1_auto_race_{SUF}"
+    adscheme = f"G1R{SUF}"
+    adpayload = {"mode": "DECLINE_ONLY", "qaSampleRate": 0.10, "appealWindowDays": 15, "illustrative": True, "schemes": [{
+        "code": adscheme, "label": "G1 race scheme", "scope": {"segments": ["MID_CORPORATE"]}, "currency": "INR",
+        "maxAmount": 500_000_000, "requiredEvidence": ["spreadConfirmed", "ratingConfirmed"],
+        "declineWhen": [{"id": "PD_ABOVE", "label": "PD above appetite", "fact": "rating.pd", "op": "GT", "value": 0.0,
+                         "reasonCode": "DR_PD_ABOVE_APPETITE"}]}]}
+    st, rec = call(U("config"), "POST", "/api/masters/ACTOR_ROLE", {"recordKey": "policy.author.g1", "jurisdiction": None,
+                   "payload": {"displayName": "G1 policy author", "roles": ["CREDIT_POLICY_AUTHOR"]}}, actor="config.admin")
+    call(U("config"), "POST", f"/api/masters/records/{(rec or {}).get('id')}/approve", actor="config.checker")
+
+    def ad_activate(payload, label):
+        st, dr = call(U("config"), "POST", "/api/rulepacks", {
+            "jurisdiction": "IN-RBI", "type": "AUTO_DECISION_POLICY", "code": adcode, "payload": payload,
+            "effectiveFrom": "2026-01-01", "rationale": f"G1 auto-decision race ({label})"}, actor="policy.author.g1")
+        s1, _ = call(U("config"), "POST", f"/api/rulepacks/{(dr or {}).get('id')}/signoff?control=policy",
+                     actor="policy.betty")
+        s2, pk = call(U("config"), "POST", f"/api/rulepacks/{(dr or {}).get('id')}/signoff?control=model-risk",
+                      actor="modelrisk.carol")
+        return st, s1, s2, pk
+
+    sts = ad_activate(adpayload, "DECLINE_ONLY")
+    check("a DECLINE_ONLY AUTO_DECISION_POLICY drafted and dual-signed on PostgreSQL",
+          sts[:3] == (200, 200, 200) and (sts[3] or {}).get("active"), f"{sts[:3]}")
+    cpa = H.make_counterparty(stack, f"G1 Auto Race {SUF} Ltd", f"U27100MH2019PLC{SUF}")
+    st, app = call(U("origination"), "POST", "/api/applications", {
+        "counterpartyId": cpa["id"], "counterpartyRef": cpa["reference"], "counterpartyName": cpa["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+        "requestedAmount": 40_000_000, "currency": "INR", "tenorMonths": 36, "purpose": "G1 auto race",
+        "collateralType": "PROPERTY", "collateralValue": 32_000_000, "secured": True, "scheme": adscheme},
+        actor="rm.user")
+    aref = (app or {}).get("reference")
+    call(U("origination"), "POST", f"/api/applications/{aref}/spread", {"periods": H.periods()}, actor="analyst.user")
+    call(U("origination"), "POST", f"/api/applications/{aref}/spread/confirm", actor="credit.officer")
+    call(U("risk"), "POST", f"/api/risk/{aref}/rate", actor="analyst.user")
+    call(U("risk"), "POST", f"/api/risk/{aref}/rating/confirm", actor="credit.officer")
+    call(U("risk"), "POST", f"/api/risk/{aref}/capital", actor="credit.ops")
+    call(U("risk"), "POST", f"/api/risk/{aref}/pricing", actor="rm.user")
+    res = parallel(10, lambda i: call(UB if i % 2 else U("decision"), "POST", f"/api/decisions/{aref}/route",
+                                      actor="credit.ops", timeout=200))
+    autos = pg.rows(f"select outcome, decision_id from decision.auto_decisions where application_reference = '{aref}'")
+    decs = pg.rows(f"select status, outcome, decision_mode from decision.credit_decisions "
+                   f"where application_reference = '{aref}'")
+    check(f"10 parallel routes of one scheme deal across two instances: ONE AUTO_DECLINE evaluation ({autos}) and ONE "
+          f"decision, AUTOMATED / DECIDED / DECLINE ({decs}); every caller 200 or 409, no 5xx",
+          len(autos) == 1 and autos[0][0] == "AUTO_DECLINE" and len(decs) == 1
+          and decs[0] == ["DECIDED", "DECLINE", "AUTOMATED"] and all(s in (200, 409) for s, _ in res),
+          f"{[(s, msg(b)) for s, b in res if s != 200][:3]}")
+    # restore: the same pack line as an OFF head, so nothing later in this run auto-decides
+    sts = ad_activate(dict(adpayload, mode="OFF"), "restore OFF")
+    check("the race pack is replaced by an OFF head (dual-signed)", sts[:3] == (200, 200, 200), f"{sts[:3]}")
+
     # ================================================================= 6. database backstop
     section("6. the database-level backstop: the G1 unique indexes refuse a duplicate written past the service")
     one_pending = pg.rows(f"select counterparty_id, to_rm from counterparty.ownership_assignments where "
