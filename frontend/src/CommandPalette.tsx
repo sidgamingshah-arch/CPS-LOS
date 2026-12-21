@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { config, counterparty, initiation, limits, origination, portfolio } from "./api";
 import type { NavOpts } from "./app-context";
-import { trapDialog } from "./ui";
+import { DialogShell } from "./ui";
 
 export type NavTarget = { key: string; label: string };
 
@@ -141,15 +141,9 @@ export default function CommandPalette({
     if (countries === null) limits.countries().then(setCountries).catch(() => setCountries([]));
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A real modal dialog: focus moves to the search input, Tab stays inside, Escape closes from
-  // anywhere in it (a window listener, not the input's onKeyDown), and focus returns to whatever
-  // opened it (the topbar search, or the element focused when ⌘K was pressed).
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  useEffect(() => {
-    if (!open) return;
-    return trapDialog(dialogRef.current, () => onCloseRef.current(), { restoreFocus: true, initial: inputRef.current });
-  }, [open]);
+  // A real modal dialog (DialogShell, on Radix Dialog): focus moves to the search input, Tab stays inside, Escape
+  // closes from anywhere in it once nothing inside claimed it, a click outside closes it, and focus returns to
+  // whatever opened it (the topbar search, or the element focused when ⌘K was pressed).
 
   const rows = useMemo<Row[]>(() => {
     const needle = q.trim().toLowerCase();
@@ -320,9 +314,9 @@ export default function CommandPalette({
   };
 
   return (
-    <div className="cmdk-scrim" onClick={onClose}>
-      <div className="cmdk" ref={dialogRef} role="dialog" aria-modal="true" aria-label="Search screens, counterparties and deals"
-        onClick={(e) => e.stopPropagation()} onKeyDown={onKey}>
+    <DialogShell scrimClassName="cmdk-scrim" className="cmdk" contentRef={dialogRef}
+      title="Search screens, counterparties and deals" titleHidden ariaLabel="Search screens, counterparties and deals"
+      onDismiss={onClose} canDismiss={() => true} initialFocus={() => inputRef.current} onKeyDown={onKey}>
         <div className="cmdk-input-row">
           <span className="ico" aria-hidden="true">⌕</span>
           <input
@@ -358,7 +352,6 @@ export default function CommandPalette({
           <span><kbd>↵</kbd> open</span>
           <span><kbd>esc</kbd> close</span>
         </div>
-      </div>
-    </div>
+    </DialogShell>
   );
 }
