@@ -59,7 +59,7 @@ const REPORT = opt("report") || path.join(os.tmpdir(), "helix-ui-chains.json");
 const FIXTURES = process.env.E2E_FIXTURES || path.join(os.tmpdir(), "helix-contract-fixtures.json");
 const SETTLE = Number(process.env.E2E_SETTLE_MS || 9000);
 const SANCTIONED = new Set(["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"]);
-// the 84 screens (the stage hubs are retired: no case-mode landing is a hub any more)
+// the 86 screens (the stage hubs are retired: no case-mode landing is a hub any more)
 const REG = new Map(registry().map((s) => [s.key, s]));
 const label = (k) => REG.get(k)?.label ?? k;
 /** The navigation modes to run (case navigator): each pass signs its personas in with that mode. */

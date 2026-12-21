@@ -53,11 +53,13 @@ public class RequestSizeLimitFilter implements GlobalFilter, Ordered {
         if (declared >= 0) return chain.filter(exchange);
         // No Content-Length (a chunked body): count what is read and stop at the limit.
         AtomicLong seen = new AtomicLong();
+        java.util.concurrent.atomic.AtomicBoolean exceeded = new java.util.concurrent.atomic.AtomicBoolean();
         ServerHttpRequest counted = new ServerHttpRequestDecorator(req) {
             @Override
             public Flux<DataBuffer> getBody() {
                 return super.getBody().map(buf -> {
                     if (seen.addAndGet(buf.readableByteCount()) > max) {
+                        exceeded.set(true);
                         DataBufferUtils.release(buf);
                         throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, message(route, -1, max));
                     }
@@ -66,9 +68,8 @@ public class RequestSizeLimitFilter implements GlobalFilter, Ordered {
             }
         };
         return chain.filter(exchange.mutate().request(counted).build())
-                .onErrorResume(e -> e instanceof ResponseStatusException rse
-                                && rse.getStatusCode().value() == HttpStatus.PAYLOAD_TOO_LARGE.value(),
-                        e -> refuse(exchange, route, -1, max));
+                // The routing filter may wrap the refusal it hit while streaming the body; the flag says why it failed.
+                .onErrorResume(e -> exceeded.get(), e -> refuse(exchange, route, -1, max));
     }
 
     private Mono<Void> refuse(ServerWebExchange exchange, String route, long declared, long max) {
