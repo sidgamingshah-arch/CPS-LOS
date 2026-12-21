@@ -63,6 +63,24 @@ public class MerService {
         this.keyedLock = keyedLock;
     }
 
+    /** Theme J: closes the MER_RENEWAL work item the scheduled sweep mirrored, when the renewal is cleared / waived. */
+    private org.springframework.beans.factory.ObjectProvider<com.helix.common.workflow.TaskClient> taskClient;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setTaskClient(org.springframework.beans.factory.ObjectProvider<com.helix.common.workflow.TaskClient> taskClient) {
+        this.taskClient = taskClient;
+    }
+
+    /** NO_TASK (the item never entered its window) is not a failure; a refusal is stamped by the client. */
+    private void closeRenewalMirror(MerItem m, String actor, String act) {
+        if (taskClient == null || !"RENEWAL".equalsIgnoreCase(m.getCategory())) return;
+        com.helix.common.workflow.TaskClient c = taskClient.getIfAvailable();
+        if (c == null) return;
+        c.closeMirrorAfterCommit(com.helix.common.workflow.TaskClient.MirrorClose.of("MerItem",
+                String.valueOf(m.getId()), "MER_RENEWAL", MerScheduledSweep.dedupe(m), actor, act,
+                "Renewal " + act.toLowerCase(java.util.Locale.ROOT) + " by " + actor));
+    }
+
     private final MerItemRepository items;
     private final CadCaseRepository cases;
     private final ChecklistItemRepository checklist;
@@ -331,6 +349,7 @@ public class MerService {
         }
         m.setClearedBy(actor);
         m.setClearedAt(Instant.now());
+        closeRenewalMirror(m, actor, "MER_CLEARED");   // before the roll-forward: the mirror is this cycle's
         if (m.isRecurring()) {
             int cycle = m.getCycleCount() + 1;
             rollForward(m);
@@ -358,6 +377,7 @@ public class MerService {
         if (actor.equalsIgnoreCase(m.getOwner())) {
             throw ApiException.forbiddenAutonomy("Waiver approver cannot be the owner (segregation of duties)");
         }
+        closeRenewalMirror(m, actor, "MER_WAIVED");
         m.setStatus(WAIVED);
         m.setClearedBy(actor);
         m.setClearedAt(Instant.now());
