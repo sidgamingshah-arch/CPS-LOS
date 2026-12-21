@@ -245,7 +245,14 @@ try:
         st, t = hcall(method, GW + "/config/api/auth/revocations", {"token": other} if method == "POST" else None,
                       headers=dict(bearer(other), **{"X-Actor": "system.gateway"}))
         check(f"{method} through the gateway is refused (403), never forwarded", st == 403, f"{st} {t[:120]}")
-, st == 400, f"{st} {t[:120]}")
+    for odd in ("/config/api//auth/revocations", "/config//api/auth/revocations", "/config/api/auth/revocations/",
+                "/config/api/auth/revocations;x", "/config/api/auth/%72evocations", "/config/api/auth/./revocations",
+                "/config/API/auth/revocations"):
+        st, t = hcall("GET", GW + odd, headers={"X-Actor": "system.gateway"})
+        check(f"the odd form {odd} through the gateway is never served (403 / 400 / 404, not 200)",
+              st in (400, 403, 404), f"{st} {t[:120]}")
+    st, t = hcall("GET", CONFIG_URL + "/api/auth/revocations")
+    check("directly with no X-Actor: 400", st == 400, f"{st} {t[:120]}")
     st, t = hcall("GET", CONFIG_URL + "/api/auth/revocations", headers={"X-Actor": "credit.head"})
     check("directly as a person: 403", st == 403, f"{st} {t[:120]}")
     st, t = hcall("GET", CONFIG_URL + "/api/auth/revocations", headers={"X-Actor": "system.decision-service"})
