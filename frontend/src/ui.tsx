@@ -355,7 +355,8 @@ export type AsyncResult<T> = {
  *    change, `reload`) and after a failed re-read, exactly as before;
  *  - `error` / `errorStatus` describe the last settled read (cleared by a success);
  *  - `loading` is true while a read is in flight (the first one, a deps change, a reload);
- *  - `deps` work like React's: a change (Object.is per element) reads again; `reload()` reads again with the same deps.
+ *  - `deps` work like React's: a change (Object.is per element) reads again; `reload()` reads again after the next
+ *    commit, with that render's fn and deps (a dep changed in the same handler is honoured: one read, not two).
  * The key is the call site's own (useId) plus a generation that moves when deps change, so two screens never share an
  * answer by accident; the shared reads are the keyed queries in query.ts. No retry, no refetch on focus.
  */
@@ -363,10 +364,14 @@ export function useAsync<T>(fn: () => Promise<T>, deps: any[] = []): AsyncResult
   const id = useId();
   const fnRef = useRef(fn);
   fnRef.current = fn;
-  const depsRef = useRef<any[]>(deps);
+  // reload() bumps a tick that counts as one more dep, so the re-read runs after the NEXT commit with that
+  // render's fn and deps — a handler that changes a dep and reloads in one batch reads once, under the new key.
+  const [tick, setTick] = useState(0);
+  const keyed = [...deps, tick];
+  const depsRef = useRef<any[]>(keyed);
   const genRef = useRef(0);
-  if (depsRef.current.length !== deps.length || deps.some((d, i) => !Object.is(d, depsRef.current[i]))) {
-    depsRef.current = deps;
+  if (depsRef.current.length !== keyed.length || keyed.some((d, i) => !Object.is(d, depsRef.current[i]))) {
+    depsRef.current = keyed;
     genRef.current += 1;
   }
   const q = useQuery({
@@ -385,8 +390,7 @@ export function useAsync<T>(fn: () => Promise<T>, deps: any[] = []): AsyncResult
       error: e?.message ?? String(e), errorStatus: typeof e?.status === "number" ? e.status : undefined,
     };
   }
-  const refetch = q.refetch;
-  const reload = useCallback(() => { void refetch(); }, [refetch]);
+  const reload = useCallback(() => { setTick((n) => n + 1); }, []);
   return { ...last.current, loading: q.isFetching || q.status === "pending", reload };
 }
 
