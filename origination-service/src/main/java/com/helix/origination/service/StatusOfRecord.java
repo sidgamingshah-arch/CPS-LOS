@@ -28,7 +28,8 @@ import java.util.function.Function;
  * else latest row DECIDED REFER                 -> RETURNED; event DECIDED
  * a row whose status / outcome is not known     -> 409 UNRECOGNISED_DECISION (fail closed)
  * binding basis: decidedBy must resolve HUMAN, or be COMMITTEE on a committee row (the marker on any other row
- *    is not a person) -> else 409 DECIDER_NOT_HUMAN;
+ *    is not a person), or be policy:<code>@<version> on an AUTOMATED DECLINE row (BDB H.3) -> else 409
+ *    DECIDER_NOT_HUMAN;
  *    a directory that cannot answer -> 502 LIFECYCLE_UNVERIFIABLE
  * </pre>
  */
@@ -156,6 +157,18 @@ public final class StatusOfRecord {
 
     private static void assertDecidedByAPerson(Row r, Function<String, PrincipalKind> kindOf) {
         String by = r.decidedBy();
+        // BDB H.3: an AUTOMATED row is decided by a dual-signed policy, named "policy:<code>@<version>" — its
+        // signers are the persons it is attributed to. Accepted for a DECLINE only (automated approvals are not
+        // enabled); the "policy:" marker on any other row names no person and is refused.
+        boolean automatedRow = "AUTOMATED".equalsIgnoreCase(r.decisionMode());
+        boolean policyMarker = by != null && by.startsWith("policy:") && by.length() > "policy:".length();
+        if (automatedRow || policyMarker) {
+            if (automatedRow && policyMarker && "DECLINE".equals(r.outcome())) return;
+            throw ApiException.conflict(("DECIDER_NOT_HUMAN: credit decision #%s (%s) is %s by '%s' — only an "
+                    + "AUTOMATED decline decided by a signed policy ('policy:<code>@<version>') is accepted without a "
+                    + "person, so the status is not moved").formatted(r.id(), r.label(),
+                    automatedRow ? "AUTOMATED" : "not automated", by));
+        }
         boolean committeeRow = "COMMITTEE".equalsIgnoreCase(r.decisionMode()) || r.committeeMode();
         if ("COMMITTEE".equals(by)) {
             if (committeeRow) {

@@ -368,6 +368,19 @@ public class UpstreamClient {
         }
     }
 
+    /** BDB H.1: origination's eligibility verdict (read-only, evaluated afresh). 404 passes through, else 502. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> eligibilityVerdict(String reference) {
+        try {
+            Map<String, Object> v = origination.get().uri("/api/applications/{ref}/eligibility/verdict", reference)
+                    .retrieve().body(Map.class);
+            if (v == null) throw new IllegalStateException("empty eligibility verdict");
+            return v;
+        } catch (Exception e) {
+            throw readFailure("origination-service", "the eligibility verdict of " + reference, e);
+        }
+    }
+
     // ---- module step 4: verbatim JSON reads for the CPS figures package (values never retyped) ----
 
     /** The deal envelope as the upstream wrote it. 404 passes through; any other failure is a 502. */

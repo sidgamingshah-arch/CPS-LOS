@@ -675,6 +675,10 @@ public class EvidenceService {
      * finalisation, never a person.
      */
     private String decidedByKind(JsonNode row, String by) {
+        // BDB H.3: an AUTOMATED decision is decided by a signed policy ("policy:<code>@<version>"), never a person.
+        if ("AUTOMATED".equalsIgnoreCase(text(row, "decisionMode")) || (by != null && by.startsWith("policy:"))) {
+            return "SYSTEM";
+        }
         if ("COMMITTEE".equalsIgnoreCase(by)) {
             return row.path("committeeMode").asBoolean(false)
                     || "COMMITTEE".equalsIgnoreCase(text(row, "decisionMode")) ? "HUMAN" : "SYSTEM";

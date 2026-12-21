@@ -96,6 +96,10 @@ public class DecisionService {
     @org.springframework.beans.factory.annotation.Autowired
     private ReasonCodeGuard reasonCodeGuard;
 
+    /** BDB H.3: the automated decision path (absent in a slice test: every route REFERs). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AutoDecisionService autoDecision;
+
     /** The exposure-norm escalation (B4): limit-service evaluates the norms, a breach lifts the authority. */
     @org.springframework.beans.factory.annotation.Autowired
     private ExposureNormEscalation normEscalation;
@@ -248,6 +252,32 @@ public class DecisionService {
         // Theme K: the deal's configuration dimensions, for a DOA_MATRIX level scoped by segment / facility type /
         // scheme / sector / amount band (a pack with no scoped level routes exactly as before).
         com.helix.common.policy.DealSelector.Facts dealFacts = dealFacts(inputs, exposure);
+
+        // BDB H.1: origination's eligibility verdict, read strictly (502 on an outage). No applicable policy
+        // (every shipped deployment: the seeded policies are inactive) leaves the route byte-identical.
+        Map<String, Object> eligibility = upstream.eligibilityVerdict(reference);
+        // BDB H.3: the automated decision path, under the route lock. OFF (shipped), out of scope, missing
+        // evidence, suspended, unreadable: REFER — the routing below is unchanged. DECLINE_ONLY may decline here.
+        AutoDecisionService.Step auto = autoDecision == null ? AutoDecisionService.Step.REFER
+                : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
+                        exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations, normsSection,
+                        eligibility, exposure.basis()), actor);
+        if (auto.decided() != null) return auto.decided();
+        if (Boolean.TRUE.equals(eligibility.get("blocking"))) {
+            throw ApiException.conflict("ELIGIBILITY_NOT_MET: cannot route " + reference + " — eligibility policy "
+                    + eligibility.get("policyKey") + " v" + eligibility.get("policyVersion") + " says "
+                    + eligibility.get("outcome") + ": " + eligibility.get("reason") + ". Nothing was routed;"
+                    + " restructure the deal, have a SOFT exception overridden, or withdraw it");
+        }
+        if (eligibility.get("policyKey") != null) {
+            Map<String, Object> el = new LinkedHashMap<>();
+            el.put("policyKey", eligibility.get("policyKey"));
+            el.put("policyVersion", eligibility.get("policyVersion"));
+            el.put("outcome", eligibility.get("outcome"));
+            el.put("overrideId", eligibility.get("overrideId"));
+            el.put("fingerprint", eligibility.get("fingerprint"));
+            exposure.basis().put("eligibility", el);
+        }
         DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
                 !deviations.isEmpty(), doaPack, dealFacts);
         // A breached norm lifts the authority to the one the norm names (no breach: `routed` itself, unchanged).
@@ -317,8 +347,12 @@ public class DecisionService {
                             decision.getQuorumRequired(), actor, actor));
         }
         try {
-            return txTemplate.execute(status -> persistRouted(reference, prior, exposure, decision, routing,
-                    deviations, committeeClassEnforced, inputs, doaPack, norms));
+            CreditDecision routedRow = txTemplate.execute(status -> persistRouted(reference, prior, exposure, decision,
+                    routing, deviations, committeeClassEnforced, inputs, doaPack, norms));
+            if (auto.shadow() != null && autoDecision != null) {
+                autoDecision.recordShadow(reference, auto.shadow(), routedRow == null ? null : routedRow.getId());
+            }
+            return routedRow;
         } catch (RuntimeException e) {
             if (decision.getApprovalGateStageKey() != null) {
                 recordUnboundGate(reference, decision.getApprovalGateStageKey(), actor, e);
