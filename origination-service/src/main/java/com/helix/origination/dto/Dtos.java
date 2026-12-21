@@ -27,7 +27,18 @@ public final class Dtos {
             /** Nullable so the create path can tell "not supplied" (null → blank, so a
              *  FIELD_POLICY requiredWhen can fire) from an explicit 0 (present). */
             Double collateralValue,
-            boolean secured) {
+            boolean secured,
+            /** Theme K / H: the product scheme the deal is originated under (optional; scopes DOA levels, workflow
+             *  stages, templates, eligibility and automated decisioning that name a scheme). */
+            String scheme) {
+        /** The pre-Theme-K shape (no scheme). */
+        public CreateApplicationRequest(Long counterpartyId, String counterpartyRef, String counterpartyName,
+                                        String jurisdiction, String segment, String facilityType,
+                                        double requestedAmount, String currency, int tenorMonths, String purpose,
+                                        String collateralType, Double collateralValue, boolean secured) {
+            this(counterpartyId, counterpartyRef, counterpartyName, jurisdiction, segment, facilityType,
+                    requestedAmount, currency, tenorMonths, purpose, collateralType, collateralValue, secured, null);
+        }
     }
 
     public record UploadDocumentRequest(@NotBlank String fileName, String declaredType) {
@@ -269,7 +280,9 @@ public final class Dtos {
                                // computed. 12 / 1.0 (or null on a legacy period) means the figures are the
                                // statement's own. Anything else says the flows in latestFinancials are a
                                // restated annual run-rate, not what the statement printed.
-                               Integer latestPeriodMonths, Double latestAnnualisationFactor) {
+                               Integer latestPeriodMonths, Double latestAnnualisationFactor,
+                               /** Theme K: the deal's product scheme tag (null when none). */
+                               String scheme) {
     }
 
     /**

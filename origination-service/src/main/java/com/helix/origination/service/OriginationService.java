@@ -309,6 +309,13 @@ public class OriginationService {
         app.setCollateralType(req.collateralType());
         app.setCollateralValue(req.collateralValue() == null ? 0.0 : req.collateralValue());
         app.setSecured(req.secured());
+        if (req.scheme() != null && !req.scheme().isBlank()) {
+            String scheme = req.scheme().trim().toUpperCase(java.util.Locale.ROOT);
+            if (!scheme.matches("[A-Z0-9_\\-]{2,80}")) {
+                throw ApiException.badRequest("scheme must be 2-80 letters, digits, '_' or '-'");
+            }
+            app.setScheme(scheme);
+        }
         app.setStatus(ApplicationStatus.INTAKE.name());
         app.setStatusBasis(BASIS_ORIGINATION);
         app.setStatusChangedAt(java.time.Instant.now());
@@ -354,7 +361,14 @@ public class OriginationService {
         // Best-effort lifecycle materialisation in workflow-service. Outage / mismatched
         // pack must never break origination — the WorkflowClient swallows + logs.
         if (workflow != null) {
-            workflow.materialise(saved.getReference(), req.jurisdiction(), req.segment(), actor);
+            Map<String, Object> facts = new java.util.LinkedHashMap<>();
+            facts.put("facilityType", saved.getFacilityType());
+            facts.put("requestedAmount", saved.getRequestedAmount());
+            facts.put("currency", saved.getCurrency());
+            if (saved.getSector() != null) facts.put("sector", saved.getSector());
+            if (saved.getScheme() != null) facts.put("scheme", saved.getScheme());
+            workflow.materialise(saved.getReference(), req.jurisdiction(), req.segment(), actor, facts,
+                    "system.origination-service");
         }
         return saved;
     }
@@ -2630,7 +2644,7 @@ public class OriginationService {
                 latest, ratios, trends(normalisedByOrdinal),
                 facilityInputs, collateralInputs,
                 latestPeriod == null ? null : latestPeriod.getPeriodMonths(),
-                latestPeriod == null ? null : latestPeriod.getAnnualisationFactor());
+                latestPeriod == null ? null : latestPeriod.getAnnualisationFactor(), app.getScheme());
     }
 
     private static java.time.LocalDate parsePeriodEnd(String iso) {

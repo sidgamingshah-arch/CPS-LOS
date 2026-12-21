@@ -48,6 +48,10 @@ public class ConfigService {
     private final IngestionGuard ingestionGuard;
     private final DoaMatrixValidator doaValidator;
 
+    /** BDB H.2: the DECLINE_REASON codes an AUTO_DECISION_POLICY may name (absent in a slice test: not checked). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DecisioningMasterValidator decisioning;
+
     public ConfigService(JurisdictionProfileRepository profiles, RulePackRepository rulePacks, AuditService audit,
                          PdCalibrationValidator validator, RulePackSignoffAuthority authority,
                          IngestionGuard ingestionGuard, DoaMatrixValidator doaValidator) {
@@ -231,7 +235,42 @@ public class ConfigService {
             Object ill = payload == null ? null : payload.get("illustrative");
             extra.put("illustrative", Boolean.TRUE.equals(ill));
         }
+        if (com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(type)) {
+            // BDB H.2: an automated-decision pack names only figures of record and governed decline
+            // reasons; APPROVE_AND_DECLINE and advisory inputs are refused before anything is written.
+            List<String> problems = com.helix.common.autodecision.AutoDecisionPolicyValidator.problems(payload,
+                    decisioning == null ? null : decisioning.declineCodes());
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("AUTO_DECISION_POLICY draft refused — %d problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+            extra.put("autoDecisionPolicyValidated", true);
+            extra.put("mode", String.valueOf(payload.get("mode")).toUpperCase());
+            extra.put("illustrative", Boolean.TRUE.equals(payload.get("illustrative")));
+        }
+        if ("WORKFLOW_DEFINITION".equalsIgnoreCase(type)) {
+            // Theme K: a stage `when` is a CLOSED deal selector (a typo would keep the stage for every deal).
+            List<String> problems = stageWhenProblems(payload);
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("WORKFLOW_DEFINITION draft refused — %d problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+        }
         return doCreateDraft(jurisdiction, type, code, payload, effectiveFrom, author, rationale, extra, null);
+    }
+
+    /** Theme K: the authoring problems of every stage's optional {@code when} (absent everywhere = none). */
+    static List<String> stageWhenProblems(Map<String, Object> payload) {
+        List<String> out = new java.util.ArrayList<>();
+        if (payload == null || !(payload.get("stages") instanceof List<?> stages)) return out;
+        for (int i = 0; i < stages.size(); i++) {
+            if (stages.get(i) instanceof Map<?, ?> st && st.containsKey("when")) {
+                Object key = st.get("key");
+                out.addAll(com.helix.common.policy.DealSelector.closedProblems(st.get("when"),
+                        "stages[" + i + "]" + (key == null ? "" : "(" + key + ")") + ".when"));
+            }
+        }
+        return out;
     }
 
     /**
@@ -561,6 +600,22 @@ public class ConfigService {
                 out.add(new Refusal(409, "ASSESSMENT_METHOD sign-off refused — the draft does not pass the "
                         + "assessment-method schema — %d problem(s): %s".formatted(problems.size(),
                         String.join("; ", problems))));
+            }
+        }
+        if (com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(pack.getType())) {
+            List<String> problems = com.helix.common.autodecision.AutoDecisionPolicyValidator.problems(
+                    pack.getPayload(), decisioning == null ? null : decisioning.declineCodes());
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "AUTO_DECISION_POLICY sign-off refused — the draft does not pass the "
+                        + "automated-decision validator — %d problem(s): %s".formatted(problems.size(),
+                        String.join("; ", problems))));
+            }
+        }
+        if ("WORKFLOW_DEFINITION".equalsIgnoreCase(pack.getType())) {
+            List<String> problems = stageWhenProblems(pack.getPayload());
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "WORKFLOW_DEFINITION sign-off refused — %d stage `when` problem(s): %s"
+                        .formatted(problems.size(), String.join("; ", problems))));
             }
         }
         boolean activating = c == Control.POLICY ? pack.getModelRiskSignedOffBy() != null

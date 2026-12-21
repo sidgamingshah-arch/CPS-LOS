@@ -156,6 +156,13 @@ public enum ProtectedAction {
      */
     PRICING_ACCEPT("pricing-accept", Set.of("RM", "CREDIT_OFFICER")),
     /**
+     * Override the SOFT exceptions of an eligibility assessment (BDB H.1, origination-service
+     * {@code POST /api/applications/{ref}/eligibility/{id}/override}). HARD gate behind a person-only check;
+     * the overrider is never the deal's RM of record, and a reason is required. A HARD failure is never
+     * overridable. The override moves no figure: it records that a named person accepted the exceptions.
+     */
+    ELIGIBILITY_OVERRIDE("eligibility-override", Set.of("CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD")),
+    /**
      * Send the deal to the bank's own rating system of record (roadmap D1, risk-service
      * {@code POST /api/risk/{ref}/external-rating/request}): the outbound request is built from CPS's records of
      * the deal through the governed field map, never re-keyed. HARD gate behind a person-only check; the request

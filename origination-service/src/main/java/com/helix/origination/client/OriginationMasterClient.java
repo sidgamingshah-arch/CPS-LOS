@@ -51,6 +51,21 @@ public class OriginationMasterClient {
     }
 
     /**
+     * {@link #listActive} that FAILS CLOSED: an outage is 502 naming config-service, never an empty list
+     * (BDB H.1 — an unreadable eligibility policy must not read as "no policy applies").
+     */
+    public List<MasterRecordDto> listActiveStrict(String type) {
+        try {
+            MasterRecordDto[] arr = client.get().uri("/api/masters/{t}", type).retrieve().body(MasterRecordDto[].class);
+            return arr == null ? List.of() : List.of(arr);
+        } catch (Exception e) {
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    com.helix.common.web.UpstreamErrors.reason("config-service", e) + " — the " + type
+                            + " master cannot be read, so nothing is evaluated");
+        }
+    }
+
+    /**
      * TTL-cached {@link #listActive}. Used by hot paths that resolve the same master per row —
      * a feed-driven revaluation fan-out would otherwise make one config-service round trip per
      * matched holding while holding origination's single SQLite connection. Reads only; a miss

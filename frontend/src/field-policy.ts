@@ -8,7 +8,8 @@
  *   - conditional-required (requiredWhen) / static required.
  *
  * The SAME condition ops the server evaluates are evaluated here client-side against the
- * current form values (PRESENT | BLANK | EQ | NE | IN), so the screen stays in lock-step
+ * current form values (PRESENT | BLANK | EQ | NE | IN | GT | GTE | LT | LTE; a field may name another form's
+ * value as "FORM.field", supplied as facts), so the screen stays in lock-step
  * with server enforcement. But the SERVER is authoritative — `FieldPolicyService.enforce`
  * is the gate; hiding a field here never bypasses it. When the policy is empty (no master,
  * config-service down, or the form has no policy) the form behaves exactly as it does today.
@@ -94,6 +95,15 @@ function isBlank(v: any): boolean {
   return v === undefined || v === null || String(v).trim() === "";
 }
 
+function num(v: any): number | null {
+  if (v === undefined || v === null || String(v).trim() === "") return null;
+  // A plain decimal only — the same pattern as helix-common FieldPolicyService.number (never hex / "Infinity").
+  const t = String(v).trim();
+  if (!/^[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/.test(t)) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+
 /** Evaluate one visibleWhen / requiredWhen condition against the current form values. */
 function holds(cond: FieldCondition | undefined, values: Record<string, any>): boolean {
   if (!cond) return false;
@@ -106,6 +116,13 @@ function holds(cond: FieldCondition | undefined, values: Record<string, any>): b
     case "EQ": return value === String(cond.value ?? "");
     case "NE": return value !== String(cond.value ?? "");
     case "IN": return Array.isArray(cond.values) && cond.values.some((v) => value === String(v));
+    // Theme K: numeric comparisons. A blank or non-numeric side never holds (fail-open).
+    case "GT": case "GTE": case "LT": case "LTE": {
+      const a = num(value), b = num(cond.value);
+      if (a === null || b === null) return false;
+      const op = cond.op.toUpperCase();
+      return op === "GT" ? a > b : op === "GTE" ? a >= b : op === "LT" ? a < b : a <= b;
+    }
     default: return false;   // unknown op → not-holding (fail-open, never hides/requires)
   }
 }
@@ -116,7 +133,11 @@ function holds(cond: FieldCondition | undefined, values: Record<string, any>): b
  * statically `required:true` OR its `requiredWhen` condition holds. Absent visibleWhen ⇒ always
  * visible; absent requiredWhen ⇒ never conditionally-required.
  */
-export function evalPolicy(specs: FieldSpec[], values: Record<string, any>): Record<string, FieldState> {
+export function evalPolicy(specs: FieldSpec[], values: Record<string, any>,
+                           facts?: Record<string, any>): Record<string, FieldState> {
+  // Cross-form facts are keyed "FORM.field" (e.g. ORIGINATION_APPLICATION.requestedAmount); this
+  // form's own values win on a clash.
+  if (facts) values = { ...facts, ...values };
   const out: Record<string, FieldState> = {};
   for (const s of specs) {
     if (!s.field) continue;

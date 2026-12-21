@@ -118,6 +118,22 @@ public class WorkflowMasterClient {
         return fetch(type);
     }
 
+    /**
+     * Active records of a type read STRICTLY, outside any transaction (Theme K's reason lists): an unreachable
+     * config-service is a 502 naming it, never an empty list.
+     */
+    public List<MasterRecordDto> listActiveStrict(String type) {
+        try {
+            MasterRecordDto[] arr = config.get().uri("/api/masters/{t}", type)
+                    .retrieve().body(MasterRecordDto[].class);
+            return arr == null ? List.of() : List.of(arr);
+        } catch (Exception e) {
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "config-service unavailable for the " + type + " list: "
+                            + com.helix.common.web.UpstreamErrors.reason(e) + " — nothing was recorded");
+        }
+    }
+
     private List<MasterRecordDto> fetch(String type) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             log.warn("master {} was read inside an open transaction without a prefetched snapshot — no HTTP call"
