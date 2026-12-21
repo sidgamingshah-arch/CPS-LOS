@@ -3,6 +3,10 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
 import "./studio.css";
+import { bootBranding } from "./branding";
+
+// Theme N: the locally kept branding before the first paint (nothing is written when there is none).
+bootBranding();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

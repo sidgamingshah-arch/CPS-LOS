@@ -1,4 +1,5 @@
 import { loadNomenclature, term, useNomenclature } from "./nomenclature";
+import { loadBranding, useBranding } from "./branding";
 import { prefetchFieldPolicies, refreshFieldPolicies } from "./field-policy";
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -96,6 +97,8 @@ const RarocCase = lazy(() => import("./pages/RarocCase"));
 const Spreading = lazy(() => import("./pages/Spreading"));
 const Exports = lazy(() => import("./pages/Exports"));
 const IntegrationHub = lazy(() => import("./pages/IntegrationHub"));
+const ApiUsage = lazy(() => import("./pages/ApiUsage"));
+const Branding = lazy(() => import("./pages/Branding"));
 const Groups = lazy(() => import("./pages/Groups"));
 const Cpt = lazy(() => import("./pages/Cpt"));
 const WorkflowTracker = lazy(() => import("./pages/WorkflowTracker"));
@@ -219,6 +222,8 @@ const ROUTES: Record<string, () => React.ReactElement> = {
   llmconfig: () => <LlmConfig />,
   llmusage: () => <LlmUsage />,
   integrationhub: () => <IntegrationHub />,
+  apiusage: () => <ApiUsage />,
+  branding: () => <Branding />,
   notifications: () => <Notifications />,
   audit: () => <AuditLog />,
   portal: () => <Portal />,
@@ -680,6 +685,15 @@ function InternalApp() {
   // The bank's names for the platform's terms (Master Data → Nomenclature): loaded at sign-in and re-read when
   // the window regains focus (throttled), so a rename approved elsewhere reaches this screen without a reload.
   useNomenclature();
+  // Theme N: the bank's branding (Master Data → Branding), read from the open pre-login answer — at boot, at sign-in and
+  // on focus (throttled). With none active nothing changes.
+  const brand = useBranding();
+  useEffect(() => {
+    loadBranding(true);
+    const onFocus = () => { loadBranding(); };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [token]);
   useEffect(() => {
     if (!token) return;
     loadNomenclature(true);
@@ -1186,11 +1200,12 @@ function InternalApp() {
   const nomVersion = useNomenclature();
   useEffect(() => {
     try {
-      document.title = !token ? "Sign in · Helix"
-        : view === "notfound" ? "Screen not found · Helix"
-          : meta?.label ? `${term(meta.label)} · Helix` : "Helix";
+      const product = brand?.productName ?? "Helix";
+      document.title = !token ? `Sign in · ${product}`
+        : view === "notfound" ? `Screen not found · ${product}`
+          : meta?.label ? `${term(meta.label)} · ${product}` : product;
     } catch { /* no document */ }
-  }, [token, view, meta?.label, nomVersion]);
+  }, [token, view, meta?.label, nomVersion, brand?.productName]);
   // The command palette over TABS (workbenches.ts paletteEntries): the sixteen workbenches (their alias), every screen
   // as "<Workbench> › <Tab>" at its canonical route, and Credit Intel under Assistant — in the bank's nomenclature. A
   // workbench row is offered when any of its tabs opens for this reader. (The retired stage hubs are no rows: no
@@ -1361,10 +1376,20 @@ function InternalApp() {
           {/* The rail (docs/NAV-REDESIGN.md §2.5): New deal, My Workspace, the held roles' quick access and, at the
               foot, All screens — which opens the panel holding the Case section and the full module index. */}
           <div className="rail">
+            {brand ? (
+              <a className="brand rail-logo" href={buildHash("home", ref)} onClick={navClick("home")}
+                aria-label={`${brand.productName} — My Workspace`} title={brand.productName} data-branded="true">
+                {brand.logo
+                  ? <img className="logo brand-logo-img" src={brand.logo.dataUri} alt={brand.logo.alt} />
+                  : <span className="logo">{brand.productName.charAt(0).toUpperCase()}</span>}
+                <span className="brand-name"><b>{brand.productName}</b><small>{brand.tagline ?? "Wholesale credit workspace"}</small></span>
+              </a>
+            ) : (
             <a className="brand rail-logo" href={buildHash("home", ref)} onClick={navClick("home")} aria-label="Helix — My Workspace" title="Helix">
               <span className="logo">H</span>
               <span className="brand-name"><b>Helix</b><small>Wholesale credit workspace</small></span>
             </a>
+            )}
             <div className="rail-nav" role="navigation" aria-label="Primary">
               {showNewDeal && (
                 <div className="nav-cta">

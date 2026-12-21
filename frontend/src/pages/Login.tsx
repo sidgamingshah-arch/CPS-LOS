@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { setBranding, useBranding } from "../branding";
 import { auth, security, setAuthToken, type SecurityMode } from "../api";
 import { beginOidcLogin, completeOidcLogin, isOidcCallback } from "../oidc";
 import { ACTORS } from "../app-context";
@@ -32,6 +33,7 @@ export default function Login({ onLogin }: { onLogin: (token: string, actor: str
   const [err, setErr] = useState<string | null>(null);
   const [mode, setMode] = useState<SecurityMode | null>(null);
   const inFlight = useRef(false);
+  const brand = useBranding();
 
   // Resolve the security mode, and — if we've landed back from an IdP redirect — finish the
   // OIDC exchange automatically.
@@ -41,6 +43,7 @@ export default function Login({ onLogin }: { onLogin: (token: string, actor: str
       .then(async (m) => {
         if (cancelled) return;
         setMode(m);
+        setBranding(m.branding ?? null);   // Theme N: the sign-in page wears the active branding (none = the shipped look)
         if (m.oidc && isOidcCallback()) {
           setBusy(true);
           try {
@@ -94,7 +97,14 @@ export default function Login({ onLogin }: { onLogin: (token: string, actor: str
       {/* ui-contract: allow inline-style — the sign-in column's fluid width cap; no .auth-card class exists yet */}
       <div className="stack w-100" style={{ maxWidth: 420 }}>
         <div className="portal-head">
+          {brand ? (
+            <div className="portal-brand" data-branded="true">
+              {brand.logo && <img className="brand-logo-img" src={brand.logo.dataUri} alt={brand.logo.alt} />}
+              {brand.productName}
+            </div>
+          ) : (
           <div className="portal-brand">Heli<span>x</span></div>
+          )}
         </div>
 
         <div className="portal-card">
