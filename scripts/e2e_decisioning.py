@@ -53,6 +53,21 @@ Three connected additions to the credit-decision lane, all behaviour-preserving
      route (409 UNKNOWN_AUTHORITY, no row) and at decide (409, for the lowest role and a CRO alike, nothing
      recorded), and the same deal re-routed under the governed pack decides normally. SKIPPED, and said so,
      when the live databases are not reachable from the harness.
+  0n. A scheme tag cannot LOWER the approving authority (Theme K review fix). A deal's scheme is a tag the RM types
+     at origination and picks a scheme-scoped DOA_MATRIX level, so: (a) DoaMatrixValidator refuses at draft (400) a
+     scoped level below the unscoped ladder's authority for its max_amount at its min_grade, and the refusal writes
+     nothing; (b) a scoped level that RAISES the authority is authored and signed, a deal tagged with its scheme
+     routes to it (routingBasis.scopedDoaLevel, lifted false) and an untagged deal on the same pack routes
+     byte-identically to the ladder (no scopedDoaLevel key); (c) a LOWER scoped level PLANTED on a transient active
+     pack in the live config.db (a governed pack can no longer carry it) is LIFTED at routing to the ladder's
+     authority — the rule text says so, routingBasis.scopedDoaLevel and the APPROVAL_ROUTED detail record scoped vs
+     ladder, the exposure-norms preview reports the same — and the figures of record are byte-identical. (c) is
+     SKIPPED, and said so, when the live databases are not reachable from the harness. (a') The draft check is the
+     router's rule, not stricter: a level's amount band bounds its reach — an RM_HEAD level with max_amount in the
+     CREDIT_OFFICER band but max_amount_band at the RM_HEAD ceiling carries no finding (with or without the band in
+     the matrix currency), while the same level with no band, a band in another currency, or a band reaching into the
+     CREDIT_OFFICER band is refused; (d) that band-bounded level is authored and dual-signed, a tagged deal inside the
+     band matches it and is not lifted, and a tagged deal above the band routes on the ladder with no scopedDoaLevel.
   0l. A route holds no database connection across its upstream reads (DecisionService.initiate is reads
      outside any transaction, then one short re-check + write): on a route made slow by 120 planted live
      siblings (one origination envelope read each), a probe reading decision-service in a tight loop never
@@ -163,7 +178,7 @@ def new_counterparty(suffix, jurisdiction="IN-RBI"):
 
 
 def rated_deal(suffix, amount, extra_facilities=(), priced=False, currency="INR", jurisdiction="IN-RBI",
-               counterparty=None):
+               counterparty=None, scheme=None):
     """cp -> app [-> extra facilities] -> spread -> confirm -> rate -> rating/confirm [-> capital -> pricing];
     returns (ref, facility_ref of the primary).
 
@@ -172,7 +187,8 @@ def rated_deal(suffix, amount, extra_facilities=(), priced=False, currency="INR"
     the RAROC of record, is non-zero and the route carries no below-hurdle deviation) and runs capital +
     pricing, so the figures of record include a recommended rate and a RAROC to hold constant.
     `currency` is the application's headline currency (the primary facility's); `counterparty` reuses an
-    existing obligor (a fresh one per deal otherwise)."""
+    existing obligor (a fresh one per deal otherwise); `scheme` tags the application (Theme K) — absent, the
+    request carries no scheme key at all, exactly as before."""
     cp = counterparty if counterparty is not None else new_counterparty(suffix, jurisdiction)
     secured = not priced
     st, app = call("POST", "/origination/api/applications", {
@@ -180,7 +196,7 @@ def rated_deal(suffix, amount, extra_facilities=(), priced=False, currency="INR"
         "jurisdiction": jurisdiction, "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
         "requestedAmount": amount, "currency": currency, "tenorMonths": 60, "purpose": "Capex",
         "collateralType": "PROPERTY" if secured else None, "collateralValue": amount * 1.5 if secured else 0,
-        "secured": secured}, actor="rm.user")
+        "secured": secured, **({"scheme": scheme} if scheme else {})}, actor="rm.user")
     ref = must(st, app, "app")["reference"]
     for ftype, famt, fccy in extra_facilities:
         must(*call("POST", f"/origination/api/applications/{ref}/facilities",
@@ -1119,6 +1135,249 @@ def run_off_ladder_and_declared_committee_section():
     check_figures_unchanged("0k (ii)/(iii)", k_before, figures_of_record(kref))
 
 
+# Every key a DOA_MATRIX level may carry to be SCOPED (helix-common DealSelector.keys()).
+SELECTOR_KEYS = ("jurisdictions", "jurisdiction", "segments", "segment", "facilityTypes", "facilityType",
+                 "facility_types", "facility_type", "schemes", "scheme", "sectors", "sector", "minAmount",
+                 "min_amount_band", "maxAmount", "max_amount_band", "amountCurrency", "amount_currency")
+SCOPED_RUN = str(int(time.time() * 1000))[-9:]
+
+
+def ladder_only(payload):
+    """The pack's UNSCOPED ladder — what a deal outside every scope routes on (expected_routing ignores selectors)."""
+    p = copy.deepcopy(payload or {})
+    p["levels"] = [lv for lv in p.get("levels") or [] if not any(k in lv for k in SELECTOR_KEYS)]
+    return p
+
+
+def run_scoped_level_cannot_lower_section():
+    """0n — a scheme tag cannot LOWER the approving authority (Theme K review fix 3). The scheme is an RM-typed tag
+    (origination only checks its pattern) that selects a scheme-scoped DOA_MATRIX level; a scoped level whose authority
+    sat below the unscoped ladder's would let a deal's creator choose a lower approver. config's DoaMatrixValidator
+    now refuses such a level at draft, and decision-service's DoaRouter.resolve lifts one an already-active pack
+    carries to the ladder's authority for the same amount, grade and deviations."""
+    print("\n== 0n. A scheme-scoped DOA level may only RAISE the approving authority, never lower it ==")
+    low_scheme = f"DOALOW{SCOPED_RUN}"
+    raise_scheme = f"DOAUP{SCOPED_RUN}"
+    low_level = {"max_amount": co_max, "min_grade": "D", "authority": "RM_HEAD", "schemes": [low_scheme]}
+    raise_level = {"max_amount": co_max, "min_grade": "BB", "authority": "CREDIT_COMMITTEE", "committee": True,
+                   "quorum": 2, "schemes": [raise_scheme]}
+
+    # ---- (a) the validator refuses a LOWER scoped level at draft; a level at or above the ladder passes ----
+    st, before_pk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    refused = governed(original_payload)
+    refused["levels"] = [dict(low_level)] + list(refused["levels"])
+    st, r = call("POST", "/config/api/rulepacks",
+                 {"jurisdiction": "IN-RBI", "type": "DOA_MATRIX", "code": pack_code, "payload": refused},
+                 actor="pack.author.alice")
+    text = str((r or {}).get("message") if isinstance(r, dict) else r)
+    check("0n (a) a draft whose scheme-scoped level (RM_HEAD) is below the unscoped ladder's authority for its"
+          " max_amount at its min_grade is refused 400, naming the scoped tier and the rule",
+          st == 400 and "scoped, RM_HEAD" in text and "may only raise the authority" in text
+          and "below the unscoped ladder's" in text, f"{st} {text[:500]}")
+    st, after_pk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    check("0n (a) the refusal wrote nothing: the active pack is the same row, version and payload",
+          isinstance(before_pk, dict) and isinstance(after_pk, dict)
+          and (before_pk.get("id"), before_pk.get("version"), before_pk.get("payload"))
+          == (after_pk.get("id"), after_pk.get("version"), after_pk.get("payload")),
+          str(((before_pk or {}).get("version"), (after_pk or {}).get("version"))))
+    st, dry = call("POST", "/config/api/rulepacks/doa-matrix/validate", refused, actor="pack.author.alice")
+    probs = (dry or {}).get("problems", []) if isinstance(dry, dict) else []
+    check("0n (a) the validator's dry run lists the same finding", any("may only raise" in str(p) for p in probs),
+          f"{st} {probs}")
+    raised = governed(original_payload)
+    raised["levels"] = [dict(raise_level)] + list(raised["levels"])
+    st, dry = call("POST", "/config/api/rulepacks/doa-matrix/validate", raised, actor="pack.author.alice")
+    probs = (dry or {}).get("problems", []) if isinstance(dry, dict) else []
+    check("0n (a) BOTH DIRECTIONS: a scoped level that RAISES the authority (CREDIT_COMMITTEE over the ladder's"
+          " CREDIT_OFFICER band) carries no such finding", st == 200 and not any("scoped" in str(p) for p in probs),
+          f"{st} {probs}")
+
+    # ---- (a') the level's AMOUNT BAND bounds its reach: the draft check is the router's rule, not stricter ----
+    # A level with max_amount co_max but max_amount_band rm_max can only match deals of at most rm_max, where the
+    # ladder gives RM_HEAD — DoaRouter.resolve would never lift it, so the validator must not refuse it either. A band
+    # reaching into the CREDIT_OFFICER band, or a band in a currency the routed (matrix-currency) amount is not in, is
+    # still refused (the latter conservatively: routing converts nothing, so the band does not bound the reach).
+    band_grade = next((lv.get("min_grade") for lv in levels if lv.get("authority") == "RM_HEAD"), "BBB")
+    band_scheme = f"DOABAND{SCOPED_RUN}"
+    band_level = {"max_amount": co_max, "min_grade": band_grade, "authority": "RM_HEAD", "schemes": [band_scheme],
+                  "max_amount_band": rm_max}
+    matrix_ccy = str(governed(original_payload).get("currency") or governed(original_payload).get("matrix_currency"))
+
+    def scoped_findings(level):
+        p = governed(original_payload)
+        p["levels"] = [dict(level)] + list(p["levels"])
+        s, d = call("POST", "/config/api/rulepacks/doa-matrix/validate", p, actor="pack.author.alice")
+        found = (d or {}).get("problems", []) if isinstance(d, dict) else []
+        return s, [x for x in found if "scoped" in str(x)]
+
+    st, f_noband = scoped_findings({k: v for k, v in band_level.items() if k != "max_amount_band"})
+    check("0n (a') non-vacuity: the same RM_HEAD level WITHOUT its band is refused (the ladder gives CREDIT_OFFICER"
+          " at its max_amount)", st == 200 and any("may only raise" in str(x) and "its max_amount" in str(x)
+                                                    for x in f_noband), f"{st} {f_noband}")
+    st, f_band = scoped_findings(band_level)
+    check("0n (a') a scoped RM_HEAD level whose max_amount_band (rm_max) keeps it inside the ladder's RM_HEAD band"
+          " carries no scoped finding — every deal it can match routes to RM_HEAD on the ladder too",
+          st == 200 and f_band == [], f"{st} {f_band}")
+    st, f_band_ccy = scoped_findings(dict(band_level, amountCurrency=matrix_ccy))
+    check(f"0n (a') ...and the same with the band stated in the matrix currency ({matrix_ccy})",
+          st == 200 and f_band_ccy == [], f"{st} {f_band_ccy}")
+    other_ccy = "USD" if matrix_ccy != "USD" else "EUR"
+    st, f_band_fx = scoped_findings(dict(band_level, amountCurrency=other_ccy))
+    check(f"0n (a') a band in another currency ({other_ccy}) does not bound the reach (routing converts nothing):"
+          " refused on its max_amount", st == 200 and any("may only raise" in str(x) for x in f_band_fx),
+          f"{st} {f_band_fx}")
+    st, f_band_wide = scoped_findings(dict(band_level, max_amount_band=officer_amount))
+    check("0n (a') a band reaching into the ladder's CREDIT_OFFICER band is refused, naming the band's upper bound as"
+          " the largest amount the level can match",
+          st == 200 and any("may only raise" in str(x) and "largest amount it can match" in str(x)
+                            for x in f_band_wide), f"{st} {f_band_wide}")
+
+    # ---- (b) the raising level, authored and signed: the tagged deal is raised, an untagged one is unchanged ----
+    author_doa(raised, "the transient pack with a raising scheme-scoped level")
+    st, spk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    spk = must(st, spk, "the transient DOA_MATRIX with the raising scoped level")
+    tid = spk["id"]
+    ladder = ladder_only(spk["payload"])
+    up_ref, _ = rated_deal("SCUP", officer_amount, priced=True, scheme=raise_scheme)
+    up_before = figures_of_record(up_ref)
+    up = must(*call("POST", f"/decision/api/decisions/{up_ref}/route", actor="credit.ops"),
+              "route the deal tagged with the raising scheme")
+    up_exp = expected_routing(ladder, officer_amount, up.get("finalGrade"), bool(up.get("deviations")))
+    sl = (up.get("routingBasis") or {}).get("scopedDoaLevel") or {}
+    check("0n (b) non-vacuity: the ladder alone would route this deal to CREDIT_OFFICER (no deviation)",
+          up_exp[0] == "CREDIT_OFFICER" and not up.get("deviations"), str((up_exp[:2], up.get("deviations"))))
+    check("0n (b) the tagged deal routes to the scoped level's CREDIT_COMMITTEE, a committee of 2, rule text naming"
+          " the scoped level and no lift", up["requiredAuthority"] == "CREDIT_COMMITTEE" and up["committeeMode"] is True
+          and up["quorumRequired"] == 2 and "[scoped level" in str(up.get("ruleApplied"))
+          and "lifted" not in str(up.get("ruleApplied")),
+          str({k: up.get(k) for k in ("requiredAuthority", "committeeMode", "quorumRequired", "ruleApplied")}))
+    check("0n (b) routingBasis.scopedDoaLevel records the scoped level against the ladder: lifted false",
+          sl.get("lifted") is False and sl.get("scopedAuthority") == "CREDIT_COMMITTEE"
+          and sl.get("ladderAuthority") == up_exp[0] and sl.get("ladderRule") == up_exp[1]
+          and sl.get("requiredAuthority") == "CREDIT_COMMITTEE" and sl.get("scope", {}).get("schemes") == [raise_scheme],
+          str(sl))
+    check_figures_unchanged("0n (b)", up_before, figures_of_record(up_ref))
+    plain_ref, _ = rated_deal("SCPL", officer_amount, priced=True)
+    plain = must(*call("POST", f"/decision/api/decisions/{plain_ref}/route", actor="credit.ops"),
+                 "route the untagged control on the same pack")
+    plain_exp = expected_routing(ladder, officer_amount, plain.get("finalGrade"), bool(plain.get("deviations")))
+    check("0n (b) an UNTAGGED deal on the same pack routes byte-identically to the ladder: same authority and rule"
+          " text, single signatory, no scopedDoaLevel key in its routing basis",
+          plain["requiredAuthority"] == plain_exp[0] and plain.get("ruleApplied") == plain_exp[1]
+          and plain["committeeMode"] is plain_exp[2] and "scopedDoaLevel" not in (plain.get("routingBasis") or {}),
+          str({k: plain.get(k) for k in ("requiredAuthority", "ruleApplied", "committeeMode")}))
+    _, ev, _ = routed_event(plain_ref)
+    check("0n (b) ...and its APPROVAL_ROUTED detail carries no scopedDoaLevel key",
+          ev is not None and "scopedDoaLevel" not in ev, str(sorted((ev or {}).keys())))
+
+    # ---- (c) a LOWER scoped level on an already-active pack is lifted to the ladder's authority at routing ----
+    if not (os.path.exists(CONFIG_DB) and os.path.exists(DECISION_DB)):
+        print(f"  SKIP  0n (c) needs the live config.db beside {DECISION_DB} to plant a legacy active pack; the"
+              " runtime lift of a lower scoped level is NOT asserted on this run")
+    else:
+        def plant_low(p):
+            p["levels"] = [dict(low_level)] + list(p.get("levels") or [])
+
+        saved = _plant_active_doa(tid, plant_low)
+        try:
+            st, apk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+            first = ((apk or {}).get("payload", {}).get("levels") or [{}])[0]
+            check("0n (c) non-vacuity: config serves the planted active pack — its first level is the RM_HEAD level"
+                  " scoped to the low scheme (the shape (a) showed a draft cannot carry)",
+                  saved is not None and st == 200 and apk.get("id") == tid and first.get("authority") == "RM_HEAD"
+                  and first.get("schemes") == [low_scheme], str((saved is not None, first)))
+            st, stat = call("GET", "/config/api/rulepacks/doa-matrix/status?jurisdiction=IN-RBI")
+            check("0n (c) the read-only status view reports the planted active pack's scoped finding (an active pack"
+                  " is never re-judged, so routing must hold on its own)",
+                  st == 200 and (stat.get("active") or {}).get("id") == tid and stat.get("passesValidator") is False
+                  and any("may only raise" in str(p) for p in stat.get("problems") or []),
+                  f"{st} {str((stat or {}).get('problems'))[:400]}")
+            low_ref, _ = rated_deal("SCLO", officer_amount, priced=True, scheme=low_scheme)
+            low_before = figures_of_record(low_ref)
+            st, pv = call("GET", f"/decision/api/decisions/{low_ref}/exposure-norms", actor="credit.ops")
+            pv_sl = (pv or {}).get("scopedDoaLevel") or {} if isinstance(pv, dict) else {}
+            check("0n (c) the exposure-norms preview resolves the same lift (read-only)",
+                  st == 200 and pv.get("requiredAuthority") == "CREDIT_OFFICER" and pv_sl.get("lifted") is True
+                  and pv_sl.get("scopedAuthority") == "RM_HEAD", f"{st} {str(pv_sl)[:300]}")
+            low = must(*call("POST", f"/decision/api/decisions/{low_ref}/route", actor="credit.ops"),
+                       "route the deal tagged with the planted low scheme")
+            low_exp = expected_routing(ladder_only(apk["payload"]), officer_amount, low.get("finalGrade"),
+                                       bool(low.get("deviations")))
+            lsl = (low.get("routingBasis") or {}).get("scopedDoaLevel") or {}
+            check("0n (c) non-vacuity: the ladder routes this deal to an authority above RM_HEAD, with no deviation",
+                  AUTH_RANK.get(low_exp[0], 0) > AUTH_RANK["RM_HEAD"] and not low.get("deviations"),
+                  str((low_exp[:2], low.get("deviations"))))
+            check("0n (c) the scheme tag did NOT lower the approver: the deal routes to the ladder's authority, not the"
+                  " scoped RM_HEAD, with the ladder's committee flag and quorum",
+                  low["requiredAuthority"] == low_exp[0] and low["committeeMode"] is low_exp[2]
+                  and low["quorumRequired"] == low_exp[3],
+                  str({k: low.get(k) for k in ("requiredAuthority", "committeeMode", "quorumRequired")}))
+            rule = str(low.get("ruleApplied"))
+            check("0n (c) the rule text names the scoped level and says it was lifted to the ladder's authority",
+                  "-> RM_HEAD [scoped level" in rule and f"lifted to {low_exp[0]}" in rule and low_exp[1] in rule,
+                  rule)
+            check("0n (c) routingBasis.scopedDoaLevel records scoped RM_HEAD vs the ladder's authority: lifted true",
+                  lsl.get("lifted") is True and lsl.get("scopedAuthority") == "RM_HEAD"
+                  and lsl.get("ladderAuthority") == low_exp[0] and lsl.get("ladderRule") == low_exp[1]
+                  and lsl.get("requiredAuthority") == low_exp[0] and lsl.get("scope", {}).get("schemes") == [low_scheme]
+                  and "may only raise" in str(lsl.get("rule")), str(lsl))
+            _, ev, _ = routed_event(low_ref)
+            check("0n (c) the APPROVAL_ROUTED detail carries the same scopedDoaLevel (lifted true)",
+                  ev is not None and (ev.get("scopedDoaLevel") or {}).get("lifted") is True
+                  and ev.get("requiredAuthority") == low_exp[0], str((ev or {}).get("scopedDoaLevel")))
+            check_figures_unchanged("0n (c)", low_before, figures_of_record(low_ref))
+        finally:
+            if saved is not None:
+                _restore_active_doa(tid, saved)
+
+    # ---- (d) the band-bounded RM_HEAD level (a') is authored and signed, and routing never lifts it ----
+    banded = governed(original_payload)
+    banded["levels"] = [dict(band_level)] + list(banded["levels"])
+    author_doa(banded, "the transient pack with a band-bounded scheme-scoped RM_HEAD level")
+    st, bpk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    bpk = must(st, bpk, "the transient DOA_MATRIX with the band-bounded scoped level")
+    check("0n (d) the band-bounded scoped level was drafted, dual-signed and is ACTIVE (a legitimate pack the"
+          " pre-fix check refused)", (bpk.get("payload", {}).get("levels") or [{}])[0] == band_level,
+          str((bpk.get("payload", {}).get("levels") or [{}])[0]))
+    bladder = ladder_only(bpk["payload"])
+    in_amt = rm_max / 2.0
+    in_ref, _ = rated_deal("SCBI", in_amt, priced=True, scheme=band_scheme)
+    in_before = figures_of_record(in_ref)
+    ind = must(*call("POST", f"/decision/api/decisions/{in_ref}/route", actor="credit.ops"),
+               "route the tagged deal inside the band")
+    in_exp = expected_routing(bladder, in_amt, ind.get("finalGrade"), bool(ind.get("deviations")))
+    isl = (ind.get("routingBasis") or {}).get("scopedDoaLevel")
+    if grade_index(ind.get("finalGrade")) <= grade_index(band_grade):
+        check("0n (d) a tagged deal INSIDE the band matches the scoped level and is NOT lifted: the scoped authority is"
+              " the ladder's, the rule text names the scoped level and no lift, routingBasis says lifted false",
+              ind["requiredAuthority"] == in_exp[0] and "[scoped level" in str(ind.get("ruleApplied"))
+              and "lifted" not in str(ind.get("ruleApplied")) and isinstance(isl, dict) and isl.get("lifted") is False
+              and isl.get("scopedAuthority") == isl.get("ladderAuthority") == in_exp[0],
+              str({"requiredAuthority": ind.get("requiredAuthority"), "rule": ind.get("ruleApplied"), "sl": isl}))
+    else:
+        check("0n (d) a tagged deal graded below the level's min_grade does not match it: it routes on the ladder with"
+              " no scopedDoaLevel", ind["requiredAuthority"] == in_exp[0] and isl is None,
+              str({"requiredAuthority": ind.get("requiredAuthority"), "grade": ind.get("finalGrade"), "sl": isl}))
+    check_figures_unchanged("0n (d) inside the band", in_before, figures_of_record(in_ref))
+    out_ref, _ = rated_deal("SCBO", officer_amount, priced=True, scheme=band_scheme)
+    out_before = figures_of_record(out_ref)
+    outd = must(*call("POST", f"/decision/api/decisions/{out_ref}/route", actor="credit.ops"),
+                "route the tagged deal above the band")
+    out_exp = expected_routing(bladder, officer_amount, outd.get("finalGrade"), bool(outd.get("deviations")))
+    check("0n (d) BOTH DIRECTIONS: a tagged deal ABOVE the band (officer_amount) never matches the RM_HEAD level — it"
+          " routes on the ladder (same authority and rule text) with no scopedDoaLevel, so the band, not max_amount,"
+          " is the level's reach", outd["requiredAuthority"] == out_exp[0] and outd.get("ruleApplied") == out_exp[1]
+          and "scopedDoaLevel" not in (outd.get("routingBasis") or {}),
+          str({k: outd.get(k) for k in ("requiredAuthority", "ruleApplied")}))
+    check_figures_unchanged("0n (d) above the band", out_before, figures_of_record(out_ref))
+
+    # The plain governed pack again, so every later section routes on the seeded ladder.
+    author_doa(governed(original_payload), "the governed seeded pack after 0n")
+    st, rpk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    check("0n the active pack is the governed seeded ladder again (no scoped level left behind)",
+          st == 200 and rpk.get("payload") == governed(original_payload), str((st, (rpk or {}).get("version"))))
+
+
 ROUTE_SIBLINGS = 120
 
 
@@ -1423,6 +1682,7 @@ def run_vote_holds_no_connection_section():
 try:
     run_doa_total_section()
     run_off_ladder_and_declared_committee_section()
+    run_scoped_level_cannot_lower_section()
     run_route_holds_no_connection_section()
     run_vote_holds_no_connection_section()
     author_committee_pack()

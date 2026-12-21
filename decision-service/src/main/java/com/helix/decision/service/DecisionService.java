@@ -92,6 +92,14 @@ public class DecisionService {
     @org.springframework.beans.factory.annotation.Autowired
     private LifecycleOutbox lifecycleOutbox;
 
+    /** Theme K: the governed reason-code lists. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private ReasonCodeGuard reasonCodeGuard;
+
+    /** BDB H.3: the automated decision path (absent in a slice test: every route REFERs). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AutoDecisionService autoDecision;
+
     /** The exposure-norm escalation (B4): limit-service evaluates the norms, a breach lifts the authority. */
     @org.springframework.beans.factory.annotation.Autowired
     private ExposureNormEscalation normEscalation;
@@ -218,7 +226,7 @@ public class DecisionService {
         if (!risk.rating().confirmed()) {
             throw ApiException.conflict("Cannot route for approval: rating is not yet approver-confirmed");
         }
-        refuseStaleRating(reference, risk.rating());
+        com.fasterxml.jackson.databind.JsonNode spreadVersions = refuseStaleRating(reference, risk.rating());
 
         List<String> deviations = deviationsOf(risk);
 
@@ -241,10 +249,45 @@ public class DecisionService {
                 exposure.matrixCurrency());
         normEscalation.requireSameFx(what, exposure.basis().get("fxSnapshot"), normsSection);
 
-        DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
-                !deviations.isEmpty(), doaPack);
+        // Theme K: the deal's configuration dimensions, for a DOA_MATRIX level scoped by segment / facility type /
+        // scheme / sector / amount band (a pack with no scoped level routes exactly as before).
+        com.helix.common.policy.DealSelector.Facts dealFacts = dealFacts(inputs, exposure);
+
+        // BDB H.1: origination's eligibility verdict, read strictly (502 on an outage). No applicable policy
+        // (every shipped deployment: the seeded policies are inactive) leaves the route byte-identical.
+        Map<String, Object> eligibility = upstream.eligibilityVerdict(reference);
+        // BDB H.3: the automated decision path, under the route lock. OFF (shipped), out of scope, missing
+        // evidence, suspended, unreadable: REFER — the routing below is unchanged. DECLINE_ONLY may decline here.
+        AutoDecisionService.Step auto = autoDecision == null ? AutoDecisionService.Step.REFER
+                : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
+                        exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations, normsSection,
+                        eligibility, exposure.basis(), spreadVersions), actor);
+        if (auto.decided() != null) return auto.decided();
+        if (Boolean.TRUE.equals(eligibility.get("blocking"))) {
+            throw ApiException.conflict("ELIGIBILITY_NOT_MET: cannot route " + reference + " — eligibility policy "
+                    + eligibility.get("policyKey") + " v" + eligibility.get("policyVersion") + " says "
+                    + eligibility.get("outcome") + ": " + eligibility.get("reason") + ". Nothing was routed;"
+                    + " restructure the deal, have a SOFT exception overridden, or withdraw it");
+        }
+        if (eligibility.get("policyKey") != null) {
+            Map<String, Object> el = new LinkedHashMap<>();
+            el.put("policyKey", eligibility.get("policyKey"));
+            el.put("policyVersion", eligibility.get("policyVersion"));
+            el.put("outcome", eligibility.get("outcome"));
+            el.put("overrideId", eligibility.get("overrideId"));
+            el.put("fingerprint", eligibility.get("fingerprint"));
+            exposure.basis().put("eligibility", el);
+        }
+        DoaRouter.Resolution resolution = router.resolve(exposure.amount(), risk.rating().finalGrade(),
+                !deviations.isEmpty(), doaPack, dealFacts);
+        DoaRouter.Routing routed = resolution.routing();
+        // Theme K: a scoped level that matched, and whether it was lifted to the unscoped ladder's authority (a scoped
+        // level may only raise it). Recorded only when a scoped level matched, so a ladder route's basis is unchanged.
+        if (resolution.scopedLevel() != null) {
+            exposure.basis().put("scopedDoaLevel", resolution.scopedLevel());
+        }
         // A breached norm lifts the authority to the one the norm names (no breach: `routed` itself, unchanged).
-        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack);
+        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack, dealFacts);
         exposure.basis().put("exposureNorms", norms.section());
         // Roadmap D1: routed on the bank system's grade of record. Recorded only in the EXTERNAL lane, so a route in
         // INTERNAL_OF_RECORD keeps exactly the basis it always had.
@@ -310,8 +353,12 @@ public class DecisionService {
                             decision.getQuorumRequired(), actor, actor));
         }
         try {
-            return txTemplate.execute(status -> persistRouted(reference, prior, exposure, decision, routing,
-                    deviations, committeeClassEnforced, inputs, doaPack, norms));
+            CreditDecision routedRow = txTemplate.execute(status -> persistRouted(reference, prior, exposure, decision,
+                    routing, deviations, committeeClassEnforced, inputs, doaPack, norms));
+            if (auto.shadow() != null && autoDecision != null) {
+                autoDecision.recordShadow(reference, auto.shadow(), routedRow == null ? null : routedRow.getId());
+            }
+            return routedRow;
         } catch (RuntimeException e) {
             if (decision.getApprovalGateStageKey() != null) {
                 recordUnboundGate(reference, decision.getApprovalGateStageKey(), actor, e);
@@ -377,6 +424,9 @@ public class DecisionService {
         routedDetail.put("doaPackVersion", doaPack.version());
         routedDetail.put("exposureNormsBreached", norms.breached());
         routedDetail.put("exposureNormEscalation", escalation);
+        // Only when a scoped DOA level matched (Theme K), so a ladder route's trail detail is unchanged.
+        Object scopedLevel = exposure.basis().get("scopedDoaLevel");
+        if (scopedLevel != null) routedDetail.put("scopedDoaLevel", scopedLevel);
         audit.engine("APPROVAL_ROUTED", "Application", reference,
                 "Routed to %s%s (%s) on %s %.2f %s%s%s".formatted(routing.requiredAuthority(),
                         routing.committeeLabel() == null ? "" : " · " + routing.committeeLabel(),
@@ -475,6 +525,18 @@ public class DecisionService {
         }
     }
 
+    /** The deal's facts a scoped DOA level is matched on: amounts in the matrix currency (the routed exposure). */
+    static com.helix.common.policy.DealSelector.Facts dealFacts(CreditInputsDto inputs, RoutedExposure exposure) {
+        java.util.LinkedHashSet<String> types = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> f : exposure.facilityLines()) {
+            Object t = f.get("facilityType");
+            if (t != null && !String.valueOf(t).isBlank()) types.add(String.valueOf(t));
+        }
+        if (types.isEmpty() && inputs.facilityType() != null) types.add(inputs.facilityType());
+        return com.helix.common.policy.DealSelector.Facts.of(inputs.jurisdiction(), inputs.segment(), types,
+                inputs.scheme(), inputs.sector(), exposure.amount(), exposure.matrixCurrency());
+    }
+
     /** The deviations a routing escalates on (below hurdle, an overridden or escalated rating). */
     private static List<String> deviationsOf(RiskSummaryDto risk) {
         List<String> deviations = new ArrayList<>();
@@ -541,9 +603,13 @@ public class DecisionService {
             out.put("quorumRequired", null);
             return out;
         }
-        DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
-                !deviationsOf(risk).isEmpty(), doaPack);
-        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, section, doaPack);
+        // The preview resolves the tier on the same deal facts the route uses (scoped DOA levels, Theme K).
+        com.helix.common.policy.DealSelector.Facts previewFacts = dealFacts(inputs, exposure);
+        DoaRouter.Resolution resolution = router.resolve(exposure.amount(), risk.rating().finalGrade(),
+                !deviationsOf(risk).isEmpty(), doaPack, previewFacts);
+        DoaRouter.Routing routed = resolution.routing();
+        if (resolution.scopedLevel() != null) out.put("scopedDoaLevel", resolution.scopedLevel());
+        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, section, doaPack, previewFacts);
         DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
         out.put("exposureNorms", norms.section());
         out.put("routedOnGrade", risk.rating().finalGrade());
@@ -750,9 +816,10 @@ public class DecisionService {
      * timestamped by origination and every rating by risk-service; a spread version created after the
      * rating means the rating predates the spread of record, so the deal is refused (409) until it is
      * re-rated. The version chain is read strictly (502); a rating with no computation time cannot be shown
-     * to be current and is refused too.
+     * to be current and is refused too. Returns the chain it read (the automated lane pins the spread of record
+     * from it, BDB H.0 rule 5), so it is not read twice.
      */
-    private void refuseStaleRating(String reference, UpstreamClient.RatingDto rating) {
+    private com.fasterxml.jackson.databind.JsonNode refuseStaleRating(String reference, UpstreamClient.RatingDto rating) {
         Instant ratedAt = instant(rating.createdAt());
         if (ratedAt == null) {
             throw ApiException.conflict("RATING_STALE: cannot route " + reference + " — the rating of record carries"
@@ -777,6 +844,7 @@ public class DecisionService {
                     + " was created at " + latest + ", after the rating of record was computed (" + ratedAt
                     + "); the grade is that of an earlier spread. Re-rate the confirmed spread before routing");
         }
+        return versions;
     }
 
     private static Instant instant(String iso) {
@@ -864,6 +932,9 @@ public class DecisionService {
         // transaction. 409 APPLICATION_WITHDRAWN; 502 when origination cannot be read (a new availability
         // dependency of decide, switched off with the lifecycle sync).
         refuseWithdrawnApplication(reference, "decided");
+        // Theme K: a named reason code is validated against the governed DECLINE_REASON list here, outside any
+        // transaction and before the lock (unknown 400, config-service unreachable 502). Absent = unchanged.
+        final List<String> reasonCodes = declineReasonCodes(req);
         // EVERY decide — the single signature as well as a committee vote — is serialised with every route on
         // routeLock. A route reads the deal's latest decision, convenes the committee gate in the engine (which,
         // on a deal decided before, sends the lifecycle back and voids that round) and only then writes; a
@@ -885,7 +956,8 @@ public class DecisionService {
         }
         try {
             if (!latest(reference).isCommitteeMode()) {
-                CreditDecision decided = txTemplate.execute(status -> decideSingleSignatory(reference, req, actor));
+                CreditDecision decided = txTemplate.execute(status -> decideSingleSignatory(reference, req, actor,
+                        reasonCodes));
                 if (decided != null) {
                     return decided;
                 }
@@ -898,10 +970,28 @@ public class DecisionService {
                         + " to a single signatory (decision #" + a.decision().getId() + ") while this decide was"
                         + " being admitted — nothing was recorded; decide again");
             }
+            if (reasonCodes != null && !reasonCodes.isEmpty()) {
+                // A committee's outcome is the engine round's, finalised by the SYSTEM; a member's reason code has no
+                // place on it yet, so it is refused rather than silently dropped (Theme K, recorded in the handoff).
+                throw ApiException.badRequest("REASON_CODE_COMMITTEE_UNSUPPORTED: a decline reason code is recorded on"
+                        + " a single-signatory decision only; vote without reasonCode and state the reason in the"
+                        + " rationale");
+            }
             return castCommitteeVote(reference, a.decision(), req, a.outcome(), a.qualifyingRole(), actor);
         } finally {
             held.close();
         }
+    }
+
+    /** Theme K: the governed reason code a person's decide names (DECLINE only), validated; null when none. */
+    private List<String> declineReasonCodes(DecisionRequest req) {
+        if (req == null || req.reasonCode() == null || req.reasonCode().isBlank()) return null;
+        if (!"DECLINE".equalsIgnoreCase(req.outcome() == null ? "" : req.outcome().trim())) {
+            throw ApiException.badRequest("REASON_CODE_NOT_APPLICABLE: a reasonCode is a DECLINE_REASON and is named"
+                    + " only on a DECLINE (this decide is " + req.outcome() + "); nothing was recorded");
+        }
+        return reasonCodeGuard.require(com.helix.common.policy.ReasonCodes.DECLINE, List.of(req.reasonCode()),
+                "the decline");
     }
 
     /** What every decide is admitted on, before any write: the decision, the outcome and the decider's role. */
@@ -939,7 +1029,8 @@ public class DecisionService {
      * having written nothing — when the deal's latest decision turns out to be a committee's (re-routed since
      * {@link #decide} looked), so it is decided as a committee vote outside this transaction instead.
      */
-    private CreditDecision decideSingleSignatory(String reference, DecisionRequest req, String actor) {
+    private CreditDecision decideSingleSignatory(String reference, DecisionRequest req, String actor,
+                                                 List<String> reasonCodes) {
         Admission a = admit(reference, req, actor);
         CreditDecision decision = a.decision();
         DecisionOutcome outcome = a.outcome();
@@ -958,15 +1049,20 @@ public class DecisionService {
         decision.setRationale(req.rationale());
         decision.setConditions(req.conditions() == null ? List.of() : req.conditions());
         decision.setDissent(req.dissent());
+        if (reasonCodes != null) decision.setReasonCodes(reasonCodes);
         decision.setStatus("DECIDED");
         CreditDecision saved = decisions.save(decision);
         materialiseConditions(reference, outcome, req.conditionsPrecedent(), actor);
 
+        Map<String, Object> recorded = new LinkedHashMap<>();
+        recorded.put("outcome", outcome.name());
+        recorded.put("authority", qualifyingRole);
+        recorded.put("claimedRole", req.role() == null ? "" : req.role());
+        recorded.put("conditions", saved.getConditions());
+        recorded.put("amount", decision.getAmount());
+        if (reasonCodes != null) recorded.put("reasonCodes", reasonCodes);
         audit.human(actor, "DECISION_RECORDED", "Application", reference,
-                "%s by %s (%s; claimed %s)".formatted(outcome, actor, qualifyingRole, req.role()),
-                Map.of("outcome", outcome.name(), "authority", qualifyingRole,
-                        "claimedRole", req.role() == null ? "" : req.role(),
-                        "conditions", saved.getConditions(), "amount", decision.getAmount()));
+                "%s by %s (%s; claimed %s)".formatted(outcome, actor, qualifyingRole, req.role()), recorded);
         // In THIS transaction: the DECIDED event and its evidence commit with the decision, or not at all.
         lifecycleOutbox.enqueueDecided(saved);
         return saved;

@@ -25,13 +25,18 @@ public class WorkflowController {
 
     private final WorkflowEngine engine;
     private final ActorTypeResolver actorTypes;
+    /** Theme K: the RETURN_REASON list a send-back's reasonCode must name. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.helix.workflow.client.WorkflowMasterClient masterClient;
 
     public WorkflowController(WorkflowEngine engine, ActorTypeResolver actorTypes) {
         this.engine = engine;
         this.actorTypes = actorTypes;
     }
 
-    public record MaterialiseRequest(String applicationReference, String jurisdiction, String segment) {
+    /** {@code facts} (Theme K): the deal's facts for the stages' {@code when} predicates (optional). */
+    public record MaterialiseRequest(String applicationReference, String jurisdiction, String segment,
+                                     java.util.Map<String, Object> facts, String onBehalfOf) {
     }
 
     /**
@@ -46,7 +51,8 @@ public class WorkflowController {
     public record BlockRequest(String reason) {
     }
 
-    public record SendBackRequest(String toStageKey, String note) {
+    /** {@code reasonCode} (Theme K): optional governed RETURN_REASON code, validated before anything is written. */
+    public record SendBackRequest(String toStageKey, String note, String reasonCode) {
     }
 
     public record WithdrawRequest(String note) {
@@ -76,7 +82,13 @@ public class WorkflowController {
         if (body == null || body.applicationReference() == null || body.applicationReference().isBlank()) {
             throw ApiException.badRequest("applicationReference is required");
         }
-        return engine.materialise(body.applicationReference(), body.jurisdiction(), body.segment(), actor);
+        // Theme K: caller-supplied facts decide which stages exist, so only the owning SERVICE may send them (on
+        // behalf of the person who created the deal). Anyone else's facts are ignored: the engine reads the deal.
+        boolean service = com.helix.common.actor.PrincipalKind.byName(actor) == com.helix.common.actor.PrincipalKind.SERVICE
+                && actor != null && !actor.isBlank();
+        String by = service && body.onBehalfOf() != null && !body.onBehalfOf().isBlank() ? body.onBehalfOf() : actor;
+        return engine.materialise(body.applicationReference(), body.jurisdiction(), body.segment(), by,
+                service ? body.facts() : null);
     }
 
     @GetMapping("/instances")
@@ -155,7 +167,23 @@ public class WorkflowController {
         if (body == null || body.toStageKey() == null || body.toStageKey().isBlank()) {
             throw ApiException.badRequest("toStageKey is required");
         }
-        return engine.sendBack(applicationReference, body.toStageKey(), body.note(), actor);
+        String reasonCode = null;
+        if (body.reasonCode() != null && !body.reasonCode().isBlank()) {
+            java.util.List<java.util.Map<String, Object>> rows = new java.util.ArrayList<>();
+            for (var m : masterClient.listActiveStrict(com.helix.common.policy.ReasonCodes.RETURN)) {
+                rows.add(java.util.Map.of("recordKey", m.recordKey(),
+                        "payload", m.payload() == null ? java.util.Map.of() : m.payload()));
+            }
+            var usable = com.helix.common.policy.ReasonCodes.usable(rows);
+            reasonCode = com.helix.common.policy.ReasonCodes.normalise(body.reasonCode());
+            if (!usable.containsKey(reasonCode)) {
+                throw ApiException.badRequest("REASON_CODE_UNKNOWN: " + body.reasonCode() + " is not an active "
+                        + com.helix.common.policy.ReasonCodes.RETURN + " code, so the send-back was not recorded"
+                        + " (the governed codes: " + (usable.isEmpty() ? "none"
+                        : com.helix.common.web.HumanText.sorted(usable.keySet())) + ")");
+            }
+        }
+        return engine.sendBack(applicationReference, body.toStageKey(), body.note(), reasonCode, actor);
     }
 
     /**

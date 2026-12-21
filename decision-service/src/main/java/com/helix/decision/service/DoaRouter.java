@@ -27,6 +27,104 @@ public class DoaRouter {
 
     @SuppressWarnings("unchecked")
     public Routing route(double amount, String finalGrade, boolean hasDeviation, RulePackDto doaPack) {
+        return route(amount, finalGrade, hasDeviation, doaPack, null);
+    }
+
+    /**
+     * {@link #route} with the deal's configuration dimensions (Theme K). A level may carry optional
+     * {@link com.helix.common.policy.DealSelector} keys ({@code segments}, {@code facility_types}, {@code schemes},
+     * {@code sectors}, {@code min_amount_band} / {@code max_amount_band}): such a SCOPED level is considered only when
+     * the deal's facts match it, and is skipped otherwise — the levels are still read in order, first match wins. With
+     * {@code facts == null} (every caller but credit-decision routing) a scoped level never matches, so those callers
+     * route on the unscoped ladder exactly as before; a pack with no scoped level routes byte-identically.
+     *
+     * <p>A scoped level may only RAISE the authority ({@link #resolve}): when one matches, the required authority is
+     * the higher of its own and the unscoped ladder's for the same amount and grade.</p>
+     */
+    public Routing route(double amount, String finalGrade, boolean hasDeviation, RulePackDto doaPack,
+                         com.helix.common.policy.DealSelector.Facts facts) {
+        return resolve(amount, finalGrade, hasDeviation, doaPack, facts).routing();
+    }
+
+    /**
+     * A resolved routing and, ONLY when a scoped level matched, what that level was checked against
+     * ({@code scopedLevel}, recorded as {@code routingBasis.scopedDoaLevel}); {@code null} when the deal routed on the
+     * unscoped ladder, so such a route's basis is byte-identical to before.
+     */
+    public record Resolution(Routing routing, Map<String, Object> scopedLevel) {
+    }
+
+    /** The rule a scoped level is held to, stated on the basis it is recorded in. */
+    static final String SCOPED_LEVEL_RULE = "a scoped DOA level may only raise the authority: the required authority"
+            + " is the higher of the scoped level's and the unscoped ladder's for the same amount, grade and deviations"
+            + " (at the same rank, a committee outranks an individual officer)";
+
+    /**
+     * {@link #route}, with the scoped-level evidence. A deal's scheme is a tag the RM types at origination (only its
+     * pattern is checked), so a scheme-scoped level whose authority sat BELOW the unscoped ladder's would let the
+     * creator of a deal choose a lower approver. When a scoped level matches, the unscoped ladder is resolved for the
+     * same amount, grade and deviations ({@code facts == null}); if its authority outranks the scoped routing's
+     * ({@link #outranks}), the routing is LIFTED to it through {@link #liftTo} — its committee flag, quorum, named
+     * tier and composition are the ladder's level for that authority, and the committee-class invariant still applies
+     * after, as for any credit-decision routing — and the rule text says so. A scoped level at or above the ladder is
+     * used as it is (rule text unchanged). config's {@code DoaMatrixValidator} refuses such a level in a new draft; an
+     * already-active pack is not re-judged there, so the router holds on its own.
+     */
+    public Resolution resolve(double amount, String finalGrade, boolean hasDeviation, RulePackDto doaPack,
+                              com.helix.common.policy.DealSelector.Facts facts) {
+        Tier tier = tier(amount, finalGrade, hasDeviation, doaPack, facts);
+        if (tier.matchedLevel() == null || !com.helix.common.policy.DealSelector.declaresAny(tier.matchedLevel())) {
+            return new Resolution(tier.routing(), null);
+        }
+        Routing scoped = tier.routing();
+        Routing ladder = tier(amount, finalGrade, hasDeviation, doaPack, null).routing();
+        boolean lifted = outranks(ladder.requiredAuthority(), scoped.requiredAuthority());
+        Routing out = scoped;
+        if (lifted) {
+            String note = "; the scoped level resolves to " + scoped.requiredAuthority() + ", below the unscoped"
+                    + " ladder's " + ladder.requiredAuthority() + " for this amount and grade (" + ladder.ruleApplied()
+                    + ") -> lifted to " + ladder.requiredAuthority() + " (a scoped level may only raise the authority)";
+            out = liftTo(scoped, ladder.requiredAuthority(), note, doaPack, null);
+        }
+        Map<String, Object> basis = new java.util.LinkedHashMap<>();
+        basis.put("scope", scopeOf(tier.matchedLevel()));
+        basis.put("scopedAuthority", scoped.requiredAuthority());
+        basis.put("scopedRule", scoped.ruleApplied());
+        basis.put("ladderAuthority", ladder.requiredAuthority());
+        basis.put("ladderRule", ladder.ruleApplied());
+        basis.put("lifted", lifted);
+        basis.put("requiredAuthority", out.requiredAuthority());
+        basis.put("rule", SCOPED_LEVEL_RULE);
+        return new Resolution(out, basis);
+    }
+
+    /**
+     * Whether {@code a} is a stronger approving authority than {@code b}: a higher rank, or the same rank where
+     * {@code a} is committee-class and {@code b} is not (CRO and CREDIT_COMMITTEE share a rank; a scoped level naming
+     * the officer must not turn the ladder's committee into one signature).
+     */
+    static boolean outranks(String a, String b) {
+        int ra = Authorities.rank(a);
+        int rb = Authorities.rank(b);
+        return ra > rb || (ra == rb && Authorities.isCommitteeClass(a) && !Authorities.isCommitteeClass(b));
+    }
+
+    /** The selector keys a scoped level declares, as declared. */
+    private static Map<String, Object> scopeOf(Map<String, Object> level) {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        for (String k : com.helix.common.policy.DealSelector.keys()) {
+            if (level.containsKey(k)) out.put(k, level.get(k));
+        }
+        return out;
+    }
+
+    /** One pass of the matrix: the routing and the level whose band matched (null on the fall-through). */
+    private record Tier(Routing routing, Map<String, Object> matchedLevel) {
+    }
+
+    @SuppressWarnings("unchecked")
+    private Tier tier(double amount, String finalGrade, boolean hasDeviation, RulePackDto doaPack,
+                      com.helix.common.policy.DealSelector.Facts facts) {
         Map<String, Object> payload = doaPack.payload();
         List<Map<String, Object>> levels = (List<Map<String, Object>>) payload.getOrDefault("levels", List.of());
 
@@ -34,6 +132,7 @@ public class DoaRouter {
         String matchedRule = "amount/grade exceeded all delegated tiers";
         Map<String, Object> matchedLevel = null;
         for (Map<String, Object> level : levels) {
+            if (!applies(level, facts)) continue;
             double maxAmount = ((Number) level.get("max_amount")).doubleValue();
             String minGrade = (String) level.get("min_grade");
             String authority = (String) level.get("authority");
@@ -42,7 +141,8 @@ public class DoaRouter {
             if (amountOk && gradeOk) {
                 base = authority;
                 matchedLevel = level;
-                matchedRule = "%s and grade >= %s -> %s".formatted(amountClause(maxAmount), minGrade, authority);
+                matchedRule = "%s and grade >= %s -> %s".formatted(amountClause(maxAmount), minGrade, authority)
+                        + scopeClause(level);
                 break;
             }
         }
@@ -69,6 +169,7 @@ public class DoaRouter {
         int quorum = 1;
         Map<String, Object> resolved = matchedLevel;
         for (Map<String, Object> level : levels) {
+            if (!applies(level, facts)) continue;
             if (finalAuthority.equalsIgnoreCase(String.valueOf(level.get("authority")))) {
                 committee = boolVal(level.get("committee"));
                 quorum = committee ? committeeQuorum(level, payload) : 1;
@@ -78,7 +179,7 @@ public class DoaRouter {
         }
         String committeeLabel = resolved == null ? null : str(resolved.get("committee_label"));
         String composition = resolved == null ? null : str(resolved.get("composition"));
-        return new Routing(finalAuthority, rule, committee, quorum, committeeLabel, composition);
+        return new Tier(new Routing(finalAuthority, rule, committee, quorum, committeeLabel, composition), matchedLevel);
     }
 
     /**
@@ -91,6 +192,17 @@ public class DoaRouter {
      */
     @SuppressWarnings("unchecked")
     public Routing liftTo(Routing base, String authority, String reason, RulePackDto doaPack) {
+        return liftTo(base, authority, reason, doaPack, null);
+    }
+
+    /**
+     * {@link #liftTo} considering only the levels that APPLY to the deal ({@link #applies}): a scoped level for the
+     * lifted authority is used only when the deal is in its scope; with {@code facts} null only unscoped levels are
+     * considered, exactly as before scoped levels existed.
+     */
+    @SuppressWarnings("unchecked")
+    public Routing liftTo(Routing base, String authority, String reason, RulePackDto doaPack,
+                          com.helix.common.policy.DealSelector.Facts facts) {
         Map<String, Object> payload = doaPack == null || doaPack.payload() == null ? Map.of() : doaPack.payload();
         Object rawLevels = payload.get("levels");
         List<Map<String, Object>> levels = rawLevels instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
@@ -98,7 +210,8 @@ public class DoaRouter {
         int quorum = 1;
         Map<String, Object> resolved = null;
         for (Map<String, Object> level : levels) {
-            if (level != null && authority.equalsIgnoreCase(String.valueOf(level.get("authority")))) {
+            if (level != null && applies(level, facts)
+                    && authority.equalsIgnoreCase(String.valueOf(level.get("authority")))) {
                 committee = boolVal(level.get("committee"));
                 quorum = committee ? committeeQuorum(level, payload) : 1;
                 resolved = level;
@@ -108,6 +221,33 @@ public class DoaRouter {
         return new Routing(authority, base.ruleApplied() + reason, committee, quorum,
                 resolved == null ? null : str(resolved.get("committee_label")),
                 resolved == null ? null : str(resolved.get("composition")));
+    }
+
+    /** Whether the pack declares any scoped level (a caller reads the deal's facts only then). */
+    @SuppressWarnings("unchecked")
+    public static boolean hasScopedLevels(RulePackDto doaPack) {
+        Object raw = doaPack == null || doaPack.payload() == null ? null : doaPack.payload().get("levels");
+        if (!(raw instanceof List<?> l)) return false;
+        for (Object o : l) {
+            if (o instanceof Map<?, ?> m && com.helix.common.policy.DealSelector.declaresAny((Map<String, Object>) m)) return true;
+        }
+        return false;
+    }
+
+    /** Whether a level is considered for this deal: unscoped always; scoped only when its dimensions match. */
+    static boolean applies(Map<String, Object> level, com.helix.common.policy.DealSelector.Facts facts) {
+        if (!com.helix.common.policy.DealSelector.declaresAny(level)) return true;
+        return facts != null && com.helix.common.policy.DealSelector.matches(level, facts);
+    }
+
+    /** The rule-text suffix of a scoped level (empty for an unscoped one, so legacy rule text is unchanged). */
+    private static String scopeClause(Map<String, Object> level) {
+        if (!com.helix.common.policy.DealSelector.declaresAny(level)) return "";
+        StringBuilder b = new StringBuilder(" [scoped level");
+        for (String k : com.helix.common.policy.DealSelector.keys()) {
+            if (level.containsKey(k)) b.append("; ").append(k).append("=").append(level.get(k));
+        }
+        return b.append("]").toString();
     }
 
     /** The same routing with {@code note} appended to its rule text — nothing else changes. */

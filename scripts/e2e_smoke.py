@@ -2665,6 +2665,22 @@ st, missing_group = call("GET", "/decision/api/decisions/groups/GRP-DOES-NOT-EXI
                          actor="credit.head")
 check("Group insights for unknown group returns 404 (not 502)", st == 404, f"{st}")
 
+print("== 47. Automated decision lane (BDB H.1-H.3): shipped OFF, eligibility shipped inactive ==")
+# The shipped AUTO_DECISION_POLICY packs are mode OFF and the seeded ELIGIBILITY_POLICY records are
+# inactive, so the lifecycle above must have been routed and decided by people exactly as before.
+st, hist = call("GET", f"/decision/api/decisions/{ref}/history", actor="rm.user")
+check("no decision of the smoke deal is AUTOMATED (auto lane shipped OFF)",
+      st == 200 and all((h or {}).get("decisionMode") != "AUTOMATED" for h in (hist or [])), f"{st}")
+st, ad = call("GET", f"/decision/api/decisions/{ref}/auto-decisions", actor="rm.user")
+check("auto-decision read: no evaluation recorded under OFF, provenance DETERMINISTIC",
+      st == 200 and ad.get("evaluations") == [] and ad.get("shadows") == []
+      and ad.get("provenance") == "DETERMINISTIC", f"{st} {ad}")
+st, ev = call("GET", f"/origination/api/applications/{ref}/eligibility/verdict", actor="rm.user")
+check("eligibility verdict: NO_POLICY, not blocking (seeded policies inactive)",
+      st == 200 and ev.get("outcome") == "NO_POLICY" and ev.get("blocking") is False, f"{st} {ev}")
+st, _ = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=AUTO_DECISION_POLICY")
+check("AUTO_DECISION_POLICY pack readable for IN-RBI", st == 200, f"{st}")
+
 print("== 13. Audit trail ==")
 st, audit = call("GET", f"/risk/api/audit/subject?type=Application&id={ref}")
 check("risk-service audit trail present", st == 200 and len(audit) >= 2, f"{st}")

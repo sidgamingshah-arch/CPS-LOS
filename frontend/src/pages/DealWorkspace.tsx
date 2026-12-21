@@ -38,6 +38,7 @@ import InboundMailCard from "./InboundMailCard";
 import { ThirdPartyReportsSummary } from "./ThirdPartyReports";
 import CollectionsCard from "./CollectionsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
+import { AutoDecisionLog, AutoDecisionProvenance, EligibilityCard } from "./EligibilityCard";
 import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
 import { ExposureNormsTable, normsConsequence } from "./ExposureNorms";
 import { currentGrade, currentGradeStat } from "./rating-grades";
@@ -100,6 +101,7 @@ const WS_SECTIONS: { id: string; label: string }[] = [
   { id: "ws-rating", label: "Rating" },
   { id: "ws-capital", label: "Capital" },
   { id: "ws-pricing", label: "Pricing" },
+  { id: "ws-eligibility", label: "Eligibility" },
   { id: "ws-approval", label: "Approval" },
   { id: "ws-covenants", label: "Covenants" },
   { id: "ws-proposal", label: "Proposal" },
@@ -352,7 +354,12 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
         <PricingCard reference={reference} deal={a} capital={capital} pricing={pricing} onChange={reload} />
       </section>
 
+      <section id="ws-eligibility" className="ws-anchor">
+        <EligibilityCard reference={reference} deal={a} />
+      </section>
+
       <section id="ws-approval" className="ws-anchor">
+        <AutoDecisionLog reference={reference} />
         <ApprovalCard reference={reference} rating={rating} pricing={pricing} dec={dec} covs={covs} onChange={reload} />
       </section>
 
@@ -1619,7 +1626,8 @@ function ApprovalCard({ reference, rating, pricing, dec, covs, onChange }: {
           success: "Routed for approval", reload: onChange,
         })}>{d ? "Re-route" : "Route for approval"}</GateButton>
       </span>}>
-      <div className="row"><CommitteeGateChip reference={reference} /></div>
+      {/* An automated policy decision (H.3) had no human gate: the committee chip would misstate who decided. */}
+      {d?.decisionMode !== "AUTOMATED" && <div className="row"><CommitteeGateChip reference={reference} /></div>}
       {!routeReason && (
         normsA.error ? <DegradedNotice source="Exposure norms" error={normsA.error}>the route refuses while limit-service cannot evaluate them</DegradedNotice>
           : normsA.data ? (
@@ -1641,6 +1649,7 @@ function ApprovalCard({ reference, rating, pricing, dec, covs, onChange }: {
               ["Decided by", <span className="ref">{d.decidedBy}</span>] as [string, ReactNode],
             ] : []),
           ]} />
+          <AutoDecisionProvenance d={d} />
           {(d.deviations ?? []).length > 0 && <Notice kind="warn" title="Deviations">{d.deviations.join(" · ")}</Notice>}
           <CommitteeNote reference={reference} />
           {d.status !== "DECIDED" && <DecideForm reference={reference} d={d} rating={rating} pricing={pricing} onDone={onChange} />}

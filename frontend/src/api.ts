@@ -809,6 +809,12 @@ export const origination = {
   list: () => call<any[]>("/origination/api/applications", "GET"),
   get: (ref: string) => call<any>(`/origination/api/applications/${ref}`, "GET"),
   create: (body: any, actor: string) => call<any>("/origination/api/applications", "POST", body, actor),
+  /** H.1 eligibility: append-only assessments under the governed ELIGIBILITY_POLICY (deterministic). */
+  eligibility: (ref: string) => call<EligibilityRead>(`/origination/api/applications/${ref}/eligibility`, "GET"),
+  evaluateEligibility: (ref: string, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/eligibility/evaluate`, "POST", undefined, actor),
+  overrideEligibility: (ref: string, id: number, reason: string, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/eligibility/${id}/override`, "POST", { reason }, actor),
   // The status of record is DERIVED from the decision of record (LIFECYCLE-PLAN §2): the only status a person
   // may type is WITHDRAWN (origination's PATCH runs WITHDRAW_ONLY by default; 409 STATUS_IS_DERIVED otherwise).
   withdraw: (ref: string, actor: string) =>
@@ -1224,6 +1230,8 @@ export const decision = {
   decide: (ref: string, body: any, actor: string) =>
     call<any>(`/decision/api/decisions/${ref}/decide`, "POST", body, actor),
   latest: (ref: string) => call<any>(`/decision/api/decisions/${ref}`, "GET"),
+  /** H.3 automated decision lane: evaluations + shadow rows (DETERMINISTIC, policy-pinned). */
+  autoDecisions: (ref: string) => call<any>(`/decision/api/decisions/${ref}/auto-decisions`, "GET"),
   committeeNote: (ref: string) => call<any>(`/decision/api/decisions/${ref}/committee-note`, "GET"),
   covenants: (ref: string) => call<any[]>(`/decision/api/decisions/${ref}/covenants`, "GET"),
   addCovenant: (ref: string, body: any, actor: string) =>
@@ -4397,3 +4405,10 @@ export const platform = {
   /** The gateway's index of every service's OpenAPI document. */
   apiIndex: (actor: string) => call<ApiIndex>("/v3/api-docs", "GET", undefined, actor),
 };
+/** H.1 eligibility read: the history (newest first) and the read-only verdict routing applies. */
+export interface EligibilityVerdict {
+  applicationReference: string; policyKey: string | null; policyVersion: number | null; outcome: string;
+  blocking: boolean; reason: string; declineCodes: string[]; softExceptions: string[]; overrideId: number | null;
+  fingerprint: string | null; rules: any[];
+}
+export interface EligibilityRead { history: any[]; verdict: EligibilityVerdict | null; verdictNotStated?: string }

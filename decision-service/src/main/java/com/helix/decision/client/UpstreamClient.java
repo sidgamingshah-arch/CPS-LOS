@@ -88,7 +88,7 @@ public class UpstreamClient {
     public record CreditInputsDto(String applicationReference, String counterpartyName, String jurisdiction,
                                   String segment, String facilityType, double requestedAmount, String currency,
                                   int tenorMonths, Map<String, Double> ratios, Boolean spreadConfirmed,
-                                  String counterpartyRef) {
+                                  String counterpartyRef, String sector, String scheme) {
     }
 
     /** {@code createdAt} is when the rating was computed (ISO-8601), compared with the spread chain. */
@@ -101,8 +101,14 @@ public class UpstreamClient {
     public record CapitalDto(double rwa, double capitalRequired, String exposureClass) {
     }
 
+    /**
+     * The pricing row risk-service's summary states. {@code id} / {@code createdAt} identify the row the figures came
+     * from and {@code acceptedBy} / {@code acceptedAt} say whether a named person accepted it as the price of record
+     * (D-L2); each is null when the upstream does not state it (an older risk-service), never invented.
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record PricingDto(double recommendedRate, double raroc, double hurdleRaroc, boolean belowHurdle) {
+    public record PricingDto(double recommendedRate, double raroc, double hurdleRaroc, boolean belowHurdle,
+                             Long id, String createdAt, String acceptedBy, String acceptedAt) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -365,6 +371,19 @@ public class UpstreamClient {
                     .retrieve().body(DealEnvelopeDto.class);
         } catch (Exception e) {
             throw readFailure("origination-service", "application " + reference, e);
+        }
+    }
+
+    /** BDB H.1: origination's eligibility verdict (read-only, evaluated afresh). 404 passes through, else 502. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> eligibilityVerdict(String reference) {
+        try {
+            Map<String, Object> v = origination.get().uri("/api/applications/{ref}/eligibility/verdict", reference)
+                    .retrieve().body(Map.class);
+            if (v == null) throw new IllegalStateException("empty eligibility verdict");
+            return v;
+        } catch (Exception e) {
+            throw readFailure("origination-service", "the eligibility verdict of " + reference, e);
         }
     }
 

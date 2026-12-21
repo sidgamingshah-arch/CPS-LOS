@@ -57,6 +57,7 @@ public class MasterController {
     private com.helix.config.service.DataProtectionMasterValidator dataProtection;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.NotificationGovernanceValidator notificationGovernance;
+    private com.helix.config.service.DecisioningMasterValidator decisioning;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
@@ -123,6 +124,8 @@ public class MasterController {
         // Theme N: BRANDING (one DEFAULT record: product name, a stored PNG / JPEG logo, Studio palette tokens with WCAG AA
         // text contrast; the provenance lanes and any remote reference refused).
         if (branding != null) branding.validate(masterType, recordKey, payload);
+        // Theme K / H: the reason-code lists, ELIGIBILITY_POLICY criteria and AUTO_DECISION_SUSPENSION records.
+        if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

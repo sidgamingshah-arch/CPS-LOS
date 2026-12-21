@@ -19,7 +19,9 @@ public final class Dtos {
             // Optional structured conditions of sanction. When present on an APPROVE /
             // CONDITIONAL_APPROVE, each is materialised into the pre-disbursement CP register
             // (source=SANCTION) so the existing gate enforces it. Absent field == current behaviour.
-            List<ConditionSpec> conditionsPrecedent) {
+            List<ConditionSpec> conditionsPrecedent,
+            // Theme K: optional governed DECLINE_REASON code on a DECLINE (400 when unknown, or on another outcome).
+            String reasonCode) {
     }
 
     /**
