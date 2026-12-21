@@ -82,6 +82,15 @@ spring:
                 - Path=/workflow/**
               filters:
                 - StripPrefix=1
+            # Theme L: the ONE index of every service's OpenAPI document. A route (not a gateway controller), so every
+            # global filter runs first: under ENFORCED it needs a bearer like any other read. OpenApiIndex answers it
+            # itself; each document is read at /<prefix>/v3/api-docs through the service's own route.
+            - id: openapi-index
+              uri: no://op
+              predicates:
+                - Path=/v3/api-docs
+              filters:
+                - OpenApiIndex
             # Built-in Python modules (modules/*): FinExtract, AI CAM, Auto-scoring. Each is a CPS
             # service like the Java ones; when one is down, the owning Java service falls back to its
             # labelled built-in path, so these routes 503 rather than break a deal.
@@ -131,3 +140,34 @@ management:
     web:
       exposure:
         include: health,info,gateway
+
+# Theme L — API platform (docs/API-PLATFORM.md). The limits are separate global filters (RequestSizeLimitFilter,
+# RateLimitFilter) after the authentication filter; the shipped values are generous so nothing that runs today is
+# refused. Rate state is per gateway instance (in-process, no shared store).
+helix:
+  gateway:
+    limits:
+      rate:
+        enabled: ${HELIX_GATEWAY_LIMITS_RATE_ENABLED:true}
+        capacity: ${HELIX_GATEWAY_LIMITS_RATE_CAPACITY:5000}
+        refill-per-second: ${HELIX_GATEWAY_LIMITS_RATE_REFILL_PER_SECOND:1000}
+      size:
+        enabled: ${HELIX_GATEWAY_LIMITS_SIZE_ENABLED:true}
+        max-bytes: ${HELIX_GATEWAY_LIMITS_SIZE_MAX_BYTES:52428800}
+    # The services the API index lists: gateway prefix -> the same base URL the prefix's route uses.
+    openapi:
+      services:
+        config: ${CONFIG_SERVICE_URL:http://localhost:8081}
+        counterparty: ${COUNTERPARTY_SERVICE_URL:http://localhost:8082}
+        origination: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
+        risk: ${RISK_SERVICE_URL:http://localhost:8084}
+        decision: ${DECISION_SERVICE_URL:http://localhost:8085}
+        portfolio: ${PORTFOLIO_SERVICE_URL:http://localhost:8086}
+        copilot: ${COPILOT_SERVICE_URL:http://localhost:8087}
+        limits: ${LIMIT_SERVICE_URL:http://localhost:8088}
+        workflow: ${WORKFLOW_SERVICE_URL:http://localhost:8089}
+  # The gateway's internal Prometheus scrape (MetricsScrapeListener): OFF unless a port is set; loopback by default.
+  metrics:
+    scrape:
+      port: ${HELIX_METRICS_SCRAPE_PORT:0}
+      address: ${HELIX_METRICS_SCRAPE_ADDRESS:127.0.0.1}

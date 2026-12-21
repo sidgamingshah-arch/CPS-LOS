@@ -198,6 +198,8 @@ export type OidcClientConfig = {
 export type SecurityMode = {
   mode: string; oidc: boolean; ldap: boolean; secured: boolean;
   oidcClient?: OidcClientConfig;
+  /** Theme N: the ACTIVE, validated BRANDING record's presentation fields; absent when none is active. */
+  branding?: any;
 };
 export const security = {
   mode: () => call<SecurityMode>("/config/api/security/mode", "GET"),
@@ -4367,4 +4369,31 @@ export const counterpartyLifecycle = {
   },
   clearRerateFlag: (flagId: number, note: string, actor: string) =>
     call<any>(`/counterparty/api/rerate-flags/${flagId}/clear`, "POST", { note }, actor),
+};
+
+// ---- Theme L: API platform ----
+export type ApiUsageEndpoint = {
+  method: string; uri: string; requests: number; clientErrors: number; serverErrors: number;
+  meanMs: number | null; p50Ms: number | null; p95Ms: number | null; maxMs: number | null; statuses: Record<string, number>;
+};
+export type ApiUsageService = {
+  service: string; status: "READ" | "NOT_STATED"; reason?: string; since?: string; basis?: string;
+  totals?: { requests: number; clientErrors: number; serverErrors: number; meanMs: number | null };
+  endpoints?: ApiUsageEndpoint[];
+};
+export type PlatformUsage = {
+  asOf: string; basis: string; complete: boolean;
+  totals: { servicesRead: number; servicesNotStated: number; requests: number; clientErrors: number; serverErrors: number; meanMs: number | null };
+  errorEndpoints: Array<{ service: string; method: string; uri: string; requests: number; clientErrors: number; serverErrors: number }>;
+  services: ApiUsageService[];
+};
+export type ApiIndex = {
+  title: string; basis: string;
+  services: Array<{ service: string; specUrl: string; status: string; reason?: string; title?: string; version?: string; openapi?: string; paths?: number; operations?: number }>;
+};
+export const platform = {
+  /** decision-service's aggregate of every service's authorised API-usage read (api-usage-read). */
+  usage: (actor: string) => call<PlatformUsage>("/decision/api/platform/usage", "GET", undefined, actor),
+  /** The gateway's index of every service's OpenAPI document. */
+  apiIndex: (actor: string) => call<ApiIndex>("/v3/api-docs", "GET", undefined, actor),
 };

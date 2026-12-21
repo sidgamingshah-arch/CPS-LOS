@@ -328,6 +328,16 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
         hint: "Untick to retire the rename (the shipped term comes back)" },
     ],
   },
+  BRANDING: {
+    keyHint: "DEFAULT — the platform has one branding",
+    fields: [
+      { name: "productName", label: "Product name", type: "text", required: true,
+        hint: "Shown in the brand mark, on the sign-in page and in the browser tab (1–40 characters)" },
+      { name: "tagline", label: "Tagline (optional)", type: "text", hint: "The small line under the name (up to 60 characters)" },
+      { name: "active", label: "Active", type: "checkbox", default: true,
+        hint: "Untick to retire the branding (the shipped look comes back)" },
+    ],
+  },
   FIELD_POLICY: {
     keyHint: "the form: ORIGINATION_APPLICATION, COUNTERPARTY_ONBOARDING, FACILITY, COLLATERAL, DRAWDOWN_REQUEST",
     fields: [

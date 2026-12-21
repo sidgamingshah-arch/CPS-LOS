@@ -291,6 +291,13 @@ public enum ProtectedAction {
                    "BOARD_COMMITTEE", "RISK_OFFICER", "CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "COMPLIANCE", "LEGAL",
                    "PORTFOLIO")),
     /**
+     * Read the platform's API usage, error and latency figures (Theme L, helix-common {@code /api/platform/api-usage} on
+     * every service and decision-service's {@code /api/platform/usage} across them). Operational telemetry about the
+     * platform itself, not about a deal: the access, credit-administration, risk-oversight and compliance roles. HARD
+     * gate; it is a read and moves nothing.
+     */
+    API_USAGE_READ("api-usage-read", Set.of("ACCESS_ADMIN", "CREDIT_ADMIN", "CRO", "RISK_OFFICER", "COMPLIANCE")),
+    /**
      * Run data protection (G3, counterparty-service {@code /api/privacy}): register and handle a data-subject request,
      * export a person's data across services, request a retention sweep (a dry run), propose an erasure. The MAKER of
      * every data-protection act. HARD gate, a HUMAN principal only.
