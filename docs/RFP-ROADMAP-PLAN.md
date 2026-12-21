@@ -298,10 +298,33 @@ APPROVE_AND_DECLINE → H.7 (with I).
 - `docs/UI-CONTRACT.md` gains the provenance of an automated decision (`DETERMINISTIC · POLICY <code> v<n>` with its
   signers), never an AI badge.
 
-## Decisions still open
+## Owner decisions (2026-12-21): the five Theme H questions, recommended defaults taken
 
-1. **Default rollout per scheme:** recommended SHADOW → DECLINE_ONLY → APPROVE_AND_DECLINE, each a signed version.
-2. **Signers for activation:** policy approver + model-risk (as RATING_PD_MAP), or add the CRO for modes above SHADOW.
-3. **Bureau-only approvals:** whether small tickets may auto-approve without a confirmed spread, and the cap.
-4. **QA sample rate and appeal window** defaults (recommended 10 % and 15 days).
-5. **Who may pull the kill switch** (recommended CRO and Head of Credit, one person; resume maker-checker).
+1. **Rollout per scheme:** SHADOW → DECLINE_ONLY → APPROVE_AND_DECLINE, each mode change a newly signed pack version.
+   Week 1 ships SHADOW and DECLINE_ONLY; APPROVE_AND_DECLINE is refused by the validator until H.4–H.6 exist.
+2. **Signers for activation:** the policy approver + the model-risk signer, neither the author, both persons (the
+   RATING_PD_MAP pattern). No third (CRO) signature.
+3. **Bureau-only approvals:** not allowed as shipped. `requires.spreadConfirmed` is mandatory; a bureau-only cap is
+   a pack field whose seeded value is absent (= no bureau-only path). Revisit when a scheme needs it.
+4. **QA sample rate and appeal window:** 10 % of automated approvals sampled; appeal window 15 days. Both pack
+   fields; these are the seeded values.
+5. **Kill switch:** a CRO or Head of Credit, one person, takes effect at once; resuming is maker-checker.
+
+## Fast build (2026-12-21): parallel lanes, one branch each
+
+Each lane is a separate cloud session on its own branch from `claude/amazing-mayer-kaCZy`, merged by the
+integrating session at the end of the week after a full regression.
+
+| Week | Lane | Scope | Branch |
+|---|---|---|---|
+| 1 | a | Theme K reason codes + config dimensions, H.1 eligibility, H.2 policy pack, H.3 automated path (SHADOW, DECLINE_ONLY) | `claude/bdb-w1-a-autodecision` |
+| 1 | b | Theme J notifications wired to the lifecycle and SLAs | `claude/bdb-w1-b-notifications` |
+| 1 | c | Theme L API platform + observability, Theme N branding | `claude/bdb-w1-c-api-branding` |
+| 1 | d | Redo of the 2026-12-13 review items SEC-05/06/07, ENG-03..09 (work lost with a container) | `claude/bdb-w1-d-review-fixes` |
+| 2 | — | H.4 override / appeal, H.5 monitoring + kill switch, H.6 preview, H.8 reporting, U Bahrain pack, M reporting, R security | — |
+| 3 | — | I channels + H.7, thin slices of O Arabic / RTL, T Islamic finance, P individuals, S AWS | — |
+
+**Migration blocks per lane** (CLAUDE.md numbering rule, applied to both the SQLite line and its PostgreSQL twin):
+take the service's current highest version and replace its LAST component with the lane's block — lane a
+`110`–`119`, lane b `120`–`129`, lane c `130`–`139`, lane d `140`–`149` (e.g. decision-service `V99.8.101` →
+lane a `V99.8.110`; config-service `V2.101` → lane b `V2.120`). Never below the floor, never outside the block.
