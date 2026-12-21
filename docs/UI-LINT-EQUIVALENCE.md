@@ -105,7 +105,7 @@ JSX text counted as code, and its tag scanning could stop early or read into nes
 | `no-ai-tint.pass.tsx:8` | fired | silent | `var(--ai)` in JSX text (words on screen), not in a style or class value |
 | `no-canned-payload.pass.ts:4` | fired | silent | `{ note: "ok" \| "no" }` is a type literal, not a payload |
 | `no-badge-err.pass.tsx:6` | fired | silent | `kind={s === "err" ? "bad" : "ok"}`: `"err"` is a comparison operand, never the kind (the rule now reads the kind's possible values the way `button-kinds` and `no-ai-tint` always did) |
-| `header-actions.pass.tsx:4` | fired | silent | `kind={c ? "ghost" : "subtle"}` can never be the default kind; the old regex counted every non-literal kind as primary. A kind with no literal at all (`kind={k}`) still counts as primary (`header-actions.fire.tsx`) |
+| `header-actions.pass.tsx:4` | fired | silent | `kind={c ? "ghost" : "subtle"}` can never be the default kind; the old regex counted every non-literal kind as primary. Any branch that is not a string literal (`kind={k}`, `kind={c ? "ghost" : undefined}`) still counts as primary (`header-actions.fire.tsx`) |
 | `no-raw-json.pass.tsx:15` | fired | silent | `<pre><code className={cls}>{text}</code></pre>`: the old scan read the nested element's attribute `{cls}` as a `<pre>` child |
 | `govflow-lane.fire.tsx:7` | silent | fires | `<GovFlow ai={<Chip lane="det" />} …>`: the old text test found the nested element's `lane` and passed a GovFlow that states none |
 | `no-badge-err.fire.tsx:8` | silent | fires | `<Badge onClick={() => open()} kind="err">`: the old `[^>]*` stopped at the `>` of `=>` |
@@ -115,12 +115,32 @@ JSX text counted as code, and its tag scanning could stop early or read into nes
 
 Smaller widenings of the same kind, kept deliberately: `className={'x'}` (single-quoted braced string) is read like
 `className="x"`; `.catch(() => ({} as T))` and a backtick empty string count as swallowed reads; a prefilled-amount
-field is found whatever the order of `name` and `initial` and with a shorthand `initial`, while a key that merely ends
-in `name` (`fileName: "amount"`) is no longer taken for the field's `name`; `confirm(` is exempt in a file that binds
-`confirm` in any way (a parameter or an import included); `nba-no-write` reads the acting identity only as a call
+field is found whatever the order of `name` and `initial`, with a shorthand `initial` and with `initial` nested at
+any depth inside the field object, while a key that merely ends
+in `name` (`fileName: "amount"`) is no longer taken for the field's `name`; a bare `confirm(` is exempt only where `confirm` is
+bound in a scope enclosing the call (see "Review fixes" below); `nba-no-write` reads the acting identity only as a call
 argument (the old pattern also fired inside an array such as a hook's `[a, ctx.actor, b]` dependency list) and
 follows a renamed destructuring (`const { actor: me } = useApp()` → `me`); `ACTORS` and `dangerouslySetInnerHTML` are
 identifiers, not words in a string. An allow comment is read only from a real comment, never from a string or JSX text.
+
+## Review fixes (after 758ed20)
+
+An independent review of the first port found four constructs the old linter caught and the port missed. None occurs in
+the tree (the totals above are unchanged); each now has a must-fire line in its fixture, and the old linter fires on
+every one of them too:
+
+| Rule | Construct | First port | Now |
+|---|---|---|---|
+| `no-native-dialog` | `const confirmIt = (confirm: boolean) => confirm;` elsewhere in the file, then a bare `confirm("really?")` (`no-native-dialog.fire.tsx:11`) | silent: ANY binding named `confirm` in the file exempted every bare call | fires: only a binding in a scope enclosing the call exempts — a parameter or the name of an enclosing function, a const / let / var / function / class declared directly in an enclosing block, a for / catch head, or a module-scope import |
+| `no-filter-in-ref` | ``nav("deals", `all:${x}`)``, ``nav("deals", `status:${x}`)``, `nav("deals", "status:" + x)` (`no-filter-in-ref.fire.ts:6-8`) | silent: the second argument had to be a whole string literal | fires: the START is tested, as the old pattern did — a string, a template's head, or the leftmost string of a `+` chain (parentheses / `as` unwrapped, so `("all") as string` also fires, which the old pattern did not see) |
+| `header-actions` | Buttons with `kind={c ? "ghost" : undefined}`, `kind={c ? "subtle" : null}`, `kind={c ? "ghost" : k}` (`header-actions.fire.tsx:7`) | silent: an expression with any non-primary literal counted as non-primary | fires: a `kind={…}` is non-primary only when every branch is a non-empty string literal; any other branch counts as the default kind |
+| `no-canned-payload` | `{ name: "amount", label: "Amount", opts: { initial: 5 } }` (`no-canned-payload.fire.ts:9`) | silent: only a direct `initial` property was read | fires: `initial` anywhere inside the field object |
+
+**`import { confirm }` exempts.** An imported `confirm` is the binding a bare `confirm(` then calls (the app's own
+dialog helper, not `window.confirm`), so it is in scope at module level and the call is not reported. The old pattern
+did not exempt an import (it knew only `const|let|var confirm` and `confirm` destructured from a `use…` result); no file
+in the tree imports a `confirm`, so this changes no finding. A `const confirm` in a sibling block does not exempt a call
+outside that block (selftest).
 
 ## Verification
 

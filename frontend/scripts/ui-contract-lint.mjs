@@ -227,6 +227,20 @@ function stringsIn(expr) {
   visit(expr);
   return out;
 }
+/**
+ * Every value an expression can RESOLVE to when each branch is a string literal (`c ? "ghost" : "subtle"` →
+ * ["ghost", "subtle"]), else null (a branch that is undefined, null, an identifier, a call, `a || "x"`, …).
+ */
+function resultLiterals(expr) {
+  const e = unwrap(expr);
+  if (!e) return null;
+  if (isStringLike(e)) return [e.text];
+  if (e.kind === K.ConditionalExpression) {
+    const a = resultLiterals(e.whenTrue), b = resultLiterals(e.whenFalse);
+    return a && b ? [...a, ...b] : null;
+  }
+  return null;
+}
 const unwrap = (e) => {
   while (e && (e.kind === K.ParenthesizedExpression || e.kind === K.AsExpression || e.kind === K.SatisfiesExpression
     || e.kind === K.TypeAssertionExpression || e.kind === K.NonNullExpression)) e = e.expression;
@@ -574,12 +588,43 @@ export function lintSource(raw, { file, isTsx = file.endsWith(".tsx"), routed = 
   const tag = (el) => el.tagName.getText(sf);
   const elementsNamed = (name) => openings.filter((el) => tag(el) === name);
 
-  // Identifiers a file binds (variable, destructured, parameter, function): a bare confirm( calls a local one.
-  const bound = new Set();
-  for (const n of nodes) {
-    if ((n.kind === K.VariableDeclaration || n.kind === K.Parameter || n.kind === K.BindingElement || n.kind === K.FunctionDeclaration
-      || n.kind === K.ImportSpecifier || n.kind === K.ImportClause) && n.name?.kind === K.Identifier) bound.add(n.name.text);
-  }
+  // A bare confirm( calls a local one when `confirm` is bound in a scope ENCLOSING the call: a parameter or the
+  // name of an enclosing function, a const / let / var / function / class declared directly in an enclosing block
+  // (or a for / catch head), or a module-scope import. A binding elsewhere in the file (another function's
+  // parameter) does not exempt the call.
+  const bindsName = (b, name) => {
+    if (!b) return false;
+    if (b.kind === K.Identifier) return b.text === name;
+    if (b.kind === K.ObjectBindingPattern || b.kind === K.ArrayBindingPattern) return b.elements.some((e) => e.kind === K.BindingElement && bindsName(e.name, name));
+    return false;
+  };
+  const declListBinds = (list, name) => !!list && list.kind === K.VariableDeclarationList && list.declarations.some((d) => bindsName(d.name, name));
+  const statementBinds = (st, name) => {
+    if (st.kind === K.VariableStatement) return declListBinds(st.declarationList, name);
+    if ((st.kind === K.FunctionDeclaration || st.kind === K.ClassDeclaration) && st.name) return st.name.text === name;
+    if (st.kind === K.ImportDeclaration) {
+      const ic = st.importClause;
+      if (!ic) return false;
+      if (ic.name?.text === name) return true;
+      const nb = ic.namedBindings;
+      if (nb?.kind === K.NamespaceImport) return nb.name.text === name;
+      return !!nb && nb.elements.some((e) => e.name.text === name);
+    }
+    return false;
+  };
+  const inScope = (node, name) => {
+    for (let p = node.parent; p; p = p.parent) {
+      if (ts.isFunctionLike(p)) {
+        if (p.parameters?.some((prm) => bindsName(prm.name, name))) return true;
+        if ((p.kind === K.FunctionExpression || p.kind === K.FunctionDeclaration) && p.name?.text === name) return true;
+      }
+      if ((p.kind === K.Block || p.kind === K.SourceFile || p.kind === K.ModuleBlock || p.kind === K.CaseClause || p.kind === K.DefaultClause)
+        && p.statements.some((st) => statementBinds(st, name))) return true;
+      if ((p.kind === K.ForStatement || p.kind === K.ForOfStatement || p.kind === K.ForInStatement) && declListBinds(p.initializer, name)) return true;
+      if (p.kind === K.CatchClause && p.variableDeclaration && bindsName(p.variableDeclaration.name, name)) return true;
+    }
+    return false;
+  };
 
   // ---- native dialogs: window.prompt / confirm / alert (…), and a bare prompt( / alert( / confirm( call.
   for (const c of calls) {
@@ -587,7 +632,7 @@ export function lintSource(raw, { file, isTsx = file.endsWith(".tsx"), routed = 
     if (e.kind === K.PropertyAccessExpression && e.expression.kind === K.Identifier && e.expression.text === "window"
       && ["prompt", "confirm", "alert"].includes(e.name.text)) add(start(e), "no-native-dialog", e.name.text);
     else if (e.kind === K.Identifier && (e.text === "prompt" || e.text === "alert")) add(start(e), "no-native-dialog", e.text);
-    else if (e.kind === K.Identifier && e.text === "confirm" && !bound.has("confirm")) add(start(e), "no-native-dialog", "confirm");
+    else if (e.kind === K.Identifier && e.text === "confirm" && !inScope(c, "confirm")) add(start(e), "no-native-dialog", "confirm");
   }
 
   if (isTsx) {
@@ -788,14 +833,16 @@ export function lintSource(raw, { file, isTsx = file.endsWith(".tsx"), routed = 
     for (const h of headers) {
       const actions = attrValue(h, "actions", sf);
       if (!actions || actions.kind !== "expr") continue;
-      // A primary is a Button / GateButton with no kind, kind="", or a kind={…} that can resolve to "" or to no
-      // literal at all (an unknown kind counts as primary, the conservative reading).
+      // A primary is a Button / GateButton with no kind, kind="", or a kind={…} that can resolve to "" or to
+      // anything but a string literal (an unknown branch — undefined, null, an identifier, a call — counts as
+      // primary, the conservative reading). Only an expression every branch of which is a non-empty kind
+      // string is not primary.
       let primaries = 0;
       const v = (n) => {
         if (isOpening(n) && (tag(n) === "Button" || tag(n) === "GateButton")) {
           const k = attrValue(n, "kind", sf);
           if (!k || k.kind === "bool" || (k.kind === "str" && k.value === "")) primaries++;
-          else if (k.kind === "expr") { const s = stringsIn(k.node); if (!s.length || s.includes("")) primaries++; }
+          else if (k.kind === "expr") { const s = resultLiterals(k.node); if (!s || s.includes("")) primaries++; }
         }
         ts.forEachChild(n, v);
       };
@@ -915,7 +962,14 @@ export function lintSource(raw, { file, isTsx = file.endsWith(".tsx"), routed = 
     if (n.kind === K.ObjectLiteralExpression) {
       const nameProp = n.properties.find((p) => p.kind === K.PropertyAssignment && propName(p)?.toLowerCase() === "name"
         && isStringLike(unwrap(p.initializer)) && /^\w*amount\w*$/i.test(unwrap(p.initializer).text));
-      const initial = n.properties.some((p) => (p.kind === K.PropertyAssignment || p.kind === K.ShorthandPropertyAssignment) && propName(p)?.toLowerCase() === "initial");
+      // `initial` anywhere inside the field object (`{ name: "amount", opts: { initial: 5 } }` too)
+      let initial = false;
+      const vi = (x) => {
+        if (initial) return;
+        if ((x.kind === K.PropertyAssignment || x.kind === K.ShorthandPropertyAssignment) && propName(x)?.toLowerCase() === "initial") { initial = true; return; }
+        ts.forEachChild(x, vi);
+      };
+      for (const p of n.properties) vi(p);
       if (nameProp && initial) add(start(nameProp), "no-canned-payload", "prefilled amount in a useConfirm field");
     }
   }
@@ -924,7 +978,17 @@ export function lintSource(raw, { file, isTsx = file.endsWith(".tsx"), routed = 
     const id = e.kind === K.Identifier ? e : e.kind === K.PropertyAccessExpression ? e.name : null;
     if (!id || id.text.toLowerCase() !== "nav" || c.arguments.length < 2) continue;
     const [a0, a1] = c.arguments;
-    if (isStringLike(a0) && /^[\w-]+$/.test(a0.text) && isStringLike(a1) && /^(all|[a-z_]+:)/i.test(a1.text)) add(start(id), "no-filter-in-ref");
+    // Textual over the START of the second argument: a string, a template's head, or the leftmost string of a `+` chain.
+    const lead = (x) => {
+      x = unwrap(x);
+      if (!x) return null;
+      if (isStringLike(x)) return x.text;
+      if (x.kind === K.TemplateExpression) return x.head.text;
+      if (x.kind === K.BinaryExpression && x.operatorToken.kind === K.PlusToken) return lead(x.left);
+      return null;
+    };
+    const s1 = lead(a1);
+    if (isStringLike(a0) && /^[\w-]+$/.test(a0.text) && s1 != null && /^(all|[a-z_]+:)/i.test(s1)) add(start(id), "no-filter-in-ref");
   }
   // The active deal under any name it is read by: ctx.ref / useApp().ref, the conventional ctxRef,
   // a destructured `const { ref } = useApp()` / `{ ref: alias }`, and `<x>.ref` for `const x = useApp()`.

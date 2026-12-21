@@ -6,3 +6,6 @@ export function f() {
   window.prompt("Name?"); // @fire
   confirm("Sure?"); // @fire
 }
+// a parameter named confirm in ANOTHER function does not exempt this call (it is not in scope here)
+export const confirmIt = (confirm: boolean) => confirm;
+export const B = () => <div onClick={() => confirm("Really?")} />; // @fire

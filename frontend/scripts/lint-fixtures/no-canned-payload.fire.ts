@@ -6,3 +6,4 @@ export const c = { lienMarked: true }; // @fire
 export const d = { name: "drawAmount", label: "Amount", initial: "100" }; // @fire
 export const e = `released from UI by ${who}`; // @fire
 export const f = { reason: "done" as const }; // @fire
+export const g = { name: "amount", label: "Amount", opts: { initial: 5 } }; // @fire

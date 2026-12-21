@@ -104,6 +104,15 @@ ok(linesFor("one-page-header", "one-page-header.fire.tsx").lines.length === 0, "
   ok(same(r.violations.map((v) => v.rule), ["no-swallowed-read"]), "a .ts file runs the ts rules only", r.violations.map((v) => v.rule).join(","));
 }
 
+{
+  // no-native-dialog: only a binding in scope at the call exempts a bare confirm(.
+  const dlg = (src) => lintSource(src, { file: "src/x.tsx" }).violations.filter((v) => v.rule === "no-native-dialog").length;
+  ok(dlg('const confirmIt = (confirm: boolean) => confirm;\nexport const A = () => <div onClick={() => confirm("really?")} />;\n') === 1, "no-native-dialog: another function's parameter does not exempt");
+  ok(dlg('import { confirm } from "./dialogs";\nexport const A = () => <div onClick={() => confirm("really?")} />;\n') === 0, "no-native-dialog: a module-scope import { confirm } exempts (it is the binding called)");
+  ok(dlg('export function A() { const { confirm } = useConfirm(); return () => confirm({ title: "x" }); }\n') === 0, "no-native-dialog: confirm destructured from a hook in an enclosing scope exempts");
+  ok(dlg('export function A() { if (x) { const confirm = ask; } return confirm("x"); }\n') === 1, "no-native-dialog: a const in a sibling block does not exempt");
+}
+
 /* ------------------------------------------------------------------ allow-comment mechanics */
 
 const lint = (text, file = "src/pages/Fixture.tsx", extra = {}) => lintSource(text, { file, ...extra }).violations;

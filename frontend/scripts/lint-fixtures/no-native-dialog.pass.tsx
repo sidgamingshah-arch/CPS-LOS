@@ -10,3 +10,7 @@ export function g() {
   const confirm = useConfirm(); // a file that binds confirm calls its own
   return confirm({ title: "Delete the draft?" });
 }
+export const h = (confirm: (m: string) => void) => confirm("a parameter in scope");
+export function k() {
+  for (const confirm of handlers) confirm("a for-of binding in scope");
+}

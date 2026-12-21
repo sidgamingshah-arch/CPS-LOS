@@ -6,3 +6,8 @@ export function go() {
   nav("risklab", "HX-2026-0001");
   const doc = 'nav("deals", "all") is the wrong form';
 }
+export function go2(ref: string) {
+  nav("risklab", `${ref}`);
+  nav("risklab", ref + ":x");
+  nav("risklab", `HX-${n}`);
+}
