@@ -46,6 +46,14 @@ public class HttpClientsController {
                 "built-in " + HelixRestClients.BUILT_IN_CONNECT_MS + " ms connect / "
                         + HelixRestClients.BUILT_IN_READ_MS + " ms read"));
         out.put("nonPositiveValue", "ignored with a WARN naming the property; the next source applies — never 'no timeout'");
+        out.put("units", HelixRestClients.UNITS);
+        out.put("suspiciousValue", "a read timeout under " + HelixRestClients.SUSPICIOUS_READ_MS
+                + " ms or a connect timeout under " + HelixRestClients.SUSPICIOUS_CONNECT_MS
+                + " ms is applied with a WARN (likely a units mistake)");
+        out.put("readTimeoutBounds", Map.of(
+                "URL_CONNECTION", "an idle bound on every socket read, headers and body",
+                "JDK", "a total deadline for the whole exchange, body included (Spring's timeout handler)",
+                "JDK_HTTP_CLIENT", "the whole exchange when sent through HelixRestClients.send"));
         out.put("clients", HelixRestClients.registry());
         return out;
     }

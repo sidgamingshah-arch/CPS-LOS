@@ -134,6 +134,14 @@ def legacy(chain, kind, raw_src):
     return None, None
 
 
+def unit_of(prop):
+    if prop.endswith("-ms") or prop.endswith("Ms"):
+        return "milliseconds"
+    if prop.endswith("-seconds") or prop.endswith("Seconds"):
+        return "seconds"
+    return "as the property declares"
+
+
 def describe(name, chain, raw_src, rel, transport_hint=None):
     transport = "JDK"
     if re.search(r"\.\s*urlConnection\s*\(", chain):
@@ -152,14 +160,16 @@ def describe(name, chain, raw_src, rel, transport_hint=None):
     why = " ".join(literal(a) or "" for a in call_args(chain, "why")).strip()
     per_request = " ".join(literal(a) or "" for a in call_args(chain, "readPerRequest")).strip()
     resolved = {}
+    label = " ".join(literal(a) or "" for a in call_args(chain, "legacyLabel")).strip()
     for kind, built_in in (("connect", BUILT_IN_CONNECT_MS), ("read", BUILT_IN_READ_MS)):
         prop, ms = legacy(chain, kind.capitalize(), raw_src)
         if prop and ms and ms > 0:
-            resolved[kind] = (ms, f"`{prop}` (default)")
+            unit = unit_of(prop)
+            resolved[kind] = (ms, f"{label} (default) [{unit}]" if label else f"`{prop}` (default) [{unit}]")
         elif code[kind] and code[kind] > 0:
-            resolved[kind] = (code[kind], "client default")
+            resolved[kind] = (code[kind], "client default [code]")
         else:
-            resolved[kind] = (built_in, "service default")
+            resolved[kind] = (built_in, "service default [`helix.http.*`: Duration, bare number = ms]")
     if per_request:
         resolved["read"] = (None, "per request: " + per_request)
     return {
@@ -321,10 +331,35 @@ def render():
     w("property and the value applied instead (decision recorded here: fall back + WARN, rather than refuse to boot,")
     w("so a mistyped override cannot take a service down, and the table shows what was applied).")
     w("")
-    w("Transports are kept as they were: `JDK` (`java.net.http`, Spring's own default for a plain `RestClient`;")
-    w("version, redirect, proxy and TLS settings kept per client), `URL_CONNECTION` (`HttpURLConnection`, where the")
-    w("client used it), and `JDK_HTTP_CLIENT` (a bare JDK client; connect on the client, the read bound set on each")
-    w("request — for the egress paths that never follow a redirect).")
+    w("**Units.** `helix.http.*` and `helix.http.clients.<name>.*` are Durations; a bare number is **milliseconds**.")
+    w("An older property keeps its own unit, named by its suffix (`-ms` milliseconds, `-seconds` seconds). Every value")
+    w("below and in the live table is stated in milliseconds, each source with its unit in brackets. A resolved read")
+    w("timeout under 1000 ms or connect timeout under 100 ms is applied but WARNed as a likely units mistake.")
+    w("")
+    w("## What the read timeout bounds, per transport")
+    w("")
+    w("| Transport | Read timeout bounds | Used for |")
+    w("|---|---|---|")
+    w("| `URL_CONNECTION` (`HttpURLConnection`) | an **idle** bound on every socket read, headers and body: a peer "
+      "that sends its headers and then stalls times out (measured: 4.05 s at a 2 s read timeout, the stalled read "
+      "then the close); a large body that keeps arriving is never cut off | every client that moves a document's bytes or a large body "
+      "(S3, Graph co-edit, OCR, FinExtract, AI CAM, privacy peers, the export feeds) and the clients that used it "
+      "before |")
+    w("| `JDK` (`JdkClientHttpRequestFactory`) | the JDK request timeout covers the response **headers only**; "
+      "Spring 6.1+ adds its own deadline that closes the body stream, so the read timeout is a **total** deadline "
+      "for the exchange, body included (measured: 2.01 s at 2 s with a stalled body). A large transfer would be cut "
+      "off however steadily it arrives, hence URL_CONNECTION for large bodies | small JSON service-to-service "
+      "reads; the model client |")
+    w("| `JDK_HTTP_CLIENT` (a bare `java.net.http.HttpClient`) | `HttpRequest.timeout` covers the headers only; "
+      "`HelixRestClients.send` bounds the whole exchange, body included, by it (measured: 2.02 s at 2 s) | the "
+      "egress paths that never follow a redirect |")
+    w("")
+    w("`python3 scripts/e2e_http_timeouts.py` (after a build; free ports only) proves each row against a stub that")
+    w("sends its headers and then stalls, and proves the gateway's global and per-route bounds.")
+    w("")
+    w("A client moved from `JDK` to `URL_CONNECTION` keeps the JDK client's behaviour with `noRedirects()` (Spring's")
+    w("factory would follow a redirect on GET) and `noProxy()` (the JDK client used no proxy). Every other transport")
+    w("setting (HTTP/1.1 pins, never-follow-redirect egress, proxy selector, TLS context) is kept per client.")
     w("")
     w("A name shared by several classes (e.g. `risk.config`) is one override key for all of them.")
     w("")
@@ -358,6 +393,11 @@ def render():
     w(f"{resp.group(2)}) for every route; a route known to be long carries `metadata: response-timeout` (ms). A long")
     w("service path gets its own `<service>-long` route ahead of the service's catch-all route, with the same URI and")
     w("filters. Before ENG-03 no proxied call was bounded.")
+    w("")
+    w("**Rule: a gateway route's response timeout must be at least the called service's worst-case chain** — the sum")
+    w("of the bounded calls (model calls, module calls, service-to-service reads) one request can make in sequence. A")
+    w("new endpoint that calls a model or a module more than once per request, or fans out over a book, goes on its")
+    w("service's `-long` route.")
     w("")
     w("| Route | Paths | Connect | Response | Why |")
     w("|---|---|---|---|---|")

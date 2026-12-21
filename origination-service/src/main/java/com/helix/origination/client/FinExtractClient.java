@@ -16,7 +16,6 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
-import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.Map;
 
@@ -48,10 +47,10 @@ public class FinExtractClient {
                             ObjectMapper json) {
         // Explicit timeouts: an upload is read and integrity-checked synchronously by the module, so
         // the read timeout is generous; the connect timeout is short so a stopped module fails fast.
-        // HTTP/1.1, not the JDK default: the JDK client offers an h2c upgrade on a plain
-        // http POST, which the module's server (uvicorn) answers "Invalid HTTP request".
+        // ENG-03: HttpURLConnection (HTTP/1.1 only: never the h2c upgrade the module's uvicorn refuses), so the read timeout bounds the statement bytes as well; no
+        // redirect and no proxy, as on the JDK client it replaces.
         this.http = HelixRestClients.named("origination.finextract")
-                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .urlConnection().noRedirects().noProxy()
                 .defaults(Duration.ofSeconds(3), Duration.ofSeconds(60))
                 .why("FinExtract reads, integrity-checks and extracts the uploaded statement synchronously")
                 .build(baseUrl);
