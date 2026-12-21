@@ -62,7 +62,12 @@ Three connected additions to the credit-decision lane, all behaviour-preserving
      pack in the live config.db (a governed pack can no longer carry it) is LIFTED at routing to the ladder's
      authority — the rule text says so, routingBasis.scopedDoaLevel and the APPROVAL_ROUTED detail record scoped vs
      ladder, the exposure-norms preview reports the same — and the figures of record are byte-identical. (c) is
-     SKIPPED, and said so, when the live databases are not reachable from the harness.
+     SKIPPED, and said so, when the live databases are not reachable from the harness. (a') The draft check is the
+     router's rule, not stricter: a level's amount band bounds its reach — an RM_HEAD level with max_amount in the
+     CREDIT_OFFICER band but max_amount_band at the RM_HEAD ceiling carries no finding (with or without the band in
+     the matrix currency), while the same level with no band, a band in another currency, or a band reaching into the
+     CREDIT_OFFICER band is refused; (d) that band-bounded level is authored and dual-signed, a tagged deal inside the
+     band matches it and is not lifted, and a tagged deal above the band routes on the ladder with no scopedDoaLevel.
   0l. A route holds no database connection across its upstream reads (DecisionService.initiate is reads
      outside any transaction, then one short re-check + write): on a route made slow by 120 planted live
      siblings (one origination envelope read each), a probe reading decision-service in a tight loop never
@@ -1187,6 +1192,46 @@ def run_scoped_level_cannot_lower_section():
           " CREDIT_OFFICER band) carries no such finding", st == 200 and not any("scoped" in str(p) for p in probs),
           f"{st} {probs}")
 
+    # ---- (a') the level's AMOUNT BAND bounds its reach: the draft check is the router's rule, not stricter ----
+    # A level with max_amount co_max but max_amount_band rm_max can only match deals of at most rm_max, where the
+    # ladder gives RM_HEAD — DoaRouter.resolve would never lift it, so the validator must not refuse it either. A band
+    # reaching into the CREDIT_OFFICER band, or a band in a currency the routed (matrix-currency) amount is not in, is
+    # still refused (the latter conservatively: routing converts nothing, so the band does not bound the reach).
+    band_grade = next((lv.get("min_grade") for lv in levels if lv.get("authority") == "RM_HEAD"), "BBB")
+    band_scheme = f"DOABAND{SCOPED_RUN}"
+    band_level = {"max_amount": co_max, "min_grade": band_grade, "authority": "RM_HEAD", "schemes": [band_scheme],
+                  "max_amount_band": rm_max}
+    matrix_ccy = str(governed(original_payload).get("currency") or governed(original_payload).get("matrix_currency"))
+
+    def scoped_findings(level):
+        p = governed(original_payload)
+        p["levels"] = [dict(level)] + list(p["levels"])
+        s, d = call("POST", "/config/api/rulepacks/doa-matrix/validate", p, actor="pack.author.alice")
+        found = (d or {}).get("problems", []) if isinstance(d, dict) else []
+        return s, [x for x in found if "scoped" in str(x)]
+
+    st, f_noband = scoped_findings({k: v for k, v in band_level.items() if k != "max_amount_band"})
+    check("0n (a') non-vacuity: the same RM_HEAD level WITHOUT its band is refused (the ladder gives CREDIT_OFFICER"
+          " at its max_amount)", st == 200 and any("may only raise" in str(x) and "its max_amount" in str(x)
+                                                    for x in f_noband), f"{st} {f_noband}")
+    st, f_band = scoped_findings(band_level)
+    check("0n (a') a scoped RM_HEAD level whose max_amount_band (rm_max) keeps it inside the ladder's RM_HEAD band"
+          " carries no scoped finding — every deal it can match routes to RM_HEAD on the ladder too",
+          st == 200 and f_band == [], f"{st} {f_band}")
+    st, f_band_ccy = scoped_findings(dict(band_level, amountCurrency=matrix_ccy))
+    check(f"0n (a') ...and the same with the band stated in the matrix currency ({matrix_ccy})",
+          st == 200 and f_band_ccy == [], f"{st} {f_band_ccy}")
+    other_ccy = "USD" if matrix_ccy != "USD" else "EUR"
+    st, f_band_fx = scoped_findings(dict(band_level, amountCurrency=other_ccy))
+    check(f"0n (a') a band in another currency ({other_ccy}) does not bound the reach (routing converts nothing):"
+          " refused on its max_amount", st == 200 and any("may only raise" in str(x) for x in f_band_fx),
+          f"{st} {f_band_fx}")
+    st, f_band_wide = scoped_findings(dict(band_level, max_amount_band=officer_amount))
+    check("0n (a') a band reaching into the ladder's CREDIT_OFFICER band is refused, naming the band's upper bound as"
+          " the largest amount the level can match",
+          st == 200 and any("may only raise" in str(x) and "largest amount it can match" in str(x)
+                            for x in f_band_wide), f"{st} {f_band_wide}")
+
     # ---- (b) the raising level, authored and signed: the tagged deal is raised, an untagged one is unchanged ----
     author_doa(raised, "the transient pack with a raising scheme-scoped level")
     st, spk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
@@ -1284,6 +1329,47 @@ def run_scoped_level_cannot_lower_section():
         finally:
             if saved is not None:
                 _restore_active_doa(tid, saved)
+
+    # ---- (d) the band-bounded RM_HEAD level (a') is authored and signed, and routing never lifts it ----
+    banded = governed(original_payload)
+    banded["levels"] = [dict(band_level)] + list(banded["levels"])
+    author_doa(banded, "the transient pack with a band-bounded scheme-scoped RM_HEAD level")
+    st, bpk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    bpk = must(st, bpk, "the transient DOA_MATRIX with the band-bounded scoped level")
+    check("0n (d) the band-bounded scoped level was drafted, dual-signed and is ACTIVE (a legitimate pack the"
+          " pre-fix check refused)", (bpk.get("payload", {}).get("levels") or [{}])[0] == band_level,
+          str((bpk.get("payload", {}).get("levels") or [{}])[0]))
+    bladder = ladder_only(bpk["payload"])
+    in_amt = rm_max / 2.0
+    in_ref, _ = rated_deal("SCBI", in_amt, priced=True, scheme=band_scheme)
+    in_before = figures_of_record(in_ref)
+    ind = must(*call("POST", f"/decision/api/decisions/{in_ref}/route", actor="credit.ops"),
+               "route the tagged deal inside the band")
+    in_exp = expected_routing(bladder, in_amt, ind.get("finalGrade"), bool(ind.get("deviations")))
+    isl = (ind.get("routingBasis") or {}).get("scopedDoaLevel")
+    if grade_index(ind.get("finalGrade")) <= grade_index(band_grade):
+        check("0n (d) a tagged deal INSIDE the band matches the scoped level and is NOT lifted: the scoped authority is"
+              " the ladder's, the rule text names the scoped level and no lift, routingBasis says lifted false",
+              ind["requiredAuthority"] == in_exp[0] and "[scoped level" in str(ind.get("ruleApplied"))
+              and "lifted" not in str(ind.get("ruleApplied")) and isinstance(isl, dict) and isl.get("lifted") is False
+              and isl.get("scopedAuthority") == isl.get("ladderAuthority") == in_exp[0],
+              str({"requiredAuthority": ind.get("requiredAuthority"), "rule": ind.get("ruleApplied"), "sl": isl}))
+    else:
+        check("0n (d) a tagged deal graded below the level's min_grade does not match it: it routes on the ladder with"
+              " no scopedDoaLevel", ind["requiredAuthority"] == in_exp[0] and isl is None,
+              str({"requiredAuthority": ind.get("requiredAuthority"), "grade": ind.get("finalGrade"), "sl": isl}))
+    check_figures_unchanged("0n (d) inside the band", in_before, figures_of_record(in_ref))
+    out_ref, _ = rated_deal("SCBO", officer_amount, priced=True, scheme=band_scheme)
+    out_before = figures_of_record(out_ref)
+    outd = must(*call("POST", f"/decision/api/decisions/{out_ref}/route", actor="credit.ops"),
+                "route the tagged deal above the band")
+    out_exp = expected_routing(bladder, officer_amount, outd.get("finalGrade"), bool(outd.get("deviations")))
+    check("0n (d) BOTH DIRECTIONS: a tagged deal ABOVE the band (officer_amount) never matches the RM_HEAD level — it"
+          " routes on the ladder (same authority and rule text) with no scopedDoaLevel, so the band, not max_amount,"
+          " is the level's reach", outd["requiredAuthority"] == out_exp[0] and outd.get("ruleApplied") == out_exp[1]
+          and "scopedDoaLevel" not in (outd.get("routingBasis") or {}),
+          str({k: outd.get(k) for k in ("requiredAuthority", "ruleApplied")}))
+    check_figures_unchanged("0n (d) above the band", out_before, figures_of_record(out_ref))
 
     # The plain governed pack again, so every later section routes on the seeded ladder.
     author_doa(governed(original_payload), "the governed seeded pack after 0n")

@@ -187,7 +187,7 @@ public class DocGenService {
 
         // Theme K: an optional first-match `variants` list picks the clause set by deal facts
         // (DealSelector keys). A template with no variants — every shipped one — is untouched.
-        Map<String, Object> variant = selectVariant(template.payload(), env);
+        Map<String, Object> variant = selectVariant(templateKey, template.payload(), env);
         Map<String, Object> clauseSource = variant != null ? variant : template.payload();
         List<String> clauseKeys = (List<String>) clauseSource.getOrDefault("clauses",
                 template.payload().getOrDefault("clauses",
@@ -625,12 +625,19 @@ public class DocGenService {
      * First-match variant of a DOC_TEMPLATE_MASTER payload ({@code variants: [{id, when, clauses,
      * format?}]}), matched on the deal's jurisdiction, segment, facility types and total. A variant
      * whose {@code when} the facts cannot satisfy is skipped; none matching = the base template.
-     * The envelope states no scheme and no sector, so those facts are null here; config's
-     * {@code DecisioningMasterValidator} refuses (400) a variant {@code when} naming either, so a governed
-     * template never carries a variant this method could not choose.
+     *
+     * <p>The envelope states no scheme and no sector, so those facts are null here. config's
+     * {@code DecisioningMasterValidator} refuses (400) a variant {@code when} naming either at submit and
+     * approval, but an ACTIVE record approved before that check is not re-judged there — so the generator
+     * holds on its own: when the first-match walk REACHES such a variant before any variant matched, the
+     * choice is undetermined (that variant might have been the deal's), and generating the base template
+     * — or a later variant — would be a silent wrong pick. That is a 409
+     * {@code TEMPLATE_VARIANT_UNEVALUABLE} naming the template, the variant and the key, before anything is
+     * written. A variant listed AFTER the one that matched cannot change a first-match choice, so it does
+     * not stop generation.</p>
      */
     @SuppressWarnings("unchecked")
-    static Map<String, Object> selectVariant(Map<String, Object> payload, DealEnvelopeDto env) {
+    static Map<String, Object> selectVariant(String templateKey, Map<String, Object> payload, DealEnvelopeDto env) {
         if (payload == null || !(payload.get("variants") instanceof List<?> list) || list.isEmpty()) return null;
         List<String> types = new ArrayList<>();
         if (env != null && env.facilities() != null) {
@@ -643,11 +650,40 @@ public class DocGenService {
             if (!(o instanceof Map<?, ?> m)) continue;
             Object when = m.get("when");
             Map<String, Object> sel = when instanceof Map<?, ?> w ? (Map<String, Object>) w : Map.of();
+            List<String> unevaluable = unevaluableKeys(sel);
+            if (!unevaluable.isEmpty()) {
+                throw ApiException.conflict("TEMPLATE_VARIANT_UNEVALUABLE: DOC_TEMPLATE_MASTER " + templateKey
+                        + " variant '" + m.get("id") + "' selects on " + com.helix.common.web.HumanText.list(unevaluable)
+                        + ", which the document generator cannot evaluate (origination's deal envelope states no"
+                        + " scheme and no sector), and no earlier variant matched this deal — so which clause set"
+                        + " applies is undetermined and nothing was generated. Re-author the template through master"
+                        + " maker-checker without that key (selecting on jurisdiction, segment, facility types or an"
+                        + " amount band), or order a variant this deal matches before it");
+            }
             if (facts != null && com.helix.common.policy.DealSelector.matches(sel, facts)) {
                 return (Map<String, Object>) m;
             }
         }
         return null;
+    }
+
+    /**
+     * The {@code DealSelector} dimensions the generator's facts never state — scheme and sector, every
+     * accepted spelling (config's {@code DecisioningMasterValidator} refuses the same set at authoring).
+     */
+    static final List<String> UNEVALUABLE_SELECTOR_KEYS = List.copyOf(new java.util.LinkedHashSet<>(
+            java.util.stream.Stream.concat(
+                    com.helix.common.policy.DealSelector.spellings("schemes").stream(),
+                    com.helix.common.policy.DealSelector.spellings("sectors").stream()).toList()));
+
+    /** The keys of {@code when} the generator cannot evaluate, in the order the selector declares them. */
+    static List<String> unevaluableKeys(Map<String, Object> when) {
+        List<String> out = new ArrayList<>();
+        if (when == null) return out;
+        for (Object k : when.keySet()) {
+            if (UNEVALUABLE_SELECTOR_KEYS.contains(String.valueOf(k))) out.add(String.valueOf(k));
+        }
+        return out;
     }
 
     private MasterRecordDto findTemplate(String key) {

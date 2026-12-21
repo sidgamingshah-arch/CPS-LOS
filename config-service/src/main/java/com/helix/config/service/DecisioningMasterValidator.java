@@ -85,9 +85,14 @@ public class DecisioningMasterValidator {
      * The {@code DealSelector} keys a DOC_TEMPLATE_MASTER variant may NOT name: decision-service's
      * {@code DocGenService.selectVariant} matches a variant on the deal envelope's jurisdiction, segment, facility types,
      * total proposed amount and currency — the envelope carries no scheme and no sector, so a variant naming either
-     * could never match and the base template would be generated silently.
+     * could never match. Every accepted spelling of both dimensions, read from {@code DealSelector} (decision-service's
+     * {@code DocGenService.UNEVALUABLE_SELECTOR_KEYS} reads the same), so a new spelling cannot slip past one side. An
+     * ACTIVE record approved before this check is not re-judged here: the generator refuses (409
+     * {@code TEMPLATE_VARIANT_UNEVALUABLE}) when its first-match walk reaches such a variant.
      */
-    static final java.util.Set<String> GENERATOR_UNEVALUABLE_KEYS = java.util.Set.of("schemes", "scheme", "sectors", "sector");
+    static final java.util.Set<String> GENERATOR_UNEVALUABLE_KEYS = java.util.Set.copyOf(java.util.stream.Stream.concat(
+            com.helix.common.policy.DealSelector.spellings("schemes").stream(),
+            com.helix.common.policy.DealSelector.spellings("sectors").stream()).toList());
 
     /** The selector keys the document generator evaluates, sorted (so the refusal reads the same on every run). */
     static List<String> generatorKeys() {

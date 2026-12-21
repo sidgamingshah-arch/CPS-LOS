@@ -75,6 +75,28 @@ public final class DealSelector {
         return out;
     }
 
+    /**
+     * The accepted spellings of one list dimension ({@code jurisdictions}, {@code segments}, {@code facilityTypes},
+     * {@code schemes}, {@code sectors}), or an empty list for any other name — so a caller that must refuse a whole
+     * dimension names every spelling of it from here, never from a second copy.
+     */
+    public static List<String> spellings(String canonical) {
+        return LIST_KEYS.getOrDefault(canonical, List.of());
+    }
+
+    /**
+     * The selector's inclusive upper bound on the deal amount ({@code maxAmount} / {@code max_amount_band}, read
+     * exactly as {@link #matches} reads it), or null when it declares none.
+     */
+    public static Double maxAmountBound(Map<String, Object> selector) {
+        return selector == null ? null : number(selector, MAX_KEYS);
+    }
+
+    /** The currency the selector's amount bounds are stated in ({@code amountCurrency}), or null when unstated. */
+    public static String amountBoundCurrency(Map<String, Object> selector) {
+        return selector == null ? null : text(selector, CCY_KEYS);
+    }
+
     /** True when the map carries at least one selector key (absent everywhere = the legacy behaviour). */
     public static boolean declaresAny(Map<String, Object> selector) {
         if (selector == null) return false;

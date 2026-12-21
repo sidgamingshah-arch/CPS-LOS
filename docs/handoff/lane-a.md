@@ -9,7 +9,7 @@ Branch `claude/bdb-w1-a-autodecision` (base `main` @ 497f5c0). No pull request o
 | **K — reason codes** | helix-common `policy/ReasonCodes`; config `DecisioningMasterValidator`, `DecisioningSeeder` | `DECLINE_REASON` (8 seeded), `RETURN_REASON` (4), `AMENDMENT_REASON` (5) masters, maker-checker, validated (a DECLINE code needs `customerText`). Optional `reasonCode` on decide (DECLINE only, else 400 `REASON_CODE_NOT_APPLICABLE`; unknown 400; stored as `reason_codes`), on workflow send-back (RETURN list) and on facility amendments (AMENDMENT list). Absent = unchanged. |
 | **K — DOA scoped levels** | helix-common `policy/DealSelector`; decision `DoaRouter`; config `DoaMatrixValidator` | A DOA_MATRIX level may carry `segments` / `facilityTypes` / `schemes` / `sectors` / `jurisdictions` / `min_amount_band` / `max_amount_band` / `amountCurrency`; first matching level wins. Scoped levels are exempt from the ladder rules; a scoped top tier is refused. Used by credit routing, the exposure-norm preview, the norm lift and amendment routing (an amendment reads the deal's facts only when the matrix declares a scoped level). A matrix without scoped levels routes byte-identically. |
 | **K — workflow `when`** | workflow `StageWhen`, `WorkflowEngine.materialise`; config `ConfigService.stageWhenProblems` | A WORKFLOW_DEFINITION stage may carry a closed `when` selector; non-matching stages are excluded and named on `WORKFLOW_MATERIALISED`. APPROVAL is never excluded; unreadable facts keep every stage. Caller-supplied `facts` are accepted only from a SERVICE principal (origination sends them as `system.origination-service` on behalf of the RM). A malformed / unknown-key `when` is 400 at draft, 409 at sign-off. |
-| **K — template variants** | decision `DocGenService.selectVariant`; config `DecisioningMasterValidator.variantProblems` | DOC_TEMPLATE_MASTER `variants: [{id, when, clauses, format?}]`, first match; source `template:<key>#<id>`. Variant shape validated at master submit. |
+| **K — template variants** | decision `DocGenService.selectVariant`; config `DecisioningMasterValidator.variantProblems` | DOC_TEMPLATE_MASTER `variants: [{id, when, clauses, format?}]`, first match; source `template:<key>#<id>`. Variant shape validated at master submit; a `when` on scheme / sector is 400 there, and 409 `TEMPLATE_VARIANT_UNEVALUABLE` at generate when an older ACTIVE record carries one. |
 | **K — field policy** | helix-common `FieldPolicyService`; `frontend/src/field-policy.ts`; origination `OriginationController.enforceChildForm` | GT / GTE / LT / LTE (strict decimals, same pattern both sides) and cross-form facts: FACILITY / COLLATERAL forms see `ORIGINATION_APPLICATION.*` facts. |
 | **H.1 eligibility** | helix-common `eligibility/EligibilityPolicySchema`, `EligibilityEvaluator`; origination `EligibilityService`, `EligibilityController`, V106.110 | ELIGIBILITY_POLICY master (HARD / SOFT rules over a closed fact vocabulary; a HARD rule names a DECLINE_REASON). Append-only `eligibility_assessments` with fingerprint. Routing refuses a blocking verdict (409 `ELIGIBILITY_NOT_MET`) only when a policy applies; `routingBasis.eligibility` records it. SOFT override: reason ≥ 10, person, `eligibility-override` (CREDIT_OFFICER / CREDIT_HEAD / RM_HEAD), never the RM of record (403), only on exceptions (409), fingerprint current (409 `ELIGIBILITY_STALE`). Seeded `SME_STANDARD` per jurisdiction ships **inactive**. |
 | **H.2 AUTO_DECISION_POLICY** | helix-common `autodecision/AutoDecisionPolicyValidator`; config `ConfigService` draft / sign-off; `RulePackSeeder` | Dual-signed pack. Validator: modes OFF / SHADOW / DECLINE_ONLY only (APPROVE_AND_DECLINE refused), closed fact vocabulary, advisory prefixes (rag, macro, aicam, autoscoring, bureau, llm, …) refused by name, `spreadConfirmed` mandatory evidence, no bureau-only cap, qaSampleRate / appealWindowDays defaults 0.10 / 15. 400 at draft, 409 at sign-off. Seeded `rbi_auto_decision_sme_illustrative` (INR, cap 5M) and `cbuae_auto_decision_sme_illustrative` (AED, 2M), ILLUSTRATIVE, mode **OFF**. |
@@ -116,6 +116,40 @@ Independent review (code-reviewer subagent, given the diff only). Fixed: scoped 
   `py_compile` on the four suites, `ui-contract-lint --strict` on `EligibilityCard.tsx`, and an offline Java check of
   `DoaRouter.resolve` / `DoaMatrixValidator` / `variantProblems` against the compiled classes (scratchpad, not
   committed).
+
+### Review round 4 (verified by compiling and static checks only)
+
+- **A scoped level's amount band bounds its reach.** The round-3 check tested a scoped level only at its own
+  `max_amount`, so it was stricter than the router: a CREDIT_OFFICER level with `max_amount` 100M and
+  `max_amount_band` 5M was refused even though every deal it can match is at most 5M, where the ladder agrees and
+  `DoaRouter.resolve` never lifts it. `DoaMatrixValidator.reachOf` now takes the largest amount the level can match:
+  its `max_amount`, or the band's upper bound when that is lower and binds on the routed amount. The band binds when it
+  states no currency (it is then in the matrix currency) or the matrix's declared currency. A band in any other
+  currency is not counted, because routing converts nothing (conservative: the level is judged at `max_amount`). The
+  band keys are read through helix-common `DealSelector.maxAmountBound` / `amountBoundCurrency`, the same reader
+  `matches` uses. The refusal names the bound it tested ("the largest amount it can match, X (its amount band's upper
+  bound …)") and adds the remedy "or bound the level to the amounts where the ladder agrees".
+- **An ACTIVE template approved before the variant check is refused at generate.** The round-3 validator closes new
+  drafts only. `DocGenService.selectVariant` now holds on its own: when the first-match walk reaches a variant whose
+  `when` names `schemes` / `scheme` / `sectors` / `sector` before any variant matched, the choice is undetermined. Both
+  generate paths (`/api/docs/.../generate` and the versioned `/api/doc-versions/.../generate`) then return 409
+  `TEMPLATE_VARIANT_UNEVALUABLE`, naming the template, the variant and the key, before anything is written. A variant
+  listed after the one that matched cannot change a first-match choice, so it does not block. Both sides take the
+  banned spellings from `DealSelector.spellings("schemes" | "sectors")`.
+- helix-common changed (`DealSelector`), so deploy with `mvn -DskipTests clean package`.
+- New assertions, **not run** (the shared stack is busy with a full regression): `e2e_decisioning` §0n (a') covers
+  the validator dry runs. A band-bounded RM_HEAD level has no finding, with or without the band in the matrix
+  currency. The same level with no band, a band in another currency, or a band reaching into the CREDIT_OFFICER band
+  is refused. §0n (d) authors and dual-signs that pack. A tagged deal inside the band matches the level and is not
+  lifted, and a tagged deal above the band routes on the ladder with no `scopedDoaLevel`. Figures are unchanged in
+  both. `e2e_docgen_versioning` §9c plants a `schemes` and a `sector` variant on a governed record's ACTIVE row in the
+  live config.db. Both generate paths must return 409 and write no document. A matching variant listed first must
+  generate with source `template:<key>#MATCH`. 9c is skipped without the live DB. Ran:
+  `mvn -o -Dmaven.compiler.release=21 -pl config-service,decision-service -am compile`, `check_migration_parity.py`
+  (no migrations) and `py_compile` on both suites. Also ran an offline Java check of `DoaMatrixValidator.problems`
+  (band / band in the matrix currency / band in USD / band reaching CREDIT_OFFICER / no band) and of
+  `DocGenService.selectVariant` (refused / earlier match chosen / no match) against the compiled classes. These checks
+  live in the scratchpad and are not committed.
 
 ### Not run, and why
 - `scripts/e2e_postgres_profile.py` (with the new section 4i, parallel routes of one scheme deal across two decision instances, expecting one AUTO_DECLINE row and one AUTOMATED decision) was **written but not run**. It boots a private PostgreSQL cluster and takes about 20 minutes; it did not fit this lane's time box. Run it before merging.

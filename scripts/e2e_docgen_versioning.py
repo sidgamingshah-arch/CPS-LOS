@@ -35,7 +35,12 @@ notification transport all existed separately:
   3b. TEMPLATE VARIANT SELECTORS (Theme K). A DOC_TEMPLATE_MASTER variant `when` naming schemes / sectors — facts
      the generator's deal envelope does not state, so the variant could never be chosen — is refused 400 at submit,
      naming the keys the generator evaluates, and nothing is recorded; a variant on segments / facility types is
-     accepted.
+     accepted. And an ACTIVE template approved before that check (PLANTED in the live config.db, since a governed
+     record can no longer carry it) is refused at GENERATE: when the first-match walk reaches a variant on schemes /
+     sector before any variant matched, both generate paths are 409 TEMPLATE_VARIANT_UNEVALUABLE naming the template,
+     the variant and the key, and no document is written — never the base template in silence. Both directions: a
+     variant this deal matches, listed before the unevaluable one, is chosen (first match decides) and generated.
+     SKIPPED, and said so, when the live config.db is not reachable from the harness.
 
   4. THE INVARIANT. Generating documents moves NO authoritative figure — the rating, pricing,
      capital, facility amounts, limit tree and booked exposure are byte-identical before and after
@@ -46,6 +51,8 @@ clause-surgery / confirm-lock surface is untouched, and the notification transpo
 unchanged.
 """
 import json
+import os
+import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -818,6 +825,103 @@ check("BOTH DIRECTIONS: a variant on keys the generator evaluates (segments, fac
       f"{st} {str(ok_variant)[:300]}")
 if isinstance(ok_variant, dict) and ok_variant.get("id"):
     call("POST", f"/config/api/masters/records/{ok_variant['id']}/reject?comment=e2e%20probe", actor="master.checker")
+
+# ==================================================================== 9c. an ACTIVE template from before the check
+print("== docver 9c. A variant the generator cannot evaluate on an ACTIVE template is refused at generate, never"
+      " skipped in silence ==")
+# config's validator refuses a scheme / sector variant at submit and approval, but an ACTIVE record approved before
+# that check is not re-judged there. DocGenService.selectVariant holds on its own: reaching such a variant before any
+# variant matched makes the choice undetermined, so generation is a 409 TEMPLATE_VARIANT_UNEVALUABLE and nothing is
+# written. The state is PLANTED on a governed record's ACTIVE row in the live config.db (the API cannot author it).
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CONFIG_DB = os.path.join(os.environ.get("HELIX_DATA_DIR") or os.path.join(ROOT, "data"), "config.db")
+PLANT_KEY = f"E2E_R9G_VARPLANT_{ref.replace('-', '_')}"
+if not os.path.exists(CONFIG_DB):
+    print(f"  SKIP  9c needs the live config.db at {CONFIG_DB} to plant an ACTIVE template carrying a scheme variant;"
+          " the generate-time refusal is NOT asserted on this run")
+else:
+    seg = env0.get("segment") or "MID_CORPORATE"
+    st, gov = call("POST", "/config/api/masters/DOC_TEMPLATE_MASTER", {
+        "recordKey": PLANT_KEY,
+        "payload": {"format": "DOCX", "clauses": ["definitions", "facility"],
+                    "variants": [{"id": "GOV", "when": {"segments": [f"NO_SUCH_SEGMENT_{PLANT_KEY}"]},
+                                  "clauses": ["definitions"]}]}}, actor="master.maker")
+    gov = must(st, gov, "submit the governed template the 9c plant is made on")
+    gova = must(*call("POST", f"/config/api/masters/records/{gov['id']}/approve", actor="master.checker"),
+                "approve the governed template the 9c plant is made on")
+    check("9c non-vacuity: the governed template (an evaluable variant this deal does not match) is ACTIVE",
+          gova.get("status") == "ACTIVE", str(gova.get("status")))
+
+    def plant_variants(variants):
+        """Rewrite the ACTIVE row's `variants`; returns the previous payload text (None when not planted)."""
+        conn = sqlite3.connect(f"file:{CONFIG_DB}?mode=rw", uri=True, timeout=30)
+        try:
+            row = conn.execute("SELECT payload FROM master_records WHERE id = ? AND status = 'ACTIVE'"
+                               " AND master_type = 'DOC_TEMPLATE_MASTER'", (gova["id"],)).fetchone()
+            if row is None:
+                return None
+            p = json.loads(row[0])
+            p["variants"] = variants
+            n = conn.execute("UPDATE master_records SET payload = ? WHERE id = ?",
+                             (json.dumps(p), gova["id"])).rowcount
+            conn.commit()
+            return row[0] if n == 1 else None
+        finally:
+            conn.close()
+
+    def restore_payload(text):
+        conn = sqlite3.connect(f"file:{CONFIG_DB}?mode=rw", uri=True, timeout=30)
+        try:
+            conn.execute("UPDATE master_records SET payload = ? WHERE id = ?", (text, gova["id"]))
+            conn.commit()
+        finally:
+            conn.close()
+
+    for bad_key in ("schemes", "sector"):
+        saved = plant_variants([{"id": "SCH", "when": {bad_key: ["ANY"]}, "clauses": ["definitions"]}])
+        try:
+            st, served = call("GET", f"/config/api/masters/DOC_TEMPLATE_MASTER/{PLANT_KEY}")
+            sv = ((served or {}).get("payload") or {}).get("variants") if isinstance(served, dict) else None
+            check(f"9c non-vacuity: config serves the planted ACTIVE template with a `{bad_key}` variant (the shape"
+                  " 9b showed a submit cannot carry)", saved is not None and st == 200
+                  and isinstance(sv, list) and sv and bad_key in (sv[0].get("when") or {}), f"{st} {sv}")
+            st, before_docs = call("GET", f"/decision/api/docs/applications/{ref}")
+            st, refused = call("POST", f"/decision/api/docs/applications/{ref}/generate",
+                               {"templateKey": PLANT_KEY}, actor="cad.officer")
+            text = str(refused)
+            check(f"9c generate over the planted `{bad_key}` variant is 409 TEMPLATE_VARIANT_UNEVALUABLE naming the"
+                  " template, the variant and the key — not the base template in silence",
+                  st == 409 and "TEMPLATE_VARIANT_UNEVALUABLE" in text and PLANT_KEY in text and "'SCH'" in text
+                  and bad_key in text, f"{st} {text[:400]}")
+            st, vrefused = call("POST", f"/decision/api/doc-versions/applications/{ref}/generate",
+                                {"templateKey": PLANT_KEY}, actor="cad.officer")
+            check(f"9c ...and the versioned (pre-populated) generate path refuses the same (409)",
+                  st == 409 and "TEMPLATE_VARIANT_UNEVALUABLE" in str(vrefused), f"{st} {str(vrefused)[:300]}")
+            st, after_docs = call("GET", f"/decision/api/docs/applications/{ref}")
+            check("9c ...and no document was written by either refusal",
+                  isinstance(before_docs, list) and isinstance(after_docs, list)
+                  and len(after_docs) == len(before_docs)
+                  and not any(d.get("templateKey") == PLANT_KEY for d in after_docs),
+                  f"{len(before_docs or [])} -> {len(after_docs or [])}")
+        finally:
+            if saved is not None:
+                restore_payload(saved)
+
+    # BOTH DIRECTIONS: a variant this deal matches, listed BEFORE the unevaluable one, decides first-match.
+    saved = plant_variants([{"id": "MATCH", "when": {"segments": [seg]}, "clauses": ["definitions"]},
+                            {"id": "SCH", "when": {"schemes": ["ANY"]}, "clauses": ["facility"]}])
+    try:
+        st, gen = call("POST", f"/decision/api/docs/applications/{ref}/generate",
+                       {"templateKey": PLANT_KEY}, actor="cad.officer")
+        clauses = (gen or {}).get("clauses") or {} if isinstance(gen, dict) else {}
+        check("9c BOTH DIRECTIONS: a variant this deal matches, listed before the unevaluable one, is chosen and"
+              " generated (a later variant cannot change a first-match choice)",
+              saved is not None and st == 200 and (gen or {}).get("clauseOrder") == ["definitions"]
+              and (clauses.get("definitions") or {}).get("source") == f"template:{PLANT_KEY}#MATCH",
+              f"{st} {str(gen)[:300]}")
+    finally:
+        if saved is not None:
+            restore_payload(saved)
 
 # ==================================================================== 10. THE INVARIANT
 print("== docver 10. THE INVARIANT — generating documents moves NO authoritative figure ==")
