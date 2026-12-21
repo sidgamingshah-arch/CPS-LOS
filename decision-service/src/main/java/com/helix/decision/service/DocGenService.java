@@ -625,6 +625,9 @@ public class DocGenService {
      * First-match variant of a DOC_TEMPLATE_MASTER payload ({@code variants: [{id, when, clauses,
      * format?}]}), matched on the deal's jurisdiction, segment, facility types and total. A variant
      * whose {@code when} the facts cannot satisfy is skipped; none matching = the base template.
+     * The envelope states no scheme and no sector, so those facts are null here; config's
+     * {@code DecisioningMasterValidator} refuses (400) a variant {@code when} naming either, so a governed
+     * template never carries a variant this method could not choose.
      */
     @SuppressWarnings("unchecked")
     static Map<String, Object> selectVariant(Map<String, Object> payload, DealEnvelopeDto env) {

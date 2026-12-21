@@ -13,9 +13,14 @@ Asserts, through the gateway on the integrated stack:
   * a SOFT override: reason required (400), a service principal 403, the RM of record 403, a role without
     eligibility-override 403, a HARD failure 409; a credit officer's override unblocks the route, which then records
     routingBasis.eligibility; the override is on the trail as a human act;
+  * a counterparty with NO RM of record (planted blank in the live counterparty.db — the API always names one) cannot
+    be overridden: 409 ELIGIBILITY_NO_RM_OF_RECORD saying to assign one first, nothing recorded; with the RM restored
+    the same override is accepted (SKIPPED, and said so, on a private stack or without the live database);
   * nothing here moves a figure of record (rating / pricing / capital byte-identical).
 The suite deactivates its policy before it exits.
 """
+import os
+import sqlite3
 import sys
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
@@ -25,6 +30,26 @@ from _knowledge_harness import call, check, must, msg, SUF  # noqa: E402
 JUR = "IN-RBI"
 SCHEME = f"EL{SUF}"
 KEY = f"LANE_A_EL_{SUF}"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+COUNTERPARTY_DB = os.path.join(os.environ.get("HELIX_DATA_DIR") or os.path.join(ROOT, "data"), "counterparty.db")
+
+
+def plant_rm(cp, rm):
+    """Set the counterparty's rm_id in the live counterparty.db — a state the API cannot produce (create names the
+    creator when no RM is given). Matches id AND reference, so it can never touch another row. Returns (changed,
+    previous value)."""
+    conn = sqlite3.connect(f"file:{COUNTERPARTY_DB}?mode=rw", uri=True, timeout=30)
+    try:
+        row = conn.execute("SELECT rm_id FROM counterparties WHERE id = ? AND reference = ?",
+                           (cp["id"], cp["reference"])).fetchone()
+        if row is None:
+            return False, None
+        n = conn.execute("UPDATE counterparties SET rm_id = ? WHERE id = ? AND reference = ?",
+                         (rm, cp["id"], cp["reference"])).rowcount
+        conn.commit()
+        return n == 1, row[0]
+    finally:
+        conn.close()
 
 
 def policy(active=True, **over):
@@ -159,6 +184,35 @@ def run(_provider):
     after = H.figures_of_record(ref_soft)
     for k in ("rating", "pricing", "capital"):
         check(f"eligibility moved no figure of record ({k})", before[k] == after[k])
+
+    print("== 5b. no RM of record: the override is refused until one is assigned ==")
+    private = "--private" in sys.argv or "--private-none" in sys.argv
+    if private or not os.path.exists(COUNTERPARTY_DB):
+        print("  SKIP  5b plants a blank RM of record in the live counterparty.db, which this harness cannot reach ("
+              + ("a private stack" if private else COUNTERPARTY_DB) + "); the no-RM refusal is NOT asserted on this run")
+    else:
+        cp5 = H.make_cp("ElNoRm", "rm.el", segment="SME")
+        ref_norm = deal(cp5, tenor=60)
+        a_norm = evaluate(ref_norm)
+        check("5b non-vacuity: the deal has a SOFT exception to override", a_norm["outcome"] == "ELIGIBLE_WITH_EXCEPTIONS", a_norm)
+        path5 = f"/origination/api/applications/{ref_norm}/eligibility/{a_norm['id']}/override"
+        changed, prev = plant_rm(cp5, None)
+        try:
+            _, cpv = call("GET", f"/counterparty/api/counterparties/{cp5['id']}")
+            check("5b non-vacuity: the counterparty now names no RM of record (it was rm.el)",
+                  changed and prev == "rm.el" and isinstance(cpv, dict) and not cpv.get("rmId"), (changed, prev, (cpv or {}).get("rmId")))
+            st, b = call("POST", path5, {"reason": "Tenor justified by the asset life"}, actor="credit.officer")
+            check("with no RM of record the override is 409 ELIGIBILITY_NO_RM_OF_RECORD, saying to assign one first",
+                  st == 409 and "ELIGIBILITY_NO_RM_OF_RECORD" in msg(b) and "assign" in msg(b).lower(), (st, msg(b)[:300]))
+            v5 = must(*call("GET", f"/origination/api/applications/{ref_norm}/eligibility/verdict"), "verdict with no RM")
+            check("...and nothing was recorded: still blocking, no override", v5["blocking"] is True and v5.get("overrideId") is None, v5)
+        finally:
+            if changed:
+                plant_rm(cp5, prev or "rm.el")
+        o5 = must(*call("POST", path5, {"reason": "Tenor justified by the asset life"}, actor="credit.officer"),
+                  "override with the RM of record restored")
+        check("BOTH DIRECTIONS: with the RM of record restored, the same override is accepted (the refusal was the"
+              " missing RM, not the actor)", o5.get("stage") == "OVERRIDE" and o5.get("overrideOfId") == a_norm["id"], o5)
 
     print("== 6. INCOMPLETE: a HARD rule on an unconfirmed spread's ratio is not evaluated ==")
     put_policy(policy(rules=policy()["rules"] + [{"id": "DSCR", "label": "DSCR at least 1.1x", "severity": "HARD",

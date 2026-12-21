@@ -82,6 +82,41 @@ Independent review (code-reviewer subagent, given the diff only). Fixed: scoped 
   regression, so only `mvn -o -Dmaven.compiler.release=21 -pl decision-service -am compile`,
   `check_migration_parity.py` (no migrations) and `py_compile` were run.
 
+### Review round 3 (verified by compiling and static checks only)
+
+- **A scheme tag cannot lower the approver.** A deal's scheme is a tag the RM types at origination (only its pattern is
+  checked), and it selects a scheme-scoped DOA_MATRIX level. `DoaRouter.resolve` (which `route` now delegates to) checks
+  every matched SCOPED level against the unscoped ladder for the same amount, grade and deviations. If the ladder's
+  authority outranks the scoped routing's, the routing is lifted to it through `liftTo`, taking the ladder level's
+  committee flag, quorum and label. The committee-class invariant still applies afterwards. Same rank: a committee-class
+  authority outranks an individual one, so a scoped CRO cannot replace the ladder's CREDIT_COMMITTEE. The rule text says
+  "lifted to X". `routingBasis.scopedDoaLevel` (scope, scoped vs ladder authority and rule, `lifted`), the APPROVAL_ROUTED
+  detail, the exposure-norms preview and the amendment trail record it. They do so only when a scoped level matched, so
+  a ladder route is byte-identical. `DoaMatrixValidator` refuses (400 at draft, 409 at sign-off, and reported by
+  `/doa-matrix/status`) a scoped level whose authority is below the ladder's at its own `max_amount` and `min_grade`, the
+  worst case it can match, and, with deviation escalation, below the ladder's escalated authority there. Open question 1
+  is closed by the "only raises" rule. A governed `SCHEME` master is still a separate owner decision.
+- **Template variants name only what the generator evaluates.** `DocGenService.selectVariant` matches on the deal
+  envelope (jurisdiction, segment, facility types, total, currency), which states no scheme and no sector. So
+  `DecisioningMasterValidator` refuses (400 at submit and approval) a DOC_TEMPLATE_MASTER variant `when` that names
+  `schemes` / `scheme` / `sectors` / `sector`, and the refusal lists the keys it can evaluate. `e2e_config_dimensions` §7's
+  never-matching variant now uses `segments`.
+- **No RM of record, no eligibility override** (open question 3, closed conservatively). `EligibilityService.override`
+  refuses 409 `ELIGIBILITY_NO_RM_OF_RECORD` when the counterparty's `rmId` is blank: there is nobody to exclude, so
+  assign an RM first. An unreadable counterparty, or an answer with no body, is 502. The Eligibility card's gate shows
+  the same reason before the click.
+- New assertions, **not run** (the shared stack was busy with a full regression): `e2e_decisioning` §0n covers (a) the
+  draft 400 and the dry run, (b) a raising scoped level routes to its authority with `lifted false` while an untagged
+  deal stays byte-identical, and (c) a lower scoped level PLANTED on a transient active pack is lifted, with the rule
+  text, basis, trail, preview, status view and figures unchanged (skipped without the live DBs). `e2e_docgen_versioning`
+  §9b covers the scheme / sector variant 400s with nothing recorded, and a segments variant is accepted.
+  `e2e_eligibility` §5b plants a blank `rm_id` and checks the 409, that nothing was recorded, and that the override is
+  accepted once the RM is restored (skipped on a private stack). Ran: `mvn -o -Dmaven.compiler.release=21 -pl
+  decision-service,config-service,origination-service -am compile`, `check_migration_parity.py` (no migrations),
+  `py_compile` on the four suites, `ui-contract-lint --strict` on `EligibilityCard.tsx`, and an offline Java check of
+  `DoaRouter.resolve` / `DoaMatrixValidator` / `variantProblems` against the compiled classes (scratchpad, not
+  committed).
+
 ### Not run, and why
 - `scripts/e2e_postgres_profile.py` (with the new section 4i, parallel routes of one scheme deal across two decision instances, expecting one AUTO_DECLINE row and one AUTOMATED decision) was **written but not run**. It boots a private PostgreSQL cluster and takes about 20 minutes; it did not fit this lane's time box. Run it before merging.
 - The full `scripts/run_regression.py` was not run; the nearest suites listed above were.
@@ -89,9 +124,9 @@ Independent review (code-reviewer subagent, given the diff only). Fixed: scoped 
 
 ## 5. Open questions (answer-changing)
 
-1. **Scheme is an RM-typed tag.** It scopes DOA levels, workflow stages, eligibility and the automated lane, and is only pattern-checked. A scheme-scoped DOA level with a LOWER authority than the ladder would let the creator choose a lower approver. Proposal: a governed `SCHEME` master (maker-checker) that the create endpoint validates against, and/or a rule that a scoped DOA level may only RAISE the authority. Needs an owner decision.
+1. **Scheme is an RM-typed tag.** It scopes DOA levels, workflow stages, eligibility and the automated lane, and is only pattern-checked. The DOA half is closed: a scoped level may only RAISE the authority (validator + router, review round 3). Still open: a governed `SCHEME` master (maker-checker) that the create endpoint validates against, for the other dimensions it scopes.
 2. **Committee decline reason codes.** Today refused with 400 on a committee vote. Should each member's code be stored on the engine round, or the closer's on finalisation?
-3. **A deal with no RM of record** skips the "not the RM" override check (nobody to exclude). Acceptable, or refuse the override until an RM is assigned?
+3. ~~A deal with no RM of record skips the "not the RM" override check.~~ Closed (review round 3): the override is refused 409 `ELIGIBILITY_NO_RM_OF_RECORD` until an RM is assigned.
 4. **Eligibility before the automated lane.** The automated lane runs before the eligibility block, so a DECLINE_ONLY pack may decline an ineligible deal (with its own reason codes) rather than the route returning 409. Confirm the order.
 5. Routing now depends on origination's `/eligibility/verdict` on every route (502 on an outage, fail closed). Confirm that availability posture.
 

@@ -204,7 +204,9 @@ public class FacilityAmendmentService {
             amendFacts = com.helix.common.policy.DealSelector.Facts.of(in.jurisdiction(), in.segment(), types,
                     in.scheme(), in.sector(), routedExposure, mc.currency());
         }
-        DoaRouter.Routing base = doaRouter.route(routedExposure, grade, false, doaPack, amendFacts);
+        // A scoped level may only RAISE the authority (DoaRouter.resolve): lifted to the unscoped ladder's when lower.
+        DoaRouter.Resolution resolution = doaRouter.resolve(routedExposure, grade, false, doaPack, amendFacts);
+        DoaRouter.Routing base = resolution.routing();
         // THE EXPOSURE NORMS (B4) on the POST-amendment facilities, as the credit decision's routing evaluates them:
         // an INCREASE is evaluated by limit-service (strict — unreachable 502, refused 409, nothing proposed) and a
         // breach lifts the required authority to the one the norm names. A decrease or a tenor change adds no
@@ -267,6 +269,7 @@ public class FacilityAmendmentService {
         detail.put("exposureNormsEvaluated", normsRecord != null);
         detail.put("exposureNormsBreached", normsBreached);
         if (normsRecord != null) detail.put("exposureNormEscalation", normsRecord.get("escalation"));
+        if (resolution.scopedLevel() != null) detail.put("scopedDoaLevel", resolution.scopedLevel());
         audit.human(actor, "FACILITY_AMENDMENT_PROPOSED", "FacilityAmendment", String.valueOf(saved.getId()),
                 "%s on %s: amount %.2f -> %s, tenor %d -> %s; routed to %s on %.2f %s (post-amendment deal total)%s"
                         .formatted(

@@ -278,8 +278,14 @@ public class DecisionService {
             el.put("fingerprint", eligibility.get("fingerprint"));
             exposure.basis().put("eligibility", el);
         }
-        DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
+        DoaRouter.Resolution resolution = router.resolve(exposure.amount(), risk.rating().finalGrade(),
                 !deviations.isEmpty(), doaPack, dealFacts);
+        DoaRouter.Routing routed = resolution.routing();
+        // Theme K: a scoped level that matched, and whether it was lifted to the unscoped ladder's authority (a scoped
+        // level may only raise it). Recorded only when a scoped level matched, so a ladder route's basis is unchanged.
+        if (resolution.scopedLevel() != null) {
+            exposure.basis().put("scopedDoaLevel", resolution.scopedLevel());
+        }
         // A breached norm lifts the authority to the one the norm names (no breach: `routed` itself, unchanged).
         ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack, dealFacts);
         exposure.basis().put("exposureNorms", norms.section());
@@ -418,6 +424,9 @@ public class DecisionService {
         routedDetail.put("doaPackVersion", doaPack.version());
         routedDetail.put("exposureNormsBreached", norms.breached());
         routedDetail.put("exposureNormEscalation", escalation);
+        // Only when a scoped DOA level matched (Theme K), so a ladder route's trail detail is unchanged.
+        Object scopedLevel = exposure.basis().get("scopedDoaLevel");
+        if (scopedLevel != null) routedDetail.put("scopedDoaLevel", scopedLevel);
         audit.engine("APPROVAL_ROUTED", "Application", reference,
                 "Routed to %s%s (%s) on %s %.2f %s%s%s".formatted(routing.requiredAuthority(),
                         routing.committeeLabel() == null ? "" : " · " + routing.committeeLabel(),
@@ -596,8 +605,10 @@ public class DecisionService {
         }
         // The preview resolves the tier on the same deal facts the route uses (scoped DOA levels, Theme K).
         com.helix.common.policy.DealSelector.Facts previewFacts = dealFacts(inputs, exposure);
-        DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
+        DoaRouter.Resolution resolution = router.resolve(exposure.amount(), risk.rating().finalGrade(),
                 !deviationsOf(risk).isEmpty(), doaPack, previewFacts);
+        DoaRouter.Routing routed = resolution.routing();
+        if (resolution.scopedLevel() != null) out.put("scopedDoaLevel", resolution.scopedLevel());
         ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, section, doaPack, previewFacts);
         DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
         out.put("exposureNorms", norms.section());

@@ -11,8 +11,9 @@ import java.util.Map;
 /**
  * The payload gate for the decisioning masters of Theme K / H (BDB lane a): the reason-code lists
  * ({@code DECLINE_REASON}, {@code RETURN_REASON}, {@code AMENDMENT_REASON}), {@code ELIGIBILITY_POLICY} and
- * {@code AUTO_DECISION_SUSPENSION}. Refused 400, naming the record, at maker submit and again at approval. A no-op for
- * every other master type.
+ * {@code AUTO_DECISION_SUSPENSION}, and a DOC_TEMPLATE_MASTER's {@code variants} (a closed selector naming only the
+ * keys the document generator evaluates). Refused 400, naming the record, at maker submit and again at approval. A
+ * no-op for every other master type.
  */
 @Component
 public class DecisioningMasterValidator {
@@ -42,8 +43,10 @@ public class DecisioningMasterValidator {
 
     /**
      * Theme K: a DOC_TEMPLATE_MASTER's optional first-match {@code variants} — each an object with a non-blank
-     * {@code id}, a well-formed CLOSED {@code when} selector (absent = a catch-all) and a {@code clauses} list. A
-     * template with no {@code variants} (every shipped one) is not inspected.
+     * {@code id}, a well-formed CLOSED {@code when} selector (absent = a catch-all) naming only keys the generator can
+     * evaluate (never {@code schemes} / {@code sectors}: the deal envelope it reads states neither, so such a variant
+     * would never match) and a {@code clauses} list. A template with no {@code variants} (every shipped one) is not
+     * inspected.
      */
     static List<String> variantProblems(Map<String, Object> payload) {
         List<String> out = new java.util.ArrayList<>();
@@ -63,9 +66,36 @@ public class DecisioningMasterValidator {
             if (!(id instanceof String s) || s.isBlank()) out.add(path + ".id must be a non-blank string");
             else if (!ids.add(s)) out.add(path + ".id '" + s + "' is used twice");
             out.addAll(com.helix.common.policy.DealSelector.closedProblems(v.get("when"), path + ".when"));
+            if (v.get("when") instanceof Map<?, ?> when) {
+                for (Object k : when.keySet()) {
+                    if (GENERATOR_UNEVALUABLE_KEYS.contains(String.valueOf(k))) {
+                        out.add(path + ".when." + k + " cannot be evaluated by the document generator: the deal facts"
+                                + " it reads (origination's deal envelope) state no scheme and no sector, so this"
+                                + " variant would never be chosen; name only keys the generator evaluates ("
+                                + HumanText.list(generatorKeys()) + ")");
+                    }
+                }
+            }
             if (!(v.get("clauses") instanceof List<?>)) out.add(path + ".clauses must be a list");
         }
         return out;
+    }
+
+    /**
+     * The {@code DealSelector} keys a DOC_TEMPLATE_MASTER variant may NOT name: decision-service's
+     * {@code DocGenService.selectVariant} matches a variant on the deal envelope's jurisdiction, segment, facility types,
+     * total proposed amount and currency — the envelope carries no scheme and no sector, so a variant naming either
+     * could never match and the base template would be generated silently.
+     */
+    static final java.util.Set<String> GENERATOR_UNEVALUABLE_KEYS = java.util.Set.of("schemes", "scheme", "sectors", "sector");
+
+    /** The selector keys the document generator evaluates, sorted (so the refusal reads the same on every run). */
+    static List<String> generatorKeys() {
+        java.util.TreeSet<String> out = new java.util.TreeSet<>();
+        for (String k : com.helix.common.policy.DealSelector.keys()) {
+            if (!GENERATOR_UNEVALUABLE_KEYS.contains(k)) out.add(k);
+        }
+        return List.copyOf(out);
     }
 
     /** The usable DECLINE_REASON codes, read in-process (the list a policy's reasonCode must name). */

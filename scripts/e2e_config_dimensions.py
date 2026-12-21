@@ -12,7 +12,8 @@ BDB Theme K — governed reason codes and the configuration dimensions, through 
     malformed selector are refused (the validator's dry run);
   * WORKFLOW_DEFINITION: a stage `when` keeps the stage for a matching deal and drops it (with the reason) otherwise;
     the APPROVAL stage is never dropped; a pack with no `when` materialises exactly as before;
-  * DOC_TEMPLATE_MASTER: the first matching `variants` entry picks the clause set; no match = the base template;
+  * DOC_TEMPLATE_MASTER: the first matching `variants` entry picks the clause set; no match = the base template (a
+    variant `when` naming schemes / sectors, which the generator cannot evaluate, is refused 400 — e2e_docgen_versioning);
   * FIELD_POLICY: GT / GTE / LT / LTE and a cross-form fact (ORIGINATION_APPLICATION.requestedAmount) on FACILITY.
 """
 import sys
@@ -174,7 +175,7 @@ def run(_provider):
     check("each clause names the variant it came from", src and all(s == f"template:{tkey}#ANY_TL" for s in src), src)
     plain_key = f"K_PLAIN_{SUF}"
     must(*master("DOC_TEMPLATE_MASTER", plain_key, {"format": "DOCX", "clauses": ["definitions", "facility"],
-                                                   "variants": [{"id": "NEVER", "when": {"schemes": ["NEVER"]}, "clauses": ["interest"]}]}), "plain template")
+                                                   "variants": [{"id": "NEVER", "when": {"segments": ["NEVER"]}, "clauses": ["interest"]}]}), "plain template")
     g2 = must(*call("POST", f"/decision/api/docs/applications/{ref2}/generate", {"templateKey": plain_key, "variables": {}}, actor="cad.officer"), "generate plain")
     check("no matching variant = the base template, unchanged source label", g2.get("clauseOrder") == ["definitions", "facility"]
           and all((c or {}).get("source") == f"template:{plain_key}" for c in (g2.get("clauses") or {}).values()), g2.get("clauseOrder"))

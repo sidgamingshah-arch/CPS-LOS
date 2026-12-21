@@ -45,7 +45,12 @@ import java.util.Set;
  *       ISO 4217 code that limit-service's FX table can quote, because decision-service converts every
  *       facility into it before comparing (an unquotable one would refuse every deal at routing);</li>
  *   <li>with {@code deviation_escalates_one_level}, every escalation target of a tier is itself a tier,
- *       so the escalated authority's committee/quorum is declared rather than defaulted.</li>
+ *       so the escalated authority's committee/quorum is declared rather than defaulted;</li>
+ *   <li><b>a scoped level only raises</b> (Theme K) — a level carrying {@code DealSelector} keys (scheme, segment,
+ *       sector, facility type, amount band) is refused when the unscoped ladder's authority for its own
+ *       {@code max_amount} at its own {@code min_grade} outranks it (and, with deviation escalation, when the ladder's
+ *       escalated authority outranks its escalated one): a deal's scheme is an RM-typed tag, so a lower scoped
+ *       authority would let a deal's creator choose a lower approver. Routing lifts such a level at runtime too.</li>
  * </ul>
  *
  * <p>The vocabulary below MIRRORS decision-service's {@code Authorities} (as
@@ -240,6 +245,7 @@ public class DoaMatrixValidator {
 
         boolean escalates = Boolean.TRUE.equals(p.get("deviation_escalates_one_level"))
                 || "true".equalsIgnoreCase(String.valueOf(p.get("deviation_escalates_one_level")));
+        out.addAll(scopedBelowLadderProblems(levels, escalates));
         if (escalates) {
             for (String a : declaredAuthorities) {
                 int at = ESCALATION_LADDER.indexOf(a);
@@ -284,6 +290,88 @@ public class DoaMatrixValidator {
             out.add(label + ": a committee must declare an integer quorum >= " + MIN_COMMITTEE_QUORUM);
         }
         return out;
+    }
+
+    /**
+     * A SCOPED level may only RAISE the authority (Theme K). A deal's scheme is a tag the RM types at origination, so a
+     * scheme- (or segment-, sector-) scoped level whose authority sat below the unscoped ladder's would let the creator
+     * of a deal choose a lower approver. The worst case a scoped level can match is its own {@code max_amount} at its
+     * own {@code min_grade} (every deal it matches is no larger and no worse, and the ladder's authority only rises
+     * with amount and with a worse grade), so the level is refused when the ladder's authority there outranks its own
+     * — and, with {@code deviation_escalates_one_level}, when the ladder's escalated authority outranks its escalated
+     * one. Same rank: a committee-class authority outranks an individual one (CRO and CREDIT_COMMITTEE share a rank).
+     * decision-service's {@code DoaRouter.resolve} applies the same rule at routing time (it lifts a lower scoped
+     * level to the ladder's authority), which holds for a pack that was activated before this check existed.
+     */
+    private static List<String> scopedBelowLadderProblems(List<?> levels, boolean escalates) {
+        List<String> out = new ArrayList<>();
+        List<Map<?, ?>> ladder = new ArrayList<>();
+        for (Object o : levels) {
+            if (o instanceof Map<?, ?> m && !declaresSelector(m)) ladder.add(m);
+        }
+        for (int i = 0; i < levels.size(); i++) {
+            if (!(levels.get(i) instanceof Map<?, ?> level) || !declaresSelector(level)) continue;
+            String authority = upper(level.get("authority"));
+            String grade = upper(level.get("min_grade"));
+            Double max = numberOrNull(level.get("max_amount"));
+            if (authority == null || !AUTHORITY_RANK.containsKey(authority) || grade == null || !GRADES.contains(grade)
+                    || max == null || max.isNaN() || max <= 0) {
+                continue;   // already reported by scopedLevelProblems
+            }
+            String ladderAuthority = ladderAuthorityAt(ladder, max, grade);
+            if (ladderAuthority == null) continue;   // the ladder is not total: reported on its own
+            String label = "tier " + (i + 1) + " (scoped, " + authority + ")";
+            if (outranks(ladderAuthority, authority)) {
+                out.add(label + ": authority " + authority + " is below the unscoped ladder's " + ladderAuthority
+                        + " for its max_amount " + fmt(max) + " at grade " + grade + " — a scoped level may only"
+                        + " raise the authority (routing would lift it to " + ladderAuthority + "), or a scheme,"
+                        + " segment or sector tag would choose a lower approver; declare " + ladderAuthority
+                        + " or a stronger authority");
+            } else if (escalates && outranks(escalate(ladderAuthority), escalate(authority))) {
+                out.add(label + ": with deviation_escalates_one_level, a deviation escalates it to " + escalate(authority)
+                        + " but the unscoped ladder's tier for its max_amount " + fmt(max) + " at grade " + grade
+                        + " to " + escalate(ladderAuthority) + " — a scoped level may only raise the authority"
+                        + " (routing would lift it), so declare an authority that escalates at least as high");
+            }
+        }
+        return out;
+    }
+
+    /** The unscoped ladder's authority for {@code amount} at {@code grade} (first match), or null when none matches. */
+    private static String ladderAuthorityAt(List<Map<?, ?>> ladder, double amount, String grade) {
+        int g = GRADES.indexOf(grade);
+        for (Map<?, ?> l : ladder) {
+            Double lmax = numberOrNull(l.get("max_amount"));
+            String lgrade = upper(l.get("min_grade"));
+            if (lmax == null || lmax.isNaN() || lgrade == null || !GRADES.contains(lgrade)) continue;
+            if (amount <= lmax && g <= GRADES.indexOf(lgrade)) {
+                String a = upper(l.get("authority"));
+                return a != null && AUTHORITY_RANK.containsKey(a) ? a : null;
+            }
+        }
+        return null;
+    }
+
+    /** decision-service {@code DoaRouter.outranks}: a higher rank, or the same rank and committee-class over not. */
+    static boolean outranks(String a, String b) {
+        int ra = AUTHORITY_RANK.getOrDefault(a, -1);
+        int rb = AUTHORITY_RANK.getOrDefault(b, -1);
+        return ra > rb || (ra == rb && COMMITTEE_CLASS.contains(a) && !COMMITTEE_CLASS.contains(b));
+    }
+
+    /** decision-service {@code Authorities.escalateOneLevel}. */
+    private static String escalate(String authority) {
+        int at = ESCALATION_LADDER.indexOf(authority);
+        return at < 0 ? authority : ESCALATION_LADDER.get(Math.min(at + 1, ESCALATION_LADDER.size() - 1));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean declaresSelector(Map<?, ?> level) {
+        return com.helix.common.policy.DealSelector.declaresAny((Map<String, Object>) level);
+    }
+
+    private static String upper(Object o) {
+        return o == null ? null : String.valueOf(o).trim().toUpperCase(Locale.ROOT);
     }
 
     private static boolean declaredAuthoritiesBefore(List<?> levels, int i, String authority) {

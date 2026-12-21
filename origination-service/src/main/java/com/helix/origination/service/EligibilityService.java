@@ -40,7 +40,9 @@ import java.util.Set;
  * CONFIRMED spread; an unstated fact is NOT_EVALUATED, never 0.
  *
  * <p>Every evaluation is an append-only row. A SOFT exception may be overridden by a named PERSON holding
- * {@code eligibility-override}, who is not the deal's RM of record, with a reason; a HARD failure never.
+ * {@code eligibility-override}, who is not the deal's RM of record, with a reason; a HARD failure never. A
+ * counterparty with no RM of record cannot be overridden (409 {@code ELIGIBILITY_NO_RM_OF_RECORD}: nobody to exclude,
+ * so the maker-checker check cannot be made) until an RM is assigned.
  * An override is carried while the facts and policy version are unchanged (same fingerprint).</p>
  *
  * <p>{@link #verdict} is the read-only check routing uses: it evaluates afresh and persists nothing.
@@ -164,7 +166,15 @@ public class EligibilityService {
         roles.require(who, ProtectedAction.ELIGIBILITY_OVERRIDE);
         LoanApplication app = origination.get(reference);
         String rm = rmOfRecord(app);
-        if (rm != null && rm.equalsIgnoreCase(who)) {
+        // Maker-checker needs someone to exclude: with no RM of record the "never the RM" check could not be made,
+        // so the override is refused until an RM owns the counterparty (an unreadable read is already a 502).
+        if (rm == null) {
+            throw ApiException.conflict("ELIGIBILITY_NO_RM_OF_RECORD: counterparty #" + app.getCounterpartyId()
+                    + " of deal " + reference + " has no RM of record, so the override cannot be checked against the"
+                    + " deal's own RM — assign an RM to the counterparty first (ownership ASSIGN or CLAIM in"
+                    + " counterparty-service), then override. Nothing was recorded");
+        }
+        if (rm.equalsIgnoreCase(who)) {
             throw ApiException.forbiddenAutonomy("'" + who + "' is the RM of record for deal " + reference
                     + "; the eligibility override must be made by someone else (maker-checker)");
         }
@@ -289,13 +299,21 @@ public class EligibilityService {
         return row;
     }
 
-    /** counterparty-service's RM of record; an outage is 502 (the SoD check cannot be skipped). */
+    /**
+     * counterparty-service's RM of record, or null when the counterparty names none (blank); an outage, or an answer
+     * with no body, is 502 (the SoD check cannot be skipped).
+     */
     private String rmOfRecord(LoanApplication app) {
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> cp = counterpartyService.get().uri("/api/counterparties/{id}", app.getCounterpartyId())
                     .retrieve().body(Map.class);
-            Object rm = cp == null ? null : cp.get("rmId");
+            if (cp == null) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "counterparty-service answered counterparty #"
+                        + app.getCounterpartyId() + " with no body — the RM of record cannot be established, so the"
+                        + " override is refused");
+            }
+            Object rm = cp.get("rmId");
             return rm == null || String.valueOf(rm).isBlank() ? null : String.valueOf(rm).strip();
         } catch (RestClientResponseException e) {
             if (e.getStatusCode().value() == 404) {
@@ -304,6 +322,8 @@ public class EligibilityService {
             }
             throw new ApiException(HttpStatus.BAD_GATEWAY, UpstreamErrors.reason("counterparty-service", e)
                     + " — the RM of record cannot be established, so the override is refused");
+        } catch (ApiException e) {
+            throw e;
         } catch (RuntimeException e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, UpstreamErrors.reason("counterparty-service", e)
                     + " — the RM of record cannot be established, so the override is refused");

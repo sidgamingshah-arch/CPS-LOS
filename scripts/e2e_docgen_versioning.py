@@ -32,6 +32,11 @@ notification transport all existed separately:
      stage still records the transition and degrades to the fallback body; and a simulated
      transport failure leaves the business transaction (the stage event) fully intact.
 
+  3b. TEMPLATE VARIANT SELECTORS (Theme K). A DOC_TEMPLATE_MASTER variant `when` naming schemes / sectors — facts
+     the generator's deal envelope does not state, so the variant could never be chosen — is refused 400 at submit,
+     naming the keys the generator evaluates, and nothing is recorded; a variant on segments / facility types is
+     accepted.
+
   4. THE INVARIANT. Generating documents moves NO authoritative figure — the rating, pricing,
      capital, facility amounts, limit tree and booked exposure are byte-identical before and after
      the whole run.
@@ -781,6 +786,38 @@ c_lower = must(st, c_lower, "lowercase template key")
 check("a differently-cased template key appends to the SAME chain (no silent fork)",
       c_lower["version"]["chainRef"] == chain and c_lower["version"]["version"] == 5,
       str(c_lower["version"].get("chainRef")))
+
+# ==================================================================== 9b. variant selectors
+print("== docver 9b. A template variant names only facts the generator evaluates (scheme / sector refused) ==")
+# DocGenService.selectVariant matches a DOC_TEMPLATE_MASTER variant on origination's deal envelope — jurisdiction,
+# segment, facility types, total proposed amount, currency. The envelope states no scheme and no sector, so a variant
+# naming either could never be chosen and the base template would be generated without a word; config's
+# DecisioningMasterValidator refuses it at submit (400) instead, naming the keys the generator does evaluate.
+VARIANT_KEY = f"E2E_R9G_VARIANT_{ref.replace('-', '_')}"
+for bad_key in ("schemes", "scheme", "sectors", "sector"):
+    st, bad = call("POST", "/config/api/masters/DOC_TEMPLATE_MASTER", {
+        "recordKey": VARIANT_KEY,
+        "payload": {"format": "DOCX", "clauses": ["definitions", "facility"],
+                    "variants": [{"id": "V1", "when": {bad_key: ["ANY"]}, "clauses": ["definitions"]}]}},
+        actor="master.maker")
+    text = str(bad)
+    check(f"a variant `when` naming '{bad_key}' is refused 400 at submit, saying the generator cannot evaluate it"
+          " and naming the keys it can",
+          st == 400 and f"when.{bad_key} cannot be evaluated by the document generator" in text
+          and "segments" in text and "facilityTypes" in text, f"{st} {text[:400]}")
+st, hist = call("GET", f"/config/api/masters/DOC_TEMPLATE_MASTER/{VARIANT_KEY}/history")
+check("...and nothing was recorded for the refused template (no version, not even PENDING)",
+      st == 200 and hist == [], f"{st} {str(hist)[:200]}")
+st, ok_variant = call("POST", "/config/api/masters/DOC_TEMPLATE_MASTER", {
+    "recordKey": VARIANT_KEY,
+    "payload": {"format": "DOCX", "clauses": ["definitions", "facility"],
+                "variants": [{"id": "V1", "when": {"segments": ["MID_CORPORATE"], "facilityTypes": ["TERM_LOAN"]},
+                              "clauses": ["definitions"]}]}}, actor="master.maker")
+check("BOTH DIRECTIONS: a variant on keys the generator evaluates (segments, facilityTypes) is accepted PENDING",
+      st == 200 and isinstance(ok_variant, dict) and ok_variant.get("status") == "PENDING_APPROVAL",
+      f"{st} {str(ok_variant)[:300]}")
+if isinstance(ok_variant, dict) and ok_variant.get("id"):
+    call("POST", f"/config/api/masters/records/{ok_variant['id']}/reject?comment=e2e%20probe", actor="master.checker")
 
 # ==================================================================== 10. THE INVARIANT
 print("== docver 10. THE INVARIANT — generating documents moves NO authoritative figure ==")

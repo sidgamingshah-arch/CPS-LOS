@@ -57,7 +57,9 @@ export function EligibilityCard({ reference, deal }: { reference: string; deal: 
     : !latest ? "Evaluate the deal first"
     : !roles.some((r) => OVERRIDE_ROLES.has(r)) ? "Needs a credit officer, credit head or RM head (eligibility-override)"
     : cp.loading ? "Reading the RM of record…"
-    : owner && sameActor(actor, owner) ? `The deal's RM of record (${owner}) cannot override its own exceptions`
+    : cp.error ? "The RM of record cannot be read, so the override cannot be checked"
+    : !owner ? "The counterparty has no RM of record — assign one before overriding"
+    : sameActor(actor, owner) ? `The deal's RM of record (${owner}) cannot override its own exceptions`
     : null;
 
   return (
