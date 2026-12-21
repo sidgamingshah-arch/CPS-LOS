@@ -288,7 +288,7 @@ async function signIn(actor) {
   }, [GW, actor]);
   if (!r?.token) throw new Error(`sign-in as ${actor} failed: ${JSON.stringify(r).slice(0, 200)}`);
   await page.evaluate(([t, a, roles]) => {
-    localStorage.setItem("helix.token", t); localStorage.setItem("helix.actor", a); localStorage.setItem("helix.roles", JSON.stringify(roles || []));
+    sessionStorage.setItem("helix.token", t); sessionStorage.setItem("helix.actor", a); sessionStorage.setItem("helix.roles", JSON.stringify(roles || [])); // this tab's session (SEC-05)
   }, [r.token, r.actor, r.roles]);
   await page.goto(`${BASE}/#/home`, { waitUntil: "domcontentloaded" });
   await page.reload({ waitUntil: "domcontentloaded" });

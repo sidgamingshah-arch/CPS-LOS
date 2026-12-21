@@ -14,7 +14,7 @@ import {
 import {
   SCREENS, screenMeta, isScreen, type ScreenMeta,
   CASE_WIDE, RETIRED_HUBS, hubRedirect, isHubKey, isStageKey, journeyOf, stageEntry, stageLabel, stageOf, type StageKey,
-  LAST_TAB_KEY, aliasHash, aliasTarget, isWorkbenchKey, lastTab, paletteEntries, rememberTab, shortcutTarget,
+  aliasHash, aliasTarget, isWorkbenchKey, lastTab, paletteEntries, rememberTab, shortcutTarget,
   workbenchMeta, workbenchOf, workbenchShortcuts, workbenchTabs, workbenchesByTier, type Workbench,
 } from "./screens";
 import {
@@ -35,6 +35,10 @@ import PostureChip from "./pages/PostureChip";
 import NotificationBell from "./notification-center";
 import { ShellIcon } from "./shell-icons";
 import { prefetchAllCodes } from "./code-values";
+import {
+  CP_KEY, REF_KEY, VIEW_KEY, clearSession, recentDealsOf, sessionDel, sessionGet, sessionIdentity, sessionSet,
+  sessionToken, setSessionIdentity, writeRecentDeals,
+} from "./session";
 
 /*
  * Pages load on first use (docs/WORKBENCH-IA-PLAN.md wave W0). Every page below is its own chunk, fetched the
@@ -404,12 +408,11 @@ const lsGet = (k: string, fallback: string) => {
 };
 const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 const lsDel = (k: string) => { try { localStorage.removeItem(k); } catch { /* ignore */ } };
-/* Wipe every auth/session key. Pure UI-preference keys (helix.nav.*, helix.dt.*,
-   helix.copilot.*) are identity-free and deliberately left intact. Recent deals, the active
-   counterparty and the tab last used in each workbench are the previous user's working set, so
-   they go too. */
-const SESSION_KEYS = ["helix.token", "helix.actor", "helix.roles", "helix.view", "helix.ref", "helix.cp", "helix.recentDeals", LAST_TAB_KEY];
-const clearSessionStorage = () => { for (const k of SESSION_KEYS) lsDel(k); };
+/* The session — token, identity, this tab's screen / deal / counterparty and last workbench tabs — is per TAB
+   (session.ts, SEC-05: memory + sessionStorage, never localStorage); a logout clears only this tab's. Pure
+   UI-preference keys (helix.nav.*, helix.dt.*, helix.copilot.*) are identity-free and stay in localStorage; recent
+   deals are a per-actor map there (session.ts RECENT_DEALS_KEY), so they survive the logout and never show to
+   another actor. */
 const RECENT_MAX = 8;
 /** The screens panel's collapsed tiers ({tier: collapsed}); v3 since the tree lists workbench tiers, not display groups. */
 const NAV_COLLAPSE_KEY = "helix.nav.collapsed.v3";
@@ -497,16 +500,17 @@ function redirectTarget(key: string, can: (k: string) => boolean): string | unde
  */
 function bootCanOpen(): (key: string) => boolean {
   let roles: string[] = [];
-  try { const v = JSON.parse(lsGet("helix.roles", "[]")); if (Array.isArray(v)) roles = v.map(String); } catch { /* none */ }
-  const workspace = resolveWorkspace(lsGet("helix.actor", ""), roles, {});
+  const id = sessionIdentity();
+  roles = id.roles;
+  const workspace = resolveWorkspace(id.actor, roles, {});
   return (key) => canOpen(key, { aiEnabled: {}, workspace });
 }
 
 /** The route on load: the URL hash wins over localStorage; a filter-shaped stored ref is dropped. */
 function bootRoute(): BootRoute {
-  let storedRef = lsGet("helix.ref", "") || undefined;
-  if (isFilterShaped(storedRef)) { lsDel("helix.ref"); storedRef = undefined; }
-  const storedCp = lsGet("helix.cp", "") || undefined;
+  let storedRef = sessionGet(REF_KEY) || undefined;
+  if (isFilterShaped(storedRef)) { sessionDel(REF_KEY); storedRef = undefined; }
+  const storedCp = sessionGet(CP_KEY) || undefined;
   const h = parseHash(window.location.hash);
   if (h) {
     let ref = h.ref;
@@ -523,7 +527,7 @@ function bootRoute(): BootRoute {
     };
   }
   // A view stored before the hubs were retired (helix.view = stage-…) reopens at that stage's landing.
-  const storedRaw = lsGet("helix.view", "dashboard");
+  const storedRaw = sessionGet(VIEW_KEY, "dashboard");
   const stored = isHubKey(storedRaw) ? redirectTarget(storedRaw, bootCanOpen()) ?? "dashboard" : storedRaw;
   const view = isScreen(stored) && stored !== "portal" && stored !== "notfound" ? stored : "dashboard";
   return { view, ref: storedRef, cp: storedCp };
@@ -578,8 +582,8 @@ function InternalApp() {
     const stored = readNavModes();
     const o = takeNavOverride();
     if (!o) return stored;
-    const who = lsGet("helix.actor", "");
-    if (who && lsGet("helix.token", "")) { const next = { ...stored, [who]: o }; writeNavModes(next); return next; }
+    const who = sessionIdentity().actor;
+    if (who && sessionToken()) { const next = { ...stored, [who]: o }; writeNavModes(next); return next; }
     // Held for the next sign-in — persisted, so a reload of the Login screen keeps it.
     pendingNav.current = o;
     lsSet(NAV_PENDING_KEY, o);
@@ -607,19 +611,16 @@ function InternalApp() {
   /** A redirect key → the canonical screen it opens under the CURRENT scope (redirectTarget). */
   const resolveAlias = useCallback((key: string): string | undefined =>
     redirectTarget(key, (k) => canOpen(k, scopeRef.current)), []);
-  const [recentDeals, setRecentDeals] = useState<string[]>(() => {
-    try { const v = JSON.parse(lsGet("helix.recentDeals", "[]")); return Array.isArray(v) ? v.slice(0, RECENT_MAX) : []; } catch { return []; }
-  });
-  // Auth: token + logged-in identity. The token is restored into the api client on
-  // boot; without one the app renders the Login screen.
-  const [token, setToken] = useState<string | null>(() => lsGet("helix.token", "") || null);
+  // Auth: token + logged-in identity, this TAB's (session.ts: memory + sessionStorage). Without a token the app
+  // renders the Login screen. An older build's token in localStorage is removed on this first read, never adopted.
+  const [token, setToken] = useState<string | null>(() => sessionToken());
   // No default identity — a fresh visit has NO actor until a real login sets the username.
-  const [actor, setActor] = useState(() => lsGet("helix.actor", ""));
+  const [actor, setActor] = useState(() => (sessionToken() ? sessionIdentity().actor : ""));
   // The acting identity's roles (from the ACTOR_ROLE master, echoed at login).
-  // Restored from localStorage on reload so role-scope survives a refresh.
-  const [roles, setRoles] = useState<string[]>(() => {
-    try { return JSON.parse(lsGet("helix.roles", "[]")) as string[]; } catch { return []; }
-  });
+  // Restored from this tab's session on reload so role-scope survives a refresh.
+  const [roles, setRoles] = useState<string[]>(() => (sessionToken() ? sessionIdentity().roles : []));
+  // Recent deals: the signed-in actor's own list (per actor, localStorage; the effect below keeps it).
+  const [recentDeals, setRecentDeals] = useState<string[]>(() => recentDealsOf(actor, RECENT_MAX));
   if (token) setAuthToken(token);
   const [msg, setMsg] = useState<ToastMsg | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
@@ -733,7 +734,7 @@ function InternalApp() {
     let alive = true;
     auth.me().catch((e: any) => {
       if (!alive || e?.status !== 401) return;
-      clearSessionStorage();
+      clearSession();
       setAuthToken(null);
       setToken(null);
       setActor("");
@@ -889,23 +890,23 @@ function InternalApp() {
     lastUrlView.current = view;
   }, [token, view, unknownKey, ref, filter, focus, cp, hashSeq]);
 
-  // Record recent deals (most recent first, max 8).
+  // Record recent deals (most recent first, max 8) in the signed-in actor's own list; another actor's sign-in reads
+  // theirs (recent deals are per actor, never shown to the next person).
   useEffect(() => {
-    if (!ref) return;
-    setRecentDeals((prev) => {
-      if (prev[0] === ref) return prev;
-      const next = [ref, ...prev.filter((r) => r !== ref)].slice(0, RECENT_MAX);
-      lsSet("helix.recentDeals", JSON.stringify(next));
-      return next;
-    });
-  }, [ref]);
+    if (!actor || !token) { setRecentDeals([]); return; }
+    const prev = recentDealsOf(actor, RECENT_MAX);
+    if (!ref || prev[0] === ref) { setRecentDeals(prev); return; }
+    const next = [ref, ...prev.filter((r) => r !== ref)].slice(0, RECENT_MAX);
+    writeRecentDeals(actor, next);
+    setRecentDeals(next);
+  }, [ref, actor, token]);
 
   const onLogin = useCallback((tok: string, who: string, _displayName?: string, rolesArg: string[] = []) => {
     setAuthToken(tok);
     setToken(tok);
     setActor(who);
     setRoles(rolesArg);
-    lsSet("helix.roles", JSON.stringify(rolesArg));
+    setSessionIdentity(who, rolesArg);
     // A ?nav= opened on the Login screen is the choice of whoever signs in next (and only theirs).
     let choices = navChoices;
     if (pendingNav.current) {
@@ -942,11 +943,12 @@ function InternalApp() {
     if (!m) { setView(land(ws.landing)); return; }
     if (m.nav && !isNavItemInScope(ws, m.scopeGroup, m.key)) setView(land(ws.landing));
   }, [roleWorkspace, navChoices]);
-  const onLogout = useCallback(() => {
-    // Full teardown: drop every auth/session key, reset the api client + all in-memory identity
-    // state, clear the URL hash so the next person does not land on this user's deal, then
-    // hard-reload so no stale component/context survives into the next session.
-    clearSessionStorage();
+  const onLogout = useCallback(async () => {
+    // Full teardown of THIS tab's session: tell the gateway (POST /auth/logout with the bearer, best effort — whatever
+    // it answers, the tab forgets the token), drop this tab's session keys (sessionStorage; localStorage and every
+    // other tab are untouched), reset the api client + all in-memory identity state, clear the URL hash so the next
+    // person does not land on this user's deal, then hard-reload so no stale component/context survives.
+    await auth.logout();
     setAuthToken(null);
     setToken(null);
     setActor("");
@@ -973,11 +975,11 @@ function InternalApp() {
   useEffect(() => { prefetchAllCodes(); }, []);
 
   // Persist UI state so a reload lands you where you left off (the URL hash still wins).
-  useEffect(() => { if (view !== "notfound" && view !== "portal") lsSet("helix.view", view); }, [view]);
+  useEffect(() => { if (view !== "notfound" && view !== "portal") sessionSet(VIEW_KEY, view); }, [view]);
   // The tab last used in each workbench: where #/wb-<key> (the tree, quick access, a palette workbench row) reopens it.
   useEffect(() => { if (token) rememberTab(view); }, [view, token]);
-  useEffect(() => { lsSet("helix.ref", ref ?? ""); }, [ref]);
-  useEffect(() => { lsSet("helix.cp", cp ?? ""); }, [cp]);
+  useEffect(() => { sessionSet(REF_KEY, ref ?? ""); }, [ref]);
+  useEffect(() => { sessionSet(CP_KEY, cp ?? ""); }, [cp]);
   // Resolve the active deal's counterparty name for the topbar chip (best-effort).
   useEffect(() => {
     let alive = true;
@@ -988,9 +990,7 @@ function InternalApp() {
     }
     return () => { alive = false; };
   }, [ref, token]);
-  useEffect(() => { lsSet("helix.actor", actor); }, [actor]);
-  useEffect(() => { lsSet("helix.roles", JSON.stringify(roles)); }, [roles]);
-  useEffect(() => { if (token) lsSet("helix.token", token); }, [token]);
+  useEffect(() => { if (token) setSessionIdentity(actor, roles); }, [token, actor, roles]);
   useEffect(() => { lsSet(NAV_COLLAPSE_KEY, JSON.stringify(collapsed)); }, [collapsed]);
   useEffect(() => { lsSet(NAV_PANEL_PIN_KEY, panelPinned ? "1" : "0"); }, [panelPinned]);
 

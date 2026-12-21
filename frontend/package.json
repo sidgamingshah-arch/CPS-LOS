@@ -16,7 +16,8 @@
     "case:selftest": "node scripts/case-rules-selftest.mjs",
     "work:selftest": "node scripts/work-items-selftest.mjs",
     "nomenclature:selftest": "node scripts/nomenclature-selftest.mjs",
-    "workbench:selftest": "node scripts/workbench-selftest.mjs"
+    "workbench:selftest": "node scripts/workbench-selftest.mjs",
+    "session:selftest": "node scripts/session-selftest.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",

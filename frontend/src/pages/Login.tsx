@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { auth, security, setAuthToken, type SecurityMode } from "../api";
 import { beginOidcLogin, completeOidcLogin, isOidcCallback } from "../oidc";
+import { takeLogoutNote } from "../session";
 import { ACTORS } from "../app-context";
 import { Button, Field, Select } from "../ui";
 
@@ -32,6 +33,8 @@ export default function Login({ onLogin }: { onLogin: (token: string, actor: str
   const [err, setErr] = useState<string | null>(null);
   const [mode, setMode] = useState<SecurityMode | null>(null);
   const inFlight = useRef(false);
+  // A logout the server could not record (SEC-05): one quiet line, once. The tab forgot its token either way.
+  const [logoutNote] = useState<string | null>(() => takeLogoutNote());
 
   // Resolve the security mode, and — if we've landed back from an IdP redirect — finish the
   // OIDC exchange automatically.
@@ -98,6 +101,7 @@ export default function Login({ onLogin }: { onLogin: (token: string, actor: str
         </div>
 
         <div className="portal-card">
+          {logoutNote && <p className="portal-lede small" role="status" data-logout-note>{logoutNote}</p>}
           {oidc ? (
             <>
               <h3>Sign in</h3>
