@@ -367,7 +367,8 @@ public class OriginationService {
             facts.put("currency", saved.getCurrency());
             if (saved.getSector() != null) facts.put("sector", saved.getSector());
             if (saved.getScheme() != null) facts.put("scheme", saved.getScheme());
-            workflow.materialise(saved.getReference(), req.jurisdiction(), req.segment(), actor, facts);
+            workflow.materialise(saved.getReference(), req.jurisdiction(), req.segment(), actor, facts,
+                    "system.origination-service");
         }
         return saved;
     }

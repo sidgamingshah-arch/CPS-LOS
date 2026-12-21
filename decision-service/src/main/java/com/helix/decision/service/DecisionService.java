@@ -281,7 +281,7 @@ public class DecisionService {
         DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
                 !deviations.isEmpty(), doaPack, dealFacts);
         // A breached norm lifts the authority to the one the norm names (no breach: `routed` itself, unchanged).
-        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack);
+        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack, dealFacts);
         exposure.basis().put("exposureNorms", norms.section());
         // Roadmap D1: routed on the bank system's grade of record. Recorded only in the EXTERNAL lane, so a route in
         // INTERNAL_OF_RECORD keeps exactly the basis it always had.
@@ -594,9 +594,11 @@ public class DecisionService {
             out.put("quorumRequired", null);
             return out;
         }
+        // The preview resolves the tier on the same deal facts the route uses (scoped DOA levels, Theme K).
+        com.helix.common.policy.DealSelector.Facts previewFacts = dealFacts(inputs, exposure);
         DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
-                !deviationsOf(risk).isEmpty(), doaPack);
-        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, section, doaPack);
+                !deviationsOf(risk).isEmpty(), doaPack, previewFacts);
+        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, section, doaPack, previewFacts);
         DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
         out.put("exposureNorms", norms.section());
         out.put("routedOnGrade", risk.rating().finalGrade());
@@ -954,6 +956,13 @@ public class DecisionService {
                 throw ApiException.conflict("DECISION_MOVED: the credit decision of " + reference + " was re-routed"
                         + " to a single signatory (decision #" + a.decision().getId() + ") while this decide was"
                         + " being admitted — nothing was recorded; decide again");
+            }
+            if (!reasonCodes.isEmpty()) {
+                // A committee's outcome is the engine round's, finalised by the SYSTEM; a member's reason code has no
+                // place on it yet, so it is refused rather than silently dropped (Theme K, recorded in the handoff).
+                throw ApiException.badRequest("REASON_CODE_COMMITTEE_UNSUPPORTED: a decline reason code is recorded on"
+                        + " a single-signatory decision only; vote without reasonCode and state the reason in the"
+                        + " rationale");
             }
             return castCommitteeVote(reference, a.decision(), req, a.outcome(), a.qualifyingRole(), actor);
         } finally {

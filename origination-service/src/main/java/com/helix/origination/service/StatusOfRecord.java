@@ -57,7 +57,8 @@ public final class StatusOfRecord {
 
     /** One history row, as much of it as the derivation reads. */
     public record Row(Long id, String status, String outcome, String routedBy, String decidedBy,
-                      String decisionMode, boolean committeeMode, Object createdAt, Object decidedAt) {
+                      String decisionMode, boolean committeeMode, Object createdAt, Object decidedAt,
+                      String decidedByPolicy, String authorisedBy) {
 
         /** "PENDING_APPROVAL" / "DECIDED, APPROVE" — the label the lock texts use. */
         public String label() {
@@ -69,7 +70,7 @@ public final class StatusOfRecord {
             Long id = rawId instanceof Number n ? n.longValue() : parseLong(rawId);
             return new Row(id, str(d.get("status")), upper(d.get("outcome")), str(d.get("routedBy")),
                     str(d.get("decidedBy")), str(d.get("decisionMode")), Boolean.TRUE.equals(d.get("committeeMode")),
-                    d.get("createdAt"), d.get("decidedAt"));
+                    d.get("createdAt"), d.get("decidedAt"), str(d.get("decidedByPolicy")), str(d.get("authorisedBy")));
         }
     }
 
@@ -163,7 +164,10 @@ public final class StatusOfRecord {
         boolean automatedRow = "AUTOMATED".equalsIgnoreCase(r.decisionMode());
         boolean policyMarker = by != null && by.startsWith("policy:") && by.length() > "policy:".length();
         if (automatedRow || policyMarker) {
-            if (automatedRow && policyMarker && "DECLINE".equals(r.outcome())) return;
+            // ...and only with the policy it names and the persons who signed it stated on the row itself.
+            if (automatedRow && policyMarker && "DECLINE".equals(r.outcome())
+                    && r.decidedByPolicy() != null && !r.decidedByPolicy().isBlank()
+                    && r.authorisedBy() != null && !r.authorisedBy().isBlank()) return;
             throw ApiException.conflict(("DECIDER_NOT_HUMAN: credit decision #%s (%s) is %s by '%s' — only an "
                     + "AUTOMATED decline decided by a signed policy ('policy:<code>@<version>') is accepted without a "
                     + "person, so the status is not moved").formatted(r.id(), r.label(),

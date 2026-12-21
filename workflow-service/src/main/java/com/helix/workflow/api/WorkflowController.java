@@ -35,7 +35,7 @@ public class WorkflowController {
 
     /** {@code facts} (Theme K): the deal's facts for the stages' {@code when} predicates (optional). */
     public record MaterialiseRequest(String applicationReference, String jurisdiction, String segment,
-                                     java.util.Map<String, Object> facts) {
+                                     java.util.Map<String, Object> facts, String onBehalfOf) {
     }
 
     /**
@@ -81,8 +81,13 @@ public class WorkflowController {
         if (body == null || body.applicationReference() == null || body.applicationReference().isBlank()) {
             throw ApiException.badRequest("applicationReference is required");
         }
-        return engine.materialise(body.applicationReference(), body.jurisdiction(), body.segment(), actor,
-                body.facts());
+        // Theme K: caller-supplied facts decide which stages exist, so only the owning SERVICE may send them (on
+        // behalf of the person who created the deal). Anyone else's facts are ignored: the engine reads the deal.
+        boolean service = com.helix.common.actor.PrincipalKind.byName(actor) == com.helix.common.actor.PrincipalKind.SERVICE
+                && actor != null && !actor.isBlank();
+        String by = service && body.onBehalfOf() != null && !body.onBehalfOf().isBlank() ? body.onBehalfOf() : actor;
+        return engine.materialise(body.applicationReference(), body.jurisdiction(), body.segment(), by,
+                service ? body.facts() : null);
     }
 
     @GetMapping("/instances")

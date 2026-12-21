@@ -189,6 +189,12 @@ public class ExposureNormEscalation {
      */
     @SuppressWarnings("unchecked")
     public Outcome apply(DoaRouter.Routing base, Map<String, Object> normsSection, RulePackDto doaPack) {
+        return apply(base, normsSection, doaPack, null);
+    }
+
+    /** {@link #apply} lifting only onto DOA levels that apply to the deal ({@code facts} null: unscoped levels only). */
+    public Outcome apply(DoaRouter.Routing base, Map<String, Object> normsSection, RulePackDto doaPack,
+                         com.helix.common.policy.DealSelector.Facts facts) {
         Map<String, Object> esc = breachSummary(normsSection);
         List<String> breached = (List<String>) esc.get("breached");
         String required = (String) esc.get("requiredByNorms");
@@ -200,7 +206,7 @@ public class ExposureNormEscalation {
             lifted = Authorities.rank(required) > Authorities.rank(base.requiredAuthority());
             if (lifted) {
                 note = "; exposure-norm breach (" + HumanText.list(breached) + ") -> escalated to " + required;
-                out = router.liftTo(base, required, note, doaPack);
+                out = router.liftTo(base, required, note, doaPack, facts);
             } else {
                 note = "; exposure-norm breach (" + HumanText.list(breached) + ") requires " + required + ", met by "
                         + base.requiredAuthority();

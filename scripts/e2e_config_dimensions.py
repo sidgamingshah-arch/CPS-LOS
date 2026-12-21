@@ -130,9 +130,11 @@ def run(_provider):
     must(*call("POST", f"/config/api/rulepacks/{dr['id']}/signoff?control=policy", actor="policy.betty"), "wf policy sign")
     must(*call("POST", f"/config/api/rulepacks/{dr['id']}/signoff?control=model-risk", actor="modelrisk.carol"), "wf mrm sign")
 
-    def mat(app, facts):
+    def mat(app, facts, actor="system.origination-service"):
+        # Facts are accepted only from the owning SERVICE (origination sends them on behalf of the RM).
         return must(*call("POST", "/workflow/api/workflow/instances",
-                          {"applicationReference": app, "jurisdiction": wjur, "segment": "SME", "facts": facts}, actor="rm.user"),
+                          {"applicationReference": app, "jurisdiction": wjur, "segment": "SME", "facts": facts,
+                           "onBehalfOf": "rm.user"}, actor=actor),
                     f"materialise {app}")
 
     def keys(app):
@@ -150,6 +152,10 @@ def run(_provider):
     excl = (ev[0].get("detail") or {}).get("excludedStages") if ev else None
     check("the materialise trail names the dropped stage and why", excl and excl[0].get("stageKey") == "PLANT_VISIT"
           and "facilityTypes" in str(excl[0].get("reason")), ev[:1])
+    a_person = f"K-PS-{SUF}"
+    mat(a_person, {"facilityType": "WORKING_CAPITAL", "requestedAmount": 20_000_000, "currency": "INR"}, actor="rm.user")
+    check("facts sent by a PERSON are ignored: the deal is read (absent here), so every stage is kept",
+          "PLANT_VISIT" in keys(a_person), keys(a_person))
     a_small = f"K-SM-{SUF}"
     mat(a_small, {"facilityType": "TERM_LOAN", "requestedAmount": 5_000_000, "currency": "INR"})
     check("below the amount band the conditional stage is dropped", "PLANT_VISIT" not in keys(a_small), keys(a_small))

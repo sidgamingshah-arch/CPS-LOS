@@ -237,13 +237,19 @@ public class AutoDecisionService {
                 dm.get("amount") instanceof Number n ? n.doubleValue() : null, str(dm.get("currency")));
         Map<String, Object> payload = pack == null ? null
                 : pack.get("payload") instanceof Map<?, ?> p ? (Map<String, Object>) p : null;
+        if (payload == null) {
+            throw ApiException.notFound("The pinned policy " + a.getPackCode() + " v" + a.getPackVersion()
+                    + " is not held by config-service, so the evaluation is not replayed");
+        }
         AutoDecisionEvaluator.Result r = AutoDecisionEvaluator.evaluate(a.getPackCode(), a.getPackVersion(),
                 payload, deal, evidence, facts);
         String recordedOutcome = a.getOutcome();
         String replayed = r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_DECLINE ? "AUTO_DECLINE" : "REFER";
         boolean suspendedAtTheTime = a.getReferReasons() != null
                 && a.getReferReasons().stream().anyMatch(x -> x.startsWith("SUSPENDED:"));
-        boolean reproduced = r.fingerprint().equals(a.getFingerprint())
+        String recordedFp = stored.get("evaluationFingerprint") != null
+                ? String.valueOf(stored.get("evaluationFingerprint")) : a.getFingerprint();
+        boolean reproduced = r.fingerprint().equals(recordedFp)
                 && (replayed.equals(recordedOutcome) || (suspendedAtTheTime && "REFER".equals(recordedOutcome)))
                 && java.util.Objects.equals(r.reasonCodes(), a.getReasonCodes() == null ? List.of() : a.getReasonCodes());
         Map<String, Object> out = new LinkedHashMap<>();
@@ -255,7 +261,7 @@ public class AutoDecisionService {
         out.put("replayedOutcome", replayed);
         out.put("recordedReasonCodes", a.getReasonCodes());
         out.put("replayedReasonCodes", r.reasonCodes());
-        out.put("recordedFingerprint", a.getFingerprint());
+        out.put("recordedFingerprint", recordedFp);
         out.put("replayedFingerprint", r.fingerprint());
         out.put("suspendedAtTheTime", suspendedAtTheTime);
         out.put("reproduced", reproduced);
@@ -275,7 +281,7 @@ public class AutoDecisionService {
         return tx.execute(st -> {
             if (keyedLock != null) keyedLock.lock("auto-decision", f.reference());
             AutoDecision prior = autoDecisions.findFirstByApplicationReferenceAndPackCodeAndPackVersionAndFingerprint(
-                    f.reference(), code, version, r.fingerprint()).orElse(null);
+                    f.reference(), code, version, rowKey(r, mode, "AUTO_DECLINE")).orElse(null);
             if (prior != null && prior.getDecisionId() != null) {
                 CreditDecision existing = decisions.findById(prior.getDecisionId()).orElse(null);
                 if (existing != null) return existing;   // idempotent: the same facts under the same pack
@@ -349,19 +355,22 @@ public class AutoDecisionService {
                        Map<String, Object> pins, List<String> extra) {
         String code = String.valueOf(pack.get("code"));
         int version = ((Number) pack.get("version")).intValue();
-        tx.executeWithoutResult(st -> {
+        // A REFER is bookkeeping beside the human route: it never fails that route (logged, like a SHADOW).
+        try {
+          tx.executeWithoutResult(st -> {
             if (keyedLock != null) keyedLock.lock("auto-decision", reference);
-            AutoDecision a = autoDecisions.findFirstByApplicationReferenceAndPackCodeAndPackVersionAndFingerprint(
-                    reference, code, version, r.fingerprint()).orElse(null);
-            boolean fresh = a == null;
-            if (fresh) a = new AutoDecision();
+            // Append-only: the row is keyed on the evaluation AND the mode / outcome / suspension it produced, so a
+            // later evaluation (a lifted suspension, another mode) is a NEW row; the same evaluation is not rewritten.
+            if (autoDecisions.findFirstByApplicationReferenceAndPackCodeAndPackVersionAndFingerprint(
+                    reference, code, version, rowKey(r, mode, "REFER")).isPresent()) return;
+            AutoDecision a = new AutoDecision();
             fill(a, reference, pack, mode, r, pins);
+            a.setFingerprint(rowKey(r, mode, "REFER"));
             List<String> reasons = new ArrayList<>(extra);
             reasons.addAll(r.referReasons());
             a.setReferReasons(reasons);
             a.setOutcome("REFER");
             AutoDecision saved = autoDecisions.save(a);
-            if (!fresh) return;   // the same facts referred before: nothing new to say
             Map<String, Object> detail = new LinkedHashMap<>();
             detail.put("autoDecisionId", saved.getId());
             detail.put("packCode", code);
@@ -373,7 +382,28 @@ public class AutoDecisionService {
             audit.system(PRINCIPAL, "AUTO_DECISION_REFERRED", "Application", reference,
                     "REFER to the human route under %s v%d: %s".formatted(code, version,
                             reasons.isEmpty() ? "no reason stated" : reasons.get(0)), detail);
-        });
+          });
+        } catch (RuntimeException e) {
+            log.warn("could not record the REFER auto-decision for {} ({}); routed to people as usual",
+                    reference, e.getMessage());
+        }
+    }
+
+    /**
+     * The evaluation row's key: the evaluator's fingerprint (facts, evidence, deal) plus the mode, the outcome and
+     * whether a suspension produced it. The evaluator's own fingerprint is kept in {@code inputs.evaluationFingerprint}
+     * for replay.
+     */
+    static String rowKey(AutoDecisionEvaluator.Result r, String mode, String outcome) {
+        boolean suspended = r.referReasons().stream().anyMatch(x -> x.startsWith("SUSPENDED:"));
+        String raw = r.fingerprint() + "|" + mode + "|" + outcome + "|" + (suspended ? "SUSPENDED" : "-");
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(h);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void fill(AutoDecision a, String reference, Map<String, Object> pack, String mode,
@@ -388,13 +418,14 @@ public class AutoDecisionService {
         a.setReferReasons(r.referReasons());
         a.setInputs(inputsOf(r));
         a.setPins(pins);
-        a.setFingerprint(r.fingerprint());
+        a.setFingerprint(rowKey(r, mode, "AUTO_DECLINE"));
         a.setEvaluatedBy(PRINCIPAL);
     }
 
     private static Map<String, Object> inputsOf(AutoDecisionEvaluator.Result r) {
         Map<String, Object> m = new LinkedHashMap<>(r.inputs());
         m.put("ruleResults", r.ruleResults());
+        m.put("evaluationFingerprint", r.fingerprint());
         return m;
     }
 

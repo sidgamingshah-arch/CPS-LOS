@@ -202,8 +202,13 @@ public class FieldPolicyService {
         };
     }
 
+    /** A plain decimal only (the same pattern as the screen's field-policy.ts), never "12d" / hex / Infinity. */
+    private static final java.util.regex.Pattern DECIMAL =
+            java.util.regex.Pattern.compile("[-+]?(\\d+(\\.\\d*)?|\\.\\d+)([eE][-+]?\\d+)?");
+
     private static Double number(String s) {
         if (s == null || s.isBlank()) return null;
+        if (!DECIMAL.matcher(s.trim()).matches()) return null;
         try {
             double d = Double.parseDouble(s.trim());
             return Double.isFinite(d) ? d : null;

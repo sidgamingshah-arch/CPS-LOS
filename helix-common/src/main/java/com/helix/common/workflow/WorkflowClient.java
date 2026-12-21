@@ -96,14 +96,26 @@ public class WorkflowClient {
      */
     public void materialise(String applicationReference, String jurisdiction, String segment, String actor,
                             Map<String, Object> facts) {
+        materialise(applicationReference, jurisdiction, segment, actor, facts, null);
+    }
+
+    /**
+     * As above, sent by the OWNING service's principal ({@code servicePrincipal}, e.g. {@code system.origination-service})
+     * on behalf of {@code actor}: the engine accepts caller-supplied {@code facts} only from a SERVICE principal (a
+     * person's facts are ignored and the deal is read back), and records {@code onBehalfOf} as the materialiser.
+     */
+    public void materialise(String applicationReference, String jurisdiction, String segment, String actor,
+                            Map<String, Object> facts, String servicePrincipal) {
         try {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("applicationReference", applicationReference);
             body.put("jurisdiction", jurisdiction);
             body.put("segment", segment);
             if (facts != null && !facts.isEmpty()) body.put("facts", facts);
+            boolean asService = servicePrincipal != null && !servicePrincipal.isBlank();
+            if (asService && actor != null) body.put("onBehalfOf", actor);
             client.post().uri("/api/workflow/instances")
-                    .header("X-Actor", actor == null ? "system" : actor)
+                    .header("X-Actor", asService ? servicePrincipal : actor == null ? "system" : actor)
                     .body(body)
                     .retrieve().toBodilessEntity();
         } catch (Exception e) {

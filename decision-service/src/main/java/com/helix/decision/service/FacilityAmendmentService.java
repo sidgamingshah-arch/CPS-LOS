@@ -189,7 +189,22 @@ public class FacilityAmendmentService {
                 : null;
         RiskSummaryDto risk = upstream.riskSummaryOrNull(applicationReference);
         String grade = risk == null || risk.rating() == null ? null : risk.rating().finalGrade();
-        DoaRouter.Routing base = doaRouter.route(routedExposure, grade, false, doaPack);
+        // Scoped DOA levels (Theme K) resolve on the POST-amendment deal's facts, as the credit decision's routing
+        // does; the deal's segment / scheme / sector are read only when the matrix declares a scoped level, so an
+        // unscoped matrix routes exactly as before.
+        com.helix.common.policy.DealSelector.Facts amendFacts = null;
+        if (DoaRouter.hasScopedLevels(doaPack)) {
+            com.helix.decision.client.UpstreamClient.CreditInputsDto in = upstream.creditInputs(applicationReference);
+            java.util.LinkedHashSet<String> types = new java.util.LinkedHashSet<>();
+            for (Map<String, Object> f : postAmendment.facilities()) {
+                Object t = f.get("facilityType");
+                if (t != null && !String.valueOf(t).isBlank()) types.add(String.valueOf(t));
+            }
+            if (types.isEmpty() && in.facilityType() != null) types.add(in.facilityType());
+            amendFacts = com.helix.common.policy.DealSelector.Facts.of(in.jurisdiction(), in.segment(), types,
+                    in.scheme(), in.sector(), routedExposure, mc.currency());
+        }
+        DoaRouter.Routing base = doaRouter.route(routedExposure, grade, false, doaPack, amendFacts);
         // THE EXPOSURE NORMS (B4) on the POST-amendment facilities, as the credit decision's routing evaluates them:
         // an INCREASE is evaluated by limit-service (strict — unreachable 502, refused 409, nothing proposed) and a
         // breach lifts the required authority to the one the norm names. A decrease or a tenor change adds no
@@ -203,7 +218,7 @@ public class FacilityAmendmentService {
             Map<String, Object> section = normEscalation.evaluate(what, applicationReference, counterpartyRef,
                     env.jurisdiction(), postAmendment.facilities(), env, List.of(), mc.currency());
             normEscalation.requireSameFx(what, fxSnapshot, section);
-            ExposureNormEscalation.Outcome norms = normEscalation.apply(base, section, doaPack);
+            ExposureNormEscalation.Outcome norms = normEscalation.apply(base, section, doaPack, amendFacts);
             base = norms.routing();
             normsRecord = norms.section();
             normsBreached = norms.breached();

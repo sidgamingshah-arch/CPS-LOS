@@ -97,7 +97,10 @@ function isBlank(v: any): boolean {
 
 function num(v: any): number | null {
   if (v === undefined || v === null || String(v).trim() === "") return null;
-  const n = Number(String(v).trim());
+  // A plain decimal only — the same pattern as helix-common FieldPolicyService.number (never hex / "Infinity").
+  const t = String(v).trim();
+  if (!/^[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/.test(t)) return null;
+  const n = Number(t);
   return Number.isFinite(n) ? n : null;
 }
 

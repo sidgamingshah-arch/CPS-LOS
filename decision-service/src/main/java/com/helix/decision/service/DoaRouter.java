@@ -108,6 +108,17 @@ public class DoaRouter {
      */
     @SuppressWarnings("unchecked")
     public Routing liftTo(Routing base, String authority, String reason, RulePackDto doaPack) {
+        return liftTo(base, authority, reason, doaPack, null);
+    }
+
+    /**
+     * {@link #liftTo} considering only the levels that APPLY to the deal ({@link #applies}): a scoped level for the
+     * lifted authority is used only when the deal is in its scope; with {@code facts} null only unscoped levels are
+     * considered, exactly as before scoped levels existed.
+     */
+    @SuppressWarnings("unchecked")
+    public Routing liftTo(Routing base, String authority, String reason, RulePackDto doaPack,
+                          com.helix.common.policy.DealSelector.Facts facts) {
         Map<String, Object> payload = doaPack == null || doaPack.payload() == null ? Map.of() : doaPack.payload();
         Object rawLevels = payload.get("levels");
         List<Map<String, Object>> levels = rawLevels instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
@@ -115,7 +126,8 @@ public class DoaRouter {
         int quorum = 1;
         Map<String, Object> resolved = null;
         for (Map<String, Object> level : levels) {
-            if (level != null && authority.equalsIgnoreCase(String.valueOf(level.get("authority")))) {
+            if (level != null && applies(level, facts)
+                    && authority.equalsIgnoreCase(String.valueOf(level.get("authority")))) {
                 committee = boolVal(level.get("committee"));
                 quorum = committee ? committeeQuorum(level, payload) : 1;
                 resolved = level;
@@ -125,6 +137,17 @@ public class DoaRouter {
         return new Routing(authority, base.ruleApplied() + reason, committee, quorum,
                 resolved == null ? null : str(resolved.get("committee_label")),
                 resolved == null ? null : str(resolved.get("composition")));
+    }
+
+    /** Whether the pack declares any scoped level (a caller reads the deal's facts only then). */
+    @SuppressWarnings("unchecked")
+    public static boolean hasScopedLevels(RulePackDto doaPack) {
+        Object raw = doaPack == null || doaPack.payload() == null ? null : doaPack.payload().get("levels");
+        if (!(raw instanceof List<?> l)) return false;
+        for (Object o : l) {
+            if (o instanceof Map<?, ?> m && com.helix.common.policy.DealSelector.declaresAny((Map<String, Object>) m)) return true;
+        }
+        return false;
     }
 
     /** Whether a level is considered for this deal: unscoped always; scoped only when its dimensions match. */

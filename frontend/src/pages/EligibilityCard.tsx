@@ -125,7 +125,7 @@ export function AutoDecisionProvenance({ d }: { d: any }) {
 /** Deal Workspace: the automated lane's evaluations of this deal (REFER rows included), read-only. */
 export function AutoDecisionLog({ reference }: { reference: string }) {
   const q = useAsync<any>(() => decision.autoDecisions(reference), [reference]);
-  const rows: any[] = [...(q.data?.evaluations ?? []), ...(q.data?.shadows ?? []).map((s: any) => ({ ...s, mode: "SHADOW" }))];
+  const rows: any[] = [...(q.data?.evaluations ?? []), ...(q.data?.shadows ?? []).map((s: any) => ({ ...s, mode: "SHADOW", outcome: `WOULD ${s.wouldBeOutcome}` }))];
   if (q.loading || (!q.error && rows.length === 0)) return null;
   const cols: Col<any>[] = [
     { key: "packCode", header: "Policy", render: (r) => `${r.packCode} v${r.packVersion}` },

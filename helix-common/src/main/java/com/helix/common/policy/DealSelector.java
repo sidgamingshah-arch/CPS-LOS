@@ -121,6 +121,25 @@ public final class DealSelector {
         return null;
     }
 
+    /**
+     * {@link #problems} for a selector that is the WHOLE map (a workflow stage's or a template variant's {@code when}):
+     * also refuses a key that is not a selector key (a typo would otherwise read as "no constraint" and match every
+     * deal) and an empty map. Absent ({@code raw == null}) is no problem: no constraint, as before.
+     */
+    public static List<String> closedProblems(Object raw, String path) {
+        List<String> out = problems(raw, path);
+        if (raw instanceof Map<?, ?> m) {
+            if (m.isEmpty()) out.add(path + " names no selector key (remove it, or name one of " + keys() + ")");
+            Set<String> known = keys();
+            for (Object k : m.keySet()) {
+                if (!known.contains(String.valueOf(k))) {
+                    out.add(path + "." + k + " is not a selector key (one of " + known + ")");
+                }
+            }
+        }
+        return out;
+    }
+
     /** Authoring problems of a selector at {@code path} (empty when it is well-formed). */
     public static List<String> problems(Object raw, String path) {
         List<String> out = new ArrayList<>();
