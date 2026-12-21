@@ -1886,7 +1886,9 @@ public class WorkflowEngine {
             if (clusterLock == null) slaSweepWithNotices(null, null);
             else clusterLock.runIfFree("workflow.sla-sweep", () -> slaSweepWithNotices(null, null));
         } catch (Exception e) {
-            // Never let the sweep crash the scheduler.
+            // Never let the sweep crash the scheduler — but never drop the failure silently either.
+            org.slf4j.LoggerFactory.getLogger(WorkflowEngine.class)
+                    .warn("scheduled SLA sweep failed ({}) — the next tick retries", e.getMessage());
         }
     }
 
@@ -1912,7 +1914,7 @@ public class WorkflowEngine {
         if (slaNotices != null && !org.springframework.transaction.support.TransactionSynchronizationManager
                 .isActualTransactionActive()) {
             try {
-                out.put("notices", slaNotices.sweep(asOf == null ? Instant.now() : asOf, subjectRef));
+                out.put("notices", slaNotices.sweep(asOf == null ? Instant.now() : asOf, subjectRef, asOf != null));
             } catch (RuntimeException e) {
                 log.warn("SLA notice pass failed ({}) — the flags stand; the next sweep retries the notices",
                         e.getMessage());

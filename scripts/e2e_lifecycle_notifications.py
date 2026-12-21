@@ -520,6 +520,10 @@ for svc, name in (("decision", "mer-sweep"), ("risk", "rating-review-sweep"),
           outs == ["RAN", "SKIPPED_LOCK_HELD"], str(outs))
 st, b = call("POST", "/decision/api/sweeps/mer-sweep/run-now", actor=None)
 check("8c a run-now with no X-Actor is refused (400)", st == 400, f"{st}")
+st, b = call("POST", "/decision/api/sweeps/mer-sweep/run-now", actor="system.decision-service")
+check("8c' a system principal may not pull the sweep lever (403 forbiddenAutonomy)", st == 403, f"{st} {b}")
+st, b = call("POST", "/decision/api/notifications/lifecycle-notices/sweep", actor="system.decision-service")
+check("8c'' nor run a notice sweep (403)", st == 403, f"{st} {b}")
 
 due_soon = (datetime.date.today() + datetime.timedelta(days=5)).isoformat()
 st, mer = call("POST", "/decision/api/mer/raise", {

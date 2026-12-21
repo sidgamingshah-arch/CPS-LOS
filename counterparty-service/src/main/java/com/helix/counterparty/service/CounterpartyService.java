@@ -221,8 +221,8 @@ public class CounterpartyService {
         }
         cp.setLifecycleStatus("CLOSED");
         Counterparty saved = repository.save(cp);
-        audit.human(actor, "COUNTERPARTY_CLOSED", "Counterparty", cp.getReference(),
-                "Relationship closed: " + reason, Map.of("reason", reason));
+        com.helix.common.audit.AuditEvent closedEvent = audit.human(actor, "COUNTERPARTY_CLOSED", "Counterparty",
+                cp.getReference(), "Relationship closed: " + reason, Map.of("reason", reason));
         // Theme J: the CLOSED notice, recorded in this transaction; delivered after the commit, never blocking it.
         if (lifecycleNotices != null) {
             Map<String, Object> v = new java.util.LinkedHashMap<>();
@@ -236,8 +236,8 @@ public class CounterpartyService {
                 people.add(actor.strip());
             }
             lifecycleNotices.record(new com.helix.common.notify.LifecycleNoticeService.Notice("LIFECYCLE_CLOSED",
-                    "Counterparty", saved.getReference(), "closed:" + saved.getReference() + ":" + saved.getId()
-                            + ":" + java.time.Instant.now().toEpochMilli(), null, saved.getReference(), people, v,
+                    "Counterparty", saved.getReference(), "closed:" + saved.getReference() + ":" + (closedEvent != null && closedEvent.getId() != null
+                            ? "event-" + closedEvent.getId() : "cp-" + saved.getId()), null, saved.getReference(), people, v,
                     "system.counterparty-service"));
         }
         return saved;

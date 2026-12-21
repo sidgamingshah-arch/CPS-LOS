@@ -29,9 +29,12 @@ import java.util.Map;
 public class LifecycleNoticeController {
 
     private final LifecycleNoticeService notices;
+    private final org.springframework.beans.factory.ObjectProvider<com.helix.common.rbac.ActorDirectory> directory;
 
-    public LifecycleNoticeController(LifecycleNoticeService notices) {
+    public LifecycleNoticeController(LifecycleNoticeService notices,
+                                     org.springframework.beans.factory.ObjectProvider<com.helix.common.rbac.ActorDirectory> directory) {
         this.notices = notices;
+        this.directory = directory;
     }
 
     @GetMapping
@@ -43,11 +46,9 @@ public class LifecycleNoticeController {
 
     @PostMapping("/sweep")
     public Map<String, Object> sweep(@RequestHeader(value = "X-Actor", required = false) String actor) {
-        if (actor == null || actor.isBlank()) {
-            throw ApiException.badRequest("X-Actor is required: a notice sweep is recorded under the name that asked");
-        }
+        String who = OperatorGate.requirePerson(directory, actor, "run a lifecycle-notice sweep");
         Map<String, Object> out = new LinkedHashMap<>(notices.sweepIfFree());
-        out.put("requestedBy", actor.strip());
+        out.put("requestedBy", who);
         return out;
     }
 }

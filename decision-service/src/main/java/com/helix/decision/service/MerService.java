@@ -109,6 +109,11 @@ public class MerService {
         this.decisions = decisions;
     }
 
+    /** Theme J: a null owner / description must not abort the (now scheduled) sweep inside Map.of. */
+    private static String nz(String s) {
+        return s == null || s.isBlank() ? "Not stated" : s;
+    }
+
     private void safeNotify(NotificationService.Enqueue cmd, String actor) {
         try {
             notifications.enqueue(cmd, actor);
@@ -405,8 +410,8 @@ public class MerService {
                 safeNotify(new NotificationService.Enqueue("MER_OVERDUE", "MER_OVERDUE",
                         "Application", m.getApplicationReference(),
                         "mer:" + m.getId() + ":overdue:" + m.getDueDate(), null,
-                        Map.of("borrower", m.getApplicationReference(), "description", m.getDescription(),
-                                "dueDate", m.getDueDate().toString(), "owner", m.getOwner()), null), actor);
+                        Map.of("borrower", nz(m.getApplicationReference()), "description", nz(m.getDescription()),
+                                "dueDate", m.getDueDate().toString(), "owner", nz(m.getOwner())), null), actor);
             }
         }
         for (MerItem m : items.findByStatusOrderByDueDateAsc(OVERDUE)) {
@@ -421,8 +426,8 @@ public class MerService {
                 safeNotify(new NotificationService.Enqueue("MER_ESCALATED", "MER_ESCALATED",
                         "Application", m.getApplicationReference(),
                         "mer:" + m.getId() + ":escalated:" + m.getDueDate(), null,
-                        Map.of("borrower", m.getApplicationReference(), "description", m.getDescription(),
-                                "escalatedTo", m.getOwner(), "days", m.getEscalationDaysAfter()), null), actor);
+                        Map.of("borrower", nz(m.getApplicationReference()), "description", nz(m.getDescription()),
+                                "escalatedTo", nz(m.getOwner()), "days", m.getEscalationDaysAfter()), null), actor);
             }
         }
         return Map.of("markedOverdue", overdue, "markedEscalated", escalated);
@@ -485,8 +490,8 @@ public class MerService {
             safeNotify(new NotificationService.Enqueue("MER_DUE", "MER_DUE",
                     "Application", m.getApplicationReference(),
                     "mer:" + m.getId() + ":due:" + m.getDueDate(), null,
-                    Map.of("borrower", m.getApplicationReference(), "description", m.getDescription(),
-                            "dueDate", m.getDueDate().toString(), "owner", m.getOwner()), null), actor);
+                    Map.of("borrower", nz(m.getApplicationReference()), "description", nz(m.getDescription()),
+                            "dueDate", m.getDueDate().toString(), "owner", nz(m.getOwner())), null), actor);
             m.setLastReminderAt(today);
             items.save(m);
         }

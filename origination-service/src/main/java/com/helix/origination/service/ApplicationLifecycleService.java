@@ -74,7 +74,7 @@ public class ApplicationLifecycleService {
         v.put("reference", app.getReference());
         v.put("counterpartyName", app.getCounterpartyName() == null ? "Not stated" : app.getCounterpartyName());
         v.put("withdrawnBy", actor == null ? "Not stated" : actor);
-        v.put("reason", "not recorded on the status change");
+        v.put("reason", "Not stated");
         lifecycleNotices.record(new com.helix.common.notify.LifecycleNoticeService.Notice("LIFECYCLE_WITHDRAWN",
                 "Application", app.getReference(), "withdrawn:" + app.getReference(), app.getJurisdiction(),
                 app.getCounterpartyRef(), actor == null ? java.util.List.of() : java.util.List.of(actor), v,

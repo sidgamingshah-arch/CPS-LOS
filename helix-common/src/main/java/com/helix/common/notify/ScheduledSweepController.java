@@ -26,9 +26,12 @@ public class ScheduledSweepController {
     private final List<ScheduledSweep> sweeps;
     private final ScheduledSweepRunner runner;
     private final boolean testArms;
+    private final org.springframework.beans.factory.ObjectProvider<com.helix.common.rbac.ActorDirectory> directory;
 
     public ScheduledSweepController(List<ScheduledSweep> sweeps, ScheduledSweepRunner runner,
-                                    @Value("${helix.notify.test-enqueue-enabled:false}") boolean testArms) {
+                                    @Value("${helix.notify.test-enqueue-enabled:false}") boolean testArms,
+                                    org.springframework.beans.factory.ObjectProvider<com.helix.common.rbac.ActorDirectory> directory) {
+        this.directory = directory;
         this.sweeps = sweeps;
         this.runner = runner;
         this.testArms = testArms;
@@ -46,14 +49,12 @@ public class ScheduledSweepController {
     public Map<String, Object> runNow(@PathVariable String name,
                                       @RequestParam(required = false) Long holdMs,
                                       @RequestHeader(value = "X-Actor", required = false) String actor) {
-        if (actor == null || actor.isBlank()) {
-            throw ApiException.badRequest("X-Actor is required to run a sweep now");
-        }
+        String who = OperatorGate.requirePerson(directory, actor, "run a scheduled sweep now");
         ScheduledSweep s = sweeps.stream().filter(x -> x.name().equals(name)).findFirst()
                 .orElseThrow(() -> ApiException.notFound("No scheduled sweep '" + name + "' in this service"));
         long hold = ScheduledSweepRunner.holdMs(holdMs, testArms);
-        Map<String, Object> out = runner.run(s.name(), "RUN_NOW", hold, () -> s.runOnce(actor.trim()));
-        out.put("requestedBy", actor.trim());
+        Map<String, Object> out = runner.run(s.name(), "RUN_NOW", hold, () -> s.runOnce(who));
+        out.put("requestedBy", who);
         return out;
     }
 }

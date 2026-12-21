@@ -150,6 +150,15 @@ public class SlaNoticeService {
      * outbox's own). Returns counts per notice kind. Never throws on one bad clock.
      */
     public Map<String, Object> sweep(Instant now, String subjectRef) {
+        return sweep(now, subjectRef, false);
+    }
+
+    /**
+     * {@code whatIf}: a test-gated evaluation at a chosen instant. Its notices carry a {@code whatif:} dedupe namespace,
+     * so a what-if never stands in for (and never suppresses) the real notice the live sweep sends when the state is
+     * actually reached; what-ifs are still once per clock and state among themselves.
+     */
+    public Map<String, Object> sweep(Instant now, String subjectRef, boolean whatIf) {
         Map<String, Object> out = new LinkedHashMap<>();
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             out.put("skipped", "called inside a transaction: the SLA notice pass runs outside one");
@@ -164,6 +173,7 @@ public class SlaNoticeService {
         currentShare = policy.aboutToBreachShare();
         out.put("policy", policy.view());
         out.put("asOf", now.toString());
+        out.put("whatIf", whatIf);
         int about = 0, breached = 0, reminders = 0, already = 0, unaddressed = 0, failed = 0;
         List<Clock> clocks = tx.execute(s -> clocks(subjectRef));
         for (Clock c : clocks == null ? List.<Clock>of() : clocks) {
@@ -187,7 +197,7 @@ public class SlaNoticeService {
                     continue;
                 }
                 Map<String, Object> vars = vars(c, now, policy, a, sd.reminder());
-                String dedupe = "sla:" + c.key() + ":" + c.dueAt().getEpochSecond() + ":" + st
+                String dedupe = (whatIf ? "whatif:" : "") + "sla:" + c.key() + ":" + c.dueAt().getEpochSecond() + ":" + st
                         + (sd.reminder() > 0 ? "#r" + sd.reminder() : "");
                 try {
                     String idem = sd.event() + "|" + c.subjectRef() + "|" + dedupe;

@@ -115,13 +115,21 @@ public class LifecycleOutbox {
         this.notices = notices;
     }
 
-    /** Records the act's notice; a failure to BUILD it is logged, never the act's failure (the write joins the act). */
-    private void notice(Runnable r) {
+    /**
+     * Records the act's notice. A failure to BUILD it (its vars from the decision row) never fails the act: it is
+     * stamped {@code LIFECYCLE_NOTICE_NOT_BUILT} on the deal's trail, in the act's transaction, so the missing notice
+     * is visible and can be raised by hand — never only a log line. A persistence failure is a DataAccessException
+     * and is NOT caught here: like the outbox row itself, it fails the act rather than leaving it rollback-only.
+     */
+    private void notice(String ref, String what, Runnable r) {
         if (notices == null) return;
         try {
             r.run();
         } catch (IllegalStateException | IllegalArgumentException | NullPointerException e) {
-            log.warn("lifecycle notice could not be built ({}) — the act stands, no notice is owed", e.getMessage());
+            log.warn("lifecycle notice {} for {} could not be built ({}) — the act stands", what, ref, e.getMessage());
+            audit.engine("LIFECYCLE_NOTICE_NOT_BUILT", "Application", ref,
+                    "The %s notice for %s could not be built: %s".formatted(what, ref, e.getMessage()),
+                    Map.of("notice", what, "error", String.valueOf(e.getMessage())));
         }
     }
 
@@ -191,14 +199,14 @@ public class LifecycleOutbox {
     public void enqueueRouted(com.helix.decision.entity.CreditDecision d) {
         if (d == null || d.getId() == null || !"PENDING_APPROVAL".equals(d.getStatus())) return;
         enqueue(d.getApplicationReference(), "ROUTED", d.getId(), "CREDIT_DECISION_ROUTED", "decision:" + d.getId());
-        notice(() -> notices.routed(d));
+        notice(d.getApplicationReference(), "LIFECYCLE_ROUTED", () -> notices.routed(d));
     }
 
     /** A decide committed DECIDED: DECIDED to origination, CREDIT_DECISION_DECIDED to workflow. */
     public void enqueueDecided(com.helix.decision.entity.CreditDecision d) {
         if (d == null || d.getId() == null || !"DECIDED".equals(d.getStatus())) return;
         enqueue(d.getApplicationReference(), "DECIDED", d.getId(), "CREDIT_DECISION_DECIDED", "decision:" + d.getId());
-        notice(() -> notices.decided(d));
+        notice(d.getApplicationReference(), "LIFECYCLE_DECIDED", () -> notices.decided(d));
     }
 
     /** A CAD completion / limit release committed: workflow evidence only (the status graph has no CAD state). */

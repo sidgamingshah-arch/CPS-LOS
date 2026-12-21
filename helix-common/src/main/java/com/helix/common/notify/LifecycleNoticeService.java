@@ -61,6 +61,7 @@ public class LifecycleNoticeService {
     public static final String FAILED = "FAILED";
     public static final String NOTICE_FAILED = "LIFECYCLE_NOTICE_FAILED";
     public static final String NOTICE_DELIVERED_LATE = "LIFECYCLE_NOTICE_DELIVERED_LATE";
+    public static final String NOTICE_NO_INTERNAL = "LIFECYCLE_NOTICE_NO_INTERNAL";
     public static final String SENDER = "system.notifications";
     /** Placeholder rendered when the act carries reason codes but no customer-facing text is governed for them. */
     public static final String REASON_TEXT_NOT_STATED = "[reason text not stated]";
@@ -164,8 +165,9 @@ public class LifecycleNoticeService {
     }
 
     private LifecycleNotice write(Notice n) {
-        String dedupe = blank(n.dedupeKey()) ? "" : n.dedupeKey().strip();
-        String idem = n.eventType() + "|" + n.subjectRef() + "|" + dedupe;
+        // The key is built from the STORED (trimmed) parts, so the lookup and the unique index see one string.
+        String dedupe = trim(blank(n.dedupeKey()) ? "" : n.dedupeKey().strip(), 200);
+        String idem = trim(trim(n.eventType(), 80) + "|" + trim(n.subjectRef(), 120) + "|" + dedupe, 400);
         if (keyedLock != null) keyedLock.lock("lifecycle-notice", idem);
         LifecycleNotice existing = rows.findByIdempotencyKey(idem).orElse(null);
         if (existing != null) return existing;   // once per act
@@ -365,6 +367,9 @@ public class LifecycleNoticeService {
                 cur.getJurisdiction(), plan.vars(), plan.roles().isEmpty() ? null : plan.roles(),
                 plan.recipients().isEmpty() ? null : plan.recipients()), SENDER);
         if (internal != null && internal.getId() != null) ids.add(String.valueOf(internal.getId()));
+        else stamp(cur, NOTICE_NO_INTERNAL, ("%s notice for %s produced NO internal notification (no route role, "
+                + "no named recipient, or the engine suppressed it) — recorded, not silently counted as delivered")
+                .formatted(cur.getEventType(), cur.getSubjectRef()));
         for (String[] leg : plan.applicantLegs()) {
             Map<String, Object> v = new LinkedHashMap<>(plan.vars());
             v.put("channel", leg[0]);
