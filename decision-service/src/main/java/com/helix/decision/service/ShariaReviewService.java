@@ -483,7 +483,9 @@ public class ShariaReviewService {
             v.put("status", STALE);
             v.put("refusal", "SHARIA_REVIEW_STALE");
             v.put("reason", "The board's review no longer covers the deal: " + String.join("; ", moved)
-                    + ". A re-review is required.");
+                    + ". A re-review is required: a send-back of the workflow to or before the " + STAGE_KEY
+                    + " stage voids this round, and the board is then convened again (round " + (round.getRoundNo() + 1)
+                    + ") on the price of record and the facilities as they then stand.");
         } else if (approvals >= round.getQuorum()) {
             v.put("status", APPROVED);
             v.put("reason", approvals + " of " + round.getQuorum() + " required Sharia board approvals, no dissent, "
@@ -542,7 +544,8 @@ public class ShariaReviewService {
      * of record is ACCEPTED (D-L2) and whose flow carries the SHARIA_REVIEW stage. Pins the accepted pricing id and the
      * facility fingerprint, then opens the engine's gate with the convener excluded from voting. One STANDING round per
      * deal in week 3: the next round opens only once the workflow voided the latest (a send-back to or before the
-     * stage), and never over a dissent. A re-review after a change of price or facilities (STALE) is week 4.
+     * stage), and never over a dissent. A STALE round (the price or the facilities moved) is re-reviewed the same way:
+     * the send-back voids it, and the next round pins the price and the facilities as they then stand.
      */
     public Map<String, Object> convene(String reference, String note, String actor) {
         if (actor == null || actor.isBlank()) {
@@ -605,8 +608,8 @@ public class ShariaReviewService {
                 if (!Boolean.TRUE.equals(now.get("roundVoided"))) {
                     throw ApiException.conflict("SHARIA_ALREADY_CONVENED: the Sharia board of " + reference + " is "
                             + "already convened (round " + latest.getRoundNo() + "). A further round opens only once the "
-                            + "workflow voids this one (a send-back to or before the " + STAGE_KEY + " stage); a "
-                            + "re-review after a change is not available yet");
+                            + "workflow voids this one (a send-back to or before the " + STAGE_KEY + " stage), which "
+                            + "is also how a STALE review is re-reviewed");
                 }
                 if (REJECTED.equals(now.get("status"))) {
                     throw ApiException.conflict("SHARIA_REJECTED: the Sharia board of " + reference + " rejected the "

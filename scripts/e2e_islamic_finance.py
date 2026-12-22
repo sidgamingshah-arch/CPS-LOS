@@ -36,6 +36,8 @@ Setup, in order:
     dissent stands across a send-back (REJECTED, convene 409 SHARIA_REJECTED);
   - on a stage the workflow re-entered only its last convener may convene round 2: the engine refuses anyone else
     (403), the verdict names the convener (voidedRound.reconveneOnlyBy), decision refuses 403 naming them;
+  - a STALE round is not re-convened while it stands; a send-back to before the stage voids it, round 2 is convened
+    by another person on the re-accepted price, and only round 2's votes count (APPROVED, routes on round 2);
   - an opinion the engine recorded on the stage's next entry (the race's end state: an engine vote plus its
     projection on the earlier round) counts in the round convened on that entry, and a dissent recorded so stands
     (REJECTED, convene and route 409 SHARIA_REJECTED); an engine vote without the projection never counts;
@@ -690,6 +692,43 @@ def run():
         check("[T1] a re-price and re-accept after approval is STALE, and routing is 409 SHARIA_REVIEW_STALE",
               approved == "APPROVED" and v.get("status") == "STALE" and st == 409 and "SHARIA_REVIEW_STALE" in msg(b),
               f"{approved} {v.get('status')} {st} {msg(b)[:300]}")
+        stale_pid = v.get("pricingId")
+        st_c0, b_c0 = convene(stale_ref)
+        check("[T1] ...a STALE round is not re-convened while it stands (409 SHARIA_ALREADY_CONVENED, naming the "
+              "send-back as the way to the re-review)",
+              st_c0 == 409 and "SHARIA_ALREADY_CONVENED" in msg(b_c0) and "STALE" in msg(b_c0), f"{st_c0} {msg(b_c0)[:300]}")
+        st_sb, b_sb = send_back(stale_ref, "CREDIT_PROPOSAL")
+        v = verdict(stale_ref)
+        vr = v.get("voidedRound") or {}
+        check("[T1] ...a send-back to before the stage voids the STALE round too: NOT_CONVENED (not STALE), voidedRound "
+              "round 1 pinned to the old price, and on the PENDING stage no single convener is required",
+              st_sb == 200 and v.get("status") == "NOT_CONVENED" and vr.get("roundNo") == 1
+              and vr.get("pricingId") == stale_pid and vr.get("liveEntryStamp") is None
+              and vr.get("reconveneOnlyBy") is None, f"send-back {st_sb} {msg(b_sb)[:200]}; {msg(v)[:500]}")
+        st, b = convene(stale_ref, actor="credit.ops")
+        v = verdict(stale_ref)
+        cur_pid = (risk_summary(stale_ref).get("pricing") or {}).get("id")
+        check("[T1] ...round 2 is convened by another WORKFLOW_ADVANCE holder on the re-accepted price (IN_REVIEW, "
+              "0 of 2, pinned to the current price of record, not round 1's)",
+              st == 200 and v.get("status") == "IN_REVIEW" and v.get("roundNo") == 2 and v.get("approvals") == 0
+              and v.get("convenedBy") == "credit.ops" and v.get("pricingId") == cur_pid and cur_pid != stale_pid,
+              f"{st} {msg(b)[:200]}; {msg(v)[:400]}; current #{cur_pid}, round 1 #{stale_pid}")
+        st_a, b_a = opine(stale_ref, SCHOLARS[0])
+        v1 = verdict(stale_ref)
+        st_b, b_b = opine(stale_ref, SCHOLARS[1])
+        v2 = verdict(stale_ref)
+        st, d = route(stale_ref)
+        basis = (d or {}).get("routingBasis") or {}
+        if isinstance(basis, str):
+            basis = json.loads(basis)
+        sh = basis.get("sharia") or {}
+        check("[T1] ...the votes count in round 2 only: one opinion is 1 of 2 (round 1's two approvals carry nothing), "
+              "two are APPROVED on round 2, and the deal routes on round 2 and the re-accepted price",
+              st_a == 200 and v1.get("approvals") == 1 and v1.get("approvers") == [SCHOLARS[0]]
+              and v1.get("status") == "IN_REVIEW" and st_b == 200 and v2.get("status") == "APPROVED"
+              and v2.get("roundNo") == 2 and st == 200 and sh.get("roundNo") == 2 and sh.get("pricingId") == cur_pid,
+              f"{st_a} {msg(b_a)[:200]}; {msg(v1)[:300]}; {st_b} {msg(b_b)[:200]}; {v2.get('status')}; "
+              f"route {st} {msg(d)[:300]}")
 
         man_ref = make_app(make_party("MurabahaManual"), "MURABAHA", 2_000_000, tenor=12)
         rate_and_capital(man_ref)

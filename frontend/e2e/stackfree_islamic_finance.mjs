@@ -10,7 +10,7 @@
  *      record does not vote, a closed / stale / voided round or the engine's completed round takes no vote, the board
  *      is convened only after the price is accepted, on a lifecycle carrying the stage, and never over a dissent; an
  *      unread price is stated, never read as "not accepted"; on a stage the workflow entered again only its last
- *      convener convenes), the opinions table. ShariaBoardCardBody (the card for a
+ *      convener convenes; a stale review names the send-back), the opinions table. ShariaBoardCardBody (the card for a
  *      verdict already read): the HUMAN GATE badge, and nothing at all for a conventional deal (NOT_APPLICABLE).
  *   P. IslamicContractPanel: the DETERMINISTIC badge, the one rate under "Recommended profit rate" (never a second
  *      rate), the Murabaha schedule in BHD at 3 decimals, a Musharaka's ratio "Not stated" (never 0), nothing for a
@@ -106,7 +106,9 @@ try {
       /Rejected by the board/.test(rejected) && /Reject</.test(rejected) && /The round is closed/.test(rejected), rejected);
     R.check("STALE: the chip, both prices stated (#41 reviewed, #52 now), and no vote on a stale round",
       /Stale/.test(stale) && /#41/.test(stale) && /#52/.test(stale) && /review is stale/.test(stale), stale);
-    R.check("...convening again is blocked (one round per deal)", /already been convened/.test(stale), stale);
+    R.check("...convening again is blocked while it stands, naming the send-back that voids it for the re-review",
+      /review no longer covers the deal — a send-back of the workflow to or before the SHARIA_REVIEW stage voids this round/.test(stale)
+      && !/one round per deal/.test(stale), stale);
 
     R.check("REJECTED: convening again is blocked because the dissent stands", /a dissent stands/.test(rejected), rejected);
 

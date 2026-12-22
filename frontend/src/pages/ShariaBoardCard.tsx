@@ -37,6 +37,9 @@ export function conveneBlock(v: ShariaVerdict | null | undefined, actor: string)
   if (v.status === "REJECTED") {
     return "The board rejected the structure — a dissent stands, so the board is not convened again; the RM may withdraw the deal";
   }
+  if (v.status === "STALE") {
+    return "The review no longer covers the deal — a send-back of the workflow to or before the SHARIA_REVIEW stage voids this round, and the board is then convened again on the deal as it stands";
+  }
   if (v.status !== "NOT_CONVENED") return "The board has already been convened on this deal (one round per deal)";
   if (v.stageInFlow === false) {
     return "The deal's lifecycle carries no SHARIA_REVIEW stage for the Sharia board — the bank's WORKFLOW_DEFINITION adds it before the deal is created";
