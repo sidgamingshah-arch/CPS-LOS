@@ -835,6 +835,31 @@ export const externalData = {
     call<any>(`/origination/api/external-data/counterparties/${encodeURIComponent(cpRef)}/${domain}/fetch`, "POST", body, actor),
 };
 
+// ---- Theme P: individuals (counterparty-service /api/individuals) ----
+// A person's reads need a named PERSON (X-Actor); the national ID is never returned in clear (the server masks it), and
+// the date of birth only to a holder of individual-maintain / individual-idv-verify. ID&V is deterministic: a document
+// check or the registry's answer, decided by a person other than its recorder.
+export const individuals = {
+  read: (ref: string, actor: string) => call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}`, "GET", undefined, actor),
+  register: (body: any, actor: string) => call<any>("/counterparty/api/individuals", "POST", body, actor),
+  correct: (ref: string, body: any, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}`, "PUT", body, actor),
+  forCounterparty: (cpId: number, actor: string) =>
+    call<any[]>(`/counterparty/api/counterparties/${cpId}/individuals`, "GET", undefined, actor),
+  link: (cpId: number, body: { individualRef: string; role: string; designation?: string; uboNodeKey?: string; applicationRef?: string },
+    actor: string) => call<any>(`/counterparty/api/counterparties/${cpId}/individuals`, "POST", body, actor),
+  endRole: (cpId: number, roleId: number, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${cpId}/individuals/roles/${roleId}/end`, "POST", { reason }, actor),
+  idvHistory: (ref: string, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv`, "GET", undefined, actor),
+  idvManual: (ref: string, documentId: number, documentKind: string, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv/manual`, "POST", { documentId, documentKind }, actor),
+  idvOnline: (ref: string, counterpartyId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv/online`, "POST", { counterpartyId }, actor),
+  idvDecide: (ref: string, checkId: number, verdict: "verify" | "reject", reason: string, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv/${checkId}/${verdict}`, "POST", { reason }, actor),
+};
+
 // ---- E2: third-party report intelligence (origination-service) ----
 // Findings carry their page and verbatim quote; a model finding is kept only when its quote is on its page. A
 // person other than the analyst confirms or rejects; only a confirmed other-lender facility creates a record row.

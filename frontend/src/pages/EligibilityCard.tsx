@@ -78,7 +78,14 @@ export function EligibilityCard({ reference, deal }: { reference: string; deal: 
           ["Override", v.overrideId != null ? `Overridden (assessment #${v.overrideId})` : <span className="muted">None</span>],
         ]} />
       )}
-      {v && v.rules.length > 0 && <DataTable id="eligibility-rules" minimal rows={v.rules as RuleRow[]} columns={ruleCols} rowKey={(r) => r.id} />}
+      {v && v.rules.length > 0 && <DataTable id="eligibility-rules" minimal rows={v.rules as RuleRow[]}
+        columns={(v.rules as any[]).some((r) => r.subject)
+          // a per-person rule (Theme P) names its person by reference and role only — never a name, ID or date of birth
+          ? [ruleCols[0], { key: "subject", header: "Person", render: (r: any) => r.subject
+            ? <span className="stack"><span className="ref">{r.subject.individualRef}</span><span className="muted small">{String(r.subject.role ?? "").replace(/_/g, " ")}</span></span>
+            : <span className="muted">The deal</span> } as Col<RuleRow>, ...ruleCols.slice(1)]
+          : ruleCols}
+        rowKey={(r: any) => r.subject?.individualRef ? `${r.id}|${r.subject.individualRef}` : r.id} />}
       <div className="row">
         <GateButton allowed={!evaluateBlock} reason={evaluateBlock} busy={act.busy} kind="ghost"
           consequence="a new append-only assessment under the active policy; nothing on the deal changes"
