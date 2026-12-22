@@ -115,7 +115,8 @@ export const FALLBACK: RoleWorkspaceMap = {
   // Disbursement & CPs (same owner default): CREDIT_OFFICER holds DISBURSEMENT_AUTHORIZE (ProtectedAction.java:21).
   // Deal Pipeline (owner default, reversible — docs/NAV-REDESIGN.md §2.2): the list is how a case worker FINDS a
   // case; it is a read, and originating stays refused to these roles (ProtectedAction.ORIGINATE; + New deal hidden).
-  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement", "deals"], landing: "home" },
+  // Automated Decision Monitoring (BDB H.5): the credit officer reviews the QA sample of automated decisions there.
+  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement", "deals", "autodecisionmonitor"], landing: "home" },
   CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: ["deals"], landing: "home" },
   // Compliance is a control function (2nd/3rd line): oversight of governance + audit, NOT origination.
   // The backend also blocks a COMPLIANCE actor from originating (ProtectedAction.ORIGINATE).

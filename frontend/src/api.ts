@@ -4418,3 +4418,34 @@ export interface EligibilityVerdict {
   fingerprint: string | null; rules: any[];
 }
 export interface EligibilityRead { history: any[]; verdict: EligibilityVerdict | null; verdictNotStated?: string }
+
+// ---- BDB H.5: automated-decision monitoring, QA sampling and the kill switch (decision-service; DETERMINISTIC · POLICY) ----
+/** A rate as the server states it: numerator and denominator always; value only when STATED. */
+export type AutoDecisionRate = {
+  numerator: number; denominator: number; basis: string; status: "STATED" | "NOT_STATED"; value: number | null; reason?: string;
+};
+export const autoDecisionMonitor = {
+  /** Volumes, outcome rates per scheme and month, QA, shadow, early delinquency, drift and alerts (read-only). */
+  monitoring: (from?: string, to?: string, scheme?: string) => {
+    const q = new URLSearchParams();
+    if (from) q.set("from", from);
+    if (to) q.set("to", to);
+    if (scheme) q.set("scheme", scheme);
+    const s = q.toString();
+    return call<any>(`/decision/api/auto-decision/monitoring${s ? `?${s}` : ""}`, "GET");
+  },
+  qa: (status?: string) => call<any[]>(`/decision/api/auto-decision/qa${status ? `?status=${encodeURIComponent(status)}` : ""}`, "GET"),
+  confirm: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/auto-decision/qa/${id}/confirm`, "POST", { reason }, actor),
+  flag: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/auto-decision/qa/${id}/flag`, "POST", { reason }, actor),
+  control: () => call<any>("/decision/api/auto-decision/control", "GET"),
+  suspend: (body: { scope: string; packCode?: string; schemeCode?: string; reason: string }, actor: string) =>
+    call<any>("/decision/api/auto-decision/control/suspend", "POST", body, actor),
+  requestResume: (recordKey: string, reason: string, actor: string) =>
+    call<any>("/decision/api/auto-decision/control/resume-requests", "POST", { recordKey, reason }, actor),
+  approveResume: (id: number, comment: string, actor: string) =>
+    call<any>(`/decision/api/auto-decision/control/resume-requests/${id}/approve`, "POST", { comment }, actor),
+  rejectResume: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/auto-decision/control/resume-requests/${id}/reject`, "POST", { reason }, actor),
+};
