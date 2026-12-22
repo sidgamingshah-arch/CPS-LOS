@@ -3,8 +3,8 @@
  *
  * The verdict is decision-service's own (GET /decision/api/sharia/{ref}), the very one routing reads: the card renders
  * it and never re-derives the rule. The buttons show why the signed-in person may not act BEFORE the click (the
- * convener does not vote, one vote per scholar, a closed or stale round takes no vote, a board member holds
- * SHARIA_BOARD, the RM of record does not vote); the server re-checks every rule.
+ * convener does not vote, one vote per scholar, a closed, stale or voided round takes no vote, a board member holds
+ * SHARIA_BOARD, the RM of record does not vote, the deal's lifecycle carries the stage); the server re-checks every rule.
  */
 import { sharia, type ShariaOpinion, type ShariaVerdict } from "../api";
 import { useApp } from "../app-context";
@@ -33,7 +33,14 @@ export function conveneBlock(v: ShariaVerdict | null | undefined, actor: string)
   if (!actor) return "Sign in as a named person first";
   if (!v) return "Reading the review…";
   if (v.refusal === "ISLAMIC_DEAL_MIXED") return v.reason || "The deal mixes Islamic and conventional facilities";
+  if (v.status === "REJECTED") {
+    return "The board rejected the structure — a dissent stands, so the board is not convened again; the RM may withdraw the deal";
+  }
   if (v.status !== "NOT_CONVENED") return "The board has already been convened on this deal (one round per deal)";
+  if (v.stageInFlow === false) {
+    return "The deal's lifecycle carries no SHARIA_REVIEW stage for the Sharia board — the bank's WORKFLOW_DEFINITION adds it before the deal is created";
+  }
+  if (v.currentPricing === "NOT_STATED") return v.currentPricingReason || "The price of record could not be read";
   if (v.currentPricingId == null || !v.currentAcceptedBy) {
     return "The price of record must be accepted by a named person before the board is convened";
   }
@@ -44,10 +51,17 @@ export function conveneBlock(v: ShariaVerdict | null | undefined, actor: string)
 export function voteBlock(v: ShariaVerdict | null | undefined, actor: string, roles: string[]): string | null {
   if (!actor) return "Sign in as a named person first";
   if (!v) return "Reading the review…";
-  if (v.status === "NOT_CONVENED") return "The board has not been convened";
+  if (v.status === "NOT_CONVENED") {
+    return v.voidedRound
+      ? `Round ${v.voidedRound.roundNo ?? ""} was voided by the workflow — the board is convened again before anyone votes`
+      : "The board has not been convened";
+  }
   if (v.status === "STALE") return "The review is stale: the price of record or the facilities moved after it";
   if (v.status === "APPROVED" || v.status === "REJECTED") return "The round is closed";
   if (v.status !== "IN_REVIEW") return "No Sharia review applies to this deal";
+  if (v.engineStageStatus === "COMPLETE") {
+    return "The workflow's round is complete and takes no further vote — a send-back voids it and the board is convened again";
+  }
   if (roles.length > 0 && !roles.includes("SHARIA_BOARD")) {
     return `You (${actor}) do not hold SHARIA_BOARD — only a Sharia board member votes`;
   }
@@ -83,7 +97,9 @@ export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpin
   return (
     <div data-sharia-card={v.status}>
       <div className="row">
-        <StatusChip status={v.status} label={STATUS_LABEL[v.status] ?? v.status} tone={STATUS_TONE[v.status] ?? "neutral"} />
+        <StatusChip status={v.status} tone={STATUS_TONE[v.status] ?? "neutral"}
+          label={v.status === "NOT_CONVENED" && v.voidedRound ? `Not convened — round ${v.voidedRound.roundNo ?? ""} voided`
+            : STATUS_LABEL[v.status] ?? v.status} />
         {v.contract && <span className="muted">{v.contract}{v.nature ? ` (${v.nature.toLowerCase()})` : ""}</span>}
       </div>
       {v.reason && <Notice kind={v.status === "APPROVED" ? "info" : "warn"}>{v.reason}</Notice>}
@@ -126,14 +142,22 @@ export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpin
 export function ShariaBoardCard({ reference, refreshKey, onChange }: {
   reference: string; refreshKey?: string; onChange?: () => void;
 }) {
-  const { actor, roles } = useApp();
   const q = useAsync<ShariaVerdict>(() => sharia.verdict(reference), [reference, refreshKey]);
-  const act = useAction();
   if (q.loading && !q.data) return <LoadingState label="Reading the Sharia review" />;
   if (q.error) return <ErrorState what="the Sharia review" error={q.error} onRetry={q.reload} />;
-  const v = q.data;
-  if (!v || v.status === "NOT_APPLICABLE") return null;
-  const reload = () => { q.reload(); onChange?.(); };
+  if (!q.data) return null;
+  return <ShariaBoardCardBody reference={reference} verdict={q.data} onChanged={() => { q.reload(); onChange?.(); }} />;
+}
+
+/** The card for a verdict already read: nothing for a conventional deal (NOT_APPLICABLE), else the human gate. */
+export function ShariaBoardCardBody({ reference, verdict, onChanged }: {
+  reference: string; verdict: ShariaVerdict; onChanged: () => void;
+}) {
+  const { actor, roles } = useApp();
+  const act = useAction();
+  const v = verdict;
+  if (v.status === "NOT_APPLICABLE") return null;
+  const reload = onChanged;
   return (
     <Card title="Sharia board review"
       sub="An Islamic deal routes for its credit decision only after at least the quorum of Sharia scholars approves it, with no dissent, on the price of record they reviewed."

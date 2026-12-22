@@ -4,11 +4,13 @@
  * OS-assigned port (stackfree_common.mjs); the real modules are rendered with react-dom/server from fake verdicts and
  * fake price-of-record blocks. Nothing reaches a Helix service.
  *
- *   C. ShariaBoardView in every verdict state (NOT_CONVENED, IN_REVIEW, APPROVED, REJECTED, STALE, the mixed deal):
- *      the status chip, the SoD / state reason printed under each blocked GateButton BEFORE any click (the convener
- *      does not vote, one opinion per scholar, a non-member does not vote, a closed / stale round takes no vote, the
- *      board is convened only after the price is accepted), the opinions table, the HUMAN GATE badge, and the
- *      card renders nothing for a conventional deal (NOT_APPLICABLE).
+ *   C. ShariaBoardView in every verdict state (NOT_CONVENED, IN_REVIEW, APPROVED, REJECTED, STALE, the mixed deal, a
+ *      round the workflow voided): the status chip, the SoD / state reason printed under each blocked GateButton
+ *      BEFORE any click (the convener does not vote, one opinion per scholar, a non-member does not vote, the RM of
+ *      record does not vote, a closed / stale / voided round or the engine's completed round takes no vote, the board
+ *      is convened only after the price is accepted, on a lifecycle carrying the stage, and never over a dissent; an
+ *      unread price is stated, never read as "not accepted"), the opinions table. ShariaBoardCardBody (the card for a
+ *      verdict already read): the HUMAN GATE badge, and nothing at all for a conventional deal (NOT_APPLICABLE).
  *   P. IslamicContractPanel: the DETERMINISTIC badge, the one rate under "Recommended profit rate" (never a second
  *      rate), the Murabaha schedule in BHD at 3 decimals, a Musharaka's ratio "Not stated" (never 0), nothing for a
  *      price with no islamic block.
@@ -105,6 +107,44 @@ try {
       /Stale/.test(stale) && /#41/.test(stale) && /#52/.test(stale) && /review is stale/.test(stale), stale);
     R.check("...convening again is blocked (one round per deal)", /already been convened/.test(stale), stale);
 
+    R.check("REJECTED: convening again is blocked because the dissent stands", /a dissent stands/.test(rejected), rejected);
+
+    const voided = view({ ...base, status: "NOT_CONVENED", refusal: "SHARIA_APPROVAL_REQUIRED", roundVoided: true,
+      reason: "Round 1 of the Sharia board was voided by the workflow: the SHARIA_REVIEW round it was convened on is no longer the stage's round.",
+      voidedRound: { roundNo: 1, convenedBy: "sharia.convener", opinions: [op("sharia.amina", "APPROVE")] } }, "credit.ops", ["CREDIT_OPS"]);
+    const voidedScholar = view({ ...base, status: "NOT_CONVENED", refusal: "SHARIA_APPROVAL_REQUIRED", roundVoided: true,
+      voidedRound: { roundNo: 1, convenedBy: "sharia.convener", opinions: [] } }, "sharia.amina", ["SHARIA_BOARD"]);
+    all.push(voided, voidedScholar);
+    R.check("a round the workflow voided reads as voided (the chip and the server's reason), counts nothing",
+      /round 1 voided/.test(voided) && /was voided by the workflow/.test(voided) && /Not convened/.test(voided)
+      && !/sharia\.amina reasoned/.test(voided) && !/approvals/.test(voided), voided);
+    R.check("...convening again carries no blocking reason (the way forward is the next round)",
+      !/already been convened|price of record must be accepted|carries no SHARIA_REVIEW/.test(voided) && /Convene the Sharia board/.test(voided), voided);
+    R.check("...and a vote is blocked before the click: the round was voided, the board is convened again first",
+      /Round 1 was voided by the workflow — the board is convened again/.test(voidedScholar), voidedScholar);
+    const notInFlow = view({ ...base, status: "NOT_CONVENED", refusal: "SHARIA_APPROVAL_REQUIRED", stageInFlow: false }, "credit.ops", ["CREDIT_OPS"]);
+    all.push(notInFlow);
+    R.check("a lifecycle without the SHARIA_REVIEW stage: convene is blocked before the click with the reason",
+      /carries no SHARIA_REVIEW stage/.test(notInFlow), notInFlow);
+    const unread = view({ ...base, status: "NOT_CONVENED", refusal: "SHARIA_APPROVAL_REQUIRED", currentPricingId: null, currentAcceptedBy: null,
+      currentPricing: "NOT_STATED", currentPricingReason: "risk-service unavailable: connection refused" }, "credit.ops", ["CREDIT_OPS"]);
+    all.push(unread);
+    R.check("an unread price of record is stated with its reason, never as \"not accepted\"",
+      /risk-service unavailable: connection refused/.test(unread) && !/price of record must be accepted/.test(unread), unread);
+    const engineDone = view({ ...inReview, engineStageStatus: "COMPLETE" }, "sharia.bilal", ["SHARIA_BOARD"]);
+    all.push(engineDone);
+    R.check("IN_REVIEW on an engine round that votes cast on the engine completed: a vote is blocked, the send-back named",
+      /takes no further vote — a send-back voids it/.test(engineDone), engineDone);
+
+    const body = (verdict, actor = "sharia.bilal", roles = ["SHARIA_BOARD"]) =>
+      render(h(card.ShariaBoardCardBody, { reference: "APP-T1", verdict, onChanged() {} }), actor, roles);
+    const bodyNa = body({ ...base, status: "NOT_APPLICABLE", reason: "The deal holds no Islamic facility." });
+    const bodyIr = body(inReview);
+    all.push(bodyIr);
+    R.check("ShariaBoardCardBody renders nothing at all for a conventional deal (NOT_APPLICABLE)", bodyNa === "", bodyNa);
+    R.check("...and for an Islamic deal the card with its HUMAN GATE badge around the verdict",
+      /HUMAN GATE/.test(bodyIr) && /Sharia board review/.test(bodyIr) && /data-sharia-card="IN_REVIEW"/.test(bodyIr), bodyIr.slice(0, 900));
+
     const mixed = view({ ...base, status: "NOT_CONVENED", refusal: "ISLAMIC_DEAL_MIXED", facilityTypes: ["MURABAHA", "TERM_LOAN"],
       reason: "The deal mixes Islamic and conventional facilities (MURABAHA, TERM_LOAN)." }, "credit.ops", ["CREDIT_OPS"]);
     all.push(mixed);
@@ -155,4 +195,4 @@ try {
 } finally {
   await vite.close();
 }
-process.exit(R.done(20) ? 0 : 1);
+process.exit(R.done(35) ? 0 : 1);
