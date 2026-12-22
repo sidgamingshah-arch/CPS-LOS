@@ -161,14 +161,8 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
      * or an override / appeal of it is OPEN or ROUTED. {@code reference} is the notice's subject — the
      * decision's application reference — which narrows the supersession read to the indexed column. Also read by the
      * Deal Workspace's release history ({@link AutoDecisionReversalService#releasesFor}), so the screen and the gate say
-     * the same thing.
+     * the same thing. {@code outcome} is the automated decision's own, which words the noun ("approval" / "decline").
      */
-    String underReview(String reference, Long decisionId) {
-        CreditDecision d = decisions.findById(decisionId).orElse(null);
-        return underReview(reference, decisionId, d == null ? null : d.getOutcome());
-    }
-
-    /** {@link #underReview(String, Long)} for a decision whose {@code outcome} is known (it words the noun). */
     String underReview(String reference, Long decisionId, String outcome) {
         CreditDecision later = laterDecision(reference, decisionId);
         if (later != null) {
