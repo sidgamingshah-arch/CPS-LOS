@@ -746,6 +746,8 @@ public class CadService {
                         + " masters");
             }
         }
+        // Theme R: a LOGIN_POLICY step-up on cad-item-update needs the person's recent re-authentication (OFF as shipped).
+        roles.requireStepUp(actor, com.helix.common.rbac.ProtectedAction.CAD_ITEM_UPDATE);
         ChecklistItem item = items.findById(itemId).orElseThrow(() -> ApiException.notFound("No item: " + itemId));
         refuseSuperseded(cases.findById(item.getCadCaseId()).orElse(null), "update checklist item #" + itemId);
         if ("WAIVED".equals(item.getStatus())) {
@@ -968,6 +970,9 @@ public class CadService {
      */
     public CadCaseView limitRelease(Long caseId, LimitReleaseRequest req, String actor) {
         requireCadChecker(actor, "release limits");
+        // Theme R: this IS the limit-release act, so a LOGIN_POLICY step-up on limit-release is asked here, before any
+        // write, whether or not the tree needs limit-service's release (which re-checks it on the proof forwarded).
+        roles.requireStepUp(actor, com.helix.common.rbac.ProtectedAction.LIMIT_RELEASE);
         CadCase c = getCase(caseId);
         refuseLabelledFallback(c, "release limits");
         if (!"COMPLETED".equals(c.getStatus())) {

@@ -203,6 +203,8 @@ public class LimitClient {
             out = client.post()
                     .uri(u -> u.path("/api/limits/by-application/{ref}/release").build(applicationRef))
                     .header("X-Actor", actor)
+                    // Theme R: limit-service re-checks a step-up on limit-release; forward the person's proof.
+                    .headers(com.helix.common.security.StepUpGuard::propagate)
                     .body(Map.of("reason", reason == null ? "" : reason))
                     .retrieve()
                     .body(AppStatusResultDto.class);

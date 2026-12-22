@@ -94,6 +94,8 @@ public class DecisionMemoryScope {
         Set<String> wide = roles.allowedRolesFor(ProtectedAction.DECISION_MEMORY_BANKWIDE);
         Set<String> own = roles.allowedRolesFor(ProtectedAction.DECISION_MEMORY_OWN_BOOK);
         if (held != null && have.stream().anyMatch(wide::contains)) {
+            // Theme R: a LOGIN_POLICY step-up on the scope's action applies to the read it admits (persons only).
+            roles.requireStepUp(actor, ProtectedAction.DECISION_MEMORY_BANKWIDE);
             Set<String> via = new TreeSet<>(have);
             via.retainAll(wide);
             return new Scope(BANK_WIDE, actor, have, Set.of(), true, null,
@@ -107,6 +109,7 @@ public class DecisionMemoryScope {
                     + ProtectedAction.DECISION_MEMORY_BANKWIDE.key() + ", " + ProtectedAction.DECISION_MEMORY_OWN_BOOK.key() + ")");
         }
         // OWN_BOOK (or a directory outage under the governed fail-open posture: the narrowest scope applies).
+        roles.requireStepUp(actor, ProtectedAction.DECISION_MEMORY_OWN_BOOK);
         Set<String> book = new TreeSet<>();
         IntelReadClient.Read r = reads.get(IntelReadClient.Upstream.COUNTERPARTY, "/api/counterparties");
         boolean bookRead = r.ok() && r.body().isArray();

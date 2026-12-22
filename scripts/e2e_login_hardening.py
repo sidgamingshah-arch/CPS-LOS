@@ -169,6 +169,8 @@ def main():
                      [{**shipped, "stepUp": {**shipped["stepUp"], "enabled": True, "actions": ["no-such-action"]}}, "an unknown action"],
                      [{**shipped, "stepUp": {**shipped["stepUp"], "enabled": True, "actions": ["rulepack-signoff-policy"]}},
                       "a step-up on an action whose gate cannot ask for one (rule-pack sign-off)"],
+                     [{**shipped, "stepUp": {**shipped["stepUp"], "enabled": True, "actions": ["application-lifecycle"]}},
+                      "a step-up on a service-only door no person holds (application-lifecycle)"],
                      [{**shipped, "maxFailuresPerAddress": 2}, "an address throttle below 5"]):
         st, b = call("POST", "/config/api/masters/LOGIN_POLICY", {"recordKey": "DEFAULT", "payload": bad}, actor=ADMIN)
         check(f"validator refuses {why} (400)", st == 400, f"{st} {msg(b)}")

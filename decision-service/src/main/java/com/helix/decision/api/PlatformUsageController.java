@@ -83,6 +83,9 @@ public class PlatformUsageController {
             throw ApiException.badRequest("X-Actor (a named reader) is required to read API usage");
         }
         directory.require(actor, ProtectedAction.API_USAGE_READ);
+        // Theme R: each service re-checks a step-up on api-usage-read; the reads run on other threads, so the proof
+        // this request carried is read here and forwarded with the reader's X-Actor.
+        String stepUpProof = com.helix.common.security.StepUpGuard.currentProof();
         List<Map<String, Object>> services = new ArrayList<>();
         Map<String, Object> mine = new LinkedHashMap<>(ApiUsageController.snapshot(registry, self));
         mine.put("status", "READ");
@@ -92,7 +95,7 @@ public class PlatformUsageController {
         try (java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
             for (Map.Entry<String, RestClient> en : remotes.entrySet()) {
                 pending.put(en.getKey(), java.util.concurrent.CompletableFuture.supplyAsync(
-                        () -> readOne(en.getKey(), en.getValue(), actor, authorization), pool));
+                        () -> readOne(en.getKey(), en.getValue(), actor, authorization, stepUpProof), pool));
             }
             long deadline = System.nanoTime() + OVERALL_DEADLINE.toNanos();
             for (Map.Entry<String, java.util.concurrent.CompletableFuture<Map<String, Object>>> en : pending.entrySet()) {
@@ -169,12 +172,14 @@ public class PlatformUsageController {
 
     private static final Duration OVERALL_DEADLINE = Duration.ofSeconds(12);
 
-    private Map<String, Object> readOne(String name, RestClient client, String actor, String authorization) {
+    private Map<String, Object> readOne(String name, RestClient client, String actor, String authorization,
+                                        String stepUpProof) {
         try {
             Map<String, Object> r = client.get().uri("/api/platform/api-usage")
                     .headers(h -> {
                         h.set("X-Actor", actor);
                         if (authorization != null && !authorization.isBlank()) h.set("Authorization", authorization);
+                        com.helix.common.security.StepUpGuard.propagate(h, stepUpProof);
                     })
                     .retrieve().body(new ParameterizedTypeReference<Map<String, Object>>() { });
             Map<String, Object> row = new LinkedHashMap<>(r == null ? Map.of() : r);

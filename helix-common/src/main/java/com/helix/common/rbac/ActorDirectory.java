@@ -189,7 +189,7 @@ public class ActorDirectory {
      */
     public void require(String actor, ProtectedAction action) {
         // Theme R: a sensitive act the governed LOGIN_POLICY lists needs a recent re-authentication (OFF as shipped).
-        if (stepUp != null) stepUp.check(actor, action);
+        requireStepUp(actor, action);
         Set<String> roles = rolesFor(actor);
         if (roles == null) {
             // Cold-start outage — no directory ever fetched — under the governed FAIL-OPEN posture
@@ -221,18 +221,63 @@ public class ActorDirectory {
      */
     public void requireRecognised(String actor, ProtectedAction action) {
         Set<String> roles = rolesFor(actor);
-        if (roles == null || roles.isEmpty()) {
+        if (roles != null && !roles.isEmpty()) {
             // Outage (null) or unroled/unknown actor (empty) → permissive; only narrow for a
             // role the directory positively recognises. Name-equality SoD still applies elsewhere.
+            Set<String> permitted = allowedRolesFor(action);
+            boolean allowed = roles.stream().anyMatch(permitted::contains);
+            if (!allowed) {
+                throw ApiException.forbiddenAutonomy(
+                        "Actor '" + actor + "' holds only roles outside those permitted to " + action.key()
+                        + " (needs one of " + HumanText.sorted(permitted) + "; has " + HumanText.sorted(roles)
+                        + ") — origination is a first-line act; see the ACTOR_ROLE + ACTION_ROLE masters");
+            }
+        }
+        // Theme R: a soft gate admits — and a listed action still needs the person's recent re-authentication.
+        requireStepUp(actor, action);
+    }
+
+    /**
+     * Theme R step-up for ONE act, for every gate of a {@link ProtectedAction} — {@link #require} and
+     * {@link #requireRecognised} run it, and a gate that resolves the action's roles another way (its own
+     * {@code rolesFor} + {@link #allowedRolesFor} comparison, a scope resolver, a pinned directory answer) must call it
+     * too, or the action belongs in {@code LoginPolicy.NOT_STEP_UP_ENFORCED}. 403 {@code STEP_UP_REQUIRED}
+     * ({@link com.helix.common.security.StepUpGuard.StepUpRequired}) when the governed LOGIN_POLICY lists the action
+     * and the request shows no re-authentication within its {@code maxAgeSeconds}.
+     *
+     * <p>A PERSON's act only: a principal the name rule makes a service ({@code system.*}, {@code engine.*}, an API
+     * client), or one the directory declares SERVICE or AI_AGENT (the Power BI reader {@code powerbi.reader}, say), is
+     * never asked — it has no session to re-authenticate, and its own person-only rule, where the act has one, is the
+     * gate's to apply. A principal whose kind cannot be read (an outage) is asked, never waved through. With step-up
+     * OFF (shipped) or the action not listed, nothing is read beyond the cached policy and nothing changes.</p>
+     */
+    public void requireStepUp(String actor, ProtectedAction action) {
+        if (stepUp == null || action == null) return;
+        if (com.helix.common.actor.PrincipalKind.byName(actor) != null) return;
+        com.helix.common.security.LoginPolicy pol = stepUp.policy();
+        if (!pol.stepUp().requires(action)) return;
+        com.helix.common.actor.PrincipalKind kind;
+        try {
+            kind = principalKind(actor);
+        } catch (RuntimeException unreadable) {
+            kind = null;   // the directory could not say: ask, as for a person (the gate's own read refuses an outage)
+        }
+        if (kind == com.helix.common.actor.PrincipalKind.SERVICE || kind == com.helix.common.actor.PrincipalKind.AI_AGENT) {
             return;
         }
-        Set<String> permitted = allowedRolesFor(action);
-        boolean allowed = roles.stream().anyMatch(permitted::contains);
-        if (!allowed) {
-            throw ApiException.forbiddenAutonomy(
-                    "Actor '" + actor + "' holds only roles outside those permitted to " + action.key()
-                    + " (needs one of " + HumanText.sorted(permitted) + "; has " + HumanText.sorted(roles)
-                    + ") — origination is a first-line act; see the ACTOR_ROLE + ACTION_ROLE masters");
+        com.helix.common.security.StepUpGuard.enforce(pol, action);
+    }
+
+    /**
+     * {@link #requireStepUp} as a question, for a read that SHOWS less rather than refusing (the scheduled-send log's
+     * bank-wide row count): true when the action needs no step-up for this principal or the request shows one.
+     */
+    public boolean stepUpSatisfied(String actor, ProtectedAction action) {
+        try {
+            requireStepUp(actor, action);
+            return true;
+        } catch (com.helix.common.security.StepUpGuard.StepUpRequired refused) {
+            return false;
         }
     }
 

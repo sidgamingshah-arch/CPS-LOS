@@ -531,7 +531,8 @@ public class LimitService {
      * whatever its other roles, and an identity whose ACTOR_ROLE record DECLARES {@code principalKind}
      * SERVICE or AI_AGENT ({@code ActorDirectory#principalKind}, P0-3c) is refused whatever its name looks
      * like and whatever roles it holds — a release is a person's act, and a role grant does not make a
-     * service integration a person.
+     * service integration a person. Last, a LOGIN_POLICY step-up listing {@code limit-release} is enforced
+     * ({@code ActorDirectory.requireStepUp}, Theme R).
      */
     private void requireReleaser(String actor) {
         Set<String> held = roles.rolesFor(actor);        // FAIL-CLOSED posture: 403 on a directory outage
@@ -567,6 +568,9 @@ public class LimitService {
                     + ProtectedAction.LIMIT_RELEASE.key() + " needs one of " + HumanText.sorted(permitted)
                     + " (holds " + HumanText.sorted(held) + ") — see the ACTOR_ROLE + ACTION_ROLE masters");
         }
+        // Theme R: a LOGIN_POLICY step-up on limit-release needs this person's recent re-authentication (OFF as
+        // shipped). decision-service's CAD release forwards the proof it was given (StepUpGuard.propagate).
+        roles.requireStepUp(actor, ProtectedAction.LIMIT_RELEASE);
     }
 
     /**

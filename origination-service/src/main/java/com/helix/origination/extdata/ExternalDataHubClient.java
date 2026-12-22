@@ -41,6 +41,8 @@ public class ExternalDataHubClient {
         try {
             String txt = client.post().uri("/api/external-data/retrieve")
                     .header("X-Actor", actor)
+                    // Theme R: the hub re-checks a step-up on external-data-fetch; forward the person's proof.
+                    .headers(com.helix.common.security.StepUpGuard::propagate)
                     .header("X-Caller-Service", "origination-service")
                     .header("Content-Type", "application/json")
                     .body(body)
