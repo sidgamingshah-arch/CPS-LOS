@@ -166,7 +166,11 @@ public class DocumentController {
                                      @RequestParam(required = false) String subjectType,
                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
         guards.requireSubjectType(subjectType, actor, "listing stored documents");
-        // a listing leaves out the guarded documents this reader may not read (never a 403 for the whole list)
+        // A listing that names a guarded subject type is refused unless every guard of it admits the reader
+        // (requireSubjectType: the guard's own 400 / 403, or the RBAC posture's refusal / a 5xx). Any other listing
+        // leaves out the guarded documents this reader may not read, except that when the reader's roles cannot be
+        // read for a guarded document it holds (an RBAC posture refusal or a 5xx), the whole listing is refused with
+        // that reason (DocumentReadGuard.mayRead rethrows it). A listing holding no guarded document reads no directory.
         return guards.readable(documents.list(subjectType, subjectRef), StoredDocument::getSubjectType, actor);
     }
 
