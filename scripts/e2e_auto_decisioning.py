@@ -8,7 +8,7 @@ Asserts, through the gateway on the integrated stack:
   * sign-off is dual and personal (the author cannot sign; one person cannot sign both controls);
   * the shipped pack is OFF: a scheme-tagged deal routes exactly as before — no evaluation row, no automated field;
   * an UNSIGNED (half-signed) DECLINE_ONLY draft decides nothing;
-  * DECLINE_ONLY: out of scope (no tag / above cap), missing evidence (KYC) and a SUSPENSION each REFER and the
+  * DECLINE_ONLY: out of scope (no tag / above cap), missing evidence (KYC) and a kill-switch suspension each REFER and the
     route is the ordinary human route; a deal in scope whose decline rule holds is AUTO_DECLINED — DECIDED / DECLINE,
     decisionMode AUTOMATED, decidedBy policy:<code>@<v>, authorisedBy the two signers, reason codes, pins — the
     application is DECLINED, the trail names system.auto-decision (SYSTEM), a re-route is refused, and the replay
@@ -263,15 +263,19 @@ def run(_provider):
     check("the replay wrote nothing", H.canon(must(*call("GET", f"/decision/api/decisions/{ref_d}/history"), "history")) == hist_before
           and len(evaluations(ref_d)["evaluations"]) == 1)
 
-    print("== 8. suspension: the scheme REFERs while suspended ==")
-    st, srec = call("POST", "/config/api/masters/AUTO_DECISION_SUSPENSION",
-                    {"recordKey": f"{CODE}", "jurisdiction": None,
-                     "payload": {"packCode": CODE, "suspended": True, "reason": "lane A e2e suspension"}}, actor="config.admin")
-    srec = must(st, srec, "submit suspension")
-    must(*call("POST", f"/config/api/masters/records/{srec['id']}/approve", actor="config.checker"), "approve suspension")
+    print("== 8. suspension: the scheme REFERs while suspended (the H.5 kill switch) ==")
+    # H.5 absorbed AUTO_DECISION_SUSPENSION into AUTO_DECISION_CONTROL: the retired master refuses a write, and the
+    # switch is pulled through decision-service by one person holding CRO / Head of Credit.
     st, bad = call("POST", "/config/api/masters/AUTO_DECISION_SUSPENSION",
-                   {"recordKey": f"{CODE}-bad", "jurisdiction": None, "payload": {"suspended": True}}, actor="config.admin")
-    check("a suspension without a reason / pack is 400", st == 400, (st, msg(bad)[:200]))
+                   {"recordKey": f"{CODE}", "jurisdiction": None,
+                    "payload": {"packCode": CODE, "suspended": True, "reason": "lane A e2e suspension"}}, actor="config.admin")
+    check("the retired AUTO_DECISION_SUSPENSION master refuses a write (400)", st == 400, (st, msg(bad)[:200]))
+    sw = must(*call("POST", "/decision/api/auto-decision/control/suspend",
+                    {"scope": "SCHEME", "packCode": CODE, "schemeCode": SCHEME, "reason": "lane A e2e suspension"},
+                    actor="cro"), "pull the kill switch for the scheme")
+    st, bad = call("POST", "/decision/api/auto-decision/control/suspend",
+                   {"scope": "SCHEME", "schemeCode": SCHEME}, actor="cro")
+    check("a suspension without a reason is 400", st == 400, (st, msg(bad)[:200]))
     cp_s = H.make_cp("LaneASusp", "rm.user", segment="SME")
     ref_s = deal(cp_s)
     r_s = must(*call("POST", f"/decision/api/decisions/{ref_s}/route", actor="credit.ops"), "route while suspended")
@@ -279,11 +283,10 @@ def run(_provider):
     e_s = evaluations(ref_s)["evaluations"]
     check("suspended: REFER naming SUSPENDED", e_s and e_s[0]["outcome"] == "REFER"
           and any(x.startswith("SUSPENDED") for x in e_s[0]["referReasons"]), e_s)
-    srec2 = must(*call("POST", "/config/api/masters/AUTO_DECISION_SUSPENSION",
-                       {"recordKey": f"{CODE}", "jurisdiction": None,
-                        "payload": {"packCode": CODE, "suspended": False, "reason": "lane A e2e lifted"}}, actor="config.admin"),
-                 "lift suspension")
-    must(*call("POST", f"/config/api/masters/records/{srec2['id']}/approve", actor="config.checker"), "approve lift")
+    rq = must(*call("POST", "/decision/api/auto-decision/control/resume-requests",
+                    {"recordKey": sw["recordKey"], "reason": "lane A e2e lifted"}, actor="cro"), "request resumption")
+    must(*call("POST", f"/decision/api/auto-decision/control/resume-requests/{rq['id']}/approve",
+               {"comment": "lane A e2e lifted"}, actor="credit.head"), "approve resumption")
 
     print("== 8b. H.0 rule 4: a not-final KYC / screening input is unstated — REFER, never a decline ==")
     # Neither kycVerified nor screeningClear is REQUIRED evidence here, so only the decline rules can act on them: the

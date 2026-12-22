@@ -248,6 +248,11 @@ public class RulePackSeeder implements CommandLineRunner {
         Map<String, Object> p = new java.util.LinkedHashMap<>();
         p.put("mode", "OFF");
         p.put("qaSampleRate", 0.10);
+        // BDB H.5: the outcomes QA samples (only automated declines exist this week) and the drift thresholds the
+        // monitoring sweep alerts on. ILLUSTRATIVE, like the rest of this pack: the bank sets its own.
+        p.put("qaSampleOutcomes", List.of("AUTO_DECLINE"));
+        p.put("driftThresholds", map("windowDays", 30, "minVolume", 20, "expectedDeclineRate", 0.20,
+                "maxDeclineRateDeviation", 0.15, "maxQaFlagRate", 0.10, "minQaReviews", 5));
         p.put("appealWindowDays", 15);
         p.put("illustrative", true);
         p.put("schemes", List.of(scheme));

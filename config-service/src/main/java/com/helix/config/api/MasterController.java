@@ -221,6 +221,11 @@ public class MasterController {
     @PostMapping("/records/{id}/reject")
     public MasterRecord reject(@PathVariable Long id, @RequestParam(required = false) String comment,
                                @RequestHeader("X-Actor") String actor) {
+        // BDB H.5: a kill-switch resumption is decided only through decision-service (its person / role / audit checks).
+        if (com.helix.common.autodecision.AutoDecisionPolicyValidator.CONTROL_TYPE.equals(masters.get(id).getMasterType())) {
+            throw com.helix.common.web.ApiException.badRequest("AUTO_DECISION_CONTROL is decided only through"
+                    + " decision-service /api/auto-decision/control (a person holding CRO or CREDIT_HEAD); nothing changed");
+        }
         return masters.reject(id, actor, comment);
     }
 }

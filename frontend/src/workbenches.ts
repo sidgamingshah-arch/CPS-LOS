@@ -123,7 +123,7 @@ export const WORKBENCHES: readonly Workbench[] = [
       T("borrowerprofilepolicy"), T("masters"), T("branding"),
     ],
   },
-  { key: "wb-ai", label: "AI Governance & Telemetry", rail: "AI Controls", tier: "Administration", tabs: [T("governance"), T("llmconfig"), T("llmusage")] },
+  { key: "wb-ai", label: "AI Governance & Telemetry", rail: "AI Controls", tier: "Administration", tabs: [T("governance"), T("llmconfig"), T("llmusage"), T("autodecisionmonitor")] },
   { key: "wb-integrations", label: "Integrations & Outbox", rail: "Interfaces", tier: "Administration", tabs: [T("integrationhub"), T("dataconnectors"), T("notifications"), T("apiusage")] },
   { key: "wb-audit", label: "Audit & Data Protection", rail: "Audit & Privacy", tier: "Administration", tabs: [T("audit"), T("dataprotection")] },
 ];

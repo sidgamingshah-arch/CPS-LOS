@@ -69,7 +69,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (166 construction sites, 140 names)
+## Clients (170 construction sites, 144 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -104,8 +104,12 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `decision.aicam` | decision-service | `com/helix/decision/client/AiCamClient.java` | URL_CONNECTION | 3 s — client default [code] | 60 s — `helix.aicam.read-timeout-seconds` (default) [seconds] |
 | `decision.aicam-probe` | decision-service | `com/helix/decision/client/AiCamClient.java` | JDK | 3 s — client default [code] | 5 s — client default [code] |
 | `decision.auto-decision.config` | decision-service | `com/helix/decision/service/AutoDecisionService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
+| `decision.auto-decision.control` | decision-service | `com/helix/decision/service/AutoDecisionControlService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
 | `decision.auto-decision.counterparty` | decision-service | `com/helix/decision/service/AutoDecisionService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
+| `decision.auto-decision.monitoring.config` | decision-service | `com/helix/decision/service/AutoDecisionMonitoringService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
+| `decision.auto-decision.monitoring.portfolio` | decision-service | `com/helix/decision/service/AutoDecisionMonitoringService.java` | JDK | 3 s — client default [code] | 15 s — client default [code] |
 | `decision.auto-decision.portfolio` | decision-service | `com/helix/decision/service/AutoDecisionService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
+| `decision.auto-decision.qa` | decision-service | `com/helix/decision/service/AutoDecisionQaService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
 | `decision.auto-preview.config` | decision-service | `com/helix/decision/service/AutoDecisionPreviewService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
 | `decision.auto-preview.portfolio` | decision-service | `com/helix/decision/service/AutoDecisionPreviewService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
 | `decision.auto-reversal.config` | decision-service | `com/helix/decision/service/AutoDecisionReversalService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |

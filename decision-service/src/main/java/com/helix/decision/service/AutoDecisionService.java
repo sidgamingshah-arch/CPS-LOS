@@ -82,6 +82,10 @@ public class AutoDecisionService {
     private final RestClient counterparty;
     private final RestClient portfolio;
 
+    /** BDB H.5: the kill switch, read at every evaluation (the one suspension register). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AutoDecisionControlService control;
+
     /** PostgreSQL: the second evaluation of a deal waits for the first (a no-op on SQLite). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.common.db.KeyedLock keyedLock;
@@ -788,27 +792,15 @@ public class AutoDecisionService {
     }
 
     /**
-     * An ACTIVE AUTO_DECISION_SUSPENSION naming this pack (and this scheme, or no scheme) with suspended:true.
-     * The master unreadable is treated as SUSPENDED (fail safe: nothing is decided without knowing).
+     * BDB H.5: whether the kill switch (AUTO_DECISION_CONTROL — the ONE suspension register; it absorbed
+     * AUTO_DECISION_SUSPENSION) covers this pack / scheme. Unreadable = SUSPENDED (fail closed): nothing is decided
+     * without knowing.
      */
-    @SuppressWarnings("unchecked")
     private String suspended(String packCode, String scheme) {
-        try {
-            List<Map<String, Object>> recs = config.get().uri("/api/masters/{t}", AutoDecisionPolicyValidator.SUSPENSION_TYPE)
-                    .retrieve().body(List.class);
-            if (recs == null) return null;
-            for (Map<String, Object> r : recs) {
-                Map<String, Object> p = r.get("payload") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
-                if (!Boolean.TRUE.equals(p.get("suspended"))) continue;
-                if (!packCode.equals(String.valueOf(p.get("packCode")))) continue;
-                Object sc = p.get("schemeCode");
-                if (sc != null && !String.valueOf(sc).isBlank() && !String.valueOf(sc).equals(scheme)) continue;
-                return "policy " + packCode + (sc == null ? "" : " scheme " + sc) + " suspended: " + p.get("reason");
-            }
-            return null;
-        } catch (RuntimeException e) {
-            return "the suspension register cannot be read (" + UpstreamErrors.reason("config-service", e) + ")";
+        if (control == null) {
+            return "the kill switch (AUTO_DECISION_CONTROL) is not available in this service, so nothing is decided automatically";
         }
+        return control.suspension(packCode, scheme);
     }
 
     private static String str(Object o) {
