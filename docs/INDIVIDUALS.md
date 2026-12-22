@@ -59,10 +59,12 @@ reject stays open), and no check of an anonymised person is decided (409 `INDIVI
   names the file and its findings' evidence quotes the text drawn on the page (a text-layer ID card's clear CPR, name
   or date of birth): `GET /{id}/integrity` and a finding's disposition (refused before it acts) follow the rule above.
   For anyone else, a listing that names the subject type (`?subjectType=Individual` on the documents, the integrity
-  reports or the gap report) is 403; any other listing (`?subjectRef=`, `?ids=`) leaves those documents out, and the
-  gap report then states `withheldDocuments`. The directory is read strictly: an outage refuses the read or the listing
-  with the posture's reason or 503, never answers it with the documents silently left out. Every other subject type's
-  documents are unchanged.
+  reports or the gap report) is refused (400 / 403 as above); any other listing (`?subjectRef=`, `?ids=`) leaves those
+  documents out, and the gap report then states `withheldDocuments` and `withheldNote` (how many documents of a
+  governed validity kind it left out; both absent when it left none out). The directory is read strictly: an outage
+  refuses the read, or a listing that holds such a document, with the posture's own 403 (fail-closed) or 503
+  `RBAC_DIRECTORY_UNAVAILABLE` (fail-open), never answers it with the documents silently left out; a listing that holds
+  none reads no directory. Every other subject type's documents are unchanged.
 - **Online.** The policy must map the person's ID type (409 `INDIVIDUAL_IDV_NO_ONLINE_CHECK`) and the person must hold
   an active role on the counterparty named (409). The hub is called in-process, OUTSIDE any transaction, with every
   hub rule standing (approved provider and host, quota, evidence before parsing, the domain's jurisdictions — BH_EKYC is
@@ -158,4 +160,6 @@ masking kinds `CPR`, `DATE_OF_BIRTH`, `NATIONALITY` are in the built-in policy.
 - A person whose ID&V was verified before the fingerprint took in nationality and ID expiry reads STALE once and is
   verified again (the slice is new this release, so no bank holds such a check yet).
 
-Suites: `scripts/e2e_individuals.py`, `scripts/e2e_individuals_privacy.py`, `frontend/e2e/individuals_ui.mjs`.
+Suites: `scripts/e2e_individuals.py`, `scripts/e2e_individuals_privacy.py`, `frontend/e2e/individuals_ui.mjs` (live
+stack), and the stack-free `frontend/e2e/stackfree_individuals.mjs` (`npm run e2e:stackfree:individuals` in
+`frontend/`: a private Vite on an OS-assigned port and a fake gateway, no Helix service).
