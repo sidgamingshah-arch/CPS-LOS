@@ -104,6 +104,7 @@ public class AutoDecisionControlService {
     public Map<String, Object> state() {
         Map<String, Object> s;
         try {
+            if (simulateUnreadable) throw new IllegalStateException("simulated outage (test-only fault arm)");
             s = config.get().uri("/api/auto-decision-control").retrieve().body(Map.class);
         } catch (RuntimeException e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, UpstreamErrors.reason("config-service", e)
@@ -249,6 +250,7 @@ public class AutoDecisionControlService {
     @SuppressWarnings("unchecked")
     private Map<String, Object> pendingRequest(Long id) {
         try {
+            if (simulateUnreadable) throw new IllegalStateException("simulated outage (test-only fault arm)");
             Map<String, Object> s = config.get().uri("/api/auto-decision-control").retrieve().body(Map.class);
             if (s != null && s.get("pendingResumptions") instanceof List<?> l) {
                 for (Object o : l) {
@@ -267,6 +269,7 @@ public class AutoDecisionControlService {
     @SuppressWarnings("unchecked")
     private Map<String, Object> write(String path, Map<String, Object> body, String what) {
         try {
+            if (simulateUnreadable) throw new IllegalStateException("simulated outage (test-only fault arm)");
             Map<String, Object> out = config.post().uri(path).header("X-Actor", PRINCIPAL).body(body).retrieve().body(Map.class);
             if (out == null) throw new IllegalStateException("config-service answered no record");
             return out;

@@ -1,7 +1,8 @@
 -- BDB H.5: the automated-decision kill switch AUTO_DECISION_CONTROL absorbs the week-1 AUTO_DECISION_SUSPENSION
 -- register, so there is ONE source of truth for "is this automated lane suspended".
 --   1. every ACTIVE AUTO_DECISION_SUSPENSION record is copied, payload verbatim plus its scope, into ONE ACTIVE
---      AUTO_DECISION_CONTROL record keyed by its scope (PACK:<pack>, or SCHEME:<scheme>@<pack> when it named a scheme);
+--      AUTO_DECISION_CONTROL record keyed by its scope (PACK:<pack>, or SCHEME:<scheme>@<pack> when it named a scheme;
+--      a record naming no pack, which week 1 refused, would map to ALL: wider, never narrower);
 --      when two ACTIVE legacy records map to one scope, a suspending one wins over a lifting one (the week-1 reader
 --      treated ANY suspending record as a suspension, so this keeps the lane exactly as suspended as it was), then the
 --      newest (highest id);
@@ -14,10 +15,11 @@ SELECT s.checker, s.checker_at,
        'Absorbed from AUTO_DECISION_SUSPENSION/' || s.record_key || ' v' || s.version || ' (H.5 kill switch, V2.160)',
        s.created_at, NULL, s.maker, s.maker_at, 'AUTO_DECISION_CONTROL',
        json_set(s.payload, '$.scope',
-                CASE WHEN COALESCE(TRIM(json_extract(s.payload, '$.schemeCode')), '') <> '' THEN 'SCHEME' ELSE 'PACK' END),
+                CASE WHEN COALESCE(TRIM(json_extract(s.payload, '$.schemeCode')), '') <> '' THEN 'SCHEME' WHEN COALESCE(TRIM(json_extract(s.payload, '$.packCode')), '') <> '' THEN 'PACK' ELSE 'ALL' END),
        CASE WHEN COALESCE(TRIM(json_extract(s.payload, '$.schemeCode')), '') <> ''
-            THEN 'SCHEME:' || TRIM(json_extract(s.payload, '$.schemeCode')) || '@' || TRIM(json_extract(s.payload, '$.packCode'))
-            ELSE 'PACK:' || TRIM(json_extract(s.payload, '$.packCode')) END,
+            THEN 'SCHEME:' || COALESCE(TRIM(json_extract(s.payload, '$.schemeCode')), '') || CASE WHEN COALESCE(TRIM(json_extract(s.payload, '$.packCode')), '') <> '' THEN '@' || COALESCE(TRIM(json_extract(s.payload, '$.packCode')), '') ELSE '' END
+            WHEN COALESCE(TRIM(json_extract(s.payload, '$.packCode')), '') <> '' THEN 'PACK:' || COALESCE(TRIM(json_extract(s.payload, '$.packCode')), '')
+            ELSE 'ALL' END,
        'ACTIVE', s.updated_at, 1
 FROM master_records s
 WHERE s.master_type = 'AUTO_DECISION_SUSPENSION' AND s.status = 'ACTIVE'
