@@ -465,25 +465,54 @@ public class ChannelIntakeService {
     }
 
     /**
-     * Origination's own documents verdict: each document type the channel's policy requires, met by a document of the
-     * application whose classified type is that type and which the integrity gate does not refuse.
+     * Origination's own documents verdict, in two parts.
+     * <ul>
+     *   <li>{@code missing}: the required types the channel still has to SEND, i.e. no document of that classified type
+     *       is held that the integrity gate does not refuse. It is what the channel is told (INFORMATION_REQUIRED with
+     *       {@code documentsRequired}); it only reflects back what was received.</li>
+     *   <li>{@code complete}: the readiness precondition (H.7 {@code DOCUMENTS_COMPLETE}). Review fix (a-governance-2):
+     *       every required type must be met by a document that a bank PERSON verified (verified, not awaiting review,
+     *       {@code verifiedBy} a HUMAN principal) and that the integrity gate does not refuse. A channel-declared type, a
+     *       keyword or model classification, or a document awaiting review never meets it on its own: nothing an outside
+     *       party says or a model guesses satisfies a precondition of an automated credit decision.
+     *       {@code awaitingVerification} names the required types received but not yet verified by a person.</li>
+     * </ul>
      */
     public Map<String, Object> documentsVerdict(LoanApplication app, ChannelIntakePolicy policy) {
         List<Document> held = tx.execute(s -> documents.findByApplicationId(app.getId()));
         Set<String> accepted = new LinkedHashSet<>();
+        Set<String> verified = new LinkedHashSet<>();
+        String verifierUnreadable = null;
         for (Document d : held == null ? List.<Document>of() : held) {
             if (d.getStoredDocId() != null && documentStore.notServedBecause(d.getStoredDocId()) != null) continue;
-            if (d.getClassifiedType() != null) accepted.add(d.getClassifiedType());
+            if (d.getClassifiedType() == null) continue;
+            accepted.add(d.getClassifiedType());
+            if (!d.isVerified() || d.isNeedsReview() || ActorIdentity.isAbsent(d.getVerifiedBy())) continue;
+            try {
+                if (roles.principalKind(d.getVerifiedBy().strip()) == PrincipalKind.HUMAN) verified.add(d.getClassifiedType());
+            } catch (RuntimeException e) {
+                verifierUnreadable = e.getMessage();   // not shown to be a person: it does not meet the type
+            }
         }
         List<String> missing = new ArrayList<>();
-        for (String req : policy.requiredDocuments()) if (!accepted.contains(req)) missing.add(req);
+        List<String> awaiting = new ArrayList<>();
+        for (String req : policy.requiredDocuments()) {
+            if (!accepted.contains(req)) missing.add(req);
+            else if (!verified.contains(req)) awaiting.add(req);
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("requiredDocuments", policy.requiredDocuments());
         out.put("acceptedTypes", List.copyOf(accepted));
+        out.put("verifiedTypes", List.copyOf(verified));
         out.put("missing", missing);
-        out.put("complete", missing.isEmpty());
-        out.put("basis", "CHANNEL_INTAKE_POLICY/" + policy.channel() + " requiredDocuments, met by a document of that"
-                + " classified type the integrity gate does not refuse");
+        out.put("awaitingVerification", awaiting);
+        out.put("complete", missing.isEmpty() && awaiting.isEmpty());
+        if (verifierUnreadable != null) out.put("verifierNotStated", verifierUnreadable);
+        out.put("basis", "CHANNEL_INTAKE_POLICY/" + policy.channel() + " requiredDocuments. complete: every required type"
+                + " is met by a document of that classified type that a bank person verified (verifiedBy a HUMAN"
+                + " principal) and the integrity gate does not refuse; a channel-declared, keyword- or model-classified"
+                + " type, or a document awaiting review, never meets it on its own. missing: the required types no"
+                + " document of that classified type is yet held for (what the channel is asked to send)");
         return out;
     }
 
