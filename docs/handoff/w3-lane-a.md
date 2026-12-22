@@ -46,10 +46,15 @@ base `5d5377f`. Delta for the integrator: **+1 screen (`channelintake`), +1 work
   - Ready → ONLY the automated lane, through `DecisionService.routeAutomatedOnly`: one guarded line in
     `routeUnlocked` plus one method at the class end, under the credit-route lock.
     - AUTO_DECLINE is the decision of record, delivered by the lifecycle outbox.
+    - AUTO_APPROVE (lane b's approving lane, a pack in APPROVE_AND_DECLINE) is the decision of record, delivered the
+      same way (`ChannelDecisionService.runLane`); the channel is held from it like a decline (owner decision 16, §6).
     - Anything else is REFER, and routing is left to the RM of record exactly as today.
-- **The channel's projection:** statuses only. An automated outcome is shown only when
-  `AutomatedDeclineNoticeGate.holdReason` would send the applicant notice; otherwise the channel sees IN_REVIEW.
-  Facts are `APPLICANT_VARS` only.
+- **The channel's projection:** statuses only. An automated outcome is shown only when lane b's
+  `AutomatedDeclineNoticeGate` would not hold the applicant's notice of it: the gate's verdict on the decision's own
+  decided notice (`holdReason`); the gate's decision-row verdict (`applicantHoldReason`) when no notice row states the
+  decision, and for an approval always (`automatedApprovalHold`); IN_REVIEW while the decision is under review
+  (superseded, or an override / appeal OPEN or ROUTED), or when the notice store or the gate cannot be read. A shown
+  decline also needs its DECLINE_REASON customer text. Facts are `APPLICANT_VARS` only.
 - **The record:** every answer states latency against the policy's budget. Every request, OFF included, is a
   `channel_decisions` row. Bank reads are `/readiness` and `/record`.
 
@@ -212,8 +217,9 @@ an "unused" origination pack read; a role comment.
     DEFERS to lane b's `AutomatedDeclineNoticeGate`, so the channel shows APPROVED exactly when the applicant notice
     would be (or was) sent: IN_REVIEW while the decision is superseded or a reversal is OPEN / ROUTED (`underReview`);
     otherwise the gate's own verdict on the decided notice (`holdReason`, which honours the jurisdiction's
-    `holdApplicantWhenAutomated` route flag and a recorded release); with no decided-notice row for the decision —
-    an automated decline as well as an approval (round 3, a-r3-1) — the gate's decision-row verdict
+    `holdApplicantWhenAutomated` route flag and a recorded release); with no decided-notice row for the decision, or
+    a row that does not state it — an automated decline as well as an approval (round 3, a-r3-1; round 4, a-r4-2) —
+    the gate's decision-row verdict
     (`applicantHoldReason`), which holds until a person records a release (the release path records one even with no
     notice row, outcome NO_NOTICE) unless the flag is false. A notice store that cannot be read is told apart from an
     absent row and holds (IN_REVIEW); a gate that cannot be read is IN_REVIEW. With `holdApplicantWhenAutomated=false`
@@ -282,8 +288,8 @@ Questions 1, 3, 5, 6 and 7 of the first draft were answered by the owner on 2026
     delivery do: attach to the closed relationship (today), reopen it, create a new prospect, or be held for a person
     before anything attaches? Whatever is chosen, the channel must learn nothing new.
 13. **The no-notice-row case is covered in code only** (round 3, a-r3-1). An AUTOMATED decision with no decided-notice
-    row now defers to the gate's decision-row verdict (§6 item 16), but no shared-stack API can produce such a
-    decision. Should a private-boot suite (lifecycle notices switched off) drive it, or is the code path plus lane b's
+    row, or with one that does not state it (round 4, a-r4-2), now defers to the gate's decision-row verdict (§6 item
+    16), but no shared-stack API can produce such a decision. Should a private-boot suite (lifecycle notices switched off) drive it, or is the code path plus lane b's
     own release-without-notice coverage enough?
 
 ## 9. Proposed CLAUDE.md text
@@ -392,7 +398,8 @@ Fourteen verifier findings on the reconciled branch (a-r2-1 … a-r2-14); the be
   BUSY. Not driven deterministically (open question 9).
 - **a-r2-4 — the gate wait is bounded.** A request waits at most min(the policy's `decisionLatencyBudgetMs`,
   `helix.decision.channel.gate-wait-ms`, 250) for the gate, then answers BUSY (IN_REVIEW, nothing routed) within its
-  budget. `e2e_channel_decision_safeguards` §1.
+  budget. `e2e_channel_decision_safeguards` §1b (round 3, a-r3-3: a request holds the gate and the full-budget BUSY is
+  measured there).
 - **a-r2-5 — the channel cites the lane's own evaluation.** `routeAutomatedOnly` hands back what the automated lane
   evaluated (pack, mode, the `auto_decisions` row and whether it already existed); a REFER cites THAT row
   (`SAME_EVALUATION_AS_RECORDED` when the lane deduplicated onto an earlier one) or states
@@ -506,9 +513,9 @@ Ten verifier findings (a-r3-1 … a-r3-10) and the two partly resolved items (a-
   `CHANNEL_INTAKE_ACCEPTED` carry `relationshipClosed: true` (absent on a clean delivery). `e2e_channel_intake_safeguards`
   §5c closes a counterparty, delivers under its PAN and checks the link, the warning, both events, the clean shape and
   no tipping words; INTEGRATIONS §2e says the same. Open question 12.
-- **a-r3-7 — every restore step survives any exception** (`c7503ae`). `CI.restore_step` runs a step and turns any
-  exception (a URLError, a socket timeout, a must()'s SystemExit after its FAIL) into a FAIL check, so every later
-  restore and its readback still run. Used in all four channel suites' `finally` blocks, per key inside
+- **a-r3-7 — every restore step survives any exception** (`c7503ae`). `CI.restore_step` runs a step whatever failed
+  before it: a must()'s SystemExit is passed (that must already counted its FAIL), and any other exception (a URLError,
+  a socket timeout, a KeyError in a helper) becomes a FAIL check, so every later restore and its readback still run. Used in all four channel suites' `finally` blocks, per key inside
   `retire_watch_entries`, `retire_preferences` and `lift_switches`.
 - **a-r3-8 — the browser fixture's watch entry is retired** (`264c5b1`). Fixture B's `finally` approves a
   never-matching, inactive version of `ui-chi-<RUN>` and reads every NEGATIVE_LIST record; the suite FAILs unless the
@@ -530,3 +537,47 @@ Ten verifier findings (a-r3-1 … a-r3-10) and the two partly resolved items (a-
 header is acceptable under the switch (a-r3-3). Each fix took the conservative option where no owner decision settled
 it: the channel's answer is unchanged everywhere, the closed relationship is recorded only on the bank's record, and an
 unreadable notice store holds.
+
+## 14. Round 4 (integrator)
+
+Seven verifier findings (a-r4-1 … a-r4-7) and the partly resolved a-r2-10, on branch `w3fx-a5`. No migration;
+everything the channel sees is byte-identical.
+
+- **a-r4-1 / a-r2-10 — the handoff matches the code.** §1 lists AUTO_APPROVE among the H.7 outcomes (held from the
+  channel like a decline, owner decision 16) and states the projection rule as it is: the gate's verdict on the decided
+  notice, the decision-row verdict (`applicantHoldReason`) when no row states the decision (and for an approval
+  always), IN_REVIEW under review or when the notice store / gate cannot be read. §11's a-r2-4 bullet points at
+  `e2e_channel_decision_safeguards` §1b, where the full-budget BUSY is measured.
+- **a-r4-2 — a notice that does not state the decision fails closed** (`26fab14`). `ChannelDecisionService.statesDecision`
+  (a held event, `decisionMode` AUTOMATED, the dedupe key naming this decision) is the one test, used by
+  `automatedApprovalHold` and by the projection: an automated DECLINE whose notice row exists but does not state it now
+  goes through `automatedApprovalHold` too (the decision-row verdict), as INTEGRATIONS §2e already said. Every other path
+  is unchanged. The class and projection Javadoc cover the no-row and non-stating cases. Not driven live: the shared
+  stack always writes `decisionMode` and the `decision:<id>` key on the decided notice (as a-r3-1, open question 13).
+- **a-r4-3 — the clean delivery's events are counted** (`5725fb7`). `e2e_channel_intake_safeguards` §5c binds the clean
+  delivery's `CHANNEL_INTAKE_ACCEPTED` and its `INTAKE_COUNTERPARTY_RESOLVED` (by intake ref) and requires exactly one of
+  each before asserting neither carries `relationshipClosed`; a failed audit read is a FAIL.
+- **a-r4-4 — the card keys on the live integrity state** (`2742136`). origination's verdict read keeps each document's
+  `verdict` (recorded at intake, what the channel was told) and adds `liveVerdict` / `liveRefusal` from the very
+  integrity read `documentsVerdict` counts (`refusalOf`: one helper for the intake record, the verdict and the live
+  state). The Received-via card keys the Accepted chip and *Correct type* on `liveVerdict` (Not stated → blocked with
+  its reason) and, when it differs, shows "The channel was told <chip> at intake …". The channel's receipt, status read
+  and delivery answer are unchanged. `e2e_channel_intake_safeguards` §3 checks the quarantine both ways; new §3b
+  delivers a statement with an incremental-update revision (served, an advisory finding), has `credit.ops` REJECT it on
+  that finding, and checks `verdict` RECEIVED / `liveVerdict` NOT_ACCEPTED with the reason, the verdict no longer
+  complete, and the channel's receipt documents exactly as told. The other direction (a NOT_SCANNED quarantine a person
+  ACCEPTS) is not driven: the shared stack runs the built-in scanner, which always runs, and an EICAR match can only be
+  rejected; `e2e_document_integrity` drives that disposition on its private stack. Not changed: the Channel Intake
+  register's "n of m accepted" still counts the intake-time verdicts.
+- **a-r4-5 — a refused revocation is a FAIL** (`5fa4a2f`). `CI.revoke` checks the answer is 200 for every client the run
+  registered (`CI.client` records it once its registration is approved); a client the run never registered (its setup
+  already failed) has nothing to revoke and is not a second FAIL. The browser suite's fixtures A and B print a `REVOKE`
+  line that `channel_intake_ui.mjs` checks.
+- **a-r4-6 — §13's a-r3-7 bullet** says what `restore_step` does: a must()'s SystemExit is passed (already counted), any
+  other exception is a FAIL check.
+- **a-r4-7 — header text is matched case-insensitively** (`a9ec57a`). `styles.css` uppercases `th` text, so the
+  register's thead innerText reads NEGATIVE CHECK / WARNINGS; the check is `/…/i` like the pipeline's `/Channel/i`. A
+  sweep of this suite and the other week-3 browser suites (arabic_rtl_ui, auto_decision_quote, auto_decision_ui,
+  auto_decision_monitoring, individuals_ui, stackfree_individuals, stackfree_islamic_finance) found no other
+  case-sensitive match of mixed-case text against CSS-uppercased header, eyebrow or badge text read through innerText
+  (the rest read textContent, KeyValue keys, cells, notices or text already upper-case in the source).
