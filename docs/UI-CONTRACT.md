@@ -356,7 +356,8 @@ the shown language is a non-default one, and the bidi rules only when it is righ
   new one.
 - 10A.3 **Glyphs.** A direction glyph — the crumb `›`, the GovFlow / GovSplit arrows, a `→` link's arrow — takes the
   ONE class `dir-glyph`, mirrored under `[dir="rtl"]`, ONLY while the shown language is right to left, and only through
-  `dirGlyph(cls)` (a `className`) or `<Fwd />` (a `→` link's arrow) from `ui.tsx`. In the default language the shipped
+  `dirGlyph(cls)` (a `className`) or `<Fwd />` (a `→` link's arrow) from `ui.tsx` (inside `ui.tsx` a primitive's own
+  markup may write it behind `isRtl()`, as GovSplit's arrow does). In the default language the shipped
   markup is unchanged (the bare `→`, the plain class), so a screen never writes `dir-glyph` literally;
   `npm run i18n:selftest` fails a source file outside `ui.tsx` that does. A figure, logo, chart or status icon never
   takes it.

@@ -77,6 +77,18 @@ def pending_ids():
     return {r.get("id") for r in (rows if st == 200 and isinstance(rows, list) else [])}
 
 
+def pending_rows_strict():
+    """The pending queue, or None when it could not be read (a cleanup check must not read an outage as 'none left')."""
+    st, rows = call("GET", "/config/api/masters/queue/pending")
+    return rows if st == 200 and isinstance(rows, list) else None
+
+
+def master_rows_strict(type_):
+    """Every record of `type_`, or None when the listing could not be read."""
+    st, rows = call("GET", f"/config/api/masters/{type_}")
+    return rows if st == 200 and isinstance(rows, list) else None
+
+
 def self_approval_refused(type_, key, payload):
     """Maker ≠ checker: the maker approving their own (valid) record is 403 and it stays PENDING; then rejected."""
     st, rec = submit(type_, key, payload)
@@ -286,11 +298,18 @@ def translations_section():
     # A refused approval leaves its record PENDING: reject every one not approved (before the winners are retired), so
     # a later approval can never make a probe translation active.
     losers = {rid for _, ids in pairs for rid in ids if rid is not None and answers.get(rid, (0, None))[0] != 200}
-    for rid in losers:
-        call("POST", f"/config/api/masters/records/{rid}/reject", {"reason": "test record"}, actor=CHECKER)
-    left = losers & pending_ids()
-    check("...and every record whose approval was refused is rejected, none left pending", losers and not left,
-          {"refused": sorted(losers), "still pending": sorted(left)})
+    rejects = {rid: call("POST", f"/config/api/masters/records/{rid}/reject", {"reason": "test record"}, actor=CHECKER)
+               for rid in losers}
+    not_rejected = sorted(rid for rid, (st, b) in rejects.items()
+                          if not (st == 200 and isinstance(b, dict) and b.get("status") == "REJECTED"))
+    queue = pending_rows_strict()
+    left = sorted(losers & {r.get("id") for r in queue}) if queue is not None else None
+    # Honest: each reject must answer 200 REJECTED AND the pending queue must be readable; an unreadable queue is a
+    # FAIL naming the ids that could not be verified, never "none left".
+    check("...and every record whose approval was refused is rejected (200 REJECTED), none left pending",
+          bool(losers) and not not_rejected and left == [],
+          {"refused": sorted(losers), "reject not confirmed": not_rejected,
+           "still pending": left if left is not None else f"pending queue unreadable; unverified: {sorted(losers)}"})
     for text, keys in held.items():   # retire the probes (a retirement is a record like any other)
         for k in keys:
             author("UI_TRANSLATION", k, {"language": "ar", "namespace": k.split(":", 1)[1], "entries": {text: "نص السباق"},
@@ -345,27 +364,55 @@ def retired_language_section():
     code = f"DR_O_ZZ_{SUF}"
     reason = {"label": f"Theme O retired-language probe {SUF}", "customerText": "A probe reason.",
               "customerTexts": {PROBE_LANG: "Une raison sonde."}, "active": True}
-    author("LANGUAGE", PROBE_LANG, probe)
     try:
+        author("LANGUAGE", PROBE_LANG, probe)   # inside the try: an abort in its own approval is cleaned up too
         retired_language_steps(probe, ns, ui, code, reason)
     finally:
         # Whatever happened above, the probe language must not stay ACTIVE on the shared stack (it would be offered in
-        # every account menu), nor its translation or reason code live: retire what is still live, dependents first.
-        def live(type_, key):
-            return any(r.get("recordKey") == key and (r.get("payload") or {}).get("active") is not False
-                       for r in active(type_))
-
+        # every account menu), nor its translation or reason code live or pending: reject what is still pending, then
+        # retire what is still live, dependents first. Every read is strict: an unreadable listing is a FAIL naming
+        # what could not be verified, never "not live".
         probes = (("UI_TRANSLATION", f"{PROBE_LANG}:{ns}", dict(ui, active=False)),
                   ("DECLINE_REASON", code, dict(reason, active=False)),
                   ("LANGUAGE", PROBE_LANG, dict(probe, active=False)))
+        keys = {(t, k) for t, k, _ in probes}
+        unverified = []
+        queue = pending_rows_strict()
+        if queue is None:
+            unverified.append("pending queue")
+        else:
+            for r in queue:
+                if (r.get("masterType"), r.get("recordKey")) in keys and r.get("id"):
+                    call("POST", f"/config/api/masters/records/{r['id']}/reject", {"reason": "test record"},
+                         actor=CHECKER)
+
+        def live(type_, key):
+            rows = master_rows_strict(type_)
+            if rows is None:
+                return None
+            return any(r.get("recordKey") == key and r.get("status", "ACTIVE") == "ACTIVE"
+                       and (r.get("payload") or {}).get("active") is not False for r in rows)
+
         for type_, key, payload in probes:
             if live(type_, key):
                 st, b = submit(type_, key, payload)
                 if st == 200 and isinstance(b, dict) and b.get("id") and \
                         call("POST", f"/config/api/masters/records/{b['id']}/approve", actor=CHECKER)[0] != 200:
                     call("POST", f"/config/api/masters/records/{b['id']}/reject", {"reason": "test record"}, actor=CHECKER)
-        still = [f"{t}/{k}" for t, k, _ in probes if live(t, k)]
-        check(f"the probe language ({PROBE_LANG}), its translation and its reason code are left retired", not still, still)
+        still, after = [], pending_rows_strict()
+        for t, k, _ in probes:
+            state = live(t, k)
+            if state is None:
+                unverified.append(f"{t}/{k} (listing unreadable)")
+            elif state:
+                still.append(f"{t}/{k}")
+        if after is None:
+            unverified.append("pending queue (after cleanup)")
+        else:
+            still += [f"{r.get('masterType')}/{r.get('recordKey')} PENDING" for r in after
+                      if (r.get("masterType"), r.get("recordKey")) in keys]
+        check(f"the probe language ({PROBE_LANG}), its translation and its reason code are left retired, none pending",
+              not still and not unverified, {"still live or pending": still, "could not be verified": unverified})
 
 
 def retired_language_steps(probe, ns, ui, code, reason):
