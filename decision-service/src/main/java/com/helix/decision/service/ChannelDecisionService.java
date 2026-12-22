@@ -184,15 +184,22 @@ public class ChannelDecisionService {
 
         Readiness ready = readiness(s);
         if (!ready.met()) {
+            // A request on the same deal may have decided it while this one read readiness (NO_DECISION_OF_RECORD is
+            // then NOT_MET): the decision of record is the answer, exactly as above.
+            CreditDecision now = latestDecision(reference);
+            if (now != null) {
+                return answer(s, requestId, principal, "REPLAYED", true, now, null, List.of(), List.of(), null, t0,
+                        budget, receivedAt);
+            }
             List<String> missing = ready.missing();
             return answer(s, requestId, principal, "REFER", false, null, null, missing,
                     List.of("NOT_READY: " + String.join(", ", missing)), null, t0, budget, receivedAt);
         }
 
         Long autoBefore = latestAutoId(reference);
-        CreditDecision routed;
+        DecisionService.AutomatedOnly result;
         try {
-            routed = decisions.routeAutomatedOnly(reference, principal);
+            result = decisions.routeAutomatedOnly(reference, principal);
         } catch (ApiException e) {
             int st = e.getStatus().value();
             if (st >= 400 && st < 500) {
@@ -212,6 +219,13 @@ public class ChannelDecisionService {
             record(s, requestId, principal, "ERROR", false, null, null, List.of(), List.of(),
                     "ROUTE_FAILED: " + UpstreamErrors.reason(e), IN_REVIEW, Map.of(), t0, budget, receivedAt);
             throw new ApiException(HttpStatus.BAD_GATEWAY, NEUTRAL_502);
+        }
+        CreditDecision routed = result.decision();
+        if (routed != null && result.existing()) {
+            // The lane handed back a decision that was already of record (the same facts under the same pack): a
+            // replay, delivered and recorded when it was made — never a second automated outcome.
+            return answer(s, requestId, principal, "REPLAYED", true, routed, null, List.of(), List.of(), null, t0,
+                    budget, receivedAt);
         }
         if (routed != null && "DECIDED".equals(routed.getStatus())
                 && AutoDecisionService.MODE_AUTOMATED.equals(routed.getDecisionMode())) {
