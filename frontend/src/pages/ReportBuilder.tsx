@@ -312,9 +312,25 @@ export default function ReportBuilder() {
     key: c.key,
     header: c.label,
     align: c.role === "MEASURE" ? "right" as const : undefined,
-    render: (r: ResultRow) => cell(r[c.key]),
-    value: (r: ResultRow) => (r[c.key] ?? "") as string | number,
+    // Theme M: a null MEASURE is a figure the engine would not state (e.g. a money sum over two currencies) — it reads
+    // "Not stated" on screen and in every export, never 0 or a blank.
+    render: (r: ResultRow) => (c.role === "MEASURE" && r[c.key] == null ? <span className="muted">Not stated</span> : cell(r[c.key])),
+    value: (r: ResultRow) => (c.role === "MEASURE" && r[c.key] == null ? "Not stated" : (r[c.key] ?? "")) as string | number,
   })), [result]);
+  // Theme M: what the engine says about the result — the reader's scope, each money measure's currency, its warnings.
+  const resultNotes: string[] = useMemo(() => {
+    if (!result) return [];
+    const out: string[] = [];
+    if (result.scope) out.push(`Scope: ${result.scope === "OWN_BOOK" ? "your own book" : result.scope === "BANKWIDE" ? "bank-wide" : result.scope}.`);
+    for (const [k, v] of Object.entries(result.currencies ?? {})) {
+      const label = result.columns.find((c) => c.key === k)?.label ?? k;
+      out.push(v === "PER_ROW" ? `${label}: each row in its own currency (the currency is a dimension).`
+        : v === "MIXED" ? `${label}: Not stated where the rows are in more than one currency.`
+        : v === "NOT_STATED" ? `${label}: the currency is not stated.` : `${label}: ${v}.`);
+    }
+    for (const w of result.warnings ?? []) out.push(w);
+    return out;
+  }, [result]);
   const resultRows: ResultRow[] = useMemo(() => (result?.rows ?? []).map((row, i) => {
     const o: ResultRow = { __key: String(i) };
     (result?.columns ?? []).forEach((c, j) => { o[c.key] = row[j]; });
@@ -322,7 +338,7 @@ export default function ReportBuilder() {
   }), [result]);
   const totals = result
     ? result.columns.filter((c) => c.role === "MEASURE" && result.totals?.[c.key] !== undefined)
-      .map((c) => [c.label, cell(result.totals[c.key])] as [React.ReactNode, React.ReactNode])
+      .map((c) => [c.label, result.totals[c.key] == null ? <span className="muted">Not stated</span> : cell(result.totals[c.key])] as [React.ReactNode, React.ReactNode])
     : [];
 
   const fields = dataset?.fields || [];
@@ -669,8 +685,13 @@ export default function ReportBuilder() {
         <Card title="Result"
           sub={`${resultSource ? `${resultSource} · ` : ""}${result.returnedRows} of ${result.scannedRows} rows · deterministic — read-only.`}
           right={<DeterministicBadge label="DETERMINISTIC" />}>
+          {resultNotes.length > 0 && (
+            <ul className="small muted" data-report-notes>{resultNotes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+          )}
           <DataTable
             id={`reportbuilder.result.${result.datasetKey}`}
+            exportTitle={result.datasetKey}
+            exportNotes={resultNotes}
             columns={resultCols}
             rows={resultRows}
             rowKey={(r) => r.__key}

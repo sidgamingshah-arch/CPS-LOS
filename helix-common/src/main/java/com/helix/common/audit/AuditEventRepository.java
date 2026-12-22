@@ -22,4 +22,9 @@ public interface AuditEventRepository extends JpaRepository<AuditEvent, Long> {
     /** Theme C4: the edit events of given outputs (any time), to tell an edited-then-confirmed output apart. */
     List<AuditEvent> findByEventTypeInAndSubjectTypeAndSubjectIdIn(Collection<String> eventTypes, String subjectType,
                                                                   Collection<String> subjectIds);
+
+    /** Theme M: the latest events of ONE type (exact), and how many the service holds — a report states a truncation. */
+    List<AuditEvent> findTop1000ByEventTypeOrderByOccurredAtDesc(String eventType);
+
+    long countByEventType(String eventType);
 }

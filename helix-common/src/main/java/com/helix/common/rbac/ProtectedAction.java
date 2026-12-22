@@ -47,6 +47,24 @@ public enum ProtectedAction {
     REPORT_DEFINE("report-define",
             Set.of("CREDIT_OPS", "PORTFOLIO_OPS", "RISK_OFFICER", "MASTER_MAKER")),
     /**
+     * Theme M: read a report-builder dataset BANK-WIDE (every row, every counterparty). Also the gate on the owners'
+     * read-only {@code /api/report-sources/**} reads, which portfolio-service calls as its declared report reader
+     * ({@code REPORT_READER_SERVICE}). A reader without it sees only their own book ({@link #REPORT_DATASET_OWN_BOOK}).
+     */
+    REPORT_DATASET_BANKWIDE("report-dataset-bankwide",
+            Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD", "PORTFOLIO_OPS", "PORTFOLIO",
+                   "RISK_OFFICER", "CREDIT_COMMITTEE", "CRO", "COMPLIANCE", "CREDIT_ADMIN", "REPORT_READER_SERVICE")),
+    /** Theme M: read a report-builder dataset scoped to the reader's own book (counterparties whose RM of record they are). */
+    REPORT_DATASET_OWN_BOOK("report-dataset-own-book", Set.of("RM")),
+    /**
+     * Theme M: read a dataset's rows as JSON ({@code GET /portfolio/api/reports/datasets/{key}/rows}) — the Power BI
+     * service principal's ONLY grant. Read-only: a principal holding {@code REPORT_READER_SERVICE} is refused every
+     * write by helix-common {@code ReadOnlyPrincipalFilter}.
+     */
+    REPORT_DATASET_EXPORT("report-dataset-export",
+            Set.of("REPORT_READER_SERVICE", "CREDIT_OPS", "PORTFOLIO_OPS", "PORTFOLIO", "RISK_OFFICER", "CRO",
+                   "COMPLIANCE", "CREDIT_ADMIN")),
+    /**
      * Move a credit deal through ANY workflow stage (advance / record / convene a gate) — the
      * operational roles whose act ROUTING a deal is. This set is deliberately NOT "whoever owns the
      * stage": a stage that declares a {@code queueKey} additionally admits ITS routed owner (the

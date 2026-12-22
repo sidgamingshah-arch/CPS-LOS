@@ -2319,6 +2319,8 @@ export type ReportColumn = { key: string; label: string; type: string; role: str
 export type ReportResult = {
   datasetKey: string; columns: ReportColumn[]; rows: any[][];
   totals: Record<string, any>; scannedRows: number; returnedRows: number;
+  /** Theme M: each money measure's currency (a code, PER_ROW, MIXED or NOT_STATED), warnings, the reader's scope. */
+  currencies?: Record<string, string>; warnings?: string[]; scope?: string; sources?: string[];
 };
 export type ReportDefinition = {
   title?: string; dataset: string; dimensions?: string[];
@@ -2756,8 +2758,8 @@ export const printing = {
   // Open a loaded standalone-HTML string in a new window; the page auto-invokes the
   // browser print dialog so the user can "Save as PDF". Pop-up-blocker aware.
   //
-  // Security: the HTML is served from a Blob URL opened with `noopener`, so the new window
-  // gets NO `window.opener` handle back to this app (no reverse-tabnabbing). It IS, however,
+  // Security: the HTML is served from a Blob URL and its `window.opener` is set to null right after
+  // the open, so the new window keeps NO handle back to this app (no reverse-tabnabbing). It IS, however,
   // same-origin with us — a blob URL inherits the origin of the page that created it — so a
   // script in it could read this app's storage (the signed-in user's token). Two layers keep
   // that from happening: every producer HTML-escapes the values it weaves in (server
@@ -2767,7 +2769,10 @@ export const printing = {
   // browser has time to load it.
   openHtmlWindow: (html: string, notify?: (m: string, err?: boolean) => void): boolean => {
     const blobUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-    const w = window.open(blobUrl, "_blank", "noopener");
+    // No "noopener" feature: with it window.open always returns null, which read as "pop-ups blocked" on every print
+    // and revoked the URL before the tab loaded. The opener link is cut by hand instead.
+    const w = window.open(blobUrl, "_blank");
+    if (w) { try { w.opener = null; } catch { /* cross-origin: already cut */ } }
     if (!w) {
       URL.revokeObjectURL(blobUrl);
       notify?.("Enable pop-ups for this site to download the PDF.", true);
@@ -4418,3 +4423,41 @@ export interface EligibilityVerdict {
   fingerprint: string | null; rules: any[];
 }
 export interface EligibilityRead { history: any[]; verdict: EligibilityVerdict | null; verdictNotStated?: string }
+
+// ---- Theme M (BDB w2 lane c): portfolio dashboard + governed report datasets (read-only) ----
+export type DashboardBucket = {
+  bucket: string; exposures: number; dpdMin: number | null; dpdMax: number | null;
+  eadByCurrency: Record<string, number | null>; ead: number | null;
+};
+export type DashboardEclRow = {
+  applicationReference: string; counterpartyRef?: string; counterpartyName?: string; currency?: string;
+  ead?: number | null; daysPastDue?: number | null; finalGrade?: string | null; stage?: string | null;
+  iracClass?: string | null; reportedProvision?: number | null; provisionInBasis?: number | null;
+};
+export type PortfolioDashboard = {
+  asOf: string; exposures: number; reportingCurrency: string | null; totalsCurrency: string | null;
+  currencyBasis: string | null; fxEvidence: any; countByCurrency: Record<string, number>; warnings: string[];
+  dpdBuckets: DashboardBucket[];
+  relatedParty: { source?: string; status: string; reason?: string; counterparties?: number; exposures?: number;
+    eadByCurrency?: Record<string, number | null>; ead: number | null; rows?: any[] };
+  averageYield: { basis?: string; source?: string; unit?: string; dealsWithRate?: number; dealsWithoutRate?: number;
+    byCurrency?: Record<string, number | null>; averageYield: number | null };
+  topEcl: { measure?: string; ranking?: string; rankingCurrency?: string | null; rows?: DashboardEclRow[];
+    byCurrency?: Record<string, DashboardEclRow[]>; reason?: string };
+  topDefaulters: DashboardEclRow[];
+  /** Every exposure in ECL stage 3 (topDefaulters is only its top N). */
+  defaulters?: number;
+  provenance: string;
+};
+export type DatasetRows = {
+  dataset: string; label: string; scope: string; sources: string[]; fields: any[]; rowCount: number;
+  rows: Record<string, any>[]; warnings: string[]; provenance: string;
+};
+export const reportingM = {
+  dashboard: (actor: string, topN = 10, reportingCurrency?: string) =>
+    call<PortfolioDashboard>(`/portfolio/api/portfolio/dashboard?topN=${topN}${reportingCurrency ? `&reportingCurrency=${encodeURIComponent(reportingCurrency)}` : ""}`, "GET", undefined, actor),
+  datasetRows: (key: string, actor: string) =>
+    call<DatasetRows>(`/portfolio/api/reports/datasets/${encodeURIComponent(key)}/rows`, "GET", undefined, actor),
+  scheduleRuns: (actor: string, schedule?: string) =>
+    call<any[]>(`/portfolio/api/reports/schedule-runs${schedule ? `?schedule=${encodeURIComponent(schedule)}` : ""}`, "GET", undefined, actor),
+};

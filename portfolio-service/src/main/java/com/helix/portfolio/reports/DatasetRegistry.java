@@ -41,14 +41,18 @@ public class DatasetRegistry {
     /** Upstream reader for the one cross-service dataset (RATING_BOOK, from risk-service). */
     private final PortfolioUpstreamClient risk;
     private final Map<String, DatasetSpec> specs = new LinkedHashMap<>();
+    /** Theme M: the owners' strict reads the scoped datasets ({@link ThemeMDatasets}) are built from. */
+    private final ReportSourceClient sources;
 
     public DatasetRegistry(ExposureRecordRepository exposures, RarocTrackingRepository raroc,
-                           EwsSignalRepository signals, PortfolioUpstreamClient risk) {
+                           EwsSignalRepository signals, PortfolioUpstreamClient risk, ReportSourceClient sources) {
         this.exposures = exposures;
         this.raroc = raroc;
         this.signals = signals;
         this.risk = risk;
+        this.sources = sources;
         register();
+        ThemeMDatasets.register(specs, sources);
     }
 
     public Set<String> keys() { return new LinkedHashSet<>(specs.keySet()); }

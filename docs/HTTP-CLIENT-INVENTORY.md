@@ -68,7 +68,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (153 construction sites, 127 names)
+## Clients (159 construction sites, 133 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -197,6 +197,12 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `portfolio.origination` | portfolio-service | `com/helix/portfolio/client/PortfolioUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `portfolio.raroc.limit` | portfolio-service | `com/helix/portfolio/client/RarocSourceClient.java` | URL_CONNECTION | 3 s — `helix.raroc-rollup.connect-timeout-ms` (default) [milliseconds] | 20 s — `helix.raroc-rollup.read-timeout-ms` (default) [milliseconds] |
 | `portfolio.raroc.risk` | portfolio-service | `com/helix/portfolio/client/RarocSourceClient.java` | URL_CONNECTION | 3 s — `helix.raroc-rollup.connect-timeout-ms` (default) [milliseconds] | 20 s — `helix.raroc-rollup.read-timeout-ms` (default) [milliseconds] |
+| `portfolio.reports.counterparty` | portfolio-service | `com/helix/portfolio/reports/ReportSourceClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `portfolio.reports.decision` | portfolio-service | `com/helix/portfolio/reports/ReportSourceClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `portfolio.reports.origination` | portfolio-service | `com/helix/portfolio/reports/ReportSourceClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `portfolio.reports.risk` | portfolio-service | `com/helix/portfolio/reports/ReportSourceClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `portfolio.reports.schedules` | portfolio-service | `com/helix/portfolio/reports/ReportScheduleSweep.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `portfolio.reports.workflow` | portfolio-service | `com/helix/portfolio/reports/ReportSourceClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `portfolio.risk` | portfolio-service | `com/helix/portfolio/client/PortfolioUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `portfolio.risk` | portfolio-service | `com/helix/portfolio/client/RatingHistoryClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `risk.autoscoring` | risk-service | `com/helix/risk/client/AutoscoringClient.java` | JDK | 3 s — client default [code] | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] |
