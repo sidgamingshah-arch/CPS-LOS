@@ -25,7 +25,15 @@ Setup, in order:
     approval is SHARIA_REVIEW_STALE; a manual advance of the stage does not satisfy routing; two approvals route
     with routingBasis.sharia; a conventional deal routes with no `sharia` key;
   - an amendment touching the Murabaha facility is 409 SHARIA_REREVIEW_REQUIRED;
-  - the rating, pricing and capital rows are byte-identical across every Sharia act; a second round is refused.
+  - the rating, pricing and capital rows are byte-identical across every Sharia act; a second round is refused while
+    the first stands, and the unique index refuses a duplicate (reference, round) row but not the next round;
+  - the engine's own doors: its SHARIA_REVIEW gate refuses a quorum below the declared minimum (409) and a committee
+    member (403 sharia-board-vote), its committee gate a Sharia-only scholar (403 committee-vote); votes cast on the
+    engine directly (the RM of record, the convener after re-arming the round without the exclusion, a scholar) are
+    listed and never counted, even when they meet the engine's own quorum;
+  - a send-back voids the round: it reads NOT_CONVENED with voidedRound, routing stays 409, an opinion is 409
+    SHARIA_ROUND_VOIDED before the engine write, and convening again opens round 2, which routes once approved; a
+    dissent stands across a send-back (REJECTED, convene 409 SHARIA_REJECTED).
 [T2] profit-rate pricing:
   - a malformed `islamic` block is 400 at draft and 409 at sign-off;
   - before the block exists an Islamic deal is 409 ISLAMIC_PRICING_NOT_CONFIGURED; a conventional deal's
@@ -223,6 +231,11 @@ def opine(ref, actor, outcome="APPROVE", rationale="The contract structure is pe
 
 def route(ref):
     return g("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
+
+
+def send_back(ref, to_stage):
+    return g("POST", f"/workflow/api/workflow/instances/{ref}/send-back",
+             {"toStageKey": to_stage, "note": "e2e_islamic_finance: rework"}, actor="credit.officer")
 
 
 def figures(ref):
@@ -519,20 +532,32 @@ def run():
               and v.get("pricingId") == (risk_summary(main_ref).get("pricing") or {}).get("id")
               and v.get("structureFingerprint"), f"{st} {msg(b)[:200]} {msg(v)[:300]}")
         st, b = convene(main_ref)
-        check("[T1] a second round is refused (409 SHARIA_ALREADY_CONVENED; one round per deal this week)",
+        check("[T1] a second round is refused while the first stands (409 SHARIA_ALREADY_CONVENED)",
               st == 409 and "SHARIA_ALREADY_CONVENED" in msg(b), f"{st} {msg(b)[:200]}")
-        with sqlite3.connect(os.path.join(STACK.data_dir, "decision.db"), timeout=30) as db:
+        probe = ("INSERT INTO sharia_reviews (application_reference, round_no, stage_key, contract, quorum,"
+                 " convened_by, pricing_id, pricing_accepted_by, structure_fingerprint, created_at)"
+                 " VALUES (?, ?, 'SHARIA_REVIEW', 'MURABAHA', 2, 'probe', 1, 'probe', 'probe', '2026-01-01T00:00:00Z')")
+        db = sqlite3.connect(os.path.join(STACK.data_dir, "decision.db"), timeout=30)
+        try:
             try:
                 # every NOT NULL column filled, so only the unique index can refuse it
-                db.execute("INSERT INTO sharia_reviews (application_reference, round_no, stage_key, contract, quorum,"
-                           " convened_by, pricing_id, pricing_accepted_by, structure_fingerprint, created_at)"
-                           " VALUES (?, 1, 'SHARIA_REVIEW', 'MURABAHA', 2, 'probe', 1, 'probe', 'probe',"
-                           " '2026-01-01T00:00:00Z')", (main_ref,))
+                db.execute(probe, (main_ref, 1))
                 dup = "inserted"
             except sqlite3.IntegrityError as e:
                 dup = f"refused: {e}"
-        check("[T1] the unique index refuses a duplicate (reference, round) row (UNIQUE, not a NOT NULL)",
-              dup.startswith("refused") and "UNIQUE" in dup.upper(), dup)
+            try:
+                # the control: the same row as the NEXT round is accepted (then rolled back, nothing kept)
+                db.execute(probe, (main_ref, 2))
+                ctrl = "accepted"
+            except sqlite3.IntegrityError as e:
+                ctrl = f"refused: {e}"
+            db.rollback()
+        finally:
+            db.close()
+        check("[T1] the unique index refuses a duplicate (reference, round) row (UNIQUE on the round columns, not a "
+              "NOT NULL), and accepts the same row as the next round (rolled back)",
+              dup.startswith("refused") and "UNIQUE" in dup.upper() and "round_no" in dup and ctrl == "accepted",
+              f"duplicate {dup}; next round {ctrl}")
         refusals = {}
         for who in (RM_SCHOLAR, CONVENER, "cro", "system.e2e"):
             refusals[who] = opine(main_ref, who)[0]
@@ -570,8 +595,9 @@ def run():
         st_g, gate = g("GET", f"/workflow/api/workflow/instances/{main_ref}/approval-gates/APPROVAL", actor="credit.ops")
         st, b = g("POST", f"/workflow/api/workflow/instances/{main_ref}/approval-gates/APPROVAL/record",
                   {"outcome": "APPROVE", "rationale": "scholar straight on the engine"}, actor=SCHOLARS[3])
-        check("[T1] ...and straight on the engine's credit-committee gate the scholar is 403 (the declared action "
-              "COMMITTEE_VOTE)", st_g == 200 and st == 403, f"gate {st_g}; {st} {msg(b)[:300]}")
+        check("[T1] ...and straight on the engine's armed credit-committee gate the scholar is 403 (the action "
+              "committee-vote)", st_g == 200 and (gate or {}).get("armed") is True and st == 403
+              and "committee-vote" in msg(b), f"gate {st_g} armed {(gate or {}).get('armed')}; {st} {msg(b)[:300]}")
         check("[T1] the rating, pricing and capital rows are byte-identical across every Sharia act",
               figures(main_ref) == before, "")
         fref = next((f.get("reference") for f in (g("GET", f"/origination/api/applications/{main_ref}/facilities")[1]
@@ -596,6 +622,16 @@ def run():
         st, b = opine(rej_ref, SCHOLARS[1])
         check("[T1] ...and the closed round takes no further vote (409 SHARIA_REVIEW_CLOSED)",
               st == 409 and "SHARIA_REVIEW_CLOSED" in msg(b), f"{st} {msg(b)[:200]}")
+        st_sb, b_sb = send_back(rej_ref, "CREDIT_PROPOSAL")
+        v = verdict(rej_ref)
+        st2, b2 = route(rej_ref)
+        st3, b3 = convene(rej_ref)
+        check("[T1] a send-back voids the engine's round, but the dissent stands: REJECTED, routing 409 SHARIA_REJECTED, "
+              "convening again 409 SHARIA_REJECTED",
+              st_sb == 200 and v.get("roundVoided") is True and v.get("status") == "REJECTED"
+              and st2 == 409 and "SHARIA_REJECTED" in msg(b2) and st3 == 409 and "SHARIA_REJECTED" in msg(b3),
+              f"send-back {st_sb} {msg(b_sb)[:200]}; {v.get('status')} voided {v.get('roundVoided')}; route {st2} "
+              f"{msg(b2)[:200]}; convene {st3} {msg(b3)[:200]}")
 
         stale_ref = make_app(make_party("MurabahaStale"), "MURABAHA", 2_000_000, tenor=12)
         rate_and_capital(stale_ref)
@@ -630,23 +666,83 @@ def run():
               f"advance {st_adv} {msg(b_adv)[:200]} (earlier {adv}); route {st} {msg(b)[:200]}")
 
         print("\n-- [T1] the engine's own gate: the declared action, and votes that bypass decision-service --")
-        dir_ref = make_app(make_party("MurabahaDirect"), "MURABAHA", 2_000_000, tenor=12)
+        dir_ref = make_app(make_party("MurabahaDirect", rm=RM_SCHOLAR), "MURABAHA", 2_000_000, tenor=12)
         rate_and_capital(dir_ref)
         price_accept(dir_ref)
         must(*convene(dir_ref), "convene direct-vote deal")
-        rec = f"/workflow/api/workflow/instances/{dir_ref}/approval-gates/SHARIA_REVIEW/record"
+        gates = f"/workflow/api/workflow/instances/{dir_ref}/approval-gates"
+        rec = f"{gates}/SHARIA_REVIEW/record"
         st, b = g("POST", rec, {"outcome": "APPROVE", "rationale": "committee member on the Sharia stage"}, actor="cro")
         check("[T1] a committee-only member (cro) straight on the engine's SHARIA_REVIEW gate is 403 (the declared "
-              "action SHARIA_BOARD_VOTE)", st == 403, f"{st} {msg(b)[:300]}")
-        st, b = g("POST", rec, {"outcome": "APPROVE"}, actor=SCHOLARS[3])
+              "action sharia-board-vote)", st == 403 and "sharia-board-vote" in msg(b), f"{st} {msg(b)[:300]}")
+        st, b = g("POST", gates, {"stageKey": "SHARIA_REVIEW", "quorum": 1, "excludedActor": None,
+                                  "note": "e2e: below the declared minimum"}, actor=CONVENER)
+        check("[T1] the engine refuses to open the SHARIA_REVIEW gate below its declared minimum quorum (409)",
+              st == 409 and "minimum quorum" in msg(b), f"{st} {msg(b)[:300]}")
+        st_r, b_r = g("POST", gates, {"stageKey": "SHARIA_REVIEW", "quorum": 4, "excludedActor": None,
+                                      "note": "e2e: the convener re-arms the empty round without the exclusion"},
+                      actor=CONVENER)
+        st0, b0 = opine(dir_ref, SCHOLARS[0])
+        direct = {}
+        for who in (CONVENER, RM_SCHOLAR, SCHOLARS[3]):
+            direct[who] = g("POST", rec, {"outcome": "APPROVE"}, actor=who)[0]
+        st_g, gate = g("GET", f"{gates}/SHARIA_REVIEW", actor="credit.ops")
         v = verdict(dir_ref)
         unc = [u.get("voter") for u in v.get("uncountedEngineVotes") or []]
-        check("[T1] a scholar's vote cast straight on the engine (no opinion through decision-service) is listed, "
-              "never counted", st == 200 and v.get("status") == "IN_REVIEW" and v.get("approvals") == 0
-              and unc == [SCHOLARS[3]], f"{st} {msg(b)[:200]} {msg(v)[:400]}")
+        check("[T1] votes cast straight on the engine (the convener after re-arming the round without the exclusion, "
+              "the RM of record, a scholar) are listed, never counted, even when they meet the engine's own quorum",
+              st_r == 200 and st0 == 200 and all(s_ == 200 for s_ in direct.values())
+              and (gate or {}).get("stageStatus") == "COMPLETE" and v.get("status") == "IN_REVIEW"
+              and v.get("approvals") == 1 and v.get("approvers") == [SCHOLARS[0]]
+              and unc == [CONVENER, RM_SCHOLAR, SCHOLARS[3]] and "send-back" in str(v.get("reason")),
+              f"re-arm {st_r} {msg(b_r)[:200]}; opinion {st0} {msg(b0)[:200]}; direct {direct}; "
+              f"engine {(gate or {}).get('stageStatus')}; {msg(v)[:500]}")
         st, b = route(dir_ref)
         check("[T1] ...so routing stays 409 SHARIA_APPROVAL_REQUIRED", st == 409 and "SHARIA_APPROVAL_REQUIRED" in msg(b),
               f"{st} {msg(b)[:200]}")
+        st, b = opine(dir_ref, SCHOLARS[1])
+        check("[T1] ...and the engine's completed round takes no further opinion (409), nothing projected",
+              st == 409 and verdict(dir_ref).get("approvals") == 1, f"{st} {msg(b)[:300]}")
+
+        print("\n-- [T1] a send-back voids the round; the board is convened again --")
+        st_sb, b_sb = send_back(dir_ref, "SHARIA_REVIEW")
+        v = verdict(dir_ref)
+        vr = v.get("voidedRound") or {}
+        st, b = route(dir_ref)
+        check("[T1] after a send-back to the stage the round reads voided: NOT_CONVENED, voidedRound (round 1, its "
+              "opinion listed), nothing counted, routing 409 SHARIA_APPROVAL_REQUIRED",
+              st_sb == 200 and v.get("status") == "NOT_CONVENED" and v.get("roundVoided") is True
+              and vr.get("roundNo") == 1 and vr.get("liveEntryStamp") is not None and vr.get("liveEntryStamp") != vr.get("entryStamp")
+              and [o.get("voter") for o in vr.get("opinions") or []] == [SCHOLARS[0]]
+              and v.get("approvals") == 0 and not v.get("opinions") and v.get("quorum") is None
+              and "voided" in str(v.get("reason")) and st == 409 and "SHARIA_APPROVAL_REQUIRED" in msg(b),
+              f"send-back {st_sb} {msg(b_sb)[:200]}; {msg(v)[:600]}; route {st} {msg(b)[:200]}")
+        st, b = opine(dir_ref, SCHOLARS[1])
+        st_g, gate = g("GET", f"{gates}/SHARIA_REVIEW", actor="credit.ops")
+        check("[T1] ...an opinion on the voided round is 409 SHARIA_ROUND_VOIDED before the engine write",
+              st == 409 and "SHARIA_ROUND_VOIDED" in msg(b) and st_g == 200
+              and not (gate or {}).get("recordedApprovals"), f"{st} {msg(b)[:300]}; engine round {msg(gate)[:300]}")
+        st, b = convene(dir_ref)
+        v = verdict(dir_ref)
+        st2, b2 = convene(dir_ref)
+        check("[T1] ...convening again opens round 2 on the re-entered stage (IN_REVIEW, 0 of 2), and a third "
+              "convening is refused while round 2 stands",
+              st == 200 and v.get("status") == "IN_REVIEW" and v.get("roundNo") == 2 and v.get("quorum") == 2
+              and v.get("approvals") == 0 and not v.get("uncountedEngineVotes") and "voidedRound" not in v
+              and st2 == 409 and "SHARIA_ALREADY_CONVENED" in msg(b2),
+              f"{st} {msg(b)[:200]}; {msg(v)[:400]}; again {st2} {msg(b2)[:200]}")
+        st_a, b_a = opine(dir_ref, SCHOLARS[0])
+        st_b, b_b = opine(dir_ref, SCHOLARS[1])
+        v = verdict(dir_ref)
+        st, d = route(dir_ref)
+        basis = (d or {}).get("routingBasis") or {}
+        if isinstance(basis, str):
+            basis = json.loads(basis)
+        sh = basis.get("sharia") or {}
+        check("[T1] ...a scholar who opined in the voided round opines again in round 2; two approvals route on round 2",
+              st_a == 200 and st_b == 200 and v.get("status") == "APPROVED" and v.get("roundNo") == 2
+              and st == 200 and sh.get("roundNo") == 2 and sorted(sh.get("approvers") or []) == sorted(SCHOLARS[:2]),
+              f"{st_a} {msg(b_a)[:200]}; {st_b} {msg(b_b)[:200]}; {v.get('status')}; route {st} {msg(d)[:400]}")
         v_main = verdict(main_ref)
         check("[T1] the verdict states the RM of record (for the screen's reason before the click)",
               v_main.get("rmOfRecord") == RM_SCHOLAR, msg(v_main)[:300])
