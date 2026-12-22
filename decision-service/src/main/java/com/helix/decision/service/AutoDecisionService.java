@@ -110,11 +110,11 @@ public class AutoDecisionService {
     static final String MODE_NOT_ENABLED = "MODE_NOT_ENABLED:";
 
     /**
-     * BDB week 3: the fence on automated approvals. While false, an APPROVE_AND_DECLINE pack that somehow became
+     * BDB week 3: the fence on automated approvals (LIFTED, see config-service). While false, an APPROVE_AND_DECLINE pack that somehow became
      * active decides nothing (REFER {@code MODE_NOT_ENABLED}), as config-service refuses to activate one
      * ({@code AUTO_APPROVAL_NOT_ENABLED}). Lifted in one commit of its own, with config's.
      */
-    public static final boolean AUTO_APPROVAL_ENABLED = false;
+    public static final boolean AUTO_APPROVAL_ENABLED = true;
 
     /** The optional sanction-CP materialiser (the human decide's own), for a CONDITIONAL_APPROVE's standard conditions. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)

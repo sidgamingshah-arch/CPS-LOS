@@ -652,11 +652,11 @@ public class ConfigService {
     }
 
     /**
-     * BDB week 3, lane b: the activation fence. While false, the activating sign-off of an APPROVE_AND_DECLINE version
+     * BDB week 3, lane b: the activation fence (LIFTED: the override of an automated approval and its notice hold are built and green). While false, the activating sign-off of an APPROVE_AND_DECLINE version
      * is 409 AUTO_APPROVAL_NOT_ENABLED (decision-service answers MODE_NOT_ENABLED for the mode as well). Lifted in ONE
      * commit, together with decision-service's {@code AutoDecisionService.AUTO_APPROVAL_ENABLED}.
      */
-    static final boolean AUTO_APPROVAL_ENABLED = false;
+    static final boolean AUTO_APPROVAL_ENABLED = true;
 
     private static boolean autoApproveMode(RulePack pack) {
         if (!com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(pack.getType())) return false;
