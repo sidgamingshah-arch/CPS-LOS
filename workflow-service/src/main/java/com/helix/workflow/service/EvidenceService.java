@@ -960,6 +960,9 @@ public class EvidenceService {
                 }
             }
         }
+        // Review b-correctness-2: a failed reversal of an automated APPROVAL re-closes APPROVAL from that approval's own
+        // DECIDED evidence, re-read from decision-service here like any catch-up (see reopenUndone).
+        if (ae.act() == Act.AUTO_DECISION_REVERSAL_FAILED && approvalReversed(ae)) roles.add(LifecycleRole.APPROVAL);
         // 4. Catch-up evidence and the assignment masters, still outside any transaction (a 502 writes nothing).
         Map<LifecycleRole, Ev> fetched = fetchCatchUp(ref, roles, app);
         Map<String, List<com.helix.workflow.client.WorkflowMasterClient.MasterRecordDto>> masters =
@@ -1004,7 +1007,7 @@ public class EvidenceService {
             return reopened(wf, all, ae, recordedBy, out);
         }
         if (act == Act.AUTO_DECISION_REVERSAL_FAILED) {
-            return reopenUndone(wf, all, ae, recordedBy, out);
+            return reopenUndone(wf, all, ae, recordedBy, out, fetched);
         }
         if (!"ACTIVE".equals(wf.getStatus())) {
             boolean redelivery = (act == Act.APPLICATION_WITHDRAWN && "WITHDRAWN".equals(wf.getStatus()))
@@ -1515,18 +1518,23 @@ public class EvidenceService {
                         && t.getNote().contains(evidenceRef + " "));
     }
 
+    /** BDB week 3: the reversal's evidence names an automated APPROVAL (its {@code maker} is the reversed outcome). */
+    private static boolean approvalReversed(ActEvidence ae) {
+        String m = ae.ev() == null ? null : ae.ev().maker();
+        return "APPROVE".equals(m) || "CONDITIONAL_APPROVE".equals(m);
+    }
+
     /**
      * BDB H.4: the reversal reopened the lifecycle but its human route was then refused, so the automated decline is
      * still the decision of record: the instance returns to DECLINED (APPROVAL stays re-armed). Applied only while
      * nothing has entered APPROVAL since (a later reversal's route did) — otherwise NOT_APPLICABLE, nothing written.
+     * A failed reversal of an automated APPROVAL is {@link #approvalReopenUndone}.
      */
     private Applied reopenUndone(WorkflowInstance wf, List<WorkflowStageState> all, ActEvidence ae, String recordedBy,
-                                 Applied out) {
+                                 Applied out, Map<LifecycleRole, Ev> fetched) {
         String declinedBy = ae.outcome();
-        // BDB week 3: a failed reversal of an automated APPROVAL never declines the lifecycle — the approval stands and
-        // APPROVAL waits re-armed for people (nothing is written here).
-        if ("APPROVE".equals(ae.ev().maker()) || "CONDITIONAL_APPROVE".equals(ae.ev().maker())) {
-            return finish(out, wf, "NOT_APPLICABLE", wf.getCurrentStageKey());
+        if (approvalReversed(ae)) {
+            return approvalReopenUndone(wf, all, ae, recordedBy, out, fetched);
         }
         if ("DECLINED".equals(wf.getStatus())) return finish(out, wf, "ALREADY_EVIDENCED", null);
         if (!"ACTIVE".equals(wf.getStatus()) || !reopenedBy(wf, ae.evidenceRef())) {
@@ -1563,6 +1571,57 @@ public class EvidenceService {
                         + " stands", d);
         out.effect = "DECLINED";
         return finish(out, wf, "EVIDENCED", null);
+    }
+
+    /**
+     * BDB week 3 (review b-correctness-2): a failed reversal of an automated APPROVAL never declines the lifecycle — the
+     * approval stands. Its {@code AUTO_DECISION_REVERSED} evidence re-armed APPROVAL and every later stage, so that
+     * approval's own DECIDED evidence now predates the re-arm and nothing would ever close APPROVAL again: the CAD
+     * case opened on the approval would meet a lifecycle stuck before DOCUMENTATION for good. This puts it back,
+     * append-only: APPROVAL is closed (EVIDENCED, the policy admission) from the approval's DECIDED evidence re-read
+     * from decision-service, and the cursor enters the next open stage. Its re-arm time is kept, so a late delivery of
+     * anything older stays stale. Applied only while the lifecycle is still as THIS reversal left it — ACTIVE, reopened
+     * by it, APPROVAL PENDING and re-armed no later than it, no gate open — and the approval re-read is still the one the
+     * reversal named and closable; otherwise NOT_APPLICABLE, nothing written (a later route entered APPROVAL, or a later
+     * reversal re-armed it). A re-delivery once APPROVAL is closed on that approval is ALREADY_EVIDENCED.
+     */
+    private Applied approvalReopenUndone(WorkflowInstance wf, List<WorkflowStageState> all, ActEvidence ae,
+                                         String recordedBy, Applied out, Map<LifecycleRole, Ev> fetched) {
+        String approvedBy = ae.outcome();   // "decision:<id>" of the automated approval the reversal named
+        WorkflowStageState approval = byRole(all, LifecycleRole.APPROVAL);
+        if (approval == null) return finish(out, wf, "NOT_APPLICABLE", wf.getCurrentStageKey());
+        if (isClosed(approval)) {
+            return finish(out, wf, approvedBy != null && approvedBy.equals(approval.getEvidenceRef())
+                    ? "ALREADY_EVIDENCED" : "NOT_APPLICABLE", approval.getStageKey());
+        }
+        Ev reversal = ae.ev();
+        Ev se = fetched == null ? null : fetched.get(LifecycleRole.APPROVAL);
+        boolean asLeft = "ACTIVE".equals(wf.getStatus()) && reopenedBy(wf, ae.evidenceRef())
+                && "PENDING".equals(approval.getStatus())
+                && (approval.getRearmedAt() == null || reversal.occurredAt() == null
+                    || !approval.getRearmedAt().isAfter(reversal.occurredAt()));
+        if (!asLeft || se == null || approvedBy == null || !approvedBy.equals(se.evidenceRef())
+                || engine.approvalGateOpen(approval) || !closable(approval, se)) {
+            return finish(out, wf, "NOT_APPLICABLE", approval.getStageKey());
+        }
+        closeEvidenced(wf, approval, se, recordedBy, out, se.attributedTo());
+        // The next stage is entered NOW (its SLA runs from the engine's re-entry, not from the approval's decidedAt).
+        Ev entry = new Ev(se.evidenceKind(), se.evidenceRef(), Instant.now(), se.attributedTo(), se.attributedToKind(),
+                se.maker());
+        placeCursor(wf, all, approval, true, entry, recordedBy, out);
+        wf.setLastEvidenceAct(ae.act().name());
+        wf.setLastEvidenceAt(Instant.now());
+        instances.save(wf);
+        out.changes++;
+        Map<String, Object> d = evidenceDetail(approval.getStageKey(), se, recordedBy);
+        d.put("approval", approvedBy);
+        d.put("reversal", ae.evidenceRef());
+        d.put("rearmedAt", approval.getRearmedAt() == null ? "" : approval.getRearmedAt().toString());
+        audit.engine("WORKFLOW_REOPEN_UNDONE", "WorkflowInstance", wf.getApplicationReference(),
+                "APPROVAL closed again on " + approvedBy + ": the route of " + ae.evidenceRef()
+                        + " was refused, so the automated approval stands", d);
+        out.effect = "APPROVAL_RESTORED";
+        return finish(out, wf, "EVIDENCED", approval.getStageKey());
     }
 
     private Applied withdrawn(WorkflowInstance wf, ActEvidence ae, String recordedBy, Applied out) {

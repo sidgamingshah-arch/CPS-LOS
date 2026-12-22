@@ -100,6 +100,18 @@ public class AutoDecisionReversalService {
     private final RestClient config;
     private final RestClient counterparty;
 
+    /**
+     * TEST-ONLY (review b-correctness-2): references whose NEXT override / appeal route is refused after the workflow
+     * reopen and before anything is written — the only deterministic way for a suite to reach the ROUTE_FAILED-after-
+     * reopen path (in production a DoA that moved between the dry run and the route, or a refused convene). Armed only
+     * through {@link AutoDecisionControlTestController}, which exists only under
+     * {@code helix.auto-decision.control.test-fault-enabled}; consumed once; never consulted otherwise.
+     */
+    private final Set<String> testRouteFaults = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    @Value("${helix.auto-decision.control.test-fault-enabled:false}")
+    private boolean testFaultEnabled;
+
     /** BDB week 3: an automated approval is overridden only before any CAD case exists for the application. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.decision.repo.CadCaseRepository cadCases;
@@ -933,12 +945,29 @@ public class AutoDecisionReversalService {
     }
 
     /** The ordinary route, superseding the automated decline; a refusal marks the reversal ROUTE_FAILED. */
+    /** TEST-ONLY: arms {@link #testRouteFaults} for {@code reference} (refused unless the test fence is on). */
+    public boolean armTestRouteFault(String reference) {
+        if (!testFaultEnabled || reference == null || reference.isBlank()) return false;
+        testRouteFaults.add(reference.strip());
+        return true;
+    }
+
+    private void consumeTestRouteFault(String reference) {
+        if (testFaultEnabled && testRouteFaults.remove(reference)) {
+            throw ApiException.conflict("TEST_ROUTE_FAULT: the route of " + reference + " was refused by the test-only"
+                    + " fault (helix.auto-decision.control.test-fault-enabled); nothing was routed");
+        }
+    }
+
     private CreditDecision route(String reference, String actor, CreditDecision auto, AutoDecisionReversal rev,
                                  java.util.function.Consumer<DecisionService.RouteEvaluation> check) {
         CreditDecision routed;
         try {
             routed = decisions.routeReversal(reference, actor,
-                    new DecisionService.ReversalRoute(auto.getId(), rev.getId(), check));
+                    new DecisionService.ReversalRoute(auto.getId(), rev.getId(), ev2 -> {
+                        if (check != null) check.accept(ev2);
+                        consumeTestRouteFault(reference);
+                    }));
         } catch (RuntimeException e) {
             String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             failRoute(reference, rev, why, "The " + rev.getKind().toLowerCase(Locale.ROOT) + " #" + rev.getId()
