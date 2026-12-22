@@ -53,7 +53,9 @@ the dedupe keys and the H.4 applicant hold are unchanged.
 The Arabic face is vendored (`frontend/src/assets/fonts/ibm-plex-sans-arabic-arabic-{400,500,600,700}-normal.woff2`,
 with its OFL text) and listed in `fonts-manifest.json` with family, weight, subset, licence, source, version and sha256,
 beside DM Sans and Manrope (their versions NOT STATED). `scripts/airgap_check.py` FONTS fails a remote `@font-face`
-src, a font CDN stylesheet, an unlisted or unlicensed file and a hash mismatch (`--frontend-src` checks another copy).
+src (in a stylesheet or an inline `<style>` of `index.html`), any `@import` of an absolute URL, any `<link>` in
+`index.html` that fetches a stylesheet or a font from an absolute URL (whatever its host), an unlisted or unlicensed file
+and a hash mismatch (`--frontend-src` checks another copy and the `index.html` beside it).
 
 ## 5. Not in week 3
 
