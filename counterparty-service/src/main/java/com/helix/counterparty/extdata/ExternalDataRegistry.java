@@ -3,6 +3,7 @@ package com.helix.counterparty.extdata;
 import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.ingest.ExternalData;
+import com.helix.common.ingest.ExternalDataDomains;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,6 +29,8 @@ import java.util.Map;
 @Component
 public class ExternalDataRegistry {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ExternalDataRegistry.class);
+
     private final RestClient config;
 
     public ExternalDataRegistry(@Value("${helix.config-service.base-url}") String configUrl) {
@@ -42,7 +45,7 @@ public class ExternalDataRegistry {
     }
 
     /** One governed provider, as its ACTIVE record states it. */
-    public record Provider(String code, String name, ExternalData.Domain domain, String baseUrl, String host,
+    public record Provider(String code, String name, String domain, String domainLabel, String baseUrl, String host,
                            String path, String licenceReference, LocalDate licenceValidUntil, String coverage,
                            Integer quotaCalls, String quotaPeriod, Double unitCost, String currency,
                            Integer refreshDays, boolean approved, int timeoutMs, String contractVersion,
@@ -52,8 +55,10 @@ public class ExternalDataRegistry {
             return baseUrl != null && !baseUrl.isBlank();
         }
 
-        public String endpoint() {
-            String p = path == null || path.isBlank() ? domain.defaultPath() : path;
+        /** The endpoint, the domain's governed default path when the provider states none. */
+        public String endpoint(ExternalDataDomains.Spec spec) {
+            String fallback = spec != null ? spec.defaultPath() : "/v1/" + (domain == null ? "" : domain.toLowerCase(Locale.ROOT));
+            String p = path == null || path.isBlank() ? fallback : path;
             String b = baseUrl == null ? "" : baseUrl.replaceAll("/+$", "");
             return b + p;
         }
@@ -67,8 +72,8 @@ public class ExternalDataRegistry {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("providerCode", code);
             m.put("providerName", name);
-            m.put("domain", domain == null ? null : domain.name());
-            m.put("domainLabel", domain == null ? null : domain.label());
+            m.put("domain", domain);
+            m.put("domainLabel", domainLabel);
             m.put("baseUrl", baseUrl);
             m.put("host", host);
             m.put("path", path);
@@ -92,22 +97,56 @@ public class ExternalDataRegistry {
         }
     }
 
+    /**
+     * Every governed domain (Theme U: the {@code EXTERNAL_DATA_DOMAIN} master), in record-key order of the eight D3
+     * domains first, then the rest by code. Read strictly (a 502 naming config-service); a record that no longer
+     * passes the shared payload gate is skipped with a warning, never served half-read.
+     */
+    public List<ExternalDataDomains.Spec> domains() {
+        List<ExternalDataDomains.Spec> builtIn = new ArrayList<>();
+        java.util.TreeMap<String, ExternalDataDomains.Spec> rest = new java.util.TreeMap<>();
+        for (MasterRecordDto r : read(ExternalData.DOMAIN_MASTER)) {
+            ExternalDataDomains.Spec spec;
+            try {
+                spec = ExternalDataDomains.parse(r.recordKey(), r.payload(), r.version(), r.maker(), r.checker());
+            } catch (IllegalArgumentException e) {
+                log.warn("{} record {} v{} no longer passes the payload gate and is not served: {}",
+                        ExternalData.DOMAIN_MASTER, r.recordKey(), r.version(), e.getMessage());
+                continue;
+            }
+            if (ExternalData.Domain.parse(spec.code()) != null && spec.builtIn() != null) builtIn.add(spec);
+            else rest.put(spec.code(), spec);
+        }
+        builtIn.sort(java.util.Comparator.comparingInt(s -> ExternalData.Domain.valueOf(s.code()).ordinal()));
+        List<ExternalDataDomains.Spec> out = new ArrayList<>(builtIn);
+        out.addAll(rest.values());
+        return out;
+    }
+
+    /** The governed domains by code. */
+    public Map<String, ExternalDataDomains.Spec> domainsByCode() {
+        Map<String, ExternalDataDomains.Spec> out = new LinkedHashMap<>();
+        for (ExternalDataDomains.Spec s : domains()) out.put(s.code(), s);
+        return out;
+    }
+
     /** Every ACTIVE provider record (a 502 naming config-service when it cannot be read). */
     public List<Provider> providers() {
+        Map<String, ExternalDataDomains.Spec> specs = domainsByCode();
         List<Provider> out = new ArrayList<>();
         for (MasterRecordDto r : read(ExternalData.PROVIDER_MASTER)) {
-            Provider p = toProvider(r);
+            Provider p = toProvider(r, specs);
             if (p != null) out.add(p);
         }
         return out;
     }
 
-    /** The governed order per domain (absent domains have no entry). */
-    public Map<ExternalData.Domain, List<String>> routing() {
-        Map<ExternalData.Domain, List<String>> out = new LinkedHashMap<>();
+    /** The governed order per domain code (absent domains have no entry). */
+    public Map<String, List<String>> routing() {
+        Map<String, List<String>> out = new LinkedHashMap<>();
         for (MasterRecordDto r : read(ExternalData.ROUTING_MASTER)) {
-            ExternalData.Domain d = ExternalData.Domain.parse(r.recordKey());
-            if (d == null || r.payload() == null) continue;
+            String d = r.recordKey() == null ? null : r.recordKey().trim().toUpperCase(Locale.ROOT);
+            if (d == null || d.isEmpty() || r.payload() == null) continue;
             List<String> order = new ArrayList<>();
             if (r.payload().get("order") instanceof List<?> l) {
                 for (Object o : l) if (o != null && !String.valueOf(o).isBlank()) order.add(String.valueOf(o).trim());
@@ -135,10 +174,12 @@ public class ExternalDataRegistry {
         return out;
     }
 
-    static Provider toProvider(MasterRecordDto r) {
+    static Provider toProvider(MasterRecordDto r, Map<String, ExternalDataDomains.Spec> specs) {
         Map<String, Object> p = r.payload() == null ? Map.of() : r.payload();
-        ExternalData.Domain domain = ExternalData.Domain.parse(p.get("domain"));
-        if (domain == null) return null;
+        String domain = str(p.get("domain")) == null ? null : str(p.get("domain")).toUpperCase(Locale.ROOT);
+        // A provider of a domain that is not (or no longer) governed is not a provider the hub serves.
+        if (domain == null || !specs.containsKey(domain)) return null;
+        String domainLabel = specs.get(domain).label();
         Map<?, ?> quota = p.get("quota") instanceof Map<?, ?> q ? q : Map.of();
         LocalDate until = null;
         try {
@@ -149,7 +190,7 @@ public class ExternalDataRegistry {
             // the validator refuses an unreadable date at submit; a legacy record reads as "not stated"
         }
         Integer timeout = whole(p.get("timeoutMs"));
-        return new Provider(r.recordKey(), str(p.get("providerName")), domain, str(p.get("baseUrl")),
+        return new Provider(r.recordKey(), str(p.get("providerName")), domain, domainLabel, str(p.get("baseUrl")),
                 str(p.get("host")) == null ? null : str(p.get("host")).toLowerCase(Locale.ROOT), str(p.get("path")),
                 str(p.get("licenceReference")), until, str(p.get("coverage")), whole(quota.get("calls")),
                 str(quota.get("period")) == null ? null : str(quota.get("period")).toUpperCase(Locale.ROOT),
