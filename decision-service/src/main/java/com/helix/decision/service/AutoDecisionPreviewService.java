@@ -236,6 +236,8 @@ public class AutoDecisionPreviewService {
         List<Map<String, Object>> approvalsOfDeclines = new ArrayList<>();
         Map<String, Integer> basisCounts = new TreeMap<>();
         int reached = 0;
+        boolean approveMode = "APPROVE_AND_DECLINE".equals(mode);
+        int approvalsNotAssessable = 0;
         for (DecisionMemoryEntry e : cases) {
             if (run.spent()) break;   // the time budget: the rest are NOT evaluated, and the response says so
             reached++;
@@ -270,6 +272,15 @@ public class AutoDecisionPreviewService {
             row.put("referReasons", r.referReasons().size() > 3 ? r.referReasons().subList(0, 3) : r.referReasons());
             row.put("inputsBasis", in.basis());
             if (!in.notStated().isEmpty()) row.put("notStated", in.notStated());
+            // Review b-autodecision-3 (APPROVE_AND_DECLINE only, so every other mode's preview is unchanged): the
+            // evidence items the matched approving scheme requires that this case's inputs do not state at all.
+            List<String> evidenceAbsent = approveMode ? absentEvidence(payload, r.schemeCode(), in.evidence()) : List.of();
+            if (!evidenceAbsent.isEmpty()) {
+                row.put("evidenceNotStated", evidenceAbsent);
+                if (evidenceAbsent.stream().anyMatch(AutoDecisionPolicyValidator.APPROVAL_EVIDENCE::contains)) {
+                    approvalsNotAssessable++;
+                }
+            }
             row.put("agrees", agrees(wouldBe, people));
             rowsOut.add(row);
             boolean approved = !"DECLINE".equals(people);
@@ -319,7 +330,10 @@ public class AutoDecisionPreviewService {
             case "APPROVE_AND_DECLINE" -> "In APPROVE_AND_DECLINE the policy acts on AUTO_DECLINE and AUTO_APPROVE; an"
                     + " approval is made only within the scheme's approval caps and DoA ceiling, with every evidence item"
                     + " (on the decision-of-record basis pricing is not stated, so only cases with the lane's stored"
-                    + " SHADOW inputs can be approved here)";
+                    + " SHADOW inputs can be approved here). The lane gathers pricingAccepted and noDeviations only for a"
+                    + " scheme that lists them, so a stored case can be approved here only when the earlier SHADOW /"
+                    + " DECLINE_ONLY version it was evaluated under listed both in requiredEvidence; the cases that"
+                    + " cannot are counted in approvalsNotAssessable, each naming its evidenceNotStated";
             case "SHADOW" -> "In SHADOW the policy decides nothing; the would-be outcome is recorded beside the human route";
             default -> "In OFF the policy is not evaluated";
         });
@@ -357,6 +371,13 @@ public class AutoDecisionPreviewService {
         out.put("wouldBeDeclinesOfApprovedDeals", declinesOfApprovals);
         out.put("wouldBeApprovalsOfApprovedDeals", approvalsOfApprovals);
         out.put("wouldBeApprovalsOfDeclinedDeals", approvalsOfDeclines);
+        if (approveMode) {
+            out.put("approvalsNotAssessable", approvalsNotAssessable);
+            out.put("approvalsNotAssessableBasis", approvalsNotAssessable + " of the " + rowsOut.size() + " case(s)"
+                    + " considered state no " + String.join(" / ", AutoDecisionPolicyValidator.APPROVAL_EVIDENCE)
+                    + " evidence for their approving scheme, so the candidate cannot approve them here whatever their"
+                    + " facts (they REFER as MISSING_EVIDENCE)");
+        }
         out.put("cases", rowsOut);
         out.put("provenance", "DETERMINISTIC · POLICY");
         out.put("modelCall", false);
@@ -368,6 +389,29 @@ public class AutoDecisionPreviewService {
     }
 
     // ---------------------------------------------------------------- internals
+
+    /**
+     * Review b-autodecision-3: the {@code requiredEvidence} items of the candidate's scheme {@code schemeCode} that are
+     * ABSENT from a case's evidence (not stated at all — a stated false is a real answer, not counted), when that scheme
+     * approves (states {@code approveWhen}); empty otherwise.
+     */
+    @SuppressWarnings("unchecked")
+    static List<String> absentEvidence(Map<String, Object> payload, String schemeCode, Map<String, Boolean> evidence) {
+        if (schemeCode == null || !(payload.get("schemes") instanceof List<?> schemes)) return List.of();
+        for (Object o : schemes) {
+            if (!(o instanceof Map<?, ?> m) || !schemeCode.equals(String.valueOf(m.get("code")))) continue;
+            Map<String, Object> scheme = (Map<String, Object>) m;
+            if (!(scheme.get("approveWhen") instanceof List<?> aw) || aw.isEmpty()) return List.of();
+            if (!(scheme.get("requiredEvidence") instanceof List<?> req)) return List.of();
+            List<String> out = new ArrayList<>();
+            for (Object k : req) {
+                String key = String.valueOf(k);
+                if (evidence == null || !evidence.containsKey(key)) out.add(key);
+            }
+            return out;
+        }
+        return List.of();
+    }
 
     private record Inputs(String basis, DealSelector.Facts deal, Map<String, Boolean> evidence, Map<String, Object> facts,
                           List<String> notStated) {
