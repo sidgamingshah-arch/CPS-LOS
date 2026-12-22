@@ -50,12 +50,12 @@ export default function PortfolioDashboard() {
       <PageHeader lanes={["det"]} actions={<>
         <Select value={String(topN)} onChange={(v) => setTopN(Number(v))} ariaLabel="How many rows in the top lists"
           options={[5, 10, 20, 50].map((n) => ({ code: String(n), label: `Top ${n}` }))} autoSingle={false} />
-        <button className="btn subtle" data-export="xlsx" disabled={!q.data} onClick={() => q.data && exportXlsx(q.data, topN)}>Export Excel</button>
-        <button className="btn subtle" data-export="print" disabled={!q.data}
-          onClick={() => q.data && exportPrint(q.data, topN, notify)}>Print / PDF</button>
+        <button className="btn subtle" data-export="xlsx" disabled={!q.data || q.loading} onClick={() => q.data && !q.loading && exportXlsx(q.data, topN)}>Export Excel</button>
+        <button className="btn subtle" data-export="print" disabled={!q.data || q.loading}
+          onClick={() => q.data && !q.loading && exportPrint(q.data, topN, notify)}>Print / PDF</button>
       </>} />
       <AsyncState q={q} what="the portfolio dashboard">
-        {(d) => <Body d={d} topN={topN} />}
+        {(d) => <div aria-busy={q.loading || undefined} className={q.loading ? "muted" : undefined}><Body d={d} topN={topN} /></div>}
       </AsyncState>
     </div>
   );
@@ -162,7 +162,8 @@ function Body({ d, topN }: { d: Dash; topN: number }) {
             : <span className="muted" title={rp.reason}>Not stated</span>} />
           <Stat label="Average yield (as priced)" value={yieldText(ay.averageYield)}
             title={`${ay.source ?? ""} · ${ay.dealsWithRate ?? 0} deals with a rate, ${ay.dealsWithoutRate ?? 0} without`} />
-          <Stat label="Defaulters (ECL stage 3)" value={(d.topDefaulters ?? []).length.toLocaleString("en-US")} />
+          <Stat label="Defaulters (ECL stage 3)" value={d.defaulters == null ? <span className="muted">Not stated</span>
+            : d.defaulters.toLocaleString("en-US")} />
         </StatGrid>
         {rp.status !== "READ" && <Notice kind="warn" title="Related-party exposure not stated">{rp.reason ?? "counterparty-service could not be read."}</Notice>}
         <Card title="DPD buckets" sub="IRAC / SMA class from the governed PROVISIONING pack; each exposure counted once">

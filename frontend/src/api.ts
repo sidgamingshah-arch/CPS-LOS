@@ -4445,6 +4445,8 @@ export type PortfolioDashboard = {
   topEcl: { measure?: string; ranking?: string; rankingCurrency?: string | null; rows?: DashboardEclRow[];
     byCurrency?: Record<string, DashboardEclRow[]>; reason?: string };
   topDefaulters: DashboardEclRow[];
+  /** Every exposure in ECL stage 3 (topDefaulters is only its top N). */
+  defaulters?: number;
   provenance: string;
 };
 export type DatasetRows = {

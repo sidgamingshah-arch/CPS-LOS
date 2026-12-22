@@ -155,6 +155,16 @@ public class AuditService {
      * (ISO-8601 instant or {@code yyyy-MM-dd}). Filtering is over a bounded recent window.
      */
     @Transactional(readOnly = true)
+    /** Theme M: the latest (≤ 1000) events of one exact type, newest first. */
+    public List<AuditEvent> latestOfType(String eventType) {
+        return repository.findTop1000ByEventTypeOrderByOccurredAtDesc(eventType);
+    }
+
+    /** Theme M: how many events of one exact type this service holds. */
+    public long countOfType(String eventType) {
+        return repository.countByEventType(eventType);
+    }
+
     public List<AuditEvent> search(String actor, String eventType, String actorType,
                                    String subjectType, String subjectId, String q,
                                    String from, String to, Integer limit) {

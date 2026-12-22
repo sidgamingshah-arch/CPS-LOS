@@ -41,6 +41,24 @@ public class AuditController {
         return auditService.search(actor, eventType, actorType, subjectType, subjectId, q, from, to, limit);
     }
 
+    /**
+     * Theme M: the latest events of one exact event type (at most 1000, newest first) with the TOTAL this service holds,
+     * so a reader can say when it saw only part of them. Unlike the search above, the window is that type's own events,
+     * not the latest 1000 of every type. Read-only, the same posture as the other audit reads.
+     */
+    @GetMapping("/by-type")
+    public java.util.Map<String, Object> byType(@RequestParam String eventType) {
+        String t = eventType == null ? "" : eventType.trim();
+        if (t.isEmpty()) throw com.helix.common.web.ApiException.badRequest("eventType is required");
+        List<AuditEvent> events = auditService.latestOfType(t);
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("eventType", t);
+        out.put("total", auditService.countOfType(t));
+        out.put("returned", events.size());
+        out.put("events", events);
+        return out;
+    }
+
     @GetMapping("/subject")
     public List<AuditEvent> forSubject(@RequestParam String type, @RequestParam String id) {
         return auditService.forSubject(type, id);

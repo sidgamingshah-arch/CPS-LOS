@@ -22,14 +22,12 @@ final class ThemeMDatasets {
 
     static final String UNSPECIFIED = "(unknown)";
     static final String NOT_STATED = "NOT_STATED";
-    /** The owners' audit read caps one page at this many events (helix-common AuditService). */
-    static final int AUDIT_CAP = 1000;
 
     /**
      * The compliance-rule events: an owner's audit event that records a governance rule acting on a case (an
      * exposure-norm escalation, a CAD deviation, an eligibility override, a screening disposition, a quota override,
      * a fail-closed RBAC refusal, a withheld model answer, a refused egress). Declared here as the dataset's
-     * definition, read through each owner's existing {@code GET /api/audit?eventType=}.
+     * definition, read through each owner's {@code GET /api/audit/by-type?eventType=} (that type's own events and their total).
      */
     static final Map<String, List<String>> COMPLIANCE_EVENTS = complianceEvents();
 
@@ -299,7 +297,7 @@ final class ThemeMDatasets {
 
         specs.put("COMPLIANCE_RULE_EVENTS", DatasetSpec.scoped("COMPLIANCE_RULE_EVENTS",
                 "Compliance-rule events (norm escalations, deviations, overrides, refusals)",
-                COMPLIANCE_EVENTS.entrySet().stream().map(e -> e.getKey() + " GET /api/audit?eventType="
+                COMPLIANCE_EVENTS.entrySet().stream().map(e -> e.getKey() + " GET /api/audit/by-type?eventType="
                         + String.join("|", e.getValue())).toList(),
                 new ScopeRule(List.of("applicationReference"), List.of("counterpartyRef"), List.of("actor")),
                 List.of(
@@ -317,11 +315,17 @@ final class ThemeMDatasets {
                     List<Map<String, Object>> out = new ArrayList<>();
                     for (Map.Entry<String, List<String>> e : COMPLIANCE_EVENTS.entrySet()) {
                         for (String type : e.getValue()) {
-                            List<Map<String, Object>> events = src.list("COMPLIANCE_RULE_EVENTS", e.getKey(),
-                                    "/api/audit?eventType={t}&limit=" + AUDIT_CAP, type);
-                            if (events.size() >= AUDIT_CAP) {
-                                ctx.warn(e.getKey() + "-service holds at least " + AUDIT_CAP + " " + type
-                                        + " events; only the latest " + AUDIT_CAP + " are counted here.");
+                            Map<String, Object> page = src.object("COMPLIANCE_RULE_EVENTS", e.getKey(),
+                                    "/api/audit/by-type?eventType={t}", type);
+                            List<Map<String, Object>> events = page.get("events") instanceof List<?> l
+                                    ? (List<Map<String, Object>>) l : List.of();
+                            long total = page.get("total") instanceof Number n ? n.longValue() : -1;
+                            if (total < 0) {
+                                ctx.warn(e.getKey() + "-service did not state how many " + type
+                                        + " events it holds; the count here may be partial.");
+                            } else if (total > events.size()) {
+                                ctx.warn(e.getKey() + "-service holds " + total + " " + type + " events; only the latest "
+                                        + events.size() + " are counted here.");
                             }
                             for (Map<String, Object> ev : events) {
                                 if (!type.equals(ev.get("eventType"))) continue;   // the owner's filter, re-checked

@@ -165,6 +165,11 @@ def run(_provider):
     check("DECISIONS: a decision's mode is stated (a legacy row reads LEGACY_SINGLE_SIGNATORY, never blank)",
           all(x.get("decisionMode") for x in drow), drow)
 
+    st, bt = call("GET", "/decision/api/audit/by-type?eventType=REPORT_SOURCE_NEVER_WRITTEN", actor="cro")
+    check("the owner's by-type audit read states a total (0 for a type never written), never a silent window",
+          st == 200 and bt.get("total") == 0 and bt.get("events") == [], bt)
+    st, bt = call("GET", "/decision/api/audit/by-type?eventType=", actor="cro")
+    check("the by-type audit read with no event type is 400", st == 400, bt)
     ce = data["COMPLIANCE_RULE_EVENTS"]
     check("COMPLIANCE_RULE_EVENTS: every row names its service, event and actor",
           all(r.get("service") and r.get("eventType") for r in (ce.get("rows") or [])), (ce.get("rows") or [])[:3])
@@ -276,6 +281,10 @@ def run(_provider):
           notes and "rows" not in str(notes[0].get("vars") or notes[0].get("variables") or "") , notes[:1])
     st, b = call("GET", f"/portfolio/api/reports/schedule-runs?schedule={q(skey)}", actor=None)
     check("schedule runs with no X-Actor is 400", st == 400, b)
+    st, rm_runs = call("GET", f"/portfolio/api/reports/schedule-runs?schedule={q(skey)}", actor="rm.user")
+    check("an own-book reader sees the run but not the bank-wide run's row count",
+          st == 200 and len(rm_runs) == 1 and "rowCount" not in rm_runs[0], rm_runs)
+    check("a bank-wide reader sees the row count", "rowCount" in (runs[0] if runs else {}), runs)
     # retire the test schedule so the sweep does not keep sending it on a shared stack
     st, recs = call("GET", "/config/api/masters/REPORT_SCHEDULE", actor="config.admin")
     cur = next((x for x in (recs or []) if x.get("recordKey") == skey and x.get("status") == "ACTIVE"), None)
@@ -319,6 +328,11 @@ def run(_provider):
         rp = dash.get("relatedParty") or {}
         check("related-party exposure is READ or NOT_STATED with a reason (never 0 on an outage)",
               rp.get("status") == "READ" or (rp.get("status") == "NOT_STATED" and rp.get("reason")), rp)
+    if st == 200:
+        _, d1 = call("GET", "/portfolio/api/portfolio/dashboard?topN=1", actor="portfolio.manager")
+        check("the stage-3 count is the whole book's, not the top-N list's length",
+              isinstance(d1.get("defaulters"), int) and d1.get("defaulters") >= len(d1.get("topDefaulters") or [])
+              and d1.get("defaulters") == dash.get("defaulters"), (d1.get("defaulters"), dash.get("defaulters")))
     st, b = call("GET", "/portfolio/api/portfolio/dashboard?topN=0", actor="cro")
     check("a topN outside 1..100 is 400", st == 400, b)
 

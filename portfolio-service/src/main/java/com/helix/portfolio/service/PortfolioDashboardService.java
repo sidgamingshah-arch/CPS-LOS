@@ -75,7 +75,12 @@ public class PortfolioDashboardService {
         BookMoney.Basis basis = BookMoney.basis(countByCcy.keySet(), reporting, snap);
 
         Map<String, EclResult> ecl = new LinkedHashMap<>();
-        for (ExposureRecord e : book) ecl.put(e.getApplicationReference(), portfolio.eclPreview(e));
+        Map<String, com.helix.portfolio.client.PortfolioUpstreamClient.RulePackDto> packs = new HashMap<>();   // one pack read per jurisdiction
+        for (ExposureRecord e : book) {
+            com.helix.portfolio.client.PortfolioUpstreamClient.RulePackDto pack = packs.computeIfAbsent(String.valueOf(e.getJurisdiction()),
+                    j -> portfolio.provisioningPack(e.getJurisdiction()));
+            ecl.put(e.getApplicationReference(), portfolio.eclPreview(e, pack));
+        }
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("asOf", java.time.Instant.now().toString());
@@ -91,6 +96,8 @@ public class PortfolioDashboardService {
         out.put("averageYield", averageYield(book, basis));
         out.put("topEcl", topEcl(book, ecl, basis, n));
         out.put("topDefaulters", topDefaulters(book, ecl, n));
+        // The whole stage-3 count (the list above is only its top N).
+        out.put("defaulters", book.stream().filter(e -> "STAGE_3".equals(ecl.get(e.getApplicationReference()).getStage())).count());
         out.put("provenance", "DETERMINISTIC");
         return out;
     }

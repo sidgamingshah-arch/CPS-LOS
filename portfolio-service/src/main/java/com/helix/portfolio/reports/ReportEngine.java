@@ -338,7 +338,8 @@ public class ReportEngine {
             inner.accept(row);
         }
         boolean mixed() { return ccys.size() > 1 || ccys.contains("UNSTATED"); }
-        @Override Object value() { return mixed() ? null : inner.value(); }
+        // No row stated an amount: the figure is Not stated (null), never the 0 an empty SUM would give.
+        @Override Object value() { return mixed() || ccys.isEmpty() ? null : inner.value(); }
     }
 
     private Map<String, Object> grandTotals(List<Map<String, Object>> rows,

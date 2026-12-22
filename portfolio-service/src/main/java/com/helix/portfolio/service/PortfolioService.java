@@ -172,16 +172,22 @@ public class PortfolioService {
         return saved;
     }
 
-    @Transactional(readOnly = true)
     /**
-     * Theme M (portfolio dashboard): the ECL an exposure would carry under its jurisdiction's governed PROVISIONING
-     * pack — the same computation {@link #summary} totals. Computed, never saved: a dashboard read writes nothing.
+     * Theme M (portfolio dashboard): the ECL an exposure would carry under the given governed PROVISIONING pack — the
+     * same computation {@link #summary} totals. Computed, never saved, and NOT transactional: the caller fetches the
+     * pack once per jurisdiction ({@link #provisioningPack}) outside any transaction, so no connection is held across
+     * the config-service call.
      */
-    public EclResult eclPreview(ExposureRecord e) {
-        RulePackDto pack = upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning(e.getJurisdiction()));
+    public EclResult eclPreview(ExposureRecord e, RulePackDto pack) {
         return eclEngine.compute(e, pack);
     }
 
+    /** Theme M: the jurisdiction's governed PROVISIONING pack (or its conservative built-in fallback). */
+    public RulePackDto provisioningPack(String jurisdiction) {
+        return upstream.pack(jurisdiction, "PROVISIONING", fallbackProvisioning(jurisdiction));
+    }
+
+    @Transactional(readOnly = true)
     public EclResult latestEcl(String reference) {
         return eclResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
                 .orElseThrow(() -> ApiException.notFound("No ECL computed for " + reference));
