@@ -379,7 +379,16 @@ Fourteen verifier findings on the reconciled branch (a-r2-1 … a-r2-14); the be
 - **a-r2-7 — the decision safeguards' policy lists its schemes** (fixed at reconciliation, `8da8c4c`; no other suite
   delivers a scheme under a policy without one).
 - **a-r2-8 — docs.** `ChannelIntakePolicy` (the budget caps the gate wait), INTEGRATIONS §2e, DEPLOYMENT-HA-DR §4 / §8.
-- **a-r2-9 … a-r2-14 — screens and the browser suite:** the CHANNEL_INTAKE_POLICY form's `schemes` field; the
-  Received-via card says what the channel was actually answered (ERROR = UNAVAILABLE, BUSY = IN_REVIEW, a refusal =
-  REFUSED); TONE_TABLE carries the H.7 recorded outcomes; the channelintake screen's placement; fixture B's PAN.
+- **a-r2-9 — the CHANNEL_INTAKE_POLICY form** edits `schemes` (optional tags; empty = the channel sets none).
+- **a-r2-11 / a-r2-12 — the Received-via card says what the channel was answered.** An ERROR row (routing unavailable
+  or failed, answered a neutral 502) reads UNAVAILABLE, never REFUSED; OFF and other recorded refusals stay REFUSED; a
+  BUSY row shows the IN_REVIEW it recorded. TONE_TABLE: ERROR bad, BUSY info, OFF neutral (`REPEAT_OF_REQUEST` is a
+  REFER's reason, not a status). Not driven by a browser check (an ERROR row needs a routing outage).
+- **a-r2-13 — kept, with the reason.** The CRO and the policy officer reach Channel Intake through role-scope.ts's
+  see-all escape (invariant 1: nothing is hidden from a see-all role or an identity whose roles are all unmapped), as
+  they reach every other action-gated screen (Quick decision, Data protection, Branding, API usage). They meet one
+  refusal notice (`channel_intake_ui.mjs` §6). A per-screen exception to the escape would be a new navigation rule
+  for one screen; the comment in role-scope.ts records the choice. Placement, the nav baseline and the browser check
+  are unchanged.
+- **a-r2-14 — fixture B's PAN** takes all eight digits of the run id.
 
