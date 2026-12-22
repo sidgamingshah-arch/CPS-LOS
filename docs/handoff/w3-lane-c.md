@@ -65,7 +65,9 @@ Second review round (branch `w3fx-c`, §5c):
 | `219786f` | the direction-glyph class only through `dirGlyph()` / `<Fwd />`, under rtl (UI-CONTRACT §10A.3, `i18n:selftest`) |
 | `a5dda36` | e2e_arabic_rtl rejects the race test's refused records |
 | `1fddc55` | e2e_arabic_rtl always leaves the probe language retired |
-| the last `w3fx-c` commit | this handoff update |
+| `b6de040` | this handoff update |
+| `2499abd` | (integrator) both cleanup checks fail on an unreadable read; the zz authoring inside the try; CI runs the export, i18n and rtl selftests; §10A.3 lets a `ui.tsx` primitive write the class behind `isRtl()` |
+| the last `w3fx-c` commit | this handoff update (third round) |
 
 ## 3. Migrations (both lines)
 
@@ -96,6 +98,11 @@ package` EXIT 0; `check_migration_parity` OK (no migration added); `py_compile` 
 207/0 (and 1 FAIL with a planted literal `dir-glyph` file); the suite's two new cleanup paths were exercised offline
 against an in-memory master engine (an abort in 3b leaves nothing live; a refused retirement or a lost reject fails
 the new checks). `e2e_arabic_rtl` itself is for the integrator's live run.
+
+**After the integrator's follow-up (`2499abd`):** verified RESOLVED by an independent verifier (offline fake engine:
+a lost reject plus an unreadable queue now FAILS naming the unverified ids; an unreadable listing in the 3b `finally`
+FAILS naming the type / key). Live on the week-3 integration stack: `e2e_arabic_rtl` with `HELIX_I18N_UI=1` (which
+runs `arabic_rtl_ui.mjs --stack`) 83 passed, 0 failed.
 
 The full regression ran on the build before the review fixes. Those fixes touched only `LanguageSeeder` (the
 roll-out audit flag), one placeholder match in `LifecycleNoticeService`, and frontend alignment and isolation. Every
@@ -141,7 +148,7 @@ The verifier of the first fix round raised three more; all fixed.
 |---|---|
 | UI-CONTRACT §10A.3 still said a direction glyph "carries" `dir-glyph`, so a screen could write it literally and change the default language's DOM, which the browser suite (it sees only the harness scene) would miss | `219786f`: §10A.3 reworded: the class comes only from `dirGlyph(cls)` / `<Fwd />`, only under RTL; `i18n:selftest` now fails a source file outside `ui.tsx` that writes it (a planted file fails it). |
 | The G1 race test left its three refused UI_TRANSLATION records PENDING, so an approval after the winner's retirement could activate a probe | `a5dda36`: `e2e_arabic_rtl` rejects every record whose approval was not 200 before it retires the winners, and asserts none is left pending. |
-| Section 3b left the probe language `zz` ACTIVE if a step aborted before its retirement | `1fddc55`: the steps after authoring `zz` run in `try / finally`; the `finally` retires whatever is still live (the probe translation, the reason code, then `zz`; a retirement whose approval is refused is rejected) and asserts nothing is left live. |
+| Section 3b left the probe language `zz` ACTIVE if a step aborted before its retirement | `1fddc55`: the steps after authoring `zz` run in `try / finally`; the `finally` retires whatever is still live (the probe translation, the reason code, then `zz`; a retirement whose approval is refused is rejected) and asserts nothing is left live. The integrator's `2499abd` moved the `zz` authoring inside the `try`, has the `finally` reject any still-pending probe record, reads every listing strictly and FAILS naming what it could not verify (never "not live" on an outage); the race cleanup likewise requires each reject to answer 200 REJECTED and the pending queue to be readable. |
 
 Not changed: `NomenclatureValidator` has the same submit-only shape for its own uniqueness rule; it predates Theme O and
 is outside this lane.
@@ -189,8 +196,8 @@ is outside this lane.
 7. Is a separate Arabic legal-name field needed on the counterparty? (Not built.)
 8. LANGUAGE (screens and notices) and TRANSLATION_LANGUAGE (E3 machine-translation targets) are kept separate. Confirm?
 
-**For the integrator:** add `npm run i18n:selftest` and `npm run rtl:selftest` to CI. `.github/workflows/*` was not
-edited, per the brief.
+**For the integrator:** done in `2499abd`: CI's Self-tests step runs `export:selftest`, `i18n:selftest` and
+`rtl:selftest`.
 
 ## 9. Proposed CLAUDE.md text (for the integrator; CLAUDE.md was not edited)
 
@@ -204,7 +211,8 @@ edited, per the brief.
 >   - **Right to left only.** Bidi (Field `dir`, DataTable cell `dir`, `ltrFigure` on figures) applies only under RTL.
 >     Layout uses logical CSS (`npm run rtl:selftest`; a physical side needs `/* rtl-ok: <why> */` in a strict sheet
 >     or the shrink-only baseline). A direction glyph takes the ONE class `dir-glyph` only under RTL, through
->     `dirGlyph(cls)` / `<Fwd />`; never write it literally (`npm run i18n:selftest`).
+>     `dirGlyph(cls)` / `<Fwd />`; a screen never writes it literally, only `ui.tsx`'s own primitives may, behind
+>     `isRtl()` (`npm run i18n:selftest`, run by CI).
 >   - **Fonts.** A new font goes in `src/assets/fonts/fonts-manifest.json` with its sha256 and licence
 >     (`airgap_check.py` FONTS).
 >   - **Preference.** The person's language is `GET/PUT /config/api/preferences/me`: a person, `KeyedLock`
