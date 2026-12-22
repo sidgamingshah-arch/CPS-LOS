@@ -109,7 +109,10 @@ def main():
         activated = True
         st, reason = CI.call("GET", "/config/api/masters/DECLINE_REASON/DR_PD_ABOVE_APPETITE", None, actor="rm.user")
         customer_text = ((reason or {}).get("payload") or {}).get("customerText") if st == 200 else None
-        name, pan = f"Ui Declined Weaves {RUN} Pvt Ltd", f"AAACJ{RUN[-4:]}U"
+        # A PAN from all eight digits of the run (review a-r2-14): two fixed letters, three from the run's digits, its
+        # last four digits and a final letter from its first, so an earlier run's obligor is never an IDENTIFIER match.
+        letters = "".join(chr(65 + int(d)) for d in RUN[-7:-4])
+        name, pan = f"Ui Declined Weaves {RUN} Pvt Ltd", f"UJ{letters}{RUN[-4:]}{chr(65 + int(RUN[-8]))}"
         ref = deliver(f"UIA-{RUN}", CI.customer(name, pan=pan))
         cp_ref = CI.app_of(ref)["counterpartyRef"]
         ID.make_ready(ref, cp_ref)
