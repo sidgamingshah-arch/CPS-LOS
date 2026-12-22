@@ -1,15 +1,18 @@
 /**
- * Portfolio dashboard (Theme M, BDB) — read-only and deterministic. DPD buckets by the governed PROVISIONING pack's
- * IRAC / SMA classes, related-party exposure, the EAD-weighted average yield as priced, the top-N ECL and the top
- * defaulters, all from portfolio-service `GET /api/portfolio/dashboard` (report-dataset-bankwide). Money is in ONE
+ * Asset Quality Dashboard (Theme M, BDB; screen key `portfoliodashboard`) — read-only and deterministic. DPD buckets by
+ * the governed PROVISIONING pack's IRAC / SMA classes, related-party exposure, the EAD-weighted average yield as priced,
+ * the top-N ECL and the top defaulters, all from portfolio-service `GET /api/portfolio/dashboard`
+ * (report-dataset-bankwide, so the screen opens only for the roles holding it: role-scope.ts FALLBACK). Money is in ONE
  * currency with its basis (SINGLE_CURRENCY / FX_CONVERTED / FX_UNAVAILABLE); a figure the service could not state
- * reads "Not stated", never 0. Excel and Print / PDF take the values exactly as shown here.
+ * reads "Not stated", never 0. Excel and Print / PDF take the values exactly as shown here, every label through term()
+ * as the screen's own label points do, so a NOMENCLATURE rename reads the same on screen and in the export.
  */
 import { useState } from "react";
 import { fmt, printing, reportingM, type DashboardBucket, type DashboardEclRow, type PortfolioDashboard as Dash } from "../api";
 import { AsyncState, Card, type Col, DataTable, Notice, PageHeader, Select, Stat, StatGrid, StatusChip, useAsync } from "../ui";
 import { useApp } from "../app-context";
-import { term } from "../nomenclature";
+import { term, useNomenclature } from "../nomenclature";
+import { screenMeta } from "../screens";
 import { BookAmount, BookBasisLine, BookWarnings, bookMoney, CcyList, type BookTruth } from "./BookShared";
 import { dayStamp, type ExportCell, type ExportTable, printHtmlSections, XLSX_MIME, xlsxWorkbook } from "../table-export";
 
@@ -40,6 +43,10 @@ const dpdRange = (b: DashboardBucket) => (b.dpdMin == null ? "—" : b.dpdMin ==
 const eclRowsOf = (ecl: Dash["topEcl"]): DashboardEclRow[] =>
   ecl?.rows ?? Object.values(ecl?.byCurrency ?? {}).flat();
 const yieldText = (v: number | null | undefined) => (v == null ? "Not stated" : `${v.toFixed(6)} (rate as priced)`);
+/** The screen's name as its page header shows it (the registry label through term()), for the export titles. */
+const screenTitle = () => term(screenMeta("portfoliodashboard")?.label ?? "Asset Quality Dashboard");
+/** Section titles, shared by the cards on screen and the export sheets / print headings. */
+const SECTION = { summary: "Summary", dpd: "DPD buckets", topEcl: (n: number) => `Top ${n} ECL`, defaulters: "Top defaulters" } as const;
 
 export default function PortfolioDashboard() {
   const { actor, notify } = useApp();
@@ -54,7 +61,7 @@ export default function PortfolioDashboard() {
         <button className="btn subtle" data-export="print" disabled={!q.data || q.loading}
           onClick={() => q.data && !q.loading && exportPrint(q.data, topN, notify)}>Print / PDF</button>
       </>} />
-      <AsyncState q={q} what="the portfolio dashboard">
+      <AsyncState q={q} what="the asset quality dashboard">
         {(d) => <div aria-busy={q.loading || undefined} className={q.loading ? "muted" : undefined}><Body d={d} topN={topN} /></div>}
       </AsyncState>
     </div>
@@ -99,37 +106,39 @@ function sections(d: Dash, topN: number): ExportTable[] {
   const eclRows = eclRowsOf(ecl);
 
   const plainTable = <R,>(title: string, cols: Col<R>[], rows: R[], notes: string[] = []): ExportTable => ({
-    title, notes,
+    title: term(title), notes,
     headers: cols.map((c) => term(c.header)),
     rows: rows.map((r) => cols.map((c): ExportCell => {
       const v = c.value ? c.value(r) : (r as any)[c.key];
       return typeof v === "number" && Number.isFinite(v) ? v : v == null ? "Not stated" : String(v);
     })),
   });
+  // Every label passes through term(), as on screen (Stat / DataTable headers): the same words under a rename.
   const summary: ExportTable = {
-    title: "Summary", headers: ["Measure", "Value"], notes: [basisText(d), ...(d.warnings ?? [])],
-    rows: [
+    title: term(SECTION.summary), headers: [term("Measure"), term("Value")], notes: [basisText(d), ...(d.warnings ?? [])],
+    rows: ([
       ["Exposures", d.exposures],
       ["Currency basis", d.currencyBasis ?? "Not stated"],
       ["Totals currency", d.totalsCurrency ?? "Not stated"],
       ["Related-party EAD", rp.status === "READ" ? money(rp.ead) : `Not stated — ${rp.reason ?? "not read"}`],
       ["Average yield (EAD-weighted, as priced)", yieldText(ay.averageYield)],
       ["Deals with / without a priced rate", `${ay.dealsWithRate ?? 0} / ${ay.dealsWithoutRate ?? 0}`],
+      ["Defaulters (ECL stage 3)", d.defaulters == null ? "Not stated" : d.defaulters],
       ["As at", asAt],
-    ],
+    ] as [string, ExportCell][]).map(([label, v]) => [term(label), v]),
   };
-  return [summary, plainTable("DPD buckets", bucketCols, d.dpdBuckets ?? []),
-    plainTable(`Top ${topN} ECL`, eclCols, eclRows, [ecl.ranking === "NOT_STATED" ? `Ranking Not stated: ${ecl.reason ?? "more than one currency and no governed rate"}.` : `Ranked by provision in ${ecl.rankingCurrency ?? d.totalsCurrency ?? ""}.`]),
-    plainTable("Top defaulters", eclCols, d.topDefaulters ?? [], ["ECL stage 3, by days past due."])];
+  return [summary, plainTable(SECTION.dpd, bucketCols, d.dpdBuckets ?? []),
+    plainTable(SECTION.topEcl(topN), eclCols, eclRows, [ecl.ranking === "NOT_STATED" ? `Ranking Not stated: ${ecl.reason ?? "more than one currency and no governed rate"}.` : `Ranked by provision in ${ecl.rankingCurrency ?? d.totalsCurrency ?? ""}.`]),
+    plainTable(SECTION.defaulters, eclCols, d.topDefaulters ?? [], ["ECL stage 3, by days past due."])];
 }
 
 function exportXlsx(d: Dash, topN: number) {
   const asAt = new Date(d.asOf).toLocaleString("en-GB");
-  const blob = new Blob([xlsxWorkbook(sections(d, topN), [`Portfolio dashboard as at ${asAt}`, "Deterministic: read from the figures of record; nothing recomputed."]) as BlobPart], { type: XLSX_MIME });
+  const blob = new Blob([xlsxWorkbook(sections(d, topN), [`${screenTitle()} as at ${asAt}`, "Deterministic: read from the figures of record; nothing recomputed."]) as BlobPart], { type: XLSX_MIME });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `portfolio-dashboard-${dayStamp()}.xlsx`;
+  a.download = `asset-quality-dashboard-${dayStamp()}.xlsx`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -138,12 +147,13 @@ function exportXlsx(d: Dash, topN: number) {
 
 function exportPrint(d: Dash, topN: number, notify: (m: string, k?: any) => void) {
   printing.openHtmlWindow(
-    printHtmlSections("Portfolio dashboard", sections(d, topN), new Date().toISOString(), undefined,
+    printHtmlSections(screenTitle(), sections(d, topN), new Date().toISOString(), undefined,
       [basisText(d), `As at ${new Date(d.asOf).toLocaleString("en-GB")}`]),
     (m, err) => notify(m, err ? "err" : "ok"));
 }
 
 function Body({ d, topN }: { d: Dash; topN: number }) {
+  useNomenclature(); // the section titles below go through term(), like the export's
   const t = truthOf(d);
   const { bucketCols, eclCols } = columns(d);
   const asAt = new Date(d.asOf).toLocaleString("en-GB");
@@ -166,19 +176,19 @@ function Body({ d, topN }: { d: Dash; topN: number }) {
             : d.defaulters.toLocaleString("en-US")} />
         </StatGrid>
         {rp.status !== "READ" && <Notice kind="warn" title="Related-party exposure not stated">{rp.reason ?? "counterparty-service could not be read."}</Notice>}
-        <Card title="DPD buckets" sub="IRAC / SMA class from the governed PROVISIONING pack; each exposure counted once">
-          <DataTable id="portfolio-dashboard-dpd" rows={d.dpdBuckets ?? []} columns={bucketCols} rowKey={(b) => b.bucket}
-            exportTitle="DPD buckets" exportNotes={[basisText(d)]} />
+        <Card title={term(SECTION.dpd)} sub="IRAC / SMA class from the governed PROVISIONING pack; each exposure counted once">
+          <DataTable id="asset-quality-dpd" rows={d.dpdBuckets ?? []} columns={bucketCols} rowKey={(b) => b.bucket}
+            exportTitle={term(SECTION.dpd)} exportNotes={[basisText(d)]} />
         </Card>
-        <Card title={`Top ${topN} ECL`} sub={ecl.ranking === "NOT_STATED"
+        <Card title={term(SECTION.topEcl(topN))} sub={ecl.ranking === "NOT_STATED"
           ? `Ranking Not stated: ${ecl.reason ?? "more than one currency and no governed rate"}`
           : `Ranked by provision in ${ecl.rankingCurrency ?? d.totalsCurrency ?? ""}`}>
-          <DataTable id="portfolio-dashboard-ecl" rows={eclRows} columns={eclCols} rowKey={(r) => r.applicationReference}
-            exportTitle={`Top ${topN} ECL`} exportNotes={[basisText(d)]} empty="No exposure carries an ECL provision." />
+          <DataTable id="asset-quality-ecl" rows={eclRows} columns={eclCols} rowKey={(r) => r.applicationReference}
+            exportTitle={term(SECTION.topEcl(topN))} exportNotes={[basisText(d)]} empty="No exposure carries an ECL provision." />
         </Card>
-        <Card title="Top defaulters" sub="ECL stage 3, by days past due">
-          <DataTable id="portfolio-dashboard-defaulters" rows={d.topDefaulters ?? []} columns={eclCols} rowKey={(r) => r.applicationReference}
-            exportTitle="Top defaulters" empty="No exposure is in ECL stage 3." />
+        <Card title={term(SECTION.defaulters)} sub="ECL stage 3, by days past due">
+          <DataTable id="asset-quality-defaulters" rows={d.topDefaulters ?? []} columns={eclCols} rowKey={(r) => r.applicationReference}
+            exportTitle={term(SECTION.defaulters)} empty="No exposure is in ECL stage 3." />
         </Card>
         <p className="muted small">As at {asAt}. Deterministic: read from the figures of record; nothing recomputed.</p>
       </div>

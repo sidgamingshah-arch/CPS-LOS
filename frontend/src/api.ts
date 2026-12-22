@@ -757,8 +757,10 @@ export const externalData = {
     call<any>(`/counterparty/api/external-data/counterparties/${id}${asOf ? `?asOf=${asOf}` : ""}`, "GET"),
   history: (id: number, domain?: string) =>
     call<any[]>(`/counterparty/api/external-data/counterparties/${id}/history${domain ? `?domain=${domain}` : ""}`, "GET"),
-  /** Counterparty-owned domains (MCA, CIBIL, CRILC, LITIGATION, RATING, NEWS). */
-  fetch: (id: number, domain: string, body: { force?: boolean; providerCode?: string }, actor: string) =>
+  /** Counterparty-owned domains (MCA, CIBIL, CRILC, LITIGATION, RATING, NEWS, and the configured Theme U domains).
+   *  `identifiers` carries a domain's request-entered identifiers (e.g. a Bahrain CPR), keyed by the governed key. */
+  fetch: (id: number, domain: string, body: { force?: boolean; providerCode?: string; identifiers?: Record<string, string> },
+    actor: string) =>
     call<any>(`/counterparty/api/external-data/counterparties/${id}/${domain}/fetch`, "POST", body, actor),
   /** GSTN / AA land beside the spread, in origination-service (AA needs the customer's consent handle). */
   fetchFinancial: (cpRef: string, domain: string, body: { force?: boolean; consentHandle?: string; applicationRef?: string },
@@ -2764,31 +2766,35 @@ export const printing = {
   // Standalone print/PDF HTML for the latest credit proposal on an application.
   proposalHtml: (ref: string, actor: string) =>
     fetchText(`/decision/api/decisions/${encodeURIComponent(ref)}/credit-proposal/print`, actor),
-  // Open a loaded standalone-HTML string in a new window; the page auto-invokes the
-  // browser print dialog so the user can "Save as PDF". Pop-up-blocker aware.
+  // Open a loaded standalone-HTML string in a new tab; the page auto-invokes the
+  // browser print dialog so the user can "Save as PDF".
   //
-  // Security: the HTML is served from a Blob URL and its `window.opener` is set to null right after
-  // the open, so the new window keeps NO handle back to this app (no reverse-tabnabbing). It IS, however,
-  // same-origin with us — a blob URL inherits the origin of the page that created it — so a
-  // script in it could read this app's storage (the signed-in user's token). Two layers keep
-  // that from happening: every producer HTML-escapes the values it weaves in (server
-  // DocGen / credit proposal, client company-rating print), and every print page carries a
-  // Content-Security-Policy that runs only its own nonce'd auto-print script. Never open
-  // HTML here that lacks that policy. The object URL is revoked after a short delay so the
-  // browser has time to load it.
-  openHtmlWindow: (html: string, notify?: (m: string, err?: boolean) => void): boolean => {
+  // Security: the HTML is served from a Blob URL opened with "noopener,noreferrer", so the new tab is
+  // created with NO opener relationship at all: no `window.opener` handle back to this app (no
+  // reverse-tabnabbing) and, just as important, NO copy of this tab's sessionStorage. A tab opened WITH
+  // an opener starts with a copy of the opener's sessionStorage, which holds the bearer (session.ts
+  // TOKEN_KEY, SEC-05: a new tab signs in by itself) — cutting `opener` after the open is too late, the
+  // copy is already made. The tab IS, however, same-origin with us — a blob URL inherits the origin of
+  // the page that created it — so a script in it could read this app's shared storage. Two layers keep
+  // that from happening: every producer HTML-escapes the values it weaves in (server DocGen / credit
+  // proposal, client company-rating print, table-export), and every print page carries a
+  // Content-Security-Policy that runs only its own nonce'd auto-print script. Never open HTML here that
+  // lacks that policy.
+  //
+  // With "noopener" window.open returns null whether or not the tab opened, so null is NOT read as
+  // "pop-ups blocked" (that read toasted a false refusal on every print and revoked the URL before the
+  // tab could load it). A blocked pop-up is reported by the browser's own indicator. The object URL is
+  // revoked after a delay long enough for the tab to load it; only an open that throws is reported.
+  openHtmlWindow: (html: string, notify?: (m: string, err?: boolean) => void): void => {
     const blobUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-    // No "noopener" feature: with it window.open always returns null, which read as "pop-ups blocked" on every print
-    // and revoked the URL before the tab loaded. The opener link is cut by hand instead.
-    const w = window.open(blobUrl, "_blank");
-    if (w) { try { w.opener = null; } catch { /* cross-origin: already cut */ } }
-    if (!w) {
+    try {
+      window.open(blobUrl, "_blank", "noopener,noreferrer");
+    } catch (e: any) {
       URL.revokeObjectURL(blobUrl);
-      notify?.("Enable pop-ups for this site to download the PDF.", true);
-      return false;
+      notify?.(`The print page could not be opened: ${e?.message ?? "the browser refused to open a new tab"}`, true);
+      return;
     }
     setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-    return true;
   },
   // Convenience: fetch + open in one call, surfacing errors through `notify`.
   print: async (

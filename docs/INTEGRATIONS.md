@@ -438,8 +438,10 @@ principal. There is **no write path**: nothing a BI tool sends can change a reco
   provider, or a minted service token). Issuing that token is not part of this change — see the open question in
   `docs/handoff/w2-lane-c.md`.
 - **Scheduled sends.** A `REPORT_SCHEDULE` master record (maker-checker; `ReportScheduleValidator`: an ACTIVE
-  `REPORT_DEFINITION`, cadence DAILY / WEEKLY / MONTHLY, 1–20 recipient ROLES, plain-text title) is run by
-  portfolio's `report-schedule-sweep` once per period. It records one `report_schedule_runs` row and ONE lifecycle
+  `REPORT_DEFINITION`, cadence DAILY / WEEKLY / MONTHLY, 1–20 recipient ROLES each holding `report-run` — the
+  ACTIVE `ACTION_ROLE/report-run` override, else the enum's set, read in-process and failing closed (503) — since the
+  notice sends its readers to the saved report's run, which `report-run` gates; a role outside it is 400; plain-text
+  title) is run by portfolio's `report-schedule-sweep` once per period. It records one `report_schedule_runs` row and ONE lifecycle
   notice (`REPORT_SCHEDULED_SEND`, worded by the `EMAIL_TEMPLATE` of that name) to the roles — the notice names the
   report and the period and carries **no rows and no figures**; the reader opens the report in Helix, under their
   own scope. `GET /portfolio/api/reports/schedule-runs[?schedule=]` lists the runs.

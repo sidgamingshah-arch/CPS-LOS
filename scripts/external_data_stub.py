@@ -25,9 +25,14 @@ baseUrl http://127.0.0.1:<port>/alpha and path /v1/mca is reached at POST /alpha
                                     eicar       FOUND, with the EICAR anti-virus test string in a text field
                                     match       FOUND; screening_rt returns one potential match (else as ok)
                                   Every answer carries providerReference "<DOMAIN>-<subject>-v<version>" (version 1
-                                  unless set), so re-asking the same version is the same record (an idempotent replay).
-    POST /__mode                  {prefix, mode?, version?, delay?}  set a prefix's mode / record version / an
-                                  answer delay in seconds (any mode; 0 clears it) — lets a suite hold calls in flight
+                                  unless set), so re-asking the same version is the same record (an idempotent replay),
+                                  or the prefix's fixed reference when one is set (any length: a vendor's long case id).
+                                  The reference never depends on a request-entered identifier (a CPR): like a real
+                                  bureau, one reference can answer whoever was asked on, and the hub must tell them
+                                  apart (it never reads the reference as the subject).
+    POST /__mode                  {prefix, mode?, version?, delay?, reference?}  set a prefix's mode / record version /
+                                  an answer delay in seconds (any mode; 0 clears it) — lets a suite hold calls in
+                                  flight — / a fixed providerReference ("" clears it)
     GET  /__hits[?prefix=]        every request received: {prefix, domain, path, sha256 of the exact bytes, body}
     POST /__reset                 forget modes and hits
     GET  /health
@@ -209,6 +214,7 @@ class Stub:
         self.modes = {}
         self.versions = {}
         self.delays = {}
+        self.references = {}
         self.records = []
         stub = self
 
@@ -249,6 +255,8 @@ class Stub:
                             stub.versions[req["prefix"]] = int(req["version"])
                         if "delay" in req:
                             stub.delays[req["prefix"]] = float(req["delay"])
+                        if "reference" in req:
+                            stub._set_reference(req["prefix"], req["reference"])
                     return self._send(200, {"ok": True})
                 if self.path.startswith("/__reset"):
                     stub.reset()
@@ -268,6 +276,7 @@ class Stub:
                     mode = stub.modes.get(prefix, "ok")
                     version = stub.versions.get(prefix, 1)
                     delay = stub.delays.get(prefix, 0.0)
+                    reference = stub.references.get(prefix)
                 if delay > 0:
                     time.sleep(delay)
                 if mode == "down":
@@ -282,7 +291,7 @@ class Stub:
                 key = _subject_key(subject)
                 out = {"contract": "helix.external-data.response/1" if mode != "badcontract" else "vendor.native/7",
                        "domain": domain.upper(), "requestId": req.get("requestId"),
-                       "providerReference": f"{domain.upper()}-{key}-v{version}",
+                       "providerReference": reference or f"{domain.upper()}-{key}-v{version}",
                        "asOf": date.today().isoformat(), "status": "NO_RECORD" if mode == "no_record" else "FOUND"}
                 if mode != "no_record":
                     out["data"] = sample(domain, subject, mode)
@@ -304,7 +313,7 @@ class Stub:
     def base(self):
         return f"http://{self.host}:{self.port}"
 
-    def set(self, prefix, mode=None, version=None, delay=None):
+    def set(self, prefix, mode=None, version=None, delay=None, reference=None):
         with self.lock:
             if mode is not None:
                 self.modes[prefix] = mode
@@ -312,6 +321,15 @@ class Stub:
                 self.versions[prefix] = int(version)
             if delay is not None:
                 self.delays[prefix] = float(delay)
+            if reference is not None:
+                self._set_reference(prefix, reference)
+
+    def _set_reference(self, prefix, reference):
+        """A fixed providerReference for every answer of the prefix ("" clears it; the caller holds the lock)."""
+        if reference:
+            self.references[prefix] = str(reference)
+        else:
+            self.references.pop(prefix, None)
 
     def hits(self, prefix=None, domain=None):
         with self.lock:
@@ -323,6 +341,7 @@ class Stub:
             self.modes.clear()
             self.versions.clear()
             self.delays.clear()
+            self.references.clear()
             self.records.clear()
 
     def stop(self):

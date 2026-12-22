@@ -108,7 +108,7 @@ console.log("\n== 1. stage map and registry partition ==");
 t("STAGE_ORDER equals case-stages STAGES order", JSON.stringify(R.STAGE_ORDER) === JSON.stringify(S.STAGES.map((x) => x.key)));
 t("stage labels agree between the two pure files", S.STAGES.every((x) => R.STAGE_LABELS[x.key] === x.label));
 const regKeys = REG.map((s) => s.key);
-// The five stage hubs are retired (docs/WORKBENCH-IA-PLAN.md W2): the registry holds the 89 screens alone (Theme M added the Portfolio Dashboard, H.5 the Automated Decision Monitoring, Theme R the User Access & Activity report), and a hub key
+// The five stage hubs are retired (docs/WORKBENCH-IA-PLAN.md W2): the registry holds the 89 screens alone (Theme M added the Asset Quality Dashboard, H.5 the Automated Decision Monitoring, Theme R the User Access & Activity report), and a hub key
 // survives only as a redirect.
 t("the registry parses 89 screens and no stage hub", regKeys.length === 89 && !regKeys.some((k) => S.isHubKey(k) || k.startsWith("stage-")),
   `${regKeys.length} · hubs ${regKeys.filter((k) => k.startsWith("stage-")).join(", ")}`);

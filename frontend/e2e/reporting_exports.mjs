@@ -6,11 +6,14 @@
  *      (term() header "Customer", a PAN column under PII_MASKING_POLICY). "Export Excel" downloads a real .xlsx — a
  *      valid ZIP, the visible exportable columns under the bank's names, every row, the PAN masked exactly as on screen,
  *      a number a numeric cell, no formula, no macro part — and "Print / PDF" opens a page whose FIRST head element is
- *      the nonce Content-Security-Policy, with one nonce'd script, the values escaped and masked.
- *   B. STACK (only with --stack: Vite at E2E_BASE_URL, default :5173, and the gateway at :8080): the Portfolio
- *      Dashboard as portfolio.manager — the screen renders its basis, the Excel workbook carries one sheet per section
- *      plus notes stating the currency basis, its DPD sheet matches the dashboard API, and Print / PDF carries the CSP;
- *      a DataTable on the dashboard exports too.
+ *      the nonce Content-Security-Policy, with one nonce'd script, the values escaped and masked. The print tab is
+ *      opened with NO opener: it holds no window.opener and no copy of the opener tab's sessionStorage (the bearer,
+ *      session.ts TOKEN_KEY — SEC-05: a new tab signs in by itself).
+ *   B. STACK (only with --stack: Vite at E2E_BASE_URL, default :5173, and the gateway at :8080): the Asset Quality
+ *      Dashboard (portfoliodashboard) as portfolio.manager — the screen is named apart from the Overview's Portfolio
+ *      Dashboard, renders its basis, the Excel workbook carries one sheet per section plus notes stating the currency
+ *      basis, its DPD sheet matches the dashboard API, and Print / PDF carries the CSP and no copy of the signed-in
+ *      session; a DataTable on the dashboard exports too.
  *
  *   node e2e/reporting_exports.mjs [--stack]
  */
@@ -19,6 +22,9 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { startVite, launchBrowser, fakeGateway, reporter, until } from "./stackfree_common.mjs";
+
+/** session.ts TOKEN_KEY: the tab's bearer, which a print tab must never start with. */
+const TOKEN_KEY = "helix.token";
 
 const R = reporter("reporting exports (Theme M)");
 const STACK = process.argv.includes("--stack");
@@ -63,14 +69,18 @@ async function download(page, selector, name) {
   await dl.saveAs(file);
   return { file, suggested: dl.suggestedFilename() };
 }
-/** The print page's HTML: the new tab the blob URL opens (read before the opener revokes it). */
+/**
+ * The print page's HTML: the new tab the blob URL opens (read before the opener revokes it), and what that tab
+ * inherited from the app's tab — its opener handle and the bearer in its sessionStorage (both must be absent).
+ */
 async function printPage(context, page, selector) {
   const [tab] = await Promise.all([context.waitForEvent("page"), page.click(selector)]);
   await tab.waitForLoadState("domcontentloaded");
   const html = await tab.content();
   const url = tab.url();
+  const inherited = await tab.evaluate((k) => ({ opener: window.opener != null, token: sessionStorage.getItem(k) }), TOKEN_KEY);
   await tab.close();
-  return { html, url };
+  return { html, url, inherited };
 }
 
 const vite = STACK ? null : await startVite();
@@ -116,8 +126,12 @@ try {
     R.check("Excel: the notes sheet says masking was applied and who exported",
       /masked as on screen/.test(wb.parts["xl/worksheets/sheet2.xml"] ?? "") && /Exported by a\.user/.test(wb.parts["xl/worksheets/sheet2.xml"] ?? ""));
 
+    // The app tab's bearer: a print tab opened WITH an opener would start with a copy of this sessionStorage.
+    await page.evaluate((k) => sessionStorage.setItem(k, "harness-bearer-probe"), TOKEN_KEY);
     const p = await printPage(context, page, "button[data-export=print]");
     R.check("Print: the page opens from a blob URL in the app's origin", p.url.startsWith(`blob:${vite.base}`), p.url);
+    R.check("Print: the tab opens with no opener and no copy of the app tab's session (no bearer in its sessionStorage)",
+      !p.inherited.opener && p.inherited.token === null, JSON.stringify(p.inherited));
     R.check("Print: the FIRST head element is the nonce Content-Security-Policy", cspFirst(p.html), p.html.slice(0, 300));
     R.check("Print: one script only, carrying the nonce; no inline handler",
       (p.html.match(/<script/g) || []).length === 1 && /<script nonce="[0-9a-f]{32}">/.test(p.html) && !/\son(click|load|error)=/i.test(p.html));
@@ -129,8 +143,8 @@ try {
   }
 
   if (STACK) {
-    R.section("B. Portfolio Dashboard (live stack)");
-    const { BASE, login, gw } = await import("./e2e_common.mjs");
+    R.section("B. Asset Quality Dashboard (live stack)");
+    const { BASE, login, gw, shellScreen } = await import("./e2e_common.mjs");
     const api = await gw("GET", "/portfolio/api/portfolio/dashboard?topN=10", undefined, "portfolio.manager");
     if (api.status !== 200) throw new Error(`dashboard API: ${api.status} ${JSON.stringify(api.data).slice(0, 300)}`);
     const d = api.data;
@@ -140,6 +154,9 @@ try {
     await login(page, "portfolio.manager", { nav: "modules" });
     await page.goto(`${BASE}/?nav=modules#/portfoliodashboard`);
     await page.waitForSelector("[data-dashboard=portfolio]", { timeout: 30000 });
+    const title = (await page.locator(".content .page-header .page-title").first().innerText()).trim();
+    R.check("the screen is named Asset Quality Dashboard (page header and browser tab), apart from the Overview's Portfolio Dashboard",
+      title === "Asset Quality Dashboard" && (await shellScreen(page)) === "Asset Quality Dashboard", `${title} · ${await shellScreen(page)}`);
     R.check("the dashboard renders one page header and its currency basis",
       (await page.locator(".content .page-header").count()) === 1
       && (await page.getAttribute("[data-dashboard=portfolio]", "data-basis")) === (d.currencyBasis ?? "LEGACY"));
@@ -164,6 +181,9 @@ try {
     R.check("dashboard Print: the nonce CSP is the first head element, one nonce'd script", cspFirst(p.html)
       && (p.html.match(/<script/g) || []).length === 1, p.html.slice(0, 300));
     R.check("dashboard Print: every section heading present", ["Summary", "DPD buckets", "Top defaulters"].every((h) => p.html.includes(`<h2>${h}</h2>`)));
+    R.check("dashboard Print: titled Asset Quality Dashboard; the tab holds no opener and none of the signed-in session",
+      p.html.includes("<h1>Asset Quality Dashboard</h1>") && !p.inherited.opener && p.inherited.token === null
+      && (await page.evaluate((k) => sessionStorage.getItem(k), TOKEN_KEY)) !== null, JSON.stringify(p.inherited));
 
     const t = await download(page, "[data-dashboard=portfolio] .card:has-text('DPD buckets') button[data-export=xlsx]", "dpd.xlsx");
     const tw = readXlsx(t.file);
@@ -179,4 +199,4 @@ try {
   await vite?.close();
   fs.rmSync(TMP, { recursive: true, force: true });
 }
-process.exit(R.done(STACK ? 9 : 14) ? 0 : 1);
+process.exit(R.done(STACK ? 11 : 15) ? 0 : 1);

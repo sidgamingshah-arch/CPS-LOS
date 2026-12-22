@@ -317,11 +317,14 @@ export const SCREENS: ScreenMeta[] = [
   S("exports", "Downstream Exports", "Reports & Operations", GROUP_PORTFOLIO, "book",
     "Canonical outbound feeds to ERM, Finance/GL, CPR and CRILC as idempotent batches.",
     "Canonical outbound feeds to ERM, Finance/GL, CPR and CRILC. Each as-of day is one idempotent batch; re-running returns the existing batch."),
+  // Its only read (portfolio GET /api/portfolio/dashboard) needs report-dataset-bankwide, so no role's GROUP grants it:
+  // the scope group is one no role-scoped FALLBACK entry holds, and role-scope.ts FALLBACK grants it as an ITEM to the
+  // UI roles holding ProtectedAction.REPORT_DATASET_BANKWIDE (the dataprotection pattern). A see-all identity sees it.
+  S("portfoliodashboard", "Asset Quality Dashboard", "Reports & Operations", GROUP_CONFIG, "book",
+    "DPD buckets, related-party exposure, average yield, top ECL and top defaulters, in one currency with its basis.",
+    "Asset quality dashboard (Theme M): DPD buckets by the governed PROVISIONING pack's IRAC / SMA classes, related-party exposure, the EAD-weighted average yield as priced, the top-N ECL and the ECL stage-3 defaulters. Money is stated in one currency with its basis; a figure that cannot be stated reads Not stated. Deterministic and read-only; Excel and Print / PDF export what is shown. Bank-wide only: it opens for the roles that may read every counterparty's book."),
 
   // ---- Administration ----
-  S("portfoliodashboard", "Portfolio Dashboard", "Reports & Operations", GROUP_PORTFOLIO, "book",
-    "DPD buckets, related-party exposure, average yield, top ECL and top defaulters, in one currency with its basis.",
-    "Portfolio dashboard (Theme M): DPD buckets by the governed PROVISIONING pack's IRAC / SMA classes, related-party exposure, the EAD-weighted average yield as priced, the top-N ECL and the ECL stage-3 defaulters. Money is stated in one currency with its basis; a figure that cannot be stated reads Not stated. Deterministic and read-only; Excel and Print / PDF export what is shown."),
   S("rulepacks", "Jurisdictions & Rule Packs", "Administration", GROUP_CONFIG, "config",
     "Versioned, dual-signed rule packs per jurisdiction.",
     "The regulatory abstraction layer: versioned rule packs per jurisdiction, each activated by two sign-offs."),
