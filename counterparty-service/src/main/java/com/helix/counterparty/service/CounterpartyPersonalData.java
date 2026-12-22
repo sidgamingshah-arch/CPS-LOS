@@ -54,6 +54,49 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
                 "(SELECT c.lifecycle_status FROM counterparties c WHERE c.id = ubo_nodes.counterparty_id) IN ('CLOSED', 'DROPPED', 'DISCARDED')",
                 "(SELECT c.reference FROM counterparties c WHERE c.id = ubo_nodes.counterparty_id)", uboMatch, false,
                 "The people in a counterparty's ownership graph; the ownership shares stay (the graph is a record of record)");
-        return List.of(ids, ubo);
+        // Theme P: the individuals register. A person may be acted on only when NO counterparty they are linked to (by
+        // any role, active or ended) is live; the subject is the person's reference. The encrypted identity columns are
+        // shown decrypted on an export (the masked national ID, never the clear one, the index or the fingerprint).
+        String noLiveLink = "NOT EXISTS (SELECT 1 FROM individual_roles r JOIN counterparties c ON c.id = r.counterparty_id"
+                + " WHERE r.individual_id = %s AND (c.lifecycle_status IS NULL OR c.lifecycle_status NOT IN ('CLOSED',"
+                + " 'DROPPED', 'DISCARDED')))";
+        Map<String, String> indAnon = new LinkedHashMap<>();
+        indAnon.put("full_name", "[ANONYMISED]");
+        indAnon.put("national_id", "[ANONYMISED]");
+        indAnon.put("national_id_masked", "[ANONYMISED]");
+        indAnon.put("nationality", "[ANONYMISED]");
+        indAnon.put("date_of_birth", "[ANONYMISED]");
+        indAnon.put("id_expiry", "[ANONYMISED]");
+        indAnon.put("id_index", null);
+        indAnon.put("identity_fingerprint", null);
+        Map<String, String> indMatch = new LinkedHashMap<>();
+        indMatch.put("INDIVIDUAL_REF", "reference = ?");
+        indMatch.put("COUNTERPARTY_REF", "id IN (SELECT r.individual_id FROM individual_roles r WHERE r.counterparty_ref = ?)");
+        Category individuals = new Category(DataProtectionSeeds.INDIVIDUALS,
+                "Individuals: business owners, guarantors and key persons", "individuals", "id", null,
+                List.of("reference", "full_name", "id_type", "issuing_country", "national_id_masked", "nationality",
+                        "date_of_birth", "id_expiry"),
+                indAnon, "coalesce(updated_at, created_at)", noLiveLink.formatted("individuals.id"), "reference",
+                indMatch, false,
+                "The people linked to counterparties as UBOs, guarantors or key persons (name, national ID, nationality, "
+                        + "date of birth, ID expiry — encrypted at rest); the reference and roles stay");
+
+        Map<String, String> idvAnon = new LinkedHashMap<>();
+        idvAnon.put("facts", "{}");
+        idvAnon.put("subject_masked", "[ANONYMISED]");
+        idvAnon.put("decision_reason", "[ANONYMISED]");
+        idvAnon.put("identity_fingerprint", null);
+        Map<String, String> idvMatch = new LinkedHashMap<>();
+        idvMatch.put("INDIVIDUAL_REF", "individual_ref = ?");
+        idvMatch.put("COUNTERPARTY_REF", "individual_id IN (SELECT r.individual_id FROM individual_roles r WHERE r.counterparty_ref = ?)");
+        Category idv = new Category(DataProtectionSeeds.INDIVIDUAL_IDV_CHECKS,
+                "Identity verification (ID&V) checks of individuals", "individual_idv_checks", "id", null,
+                List.of("individual_ref", "method", "status", "document_kind", "domain", "subject_masked", "match_result",
+                        "facts", "recorded_at", "decided_by", "decided_at", "valid_until"),
+                idvAnon, "coalesce(decided_at, recorded_at)", noLiveLink.formatted("individual_idv_checks.individual_id"),
+                "individual_ref", idvMatch, false,
+                "Each person's manual and online ID&V checks (the registry's stated facts, the masked subject); the "
+                        + "status, method and evidence hashes stay");
+        return List.of(ids, ubo, individuals, idv);
     }
 }
