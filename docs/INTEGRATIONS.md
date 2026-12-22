@@ -415,8 +415,10 @@ live, and only as a dual-signed RATING_PD_MAP. risk-service stays the only engin
 
 ### Outbound read: Power BI (and any BI tool) → governed report datasets (`portfolio-service`, Theme M)
 
-A BI tool reads the same governed datasets the Ad-hoc Reports screen runs over, as JSON, through one read-only
-principal. There is **no write path**: nothing a BI tool sends can change a record.
+A BI tool reads the same governed datasets the Ad-hoc Reports screen runs over, as JSON, through a read-only
+principal: `powerbi.reader` under PERMISSIVE or behind the bank's identity provider (oidc / ldap), a registered API
+client under ENFORCED with Helix's own sign-in. There is **no write path**: nothing a BI tool sends can change a
+record.
 
 - **Principal.** `powerbi.reader`, seeded as an `ACTOR_ROLE` record (config `ReportingSeeder`, maker-checker like any
   other) with role `REPORT_READER_SERVICE` and **declared `principalKind: SERVICE`** — it is never a person, so every
@@ -438,14 +440,56 @@ principal. There is **no write path**: nothing a BI tool sends can change a reco
 - **Money.** A money field names its currency field. A report that sums money across two currencies returns null
   ("Not stated") with `currencies: {field: MIXED}` and a warning; put the currency in the dimensions to get one total
   per currency (`PER_ROW`). The BI tool must not add two currencies either.
-- **Read-only guard.** `ReadOnlyPrincipalGuard` (helix-common, every service) refuses any non-GET / HEAD / OPTIONS
-  request whose X-Actor is a name on `helix.reports.read-only-principals` (default `powerbi.reader,
+- **Read-only guard.** `ReadOnlyPrincipalGuard` (helix-common, every Helix service) refuses any non-GET / HEAD /
+  OPTIONS request whose X-Actor is a name on `helix.reports.read-only-principals` (default `powerbi.reader,
   system.report-reader`) or holds `REPORT_READER_SERVICE`: 403 `READ_ONLY_PRINCIPAL`, before the controller runs.
+  The role half needs the service's role directory. config-service has none (it sets no
+  `helix.config-service.base-url`), so only the name list applies there. The built-in modules (`/aicam`,
+  `/finextract`, `/autoscoring`) do not run the guard at all.
 - **Authentication.** Under the gateway's PERMISSIVE posture the X-Actor header is enough (demo / e2e only). Under
-  ENFORCED every request needs a bearer and the gateway overwrites X-Actor with the token's subject; a service
-  principal therefore needs a token issued for `powerbi.reader` (a client-credentials grant from the bank's identity
-  provider, or a minted service token). Issuing that token is not part of this change — see the open question in
-  `docs/handoff/w2-lane-c.md`.
+  ENFORCED every request needs a bearer and the gateway overwrites X-Actor with the token's subject. With Helix's own
+  sign-in (`helix.security.mode` `none`) the gateway mints no token for `powerbi.reader`: it has no sign-in, and the
+  client-credentials grant mints only for `apiclient.<id>` principals. **Under ENFORCED the BI connector is then a
+  registered API client** (`docs/API-PLATFORM.md` §6), set up with two governed records and no code or configuration
+  change:
+  1. An `API_CLIENT` record `<id>` (Master Data, proposed by one person holding ACCESS_ADMIN and approved by
+     another): `owner` the person who will hold the secret, `scopes` exactly `GET /portfolio/api/reports/datasets`
+     and `GET /portfolio/api/reports/datasets/*/rows`, `rateTier` `STANDARD`, an `expiresAt` within 366 days and a
+     `purpose`.
+  2. An `ACTOR_ROLE` record keyed `apiclient.<id>` (the same maker-checker): `roles: ["REPORT_READER_SERVICE"]`,
+     `principalKind: SERVICE`. The role grants the rows read (`report-dataset-export`, read `BANKWIDE` through
+     `report-dataset-bankwide`). Without it the rows read is 403. The role also marks the principal read-only on every
+     service with a role directory. That excludes config-service and the built-in modules, where only the GET-only
+     scopes and the name list below apply.
+  3. The owner issues the secret once (`POST /config/api/api-clients/{id}/secret`, shown once, `Cache-Control:
+     no-store`) and puts it in the BI tool's credential store.
+  4. On each refresh the connector posts `grant_type=client_credentials` form-encoded to `POST /auth/token` with HTTP
+     Basic `<id>:<secret>`, then sends `GET /portfolio/api/reports/datasets/{key}/rows` with `Authorization: Bearer
+     <access_token>`. A token lives at most `LOGIN_POLICY.clientTokenSeconds` (900 s as shipped) and never past the
+     client's expiry, so the connector fetches a new one per refresh. In Power Query that is two `Web.Contents`
+     calls: the token POST, then the rows GET.
+
+  What is refused:
+  - **A write.** The gateway refuses it 403 `SCOPE_REFUSED` because the scopes are GET only, so it never reaches a
+    service. If a scope were ever widened to a write, a service with a role directory still refuses it 403
+    `READ_ONLY_PRINCIPAL` through the role. config-service does so only when `apiclient.<id>` is on its name list
+    (below). The built-in modules have no such guard; only the scope protects them.
+  - **Any other read outside the two scopes** (report definitions, audit, an owner's API): 403 `SCOPE_REFUSED`.
+  - **The owners' raw source reads** (`/<svc>/api/report-sources/**`) and every other internal door: 403 at the
+    gateway ("internal to the platform"). A scope that could reach one is refused 400 at registration.
+  - **A person-only gate:** 403, because the client's principal kind is SERVICE.
+  - **A revoked or expired client, or a token from before a secret rotation:** 401.
+
+  For a second line of defence that holds on config-service too, and even while the role directory cannot be read,
+  set `helix.reports.read-only-principals=powerbi.reader,system.report-reader,apiclient.<id>` on every service. The
+  property replaces the default list, so keep the two defaults in it. `e2e_client_credentials` §11 proves
+  this path. Its widened-scope check runs on portfolio-service, which has a role directory.
+
+  **Under `oidc` / `ldap` the API-client steps above do not apply.** `/auth/token` answers 409: the bank's identity
+  provider issues the connector's token, and the gateway forwards it without applying client scopes or the
+  internal-only list. The token's principal (`helix.security.principal-claim`, `preferred_username` by default, else
+  `sub`) must then be read-only: on `helix.reports.read-only-principals`, or holding `REPORT_READER_SERVICE` in the
+  role directory, as the seeded `powerbi.reader` is.
 - **Scheduled sends.** A `REPORT_SCHEDULE` master record (maker-checker; `ReportScheduleValidator`: an ACTIVE
   `REPORT_DEFINITION`, cadence DAILY / WEEKLY / MONTHLY, 1–20 recipient ROLES each holding `report-run` — the
   ACTIVE `ACTION_ROLE/report-run` override, else the enum's set, read in-process and failing closed (503) — since the
