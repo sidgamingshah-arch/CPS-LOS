@@ -15,6 +15,7 @@ import { useState } from "react";
 import { autoDecisionQuote, config, fmt, printing, type AutoDecisionQuoteBody } from "../api";
 import { useApp } from "../app-context";
 import { useCodes } from "../code-values";
+import { ratioIsStandard, ratioLabel, ratioUnit } from "./ratio-format";
 import {
   Button, Card, type Col, DataTable, DeterministicBadge, EmptyState, Field, KeyValue, Notice, PageHeader,
   RefusalNotice, Select, StatusChip, useAction, useAsync,
@@ -31,11 +32,21 @@ const OUTCOME_TEXT: Record<string, string> = {
 
 type Form = {
   jurisdiction: string; scheme: string; segment: string; currency: string; amount: string; facilityType: string;
-  sector: string; tenorMonths: string; collateralValue: string; grade: string; pd: string;
+  sector: string; tenorMonths: string; collateralValue: string; secured: string; collateralType: string; grade: string;
+  pd: string;
 };
 const EMPTY: Form = {
   jurisdiction: "", scheme: "", segment: "", currency: "", amount: "", facilityType: "", sector: "", tenorMonths: "",
-  collateralValue: "", grade: "", pd: "",
+  collateralValue: "", secured: "", collateralType: "", grade: "", pd: "",
+};
+
+/** Whether the deal is secured: entered or not (never assumed). */
+const SECURED_OPTIONS = [{ code: "true", label: "Secured" }, { code: "false", label: "Unsecured" }];
+
+/** How a standard ratio is entered: the unit its shared table declares (ratio-format), as a plain number. */
+const ratioHint = (code: string) => {
+  const unit = ratioUnit(code);
+  return unit === "fraction" ? "A fraction, e.g. 0.2 for 20%" : unit === "multiple" ? "A multiple, e.g. 2.5" : undefined;
 };
 
 const num = (s: string) => (s.trim() === "" ? undefined : Number(s));
@@ -49,6 +60,7 @@ export default function AutoDecisionQuote() {
   const { actor, notify } = useApp();
   const [form, setForm] = useState<Form>(EMPTY);
   const set = (k: keyof Form, v: string) => setForm((f) => ({ ...f, [k]: v }));
+  const [ratios, setRatios] = useState<Record<string, string>>({});
   const [result, setResult] = useState<any>(null);
   const jurs = useAsync<any[]>(() => config.jurisdictions(), []);
   const ctx = useAsync<any>(() => (form.jurisdiction ? autoDecisionQuote.context(form.jurisdiction) : Promise.resolve(null)),
@@ -59,15 +71,24 @@ export default function AutoDecisionQuote() {
   const facilityTypes = useCodes("FACILITY_TYPE");
   const sectors = useCodes("SECTOR");
   const grades = useCodes("GRADE_SCALE");
+  const collateralTypes = useCodes("COLLATERAL_TYPE");
   const act = useAction();
 
   const schemes: any[] = ctx.data?.schemes ?? [];
   const pack = ctx.data?.pack;
+  // The ratios a quote takes are the server's own list (helix-common StandardRatios.KEYS), labelled by the shared table.
+  const ratioKeys: string[] = ((ctx.data?.facts?.ratios ?? []) as unknown[]).map(String).filter(ratioIsStandard);
+  const enteredRatios = ratioKeys.filter((k) => (ratios[k] ?? "").trim() !== "");
+  const ratioErr = (k: string) => {
+    const v = (ratios[k] ?? "").trim();
+    return v !== "" && !Number.isFinite(Number(v)) ? `${ratioLabel(k)} must be a number` : null;
+  };
   const errs = {
     amount: badNum(form.amount, "The amount"),
     tenorMonths: badNum(form.tenorMonths, "The tenor"),
     collateralValue: badNum(form.collateralValue, "The collateral value", false),
     pd: form.pd.trim() !== "" && !(Number(form.pd) >= 0 && Number(form.pd) <= 1) ? "The PD is a probability between 0 and 1" : null,
+    ratios: enteredRatios.map(ratioErr).find(Boolean) ?? null,
   };
   const missing = ["jurisdiction", "scheme", "segment", "currency", "amount"].filter((k) => !form[k as keyof Form].trim());
   const block = !actor ? "Sign in as a named person first"
@@ -82,6 +103,9 @@ export default function AutoDecisionQuote() {
       ...(form.sector ? { sector: form.sector } : {}),
       ...(num(form.tenorMonths) != null ? { tenorMonths: num(form.tenorMonths) } : {}),
       ...(num(form.collateralValue) != null ? { collateralValue: num(form.collateralValue) } : {}),
+      ...(form.secured ? { secured: form.secured === "true" } : {}),
+      ...(form.collateralType ? { collateralType: form.collateralType } : {}),
+      ...(enteredRatios.length ? { ratios: Object.fromEntries(enteredRatios.map((k) => [k, Number(ratios[k])])) } : {}),
       ...(form.grade || form.pd ? { rating: { ...(form.grade ? { grade: form.grade } : {}), ...(num(form.pd) != null ? { pd: num(form.pd) } : {}) } } : {}),
     };
     act.run(() => autoDecisionQuote.quote(body, actor), {
@@ -169,7 +193,25 @@ export default function AutoDecisionQuote() {
           <Field label="Assumed PD" error={errs.pd} hint="A probability, e.g. 0.012; a fact not entered is NOT_EVALUATED, never 0">
             <input inputMode="decimal" value={form.pd} onChange={(e) => set("pd", e.target.value)} />
           </Field>
+          <Field label="Secured">
+            <Select value={form.secured} onChange={(v) => set("secured", v)} placeholder="Not entered" autoSingle={false} options={SECURED_OPTIONS} />
+          </Field>
+          <Field label="Collateral type">
+            <Select value={form.collateralType} onChange={(v) => set("collateralType", v)} placeholder="Not entered" autoSingle={false} options={opts(collateralTypes)} />
+          </Field>
         </div>
+        {ratioKeys.length > 0 && (
+          <>
+            <p className="muted">Ratios (optional): the standard ratios only. A ratio not entered is NOT_EVALUATED, never 0.</p>
+            <div className="grid-3">
+              {ratioKeys.map((k) => (
+                <Field key={k} label={ratioLabel(k)} hint={ratioHint(k)} error={ratioErr(k) ?? undefined}>
+                  <input inputMode="decimal" value={ratios[k] ?? ""} onChange={(e) => setRatios((r) => ({ ...r, [k]: e.target.value }))} />
+                </Field>
+              ))}
+            </div>
+          </>
+        )}
         <div className="row">
           <Button disabled={!!block || act.busy} title={block ?? undefined} onClick={submit}>Get indicative quote</Button>
           {block && <span className="muted">{block}</span>}
