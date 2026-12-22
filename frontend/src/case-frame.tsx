@@ -47,7 +47,7 @@ import type { CaseStateResult } from "./case-state";
 import { buildViewer, describeStep, firstClause, RULE_DERIVED_LABEL } from "./case-next-action";
 import {
   Badge, Button, Card, CaseFact, DegradedNotice, EntityPicker, Fwd, GradeBadge, InfoDot, NavLink, Notice, StatusChip,
-  dealPickerItems, figureNode, figureTitle, humanize, useCanOpen, useDeal, useDeals,
+  dealPickerItems, dirGlyph, figureNode, figureTitle, humanize, useCanOpen, useDeal, useDeals,
 } from "./ui";
 
 /* ------------------------------------------------------------------ shared helpers */
@@ -353,7 +353,7 @@ function CaseCards({ reference, deal, cs, line2, summaryLine }: {
             <CaseFact fact="existing" k="Existing" title={existing ? figureTitle(existing) : "Loading"} figure={existing}>
               {existing ? figureNode(existing) : <span className="case-fact-v not-stated">…</span>}
             </CaseFact>
-            <span aria-hidden="true" className="muted dir-glyph">→</span>
+            <span aria-hidden="true" className={dirGlyph("muted")}>→</span>
             <CaseFact fact="proposed" k="Proposed" title={proposed ? figureTitle(proposed) : "Loading"} figure={proposed}>
               {proposed ? figureNode(proposed) : <span className="case-fact-v not-stated">…</span>}
             </CaseFact>

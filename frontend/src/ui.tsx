@@ -50,8 +50,17 @@ export function Card({ title, sub, right, children, id }: {
 }
 
 /** The forward arrow of a "→" link, mirrored under right to left through the one direction-glyph class (never a figure,
- *  logo, chart or status icon). Hidden from assistive technology: the link text carries the meaning. */
-export function Fwd() { return <span className="dir-glyph" aria-hidden="true">→</span>; }
+ *  logo, chart or status icon), hidden from assistive technology there. In an ltr language it is the bare "→" text the
+ *  link always carried: no element is added. */
+export function Fwd() {
+  useNomenclature();
+  return isRtl() ? <span className="dir-glyph" aria-hidden="true">→</span> : <>→</>;
+}
+
+/** `cls` plus the one direction-glyph class, ONLY while the UI language is right to left (the ltr markup is unchanged). */
+export function dirGlyph(cls: string): string {
+  return isRtl() ? `${cls} dir-glyph` : cls;
+}
 
 /**
  * Theme O: a figure isolated left to right inside `<bdi dir="ltr">` — ONLY while the UI language is right to left, so
@@ -609,7 +618,7 @@ export function GovFlow({ ai, human, note, lane, modelDrafted, aiLabel, engineLa
           ? <UnstatedBadge label={`${label} · PROVENANCE NOT STATED`}
               title="This flow does not state whether a model or an engine produced the left-hand output" />
           : <LaneBadge lane={resolved} label={label} />}
-      {" "}<span className="gov-flow-arrow dir-glyph" aria-hidden="true">→</span> <HumanBadge label={human} />
+      {" "}<span className={dirGlyph("gov-flow-arrow")} aria-hidden="true">→</span> <HumanBadge label={human} />
       {note && <span className="gov-flow-note">{note}</span>}
     </div>
   );
@@ -715,7 +724,7 @@ export function GovSplit({
         </div>
         <div className="gov-pane-body">{advisory}</div>
       </div>
-      <div className="gov-arrow" aria-hidden="true"><span className="dir-glyph">→</span></div>
+      <div className="gov-arrow" aria-hidden="true">{isRtl() ? <span className="dir-glyph">→</span> : "→"}</div>
       <div className="gov-pane auth">
         <div className="gov-pane-head"><DeterministicBadge label={authBadgeLabel} /> <Unchanged label={unchangedLabel} /></div>
         <div className="gov-pane-body">
