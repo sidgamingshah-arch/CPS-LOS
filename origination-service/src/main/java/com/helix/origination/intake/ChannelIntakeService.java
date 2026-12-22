@@ -439,7 +439,12 @@ public class ChannelIntakeService {
             if (type.equals(from)) {
                 throw ApiException.conflict("DOCUMENT_TYPE_UNCHANGED: document #" + documentId + " is already " + type);
             }
-            entry.putIfAbsent("originalClassifiedType", entry.get("classifiedType"));
+            // The FIRST classification is kept, even when it was null (review fix a-r3-4: putIfAbsent treats a key held
+            // with a null value as absent, so a second correction overwrote it with the first correction's type). The
+            // documents column keeps a null value on its JSON round trip, so containsKey holds across reloads.
+            if (!entry.containsKey("originalClassifiedType")) {
+                entry.put("originalClassifiedType", entry.get("classifiedType"));
+            }
             entry.put("classifiedType", type);
             entry.put("correctedType", type);
             entry.put("correctedBy", person);
