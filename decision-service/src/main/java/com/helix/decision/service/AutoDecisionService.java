@@ -916,9 +916,12 @@ public class AutoDecisionService {
         return String.join(", ", s);
     }
 
-    /** The active pack (with its signers), or null when there is none / it cannot be read (logged, REFER). */
+    /**
+     * The active pack (with its signers), or null when there is none / it cannot be read (logged, REFER). Package-visible
+     * for the channel's instant decision (H.7), which states which pack its request was formed under.
+     */
     @SuppressWarnings("unchecked")
-    private Map<String, Object> activePack(String jurisdiction) {
+    Map<String, Object> activePack(String jurisdiction) {
         try {
             Map<String, Object> p = config.get().uri(u -> u.path("/api/rulepacks").queryParam("jurisdiction", jurisdiction)
                     .queryParam("type", AutoDecisionPolicyValidator.TYPE).build()).retrieve().body(Map.class);

@@ -196,6 +196,8 @@ public class ChannelDecisionService {
                     List.of("NOT_READY: " + String.join(", ", missing)), null, t0, budget, receivedAt);
         }
 
+        Map<String, Object> pack = inForcePack(ready.jurisdiction());
+
         Long autoBefore = latestAutoId(reference);
         DecisionService.AutomatedOnly result;
         try {
@@ -247,19 +249,27 @@ public class ChannelDecisionService {
             return answer(s, requestId, principal, "REPLAYED", true, routed, null, List.of(), List.of(),
                     "UNEXPECTED_ROUTE_RESULT: " + routed.getStatus(), t0, budget, receivedAt);
         }
+        // REFER. An evaluation row is cited only when THIS request made it (fresh), or when the lane, deciding under
+        // the very pack and mode the row was recorded under, found the same evaluation already recorded. Otherwise the
+        // lane evaluated nothing here (OFF, SHADOW, none in force or unreadable), and that is what is stated.
         AutoDecision a = latestAuto(reference);
-        List<String> reasons = new ArrayList<>();
         boolean fresh = a != null && (autoBefore == null || a.getId() > autoBefore);
-        if (a != null && "REFER".equals(a.getOutcome())) {
+        String notDeciding = notDeciding(pack);
+        boolean same = !fresh && a != null && notDeciding == null && sameEvaluationPack(a, pack);
+        List<String> reasons = new ArrayList<>();
+        Long cited = null;
+        if (a != null && "REFER".equals(a.getOutcome()) && (fresh || same)) {
             if (a.getReferReasons() != null) reasons.addAll(a.getReferReasons());
             if (!fresh) reasons.add("SAME_EVALUATION_AS_RECORDED: automated evaluation #" + a.getId());
+            cited = a.getId();
         }
         if (reasons.isEmpty()) {
-            reasons.add("AUTOMATED_LANE_NOT_DECIDING: no automated evaluation was recorded for this request (the"
-                    + " jurisdiction's AUTO_DECISION_POLICY is OFF or SHADOW, or none is in force)");
+            reasons.add("AUTOMATED_LANE_NOT_DECIDING: no automated evaluation was recorded for this request ("
+                    + (notDeciding != null ? notDeciding : "the in-force AUTO_DECISION_POLICY " + pack.get("code")
+                    + " v" + pack.get("version") + " recorded no evaluation this request can be matched to") + ")");
         }
-        return answer(s, requestId, principal, "REFER", false, null, a == null ? null : a.getId(), List.of(), reasons,
-                null, t0, budget, receivedAt);
+        return answer(s, requestId, principal, "REFER", false, null, cited, List.of(), reasons, null, t0, budget,
+                receivedAt);
     }
 
     private Answer answer(Subject s, String requestId, String principal, String outcome, boolean replayed,
@@ -516,7 +526,8 @@ public class ChannelDecisionService {
 
     // ================================================================ readiness
 
-    record Readiness(boolean met, List<String> missing, List<Map<String, Object>> items) {
+    /** {@code jurisdiction} is the credit inputs' (the lane's own read). */
+    record Readiness(boolean met, List<String> missing, List<Map<String, Object>> items, String jurisdiction) {
     }
 
     Readiness readiness(Subject s) {
@@ -555,8 +566,10 @@ public class ChannelDecisionService {
         }
         // Spread.
         String ciPath = "origination GET /api/applications/" + ref + "/credit-inputs";
+        String jurisdiction = null;
         try {
             CreditInputsDto ci = upstream.creditInputs(ref);
+            jurisdiction = ci == null ? null : ci.jurisdiction();
             boolean conf = ci != null && Boolean.TRUE.equals(ci.spreadConfirmed());
             items.add(item("SPREAD_CONFIRMED", conf, ciPath, conf ? "the spread is confirmed"
                     : "the spread is not confirmed"));
@@ -600,7 +613,7 @@ public class ChannelDecisionService {
                 "origination GET /api/applications/" + ref, "application status " + s.applicationStatus()));
         List<String> missing = new ArrayList<>();
         for (Map<String, Object> i : items) if (!"MET".equals(i.get("state"))) missing.add(String.valueOf(i.get("item")));
-        return new Readiness(missing.isEmpty(), missing, items);
+        return new Readiness(missing.isEmpty(), missing, items, jurisdiction);
     }
 
     private static Map<String, Object> item(String code, boolean met, String path, String detail) {
@@ -619,6 +632,38 @@ public class ChannelDecisionService {
         m.put("detail", why == null ? "could not be read" : why);
         m.put("source", path);
         return m;
+    }
+
+    // ================================================================ the in-force pack
+
+    /** The jurisdiction's in-force AUTO_DECISION_POLICY as the lane reads it (signed, readable), else null. */
+    private Map<String, Object> inForcePack(String jurisdiction) {
+        AutoDecisionService a = autoDecision.getIfAvailable();
+        return a == null || jurisdiction == null ? null : a.activePack(jurisdiction);
+    }
+
+    static String modeOf(Map<String, Object> pack) {
+        Object mode = pack != null && pack.get("payload") instanceof Map<?, ?> p ? p.get("mode") : null;
+        return mode == null ? "OFF" : String.valueOf(mode).trim().toUpperCase(Locale.ROOT);
+    }
+
+    /** Why the in-force pack decides nothing on the channel's path, or null when it is in a deciding mode. */
+    static String notDeciding(Map<String, Object> pack) {
+        if (pack == null) return "no signed AUTO_DECISION_POLICY is in force for the jurisdiction, or it could not be read";
+        String id = "the in-force AUTO_DECISION_POLICY " + pack.get("code") + " v" + pack.get("version");
+        return switch (modeOf(pack)) {
+            case "OFF" -> id + " is OFF";
+            case "SHADOW" -> id + " is SHADOW: it decides nothing here and is recorded against the person's route";
+            default -> null;
+        };
+    }
+
+    /** True when the evaluation row was recorded under this very pack code, version and mode. */
+    static boolean sameEvaluationPack(AutoDecision a, Map<String, Object> pack) {
+        return pack != null && String.valueOf(pack.get("code")).equals(a.getPackCode())
+                && pack.get("version") instanceof Number v && a.getPackVersion() != null
+                && v.intValue() == a.getPackVersion() && a.getMode() != null
+                && modeOf(pack).equals(a.getMode().trim().toUpperCase(Locale.ROOT));
     }
 
     // ================================================================ subject + callers
