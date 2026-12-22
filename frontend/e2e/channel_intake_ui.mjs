@@ -27,7 +27,8 @@
  *  5. Deal Workspace "Received via": the channel reference, the documents under the channel's SOURCE badge, the
  *     request with its latency against the budget and what the channel was shown (a refused request reads REFUSED,
  *     never IN_REVIEW); the Documents required line is the server's verdict (Complete only when it says complete) and
- *     each document offers Correct type (owner decision 2026-12-22); for fixture B the automated decline's DETERMINISTIC · POLICY <code> v<n> provenance with no AI
+ *     each document offers Correct type (owner decision 2026-12-22), blocked with its reason on a NOT_ACCEPTED one
+ *     (fixture B's negative-list intake carries an EICAR document beside its financial statement); for fixture B the automated decline's DETERMINISTIC · POLICY <code> v<n> provenance with no AI
  *     badge, the cross-channel duplicate notice, AUTO_DECLINE / REPLAYED in their tones, and the DECLINED view with the
  *     customer text the channel was shown.
  *  6. A credit officer (channel-intake-review, no originate) reads the register; the CRO (no channel-intake-review) gets
@@ -85,8 +86,8 @@ def must(st, b, label):
     return b
 
 
-def deliver(ext, cust):
-    env = CI.envelope("ONLINE", ext, cust, scheme=ID.SCHEME_D)
+def deliver(ext, cust, docs=None):
+    env = CI.envelope("ONLINE", ext, cust, docs=docs, scheme=ID.SCHEME_D)
     return must(*CI.deliver(env, token=TOK[0]), f"deliver {ext}")["channelView"]["applicationRef"]
 
 
@@ -142,7 +143,13 @@ def main():
         neg_put = True  # set before the submit: a submit that lands and then fails is still retired below
         CI.put_master("NEGATIVE_LIST", neg_key, {"type": "ENTITY", "value": neg_name,
                                                  "reason": "ui suite watch entry"}, "ui fixture B")
-        neg = deliver(f"UIN-{RUN}", CI.customer(neg_name + " Pvt Ltd"))
+        # The negative-list intake also carries a document the integrity scan refuses (the EICAR test file), so the
+        # Received via card shows one NOT_ACCEPTED document beside an accepted one (review fix a-r3-9).
+        neg = deliver(f"UIN-{RUN}", CI.customer(neg_name + " Pvt Ltd"), docs=[
+            {"fileName": "financial_statements_fy2025.txt", "declaredType": "FINANCIAL_STATEMENT",
+             "contentType": "text/plain", "contentBase64": CI.b64(CI.FIN)},
+            {"fileName": "kyc_scan.pdf", "declaredType": "KYC_ID", "contentType": "application/pdf",
+             "contentBase64": CI.b64(CI.EICAR)}])
         print(json.dumps({"applicationRef": ref, "externalRef": f"UIA-{RUN}", "counterpartyRef": cp_ref,
                           "packCode": pack.get("code"), "packVersion": pack.get("version"),
                           "customerText": customer_text, "branchRef": branch["reference"],
@@ -534,6 +541,37 @@ try {
       !!declined && declined.text.replace(/\s+/g, " ").includes(String(fb.customerText).replace(/\s+/g, " ").slice(0, 40)),
       JSON.stringify(sb?.shown));
     check("no raw JSON on the automated card", !!sb && !RAW_JSON.test(sb.text));
+  }
+  if (fb) {
+    // Review fix a-r3-9: on fixture B's negative-list intake the EICAR document is NOT_ACCEPTED (the integrity scan
+    // refused it); its Correct type is blocked with the reason printed before the click, while the accepted financial
+    // statement's stays open. A card that never shows both documents is a FAIL, never a pass on nothing measured.
+    await gotoView(page, "workspace", "Deal Workspace", fb.negRef).catch(() => {});
+    const both = await until(page, () => {
+      const h = [...document.querySelectorAll(".content .card h3")].find((x) => /^Received via/.test((x.textContent || "").trim()));
+      const c = h ? h.closest(".card") : null;
+      return !!c && !!c.querySelector('table .status-chip[data-status="NOT_ACCEPTED"]')
+        && !!c.querySelector('table .status-chip[data-status="RECEIVED"]');
+    }, undefined, 30000);
+    const docGates = await page.evaluate(() => {
+      const h = [...document.querySelectorAll(".content .card h3")].find((x) => /^Received via/.test((x.textContent || "").trim()));
+      const t = h ? h.closest(".card")?.querySelector("table") : null;
+      return [...(t ? t.querySelectorAll("tbody tr") : [])].map((tr) => {
+        const g = [...tr.querySelectorAll(".gate-btn")]
+          .find((x) => (x.querySelector("button")?.textContent || "").includes("Correct type"));
+        return { status: tr.querySelector(".status-chip")?.getAttribute("data-status") ?? null, present: !!g,
+          disabled: !!g?.querySelector("button")?.disabled, reason: (g?.querySelector(".gate-reason")?.textContent || "").trim() };
+      });
+    });
+    const refusedDocs = docGates.filter((g) => g.status === "NOT_ACCEPTED");
+    const acceptedDocs = docGates.filter((g) => g.status === "RECEIVED");
+    check("a document the integrity check refused (NOT_ACCEPTED): Correct type is blocked, its reason shown before the click",
+      both && refusedDocs.length === 1 && refusedDocs.every((g) => g.present && g.disabled
+        && g.reason === "A document the integrity check refused never meets a required type; ask the channel to send it again."),
+      JSON.stringify(docGates));
+    check("…while the accepted document's Correct type stays open",
+      both && acceptedDocs.length === 1 && acceptedDocs.every((g) => g.present && !g.disabled && g.reason === ""),
+      JSON.stringify(docGates));
   }
 
   console.log("== 6. readers without originate, and without channel-intake-review ==");

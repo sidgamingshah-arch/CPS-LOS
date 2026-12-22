@@ -26,6 +26,15 @@ const DOCUMENT_TYPES = ["FINANCIAL_STATEMENT", "MOA_AOA", "FACILITY_DOC", "SECUR
   "BANK_STATEMENT", "TAX_GST", "KYC_ID", "CONSTITUTION", "UBO", "VALUATION_REPORT", "TITLE_DEED", "INSURANCE_POLICY",
   "VEHICLE_RC", "BOND_CERT", "PG_DEED", "OTHER"];
 
+/**
+ * A document the integrity check refused (quarantined or rejected) is NOT_ACCEPTED: it never meets a required type,
+ * whatever type it is given, so "Correct type" is blocked on it with the reason shown before the click (review fix
+ * a-r3-9; the server endpoint is unchanged).
+ */
+const NOT_ACCEPTED = "NOT_ACCEPTED";
+const REFUSED_DOCUMENT_REASON =
+  "A document the integrity check refused never meets a required type; ask the channel to send it again.";
+
 /** The projection a request recorded as shown to the channel (`channelView`): its status, documents and facts. */
 const shownView = (r: any): any => (r?.channelView && typeof r.channelView === "object" && !Array.isArray(r.channelView)
   ? r.channelView : null);
@@ -160,11 +169,14 @@ export function ChannelReceivedCard({ reference, sourceChannel, sourceExternalRe
                 value: (d: any) => d.classifiedType ?? "" },
               { key: "status", header: "Accepted", render: (d: any) => <StatusChip status={d.verdict} />, value: (d: any) => d.verdict ?? "" },
               { key: "act", header: "", sortable: false, csv: false,
-                render: (d: any) => (
-                  <GateButton size="sm" allowed
-                    consequence="This changes the type the documents required are checked against."
-                    nextOwner="No one: the correction takes effect at once and stays on the trail."
-                    onClick={() => correct(d)}>Correct type</GateButton>) },
+                render: (d: any) => {
+                  const refused = String(d.verdict ?? "").toUpperCase() === NOT_ACCEPTED;
+                  return (
+                    <GateButton size="sm" allowed={!refused} reason={refused ? REFUSED_DOCUMENT_REASON : null}
+                      consequence="This changes the type the documents required are checked against."
+                      nextOwner="No one: the correction takes effect at once and stays on the trail."
+                      onClick={() => correct(d)}>Correct type</GateButton>);
+                } },
             ]} />
         </div>
       )}
