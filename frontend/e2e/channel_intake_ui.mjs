@@ -9,7 +9,8 @@
  * ready deal is AUTO_DECLINEd, its applicant notice released by a named person and the decision asked for again
  * (REPLAYED, the channel shown DECLINED with the governed customer text); a person's BRANCH application on the same
  * counterparty and a second ONLINE intake of the same customer make a cross-channel duplicate; a negative-list customer
- * is delivered. At exit the pack is OFF again, the ONLINE policy restored and the client revoked.
+ * is delivered. At exit the pack is OFF again, the ONLINE policy restored, the negative-list watch entry retired (no
+ * NEGATIVE_LIST record carries its name afterwards, checked) and the client revoked.
  *
  *  1. Deal Pipeline: a Channel column (ONLINE's label for the delivered deal, "Not stated" for a deal with none) and the
  *     channel:ONLINE filter narrowing the list to it; a channel filter that matches nothing says so (not "No deals on
@@ -100,6 +101,7 @@ def main():
     H.invalidate_rbac()
     seeded = (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload")
     activated = False
+    neg_key, neg_name, neg_put = f"ui-chi-{RUN}", f"Ui Watched Fabrics {RUN}", False
     try:
         TOK[0] = CI.client(CI.ONLINE_ID)
         pol = (ID.channel_policy([CI.ONLINE_P], True) if hasattr(ID, "channel_policy")
@@ -137,9 +139,9 @@ def main():
             "collateralValue": 9_000_000, "secured": True, "sourceChannel": "BRANCH"}, actor="rm.user"),
             "a person's BRANCH application")
         dup = deliver(f"UIB-{RUN}", CI.customer(name, pan=pan))
-        neg_name = f"Ui Watched Fabrics {RUN}"
-        CI.put_master("NEGATIVE_LIST", f"ui-chi-{RUN}", {"type": "ENTITY", "value": neg_name,
-                                                         "reason": "ui suite watch entry"}, "ui fixture B")
+        neg_put = True  # set before the submit: a submit that lands and then fails is still retired below
+        CI.put_master("NEGATIVE_LIST", neg_key, {"type": "ENTITY", "value": neg_name,
+                                                 "reason": "ui suite watch entry"}, "ui fixture B")
         neg = deliver(f"UIN-{RUN}", CI.customer(neg_name + " Pvt Ltd"))
         print(json.dumps({"applicationRef": ref, "externalRef": f"UIA-{RUN}", "counterpartyRef": cp_ref,
                           "packCode": pack.get("code"), "packVersion": pack.get("version"),
@@ -156,22 +158,66 @@ def main():
                 CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", seeded, "ui fixture B: restore")
             except BaseException as e:
                 print(f"fixture B: restoring the ONLINE policy failed: {e}", file=sys.stderr)
+        if neg_put:
+            retire_watch_entry(neg_key, neg_name)
         CI.revoke(CI.ONLINE_ID)
+
+
+def retire_watch_entry(key, value):
+    """Review fix a-r3-8: the fixture's watch entry is not left in force. As CI.retire_watch_entries does, the
+    retirement is a new approved version whose value no customer's name can match (the negative check reads every
+    ACTIVE record whatever its payload's active flag says). Then every NEGATIVE_LIST record is read and none may carry
+    the name. The result is one NEG_RETIRE line (not starting with "{", so it is never taken for the fixture's answer)
+    that the suite checks, whether or not the rest of the fixture succeeded."""
+    retired, error, live = False, None, None
+    try:
+        CI.put_master("NEGATIVE_LIST", key, {"type": "ENTITY", "value": f"zz-retired-e2e-{key}-qx", "active": False,
+                                             "reason": "ui suite: the watch entry is retired"},
+                      "ui fixture B: retire the watch entry")
+        retired = True
+    except BaseException as e:
+        error = f"the retirement failed: {e!r}"
+    try:
+        st, recs = CI.call("GET", "/config/api/masters/NEGATIVE_LIST", None, actor="rm.user")
+        if st == 200 and isinstance(recs, list):
+            live = [r.get("recordKey") for r in recs
+                    if str(((r.get("payload") or {}).get("value"))).lower() == value.lower()]
+        else:
+            error = (error or "") + f" the NEGATIVE_LIST read answered HTTP {st}"
+    except BaseException as e:
+        error = (error or "") + f" the NEGATIVE_LIST read failed: {e!r}"
+    print("NEG_RETIRE " + json.dumps({"key": key, "retired": retired, "live": live, "error": error}), flush=True)
 
 
 main()
 `;
 let fb = null;
+/** Fixture B's NEG_RETIRE line: its watch entry retired in its finally, and no NEGATIVE_LIST record carrying the name. */
+const negRetireOf = (text) => {
+  const line = String(text ?? "").split("\n").find((l) => l.startsWith("NEG_RETIRE "));
+  try { return line ? JSON.parse(line.slice("NEG_RETIRE ".length)) : null; } catch { return null; }
+};
+let negRetire = null;
 try {
   const outB = execFileSync("python3", ["-c", FIXTURE_B, SCRIPTS], { encoding: "utf8", timeout: 420000 });
+  negRetire = negRetireOf(outB);
   fb = lastJson(outB);
   if (!fb) throw Object.assign(new Error("it printed no JSON answer"), { stdout: outB });
   console.log(`  INFO  fixture B: ${fb.applicationRef} (${fb.externalRef}) · BRANCH ${fb.branchRef} · duplicate ${fb.dupRef} · negative ${fb.negRef}`);
 } catch (e) {
+  negRetire = negRetire ?? negRetireOf(e?.stdout);
   console.log(`  INFO  fixture B failed: ${String(e?.stdout ?? "").slice(-600)} ${String(e?.stderr ?? e?.message ?? e).slice(-600)}`);
 }
 check("fixture B (automated decline, cross-channel duplicate, negative-list intake) was set up",
   !!(fb && fb.applicationRef && fb.packCode && fb.packVersion != null && fb.customerText), JSON.stringify(fb));
+// Review fix a-r3-8. A fixture that never reached its watch entry prints no NEG_RETIRE line; one that did must show it
+// retired and NOT in force (a read that failed is a FAIL, never a pass on nothing measured).
+if (fb || negRetire) {
+  check("fixture B's watch entry is retired in its finally (a new approved version no name can match)",
+    negRetire?.retired === true && !negRetire?.error, JSON.stringify(negRetire));
+  check("no NEGATIVE_LIST record carries fixture B's watch-entry name after the fixture",
+    Array.isArray(negRetire?.live) && negRetire.live.length === 0, JSON.stringify(negRetire));
+}
 
 const { browser, page } = await launch();
 /** A second person in their own context, signed in. */
