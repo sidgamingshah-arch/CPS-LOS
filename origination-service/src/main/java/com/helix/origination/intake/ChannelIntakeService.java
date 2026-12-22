@@ -7,7 +7,6 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.helix.common.actor.ActorIdentity;
 import com.helix.common.actor.PrincipalKind;
 import com.helix.common.audit.AuditService;
-import com.helix.common.db.ClusterLock;
 import com.helix.common.dms.DocumentStoreService;
 import com.helix.common.ingest.Canonical.ApplicationIntake;
 import com.helix.common.ingest.Canonical.ApplicationIntake.Customer;
@@ -32,12 +31,12 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,11 +60,16 @@ import java.util.regex.Pattern;
  * jurisdiction outside the policy 409 {@code OUT_OF_SCOPE}; then the payload, the code lists and the FIELD_POLICY forms
  * {@code ORIGINATION_APPLICATION} and {@code COUNTERPARTY_ONBOARDING} 400 naming the field.</p>
  *
- * <p><b>Idempotent on (channel, external ref)</b>: the guard key {@code INTAKE/<CHANNEL>/<ref>}, the unique index on
- * {@code channel_intakes}, and a {@link ClusterLock} {@code origination.channel-intake.<CHANNEL>.<h>} ({@code h} the first
- * hex digit of sha256(ref): 16 names per channel) held across the counterparty call and the local write — no transaction
- * spans the HTTP call. A replay answers the first intake ({@code duplicate: true}) and creates nothing; a replay whose
- * payload differs says {@code payloadDiffers} and applies nothing.</p>
+ * <p><b>Idempotent on (channel, external ref)</b>, with at most ONE pooled connection per delivery at any time and none
+ * held across the counterparty call (review fix a-correctness-2: a session-level lock connection held across the whole
+ * delivery, beside each transaction's own, let ten parallel deliveries starve a pool of ten on PostgreSQL). The
+ * counterparty door is idempotent on its own guard (per intake ref, with the customer's digest). The local write is ONE
+ * transaction whose first statement is the guard key's {@code KeyedLock} ({@link IngestionGuard#priorIngestion},
+ * {@code INTAKE/<CHANNEL>/<ref>}; {@code pg_advisory_xact_lock}); it then re-reads {@code channel_intakes}, so a
+ * concurrent delivery of the same ref, on this instance or another, waits for the first and answers as its replay. The
+ * unique indexes stay the last line. A replay answers the first intake ({@code duplicate: true}) and creates nothing; a
+ * replay whose payload differs says {@code payloadDiffers} and applies nothing. A pooled connection not had in time is
+ * 503 {@code INTAKE_BUSY}, never a 500.</p>
  *
  * <p><b>Channel-safe text.</b> Nothing the channel receives names a negative-list, screening, KYC, eligibility, rating,
  * spread or pricing state, a readiness item, another customer or an RM; an upstream refusal is mapped to neutral text.</p>
@@ -73,7 +77,6 @@ import java.util.regex.Pattern;
 @Service
 public class ChannelIntakeService {
 
-    public static final String LOCK_PREFIX = "origination.channel-intake.";
     public static final Pattern REF = Pattern.compile("[A-Za-z0-9._~-]{1,120}");
     public static final Set<String> ENVELOPE_KEYS = Set.of("source", "vendor", "idempotencyKey", "payloadVersion", "payload");
 
@@ -96,7 +99,6 @@ public class ChannelIntakeService {
     private final DocumentRepository documents;
     private final DocumentStoreService documentStore;
     private final IngestionGuard guard;
-    private final ClusterLock clusterLock;
     private final AuditService audit;
     private final ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
     private final TransactionTemplate tx;
@@ -106,8 +108,7 @@ public class ChannelIntakeService {
                                 ChannelCounterpartyClient counterparties, OriginationService origination,
                                 ChannelSupport channels, ChannelIntakeRepository intakes,
                                 LoanApplicationRepository applications, DocumentRepository documents,
-                                DocumentStoreService documentStore, IngestionGuard guard, ClusterLock clusterLock,
-                                AuditService audit,
+                                DocumentStoreService documentStore, IngestionGuard guard, AuditService audit,
                                 ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy,
                                 PlatformTransactionManager txm) {
         this.roles = roles;
@@ -120,7 +121,6 @@ public class ChannelIntakeService {
         this.documents = documents;
         this.documentStore = documentStore;
         this.guard = guard;
-        this.clusterLock = clusterLock;
         this.audit = audit;
         this.fieldPolicy = fieldPolicy;
         this.tx = new TransactionTemplate(txm);
@@ -171,70 +171,74 @@ public class ChannelIntakeService {
                 c0.lei(), c0.cin(), canonicalJurisdiction, c0.segment(), c0.sector(), c0.country(), c0.customerExternalRef());
         String sha = sha256(canonicalBytes(payloadNode));
         String guardKey = "INTAKE/" + channel + "/" + p.ref();
-
-        String lockName = LOCK_PREFIX + channel + "." + sha256(p.ref().getBytes(StandardCharsets.UTF_8)).charAt(0);
-        ClusterLock.Held held;
         try {
-            held = clusterLock.acquire(lockName, Duration.ofSeconds(30));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw ApiException.conflict("INTAKE_BUSY: interrupted while waiting; nothing was applied — deliver again");
-        }
-        if (held == null) {
-            throw ApiException.conflict("INTAKE_BUSY: another delivery of this channel is in progress; nothing was"
-                    + " applied — deliver again");
-        }
-        try {
-            ChannelIntake prior = tx.execute(s -> intakes.findByChannelAndExternalRef(channel, p.ref()).orElse(null));
-            if (prior != null) return replay(prior, sha, principal, policy);
-
-            ChannelCounterpartyClient.Resolution cp;
-            try {
-                // The door links nothing outside the policy's jurisdictions (review fix a-channelsecurity-3): a match it
-                // may not link goes on as a new prospect, so no refusal here tells the channel the bank holds a customer.
-                cp = counterparties.resolve(channel, p.ref(), principal, customer, policy.jurisdictions());
-            } catch (ChannelCounterpartyClient.Refused r) {
-                if (r.status() == 409 && r.getMessage() != null && r.getMessage().contains("INTAKE_PAYLOAD_DIFFERS")) {
-                    // The same ref was resolved before for another customer (review fix a-correctness-1). When that intake
-                    // was received, answer it as any changed replay; otherwise apply nothing.
-                    ChannelIntake raced = tx.execute(s -> intakes.findByChannelAndExternalRef(channel, p.ref()).orElse(null));
-                    if (raced != null) return replay(raced, sha, principal, policy);
-                    throw ApiException.conflict("INTAKE_PAYLOAD_DIFFERS: this application reference was delivered before"
-                            + " with a different customer; nothing was applied — deliver it under a new reference");
-                }
-                throw neutral(r);
-            }
-            if (cp == null || cp.counterpartyRef() == null) {
-                throw new ApiException(HttpStatus.BAD_GATEWAY, "The application could not be received just now; nothing"
-                        + " was applied — deliver it again later");
-            }
-            // The application is opened in the RESOLVED counterparty's jurisdiction. The door links only within the
-            // policy's jurisdictions, so this holds by construction; if it ever did not, the refusal is the neutral one.
-            if (policy.canonicalJurisdiction(cp.jurisdiction()) == null) {
-                throw ApiException.conflict("INTAKE_NOT_RECEIVED: the application could not be received just now;"
-                        + " nothing was applied — deliver it again");
-            }
-            ChannelIntake row;
-            try {
-                row = tx.execute(s -> write(channel, principal, p, sha, guardKey, cp, policy));
-            } catch (DataIntegrityViolationException e) {
-                // A delivery that got past the lock (another instance on SQLite, a lost lock) is stopped by the index.
-                throw ApiException.conflict("INTAKE_ALREADY_RECEIVED: this application reference was received by a"
-                        + " concurrent delivery; nothing was applied twice — read its receipt");
-            }
-            LoanApplication app = tx.execute(s -> applications.findByReference(row.getApplicationRef()).orElseThrow());
-            Map<String, Object> view = channelView(row, app, policy);
-            Ingestion.Result result = Ingestion.Result.accepted(SourceSystem.APPLICATION_INTAKE, p.ref(),
-                    row.getApplicationRef(), "Application received", channelWarnings(row));
-            return new IntakeAnswer(result, view, false);
-        } finally {
-            held.close();
+            return receive(channel, principal, policy, p, customer, sha, guardKey);
+        } catch (CannotCreateTransactionException e) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "INTAKE_BUSY: the application could not be received"
+                    + " just now — deliver it again (a redelivery of the same reference is idempotent)");
         }
     }
 
-    private ChannelIntake write(String channel, String principal, Parsed p, String sha, String guardKey,
-                                ChannelCounterpartyClient.Resolution cp, ChannelIntakePolicy policy) {
-        guard.priorIngestion(SourceSystem.APPLICATION_INTAKE, guardKey);   // the (source, key) lock on PostgreSQL
+    private IntakeAnswer receive(String channel, String principal, ChannelIntakePolicy policy, Parsed p, Customer customer,
+                                 String sha, String guardKey) {
+        ChannelIntake prior = tx.execute(s -> intakes.findByChannelAndExternalRef(channel, p.ref()).orElse(null));
+        if (prior != null) return replay(prior, sha, principal, policy);
+
+        ChannelCounterpartyClient.Resolution cp;
+        try {
+            // The door links nothing outside the policy's jurisdictions (review fix a-channelsecurity-3): a match it
+            // may not link goes on as a new prospect, so no refusal here tells the channel the bank holds a customer.
+            cp = counterparties.resolve(channel, p.ref(), principal, customer, policy.jurisdictions());
+        } catch (ChannelCounterpartyClient.Refused r) {
+            if (r.status() == 409 && r.getMessage() != null && r.getMessage().contains("INTAKE_PAYLOAD_DIFFERS")) {
+                // The same ref was resolved before for another customer (review fix a-correctness-1). When that intake
+                // was received, answer it as any changed replay; otherwise apply nothing.
+                ChannelIntake raced = tx.execute(s -> intakes.findByChannelAndExternalRef(channel, p.ref()).orElse(null));
+                if (raced != null) return replay(raced, sha, principal, policy);
+                throw ApiException.conflict("INTAKE_PAYLOAD_DIFFERS: this application reference was delivered before"
+                        + " with a different customer; nothing was applied — deliver it under a new reference");
+            }
+            throw neutral(r);
+        }
+        if (cp == null || cp.counterpartyRef() == null) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "The application could not be received just now; nothing"
+                    + " was applied — deliver it again later");
+        }
+        // The application is opened in the RESOLVED counterparty's jurisdiction. The door links only within the
+        // policy's jurisdictions, so this holds by construction; if it ever did not, the refusal is the neutral one.
+        if (policy.canonicalJurisdiction(cp.jurisdiction()) == null) {
+            throw ApiException.conflict("INTAKE_NOT_RECEIVED: the application could not be received just now;"
+                    + " nothing was applied — deliver it again");
+        }
+        Written w;
+        try {
+            w = tx.execute(s -> write(channel, principal, p, sha, guardKey, cp, policy));
+        } catch (DataIntegrityViolationException e) {
+            // A delivery that got past the transaction's lock is stopped by the index.
+            throw ApiException.conflict("INTAKE_ALREADY_RECEIVED: this application reference was received by a"
+                    + " concurrent delivery; nothing was applied twice — read its receipt");
+        }
+        // A concurrent delivery of the same ref committed first: this one is its replay (nothing was written).
+        if (w.existing()) return replay(w.row(), sha, principal, policy);
+        ChannelIntake row = w.row();
+        LoanApplication app = tx.execute(s -> applications.findByReference(row.getApplicationRef()).orElseThrow());
+        Map<String, Object> view = channelView(row, app, policy);
+        Ingestion.Result result = Ingestion.Result.accepted(SourceSystem.APPLICATION_INTAKE, p.ref(),
+                row.getApplicationRef(), "Application received", channelWarnings(row));
+        return new IntakeAnswer(result, view, false);
+    }
+
+    /** The local write's outcome: the intake row, and whether a concurrent delivery had already written it. */
+    private record Written(ChannelIntake row, boolean existing) {
+    }
+
+    private Written write(String channel, String principal, Parsed p, String sha, String guardKey,
+                          ChannelCounterpartyClient.Resolution cp, ChannelIntakePolicy policy) {
+        // First statement: the guard key's KeyedLock (pg_advisory_xact_lock on PostgreSQL; SQLite's single writer). A
+        // concurrent delivery of this ref waits here for the first to commit, then reads its row and replays it.
+        guard.priorIngestion(SourceSystem.APPLICATION_INTAKE, guardKey);
+        ChannelIntake raced = intakes.findByChannelAndExternalRef(channel, p.ref()).orElse(null);
+        if (raced != null) return new Written(raced, true);
         ApplicationIntake in = p.intake();
         CreateApplicationRequest req = new CreateApplicationRequest(cp.counterpartyId(), cp.counterpartyRef(),
                 cp.counterpartyName(), policy.canonicalJurisdiction(cp.jurisdiction()),
@@ -308,7 +312,7 @@ public class ChannelIntakeService {
         audit.system(principal, "CHANNEL_INTAKE_ACCEPTED", "Application", app.getReference(),
                 "Application %s received through the %s channel (ref %s)".formatted(app.getReference(), channel, p.ref()),
                 d);
-        return saved;
+        return new Written(saved, false);
     }
 
     private IntakeAnswer replay(ChannelIntake prior, String sha, String principal, ChannelIntakePolicy policy) {

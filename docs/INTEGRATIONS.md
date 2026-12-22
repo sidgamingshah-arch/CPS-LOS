@@ -419,13 +419,18 @@ person / AI principal 403; policy unreadable 502; none 409 `CHANNEL_INTAKE_NOT_C
 off 409 `CHANNEL_INTAKE_DISABLED`; jurisdiction outside it 409 `OUT_OF_SCOPE`; then the payload, the code lists and
 FIELD_POLICY `ORIGINATION_APPLICATION` + `COUNTERPARTY_ONBOARDING` (400 naming the field).
 
-**What happens.** Idempotent on (channel, external ref): guard key `INTAKE/<CHANNEL>/<ref>`, a unique index, and a
-`ClusterLock` held across the counterparty call (16 names per channel; no transaction spans the HTTP call). A replay
-answers the first intake (`duplicate: true`); a replay whose payload differs says `payloadDiffers` and applies nothing.
-counterparty-service resolves the customer: the same (channel, customer ref), else exactly one identifier match (two or
-more 409 `INTAKE_COUNTERPARTY_AMBIGUOUS`), else a NEW PROSPECT with no RM of record. A name-only match never links; it
-is a possible duplicate, notified as `CHANNEL_DUPLICATE` to the RM of record of the matched counterparty (RM_HEAD when
-it has none). Each document goes through the DMS (`storeAsService`, so E1 scans it); a quarantined one is
+**What happens.** Idempotent on (channel, external ref): guard key `INTAKE/<CHANNEL>/<ref>` (its `KeyedLock` is the
+first statement of the write, which then re-reads the intake, so a concurrent delivery answers as its replay) and a
+unique index; no lock or transaction spans the counterparty call, and a delivery holds at most one pooled connection
+(503 `INTAKE_BUSY` when none is had in time). A replay answers the first intake (`duplicate: true`); a replay whose
+payload differs says `payloadDiffers` and applies nothing. counterparty-service resolves the customer, bound to the
+policy's jurisdictions: the same (channel, customer ref), else exactly one identifier match (two or more in scope 409
+`INTAKE_COUNTERPARTY_AMBIGUOUS`), else a NEW PROSPECT with no RM of record, in the policy's own spelling of the
+jurisdiction. A match the bank closed (DROPPED / DISCARDED) or holds outside the policy's jurisdictions is never linked
+and never refused: the intake goes on as a new prospect and the match is named for bank users only (`MATCH_NOT_LINKED`
+in the register). The door's guard keeps the customer record's digest: the same intake ref with a different customer
+is 409 `INTAKE_PAYLOAD_DIFFERS`, nothing applied. A name-only match never links; it is a possible duplicate, notified
+as `CHANNEL_DUPLICATE` to the RM of record of the matched counterparty (RM_HEAD when it has none). Each document goes through the DMS (`storeAsService`, so E1 scans it); a quarantined one is
 `NOT_ACCEPTED`. A channel prospect becomes an obligor only after a bank person ADOPTS it (`POST
 /counterparty/api/initiation/intake/{id}/adopt`, a person holding originate, with a reason; the adopter is the maker, so
 a different person approves). The application's RM arrives only through the ownership handshake (CLAIM / ASSIGN /
