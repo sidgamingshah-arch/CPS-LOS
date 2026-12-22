@@ -5,13 +5,22 @@ ships it).
 
 Setup: two run-unique API clients (ONLINE and PARTNER) registered with the e2e_client_credentials helpers
 (maker-checker, a person owner), named on their channel's CHANNEL_INTAKE_POLICY (maker-checker). At exit the policies
-are restored to their shipped payloads and the clients revoked.
+and FIELD_POLICY COUNTERPARTY_ONBOARDING are restored to their shipped payloads (each checked), the run's two
+NEGATIVE_LIST watch entries are retired (a new version that can match no name; checked), and the clients revoked. Any
+abort — this suite's or a fixture's — is a FAIL and a non-zero exit (e2e_channel_intake.finish).
 
 Asserts:
-  * refusals write nothing (applications, counterparties, documents and ingestion records counted before / after):
-    no X-Actor 400, a person 403, a system.* X-Actor 403, an apiclient.* X-Actor with no token refused at the gateway,
-    BRANCH (no policy) 409, intake off 409, a jurisdiction out of scope 409, an unknown payload key 400, an over-long
-    ref 400;
+  * shipped state: CODE_VALUE/CHANNEL lists BRANCH first and as its ONLY default (the payload's `default`, and the wire
+    answer's `isDefault` the New-deal form's CodeSelect pre-selects);
+  * refusals write nothing (applications, counterparties and intake register rows counted, and the newest stored
+    document id, before / after — every read strict): no X-Actor 400, a person 403, a system.* X-Actor 403, an
+    apiclient.* X-Actor with no token refused at the gateway, BRANCH (no policy) 409, intake off 409, a jurisdiction out
+    of scope 409, an unknown payload key 400, an over-long ref 400, a facilityType outside FACILITY_TYPE 400 naming it,
+    FIELD_POLICY ORIGINATION_APPLICATION (the shipped collateralValue rule) 400 naming the field;
+  * the platform's internal doors (ApiClientScopes.INTERNAL_ONLY, the seven channel entries): an API_CLIENT naming any
+    of them is refused at registration (400 naming the internal pattern, nothing queued), and the channel token on the
+    register, the documents verdict, the type correction and the adoption door is refused AT THE GATEWAY (403
+    SCOPE_REFUSED naming the internal pattern), never by the service's own person-only gate alone;
   * a new customer lands as a PROSPECT, rmId null, createdBy the channel principal, PROSPECT_CREATED SYSTEM; the
     application is INTAKE with its channel and ref, APPLICATION_CREATED SYSTEM; documents are in the DMS with sha256
     and integrity, DOCUMENT_STORED SYSTEM; a person's multipart upload still stamps HUMAN; an EICAR document is
@@ -20,7 +29,8 @@ Asserts:
     on another channel is a separate application;
   * matching: an identifier match attaches to the existing obligor and leaves it byte-identical; a name-only match does
     not link and is listed; two identifier matches are 409 with nothing created;
-  * FIELD_POLICY COUNTERPARTY_ONBOARDING: a missing required field is 400 with the same body matched or not;
+  * FIELD_POLICY COUNTERPARTY_ONBOARDING: a missing required field is 400 with the same body (all but its timestamp)
+    matched or not, and nothing is written;
   * tipping-off: a negative-list prospect is accepted and its channel view has the same keys as a clean one, with no
     tipping-off words;
   * channel_intakes holds no name or identifier;
@@ -29,12 +39,17 @@ Asserts:
   * access: another channel's receipt 404 (same words as unknown); the register / verdict refused for the channel token
     and 200 for a person holding channel-intake-review; the verdict complete with no person verifying a document
     (owner decision 2026-12-22, item 14);
-  * a bank person corrects a channel document's type (item 14): reason 400, unknown type 400, channel token 403,
-    non-person 403, another application's document 404, same type 409; the declared and first types kept, the verdict
-    and the channel's receipt follow, the application unchanged;
-  * a dropped channel prospect under the same customer ref is reopened as a fresh draft (item 15) and the application
-    attaches to it; a dropped customer the negative list hits now stays 409 INTAKE_COUNTERPARTY_CLOSED in neutral
-    words, nothing created, the reason only on the bank's INTAKE_COUNTERPARTY_REFUSED event;
+  * a bank person corrects a channel document's type (item 14): no X-Actor 400, no reason 400, unknown type 400, the
+    channel token 403 at the gateway (SCOPE_REFUSED), a SERVICE principal 403, an AI_AGENT 403, a person without
+    channel-intake-review 403, another application's document 404, same type 409 DOCUMENT_TYPE_UNCHANGED — each writing
+    nothing; the declared and first types kept, the verdict (as answered and as read again) and the channel's receipt
+    follow the corrected type, the application byte-identical;
+  * a dropped channel prospect under the same customer ref — KYC VERIFIED and adopted before the drop — is reopened as a
+    fresh draft (item 15) on the same counterparty: DRAFT, KYC NOT_STARTED, verifier and adopter cleared (the event keeps
+    the prior KYC state and verifier); a dropped customer the negative list hits now, and a dropped record that is no
+    longer a prospect (an OBLIGOR), each stay 409 INTAKE_COUNTERPARTY_CLOSED with nothing created and the SAME neutral
+    body (no list, reason, record type, counterparty ref or name), the reason (NEGATIVE_LIST_HIT / NOT_A_PROSPECT) only
+    on the bank's INTAKE_COUNTERPARTY_REFUSED event and nothing reopened;
   * obligor SoD: approval before adoption 403; adoption by a non-person 403, no reason 400, twice 409; the adopter's
     approval 403, a second person's 200;
   * ownership: ASSIGN 409 OWNER_NOT_RECORDED, a CLAIM decided by an RM head moves rmId, the intake never set rmId;
@@ -64,6 +79,15 @@ SCOPES = ["POST /origination/api/intake/applications", "GET /origination/api/int
           "GET /decision/api/channel-decisions/*", "POST /decision/api/channel-decisions/*"]
 EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 TIPPING = ["negative", "screening", "sanction", "kyc", "eligib", "rating", " rm", "rm.", "rmid"]
+# The seven channel entries of helix-auth ApiClientScopes.INTERNAL_ONLY (W3 lane a): no API client may hold them.
+CHANNEL_INTERNAL = ["* /counterparty/api/initiation/intake/**", "GET /origination/api/intake",
+                    "GET /origination/api/applications/*/intake", "GET /origination/api/applications/*/channel-duplicates",
+                    "POST /origination/api/applications/*/intake/documents/*/type",
+                    "GET /decision/api/channel-decisions/*/readiness", "GET /decision/api/channel-decisions/*/record"]
+# A person holding a recognised role outside first-line / credit / compliance (no channel-intake-review), and an
+# AI_AGENT that also holds the reviewer's role (seeded once; a fixed key, so runs re-version one record).
+OUTSIDER, AI_AGENT = CC.OWNER, "channel.review.agent"
+WATCH_KEYS = []   # NEGATIVE_LIST keys this run approved, retired at exit
 
 
 def check(name, cond, detail=""):
@@ -147,6 +171,19 @@ def put_master(type_, key, payload, why="e2e channel intake"):
     return must(st, ap, f"approve {type_}/{key}")
 
 
+def seed_actor(key, display, roles):
+    """An ACTOR_ROLE record (maker-checker, as the knowledge harness seeds one), through this suite's gateway, then
+    every service's RBAC cache invalidated."""
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": key, "jurisdiction": None, "payload": {"displayName": display, "roles": roles}},
+                   actor="config.admin")
+    rec = must(st, rec, f"submit ACTOR_ROLE {key}")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+         f"approve ACTOR_ROLE {key}")
+    for svc in ("counterparty", "origination", "risk", "decision", "limit", "workflow", "portfolio"):
+        call("POST", f"/{svc}/api/governance/rbac/cache/invalidate", actor="config.admin")
+
+
 def policy(principals, enabled=True, instant=False, required=("FINANCIAL_STATEMENT",), budget=5000):
     return {"intakeEnabled": enabled, "instantDecision": instant, "principals": list(principals),
             "jurisdictions": [JUR], "requiredDocuments": list(required), "decisionLatencyBudgetMs": budget,
@@ -211,12 +248,57 @@ def deliver(env, token=None, actor=None):
 
 
 def counts():
-    st, apps = call("GET", "/origination/api/applications", actor=RM)
-    st2, cps = call("GET", "/counterparty/api/counterparties", actor=RM)
-    st3, reg = call("GET", "/origination/api/intake", actor=REVIEWER)
-    st4, docs = call("GET", "/origination/api/documents?subjectType=Application", actor=RM)
-    return (len(apps) if isinstance(apps, list) else None, len(cps) if isinstance(cps, list) else None,
-            len(reg) if isinstance(reg, list) else None, len(docs) if isinstance(docs, list) else st4)
+    """(applications, counterparties, intake register rows, the newest stored document id). Review fix
+    a-testhonesty-3: every read is strict — an unreadable one aborts (a FAIL), never a None that compares equal to the
+    same failure after — and documents are compared by the newest stored id: the DMS list without a subject answers
+    its newest 200 rows only, so their COUNT is pinned at 200 on any stack that holds more, while a new stored document
+    always takes a higher id."""
+    out = []
+    for path, actor in (("/origination/api/applications", RM), ("/counterparty/api/counterparties", RM),
+                        ("/origination/api/intake", REVIEWER), ("/origination/api/documents", RM)):
+        st, b = call("GET", path, actor=actor)
+        if st != 200 or not isinstance(b, list):
+            must(st if st != 200 else None, b, f"counts: GET {path} answers a list")
+        out.append(b)
+    apps, cps, reg, docs = out
+    newest = max((d.get("id") or 0 for d in docs if isinstance(d, dict)), default=0)
+    return len(apps), len(cps), len(reg), newest
+
+
+def no_ts(b):
+    """A refusal body without its timestamp (the only field two identical refusals may differ in)."""
+    return {k: v for k, v in b.items() if k not in ("timestamp", "path")} if isinstance(b, dict) else b
+
+
+def internal_refused(st, b, pattern):
+    """The gateway's own refusal of an API client on an internal-only door (review fix a-testhonesty-7): a service's
+    person-only 403, or 'outside this API client's scopes', does not pass — only the INTERNAL_ONLY entry, named."""
+    m = msg(b)
+    return (st == 403 and m.startswith("SCOPE_REFUSED: ") and "is internal to the platform" in m
+            and f"({pattern})" in m)
+
+
+def watch_entry(key, value):
+    put_master("NEGATIVE_LIST", key, {"type": "ENTITY", "value": value, "reason": "e2e watch entry"})
+    WATCH_KEYS.append((key, value))
+
+
+def retire_watch_entries():
+    """Review fix a-testhonesty-12: the run's watch entries are not left in force. The master engine has no retire act
+    and the negative check reads every ACTIVE record whatever its payload says, so the retirement is a new approved
+    version whose value can match no customer's name (never blank: a blank value is a substring of every name)."""
+    for key, value in WATCH_KEYS:
+        try:
+            put_master("NEGATIVE_LIST", key, {"type": "ENTITY", "value": f"zz-retired-e2e-{key}-qx", "active": False,
+                                              "reason": "e2e: the run's watch entry is retired"},
+                       "e2e: retire the run's watch entry")
+        except SystemExit:
+            pass
+        st, recs = call("GET", "/config/api/masters/NEGATIVE_LIST", actor=RM)
+        live = [r for r in (recs if st == 200 and isinstance(recs, list) else [])
+                if str(((r.get("payload") or {}).get("value"))).lower() == value.lower()]
+        check(f"the run's watch entry {key} is no longer in force (no ACTIVE NEGATIVE_LIST record carries its name)",
+              st == 200 and isinstance(recs, list) and not live, f"{st} {live}")
 
 
 def audit(svc, type_, sid):
@@ -261,13 +343,35 @@ def no_tipping(view, extra_words=()):
     return [w for w in list(TIPPING) + [w.lower() for w in extra_words] if w in text]
 
 
+CLOSED_BODY = [None]   # §6b's negative-list refusal, which §15's not-a-prospect refusal must equal
+
+
+def closure_words(body, cp_ref, name):
+    """What a closed-record refusal must never tell the channel (owner decision 2026-12-22, item 15): which list, which
+    reason, what the record is, which counterparty, which customer."""
+    text = json.dumps(body).lower()
+    words = list(TIPPING) + ["negative_list", "not_a_prospect", "prospect", "obligor", "dropped", "discarded", "reopen",
+                             cp_ref.lower(), name.lower()]
+    return [w for w in words if w in text]
+
+
 def main():
     seeded = {k: (active("CHANNEL_INTAKE_POLICY", k) or {}).get("payload") for k in ("ONLINE", "PARTNER")}
     seeded_fp = (active("FIELD_POLICY", "COUNTERPARTY_ONBOARDING") or {}).get("payload")
     print("== 0. shipped state ==")
-    check("CODE_VALUE/CHANNEL is seeded BRANCH (default) · ONLINE · PARTNER · API",
-          [v.get("code") for v in ((active("CODE_VALUE", "CHANNEL") or {}).get("payload") or {}).get("values", [])]
-          == ["BRANCH", "ONLINE", "PARTNER", "API"])
+    values = ((active("CODE_VALUE", "CHANNEL") or {}).get("payload") or {}).get("values") or []
+    check("CODE_VALUE/CHANNEL is seeded BRANCH · ONLINE · PARTNER · API, in that order",
+          [v.get("code") for v in values] == ["BRANCH", "ONLINE", "PARTNER", "API"], values)
+    # Review fix a-testhonesty-9: the seed's `default: true` is what CodeSelect reads (as the wire's isDefault) to
+    # pre-select a person's channel; without it a New-deal form opens with no channel and the deal is stored unstated.
+    check("…BRANCH is its first value and its ONLY default (the seed's `default: true`)",
+          bool(values) and values[0].get("code") == "BRANCH" and values[0].get("default") is True
+          and [v.get("code") for v in values if v.get("default") is True] == ["BRANCH"], values)
+    st, wire = call("GET", "/config/api/code-values/CHANNEL", actor=RM)
+    wvals = (wire or {}).get("values") or [] if isinstance(wire, dict) else []
+    check("…and the wire answer the New-deal form reads marks BRANCH, and only BRANCH, isDefault",
+          st == 200 and [v.get("code") for v in wvals if v.get("isDefault") is True] == ["BRANCH"]
+          and all(v.get("isDefault") in (True, None) for v in wvals), f"{st} {wire}")
     for k in ("ONLINE", "PARTNER", "API"):
         p = (active("CHANNEL_INTAKE_POLICY", k) or {}).get("payload") or {}
         check(f"CHANNEL_INTAKE_POLICY/{k} ships OFF with no principals (ILLUSTRATIVE)",
@@ -291,9 +395,11 @@ def main():
         tok_pa = client(PARTNER_ID)
         put_master("CHANNEL_INTAKE_POLICY", "ONLINE", policy([ONLINE_P], enabled=False))
         put_master("CHANNEL_INTAKE_POLICY", "PARTNER", policy([PARTNER_P]))
+        seed_actor(AI_AGENT, "Channel intake review agent (e2e)", ["AI_AGENT", "CREDIT_OFFICER"])
         time.sleep(1)
         run(tok_on, tok_pa)
     finally:
+        # Each restore step is attempted whatever failed before it; a refused step has already counted its FAIL (must).
         print("== 99. restore ==")
         for k, p in seeded.items():
             if p is not None:
@@ -301,16 +407,21 @@ def main():
                     put_master("CHANNEL_INTAKE_POLICY", k, p, "e2e: restore the shipped policy")
                 except SystemExit:
                     pass
-        if seeded_fp is not None:
+        fp_now = (active("FIELD_POLICY", "COUNTERPARTY_ONBOARDING") or {}).get("payload")
+        if seeded_fp is not None and fp_now != seeded_fp:
             try:
                 put_master("FIELD_POLICY", "COUNTERPARTY_ONBOARDING", seeded_fp, "e2e: restore")
                 time.sleep(TTL)   # the restored policy is in force before the next suite
             except SystemExit:
                 pass
+        retire_watch_entries()
         for cid in (ONLINE_ID, PARTNER_ID):
             revoke(cid)
         check("the shipped ONLINE / PARTNER policies are back",
               all((active("CHANNEL_INTAKE_POLICY", k) or {}).get("payload") == p for k, p in seeded.items()))
+        check("the shipped FIELD_POLICY COUNTERPARTY_ONBOARDING is back",
+              seeded_fp is not None
+              and (active("FIELD_POLICY", "COUNTERPARTY_ONBOARDING") or {}).get("payload") == seeded_fp, seeded_fp)
 
 
 def run(tok_on, tok_pa):
@@ -349,6 +460,24 @@ def run(tok_on, tok_pa):
     bad["payloadVersion"] = "helix.intake/2"
     st, b = deliver(bad, token=tok_on)
     check("a wrong payloadVersion is 400", st == 400, f"{st} {msg(b)}")
+    # Review fix a-testhonesty-4: the code-list and the application form's FIELD_POLICY, each refused before anything
+    # is written (the COUNTERPARTY_ONBOARDING policy is §7's).
+    mid = counts()
+    st, b = deliver(envelope("ONLINE", f"ON-{RUN}-FT", customer(f"Code List {RUN} Pvt Ltd"),
+                             facilityType="MAGIC_CARPET_LOAN"), token=tok_on)
+    check("a facilityType outside the FACILITY_TYPE list is 400 naming the field and the value, nothing written",
+          st == 400 and "facilityType" in msg(b) and "MAGIC_CARPET_LOAN" in msg(b) and "FACILITY_TYPE" in msg(b)
+          and counts() == mid, f"{st} {msg(b)}")
+    oa = (active("FIELD_POLICY", "ORIGINATION_APPLICATION") or {}).get("payload") or {}
+    rule = next((f for f in oa.get("fields") or [] if f.get("field") == "collateralValue"), {})
+    check("FIELD_POLICY ORIGINATION_APPLICATION holds the shipped collateralValue rule (required when collateralType)",
+          (rule.get("requiredWhen") or {}).get("field") == "collateralType"
+          and str(rule.get("requiredSeverity") or "ERROR").upper() == "ERROR", rule)
+    st, b = deliver(envelope("ONLINE", f"ON-{RUN}-FA", customer(f"Form Rule {RUN} Pvt Ltd"), collateralType="PROPERTY",
+                             collateralValue=None), token=tok_on)
+    check("FIELD_POLICY ORIGINATION_APPLICATION is enforced on the intake: 400 naming the field, nothing written",
+          st == 400 and msg(b).startswith("Field policy [ORIGINATION_APPLICATION]: ") and "is required" in msg(b)
+          and str(rule.get("label") or "collateralValue") in msg(b) and counts() == mid, f"{st} {msg(b)}")
     check("none of the refusals wrote an application, counterparty, intake or document", counts() == before,
           f"{before} -> {counts()}")
 
@@ -433,19 +562,42 @@ def run(tok_on, tok_pa):
     path = f"/origination/api/applications/{q(tapp)}/intake/documents/{tid}/type"
     fix = {"documentType": "FINANCIAL_STATEMENT", "reason": "e2e: the file is the audited financial statement"}
     tapp_before = app_of(tapp)
+
+    def correction_state():
+        """What a refused correction must leave as it was: the intake register's documents, the stored type, the trail."""
+        st_v, v = call("GET", f"/origination/api/applications/{q(tapp)}/intake", actor=REVIEWER)
+        st_d, ds = call("GET", f"/origination/api/applications/{q(tapp)}/documents", actor=RM)
+        return (st_v, json.dumps((v or {}).get("documents") if isinstance(v, dict) else v, sort_keys=True),
+                st_d, json.dumps(sorted((d.get("id"), d.get("classifiedType")) for d in ds) if isinstance(ds, list) else ds),
+                len(events("origination", "Application", tapp, "INTAKE_DOCUMENT_TYPE_CORRECTED")))
+
+    untouched = correction_state()
+    # Owner decision 2026-12-22, item 14: each gate of the correction, each refusing with nothing written.
+    st, b = call("POST", path, fix, actor=None)
+    check("a correction without X-Actor is 400", st == 400 and "X-Actor" in msg(b), f"{st} {msg(b)}")
     st, b = call("POST", path, {"documentType": "FINANCIAL_STATEMENT"}, actor=REVIEWER)
     check("a correction without a reason is 400", st == 400 and "reason" in msg(b).lower(), f"{st} {msg(b)}")
+    st, b = call("POST", path, {"documentType": "FINANCIAL_STATEMENT", "reason": "   "}, actor=REVIEWER)
+    check("a blank reason is 400", st == 400 and "reason" in msg(b).lower(), f"{st} {msg(b)}")
     st, b = call("POST", path, {"documentType": "NOT_A_TYPE", "reason": "x"}, actor=REVIEWER)
-    check("an unknown document type is 400", st == 400, f"{st} {msg(b)}")
+    check("an unknown document type is 400 naming it", st == 400 and "NOT_A_TYPE" in msg(b), f"{st} {msg(b)}")
     st, b = call("POST", path, fix, token=tok_on)
-    check("the channel token cannot correct a type (INTERNAL_ONLY, 403)", st == 403, f"{st} {msg(b)}")
+    check("the channel token cannot correct a type: refused AT THE GATEWAY (403 SCOPE_REFUSED, internal-only)",
+          internal_refused(st, b, "POST /origination/api/applications/*/intake/documents/*/type"), f"{st} {msg(b)}")
     st, b = call("POST", path, fix, actor="system.bot")
-    check("a non-person cannot correct a type (403)", st == 403, f"{st} {msg(b)}")
+    check("a SERVICE principal cannot correct a type (403)", st == 403, f"{st} {msg(b)}")
+    st, b = call("POST", path, fix, actor=AI_AGENT)
+    check("an AI_AGENT (holding the reviewer's role) cannot correct a type (403 naming the principal kind)",
+          st == 403 and "AI_AGENT" in msg(b), f"{st} {msg(b)}")
+    st, b = call("POST", path, fix, actor=OUTSIDER)
+    check("a person without channel-intake-review cannot correct a type (403)", st == 403, f"{st} {msg(b)}")
     st, b = call("POST", f"/origination/api/applications/{q(app_ref)}/intake/documents/{tid}/type", fix, actor=REVIEWER)
     check("a document of another application is 404", st == 404, f"{st} {msg(b)}")
     st, b = call("POST", path, {"documentType": first_type, "reason": "same"}, actor=REVIEWER)
     check("a correction to the type it already has is 409 DOCUMENT_TYPE_UNCHANGED",
           st == 409 and "DOCUMENT_TYPE_UNCHANGED" in msg(b), f"{st} {msg(b)}")
+    check("…and no refused correction wrote anything (register, stored type, trail)", correction_state() == untouched,
+          f"{untouched} -> {correction_state()}")
     st, b = call("POST", path, fix, actor=REVIEWER)
     check("a bank person holding channel-intake-review corrects it, with the reason",
           st == 200 and b.get("correctedType") == "FINANCIAL_STATEMENT" and b.get("correctedBy") == REVIEWER
@@ -454,6 +606,12 @@ def run(tok_on, tok_pa):
           b.get("declaredType") == "BANK_STATEMENT" and b.get("originalClassifiedType") == first_type, b)
     check("the documents verdict follows the corrected type (complete)",
           (b.get("documentsVerdict") or {}).get("complete") is True, b.get("documentsVerdict"))
+    st, tv2 = call("GET", f"/origination/api/applications/{q(tapp)}/intake", actor=REVIEWER)
+    st_d, tdocs = call("GET", f"/origination/api/applications/{q(tapp)}/documents", actor=RM)
+    check("…read again: the verdict is complete with nothing missing, and the stored document is FINANCIAL_STATEMENT",
+          st == 200 and tv2.get("complete") is True and tv2.get("missing") == [] and st_d == 200
+          and [d.get("classifiedType") for d in tdocs if d.get("id") == tid] == ["FINANCIAL_STATEMENT"],
+          f"{st} {tv2} | {st_d} {tdocs}")
     st, rc = call("GET", f"/origination/api/intake/ONLINE/{q(tref)}", token=tok_on)
     check("the channel's receipt now reads RECEIVED, and still shows the type the channel declared",
           st == 200 and rc.get("status") == "RECEIVED" and rc["documents"][0]["declaredType"] == "BANK_STATEMENT"
@@ -463,11 +621,10 @@ def run(tok_on, tok_pa):
           len(ev) == 1 and ev[0].get("actorType") == "HUMAN" and ev[0].get("actor") == REVIEWER
           and (ev[0].get("detail") or {}).get("to") == "FINANCIAL_STATEMENT"
           and (ev[0].get("detail") or {}).get("reason") == fix["reason"], ev)
+    # The correction writes the intake row and the document, never the application: byte-identical, updatedAt included.
     tapp_after = app_of(tapp)
-    for k in ("updatedAt",):
-        tapp_before.pop(k, None)
-        tapp_after.pop(k, None)
-    check("the application itself is unchanged by the correction", tapp_after == tapp_before,
+    check("the application itself is byte-identical after the correction", tapp_before is not None
+          and json.dumps(tapp_after, sort_keys=True) == json.dumps(tapp_before, sort_keys=True),
           f"{tapp_before} -> {tapp_after}")
 
     print("== 4. replay, changed payload, another channel ==")
@@ -496,10 +653,25 @@ def run(tok_on, tok_pa):
     st3, r3 = call("GET", f"/origination/api/intake/ONLINE/NOPE-{RUN}", token=tok_on)
     check("another channel's receipt is 404 with the same words as an unknown ref",
           st == 404 and st3 == 404 and msg(r2) == msg(r3), f"{st} {msg(r2)} | {st3} {msg(r3)}")
+    # Review fix a-testhonesty-7: refused AT THE GATEWAY as internal-only — the service's own person-only 403 would also
+    # answer a SERVICE principal, so a bare 403 could not tell a dropped INTERNAL_ONLY entry from a kept one.
     st, b = call("GET", "/origination/api/intake", token=tok_on)
-    check("the register is refused for the channel token (INTERNAL_ONLY, 403)", st == 403, f"{st} {msg(b)}")
+    check("the register is refused for the channel token at the gateway (403 SCOPE_REFUSED, internal-only)",
+          internal_refused(st, b, "GET /origination/api/intake"), f"{st} {msg(b)}")
     st, b = call("GET", f"/origination/api/applications/{q(app_ref)}/intake", token=tok_on)
-    check("the documents verdict is refused for the channel token (403)", st == 403, f"{st} {msg(b)}")
+    check("the documents verdict is refused for the channel token at the gateway (403 SCOPE_REFUSED, internal-only)",
+          internal_refused(st, b, "GET /origination/api/applications/*/intake"), f"{st} {msg(b)}")
+    st, b = call("GET", f"/origination/api/applications/{q(app_ref)}/channel-duplicates", token=tok_on)
+    check("channel-duplicates is refused for the channel token at the gateway (403 SCOPE_REFUSED, internal-only)",
+          internal_refused(st, b, "GET /origination/api/applications/*/channel-duplicates"), f"{st} {msg(b)}")
+    for i, scope in enumerate(CHANNEL_INTERNAL):
+        cid = f"e2e-chi-{RUN}-int{i}"
+        st, b = CC.register(cid, [scope], owner=CC.OWNER, checker=None)
+        st_p, pend = call("GET", "/config/api/masters/queue/pending", actor="config.checker")
+        queued = [r for r in (pend if isinstance(pend, list) else []) if r.get("recordKey") == cid]
+        check(f"an API_CLIENT granted '{scope}' is refused at registration (400 naming it), nothing queued",
+              st == 400 and f"could reach '{scope}'" in msg(b) and st_p == 200 and not queued,
+              f"{st} {msg(b)} | {st_p} {queued}")
     st, b = call("GET", "/origination/api/intake", actor="system.batch")
     check("the register is 403 for a SERVICE X-Actor", st == 403, f"{st} {msg(b)}")
     st, reg = call("GET", "/origination/api/intake", actor=REVIEWER)
@@ -565,6 +737,17 @@ def run(tok_on, tok_pa):
     rcp = cp_by_ref(app_of(r1["channelView"]["applicationRef"])["counterpartyRef"])
     must(*call("POST", f"/counterparty/api/initiation/intake/{rcp['id']}/adopt", {"reason": "e2e: first look"},
                actor=ADOPTER), "adopt before the drop")
+    # The customer checks are run (and signed off) BEFORE the drop, so the reopening's reset of them is observable: a
+    # reopened draft whose KYC was never verified would read NOT_STARTED whether or not the reopen reset anything.
+    must(*call("PUT", f"/counterparty/api/counterparties/{rcp['id']}/profile",
+               {"incorporationDate": "2012-04-01", "ownershipType": "PRIVATE", "customerRiskCategory": "MEDIUM"},
+               actor=ADOPTER), "the borrower profile before the CDD sign-off")
+    must(*call("POST", f"/counterparty/api/counterparties/{rcp['id']}/kyc/verify", actor="compliance.officer"),
+         "CDD sign-off before the drop")
+    pre = cp_by_ref(rcp["reference"])
+    check("before the drop: adopted, KYC VERIFIED by a second person",
+          pre.get("intakeAdoptedBy") == ADOPTER and pre.get("kycStatus") == "VERIFIED"
+          and pre.get("verifiedBy") == "compliance.officer", pre)
     must(*call("POST", f"/counterparty/api/initiation/prospects/{rcp['id']}/decision",
                {"proceed": False, "reason": "e2e: customer went quiet"}, actor=ADOPTER), "drop")
     check("the prospect is DROPPED", cp_by_ref(rcp["reference"])["lifecycleStatus"] == "DROPPED")
@@ -581,18 +764,23 @@ def run(tok_on, tok_pa):
           again["lifecycleStatus"] == "DRAFT" and not again.get("droppedReason") and not again.get("intakeAdoptedBy")
           and again.get("kycStatus") == "NOT_STARTED" and not again.get("verifiedBy"), again)
     ev = events("counterparty", "Counterparty", rcp["reference"], "INTAKE_PROSPECT_REOPENED")
-    check("INTAKE_PROSPECT_REOPENED is SYSTEM and keeps the prior status, reason and adopter",
+    check("INTAKE_PROSPECT_REOPENED is SYSTEM and keeps the prior status, reason, adopter, KYC state and verifier",
           len(ev) == 1 and ev[0].get("actorType") == "SYSTEM"
           and (ev[0].get("detail") or {}).get("priorLifecycleStatus") == "DROPPED"
           and (ev[0].get("detail") or {}).get("priorDroppedReason") == "e2e: customer went quiet"
-          and (ev[0].get("detail") or {}).get("priorAdoptedBy") == ADOPTER, ev)
+          and (ev[0].get("detail") or {}).get("priorAdoptedBy") == ADOPTER
+          and (ev[0].get("detail") or {}).get("priorKycStatus") == "VERIFIED"
+          and (ev[0].get("detail") or {}).get("priorVerifiedBy") == "compliance.officer", ev)
+    check("…and the reopened record keeps its identity (reference, record type PROSPECT, channel and customer ref)",
+          again.get("id") == rcp["id"] and again.get("recordType") == "PROSPECT"
+          and again.get("sourceChannel") == "ONLINE" and again.get("sourceExternalRef") == rv_ref, again)
     st, b = call("POST", f"/counterparty/api/initiation/prospects/{rcp['id']}/approve", actor=APPROVER)
     check("the reopened prospect needs adoption again before approval (403 naming adoption)",
           st == 403 and "adopt" in msg(b).lower(), f"{st} {msg(b)}")
     check("the channel's answer for a reopened customer has the keys of any other",
           sorted(r2["channelView"]) == sorted(r1["channelView"]) and "reopen" not in str(r2).lower(), r2)
     barred = f"Barred Weaves {RUN}"
-    put_master("NEGATIVE_LIST", f"e2e-chi-rv-{RUN}", {"type": "ENTITY", "value": barred, "reason": "e2e watch entry"})
+    watch_entry(f"e2e-chi-rv-{RUN}", barred)
     st, x1 = deliver(envelope("ONLINE", f"ON-{RUN}-R3", customer(barred + " Ltd", customerExternalRef=f"BAR-{RUN}")),
                      token=tok_on)
     x1 = must(st, x1, "a negative-list customer to drop")
@@ -605,7 +793,9 @@ def run(tok_on, tok_pa):
     check("a dropped customer on the negative list stays refused: 409 INTAKE_COUNTERPARTY_CLOSED, nothing created",
           st == 409 and "INTAKE_COUNTERPARTY_CLOSED" in msg(b) and counts() == before
           and cp_by_ref(xcp["reference"])["lifecycleStatus"] == "DROPPED", f"{st} {msg(b)} {before} {counts()}")
-    check("…in neutral words (no tipping-off)", not [w for w in TIPPING if w in msg(b).lower()], msg(b))
+    CLOSED_BODY[0] = b
+    check("…in neutral words: no list, reason, record type, counterparty ref or name",
+          not closure_words(b, xcp["reference"], barred), closure_words(b, xcp["reference"], barred))
     ev = events("counterparty", "Counterparty", xcp["reference"], "INTAKE_COUNTERPARTY_REFUSED")
     check("…and the real reason is on the bank's own trail only (INTAKE_COUNTERPARTY_REFUSED, NEGATIVE_LIST_HIT, SYSTEM)",
           len(ev) == 1 and ev[0].get("actorType") == "SYSTEM"
@@ -619,16 +809,24 @@ def run(tok_on, tok_pa):
             f.update({"label": "Sector", "required": True})
     put_master("FIELD_POLICY", "COUNTERPARTY_ONBOARDING", fp, "e2e: sector required")
     time.sleep(TTL)
+    # Review fix a-testhonesty-4: the refusal writes nothing (no prospect, guard record, application or document), and
+    # its whole body — not only its message — is the same matched or not.
+    before = counts()
     st1, b1 = deliver(envelope("ONLINE", f"ON-{RUN}-F1", customer(f"Fresh Name {RUN}", sector=None)), token=tok_on)
     st2, b2 = deliver(envelope("ONLINE", f"ON-{RUN}-F2", customer("x", pan=f"AAACK{RUN[-4:]}M", sector=None)),
                       token=tok_on)
-    check("a missing required field is 400, with the same body whether or not the customer matches",
-          st1 == 400 and st2 == 400 and "Sector is required" in msg(b1) and msg(b1) == msg(b2),
-          f"{st1} {msg(b1)} | {st2} {msg(b2)}")
+    check("a missing required field is 400, with the same body (all but its timestamp) whether or not the customer"
+          " matches",
+          st1 == 400 and st2 == 400 and "Sector is required" in msg(b1) and isinstance(b1, dict)
+          and no_ts(b1) == no_ts(b2), f"{st1} {b1} | {st2} {b2}")
+    check("…and neither refusal wrote an application, counterparty, intake or document", counts() == before,
+          f"{before} -> {counts()}")
+    check("…nor named the matched customer", obligor["reference"] not in json.dumps(b2)
+          and "known mills" not in json.dumps(b2).lower(), b2)
 
     print("== 8. tipping-off ==")
     neg_name = f"Sanctioned Fabrics {RUN}"
-    put_master("NEGATIVE_LIST", f"e2e-chi-{RUN}", {"type": "ENTITY", "value": neg_name, "reason": "e2e watch entry"})
+    watch_entry(f"e2e-chi-{RUN}", neg_name)
     st, n1 = deliver(envelope("ONLINE", f"ON-{RUN}-N", customer(neg_name + " Pvt Ltd")), token=tok_on)
     n1 = must(st, n1, "a negative-list customer is accepted")
     st, c1 = deliver(envelope("ONLINE", f"ON-{RUN}-C", customer(f"Clean Fabrics {RUN} Pvt Ltd")), token=tok_on)
@@ -733,7 +931,8 @@ def run(tok_on, tok_pa):
     check("adoption without a reason is 400", st == 400, f"{st} {msg(b)}")
     st, b = call("POST", f"/counterparty/api/initiation/intake/{cpid}/adopt", {"reason": "e2e: KYC pack reviewed"},
                  token=tok_on)
-    check("the channel token cannot reach adoption (INTERNAL_ONLY, 403)", st == 403, f"{st} {msg(b)}")
+    check("the channel token cannot reach adoption: refused at the gateway (403 SCOPE_REFUSED, internal-only)",
+          internal_refused(st, b, "* /counterparty/api/initiation/intake/**"), f"{st} {msg(b)}")
     st, b = call("POST", f"/counterparty/api/initiation/intake/{cpid}/adopt", {"reason": "e2e: KYC pack reviewed"},
                  actor=ADOPTER)
     check("a person holding originate adopts it", st == 200 and b.get("intakeAdoptedBy") == ADOPTER, f"{st} {msg(b)}")
@@ -788,6 +987,39 @@ def run(tok_on, tok_pa):
     check("…and exactly one of them is the duplicate (or a 409 the index stopped)",
           sum(1 for s, b in out if s == 200 and b.get("duplicate")) + sum(1 for s, _ in out if s == 409) == 1,
           [(s, (b or {}).get("duplicate") if isinstance(b, dict) else b) for s, b in out])
+
+    print("== 15. a dropped record that is no longer a prospect stays refused (owner decision 2026-12-22, item 15) ==")
+    # §3's customer is an OBLIGOR since §12 (adopted, CDD signed off, approved by a second person) and owned since §13.
+    # A drop of it is the only way the customer ref can name a closed record that is not a prospect: it is never
+    # reopened as a draft — the refusal is §6b's, in the same neutral body.
+    must(*call("POST", f"/counterparty/api/initiation/prospects/{cpid}/decision",
+               {"proceed": False, "reason": "e2e: relationship closed"}, actor=RM), "drop the obligor")
+    ob = cp_by_ref(cp["reference"])
+    check("the record is an OBLIGOR, DROPPED", ob.get("recordType") == "OBLIGOR" and ob.get("lifecycleStatus") == "DROPPED",
+          ob)
+    for k in ("updatedAt", "lastActivityAt"):
+        ob.pop(k, None)
+    before = counts()
+    st, b = deliver(envelope("ONLINE", f"ON-{RUN}-NP", customer(name, pan=f"AAACW{RUN[-4:]}K",
+                                                                customerExternalRef=f"CUST-{RUN}-1")), token=tok_on)
+    check("its customer ref is 409 INTAKE_COUNTERPARTY_CLOSED, nothing created",
+          st == 409 and "INTAKE_COUNTERPARTY_CLOSED" in msg(b) and counts() == before, f"{st} {msg(b)} {before} {counts()}")
+    check("…with exactly the body of the negative-list refusal (all but its timestamp): the channel cannot tell why",
+          CLOSED_BODY[0] is not None and no_ts(b) == no_ts(CLOSED_BODY[0]), f"{b} | {CLOSED_BODY[0]}")
+    check("…naming no list, reason, record type, counterparty ref or name",
+          not closure_words(b, cp["reference"], name), closure_words(b, cp["reference"], name))
+    after = cp_by_ref(cp["reference"])
+    for k in ("updatedAt", "lastActivityAt"):
+        after.pop(k, None)
+    check("…the record is byte-identical: still an OBLIGOR, DROPPED, its KYC, adopter and RM untouched", after == ob,
+          f"{ob} -> {after}")
+    ev = events("counterparty", "Counterparty", cp["reference"], "INTAKE_COUNTERPARTY_REFUSED")
+    check("…the real reason is on the bank's own trail only (INTAKE_COUNTERPARTY_REFUSED, NOT_A_PROSPECT, SYSTEM), and"
+          " nothing was reopened",
+          len(ev) == 1 and ev[0].get("actorType") == "SYSTEM"
+          and (ev[0].get("detail") or {}).get("reason") == "NOT_A_PROSPECT"
+          and (ev[0].get("detail") or {}).get("appliedNothing") is True
+          and not events("counterparty", "Counterparty", cp["reference"], "INTAKE_PROSPECT_REOPENED"), ev)
 
 
 if __name__ == "__main__":

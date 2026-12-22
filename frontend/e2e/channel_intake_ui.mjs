@@ -13,7 +13,7 @@
  *
  *  1. Deal Pipeline: a Channel column (ONLINE's label for the delivered deal, "Not stated" for a deal with none) and the
  *     channel:ONLINE filter narrowing the list to it; a channel filter that matches nothing says so (not "No deals on
- *     the pipeline yet"); the New-deal form offers a Channel select.
+ *     the pipeline yet"); the New-deal form offers a Channel select pre-selected on the list's default (BRANCH).
  *  2. Counterparty before adoption: "Promote to obligor" is blocked for everyone with the adopt-first reason, and the
  *     KYC card's SoD rule is ADOPTER ≠ SIGNER (the API client is never the maker).
  *  3. Channel Intake register: one page header; the channel as a SOURCE badge, the times through fmt.dateTime, the
@@ -284,7 +284,22 @@ try {
   await page.click('button:has-text("+ New deal")');
   await page.waitForSelector('[role="dialog"]', { timeout: 10000 });
   const dlg = await page.locator('[role="dialog"]').innerText();
-  check("the New-deal form offers a Channel select", /Channel/.test(dlg), dlg.slice(0, 300));
+  // Review fix a-testhonesty-9: the select itself, pre-selected on the CODE_VALUE list's default (BRANCH, labelled
+  // Branch) — the word "Channel" in the dialog would pass with no select at all, or with one that opens empty.
+  const channelSel = '[role="dialog"] select[aria-label="Channel"]';
+  const preselected = await until(page, (sel) => {
+    const s = document.querySelector(sel);
+    return !!s && s.value === "BRANCH";
+  }, channelSel, 15000);
+  const chosen = await page.evaluate((sel) => {
+    const s = document.querySelector(sel);
+    return s ? { value: s.value, label: s.selectedOptions?.[0]?.textContent ?? null,
+      options: [...s.options].map((o) => o.value) } : null;
+  }, channelSel);
+  check("the New-deal form offers a Channel select, pre-selected on the list's default: BRANCH, shown as Branch",
+    preselected && chosen?.value === "BRANCH" && chosen?.label === "Branch"
+      && ["ONLINE", "PARTNER", "API"].every((c) => chosen.options.includes(c)),
+    JSON.stringify(chosen) + " " + dlg.slice(0, 200));
   await page.keyboard.press("Escape");
   await until(page, () => !document.querySelector('[role="dialog"]'), undefined, 10000);
   check("no raw JSON on the pipeline", !RAW_JSON.test(await page.locator(".content").innerText()));
