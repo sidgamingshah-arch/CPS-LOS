@@ -137,8 +137,10 @@ public final class StatusOfRecord {
         for (Row r : rows) {
             if (r.supersedesDecisionId() == null) continue;
             for (Row x : rows) {
+                // BDB week 3: an AUTOMATED approval a person's override superseded is lifted the same way.
                 if (r.supersedesDecisionId().equals(x.id()) && "AUTOMATED".equalsIgnoreCase(x.decisionMode())
-                        && "DECLINE".equals(x.outcome())) {
+                        && ("DECLINE".equals(x.outcome()) || "APPROVE".equals(x.outcome())
+                        || "CONDITIONAL_APPROVE".equals(x.outcome()))) {
                     superseded.add(x.id());
                 }
             }
@@ -182,6 +184,17 @@ public final class StatusOfRecord {
         return new Derivation(Kind.DERIVED, "RETURNED", latest, "DECIDED", List.copyOf(rows), superseded);
     }
 
+    /** The number of distinct names in a comma-separated {@code authorisedBy} (case-insensitive). */
+    static int distinctPeople(String authorisedBy) {
+        if (authorisedBy == null) return 0;
+        java.util.Set<String> s = new java.util.HashSet<>();
+        for (String p : authorisedBy.split(",")) {
+            String t = p.strip().toLowerCase(java.util.Locale.ROOT);
+            if (!t.isEmpty()) s.add(t);
+        }
+        return s.size();
+    }
+
     private static void assertDecidedByAPerson(Row r, Function<String, PrincipalKind> kindOf) {
         String by = r.decidedBy();
         // BDB H.3: an AUTOMATED row is decided by a dual-signed policy, named "policy:<code>@<version>" — its
@@ -194,8 +207,15 @@ public final class StatusOfRecord {
             if (automatedRow && policyMarker && "DECLINE".equals(r.outcome())
                     && r.decidedByPolicy() != null && !r.decidedByPolicy().isBlank()
                     && r.authorisedBy() != null && !r.authorisedBy().isBlank()) return;
+            // BDB week 3: an AUTOMATED APPROVE / CONDITIONAL_APPROVE only with all three — the policy marker, the policy
+            // it names and authorisedBy naming TWO DISTINCT people (the pack's signers).
+            if (automatedRow && policyMarker
+                    && ("APPROVE".equals(r.outcome()) || "CONDITIONAL_APPROVE".equals(r.outcome()))
+                    && r.decidedByPolicy() != null && !r.decidedByPolicy().isBlank()
+                    && distinctPeople(r.authorisedBy()) >= 2) return;
             throw ApiException.conflict(("DECIDER_NOT_HUMAN: credit decision #%s (%s) is %s by '%s' — only an "
-                    + "AUTOMATED decline decided by a signed policy ('policy:<code>@<version>') is accepted without a "
+                    + "AUTOMATED decision decided by a signed policy ('policy:<code>@<version>', with the policy and"
+                    + " its signers stated; an approval needs two distinct signers) is accepted without a "
                     + "person, so the status is not moved").formatted(r.id(), r.label(),
                     automatedRow ? "AUTOMATED" : "not automated", by));
         }

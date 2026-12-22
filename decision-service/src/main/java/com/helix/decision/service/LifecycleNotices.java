@@ -180,7 +180,7 @@ public class LifecycleNotices {
     private static List<String> people(String... names) {
         List<String> out = new ArrayList<>();
         for (String n : names) {
-            if (n == null || n.isBlank() || "COMMITTEE".equalsIgnoreCase(n.strip())) continue;
+            if (n == null || n.isBlank() || "COMMITTEE".equalsIgnoreCase(n.strip()) || n.strip().startsWith("policy:")) continue;
             if (out.stream().noneMatch(x -> x.equalsIgnoreCase(n.strip()))) out.add(n.strip());
         }
         return out;

@@ -46,6 +46,7 @@ export const SCREEN_LOADERS: Readonly<Record<string, PageLoader>> = {
   risknotes: () => import("./pages/RiskNotes"),
   pricinglab: () => import("./pages/PricingLab"),
   raroccase: () => import("./pages/RarocCase"),
+  autodecisionquote: () => import("./pages/AutoDecisionQuote"),
   creditproposal: () => import("./pages/CreditProposal"),
   commentary: () => import("./pages/Commentary"),
   annexures: () => import("./pages/Annexures"),

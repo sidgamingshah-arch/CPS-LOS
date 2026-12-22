@@ -4577,7 +4577,7 @@ export const reportingM = {
 
 // ---- BDB H.4 / H.6: override, appeal and applicant-notice release of an AUTOMATED decline; the impact preview.
 export interface AutoGate { allowed: boolean; reason: string | null }
-export interface AutoGates { applicationReference: string; automatedDecisionId: number | null; override: AutoGate; appeal: AutoGate; release: AutoGate }
+export interface AutoGates { applicationReference: string; automatedDecisionId: number | null; automatedOutcome?: string | null; lastAutomatedDecisionId?: number | null; lastAutomatedOutcome?: string | null; override: AutoGate; appeal: AutoGate; release: AutoGate }
 export const autoDecisionReversal = {
   gates: (ref: string, actor: string) =>
     call<AutoGates>(`/decision/api/decisions/${ref}/auto/gates?actor=${encodeURIComponent(actor)}`, "GET", undefined, actor),
@@ -4621,6 +4621,26 @@ export const autoDecisionMonitor = {
     call<any>(`/decision/api/auto-decision/control/resume-requests/${id}/approve`, "POST", { comment }, actor),
   rejectResume: (id: number, reason: string, actor: string) =>
     call<any>(`/decision/api/auto-decision/control/resume-requests/${id}/reject`, "POST", { reason }, actor),
+};
+
+// ---- BDB H.7: the INDICATIVE automated-decision quote (decision-service; DETERMINISTIC · POLICY, never a decision) ----
+export interface AutoDecisionQuoteBody {
+  jurisdiction: string; currency: string; amount: number; segment: string; scheme: string;
+  facilityType?: string; sector?: string; tenorMonths?: number; collateralValue?: number; secured?: boolean;
+  collateralType?: string; ratios?: Record<string, number>; rating?: { grade?: string; pd?: number }; subjectRef?: string;
+}
+export const autoDecisionQuote = {
+  /** The pack in force for a jurisdiction, its schemes and the facts a person may enter. */
+  context: (jurisdiction: string) =>
+    call<any>(`/decision/api/auto-decision/quote/context?jurisdiction=${encodeURIComponent(jurisdiction)}`, "GET"),
+  /** Record an indicative quote (append-only; never a credit decision). */
+  quote: (body: AutoDecisionQuoteBody, actor: string) => call<any>("/decision/api/auto-decision/quote", "POST", body, actor),
+  /** The caller's own quotes, newest first. */
+  mine: (actor: string) => call<any[]>("/decision/api/auto-decision/quotes", "GET", undefined, actor),
+  /** Re-run one of the caller's quotes under its pinned pack and eligibility records (writes nothing). */
+  replay: (id: number, actor: string) => call<any>(`/decision/api/auto-decision/quotes/${id}/replay`, "GET", undefined, actor),
+  /** The standalone print page (escaped, nonce CSP first), for printing.openHtmlWindow. */
+  printHtml: (id: number, actor: string) => fetchText(`/decision/api/auto-decision/quotes/${id}/print`, actor),
 };
 
 // ---- Theme R: user access & activity, sign-in lockouts, API clients (config-service) ----

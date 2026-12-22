@@ -586,8 +586,13 @@ public class EvidenceService {
                 String mode = text(row, "decisionMode");
                 String kind = decidedByKind(row, by);
                 String kindOfEvidence = "DECLINE".equals(outcome) ? "CREDIT_DECISION_DECLINED" : act.name();
+                // BDB week 3: an AUTOMATED approval closes APPROVAL only through this narrow, re-fetched admission
+                // (closable): the row states its policy and its two distinct signers, who ride on the evidence as
+                // `maker`. The trail stays SYSTEM, attributed to policy:<code>@<v>.
+                String signers = automatedApprovalSigners(row, outcome);
+                if (signers != null) kindOfEvidence = AUTOMATED_APPROVAL_EVIDENCE;
                 return new ActEvidence(act, evidenceRef, new Ev(kindOfEvidence, evidenceRef,
-                        instant(row, "decidedAt"), by, kind, null), outcome, mode);
+                        instant(row, "decidedAt"), by, kind, signers), outcome, mode);
             }
             case CAD_COMPLETED, CAD_LIMIT_RELEASED -> {
                 long id = idOf(evidenceRef, "cad:");
@@ -625,11 +630,13 @@ public class EvidenceService {
                 for (JsonNode d : decisions.history(ref)) {
                     if (d.path("id").asLong(-2) == declined) row = d;
                 }
+                String reversedOutcome = row == null ? "" : row.path("outcome").asText("").toUpperCase(Locale.ROOT);
                 if (row == null || !"AUTOMATED".equalsIgnoreCase(text(row, "decisionMode"))
                         || !"DECIDED".equalsIgnoreCase(row.path("status").asText(""))
-                        || !"DECLINE".equalsIgnoreCase(row.path("outcome").asText(""))) {
+                        || !("DECLINE".equals(reversedOutcome) || "APPROVE".equals(reversedOutcome)
+                        || "CONDITIONAL_APPROVE".equals(reversedOutcome))) {
                     throw new EvidenceNotFound("reversal #" + id + " names decision #" + declined
-                            + ", which is not an AUTOMATED decline of " + ref);
+                            + ", which is not an AUTOMATED decline or approval of " + ref);
                 }
                 String status = rv.path("status").asText("");
                 if (act == Act.AUTO_DECISION_REVERSAL_FAILED && !"ROUTE_FAILED".equals(status)) {
@@ -637,8 +644,9 @@ public class EvidenceService {
                 }
                 String by = text(rv, "requestedBy");
                 // decisionMode carries the reversal's status: a ROUTE_FAILED reversal never reopens a lifecycle.
+                // BDB week 3: `maker` carries the reversed decision's outcome (DECLINE / APPROVE / CONDITIONAL_APPROVE).
                 return new ActEvidence(act, evidenceRef, new Ev(act.name(), evidenceRef, instant(rv, "createdAt"), by,
-                        kindName(by), null), "decision:" + declined, status);
+                        kindName(by), reversedOutcome), "decision:" + declined, status);
             }
             case APPLICATION_WITHDRAWN -> {
                 if (!("application:" + ref).equals(evidenceRef)) {
@@ -869,8 +877,10 @@ public class EvidenceService {
             if (best != null) {
                 String by = text(best, "decidedBy");
                 String kind = decidedByKind(best, by);
-                out.put(LifecycleRole.APPROVAL, new Ev(Act.CREDIT_DECISION_DECIDED.name(),
-                        "decision:" + best.path("id").asLong(), instant(best, "decidedAt"), by, kind, null));
+                String signers = automatedApprovalSigners(best, best.path("outcome").asText(""));
+                out.put(LifecycleRole.APPROVAL, new Ev(signers != null ? AUTOMATED_APPROVAL_EVIDENCE
+                        : Act.CREDIT_DECISION_DECIDED.name(), "decision:" + best.path("id").asLong(),
+                        instant(best, "decidedAt"), by, kind, signers));
             }
         }
         if (roles.contains(LifecycleRole.DOCUMENTATION) || roles.contains(LifecycleRole.LIMIT_SETUP_BOOKING)) {
@@ -1483,14 +1493,18 @@ public class EvidenceService {
         t.setKind("REOPENED");
         t.setActor(recordedBy);
         t.setActorType("SYSTEM");
+        boolean approvalReversed = "APPROVE".equals(ev.maker()) || "CONDITIONAL_APPROVE".equals(ev.maker());
         t.setNote("Reopened by " + ae.evidenceRef() + " (" + (ev.attributedTo() == null ? "not stated" : ev.attributedTo())
-                + "), reversing " + declinedBy + (wasDeclined ? "" : " (the decline had not reached the engine yet)"));
+                + "), reversing " + declinedBy + (approvalReversed ? " (an automated approval: APPROVAL and every later"
+                + " stage re-armed)" : wasDeclined ? "" : " (the decline had not reached the engine yet)"));
         transitions.save(t);
         Map<String, Object> d = evidenceDetail(wf.getCurrentStageKey(), ev, recordedBy);
         d.put("reverses", declinedBy);
         d.put("wasDeclined", wasDeclined);
+        d.put("reversedOutcome", ev.maker() == null ? "DECLINE" : ev.maker());
         audit.engine("WORKFLOW_REOPENED", "WorkflowInstance", wf.getApplicationReference(),
-                "Lifecycle reopened by " + ae.evidenceRef() + ", reversing the automated decline " + declinedBy, d);
+                "Lifecycle reopened by " + ae.evidenceRef() + ", reversing the automated "
+                        + (approvalReversed ? "approval " : "decline ") + declinedBy, d);
         out.effect = "REOPENED";
         return finish(out, wf, "EVIDENCED", wf.getCurrentStageKey());
     }
@@ -1509,6 +1523,11 @@ public class EvidenceService {
     private Applied reopenUndone(WorkflowInstance wf, List<WorkflowStageState> all, ActEvidence ae, String recordedBy,
                                  Applied out) {
         String declinedBy = ae.outcome();
+        // BDB week 3: a failed reversal of an automated APPROVAL never declines the lifecycle — the approval stands and
+        // APPROVAL waits re-armed for people (nothing is written here).
+        if ("APPROVE".equals(ae.ev().maker()) || "CONDITIONAL_APPROVE".equals(ae.ev().maker())) {
+            return finish(out, wf, "NOT_APPLICABLE", wf.getCurrentStageKey());
+        }
         if ("DECLINED".equals(wf.getStatus())) return finish(out, wf, "ALREADY_EVIDENCED", null);
         if (!"ACTIVE".equals(wf.getStatus()) || !reopenedBy(wf, ae.evidenceRef())) {
             return finish(out, wf, "NOT_APPLICABLE", wf.getCurrentStageKey());
@@ -1585,7 +1604,7 @@ public class EvidenceService {
      */
     static boolean closable(WorkflowStageState s, Ev ev) {
         boolean gated = s.isHumanGate() || "D".equalsIgnoreCase(s.getAutonomy());
-        if (gated && !"HUMAN".equals(ev.attributedToKind())) return false;
+        if (gated && !"HUMAN".equals(ev.attributedToKind()) && !automatedApprovalAdmitted(s, ev)) return false;
         boolean personAct = LifecycleRole.PRICING.name().equals(s.getLifecycleRole())
                 || LifecycleRole.CREDIT_PROPOSAL.name().equals(s.getLifecycleRole());
         if (personAct && (ev.attributedTo() == null || !"HUMAN".equals(ev.attributedToKind()))) return false;
@@ -1595,6 +1614,42 @@ public class EvidenceService {
             if (ev.maker() != null && ev.maker().equalsIgnoreCase(ev.attributedTo())) return false;
         }
         return true;
+    }
+
+    /** BDB week 3: the evidence kind of an admitted AUTOMATED approval (see {@link #automatedApprovalSigners}). */
+    static final String AUTOMATED_APPROVAL_EVIDENCE = "CREDIT_DECISION_DECIDED_BY_POLICY";
+
+    /**
+     * BDB week 3, lane b — the narrow admission: only the APPROVAL stage, only a DECIDED act re-fetched from decision
+     * whose row is an AUTOMATED APPROVE / CONDITIONAL_APPROVE stating its policy and two distinct signers. Every other
+     * humanGate / autonomy D stage is unchanged (a non-HUMAN act never closes it).
+     */
+    static boolean automatedApprovalAdmitted(WorkflowStageState s, Ev ev) {
+        return LifecycleRole.APPROVAL.name().equals(s.getLifecycleRole())
+                && AUTOMATED_APPROVAL_EVIDENCE.equals(ev.evidenceKind())
+                && "SYSTEM".equals(ev.attributedToKind())
+                && ev.attributedTo() != null && ev.attributedTo().startsWith("policy:")
+                && ev.maker() != null && !ev.maker().isBlank();
+    }
+
+    /**
+     * The two signers of an AUTOMATED approval row ("a, b"), or null when the row is not one: AUTOMATED, outcome APPROVE /
+     * CONDITIONAL_APPROVE, decidedBy {@code policy:<code>@<v>}, {@code decidedByPolicy} stated, and {@code authorisedBy}
+     * naming two distinct people.
+     */
+    static String automatedApprovalSigners(JsonNode row, String outcome) {
+        if (row == null || !"AUTOMATED".equalsIgnoreCase(text(row, "decisionMode"))) return null;
+        if (!"APPROVE".equals(outcome) && !"CONDITIONAL_APPROVE".equals(outcome)) return null;
+        String by = text(row, "decidedBy");
+        String policy = text(row, "decidedByPolicy");
+        String auth = text(row, "authorisedBy");
+        if (by == null || !by.startsWith("policy:") || policy == null || auth == null) return null;
+        List<String> people = new ArrayList<>();
+        for (String p : auth.split(",")) {
+            String t = p.strip();
+            if (!t.isEmpty() && people.stream().noneMatch(x -> x.equalsIgnoreCase(t))) people.add(t);
+        }
+        return people.size() >= 2 ? String.join(", ", people) : null;
     }
 
     /** 409 STAGE_BLOCKED (the orchestrator stamps WORKFLOW_EVIDENCE_REFUSED): a human hold is never overridden. */

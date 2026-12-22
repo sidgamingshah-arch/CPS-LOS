@@ -20,7 +20,7 @@ import java.util.Set;
  * (400) and sign-off (409) and by decision-service before it acts on a pack.
  *
  * <pre>{
- *   "mode": "OFF" | "SHADOW" | "DECLINE_ONLY",      // APPROVE_AND_DECLINE is refused (owner, week 1)
+ *   "mode": "OFF" | "SHADOW" | "DECLINE_ONLY" | "APPROVE_AND_DECLINE",   // BDB week 3: approvals switched on
  *   "qaSampleRate": 0.10,  "appealWindowDays": 15,
  *   "overrideWindowDays": 15,                          // H.4, optional (absent = 15): how long a person may override
  *   "illustrative": true,
@@ -31,7 +31,9 @@ import java.util.Set;
  *     "requiredEvidence": ["spreadConfirmed", "ratingConfirmed", "kycVerified", "screeningClear"],
  *     "declineWhen":  [{ "id": "PD", "label": "…", "fact": "rating.pd", "op": "GT", "value": 0.05,
  *                        "reasonCode": "DR_PD_ABOVE_APPETITE" }],
- *     "approveWhen":  [ …conditions… ]   // SHADOW reports a would-be approval; never acted on this week
+ *     "approveWhen":  [ …conditions… ],  // SHADOW reports it; APPROVE_AND_DECLINE acts on it
+ *     "approveCaps":  { "maxAmount": 2500000, "maxTenorMonths": 60, "maxPd": 0.02, "maxAuthority": "CREDIT_MANAGER" },
+ *     "standardConditions": [{ "code": "STD_INSURANCE", "title": "…", "description": "…", "mandatory": true }]
  *   }]
  * }</pre>
  *
@@ -59,23 +61,33 @@ public final class AutoDecisionPolicyValidator {
     public static final String CONTROL_TYPE = "AUTO_DECISION_CONTROL";
     public static final Set<String> CONTROL_SCOPES = Set.of("ALL", "PACK", "SCHEME");
 
-    /** The automated outcomes QA may sample (H.5). AUTO_APPROVE is accepted now so the field is ready for approvals. */
+    /** The automated outcomes QA may sample (H.5). AUTO_APPROVE covers APPROVE and CONDITIONAL_APPROVE (week 3). */
     public static final Set<String> QA_OUTCOMES = Set.of("AUTO_DECLINE", "AUTO_APPROVE");
     /** The sampled outcome set when a pack states none: the only automated outcome that exists this week. */
     public static final List<String> DEFAULT_QA_OUTCOMES = List.of("AUTO_DECLINE");
 
     /** The drift-threshold keys (H.5), each optional: ratios in [0, 1] and positive whole counts. */
     public static final Set<String> DRIFT_RATIO_KEYS = Set.of("expectedDeclineRate", "maxDeclineRateDeviation",
-            "maxReferRate", "maxQaFlagRate");
+            "maxReferRate", "maxQaFlagRate", "expectedApproveRate", "maxApproveRateDeviation");
     public static final Set<String> DRIFT_COUNT_KEYS = Set.of("windowDays", "minVolume", "minQaReviews");
 
-    public static final Set<String> MODES = Set.of("OFF", "SHADOW", "DECLINE_ONLY");
-    public static final String REFUSED_MODE = "APPROVE_AND_DECLINE";
+    public static final String APPROVE_MODE = "APPROVE_AND_DECLINE";
+    /** BDB week 3: APPROVE_AND_DECLINE joined the modes (REFUSED_MODE retired); its own rules apply only to it. */
+    public static final Set<String> MODES = Set.of("OFF", "SHADOW", "DECLINE_ONLY", APPROVE_MODE);
 
-    /** Evidence a scheme may require; spreadConfirmed is mandatory (no bureau-only decisions). */
+    /**
+     * Evidence a scheme may require; spreadConfirmed is mandatory (no bureau-only decisions). BDB week 3 added
+     * {@code pricingAccepted} (a named person accepted risk's price of record — the D-L2 act) and {@code noDeviations}
+     * (the route's deviation list is empty); an approving scheme must list EVERY item.
+     */
     public static final List<String> EVIDENCE = List.of(
             "spreadConfirmed", "ratingConfirmed", "kycVerified", "screeningClear", "pricingOfRecord",
-            "eligibilityPassed", "noOpenEws", "noNormBreach");
+            "eligibilityPassed", "noOpenEws", "noNormBreach", "pricingAccepted", "noDeviations");
+    /** The two evidence items decision-service gathers only when a scheme of the pack in force lists them. */
+    public static final List<String> APPROVAL_EVIDENCE = List.of("pricingAccepted", "noDeviations");
+    /** The keys of an approving scheme's {@code approveCaps}, every one required. */
+    public static final List<String> APPROVE_CAP_KEYS = List.of("maxAmount", "maxTenorMonths", "maxPd", "maxAuthority");
+    public static final int MAX_STANDARD_CONDITIONS = 20;
     public static final String MANDATORY_EVIDENCE = "spreadConfirmed";
 
     /** The closed input vocabulary. */
@@ -131,14 +143,13 @@ public final class AutoDecisionPolicyValidator {
     }
 
     /**
-     * BDB H.6: true when the payload's mode decides anything (above SHADOW: DECLINE_ONLY, or the refused
-     * APPROVE_AND_DECLINE). Such a version needs the model-risk signer's impact-preview acknowledgement before it can
+     * BDB H.6: true when the payload's mode decides anything (above SHADOW: DECLINE_ONLY or APPROVE_AND_DECLINE). Such a version needs the model-risk signer's impact-preview acknowledgement before it can
      * activate.
      */
     public static boolean decidesAnything(Map<String, Object> payload) {
         String mode = payload == null || payload.get("mode") == null ? ""
                 : String.valueOf(payload.get("mode")).trim().toUpperCase(Locale.ROOT);
-        return "DECLINE_ONLY".equals(mode) || REFUSED_MODE.equals(mode);
+        return "DECLINE_ONLY".equals(mode) || APPROVE_MODE.equals(mode);
     }
 
     public static boolean isAutoDecisionPolicy(String type) {
@@ -153,12 +164,10 @@ public final class AutoDecisionPolicyValidator {
             return out;
         }
         String mode = payload.get("mode") == null ? "" : String.valueOf(payload.get("mode")).trim().toUpperCase(Locale.ROOT);
-        if (REFUSED_MODE.equals(mode)) {
-            out.add("mode APPROVE_AND_DECLINE is refused: automated approvals are not enabled (owner decision); "
-                    + "use OFF, SHADOW or DECLINE_ONLY");
-        } else if (!MODES.contains(mode)) {
-            out.add("mode must be one of OFF, SHADOW, DECLINE_ONLY");
+        if (!MODES.contains(mode)) {
+            out.add("mode must be one of OFF, SHADOW, DECLINE_ONLY, APPROVE_AND_DECLINE");
         }
+        boolean approving = APPROVE_MODE.equals(mode);
         Object qa = payload.get("qaSampleRate");
         if (!(qa instanceof Number n) || n.doubleValue() < 0 || n.doubleValue() > 1) {
             out.add("qaSampleRate must be a ratio between 0 and 1");
@@ -175,6 +184,16 @@ public final class AutoDecisionPolicyValidator {
                     + DEFAULT_WINDOW_DAYS + ")");
         }
         qaOutcomeProblems(payload.get("qaSampleOutcomes"), "qaSampleOutcomes", out);
+        if (approving) {
+            // BDB week 3 (owner decision 4): every automated approval mode samples approvals for QA. No floor in code.
+            if (!qaOutcomes(payload).contains("AUTO_APPROVE")) {
+                out.add("qaSampleOutcomes must list AUTO_APPROVE in mode APPROVE_AND_DECLINE (automated approvals are"
+                        + " sampled for QA)");
+            }
+            if (!(payload.get("qaSampleRate") instanceof Number q) || !(q.doubleValue() > 0)) {
+                out.add("qaSampleRate must be above 0 in mode APPROVE_AND_DECLINE (automated approvals are sampled)");
+            }
+        }
         out.addAll(driftProblems(payload.get("driftThresholds"), "driftThresholds"));
         if (!(payload.get("schemes") instanceof List<?> schemes) || schemes.isEmpty()) {
             out.add("schemes must be a non-empty list");
@@ -182,6 +201,7 @@ public final class AutoDecisionPolicyValidator {
         }
         Set<String> codes = declineCodes == null ? null : upper(declineCodes);
         Set<String> seen = new HashSet<>();
+        int approvingSchemes = 0;
         for (int i = 0; i < schemes.size(); i++) {
             String path = "schemes[" + i + "]";
             if (!(schemes.get(i) instanceof Map<?, ?> s)) {
@@ -220,8 +240,123 @@ public final class AutoDecisionPolicyValidator {
             out.addAll(driftProblems(s.get("driftThresholds"), path + ".driftThresholds"));
             conditions(s.get("declineWhen"), path + ".declineWhen", true, codes, out);
             if (s.containsKey("approveWhen")) conditions(s.get("approveWhen"), path + ".approveWhen", false, codes, out);
+            // BDB week 3: approveCaps / standardConditions. Shape-checked whenever present (a SHADOW pack may carry
+            // them for the preview); REQUIRED only on an approving scheme of an APPROVE_AND_DECLINE pack.
+            boolean approvingScheme = approving && s.get("approveWhen") instanceof List<?> awl && !awl.isEmpty();
+            if (approvingScheme) {
+                approvingSchemes++;
+                for (String k : EVIDENCE) {
+                    if (!evidence.contains(k)) {
+                        out.add(path + ".requiredEvidence must include " + k + " (an approving scheme requires every"
+                                + " evidence item: " + String.join(", ", EVIDENCE) + ")");
+                    }
+                }
+            }
+            if (s.containsKey("approveCaps") || approvingScheme) {
+                capProblems(s.get("approveCaps"), path + ".approveCaps", ccy, s.get("maxAmount"), out);
+            }
+            if (s.containsKey("standardConditions")) {
+                standardConditionProblems(s.get("standardConditions"), path + ".standardConditions", out);
+            }
+        }
+        if (approving && approvingSchemes == 0) {
+            out.add("mode APPROVE_AND_DECLINE needs at least one approving scheme (a scheme with approveWhen); a pack"
+                    + " that only declines must use DECLINE_ONLY");
         }
         return out;
+    }
+
+    /**
+     * Problems of a scheme's {@code approveCaps}: every key of {@link #APPROVE_CAP_KEYS}; {@code maxAmount} positive and
+     * at most the scheme's own cap, in the scheme currency (never converted — a {@code currency} key, when stated, must
+     * be the scheme's); {@code maxTenorMonths} whole and at least 1; {@code maxPd} a ratio; {@code maxAuthority} an
+     * authority name (decision-service re-checks it against its authorities and refuses committee-class). Every
+     * advisory source is refused by name.
+     */
+    private static void capProblems(Object raw, String path, Object schemeCurrency, Object schemeMax, List<String> out) {
+        if (!(raw instanceof Map<?, ?> caps)) {
+            out.add(path + " is required on an approving scheme (an object with " + String.join(", ", APPROVE_CAP_KEYS)
+                    + ")");
+            return;
+        }
+        for (Map.Entry<?, ?> e : caps.entrySet()) {
+            String k = String.valueOf(e.getKey());
+            advisory(k).ifPresent(a -> out.add(path + "." + k + " is an advisory source (" + a + ") and can never decide"));
+            if (e.getValue() instanceof String sv) {
+                advisory(sv).ifPresent(a -> out.add(path + "." + k + " '" + sv + "' is an advisory source (" + a
+                        + ") and can never decide"));
+            }
+            if (!APPROVE_CAP_KEYS.contains(k) && !"currency".equals(k) && !"description".equals(k)) {
+                out.add(path + "." + k + " is not an approval cap (known: " + String.join(", ", APPROVE_CAP_KEYS) + ")");
+            }
+        }
+        for (String k : APPROVE_CAP_KEYS) {
+            if (!caps.containsKey(k) || caps.get(k) == null) out.add(path + "." + k + " is required");
+        }
+        Object c = caps.get("currency");
+        if (c != null && (schemeCurrency == null || !String.valueOf(c).trim().equalsIgnoreCase(String.valueOf(schemeCurrency).trim()))) {
+            out.add(path + ".currency '" + c + "' is not the scheme currency " + schemeCurrency
+                    + " (the approval cap is in the scheme currency and is never converted)");
+        }
+        Object ma = caps.get("maxAmount");
+        if (ma != null) {
+            if (!(ma instanceof Number m) || !Double.isFinite(m.doubleValue()) || m.doubleValue() <= 0) {
+                out.add(path + ".maxAmount must be a positive number in the scheme currency");
+            } else if (schemeMax instanceof Number sm && m.doubleValue() > sm.doubleValue()) {
+                out.add(path + ".maxAmount must be at most the scheme's maxAmount (" + plain(sm.doubleValue()) + ")");
+            }
+        }
+        Object mt = caps.get("maxTenorMonths");
+        if (mt != null && (!(mt instanceof Number t) || t.doubleValue() < 1 || t.doubleValue() != Math.rint(t.doubleValue()))) {
+            out.add(path + ".maxTenorMonths must be a whole number of months, at least 1");
+        }
+        Object mp = caps.get("maxPd");
+        if (mp != null && (!(mp instanceof Number pd) || !Double.isFinite(pd.doubleValue()) || pd.doubleValue() < 0
+                || pd.doubleValue() > 1)) {
+            out.add(path + ".maxPd must be a ratio between 0 and 1");
+        }
+        Object au = caps.get("maxAuthority");
+        if (au != null && (!(au instanceof String a) || !a.trim().matches("[A-Z][A-Z0-9_]{1,59}"))) {
+            out.add(path + ".maxAuthority must be an authority name (A-Z, 0-9, _)");
+        }
+    }
+
+    /** Problems of a scheme's optional {@code standardConditions}: at most 20 {@code {code, title, description?, mandatory?}}. */
+    private static void standardConditionProblems(Object raw, String path, List<String> out) {
+        if (!(raw instanceof List<?> list)) {
+            out.add(path + " must be a list");
+            return;
+        }
+        if (list.size() > MAX_STANDARD_CONDITIONS) out.add(path + " holds at most " + MAX_STANDARD_CONDITIONS + " entries");
+        Set<String> codes = new HashSet<>();
+        for (int i = 0; i < list.size(); i++) {
+            String p = path + "[" + i + "]";
+            if (!(list.get(i) instanceof Map<?, ?> c)) {
+                out.add(p + " must be an object");
+                continue;
+            }
+            for (Object k : c.keySet()) {
+                if (!Set.of("code", "title", "description", "mandatory").contains(String.valueOf(k))) {
+                    out.add(p + "." + k + " is not a standard-condition field (code, title, description, mandatory)");
+                }
+            }
+            String code = c.get("code") == null ? "" : String.valueOf(c.get("code")).trim();
+            if (!code.matches("[A-Z0-9_\\-]{2,60}")) out.add(p + ".code is required (A-Z, 0-9, _ or -)");
+            else if (!codes.add(code)) out.add(p + ".code '" + code + "' is repeated");
+            if (!(c.get("title") instanceof String t) || t.isBlank() || t.length() > 200) {
+                out.add(p + ".title is required (at most 200 characters)");
+            }
+            if (c.get("description") != null && (!(c.get("description") instanceof String d) || d.length() > 2000)) {
+                out.add(p + ".description must be text (at most 2000 characters)");
+            }
+            if (c.get("mandatory") != null && !(c.get("mandatory") instanceof Boolean)) {
+                out.add(p + ".mandatory must be true or false");
+            }
+        }
+    }
+
+    private static String plain(double d) {
+        return d == Math.rint(d) && Math.abs(d) < 1e15 ? String.valueOf((long) d) : String.valueOf(d);
     }
 
     private static void conditions(Object raw, String path, boolean decline, Set<String> codes, List<String> out) {
@@ -315,6 +450,9 @@ public final class AutoDecisionPolicyValidator {
         }
         if (m.containsKey("expectedDeclineRate") != m.containsKey("maxDeclineRateDeviation")) {
             out.add(path + ": expectedDeclineRate and maxDeclineRateDeviation are stated together or not at all");
+        }
+        if (m.containsKey("expectedApproveRate") != m.containsKey("maxApproveRateDeviation")) {
+            out.add(path + ": expectedApproveRate and maxApproveRateDeviation are stated together or not at all");
         }
         return out;
     }

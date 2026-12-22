@@ -70,6 +70,8 @@ export const WORKBENCHES: readonly Workbench[] = [
       T("deals"), T("opportunities"), T("cpt"), T("ipnotes"), T("scf"),
       // A pre-deal calculator: priced with no case (plan correction 4).
       T("raroccase", "Quick price"),
+      // An indicative automated-decision quote, with no case (BDB H.7).
+      T("autodecisionquote", "Quick decision"),
       T("workspace", "Deal file"), T("workflowtracker", "Workflow & SLA"),
     ],
   },

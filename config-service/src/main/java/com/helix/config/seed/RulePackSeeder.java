@@ -245,12 +245,23 @@ public class RulePackSeeder implements CommandLineRunner {
         scheme.put("approveWhen", List.of(
                 map("id", "PD_WITHIN", "label", "PD within 2%", "fact", "rating.pd", "op", "LTE", "value", 0.02),
                 map("id", "DSCR_WITHIN", "label", "DSCR at least 1.5x", "fact", "ratio.DSCR", "op", "GTE", "value", 1.5)));
+        // BDB week 3: the approval caps and standard conditions an APPROVE_AND_DECLINE version would apply. ILLUSTRATIVE
+        // (the mode stays OFF): the bank sets its own before any approving version is signed.
+        scheme.put("approveCaps", map("maxAmount", cap / 2, "maxTenorMonths", 60, "maxPd", 0.02,
+                "maxAuthority", "CREDIT_OFFICER", "description", "ILLUSTRATIVE approval caps"));
+        scheme.put("standardConditions", List.of(
+                map("code", "STD_INSURANCE", "title", "Insurance of the financed assets (ILLUSTRATIVE)",
+                        "description", "Comprehensive insurance assigned to the bank before the first drawdown",
+                        "mandatory", true),
+                map("code", "STD_FINANCIALS", "title", "Annual audited financials (ILLUSTRATIVE)",
+                        "description", "Audited financial statements within 180 days of each year end",
+                        "mandatory", true)));
         Map<String, Object> p = new java.util.LinkedHashMap<>();
         p.put("mode", "OFF");
         p.put("qaSampleRate", 0.10);
         // BDB H.5: the outcomes QA samples (only automated declines exist this week) and the drift thresholds the
         // monitoring sweep alerts on. ILLUSTRATIVE, like the rest of this pack: the bank sets its own.
-        p.put("qaSampleOutcomes", List.of("AUTO_DECLINE"));
+        p.put("qaSampleOutcomes", List.of("AUTO_DECLINE", "AUTO_APPROVE"));
         p.put("driftThresholds", map("windowDays", 30, "minVolume", 20, "expectedDeclineRate", 0.20,
                 "maxDeclineRateDeviation", 0.15, "maxQaFlagRate", 0.10, "minQaReviews", 5));
         p.put("appealWindowDays", 15);

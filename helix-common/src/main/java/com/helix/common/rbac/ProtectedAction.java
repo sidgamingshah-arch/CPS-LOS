@@ -353,6 +353,11 @@ public enum ProtectedAction {
      */
     AUTO_DECISION_QA_REVIEW("auto-decision-qa-review", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
     /**
+     * Ask the automated decision lane for an INDICATIVE quote on entered figures (BDB week 3 H.7, decision-service
+     * {@code POST /api/auto-decision/quote}): a HUMAN principal only. A quote is recorded and never a decision.
+     */
+    AUTO_DECISION_QUOTE("auto-decision-quote", Set.of("RM", "RM_HEAD", "CREDIT_OFFICER", "CREDIT_HEAD")),
+    /**
      * Lift a built-in sign-in lockout (Theme R, config-service {@code POST /api/auth/lockouts/{username}/unlock}):
      * an access administrator, a HUMAN principal, never the locked account's own person, with a reason. Resolved
      * in-process by config-service.
