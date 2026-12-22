@@ -449,9 +449,7 @@ def sections(tok_on, tok_pa, route_rec, suspended):
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except SystemExit:
-        pass
-    print(f"\n{PASS} passed, {FAIL} failed")
-    sys.exit(1 if FAIL else 0)
+    # Review fix a-testhonesty-1: any abort (this suite's must, CI's must on a policy / client step, the client
+    # registration's sys.exit, the harnesses' Abort / PolicyRefused) is a FAIL and a non-zero exit, and CI's checks and
+    # musts count in this suite's totals.
+    CI.finish(main, sys.modules[__name__], CI, H)

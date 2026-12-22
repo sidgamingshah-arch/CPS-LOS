@@ -94,6 +94,40 @@ def msg(b):
     return CC.msg(b)
 
 
+def _count(module, name):
+    v = getattr(module, name, 0)
+    return int(v[0] if isinstance(v, list) else (v or 0))
+
+
+def finish(main_fn, *modules):
+    """The one failure path of every channel suite (review fix a-testhonesty-1). Runs main_fn; an abort from ANY helper —
+    this module's must (SystemExit, counted here), e2e_client_credentials' must (sys.exit, counted nowhere), the knowledge
+    harness's Abort, the auto-decision harness's PolicyRefused, an unexpected exception — is a FAIL line, and the exit is
+    non-zero. Without it a refused setup step after a few PASS lines ended the suite with exit 0 and the regression
+    reported it green with every later section unrun. The PASS / FAIL totals are summed over `modules` (the suite itself
+    and every fixture module whose check / must it calls); with none given, this module alone."""
+    aborted = None
+    try:
+        main_fn()
+    except SystemExit as e:
+        aborted = f"SystemExit({e.code})"
+    except BaseException as e:  # noqa: BLE001 - H.Abort, PolicyRefused, a KeyError in a helper, a KeyboardInterrupt
+        import traceback
+        traceback.print_exc()
+        aborted = f"{type(e).__name__}: {str(e)[:300]}"
+    mods = []
+    for m in (modules or (sys.modules[__name__],)):
+        if m is not None and all(m is not x for x in mods):
+            mods.append(m)
+    passed = sum(_count(m, "PASS") for m in mods)
+    failed = sum(_count(m, "FAIL") for m in mods)
+    if aborted is not None:
+        failed += 1
+        print(f"  FAIL  the suite ran to completion  aborted: {aborted}")
+    print(f"\n{passed} passed, {failed} failed")
+    sys.exit(1 if failed else 0)
+
+
 def q(s):
     return urllib.parse.quote(str(s), safe="")
 
@@ -757,9 +791,4 @@ def run(tok_on, tok_pa):
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except SystemExit:
-        pass
-    print(f"\n{PASS} passed, {FAIL} failed")
-    sys.exit(1 if FAIL else 0)
+    finish(main)

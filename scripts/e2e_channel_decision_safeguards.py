@@ -360,10 +360,6 @@ def sections(tok, suspended):
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except SystemExit:
-        pass
-    passed, failed = PASS + ID.PASS + CI.PASS, FAIL + ID.FAIL + CI.FAIL
-    print(f"\n{passed} passed, {failed} failed")
-    sys.exit(1 if failed else 0)
+    # Review fix a-testhonesty-1: any abort (ID's / CI's must, the client registration's sys.exit, the harnesses' Abort)
+    # is a FAIL and a non-zero exit; the totals are this suite's plus its fixtures'.
+    CI.finish(main, sys.modules[__name__], ID, CI, H)

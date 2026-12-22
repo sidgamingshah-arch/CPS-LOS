@@ -500,9 +500,6 @@ def run(tok):
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except SystemExit:
-        pass
-    print(f"\n{PASS} passed, {FAIL} failed")
-    sys.exit(1 if FAIL else 0)
+    # Review fix a-testhonesty-1: an abort in a fixture (CI's must, the client registration's sys.exit) is a FAIL and a
+    # non-zero exit, and CI's own checks / musts count here.
+    CI.finish(main, sys.modules[__name__], CI)
