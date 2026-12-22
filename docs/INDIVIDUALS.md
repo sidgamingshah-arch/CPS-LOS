@@ -12,8 +12,8 @@ of record.
 | `individuals` | reference `IND-<8>`, full name, ID type, issuing country, national ID, nationality, date of birth, ID expiry | name, national ID, nationality, date of birth and ID expiry are AES-GCM encrypted (`EncryptedStringConverter`) and never appear in a query predicate, index, ordering or join |
 | | `national_id_masked` | the ID type's `keepLast` characters, the rest `*` (fewer than four hidden characters → fully masked) |
 | | `id_index` | a keyed HMAC-SHA256 of the normalised ID under a key DERIVED from `HELIX_FIELD_KEY` for this one purpose (`BlindIndex`, `EncryptedStringConverter.derivedKey`) — never a plain hash, never `Tokeniser` |
-| | `identity_fingerprint` | a keyed HMAC of ID type + country + ID + date of birth + name; every ID&V check pins the one taken at check time |
-| `individual_roles` | the person's role on a counterparty: `UBO` (names a PERSON node of the current UBO graph), `KEY_PERSON` (an active `PERSON_TYPE` designation other than `BENEFICIAL_OWNER`), `GUARANTOR` (optionally one application) | append-only: ending a role stamps who, when and why |
+| | `identity_fingerprint` | a keyed HMAC of ID type + country + ID + date of birth + name + nationality + ID expiry (every stored field a person fact is derived from); every ID&V check pins the one taken at check time |
+| `individual_roles` | the person's role on a counterparty: `UBO` (names a PERSON node of the current UBO graph), `KEY_PERSON` (an active `PERSON_TYPE` designation other than `BENEFICIAL_OWNER`), `GUARANTOR` (optionally one application) | append-only: ending a role stamps who, when and why (the reason encrypted) |
 | `individual_idv_checks` | append-only ID&V checks: method, status, the document (id, kind, sha256) or the hub's record id / call uid / evidence sha256 / masked subject / declared facts, the pinned fingerprint, the decision | facts are the registry's declared facts only |
 
 **One person per identity.** `KeyedLock("individual-identity", "<idType>|<issuingCountry>|<matchIndex>")` is the first
@@ -33,14 +33,25 @@ It leaves the service only as the eKYC request's identifier (the hub records it 
 | Read a person, the counterparty's people, the ID&V history | X-Actor required (400); a PERSON (403 otherwise). The date of birth is returned only to a holder of `individual-maintain` or `individual-idv-verify`; anyone else gets `dateOfBirthStated`. No list carries a date of birth. |
 | Verify / reject a check | HARD `individual-idv-verify` (COMPLIANCE, CREDIT_OPS); a person; never the check's recorder or requester (403); only the person's LATEST PENDING_REVIEW check, and only while the identity fingerprint is unchanged (409 `INDIVIDUAL_IDV_STALE`). VERIFIED is valid until `min(verifiedAt + validForDays, the captured ID expiry)`. |
 
-The derived ID&V state on every read: VERIFIED · PENDING · REJECTED · NO_MATCH · EXPIRED · STALE (the identity was
-corrected since) · NONE. A NOT_PERFORMED attempt never changes it.
+The derived ID&V state on every read: VERIFIED · PENDING · REJECTED · NO_MATCH · EXPIRED · STALE · NONE. STALE means
+what the check stands on moved since it was taken, and `stateReason` says which: the identity was corrected (any
+fingerprinted field — so correcting the ID expiry or the nationality behind a VERIFIED check, like the date of birth,
+needs a new check and a second person's verify), the person was anonymised, or the document a pending / verified
+manual check was taken on has since been QUARANTINED or REJECTED on integrity review. A NOT_PERFORMED attempt never
+changes it. A verify re-reads the document's integrity at the decision (409 `INDIVIDUAL_IDV_DOCUMENT_NOT_SERVED`; a
+reject stays open), and no check of an anonymised person is decided (409 `INDIVIDUAL_ANONYMISED`).
 
 ### Manual and online ID&V
 
 - **Manual.** The document must be in counterparty-service's DMS for subject `Individual` / this reference, and served
   (`notServedBecause` null: a QUARANTINED / REJECTED document, e.g. one carrying the EICAR test string, is 409 and
   nothing is recorded). The check is PENDING_REVIEW.
+- **The identity document itself.** An `Individual` document in counterparty-service's DMS is read — bytes, watermarked
+  or protected copy, metadata, verification — only by a named PERSON holding `individual-maintain` or
+  `individual-idv-verify` (`IndividualDocumentGuard`, a helix-common `DocumentReadGuard`): no X-Actor 400, a SERVICE /
+  AI principal or an API client 403, any other person 403. A listing leaves those documents out for anyone else. Every
+  other subject type's documents are unchanged; the integrity reads are not guarded (they carry the findings, not the
+  identity).
 - **Online.** The policy must map the person's ID type (409 `INDIVIDUAL_IDV_NO_ONLINE_CHECK`) and the person must hold
   an active role on the counterparty named (409). The hub is called in-process, OUTSIDE any transaction, with every
   hub rule standing (approved provider and host, quota, evidence before parsing, the domain's jurisdictions — BH_EKYC is
@@ -88,13 +99,29 @@ seeded (the law limits storing it).
 
 ## 5. Personal data (G3)
 
-`INDIVIDUALS` and `INDIVIDUAL_IDV_CHECKS` are declared in `CounterpartyPersonalData`. The export shows the masked ID,
-never the clear one; ANONYMISE writes `[ANONYMISED]` over the encrypted columns, `{}` over the facts and NULL over the
-match index and fingerprint (the person can never be matched again). A retention act is eligible only when no linked
-counterparty is live. Retention rules (KYC obligation) and the two purposes are seeded for fresh installs; the PII
-masking kinds `CPR`, `DATE_OF_BIRTH`, `NATIONALITY` are in the built-in policy. A data-subject request may name
-`INDIVIDUAL_REF`. Left outside the catalog: the person facts pinned in origination's `eligibility_assessments`, ID
-document images in the DMS, the BH_EKYC answers on the hub's records and call log.
+`INDIVIDUALS`, `INDIVIDUAL_IDV_CHECKS` and `INDIVIDUAL_ROLES` are declared in `CounterpartyPersonalData`. The export
+shows the masked ID, never the clear one; ANONYMISE writes `[ANONYMISED]` over the encrypted columns (the role's end
+reason and the check's decision reason included), `{}` over the facts and NULL over the match index and fingerprint
+(the person can never be matched again). A retention act is eligible only when no linked counterparty is live.
+Retention rules (KYC obligation) for the three categories and the two purposes are seeded for fresh installs; the PII
+masking kinds `CPR`, `DATE_OF_BIRTH`, `NATIONALITY` are in the built-in policy.
+
+- **The subject is the person.** A data-subject request names the person by `INDIVIDUAL_REF`. The access export
+  matches the three categories on `INDIVIDUAL_REF` only: a `COUNTERPARTY_REF` would hand one requester the identity
+  of every co-guarantor, UBO and key person ever linked to that counterparty.
+- **Erasure.** An ERASURE names a `COUNTERPARTY_REF`, an `INDIVIDUAL_REF`, or both; the hub assesses, plans, executes
+  and completes it over EVERY subject it names, so a person's rows are refused with their reason (a legal hold, the
+  KYC obligation and its end date, a counterparty they are linked to still live) or anonymised on a second person's
+  approval — and the request cannot be recorded FULFILLED while any of them is refused (409
+  `ERASURE_REFUSED_IN_PART`).
+- **Legal holds.** A SUBJECT `LEGAL_HOLD` on a counterparty also holds the rows of every person who is or was linked to
+  it (the category's `relatedRefsSql`): that relationship decides their retention. A hold on the person's own
+  reference holds them too.
+- **The trail.** The verify / reject reason and the role's end reason are kept on their rows (encrypted, read by a
+  person, anonymised with the rest); the audit event records only that a reason was given. A correction's reason has
+  no other home, so it stays on the trail (an owner question: an encrypted correction log in the catalog).
+- Left outside the catalog: the person facts pinned in origination's `eligibility_assessments`, ID document images in
+  the DMS (guarded, above), the BH_EKYC answers on the hub's records and call log.
 
 ## 6. What a bank must supply
 
@@ -103,7 +130,10 @@ document images in the DMS, the BH_EKYC answers on the hub's records and call lo
   DATA egress channel; the shipped `STUB_BH_EKYC` is unapproved and unconnected.
 - `BH` in the `CODE_VALUE/COUNTRY` list (fresh installs: one value in MasterSeeder's list; a running bank: a
   maker-checker COUNTRY version). Until then nationality and issuing country are checked by shape only.
-- On a running installation: add the two categories to its KYC_AML / CREDIT_APPRAISAL purposes, the two retention rules
-  and the three PII masking kinds by maker-checker (the seeds are absent-only).
+- On a running installation: add the three categories to its KYC_AML / CREDIT_APPRAISAL purposes and the three PII
+  masking kinds by maker-checker (the purpose and masking seeds are absent-only; the three retention rules are new keys,
+  delivered on restart).
+- A person whose ID&V was verified before the fingerprint took in nationality and ID expiry reads STALE once and is
+  verified again (the slice is new this release, so no bank holds such a check yet).
 
-Suites: `scripts/e2e_individuals.py`, `frontend/e2e/individuals_ui.mjs`.
+Suites: `scripts/e2e_individuals.py`, `scripts/e2e_individuals_privacy.py`, `frontend/e2e/individuals_ui.mjs`.
