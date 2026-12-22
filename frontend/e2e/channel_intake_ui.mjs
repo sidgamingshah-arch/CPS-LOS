@@ -399,7 +399,9 @@ try {
   v.h1 = await page.locator(".content .page-header h1").allInnerTexts().then((a) => a.map((t) => t.trim()));
   check("one page header titled Channel Intake", v.h1.length === 1 && v.h1[0] === "Channel Intake", JSON.stringify(v.h1));
   const head2 = await page.locator("[data-channel-intake] table thead").first().innerText();
-  check("the register has Negative check and Warnings columns", /Negative check/.test(head2) && /Warnings/.test(head2), head2);
+  // Review fix a-r4-7: case-insensitive, as the pipeline's /Channel/i — styles.css uppercases th text, so the header's
+  // innerText reads "NEGATIVE CHECK" / "WARNINGS" on a correct screen.
+  check("the register has Negative check and Warnings columns", /Negative check/i.test(head2) && /Warnings/i.test(head2), head2);
   let reg = await regRow(page, fx.externalRef);
   let txt = await reg.innerText();
   check("the delivered application is listed with its channel reference, awaiting adoption",
