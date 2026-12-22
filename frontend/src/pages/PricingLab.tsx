@@ -27,6 +27,7 @@ import {
 } from "../ui";
 import { FtpSentence } from "./engine-trace";
 import { PeerBenchmark } from "../PeerBenchmark";
+import { IslamicContractPanel } from "./IslamicContractPanel";
 
 interface PricingException {
   id: number;
@@ -195,6 +196,7 @@ function PricingBody({ dealRef, deal, focusExc }: { dealRef: string; deal: any; 
           <HurdleConfig deal={deal} />
         </Card>
       )}
+      {pricing?.detail?.islamic && <IslamicContractPanel block={pricing.detail.islamic} />}
       {pricing && <TwoApproaches pricing={pricing} dealRef={dealRef} deal={deal} sum={sum} />}
       <OptimiserCard dealRef={dealRef} pricing={pricing} ccy={ccy} />
       <Concessions dealRef={dealRef} focusExc={focusExc} exceptionsQ={exceptionsQ} />

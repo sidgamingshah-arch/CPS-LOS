@@ -1,0 +1,157 @@
+/**
+ * Theme T1 — the Sharia board's review of an Islamic deal, on the Deal Workspace.
+ *
+ * The verdict is decision-service's own (GET /decision/api/sharia/{ref}), the very one routing reads: the card renders
+ * it and never re-derives the rule. The buttons show why the signed-in person may not act BEFORE the click (the
+ * convener does not vote, one vote per scholar, a closed or stale round takes no vote, a board member holds
+ * SHARIA_BOARD); the server re-checks every rule, including that the RM of record never votes.
+ */
+import { sharia, type ShariaOpinion, type ShariaVerdict } from "../api";
+import { useApp } from "../app-context";
+import { sameActor } from "../authz";
+import {
+  Card, DataTable, ErrorState, GateButton, HumanBadge, KeyValue, LoadingState, Notice, RefusalNotice, StatusChip,
+  useAction, useAsync, type Col, type Tone,
+} from "../ui";
+
+const STATUS_LABEL: Record<string, string> = {
+  NOT_CONVENED: "Not convened",
+  IN_REVIEW: "In review",
+  APPROVED: "Approved by the board",
+  REJECTED: "Rejected by the board",
+  STALE: "Stale — the deal moved after the review",
+};
+
+const STATUS_TONE: Record<string, Tone> = {
+  NOT_CONVENED: "neutral", IN_REVIEW: "info", APPROVED: "ok", REJECTED: "bad", STALE: "warn",
+};
+
+const minRationale = (v: unknown) => (String(v ?? "").trim().length < 10 ? "Give the reasoning (at least 10 characters)" : null);
+
+/** Why the signed-in person may not convene the board now, or null. */
+export function conveneBlock(v: ShariaVerdict | null | undefined, actor: string): string | null {
+  if (!actor) return "Sign in as a named person first";
+  if (!v) return "Reading the review…";
+  if (v.refusal === "ISLAMIC_DEAL_MIXED") return v.reason || "The deal mixes Islamic and conventional facilities";
+  if (v.status !== "NOT_CONVENED") return "The board has already been convened on this deal (one round per deal)";
+  if (v.currentPricingId == null || !v.currentAcceptedBy) {
+    return "The price of record must be accepted by a named person before the board is convened";
+  }
+  return null;
+}
+
+/** Why the signed-in person may not vote now, or null. */
+export function voteBlock(v: ShariaVerdict | null | undefined, actor: string, roles: string[]): string | null {
+  if (!actor) return "Sign in as a named person first";
+  if (!v) return "Reading the review…";
+  if (v.status === "NOT_CONVENED") return "The board has not been convened";
+  if (v.status === "STALE") return "The review is stale: the price of record or the facilities moved after it";
+  if (v.status === "APPROVED" || v.status === "REJECTED") return "The round is closed";
+  if (v.status !== "IN_REVIEW") return "No Sharia review applies to this deal";
+  if (roles.length > 0 && !roles.includes("SHARIA_BOARD")) {
+    return `You (${actor}) do not hold SHARIA_BOARD — only a Sharia board member votes`;
+  }
+  if (sameActor(actor, v.convenedBy)) {
+    return `You (${actor}) convened this round — a different person must vote (SoD · CONVENER ≠ VOTER)`;
+  }
+  if ((v.opinions ?? []).some((o) => sameActor(o.voter, actor))) {
+    return `You (${actor}) already gave an opinion in this round`;
+  }
+  return null;
+}
+
+export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpinion }: {
+  verdict: ShariaVerdict; actor: string; roles: string[]; busy?: boolean;
+  onConvene: () => void; onOpinion: (outcome: "APPROVE" | "REJECT") => void;
+}) {
+  const v = verdict;
+  const opinions = v.opinions ?? [];
+  const cols: Col<ShariaOpinion>[] = [
+    { key: "voter", header: "Scholar", render: (r) => <span className="ref">{r.voter}</span> },
+    { key: "outcome", header: "Opinion", render: (r) => <StatusChip status={r.outcome === "APPROVE" ? "APPROVED" : "REJECTED"}
+      tone={r.outcome === "APPROVE" ? "ok" : "bad"} label={r.outcome === "APPROVE" ? "Approve" : "Reject"} /> },
+    { key: "rationale", header: "Rationale", render: (r) => r.rationale || <span className="muted">Not stated</span> },
+    { key: "conditions", header: "Conditions", render: (r) => ((r.conditions ?? []).length > 0 ? (r.conditions ?? []).join("; ")
+      : <span className="muted">None</span>) },
+    { key: "castAt", header: "Given", render: (r) => r.castAt || <span className="muted">Not stated</span> },
+  ];
+  const cb = conveneBlock(v, actor);
+  const vb = voteBlock(v, actor, roles);
+  return (
+    <div data-sharia-card={v.status}>
+      <div className="row">
+        <StatusChip status={v.status} label={STATUS_LABEL[v.status] ?? v.status} tone={STATUS_TONE[v.status] ?? "neutral"} />
+        {v.contract && <span className="muted">{v.contract}{v.nature ? ` (${v.nature.toLowerCase()})` : ""}</span>}
+      </div>
+      {v.reason && <Notice kind={v.status === "APPROVED" ? "info" : "warn"}>{v.reason}</Notice>}
+      {v.islamicWindowNote && <Notice kind="info">{v.islamicWindowNote}</Notice>}
+      <KeyValue keyPrefix="sharia" items={[
+        ["Quorum", v.quorum != null ? `${v.approvals ?? 0} of ${v.quorum} approvals` : "Not convened"],
+        ["Convened by", v.convenedBy ? <span className="ref">{v.convenedBy}</span> : "Not convened"],
+        ["Price of record reviewed", v.pricingId != null ? `#${v.pricingId}${v.pricingAcceptedBy ? ` (accepted by ${v.pricingAcceptedBy})` : ""}`
+          : "Not convened"],
+        ["Price of record now", v.currentPricingId != null ? `#${v.currentPricingId}${v.currentAcceptedBy ? ` (accepted by ${v.currentAcceptedBy})`
+          : " (not accepted)"}` : "Not stated"],
+      ]} />
+      <div className="row">
+        <GateButton allowed={!cb} reason={cb} busy={busy}
+          consequence="the board's round opens on the deal's SHARIA_REVIEW stage, pinned to the accepted price and the facilities as they stand; the convener does not vote"
+          onClick={onConvene}>Convene the Sharia board…</GateButton>
+        <GateButton allowed={!vb} reason={vb} busy={busy}
+          consequence="your opinion is recorded with your name; the deal routes only when the quorum approves and no scholar dissents"
+          onClick={() => onOpinion("APPROVE")}>Approve…</GateButton>
+        <GateButton allowed={!vb} reason={vb} busy={busy} kind="ghost"
+          consequence="one dissent rejects the review; the deal cannot route for its credit decision"
+          onClick={() => onOpinion("REJECT")}>Reject…</GateButton>
+      </div>
+      {opinions.length > 0 && <DataTable id="sharia-opinions" minimal rows={opinions} columns={cols}
+        rowKey={(r) => `${r.voter}-${r.castAt ?? ""}`} />}
+    </div>
+  );
+}
+
+export function ShariaBoardCard({ reference, onChange }: { reference: string; onChange?: () => void }) {
+  const { actor, roles } = useApp();
+  const q = useAsync<ShariaVerdict>(() => sharia.verdict(reference), [reference]);
+  const act = useAction();
+  if (q.loading && !q.data) return <LoadingState label="Reading the Sharia review" />;
+  if (q.error) return <ErrorState what="the Sharia review" error={q.error} onRetry={q.reload} />;
+  const v = q.data;
+  if (!v || v.status === "NOT_APPLICABLE") return null;
+  const reload = () => { q.reload(); onChange?.(); };
+  return (
+    <Card title="Sharia board review"
+      sub="An Islamic deal routes for its credit decision only after at least the quorum of Sharia scholars approves it, with no dissent, on the price of record they reviewed."
+      right={<HumanBadge label="HUMAN GATE" />}>
+      {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined}
+        rule="SHARIA_BOARD · NOT THE CONVENER · NOT THE RM OF RECORD" />}
+      <ShariaBoardView verdict={v} actor={actor} roles={roles} busy={act.busy}
+        onConvene={() => act.run((i) => sharia.convene(reference, String(i?.note ?? "").trim(), actor), {
+          confirm: {
+            title: "Convene the Sharia board", confirmLabel: "Convene",
+            fields: [{ name: "note", label: "Note to the board (optional)", kind: "textarea" }],
+          },
+          success: "The Sharia board is convened", onDone: reload,
+        })}
+        onOpinion={(outcome) => act.run((i) => sharia.opinion(reference, {
+          outcome, rationale: String(i?.rationale ?? "").trim(),
+          conditions: String(i?.conditions ?? "").split("\n").map((c) => c.trim()).filter(Boolean),
+        }, actor), {
+          confirm: outcome === "REJECT"
+            ? {
+              title: "Reject the deal's Sharia review", confirmLabel: "Reject", tone: "danger",
+              fields: [{ name: "rationale", label: "Why the structure is not permissible (at least 10 characters)", kind: "textarea",
+                required: true, validate: minRationale }],
+            }
+            : {
+              title: "Approve the deal's Sharia review", confirmLabel: "Approve",
+              fields: [
+                { name: "rationale", label: "Your reasoning (at least 10 characters)", kind: "textarea", required: true, validate: minRationale },
+                { name: "conditions", label: "Conditions (one per line)", kind: "textarea" },
+              ],
+            },
+          success: outcome === "REJECT" ? "Your dissent is recorded" : "Your approval is recorded", onDone: reload,
+        })} />
+    </Card>
+  );
+}

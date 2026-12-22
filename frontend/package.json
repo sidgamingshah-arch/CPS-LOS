@@ -24,7 +24,8 @@
     "e2e:stackfree:query": "node e2e/stackfree_query.mjs",
     "e2e:stackfree:dialogs": "node e2e/stackfree_dialogs.mjs",
     "e2e:stackfree:chunks": "node e2e/stackfree_chunks.mjs",
-    "e2e:stackfree:stepup": "node e2e/stackfree_step_up.mjs"
+    "e2e:stackfree:stepup": "node e2e/stackfree_step_up.mjs",
+    "e2e:stackfree:islamic": "node e2e/stackfree_islamic_finance.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "1.3.4",

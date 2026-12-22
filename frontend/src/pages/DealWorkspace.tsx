@@ -42,6 +42,7 @@ import { AutoDecisionLog, AutoDecisionProvenance, EligibilityCard } from "./Elig
 import { AutoDecisionReversalCard } from "./AutoDecisionGates";
 import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
 import { ExposureNormsTable, normsConsequence } from "./ExposureNorms";
+import { ShariaBoardCard } from "./ShariaBoardCard";
 import { currentGrade, currentGradeStat } from "./rating-grades";
 import { PerFacilityTable, capitalTraceItems, ratioPct } from "./engine-trace";
 import { ProposalCitations } from "./proposal-citations";
@@ -353,6 +354,10 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
 
       <section id="ws-pricing" className="ws-anchor">
         <PricingCard reference={reference} deal={a} capital={capital} pricing={pricing} onChange={reload} />
+      </section>
+
+      <section id="ws-sharia" className="ws-anchor">
+        <ShariaBoardCard reference={reference} onChange={reload} />
       </section>
 
       <section id="ws-eligibility" className="ws-anchor">
