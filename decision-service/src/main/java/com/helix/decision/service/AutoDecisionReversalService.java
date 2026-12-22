@@ -329,13 +329,21 @@ public class AutoDecisionReversalService {
                     + " so there is no held applicant notice to release");
         }
         CreditDecision a = auto;
-        // Review b-correctness-1: superseded by an override / appeal, OR followed by any later decision (a re-route of
-        // an automated approval goes to people naming nothing) — the gate's one rule, read under the route lock.
+        // Review b-correctness-1 / b-r2-2: superseded by an override / appeal, OR followed by a later binding decision
+        // (a re-route of an automated approval goes to people naming nothing) — the gate's one rule, read under the
+        // route lock. A later round still pending, or a send-back, leaves it the decision of record under review.
         CreditDecision later = noticeGate.laterDecision(reference, a.getId());
         if (later != null) {
             throw ApiException.conflict("DECISION_SUPERSEDED: the automated " + noun(a) + " #" + a.getId() + " of "
                     + reference + " " + AutomatedDeclineNoticeGate.laterClause(a.getId(), later) + "; its"
                     + " notice is not released to the applicant. Nothing was recorded");
+        }
+        CreditDecision round = noticeGate.peoplesRound(reference, a.getId());
+        if (round != null) {
+            throw ApiException.conflict("DECISION_UNDER_REVIEW: the automated " + noun(a) + " #" + a.getId() + " of "
+                    + reference + " " + AutomatedDeclineNoticeGate.roundClause(round) + "; it is still the decision of"
+                    + " record, but its notice is not released to the applicant while people hold the case — their"
+                    + " decision, once made, tells the applicant. Nothing was recorded");
         }
         List<AutoDecisionReversal> inFlight = tx.execute(s -> reversals.findByDecisionIdOrderByIdDesc(a.getId()));
         List<AutoDecisionReversal> abandoned = new ArrayList<>();
@@ -1297,6 +1305,11 @@ public class AutoDecisionReversalService {
         if (later != null) {
             throw ApiException.conflict("The automated " + noun(auto) + " #" + auto.getId() + " "
                     + AutomatedDeclineNoticeGate.laterClause(auto.getId(), later));
+        }
+        CreditDecision round = noticeGate.peoplesRound(reference, auto.getId());
+        if (round != null) {
+            throw ApiException.conflict("The automated " + noun(auto) + " #" + auto.getId() + " "
+                    + AutomatedDeclineNoticeGate.roundClause(round) + "; its notice waits for people's decision");
         }
         Long id = auto.getId();
         List<AutoDecisionReversal> inFlight = tx.execute(s -> reversals.findByDecisionIdOrderByIdDesc(id));

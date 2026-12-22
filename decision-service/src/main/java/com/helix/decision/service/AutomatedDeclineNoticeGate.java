@@ -24,8 +24,10 @@ import java.util.Map;
  *
  * <p>Review a-backend #4: whatever a release recorded earlier says, the legs stay HELD while people have taken the
  * decline over or are taking it over — a later decision supersedes it (an override's or an appeal's route), or an
- * override / appeal of it is OPEN or ROUTED. A release is checked against those when it is made, but a delivery that
- * was still retrying acts on it later, so they are checked again here, at every delivery attempt. A superseded decline's
+ * override / appeal of it is OPEN or ROUTED, or (BDB week 3, review b-r2-2) people hold the case in a round routed
+ * after it (pending, or sent back) while it is still the decision of record. A release is checked against those when
+ * it is made, but a delivery that was still retrying acts on it later, so they are checked again here, at every
+ * delivery attempt. A superseded decline's
  * applicant notice is never sent (its release is refused too); one whose reversal then failed (ROUTE_FAILED) is held
  * until a person releases it again.</p>
  */
@@ -117,7 +119,7 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
     private String verdict(String reference, Long decisionId, String mode, String outcome, String event,
                            String jurisdiction) {
         if (!holdsApplicantLeg(mode, outcome, null)) return null;
-        String review = underReview(reference, decisionId);
+        String review = underReview(reference, decisionId, outcome);
         if (review != null) return review;
         if (releases.findByDecisionId(decisionId).isPresent()) return null;
         NoticeMasterReader m = masters.getIfAvailable();
@@ -154,17 +156,29 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
 
     /**
      * Why the decline is in people's hands (local reads; null when it is not): superseded by a later decision of the
-     * application — or, BDB week 3, any later decision of it ({@link #laterDecision}) — or an override / appeal of it
-     * OPEN or ROUTED. {@code reference} is the notice's subject — the
+     * application — or, BDB week 3, taken off record by a later binding decision of it ({@link #laterDecision}) — or
+     * under people's review: a person's round routed after it is pending or sent the case back ({@link #peoplesRound}),
+     * or an override / appeal of it is OPEN or ROUTED. {@code reference} is the notice's subject — the
      * decision's application reference — which narrows the supersession read to the indexed column. Also read by the
      * Deal Workspace's release history ({@link AutoDecisionReversalService#releasesFor}), so the screen and the gate say
      * the same thing.
      */
     String underReview(String reference, Long decisionId) {
+        CreditDecision d = decisions.findById(decisionId).orElse(null);
+        return underReview(reference, decisionId, d == null ? null : d.getOutcome());
+    }
+
+    /** {@link #underReview(String, Long)} for a decision whose {@code outcome} is known (it words the noun). */
+    String underReview(String reference, Long decisionId, String outcome) {
         CreditDecision later = laterDecision(reference, decisionId);
         if (later != null) {
             return "automated decision #" + decisionId + " " + laterClause(decisionId, later)
                     + ", so its notice is not sent to the applicant";
+        }
+        CreditDecision round = peoplesRound(reference, decisionId);
+        if (round != null) {
+            return "automated " + noun(outcome) + " #" + decisionId + " " + roundClause(round) + "; it is still the"
+                    + " decision of record, but the applicant's notice waits until people decide the case";
         }
         List<AutoDecisionReversal> open = reversals.findByDecisionIdOrderByIdDesc(decisionId);
         for (AutoDecisionReversal r : open == null ? List.<AutoDecisionReversal>of() : open) {
@@ -177,21 +191,57 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
         return null;
     }
 
+    /** Review b-r2-1: the noun a person reads for an automated decision's outcome — "approval" or "decline". */
+    static String noun(String outcome) {
+        return "APPROVE".equals(outcome) || "CONDITIONAL_APPROVE".equals(outcome) ? "approval" : "decline";
+    }
+
     /**
-     * BDB week 3 (review b-correctness-1): the decision that took automated decision {@code decisionId} out of the
-     * record, or null while it is still the application's latest decision. A row naming it in
-     * {@code supersedesDecisionId} (an override's or an appeal's route) is found first; otherwise ANY later row of the
-     * application counts. A re-route of an automated APPROVAL goes to people through the ordinary route (a
-     * {@code STANDING_DECISION} REFER), which names nothing it supersedes, and what people route or decide after it is
-     * the case's decision from then on — never the automated one. (A declined deal is never re-routed except by a
-     * reversal, so for a decline this is the rule it always had.) One rule for the notice gate, the release and the
-     * release's readiness ({@link AutoDecisionReversalService}). Local reads only.
+     * BDB week 3 (review b-correctness-1, b-r2-2): the decision that took automated decision {@code decisionId} out of
+     * the record, or null while it is still the decision of record. Read the way origination derives the status of
+     * record ({@code StatusOfRecord}) and the lane reads a standing approval: a row naming it in
+     * {@code supersedesDecisionId} (an override's or an appeal's route) is found first; otherwise the first later
+     * DECIDED APPROVE / CONDITIONAL_APPROVE / DECLINE of the application — a binding decision people made after it (a
+     * re-route of an automated APPROVAL goes to people through the ordinary route, a {@code STANDING_DECISION} REFER,
+     * which names nothing it supersedes). A later PENDING_APPROVAL round or DECIDED REFER (a send-back) lifts nothing:
+     * the automated decision stays the decision of record and is under people's review instead
+     * ({@link #peoplesRound}). (A declined deal is never re-routed except by a reversal, so for a decline this is the
+     * rule it always had.) One rule for the notice gate, the release and the release's readiness
+     * ({@link AutoDecisionReversalService}). Local reads only.
      */
     CreditDecision laterDecision(String reference, Long decisionId) {
         CreditDecision later = decisions.findFirstByApplicationReferenceAndSupersedesDecisionIdOrderByIdAsc(reference,
                 decisionId).orElse(null);
         if (later != null) return later;
-        return decisions.findFirstByApplicationReferenceAndIdGreaterThanOrderByIdAsc(reference, decisionId).orElse(null);
+        for (CreditDecision d : laterRows(reference, decisionId)) {
+            if (binding(d)) return d;
+        }
+        return null;
+    }
+
+    /**
+     * Review b-r2-2: the newest row people wrote after automated decision {@code decisionId} when none of them took it
+     * off record ({@link #laterDecision} is null) — a round still PENDING_APPROVAL, or a send-back (DECIDED REFER). The
+     * automated decision is then still the decision of record, under people's review: its applicant notice waits for
+     * their decision, which, once binding, takes it off record and tells the applicant itself. Null when no row was
+     * written after it, or when one took it off record. Local reads only.
+     */
+    CreditDecision peoplesRound(String reference, Long decisionId) {
+        if (laterDecision(reference, decisionId) != null) return null;
+        List<CreditDecision> rows = laterRows(reference, decisionId);
+        return rows.isEmpty() ? null : rows.get(rows.size() - 1);
+    }
+
+    private List<CreditDecision> laterRows(String reference, Long decisionId) {
+        List<CreditDecision> rows = decisions.findByApplicationReferenceAndIdGreaterThanOrderByIdAsc(reference,
+                decisionId);
+        return rows == null ? List.of() : rows;
+    }
+
+    /** A DECIDED APPROVE / CONDITIONAL_APPROVE / DECLINE: binding, as {@code StatusOfRecord} reads a row. */
+    static boolean binding(CreditDecision d) {
+        return d != null && "DECIDED".equals(d.getStatus()) && ("APPROVE".equals(d.getOutcome())
+                || "CONDITIONAL_APPROVE".equals(d.getOutcome()) || "DECLINE".equals(d.getOutcome()));
     }
 
     /** How {@code later} ({@link #laterDecision}) took automated decision {@code decisionId} out of the record. */
@@ -199,8 +249,24 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
         if (decisionId.equals(later.getSupersedesDecisionId())) {
             return "was superseded by decision #" + later.getId() + " (an override or an appeal)";
         }
-        return "is no longer the decision of record: people routed the case again after it (decision #" + later.getId()
-                + ", " + later.getStatus() + (later.getOutcome() == null ? "" : " " + later.getOutcome()) + ")";
+        return "is no longer the decision of record: " + (AutoDecisionService.MODE_AUTOMATED.equals(later.getDecisionMode())
+                ? "the automated lane" : "people") + " decided the case after it (decision #" + later.getId() + ", "
+                + later.getStatus() + (later.getOutcome() == null ? "" : " " + later.getOutcome()) + ")";
+    }
+
+    /** How people hold the case in {@code round} ({@link #peoplesRound}) — "is under review: …". */
+    static String roundClause(CreditDecision round) {
+        if ("PENDING_APPROVAL".equals(round.getStatus())) {
+            return "is under review: people routed the case again after it, and decision #" + round.getId()
+                    + " is PENDING_APPROVAL" + (round.getRequiredAuthority() == null ? ""
+                    : " with " + round.getRequiredAuthority());
+        }
+        if ("DECIDED".equals(round.getStatus()) && "REFER".equals(round.getOutcome())) {
+            return "is under review: people sent the case back after it (decision #" + round.getId()
+                    + ", DECIDED REFER) and have not decided it since";
+        }
+        return "is under review: people routed the case again after it (decision #" + round.getId() + ", "
+                + round.getStatus() + (round.getOutcome() == null ? "" : " " + round.getOutcome()) + ")";
     }
 
     static Long decisionId(String dedupeKey) {

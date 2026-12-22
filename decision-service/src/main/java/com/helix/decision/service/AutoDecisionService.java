@@ -1133,7 +1133,10 @@ public class AutoDecisionService {
 
     /**
      * The automated approval this same pack version already made on these same facts (its evaluation row's key), when
-     * it is still the binding decision of record; null otherwise.
+     * it is still the binding decision of record and no row was written after it; null otherwise. Review b-r2-2: once
+     * people have routed the case again after it (a round, or a send-back, which leave it the decision of record under
+     * their review), a route is no longer a retry of the one that made it: it goes to people (STANDING_DECISION), so
+     * the case people hold is decided by a person.
      */
     private CreditDecision sameApproval(String reference, Map<String, Object> pack, String key) {
         String code = String.valueOf(pack.get("code"));
@@ -1142,6 +1145,8 @@ public class AutoDecisionService {
             AutoDecision prior = autoDecisions.findFirstByApplicationReferenceAndPackCodeAndPackVersionAndFingerprint(
                     reference, code, version, key).orElse(null);
             if (prior == null || prior.getDecisionId() == null) return null;
+            if (!decisions.findByApplicationReferenceAndIdGreaterThanOrderByIdAsc(reference, prior.getDecisionId())
+                    .isEmpty()) return null;
             CreditDecision standing = standingApproval(reference);
             return standing != null && standing.getId().equals(prior.getDecisionId()) ? standing : null;
         });
