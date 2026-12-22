@@ -62,6 +62,9 @@ def draft(payload, actor=AUTHOR, code=CODE):
 def activate(payload, label):
     d = must(*draft(payload), f"draft {label}")
     must(*call("POST", f"/config/api/rulepacks/{d['id']}/signoff?control=policy", actor=POLICY_SIGNER), f"policy sign {label}")
+    if payload.get("mode") not in ("OFF", "SHADOW"):
+        # H.6: a version that decides cases needs the model-risk signer's impact-preview acknowledgement.
+        must(*call("POST", f"/config/api/rulepacks/{d['id']}/preview-ack", actor=MRM_SIGNER), f"preview-ack {label}")
     p = must(*call("POST", f"/config/api/rulepacks/{d['id']}/signoff?control=model-risk", actor=MRM_SIGNER), f"mrm sign {label}")
     return p
 

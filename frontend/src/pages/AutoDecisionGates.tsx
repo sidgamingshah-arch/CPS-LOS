@@ -1,0 +1,185 @@
+/**
+ * BDB H.4 / H.6 — the people's acts on an AUTOMATED decline, and the impact preview before a policy activates.
+ *
+ * Override, appeal and the applicant-notice release are decided by decision-service: who may act, the window, the
+ * authority the deal would route to (DoA evaluated at the moment of the act) and the segregation of duties (never the
+ * RM of record for an override, never a signer of the policy). This card asks the server's own readiness
+ * (`GET /auto/gates`) and shows its reason beside each GateButton; the server stays authoritative.
+ *
+ * The preview is DETERMINISTIC · POLICY: the candidate pack re-evaluated over the decision memory. It writes nothing
+ * and involves no model, so it never carries an AI badge.
+ */
+import { autoDecisionReversal, pdCalibration, type AutoGates } from "../api";
+import { useApp } from "../app-context";
+import {
+  Card, DataTable, DeterministicBadge, ErrorState, GateButton, HumanBadge, KeyValue, LoadingState, Modal, Notice,
+  RefusalNotice, StatusChip, useAction, useAsync, type Col,
+} from "../ui";
+
+const OVERRIDE_OUTCOMES = [
+  { code: "APPROVE", label: "Approve" },
+  { code: "CONDITIONAL_APPROVE", label: "Approve with conditions" },
+  { code: "DECLINE", label: "Decline (a person's decline replaces the automated one)" },
+];
+
+const minReason = (v: unknown) => (String(v ?? "").trim().length < 10 ? "At least 10 characters" : null);
+
+/** Deal Workspace: override / appeal / release on an automated decline, plus the append-only reversal history. */
+export function AutoDecisionReversalCard({ reference, onChange }: { reference: string; onChange?: () => void }) {
+  const { actor } = useApp();
+  const gates = useAsync<AutoGates>(() => autoDecisionReversal.gates(reference, actor), [reference, actor]);
+  const hist = useAsync<{ reversals: any[]; noticeReleases: any[] }>(() => autoDecisionReversal.reversals(reference), [reference]);
+  const act = useAction();
+  const g = gates.data;
+  const rows = hist.data?.reversals ?? [];
+  const releases = hist.data?.noticeReleases ?? [];
+  if (gates.loading && !g) return null;
+  if (g && g.automatedDecisionId == null && rows.length === 0 && releases.length === 0) return null;
+  const reload = () => { gates.reload(); hist.reload(); onChange?.(); };
+
+  const block = (x?: { allowed: boolean; reason: string | null }) =>
+    !actor ? "Sign in as a named person first" : !x ? "Checking who may act…" : x.allowed ? null : (x.reason || "Not allowed");
+
+  const cols: Col<any>[] = [
+    { key: "id", header: "#", render: (r) => `#${r.id}` },
+    { key: "kind", header: "Act", render: (r) => <StatusChip status={r.kind} /> },
+    { key: "status", header: "Status", render: (r) => <StatusChip status={r.status} /> },
+    { key: "requestedBy", header: "By", render: (r) => <span className="ref">{r.requestedBy}</span> },
+    { key: "requestedOutcome", header: "Outcome asked", render: (r) => r.requestedOutcome || <span className="muted">Routed to people</span> },
+    { key: "requiredAuthority", header: "Authority at the time", render: (r) => r.requiredAuthority || <span className="muted">Not stated</span> },
+    { key: "windowEndsAt", header: "Window ends" },
+    { key: "routedDecisionId", header: "Decision", render: (r) => (r.routedDecisionId ? `#${r.routedDecisionId}` : <span className="muted">—</span>) },
+  ];
+
+  return (
+    <Card title="Automated decline · people's review"
+      sub="An automated decline stays on record. A person with the authority the deal would route to may override it; the deal's RM may appeal it; the applicant's notice is held until a named person releases it."
+      right={<HumanBadge label="HUMAN GATE" />}>
+      {gates.error && <Notice kind="warn">Who may act cannot be read: {gates.error}</Notice>}
+      {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined}
+        rule="AUTHORITY ≥ ROUTED TIER · NOT THE RM · NOT A POLICY SIGNER" />}
+      {g && (
+        <div className="row">
+          <GateButton allowed={!block(g.override)} reason={block(g.override)} busy={act.busy}
+            consequence="a new decision row that supersedes the automated one (both are kept); the deal is routed per DoA at this moment"
+            onClick={() => act.run((i) => autoDecisionReversal.override(reference, {
+              outcome: String(i?.outcome ?? ""), reason: String(i?.reason ?? "").trim(),
+              reasonCode: String(i?.reasonCode ?? "").trim() || null,
+            }, actor), {
+              confirm: {
+                title: "Override the automated decline", confirmLabel: "Override",
+                fields: [
+                  { name: "outcome", label: "Your decision", kind: "select", required: true, options: OVERRIDE_OUTCOMES },
+                  { name: "reason", label: "Why the automated outcome is overridden (at least 10 characters)", kind: "textarea", required: true, validate: minReason },
+                  { name: "reasonCode", label: "Decline reason code (a decline only)", hint: "A DECLINE_REASON code; leave empty for an approval" },
+                ],
+              },
+              success: "Override recorded and routed", onDone: reload,
+            })}>Override…</GateButton>
+          <GateButton allowed={!block(g.appeal)} reason={block(g.appeal)} busy={act.busy} kind="ghost"
+            consequence="the deal is referred to people per DoA (REFERRED_ON_APPEAL); the automated decision stays on record"
+            onClick={() => act.run((i) => autoDecisionReversal.appeal(reference, String(i?.reason ?? "").trim(), actor), {
+              confirm: {
+                title: "Appeal the automated decline", confirmLabel: "Appeal",
+                fields: [{ name: "reason", label: "Grounds for the appeal (at least 10 characters)", kind: "textarea", required: true, validate: minReason }],
+              },
+              success: "Appeal recorded and referred to people", onDone: reload,
+            })}>Appeal…</GateButton>
+          <GateButton allowed={!block(g.release)} reason={block(g.release)} busy={act.busy} kind="ghost"
+            consequence="the held applicant notice is sent with the governed customer text of the decline reason"
+            onClick={() => act.run((i) => autoDecisionReversal.releaseNotice(reference, String(i?.reason ?? "").trim(), actor), {
+              confirm: {
+                title: "Release the applicant's decline notice", confirmLabel: "Release",
+                fields: [{ name: "reason", label: "Why the notice can go to the applicant (at least 10 characters)", kind: "textarea", required: true, validate: minReason }],
+              },
+              success: "Applicant notice released", onDone: reload,
+            })}>Release applicant notice…</GateButton>
+        </div>
+      )}
+      {hist.error ? <Notice kind="warn">The review history cannot be read: {hist.error}</Notice>
+        : rows.length > 0 && <DataTable id="auto-decision-reversals" minimal rows={rows} columns={cols} rowKey={(r) => String(r.id)} />}
+      {releases.length > 0 && (
+        <KeyValue items={releases.map((r: any) => [`Notice release #${r.id}`,
+          <span key={r.id}>{r.outcome || "RECORDED"} · by <span className="ref">{r.releasedBy}</span> · {r.releasedAt}</span>])} />
+      )}
+    </Card>
+  );
+}
+
+type CaseRow = Record<string, any>;
+
+/** The candidate's agreement with what people decided, and the would-be declines of approved deals. */
+export function AutoDecisionPreviewPanel({ packCode, version }: { packCode: string; version: number }) {
+  const { actor } = useApp();
+  const q = useAsync<any>(() => autoDecisionReversal.preview(packCode, version, actor), [packCode, version, actor]);
+  if (q.loading && !q.data) return <LoadingState label="Re-evaluating the decision memory" />;
+  if (q.error) return <ErrorState what="the automated-decision impact preview" error={q.error} onRetry={q.reload} />;
+  const p = q.data;
+  const people = ["APPROVE", "CONDITIONAL_APPROVE", "DECLINE"];
+  const matrixRows = ["AUTO_DECLINE", "AUTO_APPROVE", "REFER"].map((k) => ({ k, ...(p.matrix?.[k] ?? {}) }));
+  const matrixCols: Col<CaseRow>[] = [
+    { key: "k", header: "Candidate would", render: (r) => <StatusChip status={r.k} /> },
+    ...people.map((pe) => ({ key: pe, header: `People: ${pe}`, align: "right" as const, render: (r: CaseRow) => String(r[pe] ?? 0) })),
+  ];
+  const perf = (lp: any) => (!lp || lp.status !== "STATED" ? <span className="muted">Not stated{lp?.reason ? ` — ${lp.reason}` : ""}</span>
+    : <span>DPD {lp.daysPastDue ?? "Not stated"} · stage {lp.stage ?? "Not stated"}{lp.delinquent ? " · delinquent" : ""}</span>);
+  const declineCols: Col<CaseRow>[] = [
+    { key: "applicationReference", header: "Deal", render: (r) => <span className="ref">{r.applicationReference}</span> },
+    { key: "peopleOutcome", header: "People decided", render: (r) => <StatusChip status={r.peopleOutcome} /> },
+    { key: "reasonCodes", header: "Would decline for", render: (r) => (r.reasonCodes ?? []).join(", ") || "—" },
+    { key: "inputsBasis", header: "Inputs from" },
+    { key: "laterPerformance", header: "Later performance", render: (r) => perf(r.laterPerformance) },
+  ];
+  const ag = p.agreement ?? {};
+  return (
+    <div className="stack">
+      <span><DeterministicBadge label="DETERMINISTIC · POLICY" /></span>
+      <KeyValue items={[
+        ["Mode", <span key="m">{p.mode} — {p.modeNote}</span>],
+        ["Cases re-evaluated", `${p.casesConsidered}${p.truncated ? ` (${p.truncatedNote})` : ""}`],
+        ["Agreement with people", ag.agreementRate == null ? <span className="muted">{ag.agreementRateBasis}</span>
+          : `${(ag.agreementRate * 100).toFixed(1)}% — ${ag.agreementRateBasis}`],
+        ["Referred to people", String(ag.referredToPeople ?? 0)],
+        ["Scope", p.scope?.statement],
+        ["Writes", "Nothing — no decision, figure or status is changed by this preview"],
+      ]} />
+      <DataTable id="auto-preview-matrix" minimal rows={matrixRows} columns={matrixCols} rowKey={(r) => r.k} />
+      <Card title="Would-be declines of deals people approved"
+        sub="Each one is a deal the candidate would have declined; its later performance is read from the portfolio.">
+        {(p.wouldBeDeclinesOfApprovedDeals ?? []).length === 0
+          ? <div className="muted">None — the candidate would decline no deal that people approved.</div>
+          : <DataTable id="auto-preview-declines" minimal rows={p.wouldBeDeclinesOfApprovedDeals} columns={declineCols}
+              rowKey={(r) => String(r.decisionId)} />}
+      </Card>
+    </div>
+  );
+}
+
+/** The preview with the model-risk signer's acknowledgement (config-service enforces who may record it). */
+export function AutoDecisionPreviewModal({ packId, packCode, version, actor, blockReason, onClose, onRecorded }: {
+  packId: number; packCode: string; version: number; actor: string; blockReason?: string | null;
+  onClose: () => void; onRecorded: () => void;
+}) {
+  const { run, busy, refusal, refusalKind } = useAction();
+  const reason = !actor ? "Sign in as a named person first" : blockReason ?? null;
+  return (
+    <Modal wide title={`Automated-decision impact preview · ${packCode} v${version}`}
+      sub="Read-only. The candidate policy re-evaluated over past decisions; nothing is decided or written." onClose={onClose}
+      footer={
+        <GateButton allowed={!reason} reason={reason} busy={busy}
+          onClick={() => run(() => pdCalibration.previewAck(packId, actor), {
+            confirm: {
+              title: `Record the impact preview · ${packCode} v${version}`,
+              body: "This records that you, the prospective model-risk signer, reviewed the preview. The model-risk sign-off of a policy that decides cases stays blocked until it is recorded.",
+              confirmLabel: "Record",
+              fields: [{ name: "attest", label: "I have reviewed this automated-decision impact preview", kind: "checkbox", required: true }],
+            },
+            success: `Impact preview recorded by ${actor}`,
+            onDone: () => { onRecorded(); onClose(); },
+          })}>Record that I reviewed it</GateButton>
+      }>
+      {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule="MODEL-RISK SIGNER RECORDS" />}
+      <AutoDecisionPreviewPanel packCode={packCode} version={version} />
+    </Modal>
+  );
+}

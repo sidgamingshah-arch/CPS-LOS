@@ -11,6 +11,7 @@ import { ADVANCED_RAW_TAB, JsonDiff, NumberInput, PayloadEditor, RationaleBox } 
 import { DoaMatrixCurrency, PackReadout } from "../config-readouts";
 import PdCalibrationImport, { ImpactPreviewModal } from "./PdCalibrationImport";
 import { openCalibrationPreview } from "./CalibrationPreview";
+import { AutoDecisionPreviewModal } from "./AutoDecisionGates";
 
 const TYPES = [
   "CAPITAL_SA", "ECRA_MAPPING", "RATING_PD_MAP", "LGD_MAP",
@@ -20,6 +21,11 @@ const TYPES = [
 
 /** One pack-type read: the active pack, none (404), or a failure the page must show. */
 type PackRead = { pack: any | null; error?: string };
+
+/** The readiness read when it succeeded. */
+function readinessOk(r: RulePackReadiness | { error: string } | undefined): RulePackReadiness | null {
+  return r && !("error" in r) ? r : null;
+}
 
 /** Who may not sign this draft, as far as the client can see (the server stays authoritative). */
 function clientSodReason(actor: string, p: any, control: "policy" | "model-risk"): string | null {
@@ -43,7 +49,7 @@ export default function RulePacks() {
   const [selectedDraft, setSelectedDraft] = useState<number | null>(null);
   const [proposing, setProposing] = useState<{ type?: string } | null>(null);
   const [importing, setImporting] = useState(false);
-  const [preview, setPreview] = useState<{ id: number; code: string; version: number; blockReason?: string | null } | null>(null);
+  const [preview, setPreview] = useState<{ id: number; code: string; version: number; blockReason?: string | null; auto?: boolean } | null>(null);
   const reload = () => setRev((r) => r + 1);
 
   // The context defaults to the first configured jurisdiction — never a hard-coded regime.
@@ -187,7 +193,7 @@ export default function RulePacks() {
                       );
                     } },
                   { key: "preview", header: "Impact preview", value: (p) => p.previewAckBy || "",
-                    render: (p) => (p.type !== "RATING_PD_MAP" ? "—"
+                    render: (p) => (p.type !== "RATING_PD_MAP" && !(p.type === "AUTO_DECISION_POLICY" && readinessOk(readiness[p.id])?.previewRequired) ? "—"
                       : p.previewAckBy ? <span className="small">recorded by <span className="ref">{p.previewAckBy}</span> · {fmt.date(p.previewAckAt)}</span>
                       : <StatusChip status="AWAITING" label="NOT RECORDED" />) },
                   { key: "policySignedOffBy", header: "Policy", render: (p) => p.policySignedOffBy ? <span className="ref">{p.policySignedOffBy}</span> : <StatusChip status="PENDING" /> },
@@ -197,7 +203,8 @@ export default function RulePacks() {
         </div>
         {draft && <DraftSignoff draft={draft} actor={actor} readiness={readiness[draft.id]} busy={busy}
           onSign={(c) => signOff(draft, c)}
-          onPreview={(blockReason) => setPreview({ id: draft.id, code: draft.code, version: draft.version, blockReason })}
+          onPreview={(blockReason) => setPreview({ id: draft.id, code: draft.code, version: draft.version, blockReason,
+            auto: draft.type === "AUTO_DECISION_POLICY" })}
           onOpenPreviewScreen={() => openCalibrationPreview(nav, draft.id)} />}
         {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule="AUTHOR ≠ SIGNER · POLICY ≠ MODEL RISK" />}
       </Card>
@@ -209,7 +216,12 @@ export default function RulePacks() {
         </Modal>
       )}
 
-      {preview && (
+      {preview?.auto && (
+        <AutoDecisionPreviewModal packId={preview.id} packCode={preview.code} version={preview.version} actor={actor}
+          blockReason={preview.blockReason} onClose={() => setPreview(null)} onRecorded={reload} />
+      )}
+
+      {preview && !preview.auto && (
         <ImpactPreviewModal packId={preview.id} packCode={preview.code} version={preview.version} actor={actor}
           blockReason={preview.blockReason} onClose={() => setPreview(null)} onRecorded={reload} />
       )}
@@ -331,6 +343,7 @@ function DraftSignoff({ draft: p, actor, readiness, busy, onSign, onPreview, onO
   const policyReason = reasonFor("policy");
   const mrReason = reasonFor("model-risk");
   const isPd = p.type === "RATING_PD_MAP";
+  const isAutoPreview = p.type === "AUTO_DECISION_POLICY" && !!r?.previewRequired;
   return (
     <Panel className="mt-12" title={<span>Sign off · <span className="ref">{p.code}</span> v{p.version} · {p.jurisdiction} {p.type}</span>}
       right={<HumanBadge label="DUAL SIGN-OFF" />}>
@@ -345,6 +358,14 @@ function DraftSignoff({ draft: p, actor, readiness, busy, onSign, onPreview, onO
             : <StatusChip status="AWAITING" label="IMPACT PREVIEW NOT RECORDED" />}
           <Button kind="ghost" size="sm" onClick={() => onPreview(mrReason && !mrReason.startsWith("Checking") ? mrReason : null)}>Open the impact preview</Button>
           <Button kind="subtle" size="sm" onClick={onOpenPreviewScreen}>Calibration Impact Preview screen →</Button>
+        </div>
+      )}
+      {isAutoPreview && (
+        <div className="row small mb-8">
+          {p.previewAckBy
+            ? <span>Impact preview recorded by <span className="ref">{p.previewAckBy}</span> · {fmt.dateTime(p.previewAckAt)}</span>
+            : <StatusChip status="AWAITING" label="IMPACT PREVIEW NOT RECORDED" />}
+          <Button kind="ghost" size="sm" onClick={() => onPreview(mrReason && !mrReason.startsWith("Checking") ? mrReason : null)}>Open the automated-decision impact preview</Button>
         </div>
       )}
       <div className="row">

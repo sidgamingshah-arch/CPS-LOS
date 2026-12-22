@@ -4418,3 +4418,20 @@ export interface EligibilityVerdict {
   fingerprint: string | null; rules: any[];
 }
 export interface EligibilityRead { history: any[]; verdict: EligibilityVerdict | null; verdictNotStated?: string }
+
+// ---- BDB H.4 / H.6: override, appeal and applicant-notice release of an AUTOMATED decline; the impact preview.
+export interface AutoGate { allowed: boolean; reason: string | null }
+export interface AutoGates { applicationReference: string; automatedDecisionId: number | null; override: AutoGate; appeal: AutoGate; release: AutoGate }
+export const autoDecisionReversal = {
+  gates: (ref: string, actor: string) =>
+    call<AutoGates>(`/decision/api/decisions/${ref}/auto/gates?actor=${encodeURIComponent(actor)}`, "GET", undefined, actor),
+  reversals: (ref: string) => call<{ reversals: any[]; noticeReleases: any[] }>(`/decision/api/decisions/${ref}/auto/reversals`, "GET"),
+  override: (ref: string, body: { outcome: string; reason: string; reasonCode?: string | null }, actor: string) =>
+    call<any>(`/decision/api/decisions/${ref}/auto/override`, "POST", body, actor),
+  appeal: (ref: string, reason: string, actor: string) =>
+    call<any>(`/decision/api/decisions/${ref}/auto/appeal`, "POST", { reason }, actor),
+  releaseNotice: (ref: string, reason: string, actor: string) =>
+    call<any>(`/decision/api/decisions/${ref}/auto/release-notice`, "POST", { reason }, actor),
+  preview: (packCode: string, version: number, actor: string) =>
+    call<any>(`/decision/api/auto-decision/preview?packCode=${encodeURIComponent(packCode)}&version=${version}`, "GET", undefined, actor),
+};
