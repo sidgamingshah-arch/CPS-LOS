@@ -59,6 +59,8 @@ public class MasterController {
     private com.helix.config.service.NotificationGovernanceValidator notificationGovernance;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.DecisioningMasterValidator decisioning;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.ReportScheduleValidator reportSchedules;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
@@ -127,6 +129,8 @@ public class MasterController {
         if (branding != null) branding.validate(masterType, recordKey, payload);
         // Theme K / H: the reason-code lists, ELIGIBILITY_POLICY criteria and AUTO_DECISION_SUSPENSION records.
         if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
+        // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
+        if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

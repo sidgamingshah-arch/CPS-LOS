@@ -173,6 +173,15 @@ public class PortfolioService {
     }
 
     @Transactional(readOnly = true)
+    /**
+     * Theme M (portfolio dashboard): the ECL an exposure would carry under its jurisdiction's governed PROVISIONING
+     * pack — the same computation {@link #summary} totals. Computed, never saved: a dashboard read writes nothing.
+     */
+    public EclResult eclPreview(ExposureRecord e) {
+        RulePackDto pack = upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning(e.getJurisdiction()));
+        return eclEngine.compute(e, pack);
+    }
+
     public EclResult latestEcl(String reference) {
         return eclResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
                 .orElseThrow(() -> ApiException.notFound("No ECL computed for " + reference));

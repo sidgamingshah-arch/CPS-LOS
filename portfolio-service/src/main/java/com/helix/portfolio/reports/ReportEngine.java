@@ -26,20 +26,31 @@ public class ReportEngine {
     private final DatasetRegistry registry;
     private final AuditService audit;
     private final int maxRows;
+    private final ReportScopeResolver scopes;
 
     public ReportEngine(DatasetRegistry registry, AuditService audit,
-                        @Value("${helix.reports.max-rows:5000}") int maxRows) {
+                        @Value("${helix.reports.max-rows:5000}") int maxRows, ReportScopeResolver scopes) {
         this.registry = registry;
         this.audit = audit;
         this.maxRows = maxRows;
+        this.scopes = scopes;
+    }
+
+    /** A reader context whose scope is resolved only if a scoped dataset asks for it. */
+    public ReadContext context(String actor) {
+        return new ReadContext(actor, () -> scopes.resolve(actor));
     }
 
     public ReportResult run(ReportDefinition def, String actor) {
+        return run(def, actor, context(actor));
+    }
+
+    public ReportResult run(ReportDefinition def, String actor, ReadContext ctx) {
         if (def == null) throw ApiException.badRequest("Report definition is required");
         DatasetSpec ds = registry.require(def.dataset());
         validate(def, ds);
 
-        List<Map<String, Object>> rows = ds.rows().get();
+        List<Map<String, Object>> rows = ds.read(ctx);
         if (rows.size() > maxRows) {
             throw ApiException.badRequest("Dataset has " + rows.size() + " rows but the row cap is "
                     + maxRows + " — narrow the dataset or raise helix.reports.max-rows");
@@ -58,7 +69,7 @@ public class ReportEngine {
         for (Map<String, Object> row : filtered) {
             List<Object> key = new ArrayList<>(dims.size());
             for (String d : dims) key.add(row.get(d));
-            Accumulator[] acc = grouped.computeIfAbsent(key, k -> newAccumulators(measures));
+            Accumulator[] acc = grouped.computeIfAbsent(key, k -> newAccumulators(measures, ds));
             for (int i = 0; i < measures.size(); i++) acc[i].accept(row);
         }
 
@@ -98,10 +109,42 @@ public class ReportEngine {
         }
 
         // 7. Grand totals (over the un-limited grouped set — true totals, not page totals).
-        Map<String, Object> totals = grandTotals(filtered, measures);
+        Map<String, Object> totals = grandTotals(filtered, measures, ds);
 
+        // 8. Theme M: the one currency of every money column, and why a money cell is Not stated.
+        Map<String, String> currencies = new LinkedHashMap<>();
+        List<String> warnings = new ArrayList<>();
+        for (int i = 0; i < measures.size(); i++) {
+            ReportDefinition.Measure m = measures.get(i);
+            FieldSpec f = m.field() == null ? null : ds.fields().get(m.field());
+            String agg = m.agg() == null ? "COUNT" : m.agg().toUpperCase(Locale.ROOT);
+            if (f == null || f.currencyField() == null || "COUNT".equals(agg)) continue;
+            java.util.Set<String> seen = new java.util.TreeSet<>();
+            for (Map<String, Object> r : filtered) seen.add(currencyOf(r, f));
+            boolean mixedCell = false;
+            for (Accumulator[] acc : grouped.values()) {
+                if (acc[i] instanceof MoneyAcc ma && ma.mixed()) mixedCell = true;
+            }
+            if (dims.contains(f.currencyField())) {
+                currencies.put(m.as(), "PER_ROW");
+            } else if (seen.size() == 1) {
+                currencies.put(m.as(), seen.iterator().next());
+            } else if (seen.isEmpty()) {
+                currencies.put(m.as(), "NOT_STATED");
+            } else {
+                currencies.put(m.as(), "MIXED");
+            }
+            if (mixedCell || totals.get(m.as()) == null && seen.size() > 1) {
+                warnings.add(m.as() + ": a cell or total holding more than one currency ("
+                        + String.join(", ", seen) + ") is Not stated. Add " + f.currencyField()
+                        + " as a row, or filter one currency. Two currencies are never added as one unit.");
+            }
+        }
+        warnings.addAll(ctx.warnings());
+        ReportScope sc = ctx.resolvedScope();
         ReportResult result = new ReportResult(ds.key(), columns, capped, totals,
-                filtered.size(), capped.size());
+                filtered.size(), capped.size(), currencies, warnings,
+                sc == null ? null : sc.kind(), ds.sources());
 
         audit.engine("REPORT_EXECUTED", "Report", def.dataset(),
                 "Ran " + (def.title() == null ? "(ad-hoc)" : def.title()) + " over " + ds.key()
@@ -113,7 +156,8 @@ public class ReportEngine {
                         "filters", def.filters() == null ? List.of() : def.filters(),
                         "actor", actor == null ? "" : actor,
                         "scannedRows", filtered.size(),
-                        "returnedRows", capped.size()));
+                        "returnedRows", capped.size(),
+                        "scope", sc == null ? "UNSCOPED" : sc.kind()));
         return result;
     }
 
@@ -264,17 +308,44 @@ public class ReportEngine {
 
     // =============================================================== aggregation
 
-    private Accumulator[] newAccumulators(List<ReportDefinition.Measure> measures) {
+    private Accumulator[] newAccumulators(List<ReportDefinition.Measure> measures, DatasetSpec ds) {
         Accumulator[] acc = new Accumulator[measures.size()];
-        for (int i = 0; i < measures.size(); i++) acc[i] = Accumulator.of(measures.get(i));
+        for (int i = 0; i < measures.size(); i++) acc[i] = guarded(measures.get(i), ds);
         return acc;
     }
 
+    /** A money measure (other than COUNT) is wrapped so a cell holding two currencies is Not stated. */
+    private static Accumulator guarded(ReportDefinition.Measure m, DatasetSpec ds) {
+        Accumulator a = Accumulator.of(m);
+        FieldSpec f = m.field() == null ? null : ds.fields().get(m.field());
+        String agg = m.agg() == null ? "COUNT" : m.agg().toUpperCase(Locale.ROOT);
+        if (f == null || f.currencyField() == null || "COUNT".equals(agg)) return a;
+        return new MoneyAcc(a, f);
+    }
+
+    private static String currencyOf(Map<String, Object> row, FieldSpec f) {
+        Object c = row.get(f.currencyField());
+        String s = c == null ? "" : String.valueOf(c).strip();
+        return s.isEmpty() || "(unknown)".equals(s) ? "UNSTATED" : s;
+    }
+
+    /** Theme M: never adds two currencies — a cell whose rows hold more than one is null (Not stated). */
+    private static class MoneyAcc extends Accumulator {
+        final Accumulator inner; final FieldSpec field; final java.util.Set<String> ccys = new java.util.TreeSet<>();
+        MoneyAcc(Accumulator inner, FieldSpec field) { this.inner = inner; this.field = field; }
+        @Override void accept(Map<String, Object> row) {
+            if (row.get(field.name()) != null) ccys.add(currencyOf(row, field));
+            inner.accept(row);
+        }
+        boolean mixed() { return ccys.size() > 1 || ccys.contains("UNSTATED"); }
+        @Override Object value() { return mixed() ? null : inner.value(); }
+    }
+
     private Map<String, Object> grandTotals(List<Map<String, Object>> rows,
-                                             List<ReportDefinition.Measure> measures) {
+                                             List<ReportDefinition.Measure> measures, DatasetSpec ds) {
         Map<String, Object> totals = new LinkedHashMap<>();
         for (ReportDefinition.Measure m : measures) {
-            Accumulator a = Accumulator.of(m);
+            Accumulator a = guarded(m, ds);
             for (Map<String, Object> r : rows) a.accept(r);
             totals.put(m.as(), a.value());
         }
