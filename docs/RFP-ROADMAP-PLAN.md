@@ -326,7 +326,8 @@ integrating session at the end of the week after a full regression.
 | 2 | c | Theme M reporting and exports, H.8 `AUTO_DECISIONS` dataset (the report builder's datasets stay in one lane) | `claude/bdb-w2-c-reporting` |
 | 2 | d | Theme U data sources as configuration, BUREAU source kind, real-time screening request, CBB / Bahrain pack | `claude/bdb-w2-d-data-sources` |
 | 2 | e | Theme R security hardening, client-credentials for third-party API clients (moved from Theme L) | `claude/bdb-w2-e-security` |
-| 3 | — | I channels + H.7, thin slices of O Arabic / RTL, T Islamic finance, P individuals, S AWS | — |
+| 3 | — | I channels + H.7, H.3 APPROVE_AND_DECLINE switched on, thin slices of O Arabic / RTL, T Islamic finance, P individuals, S AWS | — |
+| 4 | — | Q servicing + core-banking write-back (not in week 3), and the full depth of O, P, S (AWS reference + load suite) and T | — |
 
 **Migration blocks per lane** (CLAUDE.md numbering rule, applied to both the SQLite line and its PostgreSQL twin):
 take the service's current highest version and replace its LAST component with the lane's block — lane a
