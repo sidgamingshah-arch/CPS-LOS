@@ -1,0 +1,519 @@
+package com.helix.decision.service;
+
+import com.helix.common.audit.AuditService;
+import com.helix.common.db.ClusterLock;
+import com.helix.common.db.KeyedLock;
+import com.helix.common.facility.FacilityTypeResolver;
+import com.helix.common.facility.IslamicContract;
+import com.helix.common.rbac.ActorDirectory;
+import com.helix.common.rbac.ProtectedAction;
+import com.helix.common.web.ApiException;
+import com.helix.decision.client.ApprovalGateClient;
+import com.helix.decision.client.UpstreamClient;
+import com.helix.decision.client.UpstreamClient.DealEnvelopeDto;
+import com.helix.decision.client.UpstreamClient.FacilityViewDto;
+import com.helix.decision.client.UpstreamClient.PricingDto;
+import com.helix.decision.entity.ShariaOpinion;
+import com.helix.decision.entity.ShariaReview;
+import com.helix.decision.repo.ShariaOpinionRepository;
+import com.helix.decision.repo.ShariaReviewRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Theme T (BDB week 3): the Sharia-board review of an Islamic deal, and the ONE verdict routing and the UI share.
+ *
+ * <p>The board is a configurable WORKFLOW_DEFINITION stage ({@code SHARIA_REVIEW}, {@code approval: {action:
+ * SHARIA_BOARD_VOTE, minQuorum: 2}}). The workflow engine's round on that stage is the vote of record: convening opens
+ * its approval gate (the convener excluded), each opinion is recorded there first (fail-loud) and only then projected
+ * here, as committee votes are. This service never moves a figure, a rating, a price or a decision.</p>
+ *
+ * <h3>The verdict</h3>
+ * {@link #verdict} derives, on every read, never stored: NOT_APPLICABLE (no Islamic facility) · NOT_CONVENED ·
+ * IN_REVIEW · APPROVED (quorum approvals, no dissent, pins current) · REJECTED (any dissent) · STALE (the accepted
+ * price of record or the facility fingerprint moved since the board convened). {@link #routeGate} is the same rule,
+ * used by {@code DecisionService.readRoute}: no route of any kind until APPROVED.
+ *
+ * <p>Deliberately independent of {@code DecisionService} (no circular bean): it reads only the upstream clients and
+ * the engine.</p>
+ */
+@Service
+public class ShariaReviewService {
+
+    public static final String STAGE_KEY = "SHARIA_REVIEW";
+    /** {@code ClusterLock} name: convening calls the workflow engine between its read and its write. */
+    public static final String CONVENE_LOCK = "decision.sharia-convene";
+    static final String REVIEW_LOCK = KeyedLock.register("sharia-review");
+    static final String OPINION_LOCK = KeyedLock.register("sharia-opinion");
+    static final long CONVENE_WAIT_SECONDS = 30;
+
+    public static final String NOT_APPLICABLE = "NOT_APPLICABLE";
+    public static final String NOT_CONVENED = "NOT_CONVENED";
+    public static final String IN_REVIEW = "IN_REVIEW";
+    public static final String APPROVED = "APPROVED";
+    public static final String REJECTED = "REJECTED";
+    public static final String STALE = "STALE";
+
+    private final UpstreamClient upstream;
+    private final ApprovalGateClient gates;
+    private final ActorDirectory roles;
+    private final PersonGate persons;
+    private final AuditService audit;
+    private final KeyedLock keyedLock;
+    private final ClusterLock clusterLock;
+    private final TransactionTemplate tx;
+    private final ShariaReviewRepository reviews;
+    private final ShariaOpinionRepository opinions;
+
+    @Autowired(required = false)
+    private FacilityTypeResolver facilityTypes;
+
+    public ShariaReviewService(UpstreamClient upstream, ApprovalGateClient gates, ActorDirectory roles,
+                               PersonGate persons, AuditService audit, KeyedLock keyedLock, ClusterLock clusterLock,
+                               TransactionTemplate tx, ShariaReviewRepository reviews,
+                               ShariaOpinionRepository opinions) {
+        this.upstream = upstream;
+        this.gates = gates;
+        this.roles = roles;
+        this.persons = persons;
+        this.audit = audit;
+        this.keyedLock = keyedLock;
+        this.clusterLock = clusterLock;
+        this.tx = tx;
+        this.reviews = reviews;
+        this.opinions = opinions;
+    }
+
+    // ================================================================ classification
+
+    /** NONE · ISLAMIC · MIXED, through the cached, fail-soft facility-type resolver (literal-only on a cold outage). */
+    public IslamicContract.Composition composition(Collection<String> types) {
+        return IslamicContract.composition(facilityTypes, types);
+    }
+
+    private Set<IslamicContract> contracts(Collection<String> types) {
+        return IslamicContract.ofAll(facilityTypes, types);
+    }
+
+    /** The deal's facility types: every facility's, else the application's own (a deal with no facility yet). */
+    private List<String> typesOf(String reference, DealEnvelopeDto env) {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        if (env != null && env.facilities() != null) {
+            for (FacilityViewDto f : env.facilities()) {
+                if (f.facilityType() != null && !f.facilityType().isBlank()) out.add(f.facilityType());
+            }
+        }
+        if (out.isEmpty()) {
+            String t = upstream.creditInputs(reference).facilityType();
+            if (t != null && !t.isBlank()) out.add(t);
+        }
+        return new ArrayList<>(out);
+    }
+
+    /**
+     * The facility fingerprint the board reviews: SHA-256 over every facility's (id, type, amount, currency, tenor),
+     * in id order. The same function on the envelope routing reads, so a moved facility reads STALE.
+     */
+    public static String fingerprint(DealEnvelopeDto env) {
+        List<FacilityViewDto> fs = env == null || env.facilities() == null ? List.of()
+                : new ArrayList<>(env.facilities());
+        fs.sort(Comparator.comparing(FacilityViewDto::id, Comparator.nullsFirst(Comparator.naturalOrder())));
+        StringBuilder sb = new StringBuilder("sharia-fingerprint/1");
+        for (FacilityViewDto f : fs) {
+            sb.append('\n').append(f.id()).append('|')
+                    .append(f.facilityType() == null ? "" : f.facilityType().trim().toUpperCase(Locale.ROOT)).append('|')
+                    .append(BigDecimal.valueOf(f.amount()).stripTrailingZeros().toPlainString()).append('|')
+                    .append(f.currency() == null ? "" : f.currency().trim().toUpperCase(Locale.ROOT)).append('|')
+                    .append(f.tenorMonths());
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(sb.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // ================================================================ the verdict
+
+    /** The one verdict the UI renders (and routing shares). Reads origination, risk and the engine; writes nothing. */
+    public Map<String, Object> verdict(String reference) {
+        DealEnvelopeDto env = upstream.envelope(reference);
+        List<String> types = typesOf(reference, env);
+        UpstreamClient.RiskSummaryDto risk = upstream.riskSummaryOrNull(reference);
+        Map<String, Object> v = evaluate(reference, types, risk == null ? null : risk.pricing(), env);
+        Boolean window = upstream.dealStructureIslamicOrNull(reference);
+        if (Boolean.TRUE.equals(window)) {
+            v.put("islamicWindowNote", "The deal structure carries the Islamic window flag. It is a note only: the "
+                    + "Sharia review is required by the facility types, not by this flag.");
+        }
+        return v;
+    }
+
+    /**
+     * Routing's gate ({@code DecisionService.readRoute}): null when the deal holds no Islamic facility (nothing read,
+     * nothing added); otherwise the additive {@code routingBasis.sharia} block when the board APPROVED on current pins,
+     * else a 409 naming why; a 502 when the engine's round cannot be read.
+     */
+    public Map<String, Object> routeGate(String reference, Collection<String> types, PricingDto pricing,
+                                         DealEnvelopeDto env) {
+        IslamicContract.Composition c = composition(types);
+        if (c == IslamicContract.Composition.NONE) return null;
+        if (c == IslamicContract.Composition.MIXED) throw mixed(reference, types);
+        Map<String, Object> v = evaluate(reference, new ArrayList<>(types), pricing, env);
+        String status = String.valueOf(v.get("status"));
+        String why = String.valueOf(v.get("reason"));
+        switch (status) {
+            case APPROVED -> {
+                Map<String, Object> basis = new LinkedHashMap<>();
+                basis.put("status", APPROVED);
+                basis.put("roundNo", v.get("roundNo"));
+                basis.put("contract", v.get("contract"));
+                basis.put("quorum", v.get("quorum"));
+                basis.put("approvals", v.get("approvals"));
+                basis.put("approvers", v.get("approvers"));
+                basis.put("pricingId", v.get("pricingId"));
+                basis.put("structureFingerprint", v.get("structureFingerprint"));
+                basis.put("stageKey", STAGE_KEY);
+                return basis;
+            }
+            case REJECTED -> throw ApiException.conflict("SHARIA_REJECTED: cannot route " + reference + " — " + why);
+            case STALE -> throw ApiException.conflict("SHARIA_REVIEW_STALE: cannot route " + reference + " — " + why);
+            default -> throw ApiException.conflict("SHARIA_APPROVAL_REQUIRED: cannot route " + reference + " — " + why);
+        }
+    }
+
+    private Map<String, Object> evaluate(String reference, List<String> types, PricingDto pricing, DealEnvelopeDto env) {
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("applicationReference", reference);
+        v.put("stageKey", STAGE_KEY);
+        v.put("facilityTypes", types);
+        IslamicContract.Composition c = composition(types);
+        v.put("composition", c.name());
+        if (c == IslamicContract.Composition.NONE) {
+            v.put("status", NOT_APPLICABLE);
+            v.put("reason", "The deal holds no Islamic facility, so no Sharia review applies and routing is unchanged.");
+            v.put("opinions", List.of());
+            return v;
+        }
+        List<String> contractNames = contracts(types).stream().map(Enum::name).toList();
+        v.put("contract", String.join(",", contractNames));
+        v.put("nature", String.join(",", contracts(types).stream().map(IslamicContract::nature).toList()));
+        Long currentPricingId = pricing == null || pricing.acceptedBy() == null || pricing.acceptedBy().isBlank()
+                ? null : pricing.id();
+        String currentFingerprint = fingerprint(env);
+        v.put("currentPricingId", currentPricingId);
+        v.put("currentAcceptedBy", currentPricingId == null ? null : pricing.acceptedBy());
+        v.put("currentStructureFingerprint", currentFingerprint);
+        if (c == IslamicContract.Composition.MIXED) {
+            v.put("status", NOT_CONVENED);
+            v.put("refusal", "ISLAMIC_DEAL_MIXED");
+            v.put("reason", mixedText(types));
+            v.put("opinions", List.of());
+            return v;
+        }
+        ShariaReview round = reviews.findFirstByApplicationReferenceOrderByRoundNoDesc(reference).orElse(null);
+        if (round == null) {
+            v.put("status", NOT_CONVENED);
+            v.put("refusal", "SHARIA_APPROVAL_REQUIRED");
+            v.put("reason", "The Sharia board has not been convened. It is convened once the price of record is "
+                    + "accepted, and the deal routes only after it approves.");
+            v.put("opinions", List.of());
+            return v;
+        }
+        v.put("roundNo", round.getRoundNo());
+        v.put("quorum", round.getQuorum());
+        v.put("convenedBy", round.getConvenedBy());
+        v.put("convenedAt", round.getCreatedAt() == null ? null : round.getCreatedAt().toString());
+        v.put("pricingId", round.getPricingId());
+        v.put("pricingAcceptedBy", round.getPricingAcceptedBy());
+        v.put("structureFingerprint", round.getStructureFingerprint());
+
+        // The engine's round is the vote of record (fail-loud: an unreadable engine is a 502, never "no votes").
+        List<ApprovalGateClient.ApprovalDto> all = gates.history(reference, STAGE_KEY);
+        List<Map<String, Object>> votes = new ArrayList<>();
+        int approvals = 0;
+        int dissents = 0;
+        List<String> approvers = new ArrayList<>();
+        for (ApprovalGateClient.ApprovalDto a : all) {
+            if (round.getEntryStamp() != null && a.entryStamp() != round.getEntryStamp()) continue;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("voter", a.approver());
+            row.put("outcome", a.approving() ? "APPROVE" : "REJECT");
+            row.put("engineOutcome", a.outcome());
+            row.put("rationale", a.rationale());
+            row.put("conditions", a.conditions() == null ? List.of() : a.conditions());
+            row.put("castAt", a.castAt());
+            votes.add(row);
+            if (a.approving()) {
+                approvals++;
+                approvers.add(a.approver());
+            } else {
+                dissents++;
+            }
+        }
+        v.put("opinions", votes);
+        v.put("approvals", approvals);
+        v.put("dissents", dissents);
+        v.put("approvers", approvers);
+        v.put("projectedOpinions", opinions.findByReviewIdOrderByIdAsc(round.getId()).size());
+
+        List<String> moved = new ArrayList<>();
+        if (!Objects.equals(currentPricingId, round.getPricingId())) {
+            moved.add(currentPricingId == null
+                    ? "the price of record #" + round.getPricingId() + " the board reviewed is no longer the accepted "
+                      + "price (the latest pricing is not accepted)"
+                    : "the accepted price of record moved from #" + round.getPricingId() + " to #" + currentPricingId);
+        }
+        if (!Objects.equals(currentFingerprint, round.getStructureFingerprint())) {
+            moved.add("the facilities (id, type, amount, currency, tenor) changed since the board convened");
+        }
+        if (dissents > 0) {
+            v.put("status", REJECTED);
+            v.put("refusal", "SHARIA_REJECTED");
+            v.put("reason", dissents + " Sharia board opinion(s) rejected the structure. A rejected Islamic deal does "
+                    + "not route; its RM may withdraw it.");
+        } else if (!moved.isEmpty()) {
+            v.put("status", STALE);
+            v.put("refusal", "SHARIA_REVIEW_STALE");
+            v.put("reason", "The board's review no longer covers the deal: " + String.join("; ", moved)
+                    + ". A re-review is required.");
+        } else if (approvals >= round.getQuorum()) {
+            v.put("status", APPROVED);
+            v.put("reason", approvals + " of " + round.getQuorum() + " required Sharia board approvals, no dissent, "
+                    + "on the price of record and facilities the board reviewed.");
+        } else {
+            v.put("status", IN_REVIEW);
+            v.put("refusal", "SHARIA_APPROVAL_REQUIRED");
+            v.put("reason", approvals + " of " + round.getQuorum() + " required Sharia board approvals recorded.");
+        }
+        return v;
+    }
+
+    private ApiException mixed(String reference, Collection<String> types) {
+        return ApiException.conflict("ISLAMIC_DEAL_MIXED: " + reference + " — " + mixedText(types));
+    }
+
+    private static String mixedText(Collection<String> types) {
+        return "the deal mixes Islamic and conventional facilities (" + String.join(", ", types) + "). An Islamic "
+                + "deal is reviewed and priced as one contract, so the facilities must all be Islamic or all "
+                + "conventional.";
+    }
+
+    // ================================================================ convene
+
+    /**
+     * Convene the board: a named person holding WORKFLOW_ADVANCE (the engine checks it), on an Islamic deal whose price
+     * of record is ACCEPTED (D-L2) and whose flow carries the SHARIA_REVIEW stage. Pins the accepted pricing id and the
+     * facility fingerprint, then opens the engine's gate with the convener excluded from voting. One round per deal in
+     * week 3 (a re-review is week 4).
+     */
+    public Map<String, Object> convene(String reference, String note, String actor) {
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.badRequest("X-Actor is required: convening the Sharia board is a named person's act");
+        }
+        String who = actor.strip();
+        persons.requirePerson(who, "convening the Sharia board");
+        DealEnvelopeDto env = upstream.envelope(reference);
+        List<String> types = typesOf(reference, env);
+        IslamicContract.Composition c = composition(types);
+        if (c == IslamicContract.Composition.NONE) {
+            throw ApiException.conflict("SHARIA_NOT_APPLICABLE: " + reference + " holds no Islamic facility ("
+                    + (types.isEmpty() ? "no facility type" : String.join(", ", types)) + "); there is nothing for the "
+                    + "Sharia board to review");
+        }
+        if (c == IslamicContract.Composition.MIXED) throw mixed(reference, types);
+        PricingDto pricing = upstream.riskSummary(reference).pricing();
+        if (pricing == null || pricing.id() == null || pricing.acceptedBy() == null || pricing.acceptedBy().isBlank()) {
+            throw ApiException.conflict("SHARIA_PRICING_NOT_ACCEPTED: the Sharia board reviews the price of record, and "
+                    + reference + " has none accepted yet. A named RM or credit officer accepts the pricing first.");
+        }
+        ApprovalGateClient.GateView stage;
+        try {
+            stage = gates.gate(reference, STAGE_KEY);
+        } catch (ApiException e) {
+            if (e.getStatus() == HttpStatus.BAD_REQUEST || e.getStatus() == HttpStatus.NOT_FOUND) {
+                throw notInFlow(reference);
+            }
+            throw e;
+        }
+        if (stage == null || !ProtectedAction.SHARIA_BOARD_VOTE.name().equals(stage.approvalAction())) {
+            throw notInFlow(reference);
+        }
+        Integer minQuorum = stage.approvalMinQuorum();
+        if (minQuorum == null || minQuorum < 2) {
+            throw ApiException.conflict("SHARIA_STAGE_NOT_IN_FLOW: the " + STAGE_KEY + " stage of " + reference
+                    + " declares no minimum quorum of at least two scholars");
+        }
+        String fingerprint = fingerprint(env);
+        List<String> contractNames = contracts(types).stream().map(Enum::name).toList();
+
+        ClusterLock.Held held;
+        try {
+            held = clusterLock.acquire(CONVENE_LOCK, Duration.ofSeconds(CONVENE_WAIT_SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ApiException.conflict("SHARIA_CONVENE_BUSY: interrupted while waiting; nothing was convened");
+        }
+        if (held == null) {
+            throw ApiException.conflict("SHARIA_CONVENE_BUSY: another convening is in flight; nothing was convened — "
+                    + "try again");
+        }
+        try (held) {
+            if (reviews.findFirstByApplicationReferenceOrderByRoundNoDesc(reference).isPresent()) {
+                throw ApiException.conflict("SHARIA_ALREADY_CONVENED: the Sharia board of " + reference + " is already "
+                        + "convened. A re-review after a change is not available yet");
+            }
+            String text = note == null || note.isBlank()
+                    ? "Sharia board convened on " + String.join(", ", contractNames) + " — quorum " + minQuorum
+                    : note.strip();
+            ApprovalGateClient.GateView opened = gates.openGate(reference, STAGE_KEY, minQuorum, who, text, who);
+            ShariaReview saved = tx.execute(s -> {
+                keyedLock.lock(REVIEW_LOCK, reference);
+                if (reviews.findFirstByApplicationReferenceOrderByRoundNoDesc(reference).isPresent()) {
+                    throw ApiException.conflict("SHARIA_ALREADY_CONVENED: the Sharia board of " + reference
+                            + " was convened concurrently; nothing more was recorded");
+                }
+                ShariaReview r = new ShariaReview();
+                r.setApplicationReference(reference);
+                r.setRoundNo(1);
+                r.setStageKey(STAGE_KEY);
+                r.setContract(String.join(",", contractNames));
+                r.setFacilityTypes(String.join(",", types));
+                r.setQuorum(minQuorum);
+                r.setConvenedBy(who);
+                r.setPricingId(pricing.id());
+                r.setPricingAcceptedBy(pricing.acceptedBy());
+                r.setStructureFingerprint(fingerprint);
+                r.setEntryStamp(opened == null ? null : opened.entryStamp());
+                r.setNote(text.length() > 1000 ? text.substring(0, 1000) : text);
+                ShariaReview out = reviews.save(r);
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("roundNo", 1);
+                d.put("contract", out.getContract());
+                d.put("quorum", minQuorum);
+                d.put("pricingId", pricing.id());
+                d.put("pricingAcceptedBy", pricing.acceptedBy());
+                d.put("structureFingerprint", fingerprint);
+                audit.human(who, "SHARIA_REVIEW_CONVENED", "ShariaReview", reference,
+                        "Sharia board convened on " + out.getContract() + " (quorum " + minQuorum + ", price of record #"
+                                + pricing.id() + ")", d);
+                return out;
+            });
+            Objects.requireNonNull(saved);
+        }
+        return verdict(reference);
+    }
+
+    private static ApiException notInFlow(String reference) {
+        return ApiException.conflict("SHARIA_STAGE_NOT_IN_FLOW: the lifecycle of " + reference + " carries no "
+                + STAGE_KEY + " stage declared with approval action SHARIA_BOARD_VOTE. The bank's WORKFLOW_DEFINITION "
+                + "adds it (signed by two people) before the deal is created.");
+    }
+
+    // ================================================================ opinions
+
+    /**
+     * One scholar's opinion: a person holding {@code sharia-board-vote}, never the RM of record (read live and strictly)
+     * and never the convener, with a rationale. Recorded on the engine first (its round is the vote of record; REJECT is
+     * DECLINE there), then projected here.
+     */
+    public Map<String, Object> opinion(String reference, String outcome, String rationale, List<String> conditions,
+                                       String actor) {
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.badRequest("X-Actor is required: a Sharia opinion is a named scholar's act");
+        }
+        String who = actor.strip();
+        String o = outcome == null ? "" : outcome.trim().toUpperCase(Locale.ROOT);
+        if (!"APPROVE".equals(o) && !"REJECT".equals(o)) {
+            throw ApiException.badRequest("outcome must be APPROVE or REJECT");
+        }
+        if (rationale == null || rationale.isBlank()) {
+            throw ApiException.badRequest("A Sharia opinion needs a rationale");
+        }
+        if (rationale.length() > 4000) throw ApiException.badRequest("The rationale is at most 4000 characters");
+        List<String> conds = new ArrayList<>();
+        if (conditions != null) {
+            for (String s : conditions) if (s != null && !s.isBlank()) conds.add(s.strip());
+        }
+        persons.requirePerson(who, "a Sharia board opinion");
+        roles.require(who, ProtectedAction.SHARIA_BOARD_VOTE);
+        ShariaReview round = reviews.findFirstByApplicationReferenceOrderByRoundNoDesc(reference).orElse(null);
+        if (round == null) {
+            throw ApiException.conflict("SHARIA_NOT_CONVENED: the Sharia board of " + reference + " has not been "
+                    + "convened; there is no round to give an opinion in");
+        }
+        if (who.equalsIgnoreCase(round.getConvenedBy())) {
+            throw ApiException.forbiddenAutonomy("'" + who + "' convened the Sharia board of " + reference
+                    + " and cannot also give an opinion on it");
+        }
+        UpstreamClient.CreditInputsDto inputs = upstream.creditInputs(reference);
+        if (inputs.counterpartyRef() != null && !inputs.counterpartyRef().isBlank()) {
+            String rm = upstream.counterpartyByReference(inputs.counterpartyRef()).rmId();
+            if (rm != null && rm.strip().equalsIgnoreCase(who)) {
+                throw ApiException.forbiddenAutonomy("'" + who + "' is the RM of record of " + reference
+                        + " and cannot give a Sharia board opinion on the deal");
+            }
+        }
+        Map<String, Object> current = verdict(reference);
+        String status = String.valueOf(current.get("status"));
+        if (STALE.equals(status)) {
+            throw ApiException.conflict("SHARIA_REVIEW_STALE: " + current.get("reason") + " No opinion was recorded.");
+        }
+        if (APPROVED.equals(status) || REJECTED.equals(status)) {
+            throw ApiException.conflict("SHARIA_REVIEW_CLOSED: the Sharia board of " + reference + " already reads "
+                    + status + "; no opinion was recorded");
+        }
+        String engineOutcome = "APPROVE".equals(o) ? "APPROVE" : "DECLINE";
+        ApprovalGateClient.GateView g = gates.recordApproval(reference, STAGE_KEY, engineOutcome, "SHARIA_BOARD",
+                rationale.strip(), conds, who);
+        Long engineId = null;
+        if (g != null) {
+            for (ApprovalGateClient.ApprovalDto a : g.approvalsOrEmpty()) {
+                if (who.equalsIgnoreCase(a.approver())) engineId = a.id();
+            }
+        }
+        Long finalEngineId = engineId;
+        tx.executeWithoutResult(s -> {
+            keyedLock.lock(OPINION_LOCK, reference);
+            ShariaOpinion op = new ShariaOpinion();
+            op.setReviewId(round.getId());
+            op.setApplicationReference(reference);
+            op.setVoter(who);
+            op.setOutcome(o);
+            op.setEngineOutcome(engineOutcome);
+            op.setRationale(rationale.strip());
+            op.setConditions(conds);
+            op.setEngineApprovalId(finalEngineId);
+            op.setCastAt(Instant.now());
+            opinions.save(op);
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("roundNo", round.getRoundNo());
+            d.put("outcome", o);
+            d.put("conditions", conds);
+            d.put("engineApprovalId", finalEngineId);
+            audit.human(who, "SHARIA_OPINION_RECORDED", "ShariaReview", reference,
+                    "Sharia board opinion " + o + " on " + reference + " (round " + round.getRoundNo() + ")", d);
+        });
+        return verdict(reference);
+    }
+}

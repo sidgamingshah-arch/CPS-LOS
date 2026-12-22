@@ -1,0 +1,366 @@
+{
+  "label": "A reference measurement on this host, not a production capacity claim.",
+  "at": "2026-12-22T11:31:08+00:00",
+  "host": {
+    "node": "vm",
+    "platform": "Linux-6.18.44-fc-v4990-x86_64-with-glibc2.39",
+    "cpus": 4,
+    "python": "3.13.18"
+  },
+  "jvm": "openjdk version \"21.0.13.1\" 2026-11-17",
+  "jvmFlags": [
+    "-Xms1g",
+    "-Xmx1g"
+  ],
+  "postgres": "16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)",
+  "database": {
+    "service": "config-service",
+    "vendor": "POSTGRES",
+    "schema": "config",
+    "flywayLocations": "classpath:db/migration-postgres",
+    "poolMaximum": "10",
+    "concurrencyGuards": "DATABASE_ADVISORY_LOCKS",
+    "keyedLockNamespaces": [],
+    "migrationParity": {
+      "ok": true,
+      "postgresBaseline": "2.85",
+      "sqliteMigrations": 13,
+      "postgresMigrations": 8,
+      "problems": []
+    }
+  },
+  "services": [
+    "config",
+    "counterparty",
+    "origination",
+    "risk",
+    "decision",
+    "workflow",
+    "limit",
+    "portfolio",
+    "gateway"
+  ],
+  "gatewayLimits": "the shipped Theme L limits, unchanged (rate capacity 5000, refill 1000/s per principal and route); virtual users rotate over distinct principals",
+  "targets": {
+    "contract": "helix.perf.targets/1",
+    "note": "Theme S2. Response-time targets for scripts/perf_load_suite.py. The class bounds are the BDB RFP's response-time classes as read by the delivery team; which BRD line maps to which endpoint is an open question for the bank, and the endpoint map below is a default. Percentiles are nearest-rank over every successful sample of the class at one load level.",
+    "classes": {
+      "INTERACTIVE_READ": {
+        "boundMs": 2000,
+        "label": "Interactive read"
+      },
+      "TRANSACTION_WRITE": {
+        "boundMs": 3000,
+        "label": "Transaction write"
+      },
+      "HEAVY_COMPUTE": {
+        "boundMs": 5000,
+        "label": "Heavy compute"
+      }
+    },
+    "percentiles": [
+      90,
+      95
+    ],
+    "load": {
+      "nominal": {
+        "concurrency": 4,
+        "durationSeconds": 60,
+        "warmupSeconds": 15
+      },
+      "peak": {
+        "concurrency": 12,
+        "durationSeconds": 60,
+        "warmupSeconds": 10
+      }
+    },
+    "endpoints": [
+      {
+        "key": "case-view",
+        "class": "INTERACTIVE_READ",
+        "method": "GET",
+        "path": "/decision/api/case/{ref}"
+      },
+      {
+        "key": "risk-summary",
+        "class": "INTERACTIVE_READ",
+        "method": "GET",
+        "path": "/risk/api/risk/{ref}"
+      },
+      {
+        "key": "application",
+        "class": "INTERACTIVE_READ",
+        "method": "GET",
+        "path": "/origination/api/applications/{ref}"
+      },
+      {
+        "key": "create-application",
+        "class": "TRANSACTION_WRITE",
+        "method": "POST",
+        "path": "/origination/api/applications"
+      },
+      {
+        "key": "add-facility",
+        "class": "TRANSACTION_WRITE",
+        "method": "POST",
+        "path": "/origination/api/applications/{ref}/facilities"
+      },
+      {
+        "key": "rate",
+        "class": "HEAVY_COMPUTE",
+        "method": "POST",
+        "path": "/risk/api/risk/{ref}/rate"
+      },
+      {
+        "key": "capital",
+        "class": "HEAVY_COMPUTE",
+        "method": "POST",
+        "path": "/risk/api/risk/{ref}/capital"
+      },
+      {
+        "key": "pricing",
+        "class": "HEAVY_COMPUTE",
+        "method": "POST",
+        "path": "/risk/api/risk/{ref}/pricing"
+      }
+    ]
+  },
+  "levels": {
+    "nominal": {
+      "concurrency": 4,
+      "durationSeconds": 60,
+      "warmupSeconds": 15,
+      "statuses": {
+        "200": 2452
+      },
+      "errors": [],
+      "classes": {
+        "INTERACTIVE_READ": {
+          "samples": 920,
+          "throughputPerSecond": 15.33,
+          "p50Ms": 34.0,
+          "p90Ms": 203.9,
+          "p95Ms": 235.6,
+          "maxMs": 414.0
+        },
+        "TRANSACTION_WRITE": {
+          "samples": 612,
+          "throughputPerSecond": 10.2,
+          "p50Ms": 88.9,
+          "p90Ms": 185.8,
+          "p95Ms": 217.1,
+          "maxMs": 366.3
+        },
+        "HEAVY_COMPUTE": {
+          "samples": 920,
+          "throughputPerSecond": 15.33,
+          "p50Ms": 105.8,
+          "p90Ms": 176.0,
+          "p95Ms": 202.1,
+          "maxMs": 365.4
+        }
+      }
+    },
+    "peak": {
+      "concurrency": 12,
+      "durationSeconds": 60,
+      "warmupSeconds": 10,
+      "statuses": {
+        "200": 5209
+      },
+      "errors": [],
+      "classes": {
+        "INTERACTIVE_READ": {
+          "samples": 1954,
+          "throughputPerSecond": 32.57,
+          "p50Ms": 50.9,
+          "p90Ms": 282.1,
+          "p95Ms": 310.4,
+          "maxMs": 476.0
+        },
+        "TRANSACTION_WRITE": {
+          "samples": 1302,
+          "throughputPerSecond": 21.7,
+          "p50Ms": 128.7,
+          "p90Ms": 250.1,
+          "p95Ms": 275.7,
+          "maxMs": 418.5
+        },
+        "HEAVY_COMPUTE": {
+          "samples": 1953,
+          "throughputPerSecond": 32.55,
+          "p50Ms": 159.3,
+          "p90Ms": 237.6,
+          "p95Ms": 262.4,
+          "maxMs": 407.4
+        }
+      }
+    }
+  },
+  "gates": [
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "INTERACTIVE_READ",
+      "percentile": 90,
+      "valueMs": 203.89441999998326,
+      "boundMs": 2000,
+      "ok": true,
+      "detail": "p90 204 ms vs 2000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "INTERACTIVE_READ",
+      "percentile": 95,
+      "valueMs": 235.55411400002413,
+      "boundMs": 2000,
+      "ok": true,
+      "detail": "p95 236 ms vs 2000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "TRANSACTION_WRITE",
+      "percentile": 90,
+      "valueMs": 185.79275899992354,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "p90 186 ms vs 3000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "TRANSACTION_WRITE",
+      "percentile": 95,
+      "valueMs": 217.05319900001996,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "p95 217 ms vs 3000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "HEAVY_COMPUTE",
+      "percentile": 90,
+      "valueMs": 176.00455199999487,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "p90 176 ms vs 5000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "HEAVY_COMPUTE",
+      "percentile": 95,
+      "valueMs": 202.13982300003863,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "p95 202 ms vs 5000 ms"
+    },
+    {
+      "gate": "NO_5XX",
+      "level": "nominal",
+      "ok": true,
+      "detail": "0 5xx"
+    },
+    {
+      "gate": "NO_UNEXPECTED_STATUS",
+      "level": "nominal",
+      "ok": true,
+      "detail": "none"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "INTERACTIVE_READ",
+      "percentile": 90,
+      "valueMs": 282.1066230000042,
+      "boundMs": 2000,
+      "ok": true,
+      "detail": "p90 282 ms vs 2000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "INTERACTIVE_READ",
+      "percentile": 95,
+      "valueMs": 310.396953999998,
+      "boundMs": 2000,
+      "ok": true,
+      "detail": "p95 310 ms vs 2000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "TRANSACTION_WRITE",
+      "percentile": 90,
+      "valueMs": 250.05952000003617,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "p90 250 ms vs 3000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "TRANSACTION_WRITE",
+      "percentile": 95,
+      "valueMs": 275.65002799997274,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "p95 276 ms vs 3000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "HEAVY_COMPUTE",
+      "percentile": 90,
+      "valueMs": 237.58942699998897,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "p90 238 ms vs 5000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "HEAVY_COMPUTE",
+      "percentile": 95,
+      "valueMs": 262.3502470000858,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "p95 262 ms vs 5000 ms"
+    },
+    {
+      "gate": "NO_5XX",
+      "level": "peak",
+      "ok": true,
+      "detail": "0 5xx"
+    },
+    {
+      "gate": "NO_UNEXPECTED_STATUS",
+      "level": "peak",
+      "ok": true,
+      "detail": "none"
+    },
+    {
+      "gate": "CORRECTNESS_UNDER_LOAD",
+      "level": "after",
+      "ok": true,
+      "detail": "the compute fixtures' figures re-read equal the pre-run snapshot"
+    }
+  ],
+  "degradationPeakOverNominal": {
+    "INTERACTIVE_READ p90": 1.38,
+    "INTERACTIVE_READ p95": 1.32,
+    "TRANSACTION_WRITE p90": 1.35,
+    "TRANSACTION_WRITE p95": 1.27,
+    "HEAVY_COMPUTE p90": 1.35,
+    "HEAVY_COMPUTE p95": 1.3
+  },
+  "correctness": {
+    "ok": true,
+    "fixtures": 12,
+    "moved": []
+  },
+  "passed": true
+}

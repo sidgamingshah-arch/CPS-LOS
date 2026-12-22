@@ -1182,6 +1182,29 @@ export const optimiser = {
     call<any>(`/risk/api/risk/pricing/exception/${id}/decision`, "POST", body, actor),
 };
 
+// ---- Theme T: the Sharia board's review of an Islamic deal (decision-service /api/sharia) ----
+/** The one verdict routing also reads; the screen renders it and never re-derives the rule. */
+export type ShariaOpinion = {
+  voter: string; outcome: "APPROVE" | "REJECT" | string; rationale?: string | null; conditions?: string[]; castAt?: string | null;
+};
+export type ShariaVerdict = {
+  applicationReference: string; stageKey: string;
+  status: "NOT_APPLICABLE" | "NOT_CONVENED" | "IN_REVIEW" | "APPROVED" | "REJECTED" | "STALE" | string;
+  refusal?: string | null; reason?: string | null; contract?: string | null; nature?: string | null;
+  facilityTypes?: string[]; roundNo?: number | null; quorum?: number | null; convenedBy?: string | null;
+  convenedAt?: string | null; pricingId?: number | null; pricingAcceptedBy?: string | null;
+  currentPricingId?: number | null; currentAcceptedBy?: string | null; structureFingerprint?: string | null;
+  currentStructureFingerprint?: string | null; opinions?: ShariaOpinion[]; approvals?: number; dissents?: number;
+  islamicWindowNote?: string | null;
+};
+export const sharia = {
+  verdict: (ref: string) => call<ShariaVerdict>(`/decision/api/sharia/${encodeURIComponent(ref)}`, "GET"),
+  convene: (ref: string, note: string, actor: string) =>
+    call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/convene`, "POST", { note }, actor),
+  opinion: (ref: string, body: { outcome: "APPROVE" | "REJECT"; rationale: string; conditions: string[] }, actor: string) =>
+    call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/opinions`, "POST", body, actor),
+};
+
 // ---- downstream export feeds (ERM · Finance/GL · CPR) ----
 export const exports = {
   erm: (actor: string) => call<any>("/portfolio/api/exports/erm", "POST", undefined, actor),

@@ -119,6 +119,7 @@ answer **409**, never 500 (`GlobalExceptionHandler`, matched on SQLSTATE only, s
 | a CRM write-back once per case and day; a syndication feed once per deal and day | `CrmWriteBackService`, `SyndicationService` | `KeyedLock` + `uq_crm_idem` / `uq_syndfeed_idem` | — |
 | an outbox row is claimed and marked once | decision / origination `LifecycleOutbox` | per-row and per-act `KeyedLock`; the sweep under `ClusterLock` | sweep waits for an outside holder |
 | routes and decides never interleave | `DecisionService.routeLock` | `ClusterLock` `decision.credit-route` (was in-JVM only — safe for one instance, not two) | 10 routes over TWO instances: 10 decisions, no ROUTING_MOVED; a route waits for an outside holder |
+| one Sharia review round per (reference, round); convening calls workflow between its read and its write (Theme T) | decision `ShariaReviewService.convene` | `ClusterLock` `decision.sharia-convene` around the read, the workflow gate and the write; the round insert takes `KeyedLock` `sharia-review` (per deal) as its first statement, backed by `ux_sharia_reviews_round` (decision V99.8.250, both lines) | `e2e_islamic_finance` on SQLite (a second convene 409, the index refusing a duplicate row); the PostgreSQL concurrency proof in `e2e_postgres_profile` is a week-4 follow-up |
 | utilisation never exceeds the line; outstanding = ledger; a transaction ref books once; country limit outstanding; a tree is built once; an FI transaction is decided once | `UtilisationService`, `LimitService`, `EodService`, `CountryAndFiService` | `KeyedLock.lockAll` on the PARTITIONS each write reads-then-writes (ENG-04, key map below): its tree(s), obligor, transaction / deal / FI reference and country cap — one ordered acquisition, first statements of the transaction | 20 parallel 1/10-of-headroom draws: exactly 10 confirmed, outstanding = ledger; 10 replays of one ref: 1 booking [5]; different trees run in parallel, the same tree waits, opposite-order two-tree draws + EOD never deadlock, one ref across two trees books once, 4 approvals of one FI tx decide once (`e2e_limit_ledger_partition`) |
 | version lines (`max + 1`) and one ACTIVE version per line | rule packs (draft, import, sign-off, preview ack), master records (submit, approve, reject), credit proposals, CPT, document versions, IM (`imRef`), escrow budget lines, AI CAM narrative versions | `KeyedLock` per line; `idx_im_ref`, `ux_docver_chain_version` | 10 parallel submits: versions 1..10 |
 | one workflow instance, one exposure per deal | `WorkflowEngine.materialiseWith`, `PortfolioService.register` | `KeyedLock` per deal (the unique `application_reference` existed — the lock makes the loser read the winner, 200 not 409) | 10 + 10 parallel: one row each |
@@ -190,6 +191,7 @@ second decision gets today. On SQLite the lock is a no-op and nothing changes:
 | monitoring-artifact transitions | portfolio `MonitoringArtifactService` | `monitoring-artifact` |
 | CAP close | portfolio `CorrectiveActionService.close` | `cap-close` |
 | concession (pricing exception) L1 / L2 | risk `PricingExceptionService.decide` | `pricing-exception-decision` |
+| Sharia opinion (Theme T; recorded on the workflow gate first, then projected) | decision `ShariaReviewService.opinion` | `sharia-opinion` (per deal), backed by `ux_sharia_opinions_voter` (one opinion per scholar per round) |
 | rating confirm | risk `RiskService.confirmRating` | `rating-confirm` (per deal) |
 | F3 company-narrative review | `CompanyIntelService.review` | `company-intel-narrative` |
 | F4 value-chain lead decision, conversion, opportunity action | `OpportunityService` | `value-chain-lead-decision`, `opportunity-action`, `opportunity` |
@@ -279,11 +281,21 @@ Run the drill quarterly; record the time from crash to the first successful writ
   behind the FX read (as the suite does) before routing traffic to a brand-new database.
 * **Caches are per instance** (ACTOR_ROLE directory, AI governance, LLM config / egress, nomenclature, field policy,
   facility types, pinned PD packs). An `…/cache/invalidate` call reaches one instance; the others refresh on their TTL.
-  Call every instance's invalidate after a governed change, or accept the TTL.
+  Call every instance's invalidate after a governed change, or accept the TTL. The week-4 path (proposed, NOT built): a governed change publishes an
+  invalidation event on a channel every instance subscribes to (a PostgreSQL `LISTEN` / `NOTIFY` channel on the
+  postgres profile, the master's own version counter polled on SQLite), so one call reaches every instance; until then
+  the per-instance call or the TTL is the rule. The Sharia-board members (ACTOR_ROLE) follow the same rule.
 * **Documents on the filesystem store** (`HELIX_DATA_DIR`) are per instance: run more than one instance only with the
   S3 store (`helix.dms.store=s3`) or a shared volume. The recorded-provider cassette directory is test-only.
-* **The built-in modules** (FinExtract, AI CAM and its services, Auto-scoring) keep their own SQLite stores
-  (SQLAlchemy URLs); each owning service falls back to its labelled built-in path while one is down. Not covered by G1.
+* **The built-in modules** keep their own SQLite stores (SQLAlchemy URLs) and are not covered by G1. Per module:
+
+  | Module | State | Instances | Recovery | While it is down, the owning service… |
+  |---|---|---|---|---|
+  | FinExtract (:8091) | its own SQLite store (extractions, statements) on its volume | 1 (single writer) | EFS backup / restore of the volume (AWS); RTO / RPO **Not stated** until measured | origination offers the labelled Doc Intelligence fallback; nothing is adopted from FinExtract and no figure is invented |
+  | AI CAM (:8092) and its ten internal services (8101-8110, inside its container) | its own SQLite stores (memos, narratives, templates) on its volume | 1 container | EFS backup / restore of the volume; RTO / RPO **Not stated** until measured | decision-service answers 502 naming AI CAM; no memo, narrative or export is drafted in its place |
+  | Auto-scoring (:8093) | its own SQLite store (models, revisions) on its volume | 1 (single writer) | EFS backup / restore of the volume; RTO / RPO **Not stated** until measured | risk answers the qualitative questions with the BUILT_IN heuristic, labelled; the PD calibration import is 502 naming the hand-authored RATING_PD_MAP path |
+
+  More than one instance of a module needs its own store moved to a shared database first; that is not built.
 * **Lock granularity**: the limit ledger is partitioned by tree, obligor, reference and country cap (ENG-04, §4):
   different trees of different obligors run in parallel. What still serialises: every draw on one tree (its root is one
   balance), every draw of one obligor across its trees (the single-name check reads the obligor's root), every draw

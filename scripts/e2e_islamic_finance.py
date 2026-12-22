@@ -1,0 +1,674 @@
+#!/usr/bin/env python3
+"""
+Theme T — Islamic finance: one Murabaha deal end to end on the BH-CBB pack, in BHD.
+
+Runs on a PRIVATE stack (scripts/_ai_safety_harness.Stack: config, counterparty, origination, risk, decision,
+workflow, limit, gateway on OS-assigned ports, one temp data dir), driven through its private gateway. Nothing of
+the shared stack is read or written.
+
+Setup, in order:
+  * the BH-CBB packs are signed as e2e_bahrain_pack does (BHD enters the FX table maker-checker first);
+  * a new WORKFLOW_DEFINITION version (T1, the SHARIA_REVIEW stage) and a new PRICING version (T2, the `islamic`
+    block) are built from config/jurisdiction-packs/BH-CBB/islamic-finance.json, drafted and dual-signed;
+  * the Sharia-board members are created through ACTOR_ROLE maker-checker — the shipped seed gives no one
+    SHARIA_BOARD — and the RBAC caches of decision and workflow are invalidated;
+  * only then are the deals created.
+
+[T1] Sharia gate:
+  - the FACILITY_MASTER validator: a NON_FUND_BASED MURABAHA is 400 at submit and again 400 at the checker's
+    approve of a pending record; the masters-vs-vocabulary reconciliation stays clean;
+  - a stage `approval` with minQuorum 1 or an unknown action is 400 at draft and 409 at sign-off;
+  - SHARIA_REVIEW is materialised for a Murabaha deal and absent for a conventional one;
+  - convening before the price of record is accepted is 409; votes refused 403 by the RM of record, the convener,
+    a committee-only member (cro) and a SYSTEM principal; a Sharia-only scholar's vote on the credit committee 403;
+  - one vote leaves routing 409 SHARIA_APPROVAL_REQUIRED; a dissent is SHARIA_REJECTED; a re-price + re-accept after
+    approval is SHARIA_REVIEW_STALE; a manual advance of the stage does not satisfy routing; two approvals route
+    with routingBasis.sharia; a conventional deal routes with no `sharia` key;
+  - an amendment touching the Murabaha facility is 409 SHARIA_REREVIEW_REQUIRED;
+  - the rating, pricing and capital rows are byte-identical across every Sharia act; a second round is refused.
+[T2] profit-rate pricing:
+  - a malformed `islamic` block is 400 at draft and 409 at sign-off;
+  - before the block exists an Islamic deal is 409 ISLAMIC_PRICING_NOT_CONFIGURED; a conventional deal's
+    recommendedRate / raroc / breakdown / capital are byte-identical across the version that adds it, with no
+    detail.islamic;
+  - a BHD Murabaha's profitRate == recommendedRate, with installment / profit / sale price recomputed here at 3
+    decimals; an Ijara rental recomputed here; a Musharaka's profit-sharing ratio NOT_STATED; a mixed deal 409.
+
+Run:  python3 scripts/e2e_islamic_finance.py        (needs the jars: mvn -DskipTests clean package)
+"""
+import datetime
+import json
+import os
+import sqlite3
+import sys
+import time
+from decimal import Decimal, ROUND_HALF_UP
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _ai_safety_harness as H  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BH = "BH-CBB"
+POLICY, MRM = "policy.betty", "modelrisk.carol"
+TODAY = datetime.date.today().isoformat()
+SUF = str(int(time.time()))[-6:]
+PACK_TYPES = ["CAPITAL_SA", "ECRA_MAPPING", "RATING_PD_MAP", "SCORECARD", "LGD_MAP", "PROVISIONING", "DOA_MATRIX",
+              "GROUP_GRADE", "CDD_TIERS", "EXPOSURE_LIMITS", "CONCENTRATION_LIMITS", "PRICING", "WORKFLOW_DEFINITION",
+              "ASSESSMENT_METHOD", "AUTO_DECISION_POLICY"]
+SCHOLARS = ["sharia.amina", "sharia.bilal", "sharia.chaudhry", "sharia.only"]
+CONVENER = "sharia.convener"      # CREDIT_OPS + SHARIA_BOARD: may convene, and is still refused a vote as convener
+RM_SCHOLAR = "sharia.rm"          # RM + SHARIA_BOARD: the RM of record of the main deal, refused a vote as such
+
+R = H.Results()
+STACK = None
+
+
+def check(name, cond, detail=""):
+    R.check(name, cond, detail)
+
+
+def msg(b):
+    if isinstance(b, dict):
+        return str(b.get("message") or b.get("error") or b.get("detail") or json.dumps(b, default=str))
+    return json.dumps(b, default=str)
+
+
+def g(method, path, body=None, actor="analyst.user"):
+    return H.call(STACK.url("gateway"), method, path, body, actor=actor, timeout=120)
+
+
+def must(st, b, what):
+    if st != 200:
+        raise RuntimeError(f"{what}: {st} {msg(b)[:400]}")
+    return b
+
+
+# ------------------------------------------------------------------ config helpers
+
+def history(ptype):
+    st, h = g("GET", f"/config/api/rulepacks/history?jurisdiction={BH}&type={ptype}", actor=None)
+    return h if st == 200 and isinstance(h, list) else []
+
+
+def active(ptype):
+    st, p = g("GET", f"/config/api/rulepacks?jurisdiction={BH}&type={ptype}", actor=None)
+    return p if st == 200 and isinstance(p, dict) else None
+
+
+def sign(pack):
+    pid = pack["id"]
+    if not pack.get("policySignedOffBy"):
+        st, b = g("POST", f"/config/api/rulepacks/{pid}/signoff?control=policy", actor=POLICY)
+        if st != 200:
+            return st, b
+    if pack.get("type") == "RATING_PD_MAP":
+        st, b = g("POST", f"/config/api/rulepacks/{pid}/preview-ack", actor=MRM)
+        if st not in (200, 404, 405):
+            return st, b
+    return g("POST", f"/config/api/rulepacks/{pid}/signoff?control=model-risk", actor=MRM)
+
+
+def draft(ptype, code, payload, rationale):
+    return g("POST", "/config/api/rulepacks", {"jurisdiction": BH, "type": ptype, "code": code, "payload": payload,
+                                               "effectiveFrom": TODAY, "rationale": rationale}, actor="config.admin")
+
+
+def config_db():
+    return sqlite3.connect(os.path.join(STACK.data_dir, "config.db"), timeout=30)
+
+
+def set_pack_payload(pack_id, payload):
+    """Test-only: rewrite a DRAFT's stored payload, to prove the sign-off re-runs the schema (409) on a payload the
+    draft gate would never have let in."""
+    with config_db() as db:
+        db.execute("UPDATE rule_packs SET payload = ? WHERE id = ?", (json.dumps(payload), pack_id))
+
+
+def set_master_payload(rec_id, payload):
+    with config_db() as db:
+        db.execute("UPDATE master_records SET payload = ? WHERE id = ?", (json.dumps(payload), rec_id))
+
+
+def master(mtype, key, payload, approve=True):
+    st, rec = g("POST", f"/config/api/masters/{mtype}", {"recordKey": key, "jurisdiction": None, "payload": payload},
+                actor="config.admin")
+    if st != 200 or not approve:
+        return st, rec
+    return g("POST", f"/config/api/masters/records/{rec.get('id')}/approve", actor="config.checker")
+
+
+def seed_actor(key, display, roles):
+    must(*master("ACTOR_ROLE", key, {"displayName": display, "roles": roles}), f"ACTOR_ROLE {key}")
+
+
+# ------------------------------------------------------------------ deal helpers
+
+def bh_periods(scale):
+    out = H.periods(scale=scale)
+    for p in out:
+        p["currency"] = "BHD"
+        p["gaap"] = "IFRS"
+    return out
+
+
+def make_party(tag, rm="rm.user"):
+    body = {"legalName": f"{tag} {SUF} W.L.L.", "legalForm": "PRIVATE_LTD", "registrationNo": f"{tag[:4].upper()}{SUF}",
+            "jurisdiction": BH, "segment": "MID_CORPORATE", "sector": "STEEL", "country": "BH",
+            "presentationCurrency": "BHD", "listedEntity": False, "regulatedFi": False, "pep": False,
+            "adverseMedia": False, "highRiskJurisdiction": False, "complexOwnership": False, "rmId": rm}
+    cp = must(*g("POST", "/counterparty/api/counterparties", body, actor="rm.user"), f"counterparty {tag}")
+    g("PUT", f"/counterparty/api/counterparties/{cp['id']}/profile",
+      {"incorporationDate": "2012-04-01", "ownershipType": "PRIVATE", "customerRiskCategory": "MEDIUM"}, actor="rm.user")
+    g("POST", f"/counterparty/api/counterparties/{cp['id']}/kyc/verify", actor="compliance.officer")
+    return cp
+
+
+def make_app(cp, ftype, amount, tenor=60, scale=0.01):
+    app = must(*g("POST", "/origination/api/applications", {
+        "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
+        "jurisdiction": BH, "segment": "MID_CORPORATE", "facilityType": ftype, "requestedAmount": amount,
+        "currency": "BHD", "tenorMonths": tenor, "purpose": "Working capital (commodity purchase)",
+        "collateralType": "PROPERTY", "collateralValue": int(amount * 0.8), "secured": True}, actor="rm.user"),
+        f"application {ftype}")
+    ref = app["reference"]
+    must(*g("POST", f"/origination/api/applications/{ref}/spread", {"periods": bh_periods(scale)},
+            actor="analyst.user"), "spread")
+    must(*g("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer"), "confirm spread")
+    return ref
+
+
+def rate_and_capital(ref):
+    must(*g("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), f"rate {ref}")
+    must(*g("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer"), f"confirm rating {ref}")
+    must(*g("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops"), f"capital {ref}")
+
+
+def price(ref):
+    return g("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user")
+
+
+def risk_summary(ref):
+    st, rs = g("GET", f"/risk/api/risk/{ref}")
+    return rs if st == 200 and isinstance(rs, dict) else {}
+
+
+def accept(ref):
+    pid = (risk_summary(ref).get("pricing") or {}).get("id")
+    return g("POST", f"/risk/api/risk/{ref}/pricing/accept", {"pricingId": pid}, actor="credit.officer")
+
+
+def price_accept(ref):
+    must(*price(ref), f"pricing {ref}")
+    must(*accept(ref), f"accept pricing {ref}")
+
+
+def stages(ref):
+    st, v = g("GET", f"/workflow/api/workflow/instances/{ref}", actor="credit.ops")
+    return [s.get("stageKey") for s in (v or {}).get("stages") or []] if st == 200 else [], (v or {})
+
+
+def verdict(ref):
+    st, v = g("GET", f"/decision/api/sharia/{ref}", actor="credit.ops")
+    return v if st == 200 and isinstance(v, dict) else {"_status": st, "_body": v}
+
+
+def convene(ref, actor=CONVENER):
+    return g("POST", f"/decision/api/sharia/{ref}/convene", {"note": "e2e_islamic_finance: board convened"}, actor=actor)
+
+
+def opine(ref, actor, outcome="APPROVE", rationale="The contract structure is permissible.", conditions=None):
+    return g("POST", f"/decision/api/sharia/{ref}/opinions",
+             {"outcome": outcome, "rationale": rationale, "conditions": conditions or []}, actor=actor)
+
+
+def route(ref):
+    return g("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
+
+
+def figures(ref):
+    rs = risk_summary(ref)
+    rating, pricing, capital = rs.get("rating") or {}, rs.get("pricing") or {}, rs.get("capital") or {}
+    return H.canon({"rating": {k: rating.get(k) for k in ("id", "finalGrade", "modelGrade", "pd", "lgd", "ead",
+                                                          "confirmed", "pdPackCode", "pdPackVersion")},
+                    "pricing": {k: pricing.get(k) for k in ("id", "recommendedRate", "raroc", "expectedLoss",
+                                                            "breakdown", "detail", "acceptedBy")},
+                    "capital": {k: capital.get(k) for k in ("id", "rwa", "capitalRequired")}})
+
+
+# ------------------------------------------------------------------ independent T2 arithmetic
+
+def dec(x):
+    return Decimal(repr(float(x)))
+
+
+def q3(x):
+    return x.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+
+def annuity(pv, fv, r, n):
+    if r == 0.0:
+        return (pv - fv) / n
+    return (pv - fv / (1 + r) ** n) * r / (1 - (1 + r) ** -n)
+
+
+def murabaha(cost, rate, tenor, freq):
+    n, r = tenor // freq, rate * freq / 12.0
+    inst = q3(dec(annuity(cost, 0.0, r, n)))
+    profit = q3(inst * n - dec(cost))
+    return {"installment": inst, "totalProfit": profit, "deferredSalePrice": q3(dec(cost)) + profit}
+
+
+def ijara(cost, rate, tenor, freq, share):
+    n, r = tenor // freq, rate * freq / 12.0
+    residual = cost * share
+    rental = q3(dec(annuity(cost, residual, r, n)))
+    rv = q3(dec(residual))
+    return {"rental": rental, "residualValue": rv, "totalRentals": rental * n,
+            "totalProfit": q3(rental * n + rv - dec(cost))}
+
+
+def same_figures(stated, expected):
+    out = []
+    for k, v in expected.items():
+        s = stated.get(k)
+        if s is None or q3(Decimal(str(s))) != q3(v):
+            out.append(f"{k}: stated {s}, recomputed {v}")
+    return out
+
+
+# ------------------------------------------------------------------ the suite
+
+def setup():
+    print("\n-- setup: the BH-CBB packs signed as e2e_bahrain_pack signs them --")
+    st, fx = g("GET", "/limits/api/limits/eod/fx", actor=None)
+    rates = (fx or {}).get("rates") or {}
+    if "BHD" not in rates:
+        usd = rates.get("USD")
+        st, pr = g("POST", "/limits/api/limits/eod/fx/proposals",
+                   {"currency": "BHD", "rate": round(usd * 2.6596, 4) if usd else 221.0,
+                    "reason": "Theme T: BHD for the BH-CBB pack (illustrative rate)"}, actor="treasury.ops")
+        must(st, pr, "BHD FX proposal")
+        must(*g("POST", f"/limits/api/limits/eod/fx/proposals/{pr.get('id')}/approve", {"note": "Theme T"},
+                actor="ops.checker"), "BHD FX approval")
+    failures = []
+    for t in PACK_TYPES:
+        p = (history(t) or [None])[0]
+        if p is None:
+            failures.append(f"{t}: no pack")
+            continue
+        if p.get("active"):
+            continue
+        s, b = sign(p)
+        if s != 200 or not (b or {}).get("active"):
+            failures.append(f"{t}: {s} {msg(b)[:200]}")
+    check("setup: every BH-CBB pack activates on a policy and a model-risk signature", not failures, "; ".join(failures))
+
+    print("\n-- setup: the Sharia-board members, through ACTOR_ROLE maker-checker --")
+    st, roles = g("GET", "/config/api/masters/ACTOR_ROLE", actor=None)
+    holders = [r.get("recordKey") for r in (roles or []) if isinstance(r, dict)
+               and "SHARIA_BOARD" in ((r.get("payload") or {}).get("roles") or [])]
+    check("setup: the shipped seed gives no one SHARIA_BOARD (a board member is a named person the bank adds)",
+          st == 200 and not holders, str(holders))
+    for s in SCHOLARS:
+        seed_actor(s, f"Sharia scholar {s.split('.')[1].title()} (e2e)", ["SHARIA_BOARD"])
+    seed_actor(CONVENER, "Credit operations, also a Sharia scholar (e2e)", ["CREDIT_OPS", "SHARIA_BOARD"])
+    seed_actor(RM_SCHOLAR, "RM, also a Sharia scholar (e2e)", ["RM", "SHARIA_BOARD"])
+    for svc in ("decision", "workflow"):
+        H.call(STACK.url(svc), "POST", "/api/governance/rbac/cache/invalidate", actor="config.admin")
+    check("setup: six named people hold SHARIA_BOARD after maker-checker", True)
+
+
+def t1_masters():
+    print("\n-- [T1] the FACILITY_MASTER validator --")
+    bad = {"classification": "NON_FUND_BASED", "nature": "NON_REVOLVING", "tenorClass": "SHORT_TERM"}
+    st, b = master("FACILITY_MASTER", "MURABAHA", bad, approve=False)
+    check("[T1] a NON_FUND_BASED MURABAHA is refused at submit (400)", st == 400 and "MURABAHA" in msg(b),
+          f"{st} {msg(b)[:300]}")
+    ok = {"classification": "FUND_BASED", "nature": "NON_REVOLVING", "tenorClass": "SHORT_TERM", "illustrative": True}
+    st, rec = master("FACILITY_MASTER", "MURABAHA", ok, approve=False)
+    if st == 200:
+        set_pack = dict(ok, classification="NON_FUND_BASED")
+        set_master_payload(rec["id"], set_pack)
+        st2, b2 = g("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker")
+        check("[T1] ...and again 400 at the checker's approve of a pending record (nothing becomes ACTIVE)",
+              st2 == 400 and "MURABAHA" in msg(b2), f"{st2} {msg(b2)[:300]}")
+        g("POST", f"/config/api/masters/records/{rec['id']}/reject", {"reason": "e2e_islamic_finance"},
+          actor="config.checker")
+    else:
+        check("[T1] ...a pending FUND_BASED MURABAHA could be submitted for the approve check", False,
+              f"{st} {msg(rec)[:300]}")
+    st, mm = g("GET", "/config/api/masters/FACILITY_MASTER/MURABAHA", actor=None)
+    st, recon = g("GET", "/config/api/facility-types/reconciliation", actor=None)
+    check("[T1] the masters-vs-vocabulary reconciliation is clean (no issues)",
+          st == 200 and recon.get("ok") is True and not (recon.get("issues") or []), msg(recon)[:400])
+
+
+def islamic_content():
+    with open(os.path.join(ROOT, "config", "jurisdiction-packs", "BH-CBB", "islamic-finance.json"), encoding="utf-8") as fh:
+        content = json.load(fh)
+    wf = next(p for p in content["packs"] if p["type"] == "WORKFLOW_DEFINITION")
+    pr = next(p for p in content["packs"] if p["type"] == "PRICING")
+    return content, wf, pr
+
+
+def workflow_with(stage_block):
+    base = active("WORKFLOW_DEFINITION")
+    payload = json.loads(json.dumps(base["payload"]))
+    st_list = [s for s in payload["stages"] if s.get("key") != "SHARIA_REVIEW"]
+    at = next(i for i, s in enumerate(st_list) if s.get("key") == "APPROVAL")
+    st_list.insert(at, stage_block)
+    payload["stages"] = st_list
+    return base, payload
+
+
+def t1_workflow_pack(wf):
+    print("\n-- [T1] the SHARIA_REVIEW stage: config validation, then the signed version --")
+    base, good = workflow_with(wf["stage"])
+    code = base["code"]
+    for label, mutate in (("a minQuorum of 1", lambda a: a.update(minQuorum=1)),
+                          ("an unknown approval action", lambda a: a.update(action="IMAM_VOTE"))):
+        stage = json.loads(json.dumps(wf["stage"]))
+        mutate(stage["approval"])
+        _, bad = workflow_with(stage)
+        st, b = draft("WORKFLOW_DEFINITION", code, bad, "e2e_islamic_finance: malformed approval")
+        check(f"[T1] a stage approval with {label} is refused at draft (400)", st == 400 and "approval" in msg(b),
+              f"{st} {msg(b)[:300]}")
+    # the signed version
+    d = must(*draft("WORKFLOW_DEFINITION", code, good, wf["rationale"]), "draft SHARIA_REVIEW workflow")
+    st, b = sign(d)
+    check("[T1] the WORKFLOW_DEFINITION with SHARIA_REVIEW activates on the dual sign-off",
+          st == 200 and (b or {}).get("active"), f"{st} {msg(b)[:300]}")
+    # the sign-off re-runs the rule: a draft whose stored payload was made malformed is 409 at sign-off
+    for label, mutate in (("a minQuorum of 1", lambda a: a.update(minQuorum=1)),
+                          ("an unknown approval action", lambda a: a.update(action="IMAM_VOTE"))):
+        d2 = must(*draft("WORKFLOW_DEFINITION", code, good, "e2e_islamic_finance: sign-off probe"), "probe draft")
+        stage = json.loads(json.dumps(wf["stage"]))
+        mutate(stage["approval"])
+        _, bad = workflow_with(stage)
+        set_pack_payload(d2["id"], bad)
+        st, b = g("POST", f"/config/api/rulepacks/{d2['id']}/signoff?control=policy", actor=POLICY)
+        check(f"[T1] ...and {label} is refused at sign-off (409), nothing signed",
+              st == 409 and not (next((p for p in history("WORKFLOW_DEFINITION") if p["id"] == d2["id"]), {})
+                                 .get("policySignedOffBy")), f"{st} {msg(b)[:300]}")
+
+
+def pricing_with(block):
+    base = active("PRICING")
+    payload = json.loads(json.dumps(base["payload"]))
+    payload["islamic"] = block
+    return base, payload
+
+
+def t2_pricing_pack(pr):
+    print("\n-- [T2] the PRICING `islamic` block: draft and sign-off validation, then the signed version --")
+    base, good = pricing_with(pr["value"])
+    code = base["code"]
+    bad_block = json.loads(json.dumps(pr["value"]))
+    bad_block["rateLabel"] = "INTEREST_RATE"
+    bad_block["methods"]["IJARA"]["residualValueShare"] = 1.5
+    _, bad = pricing_with(bad_block)
+    st, b = draft("PRICING", code, bad, "e2e_islamic_finance: malformed islamic block")
+    check("[T2] a malformed islamic block is refused at draft (400, naming its problems)",
+          st == 400 and "islamic" in msg(b), f"{st} {msg(b)[:300]}")
+    d = must(*draft("PRICING", code, good, pr["rationale"]), "draft islamic PRICING")
+    st, b = sign(d)
+    check("[T2] the PRICING version with the islamic block activates on the dual sign-off",
+          st == 200 and (b or {}).get("active"), f"{st} {msg(b)[:300]}")
+    d2 = must(*draft("PRICING", code, good, "e2e_islamic_finance: sign-off probe"), "probe draft")
+    set_pack_payload(d2["id"], bad)
+    st, b = g("POST", f"/config/api/rulepacks/{d2['id']}/signoff?control=policy", actor=POLICY)
+    check("[T2] ...and a malformed islamic block is refused at sign-off (409), nothing signed",
+          st == 409 and "islamic" in msg(b), f"{st} {msg(b)[:300]}")
+    return active("PRICING")
+
+
+def run():
+    global STACK
+    STACK = H.Stack(["config", "counterparty", "origination", "risk", "decision", "workflow", "limit", "gateway"],
+                    {}, "islamic").start()
+    try:
+        setup()
+        t1_masters()
+        content, wf, pr = islamic_content()
+        check("the content file is the illustrative, not-loaded contract",
+              content.get("contract") == "helix.jurisdiction-pack.islamic-finance/1" and content.get("illustrative")
+              is True and content.get("loaded") is False, "")
+
+        print("\n-- [T2] before the islamic block: an Islamic deal is unconfigured, a conventional one is priced --")
+        conv_cp = make_party("Conventional")
+        conv_ref = make_app(conv_cp, "TERM_LOAN", 3_000_000)
+        rate_and_capital(conv_ref)
+        must(*price(conv_ref), "conventional pricing v1")
+        conv_before = risk_summary(conv_ref)
+        early_cp = make_party("EarlyMurabaha")
+        early_ref = make_app(early_cp, "MURABAHA", 3_000_000, tenor=12)
+        rate_and_capital(early_ref)
+        st, b = price(early_ref)
+        check("[T2] an Islamic deal priced on a PRICING pack with no islamic block is 409 ISLAMIC_PRICING_NOT_CONFIGURED",
+              st == 409 and "ISLAMIC_PRICING_NOT_CONFIGURED" in msg(b), f"{st} {msg(b)[:300]}")
+
+        t1_workflow_pack(wf)
+        pack = t2_pricing_pack(pr)
+
+        print("\n-- [T2] the conventional deal across the PRICING version that adds islamic --")
+        must(*price(conv_ref), "conventional pricing v2")
+        conv_after = risk_summary(conv_ref)
+        pb, pa = conv_before.get("pricing") or {}, conv_after.get("pricing") or {}
+        def figures_only(bd):
+            # breakdown.pricingPack is the pack's provenance ("code vN"); it names the new version by design
+            return {k: v for k, v in (bd or {}).items() if k != "pricingPack"}
+        check("[T2] ...the re-price names the new PRICING version as its provenance (breakdown.pricingPack)",
+              (pa.get("breakdown") or {}).get("pricingPack") == f"{pack['code']} v{pack['version']}",
+              str((pa.get("breakdown") or {}).get("pricingPack")))
+        check("[T2] its recommendedRate, raroc, breakdown figures and capital are byte-identical, with no detail.islamic",
+              all(H.canon(pb.get(k)) == H.canon(pa.get(k)) for k in ("recommendedRate", "raroc"))
+              and H.canon(figures_only(pb.get("breakdown"))) == H.canon(figures_only(pa.get("breakdown")))
+              and H.canon(conv_before.get("capital")) == H.canon(conv_after.get("capital"))
+              and "islamic" not in (pa.get("detail") or {}),
+              json.dumps({"moved": [k for k in ("recommendedRate", "raroc", "breakdown")
+                                    if H.canon(pb.get(k)) != H.canon(pa.get(k))],
+                          "breakdown": [{k: v for k, v in (pb.get("breakdown") or {}).items()
+                                         if (pa.get("breakdown") or {}).get(k) != v},
+                                        {k: v for k, v in (pa.get("breakdown") or {}).items()
+                                         if (pb.get("breakdown") or {}).get(k) != v}],
+                          "capital": H.canon(conv_before.get("capital")) == H.canon(conv_after.get("capital")),
+                          "islamic": "islamic" in (pa.get("detail") or {})}, default=str)[:1500])
+
+        print("\n-- [T1] the Murabaha deal: the stage is materialised, a conventional deal's flow is not --")
+        main_cp = make_party("Murabaha", rm=RM_SCHOLAR)
+        main_ref = make_app(main_cp, "MURABAHA", 12_000_000, tenor=12, scale=0.05)
+        keys, _ = stages(main_ref)
+        ckeys, _ = stages(make_app(make_party("ConvFlow"), "TERM_LOAN", 1_000_000))
+        check("[T1] SHARIA_REVIEW is materialised for the Murabaha deal, after CREDIT_PROPOSAL and before APPROVAL",
+              "SHARIA_REVIEW" in keys and keys.index("CREDIT_PROPOSAL") < keys.index("SHARIA_REVIEW")
+              < keys.index("APPROVAL"), str(keys))
+        check("[T1] ...and absent for a conventional deal", ckeys and "SHARIA_REVIEW" not in ckeys, str(ckeys))
+        rate_and_capital(main_ref)
+        must(*price(main_ref), "Murabaha pricing")
+
+        print("\n-- [T2] the Murabaha's profit-rate workings --")
+        pr_main = (risk_summary(main_ref).get("pricing") or {})
+        isl = (pr_main.get("detail") or {}).get("islamic") or {}
+        f0 = (isl.get("facilities") or [{}])[0]
+        rate = pr_main.get("recommendedRate")
+        exp = murabaha(12_000_000.0, rate, 12, 1) if rate is not None else {}
+        diffs = same_figures(f0.get("figures") or {}, exp) if exp else ["no rate"]
+        check("[T2] detail.islamic: MURABAHA, PROFIT_RATE, pinned to the signed pack, profitRate == recommendedRate",
+              isl.get("contract") == "MURABAHA" and isl.get("rateLabel") == "PROFIT_RATE"
+              and isl.get("packCode") == pack["code"] and isl.get("packVersion") == pack["version"]
+              and isl.get("profitRate") == rate and isl.get("deterministic") is True, msg(isl)[:400])
+        check("[T2] ...installment, total profit and deferred sale price recomputed here at 3 decimals (BHD)",
+              f0.get("status") == "STATED" and f0.get("minorUnits") == 3 and not diffs, "; ".join(diffs))
+
+        print("\n-- [T1] the Sharia board on the Murabaha deal --")
+        before = figures(main_ref)
+        st, b = convene(main_ref)
+        check("[T1] convening before the price of record is accepted is 409 SHARIA_PRICING_NOT_ACCEPTED",
+              st == 409 and "SHARIA_PRICING_NOT_ACCEPTED" in msg(b), f"{st} {msg(b)[:300]}")
+        st, b = route(main_ref)
+        check("[T1] routing before any review is 409 SHARIA_APPROVAL_REQUIRED (nothing routed)",
+              st == 409 and "SHARIA_APPROVAL_REQUIRED" in msg(b), f"{st} {msg(b)[:300]}")
+        must(*accept(main_ref), "accept Murabaha pricing")
+        before = figures(main_ref)
+        st, b = convene(main_ref, actor="system.e2e")
+        check("[T1] a SYSTEM principal cannot convene the board (403)", st == 403, f"{st} {msg(b)[:200]}")
+        st, b = convene(main_ref)
+        v = verdict(main_ref)
+        check("[T1] the board is convened (quorum 2, pricing id and fingerprint pinned): IN_REVIEW",
+              st == 200 and v.get("status") == "IN_REVIEW" and v.get("quorum") == 2
+              and v.get("pricingId") == (risk_summary(main_ref).get("pricing") or {}).get("id")
+              and v.get("structureFingerprint"), f"{st} {msg(b)[:200]} {msg(v)[:300]}")
+        st, b = convene(main_ref)
+        check("[T1] a second round is refused (409 SHARIA_ALREADY_CONVENED; one round per deal this week)",
+              st == 409 and "SHARIA_ALREADY_CONVENED" in msg(b), f"{st} {msg(b)[:200]}")
+        with sqlite3.connect(os.path.join(STACK.data_dir, "decision.db"), timeout=30) as db:
+            try:
+                db.execute("INSERT INTO sharia_reviews (application_reference, round_no, stage_key, quorum, convened_by,"
+                           " created_at) VALUES (?, 1, 'SHARIA_REVIEW', 2, 'probe', '2026-01-01T00:00:00Z')", (main_ref,))
+                dup = "inserted"
+            except sqlite3.IntegrityError as e:
+                dup = f"refused: {e}"
+        check("[T1] the unique index refuses a duplicate (reference, round) row", dup.startswith("refused"), dup)
+        refusals = {}
+        for who in (RM_SCHOLAR, CONVENER, "cro", "system.e2e"):
+            refusals[who] = opine(main_ref, who)[0]
+        check("[T1] votes refused 403: the RM of record, the convener, a committee-only member (cro), a SYSTEM principal",
+              all(s == 403 for s in refusals.values()), json.dumps(refusals))
+        st, b = opine(main_ref, SCHOLARS[0], rationale="")
+        check("[T1] a vote with no rationale is 400", st == 400, f"{st} {msg(b)[:200]}")
+        st, b = opine(main_ref, SCHOLARS[0], conditions=["Title passes to the bank before the sale"])
+        check("[T1] the first scholar's approval is recorded", st == 200, f"{st} {msg(b)[:300]}")
+        st, b = route(main_ref)
+        check("[T1] one approval leaves routing at 409 SHARIA_APPROVAL_REQUIRED",
+              st == 409 and "SHARIA_APPROVAL_REQUIRED" in msg(b), f"{st} {msg(b)[:300]}")
+        st, b = opine(main_ref, SCHOLARS[0])
+        check("[T1] the same scholar cannot vote twice", st in (403, 409), f"{st} {msg(b)[:200]}")
+        st, b = opine(main_ref, SCHOLARS[1])
+        v = verdict(main_ref)
+        check("[T1] the second approval meets the quorum: APPROVED, both opinions with rationale and conditions",
+              st == 200 and v.get("status") == "APPROVED" and len(v.get("opinions") or []) == 2
+              and any(o.get("conditions") for o in v.get("opinions") or []), f"{st} {msg(v)[:400]}")
+        st, d = route(main_ref)
+        basis = (d or {}).get("routingBasis") or {}
+        if isinstance(basis, str):
+            basis = json.loads(basis)
+        sh = basis.get("sharia") or {}
+        check("[T1] two approvals let the route through, with routingBasis.sharia (approvers, pinned pricing id)",
+              st == 200 and sh.get("status") == "APPROVED" and sorted(sh.get("approvers") or []) == sorted(SCHOLARS[:2])
+              and sh.get("pricingId") == v.get("pricingId"), f"{st} {msg(d)[:400]}")
+        decision_mode = (d or {}).get("decisionMode")
+        st, b = g("POST", f"/decision/api/decisions/{main_ref}/decide",
+                  {"outcome": "APPROVE", "role": "CREDIT_COMMITTEE", "rationale": "scholar on the committee"},
+                  actor=SCHOLARS[3])
+        check(f"[T1] a Sharia-only scholar's vote on the credit committee is 403 (mode {decision_mode})",
+              st == 403, f"{st} {msg(b)[:300]}")
+        check("[T1] the rating, pricing and capital rows are byte-identical across every Sharia act",
+              figures(main_ref) == before, "")
+        fref = next((f.get("reference") for f in (g("GET", f"/origination/api/applications/{main_ref}/facilities")[1]
+                                                    or []) if isinstance(f, dict)), None)
+        st, b = g("POST", f"/decision/api/amendments/{main_ref}/propose",
+                  {"facilityRef": fref, "newAmount": 13_000_000, "reason": "increase"}, actor="rm.user")
+        check("[T1] an amendment touching the Murabaha facility is 409 SHARIA_REREVIEW_REQUIRED",
+              st == 409 and "SHARIA_REREVIEW_REQUIRED" in msg(b), f"{st} {msg(b)[:300]}")
+
+        print("\n-- [T1] a dissent, a stale review, a manual advance --")
+        rej_ref = make_app(make_party("MurabahaRej"), "MURABAHA", 2_000_000, tenor=12)
+        rate_and_capital(rej_ref)
+        price_accept(rej_ref)
+        must(*convene(rej_ref), "convene dissent deal")
+        opine(rej_ref, SCHOLARS[0])
+        st, b = opine(rej_ref, SCHOLARS[2], outcome="REJECT", rationale="The promise to purchase is binding as drafted.")
+        v = verdict(rej_ref)
+        st2, b2 = route(rej_ref)
+        check("[T1] a dissent is REJECTED and routing is 409 SHARIA_REJECTED",
+              st == 200 and v.get("status") == "REJECTED" and st2 == 409 and "SHARIA_REJECTED" in msg(b2),
+              f"{st} {v.get('status')} {st2} {msg(b2)[:300]}")
+        st, b = opine(rej_ref, SCHOLARS[1])
+        check("[T1] ...and the closed round takes no further vote (409 SHARIA_REVIEW_CLOSED)",
+              st == 409 and "SHARIA_REVIEW_CLOSED" in msg(b), f"{st} {msg(b)[:200]}")
+
+        stale_ref = make_app(make_party("MurabahaStale"), "MURABAHA", 2_000_000, tenor=12)
+        rate_and_capital(stale_ref)
+        price_accept(stale_ref)
+        must(*convene(stale_ref), "convene stale deal")
+        opine(stale_ref, SCHOLARS[0])
+        opine(stale_ref, SCHOLARS[1])
+        approved = verdict(stale_ref).get("status")
+        price_accept(stale_ref)
+        v = verdict(stale_ref)
+        st, b = route(stale_ref)
+        check("[T1] a re-price and re-accept after approval is STALE, and routing is 409 SHARIA_REVIEW_STALE",
+              approved == "APPROVED" and v.get("status") == "STALE" and st == 409 and "SHARIA_REVIEW_STALE" in msg(b),
+              f"{approved} {v.get('status')} {st} {msg(b)[:300]}")
+
+        man_ref = make_app(make_party("MurabahaManual"), "MURABAHA", 2_000_000, tenor=12)
+        rate_and_capital(man_ref)
+        price_accept(man_ref)
+        keys, view = stages(man_ref)
+        adv = []
+        for s in view.get("stages") or []:
+            if s.get("stageKey") == "SHARIA_REVIEW":
+                break
+            if s.get("status") not in ("COMPLETE", "SKIPPED") and s.get("humanGate"):
+                adv.append((s["stageKey"], g("POST", f"/workflow/api/workflow/instances/{man_ref}/advance",
+                                             {"stageKey": s["stageKey"], "note": "e2e"}, actor="credit.officer")[0]))
+        st_adv, b_adv = g("POST", f"/workflow/api/workflow/instances/{man_ref}/advance",
+                          {"stageKey": "SHARIA_REVIEW", "note": "manual advance"}, actor="credit.officer")
+        st, b = route(man_ref)
+        check("[T1] a manual advance of SHARIA_REVIEW does not satisfy routing (409 SHARIA_APPROVAL_REQUIRED)",
+              st_adv == 200 and st == 409 and "SHARIA_APPROVAL_REQUIRED" in msg(b),
+              f"advance {st_adv} {msg(b_adv)[:200]} (earlier {adv}); route {st} {msg(b)[:200]}")
+
+        print("\n-- [T1] a conventional deal routes with no sharia key --")
+        rate_and_capital(conv_ref)  # a fresh rating (pricing above already ran)
+        must(*price(conv_ref), "conventional pricing")
+        must(*accept(conv_ref), "conventional accept")
+        cv = verdict(conv_ref)
+        st, d = route(conv_ref)
+        basis = (d or {}).get("routingBasis") or {}
+        if isinstance(basis, str):
+            basis = json.loads(basis)
+        check("[T1] the conventional deal's verdict is NOT_APPLICABLE and it routes with no `sharia` key",
+              cv.get("status") == "NOT_APPLICABLE" and st == 200 and "sharia" not in basis,
+              f"{cv.get('status')} {st} {msg(d)[:300]}")
+
+        print("\n-- [T2] Ijara, Musharaka and a mixed deal --")
+        ij_ref = make_app(make_party("Ijara"), "IJARA", 4_000_000, tenor=36)
+        rate_and_capital(ij_ref)
+        must(*price(ij_ref), "Ijara pricing")
+        p = risk_summary(ij_ref).get("pricing") or {}
+        f = (((p.get("detail") or {}).get("islamic") or {}).get("facilities") or [{}])[0]
+        exp = ijara(4_000_000.0, p.get("recommendedRate"), 36, 3, 0.10)
+        diffs = same_figures(f.get("figures") or {}, exp)
+        check("[T2] an Ijara rental (quarterly, 10% residual balloon) is recomputed here at 3 decimals",
+              f.get("contract") == "IJARA" and f.get("status") == "STATED" and not diffs, "; ".join(diffs) or msg(f)[:300])
+        mu_ref = make_app(make_party("Musharaka"), "MUSHARAKA", 4_000_000, tenor=36)
+        rate_and_capital(mu_ref)
+        must(*price(mu_ref), "Musharaka pricing")
+        p = risk_summary(mu_ref).get("pricing") or {}
+        f = (((p.get("detail") or {}).get("islamic") or {}).get("facilities") or [{}])[0]
+        check("[T2] a Musharaka's profit-sharing ratio is NOT_STATED (null, never 0), the profit rate the rate of record",
+              f.get("status") == "NOT_STATED" and "profitSharingRatio" in (f.get("notStated") or [])
+              and (f.get("figures") or {}).get("profitSharingRatio") is None
+              and (f.get("inputs") or {}).get("expectedProfitRate") == p.get("recommendedRate"), msg(f)[:300])
+        mx_ref = make_app(make_party("Mixed"), "MURABAHA", 2_000_000, tenor=12)
+        must(*g("POST", f"/origination/api/applications/{mx_ref}/facilities",
+                {"facilityType": "TERM_LOAN", "amount": 500_000, "currency": "BHD", "tenorMonths": 36,
+                 "purpose": "Capex"}, actor="rm.user"), "add conventional facility")
+        rate_and_capital(mx_ref)
+        st, b = price(mx_ref)
+        st2, b2 = route(mx_ref)
+        check("[T2] a deal mixing Islamic and conventional facilities: pricing 409 ISLAMIC_DEAL_MIXED, routing 409 too",
+              st == 409 and "ISLAMIC_DEAL_MIXED" in msg(b) and st2 == 409 and "ISLAMIC_DEAL_MIXED" in msg(b2),
+              f"{st} {msg(b)[:200]} / {st2} {msg(b2)[:200]}")
+    finally:
+        STACK.stop()
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except Exception as e:  # a setup failure is a failure, never a silent pass
+        R.check(f"suite ran to the end ({type(e).__name__})", False, str(e)[:600])
+    print(f"\n{R.passed} passed, {R.failed} failed")
+    sys.exit(1 if R.failed else 0)

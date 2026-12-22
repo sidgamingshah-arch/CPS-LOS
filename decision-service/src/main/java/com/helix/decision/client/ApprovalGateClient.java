@@ -80,7 +80,8 @@ public class ApprovalGateClient {
                            String instanceStatus, boolean armed, int quorum, int approvals,
                            int dissents, boolean satisfied, String excludedActor, Long entryStamp,
                            String slaDueAt, boolean slaBreached, String blockedReason,
-                           List<ApprovalDto> recordedApprovals) {
+                           List<ApprovalDto> recordedApprovals, String approvalAction,
+                           Integer approvalMinQuorum) {
 
         public List<ApprovalDto> approvalsOrEmpty() {
             return recordedApprovals == null ? List.of() : recordedApprovals;

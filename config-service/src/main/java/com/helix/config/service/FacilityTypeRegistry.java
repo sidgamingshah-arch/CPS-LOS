@@ -167,6 +167,8 @@ public class FacilityTypeRegistry implements CommandLineRunner {
                 // ---- funded ----
                 "TERM_LOAN", "WORKING_CAPITAL", "CASH_CREDIT", "OVERDRAFT", "REVOLVING_CREDIT",
                 "BILL_DISCOUNTING", "PROJECT_LOAN",
+                // ---- funded, Islamic (Theme T): a sale, a lease, a partnership — helix-common IslamicContract ----
+                "MURABAHA", "IJARA", "MUSHARAKA",
                 // ---- non-funded / contingent ----
                 "LETTER_OF_CREDIT", "BANK_GUARANTEE", "GUARANTEE", "TRADE_LINE"));
         // Unmodifiable, and unmodifiable all the way DOWN. This same object graph is handed to the
@@ -191,7 +193,10 @@ public class FacilityTypeRegistry implements CommandLineRunner {
                 "Resolution is " + RESOLUTION_RULE + ": look up the literal value first, fall back "
                 + "to the canonical code. An alias must never shadow an authored literal key.",
                 "BILL_DISCOUNTING and OVERDRAFT appear in real facility/sublimit data; both are "
-                + "canonical products and both are offered in CODE_VALUE FACILITY_TYPE."));
+                + "canonical products and both are offered in CODE_VALUE FACILITY_TYPE.",
+                "MURABAHA, IJARA and MUSHARAKA (Islamic finance) are canonical and funded, but are NOT "
+                + "offered in CODE_VALUE FACILITY_TYPE as shipped: that dropdown is one global record, so "
+                + "a bank enables them through a maker-checker edit of CODE_VALUE."));
         return Collections.unmodifiableMap(p);
     }
 
