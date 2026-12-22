@@ -317,12 +317,13 @@ public class AutoDecisionReversalService {
                     + " so there is no held applicant notice to release");
         }
         CreditDecision a = auto;
-        for (CreditDecision d : history) {
-            if (a.getId().equals(d.getSupersedesDecisionId())) {
-                throw ApiException.conflict("DECISION_SUPERSEDED: the automated decline #" + a.getId() + " of "
-                        + reference + " was superseded by decision #" + d.getId() + " (an override or appeal); its"
-                        + " notice is not released to the applicant. Nothing was recorded");
-            }
+        // Review b-correctness-1: superseded by an override / appeal, OR followed by any later decision (a re-route of
+        // an automated approval goes to people naming nothing) — the gate's one rule, read under the route lock.
+        CreditDecision later = noticeGate.laterDecision(reference, a.getId());
+        if (later != null) {
+            throw ApiException.conflict("DECISION_SUPERSEDED: the automated decline #" + a.getId() + " of "
+                    + reference + " " + AutomatedDeclineNoticeGate.laterClause(a.getId(), later) + "; its"
+                    + " notice is not released to the applicant. Nothing was recorded");
         }
         List<AutoDecisionReversal> inFlight = tx.execute(s -> reversals.findByDecisionIdOrderByIdDesc(a.getId()));
         List<AutoDecisionReversal> abandoned = new ArrayList<>();
@@ -1242,10 +1243,10 @@ public class AutoDecisionReversalService {
             }
         }
         if (auto == null) throw ApiException.conflict("There is no automated decline or approval on this case");
-        for (CreditDecision d : history) {
-            if (auto.getId().equals(d.getSupersedesDecisionId())) {
-                throw ApiException.conflict("The automated decline was superseded by decision #" + d.getId());
-            }
+        CreditDecision later = noticeGate.laterDecision(reference, auto.getId());
+        if (later != null) {
+            throw ApiException.conflict("The automated decline #" + auto.getId() + " "
+                    + AutomatedDeclineNoticeGate.laterClause(auto.getId(), later));
         }
         Long id = auto.getId();
         List<AutoDecisionReversal> inFlight = tx.execute(s -> reversals.findByDecisionIdOrderByIdDesc(id));

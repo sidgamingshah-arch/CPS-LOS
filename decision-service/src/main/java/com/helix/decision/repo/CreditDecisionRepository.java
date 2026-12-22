@@ -38,6 +38,14 @@ public interface CreditDecisionRepository extends JpaRepository<CreditDecision, 
             String applicationReference, Long decisionId);
 
     /**
+     * BDB week 3 (review b-correctness-1): the first decision row of the application written after {@code id} — any
+     * later route or decision, whether or not it names {@code id} in {@code supersedesDecisionId} (a re-route of an
+     * automated approval to people names nothing). Narrowed by the indexed application reference.
+     */
+    Optional<CreditDecision> findFirstByApplicationReferenceAndIdGreaterThanOrderByIdAsc(String applicationReference,
+                                                                                       Long id);
+
+    /**
      * BDB H.4: whether a routed decision row of the application was written for the override / appeal
      * {@code autoReversalId} (narrowed by the indexed application reference; {@code auto_reversal_id} is not indexed).
      */

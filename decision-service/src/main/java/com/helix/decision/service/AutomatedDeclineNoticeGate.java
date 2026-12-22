@@ -128,17 +128,17 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
 
     /**
      * Why the decline is in people's hands (local reads; null when it is not): superseded by a later decision of the
-     * application, or an override / appeal of it OPEN or ROUTED. {@code reference} is the notice's subject — the
+     * application — or, BDB week 3, any later decision of it ({@link #laterDecision}) — or an override / appeal of it
+     * OPEN or ROUTED. {@code reference} is the notice's subject — the
      * decision's application reference — which narrows the supersession read to the indexed column. Also read by the
      * Deal Workspace's release history ({@link AutoDecisionReversalService#releasesFor}), so the screen and the gate say
      * the same thing.
      */
     String underReview(String reference, Long decisionId) {
-        CreditDecision later = decisions.findFirstByApplicationReferenceAndSupersedesDecisionIdOrderByIdAsc(reference,
-                decisionId).orElse(null);
+        CreditDecision later = laterDecision(reference, decisionId);
         if (later != null) {
-            return "automated decision #" + decisionId + " was superseded by decision #" + later.getId()
-                    + " (an override or an appeal), so its notice is not sent to the applicant";
+            return "automated decision #" + decisionId + " " + laterClause(decisionId, later)
+                    + ", so its notice is not sent to the applicant";
         }
         List<AutoDecisionReversal> open = reversals.findByDecisionIdOrderByIdDesc(decisionId);
         for (AutoDecisionReversal r : open == null ? List.<AutoDecisionReversal>of() : open) {
@@ -149,6 +149,32 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
             }
         }
         return null;
+    }
+
+    /**
+     * BDB week 3 (review b-correctness-1): the decision that took automated decision {@code decisionId} out of the
+     * record, or null while it is still the application's latest decision. A row naming it in
+     * {@code supersedesDecisionId} (an override's or an appeal's route) is found first; otherwise ANY later row of the
+     * application counts. A re-route of an automated APPROVAL goes to people through the ordinary route (a
+     * {@code STANDING_DECISION} REFER), which names nothing it supersedes, and what people route or decide after it is
+     * the case's decision from then on — never the automated one. (A declined deal is never re-routed except by a
+     * reversal, so for a decline this is the rule it always had.) One rule for the notice gate, the release and the
+     * release's readiness ({@link AutoDecisionReversalService}). Local reads only.
+     */
+    CreditDecision laterDecision(String reference, Long decisionId) {
+        CreditDecision later = decisions.findFirstByApplicationReferenceAndSupersedesDecisionIdOrderByIdAsc(reference,
+                decisionId).orElse(null);
+        if (later != null) return later;
+        return decisions.findFirstByApplicationReferenceAndIdGreaterThanOrderByIdAsc(reference, decisionId).orElse(null);
+    }
+
+    /** How {@code later} ({@link #laterDecision}) took automated decision {@code decisionId} out of the record. */
+    static String laterClause(Long decisionId, CreditDecision later) {
+        if (decisionId.equals(later.getSupersedesDecisionId())) {
+            return "was superseded by decision #" + later.getId() + " (an override or an appeal)";
+        }
+        return "is no longer the decision of record: people routed the case again after it (decision #" + later.getId()
+                + ", " + later.getStatus() + (later.getOutcome() == null ? "" : " " + later.getOutcome()) + ")";
     }
 
     static Long decisionId(String dedupeKey) {
