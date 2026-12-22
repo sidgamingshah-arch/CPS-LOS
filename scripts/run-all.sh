@@ -87,8 +87,17 @@ if [ "${HELIX_SKIP_MODULES:-0}" != "1" ]; then
 fi
 
 echo "All services launching. Waiting for health..."
+# A port that never answers is reported by name and fails the start (exit 1): "Helix is up" is printed only when
+# every service answered. A service that refused to boot (a bad config, a migration failure) is named here, with its
+# log, instead of surfacing later as a 500 / 502 from whatever called it.
+NOT_UP=()
 for port in 8081 8082 8083 8084 8085 8086 8087 8088 8089 8080; do
-  curl -s --retry 60 --retry-connrefused --retry-delay 1 "http://localhost:$port/actuator/health" >/dev/null && echo "  :$port UP"
+  if curl -s --retry 180 --retry-connrefused --retry-delay 1 "http://localhost:$port/actuator/health" >/dev/null; then
+    echo "  :$port UP"
+  else
+    NOT_UP+=("$port")
+    echo "  :$port NOT UP"
+  fi
 done
 if [ "${HELIX_SKIP_MODULES:-0}" != "1" ]; then
   for m in finextract ai-cam autoscoring; do
@@ -97,5 +106,14 @@ if [ "${HELIX_SKIP_MODULES:-0}" != "1" ]; then
     for i in $(seq 1 90); do "modules/$m/cps-run.sh" health >/dev/null 2>&1 && { up=1; break; }; sleep 1; done
     [ "$up" = 1 ] && echo "  module $m UP" || echo "  module $m NOT running — its built-in offline fallback is in use (see /tmp/cps-$m-start.log)"
   done
+fi
+if [ ${#NOT_UP[@]} -gt 0 ]; then
+  for port in "${NOT_UP[@]}"; do
+    for svc in "${!SERVICES[@]}"; do
+      [ "${SERVICES[$svc]}" = "$port" ] && echo "  $svc did not come up on :$port (see /tmp/helix-$svc.log)"
+    done
+  done
+  echo "Helix is NOT fully up: ${NOT_UP[*]} did not answer."
+  exit 1
 fi
 echo "Helix is up. Gateway at http://localhost:8080"
