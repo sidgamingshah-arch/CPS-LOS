@@ -357,8 +357,10 @@ the shown language is a non-default one, and the bidi rules only when it is righ
   carries the ONE class `dir-glyph`, mirrored under `[dir="rtl"]`. A figure, logo, chart or status icon never carries it.
 - 10A.4 **Bidi, only under right to left.** `Field` gives a native text control `dir="auto"` and a number / date /
   email / tel control `dir="ltr"` (a control's own `dir` is kept); a `DataTable` text cell is `dir="auto"` and a
-  right-aligned cell `dir="ltr"`; `ValueView` figures, `Stat` values and `KeyValue` values sit in `<bdi dir="ltr">`
-  (`ltrFigure`). Digits are Western and dates Gregorian (owner question 2).
+  right-aligned cell `dir="ltr"` that still aligns to the page's end, like its header; a FIGURE sits in
+  `<bdi dir="ltr">` (`ltrFigure`) — a `ValueView` number, and a `Stat` / `KeyValue` value that is a number or a string
+  with a digit and no right-to-left letter — while text and elements keep the page's direction. Digits are Western and
+  dates Gregorian (owner question 2).
 - 10A.5 **Type.** `:lang(ar)` clears letter-spacing and `text-transform` (Arabic is joined and has no case); an element
   marked `lang="en"` inside keeps its styling. The Arabic face is the bundled IBM Plex Sans Arabic, listed with its
   sha256 in `src/assets/fonts/fonts-manifest.json` (`airgap_check.py` FONTS); never a font CDN.

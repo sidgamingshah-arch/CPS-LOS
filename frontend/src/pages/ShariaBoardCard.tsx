@@ -4,7 +4,7 @@
  * The verdict is decision-service's own (GET /decision/api/sharia/{ref}), the very one routing reads: the card renders
  * it and never re-derives the rule. The buttons show why the signed-in person may not act BEFORE the click (the
  * convener does not vote, one vote per scholar, a closed or stale round takes no vote, a board member holds
- * SHARIA_BOARD); the server re-checks every rule, including that the RM of record never votes.
+ * SHARIA_BOARD, the RM of record does not vote); the server re-checks every rule.
  */
 import { sharia, type ShariaOpinion, type ShariaVerdict } from "../api";
 import { useApp } from "../app-context";
@@ -50,6 +50,9 @@ export function voteBlock(v: ShariaVerdict | null | undefined, actor: string, ro
   if (v.status !== "IN_REVIEW") return "No Sharia review applies to this deal";
   if (roles.length > 0 && !roles.includes("SHARIA_BOARD")) {
     return `You (${actor}) do not hold SHARIA_BOARD — only a Sharia board member votes`;
+  }
+  if (sameActor(actor, v.rmOfRecord)) {
+    return `You (${actor}) are the RM of record of this deal — a different person must give the opinion (SoD · RM ≠ SHARIA VOTER)`;
   }
   if (sameActor(actor, v.convenedBy)) {
     return `You (${actor}) convened this round — a different person must vote (SoD · CONVENER ≠ VOTER)`;
@@ -104,15 +107,27 @@ export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpin
           consequence="one dissent rejects the review; the deal cannot route for its credit decision"
           onClick={() => onOpinion("REJECT")}>Reject…</GateButton>
       </div>
+      {(v.uncountedEngineVotes ?? []).length > 0 && (
+        <Notice kind="warn" title="Votes not counted">
+          {(v.uncountedEngineVotes ?? []).map((u) => `${u.voter} (${u.outcome === "APPROVE" ? "approve" : "reject"})`).join(", ")}
+          {" — recorded on the workflow gate without a Sharia board opinion, so they do not count towards the review."}
+        </Notice>
+      )}
       {opinions.length > 0 && <DataTable id="sharia-opinions" minimal rows={opinions} columns={cols}
         rowKey={(r) => `${r.voter}-${r.castAt ?? ""}`} />}
     </div>
   );
 }
 
-export function ShariaBoardCard({ reference, onChange }: { reference: string; onChange?: () => void }) {
+/**
+ * `refreshKey` changes whenever the workspace's own reads move (the price of record, its acceptance, the facilities),
+ * so the verdict — and every reason shown before a click — is re-read with them.
+ */
+export function ShariaBoardCard({ reference, refreshKey, onChange }: {
+  reference: string; refreshKey?: string; onChange?: () => void;
+}) {
   const { actor, roles } = useApp();
-  const q = useAsync<ShariaVerdict>(() => sharia.verdict(reference), [reference]);
+  const q = useAsync<ShariaVerdict>(() => sharia.verdict(reference), [reference, refreshKey]);
   const act = useAction();
   if (q.loading && !q.data) return <LoadingState label="Reading the Sharia review" />;
   if (q.error) return <ErrorState what="the Sharia review" error={q.error} onRetry={q.reload} />;

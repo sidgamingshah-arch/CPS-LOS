@@ -58,6 +58,10 @@ src (in a stylesheet or an inline `<style>` of `index.html`), any `@import` of a
 and a hash mismatch (`--frontend-src` checks another copy and the `index.html` beside it).
 
 ## 5. Not in week 3
+- **Moving the default language off `en`.** "Exactly one active default" is checked per record against what is
+  active now, so neither half of a switch (the new default first, or the old one first) passes on its own, and the
+  master engine has no act that changes two records at once. Week 3 ships one default, `en` (owner question 5); a
+  switch needs an atomic two-record act in the master engine (a shared file), proposed for week 4.
 
 - **Customer-facing documents** (the sanction letter, the term sheet): their clause bodies are Java strings in
   decision-service, not governed text, and the print page's Content-Security-Policy loads no font face — an Arabic

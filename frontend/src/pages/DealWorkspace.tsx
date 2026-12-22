@@ -357,7 +357,8 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
       </section>
 
       <section id="ws-sharia" className="ws-anchor">
-        <ShariaBoardCard reference={reference} onChange={reload} />
+        <ShariaBoardCard reference={reference} onChange={reload}
+          refreshKey={`${pricing?.id ?? ""}|${pricing?.acceptedBy ?? ""}|${(facs.data ?? []).map((f: any) => `${f.id}:${f.facilityType}:${f.amount}:${f.tenorMonths}:${(f.sublimits ?? []).length}`).join(",")}`} />
       </section>
 
       <section id="ws-eligibility" className="ws-anchor">
