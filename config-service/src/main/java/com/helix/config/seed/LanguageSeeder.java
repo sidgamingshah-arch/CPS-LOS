@@ -1,0 +1,112 @@
+package com.helix.config.seed;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.helix.config.service.LanguageMasterValidator;
+import com.helix.config.service.MasterDataService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.CommandLineRunner;
+import org.springframework.core.annotation.Order;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.stereotype.Component;
+
+import java.io.InputStream;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Theme O (BDB week 3, lane c): the languages the UI and customer notices are offered in, the illustrative Arabic UI
+ * catalogue and the illustrative Arabic customer templates of a person's decision. Absent-only, like
+ * {@link MasterSeeder}; runs after {@link DecisioningSeeder} and {@link ReportingSeeder}.
+ *
+ * <ul>
+ *   <li>{@code LANGUAGE}: {@code en} (the default, ltr, Latin) and {@code ar} (rtl, Arabic script).</li>
+ *   <li>{@code UI_TRANSLATION}: {@code ar:shell}, {@code ar:common}, {@code ar:onboarding}, {@code ar:pipeline}, read
+ *       from the ONE resource {@code i18n/ui-translation-ar.json}. Every record is {@code illustrative: true} until
+ *       the bank's translator replaces it under maker-checker. No model wrote or suggested any of it.</li>
+ *   <li>{@code EMAIL_TEMPLATE}: {@code LIFECYCLE_APPROVED_APPLICANT_AR}, {@code LIFECYCLE_CONDITIONALLY_APPROVED_APPLICANT_AR}
+ *       and {@code LIFECYCLE_DECLINED_APPLICANT_AR}, illustrative. Every other event falls back to the default
+ *       language, stated on the notice.</li>
+ * </ul>
+ *
+ * Every seed is run through {@link LanguageMasterValidator} first: a shipped record the gate would refuse is logged
+ * and left absent, never seeded around the gate.
+ */
+@Component
+@Order(23)
+public class LanguageSeeder implements CommandLineRunner {
+
+    private static final Logger log = LoggerFactory.getLogger(LanguageSeeder.class);
+    public static final String RESOURCE = "i18n/ui-translation-ar.json";
+
+    private final MasterDataService masters;
+    private final LanguageMasterValidator validator;
+    private boolean rollout;
+
+    public LanguageSeeder(MasterDataService masters, LanguageMasterValidator validator) {
+        this.masters = masters;
+        this.validator = validator;
+    }
+
+    @Override
+    public void run(String... args) {
+        rollout = !masters.listActive(LanguageMasterValidator.LANGUAGE).isEmpty();
+        seed(LanguageMasterValidator.LANGUAGE, "en", map("label", "English", "nativeLabel", "English",
+                "direction", "ltr", "script", "LATIN", "default", true, "active", true));
+        seed(LanguageMasterValidator.LANGUAGE, "ar", map("label", "Arabic", "nativeLabel", "العربية",
+                "direction", "rtl", "script", "ARABIC", "default", false, "active", true));
+
+        Map<String, Map<String, String>> namespaces = catalogue();
+        namespaces.forEach((ns, entries) -> seed(LanguageMasterValidator.UI_TRANSLATION, "ar:" + ns, map(
+                "language", "ar", "namespace", ns, "entries", new LinkedHashMap<>(entries), "illustrative", true,
+                "active", true)));
+
+        template("LIFECYCLE_APPROVED_APPLICANT_AR", "تمت الموافقة على طلب الائتمان {{reference}}",
+                "يسعدنا أن نؤكد الموافقة على طلب الائتمان رقم {{reference}}. سيتواصل معكم مدير العلاقة بشأن"
+                        + " الخطوات التالية.");
+        template("LIFECYCLE_CONDITIONALLY_APPROVED_APPLICANT_AR", "تمت الموافقة المشروطة على طلب الائتمان {{reference}}",
+                "تمت الموافقة على طلب الائتمان رقم {{reference}} وفق شروط محددة. سيشرح لكم مدير العلاقة هذه الشروط.");
+        template("LIFECYCLE_DECLINED_APPLICANT_AR", "طلب الائتمان {{reference}}",
+                "نأسف لإبلاغكم بأننا غير قادرين على الموافقة على طلب الائتمان رقم {{reference}}. السبب:"
+                        + " {{customerReasonText}}. يمكنكم التواصل مع مدير العلاقة لمناقشة ذلك.");
+    }
+
+    /** The shipped Arabic UI catalogue: namespace → (shipped English text → Arabic). */
+    static Map<String, Map<String, String>> catalogue() {
+        try (InputStream in = new ClassPathResource(RESOURCE).getInputStream()) {
+            Map<String, Object> root = new ObjectMapper().readValue(in, new TypeReference<>() { });
+            Map<String, Map<String, String>> out = new LinkedHashMap<>();
+            if (root.get("namespaces") instanceof Map<?, ?> nss) {
+                nss.forEach((k, v) -> {
+                    Map<String, String> e = new LinkedHashMap<>();
+                    if (v instanceof Map<?, ?> m) m.forEach((a, b) -> e.put(String.valueOf(a), String.valueOf(b)));
+                    out.put(String.valueOf(k), e);
+                });
+            }
+            return out;
+        } catch (Exception e) {
+            log.error("The shipped UI catalogue {} could not be read — no UI_TRANSLATION is seeded", RESOURCE, e);
+            return Map.of();
+        }
+    }
+
+    private void template(String key, String subject, String body) {
+        seed("EMAIL_TEMPLATE", key, map("subject", subject, "body", body, "language", "ar", "illustrative", true));
+    }
+
+    private void seed(String type, String key, Map<String, Object> payload) {
+        try {
+            validator.validate(type, key, payload);
+            masters.seedIfAbsent(type, key, null, payload, rollout);
+        } catch (RuntimeException e) {
+            log.error("Could not seed shipped master {}/{} — leaving it absent: {}", type, key, e.getMessage());
+        }
+    }
+
+    private static Map<String, Object> map(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
+        return m;
+    }
+}

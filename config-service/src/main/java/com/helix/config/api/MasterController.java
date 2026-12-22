@@ -62,6 +62,8 @@ public class MasterController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.ReportScheduleValidator reportSchedules;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.LanguageMasterValidator language;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.security.SecurityMasterValidator security;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
@@ -133,6 +135,8 @@ public class MasterController {
         if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
         // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
         if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
+        // Theme O: LANGUAGE (one active default, ltr / rtl, a script), UI_TRANSLATION and the <EVENT>_APPLICANT_<LANG> templates.
+        if (language != null) language.validate(masterType, recordKey, payload);
         // Theme R: LOGIN_POLICY (lockout threshold / window, the session cap, client token life, step-up) and
         // API_CLIENT (a client's owner, route scopes, rate tier and expiry; never a secret).
         if (security != null) security.validate(masterType, recordKey, payload);

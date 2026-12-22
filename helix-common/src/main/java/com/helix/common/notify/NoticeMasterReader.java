@@ -53,7 +53,11 @@ public class NoticeMasterReader {
 
     /** An applicant's governed channel preference: the channels, in order, and the address for each. */
     public record ChannelPreference(String counterpartyRef, List<String> channels, String email, String phone,
-                                    int version) {
+                                    int version, String language) {
+        /** Theme O: the preference as before, naming no language (the default language). */
+        public ChannelPreference(String counterpartyRef, List<String> channels, String email, String phone, int version) {
+            this(counterpartyRef, channels, email, phone, version, null);
+        }
     }
 
     /** The answer for one counterparty: READ (pref present), ABSENT (read, no record) or UNREADABLE (outage). */
@@ -83,8 +87,10 @@ public class NoticeMasterReader {
                 }
             }
             int version = r.get("version") instanceof Number n ? n.intValue() : 0;
+            String language = str(p.get("language"));
             return new PreferenceRead("READ", new ChannelPreference(counterpartyRef, List.copyOf(channels),
-                    str(p.get("email")), str(p.get("phone")), version), null);
+                    str(p.get("email")), str(p.get("phone")), version,
+                    language == null ? null : language.toLowerCase(Locale.ROOT)), null);
         }
         return new PreferenceRead("ABSENT", null, "no " + APPLICANT_CHANNEL_PREFERENCE + " record for "
                 + counterpartyRef);
@@ -102,6 +108,47 @@ public class NoticeMasterReader {
                 String v = str(p.get(k));
                 if (v != null) return Optional.of(v);
             }
+        }
+        return Optional.empty();
+    }
+
+    /** Theme O: the LANGUAGE master ({@code recordKey} = a lower-case ISO 639-1 code). */
+    public static final String LANGUAGE = "LANGUAGE";
+
+    /** Theme O: one governed language: its direction, script and whether it is the platform default. */
+    public record Language(String code, String direction, String script, boolean isDefault, boolean active) {
+    }
+
+    /**
+     * Theme O: the ACTIVE language {@code code} — present when the master holds it active, empty when it does not, and
+     * null when the master could not be read (the caller retries, never guesses).
+     */
+    public Optional<Language> language(String code) {
+        List<Map<String, Object>> recs = records(LANGUAGE);
+        if (recs == null) return null;
+        if (code == null || code.isBlank()) return Optional.empty();
+        for (Map<String, Object> r : recs) {
+            if (!code.strip().equalsIgnoreCase(String.valueOf(r.get("recordKey")))) continue;
+            if (!(r.get("payload") instanceof Map<?, ?> p)) continue;
+            if (Boolean.FALSE.equals(p.get("active"))) return Optional.empty();
+            return Optional.of(new Language(String.valueOf(r.get("recordKey")).toLowerCase(Locale.ROOT),
+                    str(p.get("direction")), str(p.get("script")), Boolean.TRUE.equals(p.get("default")), true));
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Theme O: the customer-facing text of a reason code in {@code language} ({@code customerTexts.<lang>}), empty when
+     * the governed list states none (or cannot be read — the caller then falls back to the default language).
+     */
+    public Optional<String> customerReasonText(String code, String language) {
+        if (code == null || code.isBlank() || language == null || language.isBlank()) return Optional.empty();
+        List<Map<String, Object>> recs = records(DECLINE_REASON);
+        if (recs == null) return Optional.empty();
+        for (Map<String, Object> r : recs) {
+            if (!code.equalsIgnoreCase(String.valueOf(r.get("recordKey")))) continue;
+            if (!(r.get("payload") instanceof Map<?, ?> p)) continue;
+            return Optional.ofNullable(com.helix.common.policy.ReasonCodes.customerText(p, language));
         }
         return Optional.empty();
     }

@@ -1,5 +1,6 @@
 import { loadNomenclature, term, useNomenclature } from "./nomenclature";
 import { loadBranding, useBranding } from "./branding";
+import { activeLanguage, applyUserLanguage, availableLanguages, chooseLanguage, illustrativeTranslation, loadI18n } from "./i18n";
 import { prefetchFieldPolicies, refreshFieldPolicies } from "./field-policy";
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -20,7 +21,7 @@ import {
 } from "./screens";
 import {
   Toast, ConfirmHost, PageHeader, RequireDeal,
-  EmptyState, NavLink, Badge, Button, Modal, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg,
+  EmptyState, NavLink, Badge, Button, Modal, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg, useAction,
 } from "./ui";
 import { useCaseState } from "./case-state";
 import { SCREEN_LOADERS, loadScreen, prefetchSiblings, warmAllScreens } from "./screen-loaders";
@@ -151,7 +152,7 @@ function DemoBanner() {
         <ShellIcon name="info" />
         <b className="demo-banner-tag">DEMO<span className="demo-banner-tag-tail"> ENVIRONMENT</span></b>
       </button>
-      <span className="mode-bar-text">Fictional data and shared demo logins: nothing here reaches a live system.</span>
+      <span className="mode-bar-text">{term("Fictional data and shared demo logins: nothing here reaches a live system.")}</span>
       {warning && <span className="demo-pill-warn">{warning}</span>}
       <div id="demo-notice" className="demo-notice" hidden={!open}>
         <div className="demo-notice-title">Demo environment</div>
@@ -175,6 +176,7 @@ function UserMenu({ actor, roles, navMode, explicit, setNavMode, resetNavMode, o
   actor: string; roles: string[]; navMode: NavMode; explicit: boolean;
   setNavMode: (m: NavMode) => void; resetNavMode: () => void; onLogout: () => void;
 }) {
+  useNomenclature();   // Theme O: a language change re-renders the menu through term()
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -194,7 +196,7 @@ function UserMenu({ actor, roles, navMode, explicit, setNavMode, resetNavMode, o
     <div className="topbar-actor user-menu" ref={boxRef}
       title={`Verified identity from your login token — drives every SoD check${roles.length ? ` · roles: ${roles.join(", ")}` : ""}`}>
       <button type="button" ref={btnRef} className="user-menu-btn" aria-expanded={open} aria-controls="user-menu-pop"
-        aria-label={`Signed in as ${actor}. Open the account menu`} onClick={() => setOpen((o) => !o)}>
+        aria-label={`${term("Signed in as")} ${actor}. ${term("Open the account menu")}`} onClick={() => setOpen((o) => !o)}>
         <span className="avatar" aria-hidden="true">{initials}</span>
         <span className="user-menu-who">
           <span className="mono ta-name">{actor}</span>
@@ -204,28 +206,54 @@ function UserMenu({ actor, roles, navMode, explicit, setNavMode, resetNavMode, o
       </button>
       <div id="user-menu-pop" className="user-menu-pop" hidden={!open}>
         <div className="user-menu-id">
-          <span className="ta-label">Signed in as</span> <b className="mono">{actor}</b>
+          <span className="ta-label">{term("Signed in as")}</span> <b className="mono">{actor}</b>
           {roles.length > 0 && (
             <div className="ta-roles">{roles.map((r) => <Badge key={r} kind="info">{r.replace(/_/g, " ")}</Badge>)}</div>
           )}
         </div>
         {/* The mode toggle (§2.1): By case / By module, per actor; Reset while an explicit choice is stored. */}
-        <div className="nav-mode" role="group" aria-label="Navigation">
-          <span className="nav-mode-label">Navigation</span>
-          <Button size="sm" kind="subtle" ariaPressed={navMode === "case"} onClick={() => setNavMode("case")} title="By case">
-            <span className="nav-mode-long">By case</span>
+        <div className="nav-mode" role="group" aria-label={term("Navigation")}>
+          <span className="nav-mode-label">{term("Navigation")}</span>
+          <Button size="sm" kind="subtle" ariaPressed={navMode === "case"} onClick={() => setNavMode("case")} title={term("By case")}>
+            <span className="nav-mode-long">{term("By case")}</span>
           </Button>
-          <Button size="sm" kind="subtle" ariaPressed={navMode === "modules"} onClick={() => setNavMode("modules")} title="By module">
-            <span className="nav-mode-long">By module</span>
+          <Button size="sm" kind="subtle" ariaPressed={navMode === "modules"} onClick={() => setNavMode("modules")} title={term("By module")}>
+            <span className="nav-mode-long">{term("By module")}</span>
           </Button>
           {explicit && (
-            <span className="nav-mode-reset"><Button size="sm" kind="subtle" onClick={resetNavMode}>Reset to my role&apos;s default</Button></span>
+            <span className="nav-mode-reset"><Button size="sm" kind="subtle" onClick={resetNavMode}>{term("Reset to my role's default")}</Button></span>
           )}
         </div>
+        <LanguageMenu actor={actor} />
         <div className="user-menu-foot">
-          <button type="button" className="cmdk-btn" onClick={onLogout}>Logout</button>
+          <button type="button" className="cmdk-btn" onClick={onLogout}>{term("Logout")}</button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Theme O: the account menu's Language group — one button per ACTIVE governed LANGUAGE (its native label), the one
+ * shown pressed. A choice is saved as the person's own preference (config-service /preferences/me) through useAction;
+ * an "illustrative translation" note shows while the language's catalogue says it is illustrative.
+ */
+function LanguageMenu({ actor }: { actor: string }) {
+  useNomenclature();
+  const { run, busy } = useAction();
+  const langs = availableLanguages();
+  if (langs.length < 2) return null;
+  const shown = activeLanguage()?.code ?? langs.find((l) => l.isDefault)?.code;
+  return (
+    <div className="nav-mode user-menu-lang" role="group" aria-label={term("Language")}>
+      <span className="nav-mode-label">{term("Language")}</span>
+      {langs.map((l) => (
+        <Button key={l.code} size="sm" kind="subtle" ariaPressed={shown === l.code} disabled={busy}
+          onClick={() => { void run(() => chooseLanguage(l.code, actor)); }} title={l.label}>
+          <span className="nav-mode-long" lang={l.code}>{l.nativeLabel}</span>
+        </Button>
+      ))}
+      {illustrativeTranslation() && <span className="small muted user-menu-lang-note">{term("Illustrative translation")}</span>}
     </div>
   );
 }
@@ -520,6 +548,15 @@ function InternalApp() {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [token]);
+  useEffect(() => {
+    // Theme O: the governed languages and the UI catalogue, then the person's own language — at sign-in and on focus.
+    if (!token) return;
+    void loadI18n(true);
+    if (actor) void applyUserLanguage(actor);
+    const onFocus = () => { void loadI18n(); };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [token, actor]);
   useEffect(() => {
     if (!token) return;
     loadNomenclature(true);
@@ -1227,8 +1264,8 @@ function InternalApp() {
   };
   /** The quick-access block (both modes): the workbenches of the screens the held roles use every day. */
   const quickAccess = () => quick.length === 0 ? null : (
-    <div className="nav-quick" role="group" aria-label="Quick access">
-      <div className="nav-quick-title sr-only">Quick access</div>
+    <div className="nav-quick" role="group" aria-label={term("Quick access")}>
+      <div className="nav-quick-title sr-only">{term("Quick access")}</div>
       {quick.map((q) => railWorkbench(q.wb, q.via))}
     </div>
   );
@@ -1273,9 +1310,9 @@ function InternalApp() {
               <div className="rail-grow" />
               <button type="button" className={`nav-group-title nav-all-modules rail-item${indexCurrent ? " active" : ""}`}
                 aria-expanded={allModulesOpen} aria-controls="nav-panel" onClick={toggleAllModules}
-                title={panelPinned ? "All screens (pinned open)" : "All screens"}>
+                title={panelPinned ? term("All screens (pinned open)") : term("All screens")}>
                 <ShellIcon name="all-screens" />
-                <span className="nav-label">All screens</span>
+                <span className="nav-label">{term("All screens")}</span>
               </button>
             </div>
             {/* The sidebar foot keeps who is signed in, in which role, in view (the account menu is in the top bar). */}
@@ -1288,7 +1325,7 @@ function InternalApp() {
           </div>
           <div className="nav-panel" id="nav-panel" hidden={!panelShown}>
             <div className="nav-panel-head">
-              <span className="nav-panel-title">{navMode === "case" ? "Case and screens" : "All screens"}</span>
+              <span className="nav-panel-title">{navMode === "case" ? term("Case and screens") : term("All screens")}</span>
               <button type="button" className="nav-panel-btn" aria-pressed={panelPinned}
                 title={panelPinned ? "Unpin: close this panel after each choice" : "Pin this panel open"}
                 aria-label={panelPinned ? "Unpin the screens panel" : "Pin the screens panel open"}
@@ -1302,7 +1339,7 @@ function InternalApp() {
                 </button>
               )}
             </div>
-            <nav className="nav" aria-label="All screens" data-nav-mode={navMode}>
+            <nav className="nav" aria-label={term("All screens")} data-nav-mode={navMode}>
               {navMode === "case" && <CaseNavSection state={caseState} activeStage={framed ? frameStage : null} />}
               <div id="nav-all-modules-tree" className="nav-all-modules-tree">
                 {moduleTree()}
@@ -1311,7 +1348,7 @@ function InternalApp() {
           </div>
           {/* On a phone / tablet the drawer carries the identity. */}
           <div className="nav-identity">
-            <span className="ta-label">Signed in as</span> <b className="mono">{actor}</b>
+            <span className="ta-label">{term("Signed in as")}</span> <b className="mono">{actor}</b>
             {roles.length > 0 && <div className="nav-identity-roles">{roles.map((r) => r.replace(/_/g, " ")).join(" · ")}</div>}
           </div>
         </aside>

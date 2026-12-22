@@ -29,6 +29,7 @@ public class DecisioningMasterValidator {
         List<String> errors = null;
         if (ReasonCodes.isReasonList(masterType)) {
             errors = ReasonCodes.problems(masterType, recordKey, payload);
+            if (errors.isEmpty()) errors = customerTextLanguages(masterType, payload);
         } else if (com.helix.common.eligibility.EligibilityPolicySchema.TYPE.equalsIgnoreCase(masterType)) {
             errors = com.helix.common.eligibility.EligibilityPolicySchema.problems(payload, declineCodes());
         } else if (com.helix.common.autodecision.AutoDecisionPolicyValidator.SUSPENSION_TYPE.equalsIgnoreCase(masterType)) {
@@ -111,6 +112,28 @@ public class DecisioningMasterValidator {
             if (!GENERATOR_UNEVALUABLE_KEYS.contains(k)) out.add(k);
         }
         return List.copyOf(out);
+    }
+
+    /** Theme O: every {@code customerTexts} language of a DECLINE_REASON must be an ACTIVE, non-default LANGUAGE. */
+    private List<String> customerTextLanguages(String masterType, Map<String, Object> payload) {
+        List<String> out = new java.util.ArrayList<>();
+        if (!ReasonCodes.DECLINE.equalsIgnoreCase(masterType) || payload == null
+                || !(payload.get("customerTexts") instanceof Map<?, ?> texts)) return out;
+        LanguageMasterValidator languages = new LanguageMasterValidator(masters);
+        for (Object k : texts.keySet()) {
+            String lang = String.valueOf(k);
+            var rec = languages.activeLanguage(lang);
+            if (rec.isEmpty()) {
+                out.add("customerTexts." + lang + ": '" + lang + "' is not an active Language (active: "
+                        + String.join(", ", languages.activeCodes()) + ")");
+            } else if (Boolean.TRUE.equals(rec.get().get("default"))) {
+                out.add("customerTexts." + lang + ": '" + lang + "' is the default language; its text is customerText");
+            } else if (!String.valueOf(rec.get().get("script")).equals(
+                    com.helix.common.lang.LanguageDetector.dominantScript(String.valueOf(texts.get(k))))) {
+                out.add("customerTexts." + lang + " is not written in the " + rec.get().get("script") + " script");
+            }
+        }
+        return out;
     }
 
     /** The usable DECLINE_REASON codes, read in-process (the list a policy's reasonCode must name). */
