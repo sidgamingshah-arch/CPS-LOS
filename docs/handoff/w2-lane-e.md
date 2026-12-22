@@ -51,7 +51,34 @@ In order, all on `claude/bdb-w2-e-security`:
 
 ## 4. Verification
 
-TBD
+All runs below are on the final code (`196fb1f` and later; nothing after it touches code).
+
+| Step | Result |
+|---|---|
+| `mvn -DskipTests -Dmaven.compiler.release=21 clean package` | BUILD SUCCESS, 12 jars |
+| Fresh `HELIX_DATA_DIR`, `run-all.sh`, `run_regression.py` (full) | **PASS: 197 / 197 suites, 14,970 assertions, 0 failed** (report `regression-reports/20261222T035933.md`) |
+| `e2e_login_hardening` (new) | 78 / 0 |
+| `e2e_client_credentials` (new) | 66 / 0 |
+| `e2e_security_extras` (new) | 61 / 0 |
+| `e2e_auth_session` | 44 / 0 |
+| `e2e_customer_portal` | 63 / 0 |
+| `e2e_postgres_profile` (incl. the V2.190 / V2.191 twins, live schema equivalence) | 116 / 0 |
+| Frontend: `npm ci`, `tsc --noEmit`, `vite build` | OK |
+| `ui-contract-lint --strict` | 0 violations in 189 files |
+| Every `npm run *:selftest` (case-rules, work-items, nomenclature, workbench, lint, screens, session) | all pass |
+| `e2e/browser_smoke.mjs` | pass, 0 non-benign console errors |
+| `e2e/ui_contract_sweep.mjs` (after `contract_fixtures.mjs`) | 0 failed |
+| `e2e/access_report_ui.mjs` (new) | 11 / 0 |
+| `check_migration_parity`, `check_http_client_timeouts`, `gen_http_client_inventory --check`, `check_pinned_supply_chain`, `airgap_check` | all OK (airgap 18 / 18) |
+| `helix-auth` unit tests (`ClientTokenAndScopesTest`) | pass |
+| `dependency_audit.py --offline-selftest`, `zap_report_gate.py --selftest` | pass |
+| Semgrep 1.187.0 (the CI rule set), run locally | 0 ERROR findings (2 WARNING `weak-ssl-context`, pre-existing, `HttpLlmClient.java`) |
+| Dependency audit, run locally against OSV | **fails, as designed**: 25 HIGH / CRITICAL advisories in the Maven runtime tree from the current Spring Boot BOM (open question 3); npm HIGH findings are dev-only and reported |
+
+**What did not run, and why**
+- **ZAP baseline:** no Docker daemon in this container. The job is in `security.yml` (image pinned by digest) and its gate's self-test passed.
+- **`build_sbom.py --online`:** not needed. No dependency or prompt changed.
+- **The earlier full run on the pre-fix build** had 13 failures, all from edits landing mid-run. The suites' new checks, and the V2.191 twin read from disk, ran against older jars. They pass on the run above. No failure needed comparing against `e38f9ee`.
 
 ## 5. Independent review
 
