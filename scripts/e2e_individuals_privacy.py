@@ -713,9 +713,9 @@ def run(state):
         return
     state["rules"] = shipped
     for cat, p in shipped.items():
-        short = dict(p, retainForDays=0)
-        if isinstance(p.get("obligation"), dict):
-            short["obligation"] = dict(p["obligation"], minimumRetentionDays=0)
+        # The validator never lets a rule act inside its own obligation (minimumRetentionDays is at least 1 and at
+        # most retainForDays), so a 0-day run drops the obligation for this run; cleanup restores the shipped rule.
+        short = {k: v for k, v in dict(p, retainForDays=0).items() if k != "obligation"}
         st, _ = master("RETENTION_RULE", cat, short)
         check(f"{cat} retained 0 days for this run (maker-checker; restored on exit)", st == 200, str(st))
     cp_h = make_cp("PvGone")
@@ -762,7 +762,9 @@ def run(state):
     _, ex_h = call("GET", f"{PRIV}/requests/{acc_h['id']}/export", actor="dpo.officer")
     check("d-privacy-6: the role's end reason was anonymised with the rest",
           export_rows(ex_h, "INDIVIDUAL_ROLES") and all(r.get("end_reason") == "[ANONYMISED]" for r in export_rows(ex_h, "INDIVIDUAL_ROLES"))
-          and MARK_ROLE_H not in json.dumps(ex_h) and ph["fullName"] not in json.dumps(ex_h), dumps(ex_h, 500))
+          # the request header names the data subject by design (the DSR's subjectName); the rows must not
+          and MARK_ROLE_H not in json.dumps(ex_h) and ph["fullName"] not in json.dumps((ex_h or {}).get("services")),
+          dumps((ex_h or {}).get("services"), 500))
     complete(acc_h["id"], "FULFILLED", "export sent by secure mail")
     st, b = complete(er_h["id"], "FULFILLED", "the person's identity, checks and role reasons anonymised")
     check("the erasure is then recorded FULFILLED (nothing of the person refused)",
@@ -810,13 +812,14 @@ def deal(cp, tenor=36):
 
 
 def api_client_token(state):
-    """A registered API client holding the grantable scope GET /counterparty/api/documents/** (client credentials)."""
+    """A registered API client holding the grantable documents scopes (client credentials): the listing itself and
+    everything under it (a trailing ** is one or more segments, so it does not cover the bare listing path)."""
     payload = {"name": f"E2E archive integration {SUF}", "owner": CLIENT_OWNER,
-               "scopes": ["GET /counterparty/api/documents/**"], "rateTier": "STANDARD",
+               "scopes": ["GET /counterparty/api/documents", "GET /counterparty/api/documents/**"], "rateTier": "STANDARD",
                "expiresAt": (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                "purpose": "e2e_individuals_privacy: an archive integration that must not read identity documents"}
     st, _ = master("API_CLIENT", CLIENT_ID, payload)
-    if not check("an API client with the grantable documents scope is registered (maker-checker)", st == 200, str(st)):
+    if not check("an API client with the grantable documents scopes is registered (maker-checker)", st == 200, str(st)):
         return None
     state["client"] = True
     st, b = call("POST", f"/config/api/api-clients/{CLIENT_ID}/secret", actor=CLIENT_OWNER)
