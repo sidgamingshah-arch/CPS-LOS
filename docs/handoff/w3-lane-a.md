@@ -392,3 +392,51 @@ Fourteen verifier findings on the reconciled branch (a-r2-1 … a-r2-14); the be
   are unchanged.
 - **a-r2-14 — fixture B's PAN** takes all eight digits of the run id.
 
+
+## 12. Test-honesty fixes (branch `w3fx-a5`, the four channel suites)
+
+Ten findings on the suites themselves (a-testhonesty-1 … 9, 12); no service code changed.
+
+- **An abort is a FAIL** (a-testhonesty-1). `e2e_channel_intake.finish(main, *modules)` runs every channel suite: an
+  abort from any helper (this suite's or a fixture's `must`, the client registration's `sys.exit`, the knowledge
+  harness's `Abort`, an unexpected exception) prints a FAIL line, the PASS / FAIL totals are summed over the suite and
+  its fixture modules, and the exit is non-zero. Before, a refused setup step after a few PASS lines exited 0.
+- **Nothing-written checks can fail** (a-testhonesty-2, 3). `counts()` is strict (every read 200 and a list) and
+  compares documents by the newest stored id (the DMS list without a subject is pinned at its newest 200 rows).
+  `e2e_channel_instant_decision` snapshots the whole workflow view (instance, every stage's status, completion,
+  attribution and block, every transition) before a REFER / SHADOW / kill-switch ask and compares it after; the
+  approval-queue read is strict and the lane's REFER row must exist before "not duplicated" is compared.
+- **Every refusal is checked for what it wrote** (a-testhonesty-4): a facilityType outside FACILITY_TYPE and an
+  ORIGINATION_APPLICATION-required field (collateralValue) are 400s naming them, counts unchanged; §7's
+  COUNTERPARTY_ONBOARDING refusals are wrapped in counts() and compared as whole bodies.
+- **Every channel answer is status-only** (a-testhonesty-5): each POST answer and GET status read is checked for exactly
+  the documented keys, a governed status, facts within APPLICANT_VARS and no internal word. The governed
+  `customerReasonText` is set aside before the word scan (it is the bank's chosen wording, which may use any word).
+- **Owner decision 16 end to end** (a-testhonesty-6), `e2e_channel_instant_decision` §12 on lane b's approval lane: an
+  APPROVE_AND_DECLINE version of the suite's OWN pack line (its DECLINE_ONLY versions listed the approving scheme, so
+  the rollout order holds without a second preview), an intake deal with every approval evidence item (CDD signed
+  off by a second person, a scheme-scoped ELIGIBILITY_POLICY), an applicant preference so the decided notice has a leg
+  to hold: AUTO_APPROVE, the channel IN_REVIEW with the reference only while the notice is HELD, a pack signer's
+  release 403, a named person's release 200, then APPROVED with the decision's amount and currency and the
+  applicant told; with `holdApplicantWhenAutomated` false on LIFECYCLE_APPROVED the channel reads APPROVED at once.
+  SKIPPED only when `_auto_decision_harness` is not on the branch.
+- **The internal-only doors are named** (a-testhonesty-7): each channel-token probe must be the gateway's
+  `SCOPE_REFUSED … is internal to the platform (<pattern>)` (or, for /route and /decide, `… outside this API client's
+  scopes`), never a service's own 403; registering an API client with each of the seven channel INTERNAL_ONLY scopes
+  is 400 and never reaches the queue.
+- **Cleanup recovers and is checked** (a-testhonesty-8, 12): `lift_switches` approves a pending resumption rather than
+  filing a second (409) and reads the control state back; each moved master (CHANNEL_INTAKE_POLICY, NOTIFICATION_ROUTE
+  LIFECYCLE_DECLINED / LIFECYCLE_APPROVED, FIELD_POLICY) is checked against its snapshot; the run's NEGATIVE_LIST watch
+  entries are retired as a never-matching version (the master engine has no retire act, and the negative check reads
+  every ACTIVE record whatever its payload says), as are the eligibility policy and applicant preferences.
+- **BRANCH is the default channel** (a-testhonesty-9): the API read says BRANCH is the only `default: true` value and the
+  only `isDefault` on the wire; the browser suite reads the New-deal Channel select's value (BRANCH / Branch).
+- **Owner decisions 14 and 15** beyond 608bc8e: the type correction's refusals (no X-Actor, blank reason, unknown type,
+  the channel token, a SERVICE / AI_AGENT principal, a person without the role) write nothing, and the success moves
+  the verdict and the stored type but never the application; a dropped OBLIGOR re-delivered under its customer ref is
+  the same neutral 409 body as the negative-list hit (`INTAKE_COUNTERPARTY_REFUSED` NOT_A_PROSPECT on the bank's
+  record, nothing reopened).
+
+Left as is: `channel_intake_ui.mjs` fixture B's NEGATIVE_LIST entry is still not retired (outside these findings); the
+run_regression timeout rule is unchanged (the instant suite is estimated well under 900 s; lane b's 1800 s rule for
+e2e_auto_decision_approve edits the same line).
