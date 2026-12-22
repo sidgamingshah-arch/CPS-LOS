@@ -33,6 +33,11 @@ It leaves the service only as the eKYC request's identifier (the hub records it 
 | Read a person, the counterparty's people, the ID&V history | X-Actor required (400); a PERSON (403 otherwise). The date of birth is returned only to a holder of `individual-maintain` or `individual-idv-verify`; anyone else gets `dateOfBirthStated`. No list carries a date of birth. |
 | Verify / reject a check | HARD `individual-idv-verify` (COMPLIANCE, CREDIT_OPS); a person; never the check's recorder or requester (403); only the person's LATEST PENDING_REVIEW check, and only while the identity fingerprint is unchanged (409 `INDIVIDUAL_IDV_STALE`). VERIFIED is valid until `min(verifiedAt + validForDays, the captured ID expiry)`. |
 
+An RBAC directory outage is never read as a role verdict: under the fail-closed posture every gate above answers the
+posture's own 403 ("the ACTOR_ROLE directory is unavailable"); under the opt-in fail-open posture, where the principal's
+kind cannot be read, the register answers 503 `RBAC_DIRECTORY_UNAVAILABLE` (never "unresolved principal" or "holds
+neither role"). Only the date-of-birth DISPLAY reads an outage as "not shown".
+
 The derived ID&V state on every read: VERIFIED · PENDING · REJECTED · NO_MATCH · EXPIRED · STALE · NONE. STALE means
 what the check stands on moved since it was taken, and `stateReason` says which: the identity was corrected (any
 fingerprinted field — so correcting the ID expiry or the nationality behind a VERIFIED check, like the date of birth,
@@ -47,11 +52,17 @@ reject stays open), and no check of an anonymised person is decided (409 `INDIVI
   (`notServedBecause` null: a QUARANTINED / REJECTED document, e.g. one carrying the EICAR test string, is 409 and
   nothing is recorded). The check is PENDING_REVIEW.
 - **The identity document itself.** An `Individual` document in counterparty-service's DMS is read — bytes, watermarked
-  or protected copy, metadata, verification — only by a named PERSON holding `individual-maintain` or
-  `individual-idv-verify` (`IndividualDocumentGuard`, a helix-common `DocumentReadGuard`): no X-Actor 400, a SERVICE /
-  AI principal or an API client 403, any other person 403. A listing leaves those documents out for anyone else. Every
-  other subject type's documents are unchanged; the integrity reads are not guarded (they carry the findings, not the
-  identity).
+  or protected copy, metadata, verification, and its integrity report and findings — only by a named PERSON holding
+  `individual-maintain` or `individual-idv-verify` (`IndividualDocumentGuard`, a helix-common `DocumentReadGuard`,
+  applied by `DocumentReadGuards` in both `DocumentController` and `DocumentIntegrityController`): no X-Actor 400, a
+  SERVICE / AI principal or an API client 403, any other person 403. The integrity reads are guarded because a report
+  names the file and its findings' evidence quotes the text drawn on the page (a text-layer ID card's clear CPR, name
+  or date of birth): `GET /{id}/integrity` and a finding's disposition (refused before it acts) follow the rule above.
+  For anyone else, a listing that names the subject type (`?subjectType=Individual` on the documents, the integrity
+  reports or the gap report) is 403; any other listing (`?subjectRef=`, `?ids=`) leaves those documents out, and the
+  gap report then states `withheldDocuments`. The directory is read strictly: an outage refuses the read or the listing
+  with the posture's reason or 503, never answers it with the documents silently left out. Every other subject type's
+  documents are unchanged.
 - **Online.** The policy must map the person's ID type (409 `INDIVIDUAL_IDV_NO_ONLINE_CHECK`) and the person must hold
   an active role on the counterparty named (409). The hub is called in-process, OUTSIDE any transaction, with every
   hub rule standing (approved provider and host, quota, evidence before parsing, the domain's jurisdictions — BH_EKYC is
@@ -119,9 +130,20 @@ masking kinds `CPR`, `DATE_OF_BIRTH`, `NATIONALITY` are in the built-in policy.
   reference holds them too.
 - **The trail.** The verify / reject reason and the role's end reason are kept on their rows (encrypted, read by a
   person, anonymised with the rest); the audit event records only that a reason was given. A correction's reason has
-  no other home, so it stays on the trail (an owner question: an encrypted correction log in the catalog).
+  no other home, so it stays on the trail (an owner question: an encrypted correction log in the catalog). ANONYMISE
+  writes `[ANONYMISED]` over `end_reason` on every role row of the person, an active one included (the export shows the
+  column as stored); a role read states `endReason` only for a role that ended, so an active role never reads as a
+  reason recorded and erased. The `INDIVIDUAL_CORRECTED` event's `identityFingerprintMoved` compares the fingerprint of
+  the stored fields and of the corrected ones under the same (current) formula.
 - Left outside the catalog: the person facts pinned in origination's `eligibility_assessments`, ID document images in
   the DMS (guarded, above), the BH_EKYC answers on the hub's records and call log.
+- **The hub's eKYC evidence is not under this guard** (an owner question). The hub keeps every provider answer as DMS
+  evidence under subject type `ExternalData` and the counterparty's reference, whatever the domain (company registries,
+  bureaus, screening, eKYC), and a read guard decides by subject type; guarding `ExternalData` with the register's roles
+  would refuse the hub's own readers every company-registry and bureau answer. The contract stub's BH_EKYC data is the
+  match result, the card status and its expiry (no name or date of birth). A bank whose eKYC provider answers the
+  person's identity needs a per-domain evidence rule on the hub — who reads which domain's evidence — which is the hub
+  owner's decision, not the individuals register's.
 
 ## 6. What a bank must supply
 

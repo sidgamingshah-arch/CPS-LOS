@@ -25,19 +25,27 @@ the gateway on the shared stack. Every section asserts what the code did NOT do 
      individual-maintain / individual-idv-verify: no X-Actor 400; a SERVICE name, another person and a registered API
      client (a real client-credentials token) 403 on download / meta / verify / watermark / protected export; a listing
      leaves it out; another subject type's documents are unchanged, for the same client token too;
+     8a. d-r2-1: the same people read its integrity report (whose finding evidence quotes the clear CPR drawn on the
+     card): no X-Actor 400, a SERVICE name, another person and the API client 403 on /{id}/integrity with no filename or
+     evidence; ?ids= / ?subjectRef= leave it out, ?subjectType=Individual and its gap report 403, the gap report by
+     subjectRef states withheldDocuments; a disposition by another person 403 before it acts (the finding stays OPEN);
+     8b. d-r2-2: with counterparty-service's test-only ACTOR_ROLE outage switched on (fail-closed posture; off again at
+     once and on exit), a maintainer's read is the posture's 403, never "holds neither"; a listing holding identity
+     documents is refused with that reason instead of answered with them left out; another subject's listing is 200;
   9. d-correctness-4: a SOFT person rule failed by two guarantors is ONE soft exception in the stored assessment;
  10. with the three individual retention rules shortened to 0 days for this run (restored by maker-checker on exit):
      d-privacy-1 — the hub ERASURE of a person whose every counterparty is closed anonymises their rows on a second
      person's approval and is then FULFILLED; d-correctness-2 — the anonymised person's pending check cannot be decided
      (409 INDIVIDUAL_ANONYMISED) and reads STALE; d-privacy-6 — the role's end reason is anonymised with the rest;
+     d-r2-4 — a role of theirs that never ended reads no end reason afterwards (never '[ANONYMISED]');
      d-privacy-2 — a hold placed on the person's counterparty AFTER the erasure was proposed refuses the approved
      execution (the executor's re-check), nothing is touched;
  11. the live counterparty's master and UBO graph are byte-identical across every act.
 
 Not asserted live here (no safe way on a shared stack): d-correctness-3 (PERSON_TYPE retired -> 404) — it needs the
 code list retired, which every screen reads.
-On exit the suite releases its legal holds, restores the three retention rules to the payloads it found, deactivates
-its eligibility policy and revokes its API client.
+On exit the suite switches off any simulated RBAC outage, releases its legal holds, restores the three retention rules
+to the payloads it found, deactivates its eligibility policy and revokes its API client.
 """
 import base64
 import datetime
@@ -266,10 +274,13 @@ def _obj(num, body):
     return f"{num} 0 obj\n".encode() + body + b"\nendobj\n"
 
 
-def whiteout_pdf(ref):
-    content = (f"BT /F1 12 Tf 72 700 Td (Identity card of {ref}: expiry 2027) Tj ET\n".encode()
+def whiteout_pdf(ref, label=None):
+    """A text-layer ID card PDF with a white-out over its expiry (an open, non-blocking tamper finding whose evidence
+    quotes the text drawn on the page); {label} replaces "Identity card of <ref>" in that text."""
+    label = label or f"Identity card of {ref}"
+    content = (f"BT /F1 12 Tf 72 700 Td ({label}: expiry 2027) Tj ET\n".encode()
                + b"1 1 1 rg 70 695 260 20 re f 0 0 0 rg\n"
-               + f"BT /F1 12 Tf 72 700 Td (Identity card of {ref}: expiry 2035) Tj ET\n".encode())
+               + f"BT /F1 12 Tf 72 700 Td ({label}: expiry 2035) Tj ET\n".encode())
     objs = [(1, b"<< /Type /Catalog /Pages 2 0 R >>"), (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
             (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> "
                 b"/Contents 4 0 R >>"),
@@ -542,6 +553,57 @@ def run(state):
     st, body = raw(f"{DOCS}/{other['id']}", actor=None)
     check("another subject type's document is unchanged: served with no X-Actor", st == 200 and body == b"Board minutes, e2e",
           f"{st} {body[:80]!r}")
+
+    print("\n-- 8a. d-r2-1: the identity document's integrity report and findings are read by the same people --")
+    card = f"CPR {pa['nationalId']}"
+    doc_p = upload(ref_a, "cpr_card_scan.pdf", whiteout_pdf(ref_a, label=card), "application/pdf")
+    ipath = f"{DOCS}/{doc_p['id']}/integrity"
+    st, rep_p = call("GET", ipath, actor="compliance.officer")
+    check("a verifier reads its integrity report: the finding's evidence quotes the text on the card (the clear CPR)",
+          st == 200 and rep_p.get("subjectType") == "Individual" and rep_p.get("filename") == "cpr_card_scan.pdf"
+          and pa["nationalId"] in json.dumps(rep_p.get("findings")), f"{st} {dumps(rep_p, 500)}")
+    st, body = raw(ipath, actor=None)
+    check("its integrity report with no X-Actor -> 400, no filename or evidence",
+          st == 400 and b"cpr_card_scan" not in body and pa["nationalId"].encode() not in body, f"{st} {body[:160]!r}")
+    for who in ("system.archive", "credit.officer"):
+        st, body = raw(ipath, actor=who)
+        check(f"{who} -> 403 on its integrity report, no filename or evidence",
+              st == 403 and b"cpr_card_scan" not in body and pa["nationalId"].encode() not in body, f"{st} {body[:160]!r}")
+    both = f"{DOCS}/integrity?ids={doc_p['id']},{other['id']}"
+    st, b = call("GET", both, actor="credit.officer")
+    seen = {r.get("storedDocumentId") for r in b or []} if st == 200 else set()
+    check("?ids= by a reader who may not: the other subject's report only, the identity document's left out",
+          st == 200 and other["id"] in seen and doc_p["id"] not in seen, f"{st} {dumps(b, 200)}")
+    st, b = call("GET", both, actor="compliance.officer")
+    check("...and both for a verifier", st == 200 and {doc_p["id"], other["id"]} <= {r.get("storedDocumentId") for r in b or []},
+          f"{st} {dumps(b, 200)}")
+    st, b = call("GET", f"{DOCS}/integrity?subjectType=Individual&subjectRef={q(ref_a)}", actor="credit.officer")
+    check("?subjectType=Individual by a reader who may not -> 403", st == 403, f"{st} {msg(b)[:160]}")
+    st, b = call("GET", f"{DOCS}/integrity?subjectRef={q(ref_a)}", actor="credit.officer")
+    check("?subjectRef= leaves the identity documents' reports out for that reader",
+          st == 200 and not any(r.get("subjectType") == "Individual" for r in b or []), f"{st} {dumps(b, 200)}")
+    st, b = call("GET", f"{DOCS}/integrity?subjectRef={q(ref_a)}", actor="rm.user")
+    check("...and lists them for a maintainer", st == 200 and any(r.get("storedDocumentId") == doc_p["id"] for r in b or []),
+          f"{st} {dumps(b, 200)}")
+    st, b = call("GET", f"{DOCS}/integrity/gaps?subjectType=Individual&subjectRef={q(ref_a)}", actor="credit.officer")
+    check("the gap report for subjectType=Individual by a reader who may not -> 403", st == 403, f"{st} {msg(b)[:160]}")
+    st, g_co = call("GET", f"{DOCS}/integrity/gaps?subjectRef={q(ref_a)}", actor="compliance.officer")
+    st2, g_cr = call("GET", f"{DOCS}/integrity/gaps?subjectRef={q(ref_a)}", actor="credit.officer")
+    listed = len((g_co or {}).get("documents") or []) if st == 200 else -1
+    check("the gap report by subjectRef lists none of them for that reader and says how many it left out",
+          st == 200 and st2 == 200 and not (g_cr or {}).get("documents")
+          and ((g_cr or {}).get("withheldDocuments") == listed if listed > 0 else "withheldDocuments" not in (g_cr or {}))
+          and pa["nationalId"] not in json.dumps(g_cr), f"{listed} {dumps(g_cr, 300)}")
+    f_p = next((x for x in rep_p.get("findings") or [] if x.get("status") == "OPEN"), None)
+    if check("the card has an OPEN finding to disposition", f_p is not None, dumps(rep_p.get("findings"))):
+        st, b = call("POST", f"{DOCS}/integrity/findings/{f_p['id']}/disposition",
+                     {"decision": "ACCEPT", "reason": "looks fine to me (e2e: must be refused)"}, actor="credit.officer")
+        after = integrity(doc_p["id"])
+        f_after = next((x for x in after.get("findings") or [] if x.get("id") == f_p["id"]), {})
+        check("a disposition by a reader who may not -> 403 before it acts, no evidence; the finding is still OPEN",
+              st == 403 and "identity document" in msg(b) and pa["nationalId"] not in json.dumps(b)
+              and f_after.get("status") == "OPEN" and after.get("status") == rep_p.get("status"), f"{st} {msg(b)[:200]}")
+
     tok = api_client_token(state)
     if tok:
         st, body = poll_admitted(f"{DOCS}/{other['id']}", tok)
@@ -553,6 +615,47 @@ def run(state):
         st, body = raw(f"{DOCS}?subjectRef={q(ref_a)}", token=tok)
         check("...and its listing leaves the identity document out",
               st == 200 and b'"Individual"' not in body, f"{st} {body[:160]!r}")
+        st, body = raw(f"{DOCS}/{other['id']}/integrity", token=tok)
+        check("d-r2-1: the token reads another subject's integrity report (200)", st == 200 and b"board_minutes" in body,
+              f"{st} {body[:160]!r}")
+        st, body = raw(ipath, token=tok)
+        check("...but the identity document's integrity report is 403 to it, no filename or evidence",
+              st == 403 and b"cpr_card_scan" not in body and pa["nationalId"].encode() not in body, f"{st} {body[:160]!r}")
+        st, body = raw(both, token=tok)
+        check("...and ?ids= leaves the identity document's report out",
+              st == 200 and b"board_minutes" in body and b'"Individual"' not in body and b"cpr_card_scan" not in body,
+              f"{st} {body[:160]!r}")
+
+    print("\n-- 8b. d-r2-2: an RBAC directory outage is the posture's own refusal, never a role verdict --")
+    st, ps = call("GET", "/counterparty/api/governance/rbac/posture", actor="ops.admin")
+    if st != 200 or not isinstance(ps, dict) or ps.get("simulateOutage") is None:
+        check("counterparty-service's RBAC posture and its test-only outage switch are readable", False, f"{st} {dumps(ps)}")
+    elif ps.get("failClosed") is not True:
+        print("  NOTE  the stack's RBAC posture is not FAIL-CLOSED; the outage case is not run")
+    else:
+        state["outage"] = True
+        st, sim = call("POST", "/counterparty/api/governance/rbac/_simulate-outage", {"enabled": True}, actor="ops.admin")
+        on = check("counterparty-service's test-only ACTOR_ROLE outage is switched on (run-all.sh enables the switch)",
+                   st == 200 and isinstance(sim, dict) and sim.get("simulateOutage") is True, f"{st} {dumps(sim)}")
+        try:
+            if on:
+                posture = "ACTOR_ROLE directory is unavailable"
+                st, b = call("GET", f"{path}/meta", actor="rm.user")
+                check("a maintainer's read of the identity document during the outage: the posture's 403, not 'holds neither'",
+                      st == 403 and posture in msg(b) and "holds neither" not in msg(b), f"{st} {msg(b)[:200]}")
+                st, b = call("GET", f"{DOCS}?subjectRef={q(ref_a)}", actor="rm.user")
+                check("...a listing that holds identity documents is refused with the posture's reason, never answered "
+                      "with them silently left out", st == 403 and posture in msg(b), f"{st} {msg(b)[:200]} {dumps(b, 160)}")
+                st, b = call("GET", f"{DOCS}/integrity?subjectRef={q(ref_a)}", actor="rm.user")
+                check("...the integrity listing likewise", st == 403 and posture in msg(b), f"{st} {msg(b)[:200]}")
+                st, b = call("GET", f"{DOCS}?subjectType=COUNTERPARTY&subjectRef={q(cp2['reference'])}", actor="rm.user")
+                check("...another subject type's listing reads no directory and is unchanged (200, its document listed)",
+                      st == 200 and any(d.get("id") == other["id"] for d in b or []), f"{st} {dumps(b, 160)}")
+        finally:
+            call("POST", "/counterparty/api/governance/rbac/_simulate-outage", {"enabled": False}, actor="ops.admin")
+            state["outage"] = False
+        st, b = call("GET", f"{path}/meta", actor="rm.user")
+        check("the outage switched off, the maintainer reads the identity document again (200)", st == 200, f"{st} {msg(b)[:160]}")
 
     print("\n-- 9. d-correctness-4: one SOFT person rule, two failing guarantors, one exception --")
     cp_e = make_cp("PvElig", IN, "IN", "INR")
@@ -591,14 +694,17 @@ def run(state):
     ph = person("Hamad Erased")
     ref_h = register(ph)["reference"]
     role_h = link(cp_h, ref_h)
+    cp_h2 = make_cp("PvGoneToo")
+    role_h2 = link(cp_h2, ref_h)       # left ACTIVE (never ended, no reason) on a counterparty closed below
     doc_h = upload(ref_h, "id_card.txt", f"Identity card scan placeholder for {ref_h}".encode())
     c_h = manual(ref_h, doc_h["id"])
     end_role(cp_h, role_h["roleId"], MARK_ROLE_H)
     close(cp_h)
+    close(cp_h2)
     st, er_h = dsr("ERASURE", ph["fullName"], {"INDIVIDUAL_REF": ref_h})
     er_h = must(st, er_h, "register the person's ERASURE")
     asm_h = assessment(er_h["id"])
-    check("every row of the person is ERASABLE (their only counterparty closed, the obligation run)",
+    check("every row of the person is ERASABLE (both their counterparties closed, the obligation run)",
           all(cp_rows(asm_h, ref_h, c) and all(r.get("verdict") == "ERASABLE" for r in cp_rows(asm_h, ref_h, c)) for c in IND_CATS)
           and asm_h.get("refused") == 0, dumps(asm_h, 600))
     must(*call("POST", f"{PRIV}/requests/{er_h['id']}/erasure", actor="dpo.officer"), "propose the erasure")
@@ -611,6 +717,9 @@ def run(state):
     h_now = read(ref_h)
     check("the person reads anonymised", h_now.get("anonymised") is True and ph["fullName"] not in json.dumps(h_now),
           dumps(h_now, 300))
+    r_act = next((r for r in h_now.get("roles") or [] if r.get("roleId") == role_h2["roleId"]), None)
+    check("d-r2-4: the role that never ended reads no end reason after the erasure (never '[ANONYMISED]')",
+          r_act is not None and r_act.get("endedAt") is None and r_act.get("endReason") is None, dumps(r_act))
     s = idv(ref_h)
     check("d-correctness-2: their pending check reads STALE, saying the person was anonymised",
           s.get("state") == "STALE" and "anonymised" in str(s.get("stateReason")), dumps(s))
@@ -713,6 +822,9 @@ def poll_admitted(path, tok, seconds=45):
 
 
 def cleanup(state):
+    if state.get("outage"):
+        st, _ = call("POST", "/counterparty/api/governance/rbac/_simulate-outage", {"enabled": False}, actor="ops.admin")
+        check("cleanup: counterparty-service's simulated RBAC outage switched off", st == 200, str(st))
     for key, ref in state.get("holds") or []:
         st, _ = hold(key, ref, active=False)
         check(f"cleanup: legal hold {key} released", st == 200, str(st))
