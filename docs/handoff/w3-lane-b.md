@@ -56,6 +56,7 @@ recorded for them only and is never a decision.
 | `b869744` | Step 6: the screens. |
 | `31bf645`, `880429a` | The HA/DR row and the PostgreSQL AUTO_APPROVE race (4i-b); the quotes index on (`quoted_by`, `created_at`). |
 | `2ad7b2b` | Fixes from the independent review (section 5). |
+| (report) | `regression-reports/20261222T120904.*`, the full regression on this head. |
 | (this file) | The handoff. |
 
 ## 3. Migrations
@@ -68,7 +69,26 @@ No other migration: no config, origination or workflow block was needed. `check_
 
 ## 4. Verification
 
-VERIFICATION_TEXT
+All on the branch head with the review fixes (`2ad7b2b`), JDK 21 (`-Dmaven.compiler.release=21` on the command line).
+
+| Check | Result |
+|---|---|
+| `mvn -DskipTests -Dmaven.compiler.release=21 clean package` | OK |
+| Fresh `HELIX_DATA_DIR` + `run-all.sh` + full `run_regression.py` | **PASS: 205 suites, 15,684 assertions, 0 failed** (2,808 s). The week-2 head ran 203 suites; the +2 are `e2e_auto_decision_approve` (87) and `e2e_auto_decision_quote` (47). Report: `regression-reports/20261222T120904.md`. |
+| `e2e_postgres_profile` (HELIX_G1_SMOKE=0), incl. the new block 4i-b (APPROVE_AND_DECLINE race across two instances: one AUTO_APPROVE, one AUTOMATED decision) | 118/0, run before the review fixes. The fixes add no migration and no lock. |
+| `e2e_llm_cassette` (the `ADQ` prefix) | 15/0 |
+| Frontend: `npm ci`, `tsc --noEmit`, `vite build` | OK |
+| `ui-contract-lint --strict` (196 files) | 0 violations |
+| Every `npm run *:selftest` (case, work, nomenclature, workbench, lint, screens, session, export) | all pass |
+| `browser_smoke.mjs` | 85/0, 0 non-benign console errors |
+| `ui_contract_sweep.mjs` | 2,883 assertions, 0 failed (88 routes) |
+| `auto_decision_ui.mjs` (§4 approval card) / `auto_decision_quote.mjs` | 21/0 / 13/0 |
+| `scripts/case_nav_needles` | 444/0 |
+| `check_migration_parity` / `check_http_client_timeouts` / `check_pinned_supply_chain` / `airgap_check` | OK / OK / OK / 18 checks, 0 failed |
+| `gen_http_client_inventory --check` | Out of date by exactly one row, the quote's `decision.auto-decision.quote.config` client. Left for the integrator (section 7). |
+
+A suite that counts database rows (`e2e_auto_decision_quote`) reads `HELIX_DATA_DIR`. Run it with the same value the
+stack was booted with, or its "wrote nothing" check cannot open the databases and fails.
 
 ## 5. Independent review
 
