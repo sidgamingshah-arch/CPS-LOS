@@ -91,6 +91,14 @@ export function voteBlock(v: ShariaVerdict | null | undefined, actor: string, ro
   if ((v.opinions ?? []).some((o) => sameActor(o.voter, actor))) {
     return `You (${actor}) already gave an opinion in this round`;
   }
+  // The workflow takes no second vote from one person on one entry of the stage: a vote it already holds there, but the
+  // verdict does not count, blocks the click too (the engine would refuse it 403), with the reason shown before it.
+  const held = (v.uncountedEngineVotes ?? []).find((u) => sameActor(u.voter, actor));
+  if (held) {
+    return held.basis === "OTHER_PINS"
+      ? `The workflow already holds your (${actor}) approval on this entry of the SHARIA_REVIEW stage, given on another round's price and facilities — it is not counted here and the workflow takes no second vote from you on this entry; a send-back of the workflow to before the stage lets you give the opinion again`
+      : `The workflow already holds your (${actor}) vote on this entry of the SHARIA_REVIEW stage, cast on its gate directly — it is not counted as a Sharia board opinion and the workflow takes no second vote from you on this entry`;
+  }
   return null;
 }
 

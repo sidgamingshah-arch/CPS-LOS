@@ -247,6 +247,21 @@ try {
       card.conveneBlock(inReview, "credit.ops") === "The board is already convened on this deal — a send-back of the workflow voids this round"
       && !/one round per deal/.test(asScholar));
 
+    // A vote the workflow already holds on the round's entry but the verdict does not count: that scholar cannot vote again
+    // there (the engine refuses a second vote), so the click is blocked with the reason; another scholar is not.
+    const heldVote = { ...inReview, uncountedEngineVotes: [
+      { voter: "sharia.chaudhry", outcome: "APPROVE", basis: "OTHER_PINS", givenInRound: 1, reason: "Given on round 1's pins." },
+      { voter: "sharia.engine", outcome: "APPROVE", basis: "ENGINE_ONLY" }] };
+    const vbOther = card.voteBlock(heldVote, "sharia.chaudhry", ["SHARIA_BOARD"]);
+    const vbEngine = card.voteBlock(heldVote, "sharia.engine", ["SHARIA_BOARD"]);
+    R.check("a scholar whose approval the workflow holds on this entry (OTHER_PINS) is blocked before the click, naming the send-back",
+      typeof vbOther === "string" && /takes no second vote from you on this entry/.test(vbOther) && /send-back of the workflow to before the stage/.test(vbOther),
+      vbOther);
+    R.check("...a scholar whose vote was cast on the gate directly (ENGINE_ONLY) is blocked too, and a third scholar is not",
+      typeof vbEngine === "string" && /cast on its gate directly/.test(vbEngine)
+      && card.voteBlock(heldVote, "sharia.third", ["SHARIA_BOARD"]) === card.voteBlock(inReview, "sharia.third", ["SHARIA_BOARD"]),
+      { vbEngine, third: card.voteBlock(heldVote, "sharia.third", ["SHARIA_BOARD"]) });
+
     R.check("conveneBlock / voteBlock name no one when signed out", card.conveneBlock(round, "") === "Sign in as a named person first"
       && card.voteBlock(round, "", []) === "Sign in as a named person first");
     R.check("a conventional deal (NOT_APPLICABLE): the view states no vote is possible",

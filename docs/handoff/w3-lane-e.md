@@ -153,6 +153,14 @@ every `npm run *:selftest` (case, work, nomenclature, workbench, lint, screens, 
 `e2e_islamic_finance` carries the new checks and must be run on the merged jars, with `e2e_workflow_engine` and the
 stay-green list.
 
+The verifier found all four RESOLVED and raised one low item, fixed by the integrator: `voteBlock` consulted only the
+round's own opinions, so a scholar whose vote the workflow already held on the entry but the verdict did not count
+(OTHER_PINS, or cast on the gate directly) saw Approve / Reject enabled and met the engine's 403 on the click. It now
+blocks that scholar before the click, naming why and (for OTHER_PINS) the send-back to before the stage; two new
+stack-free checks (50 in all) fail on the old card. Left as a liveness note, not a governance defect: when a raced
+approval lands after round 2 was convened on new pins, the IN_REVIEW reason could say at once that the round cannot
+reach its quorum without a send-back (it says so when the engine completes the stage).
+
 ## 6. Decisions taken (the conservative defaults)
 
 - **One standing Sharia round per deal** this week. An amendment touching an Islamic facility is refused (409 `SHARIA_REREVIEW_REQUIRED`) rather than reopening a round.
