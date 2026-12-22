@@ -27,7 +27,10 @@ import java.util.Set;
  *       selects the governed automated scheme, the SCHEME-scoped kill switch, scoped DOA levels, eligibility and
  *       workflow / template variants, so an outside channel sets one only when the bank listed it here; absent or empty,
  *       the intake may not set a scheme and the bank tags it (review fix a-channelsecurity-5);</li>
- *   <li>{@code decisionLatencyBudgetMs}: an integer from 100 to 60000 (measured and stated, never enforced);</li>
+ *   <li>{@code decisionLatencyBudgetMs}: an integer from 100 to 60000. Measured and stated on every channel decision,
+ *       and a route is never interrupted to meet it; it also caps how long a ready request waits for its application's
+ *       per-instance gate (the shorter of it and decision-service's {@code helix.decision.channel.gate-wait-ms}) before
+ *       it is answered from the record or IN_REVIEW, recorded {@code BUSY} (BDB H.7 review fixes);</li>
  *   <li>{@code maxDocuments}, {@code maxDocumentBytes}: positive integers;</li>
  *   <li>{@code illustrative}: true / false.</li>
  * </ul>

@@ -427,8 +427,14 @@ unique index; no lock or transaction spans the counterparty call, and a delivery
 payload differs says `payloadDiffers` and applies nothing. counterparty-service resolves the customer, bound to the
 policy's jurisdictions: the same (channel, customer ref), else exactly one identifier match (two or more in scope 409
 `INTAKE_COUNTERPARTY_AMBIGUOUS`), else a NEW PROSPECT with no RM of record, in the policy's own spelling of the
-jurisdiction. A match held outside the policy's jurisdictions is never linked and never refused: the intake goes on as
-a new prospect and the match is named for bank users only (`MATCH_NOT_LINKED` in the register). Owner decision
+jurisdiction. A match held outside the policy's jurisdictions counts as no match: it is never linked and never
+refused, it never makes the intake ambiguous and it never stops the one in-scope match being linked (review fix
+a-r2-1 — three deliveries of a customer held only out of scope are answered as three of an unknown customer's); the
+match is named for bank users only (`MATCH_NOT_LINKED … MATCH_OUT_OF_SCOPE` in the register). A door replay of an
+intake ref whose record can no longer be linked (closed, out of scope or not held: the application was never written)
+is resolved afresh in the same locked transaction and its guard record re-pointed (`IngestionGuard.rebind`), never
+answered "deliver it again" for ever (review fix a-r2-2); the earlier record is named `RECORD_CLOSED` /
+`RECORD_NOT_HELD` for bank users when the fresh resolution does not attach to it. Owner decision
 2026-12-22: a DROPPED / DISCARDED prospect under the (channel, customer ref) is REOPENED as a fresh draft (KYC back to
 NOT_STARTED, the verifier, drop reason and adoption cleared, each prior value on `INTAKE_PROSPECT_REOPENED`, SYSTEM), so
 the checks and adoption start again and the new application attaches to the same counterparty; a customer the negative
@@ -461,7 +467,21 @@ missing; `needsReview` lists the documents the classifier flagged, for the bank 
 RM of record, documents complete, spread confirmed, rating present and confirmed, price accepted, no decision, not
 withdrawn) is REFER, routing nothing. Ready, it runs ONLY the automated lane (`DecisionService.routeAutomatedOnly`,
 under the credit-route lock): AUTO_DECLINE (or a lane-b AUTO_APPROVE) is the decision of record, delivered through the
-lifecycle outbox; anything else is REFER and routing is left to the RM of record exactly as today. The channel sees
+lifecycle outbox; anything else is REFER and routing is left to the RM of record exactly as today. An outside client's
+requests never queue on the bank-wide route lock more than once per application at a time (review fixes): a ready
+request is first answered from the record without waiting — a decision of record (`replayed`), or a REFER on the same
+facts (`facts_key`: readiness, credit inputs, risk's summary and the in-force automated policy) within
+`helix.decision.channel.repeat-window-seconds` (60), recorded `REPEAT_OF_REQUEST: <request id>`, the lane not run.
+Only a request that would run the lane tries its application's gate — per-instance load shedding, one request at a
+time per reference in this JVM; one decision per deal is the cluster-wide route lock's — for at most the shorter of
+`helix.decision.channel.gate-wait-ms` (250) and the policy's budget; one that does not get it reads the record again
+(a decision of record or the evaluation ahead is its answer) and is otherwise answered IN_REVIEW, recorded `BUSY`,
+routing nothing. A REFER cites exactly the evaluation the lane states it used (the row it wrote, or the earlier row of
+the same evaluation it matched, `SAME_EVALUATION_AS_RECORDED`); a lane that evaluated nothing is
+`AUTOMATED_LANE_NOT_DECIDING` naming what the lane itself read (OFF, SHADOW, none in force, taken over), and a REFER
+whose lane read another pack than the request's facts key carries no facts key. TEST-ONLY, with
+`helix.decision.channel.test-budget-override-enabled` (off as shipped, run-all.sh on): `X-Helix-Test-Budget-Ms`
+replaces the budget and `X-Helix-Test-Hold-Ms` (at most 15 s) holds a request before its readiness read. The channel sees
 RECEIVED / INFORMATION_REQUIRED / IN_REVIEW / APPROVED / DECLINED / WITHDRAWN only; an automated outcome is shown only
 once `AutomatedDeclineNoticeGate` would send the applicant notice (held by default: IN_REVIEW until a named person
 releases it), a decline with the DECLINE_REASON `customerText`; an automated APPROVAL is held the same way (owner
@@ -474,7 +494,8 @@ state the automated decision falls back to the gate's verdict on the decision ro
 `LifecycleNoticeService.APPLICANT_VARS` only. Every answer states `latencyMs`, `budgetMs` (the policy's) and `withinBudget`; over budget is audited
 `CHANNEL_DECISION_OVER_BUDGET` and changes no outcome. Every request — OFF included — is a `channel_decisions` row
 (refs, codes and the channel's view; no personal data). Bank reads: `GET …/{ref}/readiness` (each item MET / NOT_MET /
-NOT_STATED with its source) and `GET …/{ref}/record`. Suite: `e2e_channel_instant_decision`.
+NOT_STATED with its source) and `GET …/{ref}/record`. Suites: `e2e_channel_instant_decision`,
+`e2e_channel_decision_safeguards`.
 
 ### Wired adapter: Auto-scoring PD calibration → config-service
 
