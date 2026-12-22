@@ -256,6 +256,14 @@ public class ConfigService {
                         problems.size(), String.join("; ", problems)));
             }
         }
+        if ("PRICING".equalsIgnoreCase(type)) {
+            // Theme T2: the optional `islamic` block (profit-rate methods per contract); absent = nothing checked.
+            List<String> problems = com.helix.common.facility.IslamicPricingSchema.problems(payload);
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("PRICING draft refused — %d islamic problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+        }
         return doCreateDraft(jurisdiction, type, code, payload, effectiveFrom, author, rationale, extra, null);
     }
 
@@ -676,6 +684,13 @@ public class ConfigService {
             List<String> problems = stageWhenProblems(pack.getPayload());
             if (!problems.isEmpty()) {
                 out.add(new Refusal(409, "WORKFLOW_DEFINITION sign-off refused — %d stage `when` problem(s): %s"
+                        .formatted(problems.size(), String.join("; ", problems))));
+            }
+        }
+        if ("PRICING".equalsIgnoreCase(pack.getType())) {
+            List<String> problems = com.helix.common.facility.IslamicPricingSchema.problems(pack.getPayload());
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "PRICING sign-off refused — %d islamic problem(s): %s"
                         .formatted(problems.size(), String.join("; ", problems))));
             }
         }
