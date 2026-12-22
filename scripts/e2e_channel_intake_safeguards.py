@@ -247,7 +247,8 @@ def run(tok):
           app.get("jurisdiction") == JUR and cp.get("jurisdiction") == JUR, f"{app.get('jurisdiction')} {cp.get('jurisdiction')}")
 
     print("== 5. a match outside the policy's jurisdictions is not linked, and the channel cannot tell ==")
-    st, clean = CI.deliver(CI.envelope("ONLINE", ref("CLEAN"), CI.customer(f"Plain Weaves {RUN} Pvt Ltd")), token=tok)
+    clean_ref = ref("CLEAN")
+    st, clean = CI.deliver(CI.envelope("ONLINE", clean_ref, CI.customer(f"Plain Weaves {RUN} Pvt Ltd")), token=tok)
     clean = must(st, clean, "a clean delivery")
     out_cp = make_cp(f"Gulf Spinners {RUN} LLC", OUT_JUR, "AE", pan=pan("ZQ"))
     out_snap = snapshot(out_cp["reference"])
@@ -370,10 +371,17 @@ def run(tok):
         check("…and both internal events say relationshipClosed (origination's accept, counterparty's resolution)",
               len(acc) == 1 and (acc[0].get("detail") or {}).get("relationshipClosed") is True
               and len(res) == 1 and (res[0].get("detail") or {}).get("relationshipClosed") is True, f"{acc} | {res}")
-        check("…while a clean delivery's events carry no such key",
-              all("relationshipClosed" not in (e.get("detail") or {}) for e in
-                  CI.events("origination", "Application", clean["channelView"]["applicationRef"],
-                            "CHANNEL_INTAKE_ACCEPTED")))
+        # Review fix a-r4-3: bind both lists and require exactly the clean delivery's one accept and one resolution
+        # before the all(...) — a failed audit read is [] and must FAIL here, never pass without measuring.
+        capp = CI.app_of(clean["channelView"]["applicationRef"]) or {}
+        c_acc = CI.events("origination", "Application", capp.get("reference"), "CHANNEL_INTAKE_ACCEPTED")
+        c_res = [e for e in CI.events("counterparty", "Counterparty", capp.get("counterpartyRef"),
+                                      "INTAKE_COUNTERPARTY_RESOLVED")
+                 if (e.get("detail") or {}).get("intakeRef") == clean_ref]
+        check("…while a clean delivery's events (its one accept, its one resolution) carry no such key",
+              len(c_acc) == 1 and len(c_res) == 1
+              and all("relationshipClosed" not in (e.get("detail") or {}) for e in c_acc + c_res),
+              f"{c_acc} | {c_res}")
 
         def shape(b):
             v = b["channelView"]
