@@ -161,7 +161,7 @@ export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
   rarocrollup: "modules", exports: "modules", tatreports: "modules", portfoliodashboard: "modules",
   rulepacks: "modules", calibrationpreview: "modules", masters: "modules", memotemplates: "modules", borrowerprofilepolicy: "modules",
   modelbuilder: "modules", formulabuilder: "modules", approvalrules: "modules", governance: "modules",
-  llmconfig: "modules", llmusage: "modules", integrationhub: "modules", apiusage: "modules", branding: "modules", dataconnectors: "modules", notifications: "modules", audit: "modules",
+  llmconfig: "modules", llmusage: "modules", integrationhub: "modules", channelintake: "modules", apiusage: "modules", branding: "modules", dataconnectors: "modules", notifications: "modules", audit: "modules",
   dataprotection: "modules", autodecisionmonitor: "modules",
   accessreport: "modules",
   // ---- the shell (external portal, NotFound: never framed)

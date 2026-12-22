@@ -89,7 +89,7 @@ const WANT = [
   ["wb-knowledge", "Knowledge & Precedents", "Book & Research", ["policylibrary", "decisionmemory"]],
   ["wb-policy", "Credit Policy & Rules Studio", "Administration", ["rulepacks", "calibrationpreview", "modelbuilder", "formulabuilder", "approvalrules", "memotemplates", "borrowerprofilepolicy", "masters", "branding"]],
   ["wb-ai", "AI Governance & Telemetry", "Administration", ["governance", "llmconfig", "llmusage", "autodecisionmonitor"]],
-  ["wb-integrations", "Integrations & Outbox", "Administration", ["integrationhub", "dataconnectors", "notifications", "apiusage"]],
+  ["wb-integrations", "Integrations & Outbox", "Administration", ["integrationhub", "channelintake", "dataconnectors", "notifications", "apiusage"]],
   ["wb-audit", "Audit & Data Protection", "Administration", ["audit", "dataprotection", "accessreport"]],
 ];
 t("sixteen workbenches, in order", eq(W.WORKBENCHES.map((w) => w.key), WANT.map((w) => w[0])), W.WORKBENCHES.map((w) => w.key).join(", "));
@@ -116,9 +116,9 @@ for (const w of W.WORKBENCHES) for (const x of w.tabs) homes.set(x.key, [...(hom
 const NAV = REG.filter((s) => s.nav);
 const placed = NAV.filter((s) => s.key !== "copilot");
 t(`${placed.length} nav screens (all but Credit Intel), each a tab of exactly one workbench`,
-  placed.length === 86 && placed.every((s) => homes.get(s.key)?.length === 1),
+  placed.length === 87 && placed.every((s) => homes.get(s.key)?.length === 1),
   placed.filter((s) => homes.get(s.key)?.length !== 1).map((s) => `${s.key}:${homes.get(s.key)?.length ?? 0}`).join(", "));
-t("86 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 86 && [...homes.values()].every((h) => h.length === 1));
+t("87 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 87 && [...homes.values()].every((h) => h.length === 1));
 t("every tab is a nav registry key", [...homes.keys()].every((k) => META[k]?.nav), [...homes.keys()].filter((k) => !META[k]?.nav).join(", "));
 t("no retired stage hub is a tab or a registry key (a #/stage-… link only redirects)",
   Object.keys(S.RETIRED_HUBS).length === 5 && Object.keys(S.RETIRED_HUBS).every((k) => !homes.has(k) && !META[k]));
@@ -164,10 +164,13 @@ t("RM, Pipeline & RM Book: everything but Quick price (RAROC Calculator is Asses
   eq(keys(W.workbenchTabs("wb-pipeline", rm)), ["deals", "opportunities", "cpt", "ipnotes", "scf", "workspace", "workflowtracker"]), keys(W.workbenchTabs("wb-pipeline", rm)).join(", "));
 t("RM, Evidence & Financials: the assessment item joins the Originate screens",
   eq(keys(W.workbenchTabs("wb-evidence", rm)), ["docintel", "thirdpartyreports", "bankingasr", "spreading", "assessment"]), keys(W.workbenchTabs("wb-evidence", rm)).join(", "));
-t("RM: no Administration workbench is listed (none of their tabs opens)",
-  !W.workbenchesByTier(rm).some((g) => g.tier === "Administration"), W.workbenchesByTier(rm).map((g) => g.tier).join(", "));
-t("RM: tiers listed Personal & Pipeline, Entity Hub, Deal Stages, Book & Research",
-  eq(W.workbenchesByTier(rm).map((g) => g.tier), ["Personal & Pipeline", "Entity Hub", "Deal Stages", "Book & Research"]));
+// Theme I: the Channel Intake register is an item of the RM (channel-intake-review + the Adopt-as-maker gate), so the
+// RM's Administration tier holds exactly that one tab of Integrations & Outbox.
+t("RM: the only Administration tab is Channel Intake (Integrations & Outbox)",
+  eq(W.workbenchesByTier(rm).filter((g) => g.tier === "Administration").flatMap((g) => g.items.flatMap((w) => keys(W.workbenchTabs(w.key, rm)))), ["channelintake"]),
+  JSON.stringify(W.workbenchesByTier(rm).filter((g) => g.tier === "Administration")));
+t("RM: tiers listed Personal & Pipeline, Entity Hub, Deal Stages, Book & Research, Administration",
+  eq(W.workbenchesByTier(rm).map((g) => g.tier), ["Personal & Pipeline", "Entity Hub", "Deal Stages", "Book & Research", "Administration"]));
 t("Treasury ops: the country FI review sits in Counterparty & Group 360 (its scope group Limits)",
   keys(W.workbenchTabs("wb-counterparty", treasury)).includes("icrcountry") && !keys(W.workbenchTabs("wb-counterparty", rm)).includes("icrcountry"));
 t("Compliance, AI Governance & Telemetry: AI Governance only (an item), the LLM screens are absent",
@@ -272,7 +275,7 @@ const P = W.paletteEntries(REG);
 const byKind = (k) => P.filter((e) => e.kind === k);
 t("Case: no rows — the stage hubs are retired, no registry entry is in the Case group", byKind("case").length === 0 && !REG.some((s) => s.group === "Case"));
 t("Workbenches: all sixteen, their keys the alias", eq(byKind("workbench").map((e) => e.key), W.WORKBENCHES.map((w) => w.key)) && byKind("workbench").every((e) => W.isWorkbenchKey(e.key)));
-t("Screens: the 86 tabs, workbench by workbench, each at its canonical screen key",
+t("Screens: the 87 tabs, workbench by workbench, each at its canonical screen key",
   eq(byKind("screen").map((e) => e.key), W.WORKBENCHES.flatMap((w) => keys(w.tabs))));
 t("Assistant: Credit Intel alone", eq(byKind("assistant").map((e) => [e.key, e.label, e.section]), [["copilot", "Credit Intel", "Assistant"]]));
 const navKeysListed = P.filter((e) => e.kind !== "workbench").map((e) => e.key);

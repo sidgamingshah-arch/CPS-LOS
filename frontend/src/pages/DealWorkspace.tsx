@@ -35,6 +35,7 @@ import { lifecycleNeeded } from "../case-rules";
 import CopilotPanel from "../CopilotPanel";
 import { CalibrationChip } from "./CalibrationPreview";
 import InboundMailCard from "./InboundMailCard";
+import { ChannelReceivedCard } from "./ChannelReceivedCard";
 import { ThirdPartyReportsSummary } from "./ThirdPartyReports";
 import CollectionsCard from "./CollectionsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
@@ -306,6 +307,7 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
       <section id="ws-lifecycle" className="ws-anchor">
         <LifecycleCard reference={reference} counterpartyRef={a.counterpartyRef} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction}
           framed={framed} modulesFocused={focusName === "modules"} />
+        <ChannelReceivedCard reference={reference} sourceChannel={a.sourceChannel} />
       </section>
 
       <nav className="ws-jumpbar" aria-label="Deal sections">

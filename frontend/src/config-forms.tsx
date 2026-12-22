@@ -535,6 +535,23 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
       { name: "overrideAuthorityRoles", label: "Closure-block override roles", type: "tags" },
     ],
   },
+  CHANNEL_INTAKE_POLICY: {
+    keyHint: "the channel code, e.g. ONLINE (BRANCH has no policy: it is a person's New-deal form)",
+    fields: [
+      { name: "intakeEnabled", label: "Accept applications from this channel", type: "checkbox" },
+      { name: "instantDecision", label: "Answer an instant decision (automated lane only)", type: "checkbox" },
+      { name: "principals", label: "Channel clients (apiclient.<id>)", type: "tags", required: true,
+        hint: "registered API clients only — never a person, system.* or engine.* name" },
+      { name: "jurisdictions", label: "Jurisdictions", type: "tags", required: true },
+      { name: "requiredDocuments", label: "Required documents (document types)", type: "tags" },
+      { name: "decisionLatencyBudgetMs", label: "Decision latency budget (ms)", type: "number", required: true,
+        hint: "100 to 60000; an answer over budget is recorded and changes no outcome" },
+      { name: "maxDocuments", label: "Most documents per application", type: "number", required: true },
+      { name: "maxDocumentBytes", label: "Largest document (bytes)", type: "number", required: true,
+        hint: "keep the total, after base64, under the gateway's request size limit" },
+      { name: "illustrative", label: "Illustrative (not the bank's policy yet)", type: "checkbox" },
+    ],
+  },
   PROJECTION_SCENARIO_SET: {
     keyHint: "projection template key, e.g. proj-corp-v1",
     fields: [

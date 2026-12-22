@@ -4207,6 +4207,26 @@ export const inboundMail = {
     call<any>(`/origination/api/inbound-mail/poll/${ref}`, "POST", undefined, actor),
 };
 
+// ---- channel intake (Theme I) + channel instant decision (H.7) ----
+// The bank's side only: the register, the documents verdict, cross-channel duplicates, adoption of a channel prospect
+// (a person holding originate; another person approves the obligor), and a channel decision's readiness / record.
+// Every read here is person-only (channel-intake-review); a channel's own API client cannot reach any of them.
+export const channelIntake = {
+  register: (actor: string) => call<any[]>("/origination/api/intake", "GET", undefined, actor),
+  verdict: (ref: string, actor: string) =>
+    call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/intake`, "GET", undefined, actor),
+  duplicates: (ref: string, actor: string) =>
+    call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/channel-duplicates`, "GET", undefined, actor),
+  adoption: (counterpartyId: number, actor: string) =>
+    call<any>(`/counterparty/api/initiation/intake/${counterpartyId}/adoption`, "GET", undefined, actor),
+  adopt: (counterpartyId: number, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/initiation/intake/${counterpartyId}/adopt`, "POST", { reason }, actor),
+  readiness: (ref: string, actor: string) =>
+    call<any>(`/decision/api/channel-decisions/${encodeURIComponent(ref)}/readiness`, "GET", undefined, actor),
+  record: (ref: string, actor: string) =>
+    call<any>(`/decision/api/channel-decisions/${encodeURIComponent(ref)}/record`, "GET", undefined, actor),
+};
+
 // ---- collateral registry charge search (origination CollateralRegistryController) ----
 export const collateralRegistry = {
   mode: () => call<ConnectorMode>("/origination/api/collateral-registry/mode", "GET"),
