@@ -28,6 +28,7 @@ Every path that could leave the bank, its shipped default, and what an air-gappe
 | FinExtract module | `[llm] provider = "stub"`, `[ocr] engine = "stub"`, document engine URLs empty | `stub`, or `openai_compatible` with an internal `base_url`; OCR `stub` / `docling`; no Azure, no hosted engine | `MODULE_FINEXTRACT` |
 | Auto-scoring module | `AUTOSCORING_LLM=fixture`, `AUTOSCORING_SEARCH=none` | the same (its live mode calls a vendor directly; the OpenAI-compatible adapter is FOUR-PRODUCT-MERGE-PLAN §2 step 3) | `MODULE_AUTOSCORING` |
 | Telemetry export | none built in; actuator exposes `health,info` | the same; no `OTEL_*`, Zipkin, Sentry or Langfuse variable | `TELEMETRY_*` |
+| Fonts | every face bundled under `frontend/src/assets/fonts` (DM Sans, Manrope, IBM Plex Sans Arabic for Theme O), each listed in `fonts-manifest.json` with family, weight, subset, licence, source and sha256; no font CDN | the same; a replacement face is added to the manifest with its licence file | `FONTS` |
 
 Runtime approvals are governed too: a host can be added to an egress channel only through a maker-checker
 `LLM_EGRESS_ALLOWLIST` record (one exact host, a channel, a purpose). In an air-gapped deployment approve only
@@ -150,7 +151,7 @@ python3 scripts/airgap_check.py --stack http://helix-gateway:8080 --internal-hos
 
 It reports each check (`EGRESS_*`, `LLM_BASE_URL`, `OCR`, `SCAN`, `CONNECTORS`, `NOTIFY`, `COEDIT`, `MODULE_AICAM`,
 `MODULE_FINEXTRACT`, `MODULE_AUTOSCORING`, `TELEMETRY_ENV`, `TELEMETRY_BUILD`, `TELEMETRY_FRONTEND`,
-`TELEMETRY_ACTUATOR`, and with `--stack` every service's effective lane plus the governed `LLM_EGRESS_ALLOWLIST` and
+`TELEMETRY_ACTUATOR`, `FONTS` (`--frontend-src` checks another copy's fonts), and with `--stack` every service's effective lane plus the governed `LLM_EGRESS_ALLOWLIST` and
 `EXTERNAL_DATA_PROVIDER` records) as PASS / FAIL / WARN, and exits 1 on any FAIL. Run it in the deployment pipeline
 before the services start, and again against the running stack. It reads only. `scripts/e2e_airgap_check.py` asserts
 it passes the shipped defaults and names each planted failure.

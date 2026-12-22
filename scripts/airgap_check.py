@@ -14,6 +14,9 @@ configuration lets anything leave the bank's network:
                   Auto-scoring (no direct vendor LLM, no web research)
   TELEMETRY       no telemetry exporter is configured (OTEL / Micrometer registry / Zipkin / Sentry / Langfuse env) and
                   none is built in (reactor POMs, the frontend's dependencies, actuator exposure health,info only)
+  FONTS           every @font-face src in the frontend's stylesheets is a bundled file listed in
+                  src/assets/fonts/fonts-manifest.json with its sha256 (no remote src, no font CDN @import or <link>),
+                  every bundled woff2 is listed, and each family's licence file is present (--frontend-src to check a copy)
   LIVE_*          (with --stack) every running service's effective LLM lane and egress list, and the governed
                   LLM_EGRESS_ALLOWLIST / EXTERNAL_DATA_PROVIDER records, name no outside host
 
@@ -23,10 +26,12 @@ Usage:
   python3 scripts/airgap_check.py --internal-hosts llm.bank.internal,ocr.bank.internal
   python3 scripts/airgap_check.py --stack http://helix-gateway:8080     # also read the running stack
   python3 scripts/airgap_check.py --json
+  python3 scripts/airgap_check.py --frontend-src /path/to/frontend/src   # check the fonts of another copy
 
 Exit 0 when no check FAILs (WARN and NOTE do not fail), 1 otherwise. Reads only; changes nothing.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -341,6 +346,72 @@ def get_json(url, actor="airgap.check"):
         return json.loads(r.read().decode() or "null")
 
 
+FONT_FACE = re.compile(r"@font-face\s*\{(.*?)\}", re.S)
+FONT_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)")
+REMOTE_FONT = re.compile(r"(?:@import\s+(?:url\()?['\"]?|<link[^>]+href=['\"])(https?:)?//[^'\")\s>]*(?:font|typekit)", re.I)
+
+
+def check_fonts(frontend_src, rep):
+    """FONTS: the UI's fonts are bundled, hashed and licensed (Theme O / G2). Reads only."""
+    src = frontend_src or os.path.join(ROOT, "frontend", "src")
+    fonts_dir = os.path.join(src, "assets", "fonts")
+    man_path = os.path.join(fonts_dir, "fonts-manifest.json")
+    problems = []
+    try:
+        manifest = json.load(open(man_path, encoding="utf-8"))
+        listed = {f["file"]: f for f in manifest.get("files") or []}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        rep.add("FONTS", "FAIL", "the font manifest cannot be read", f"{os.path.relpath(man_path, ROOT) if man_path.startswith(ROOT) else man_path}: {e}")
+        return
+    used = set()
+    scan = []
+    for d, _, files in os.walk(src):
+        for f in files:
+            if f.endswith(".css"):
+                scan.append(os.path.join(d, f))
+    index_html = os.path.join(os.path.dirname(src), "index.html")
+    for path in scan + ([index_html] if os.path.isfile(index_html) else []):
+        txt = open(path, encoding="utf-8").read()
+        rel = os.path.relpath(path, os.path.dirname(src))
+        if REMOTE_FONT.search(txt):
+            problems.append(f"{rel}: a remote font stylesheet")
+        if not path.endswith(".css"):
+            continue
+        for block in FONT_FACE.findall(re.sub(r"/\*.*?\*/", "", txt, flags=re.S)):
+            for u in FONT_URL.findall(block):
+                if re.match(r"^(?:[a-z]+:)?//", u, re.I) or u.startswith("data:"):
+                    problems.append(f"{rel}: @font-face src {u} is not a bundled file")
+                    continue
+                target = os.path.normpath(os.path.join(os.path.dirname(path), u))
+                name = os.path.basename(target)
+                if os.path.dirname(target) != os.path.normpath(fonts_dir):
+                    problems.append(f"{rel}: @font-face src {u} is outside src/assets/fonts")
+                    continue
+                used.add(name)
+                if name not in listed:
+                    problems.append(f"{rel}: {name} is not in the font manifest")
+    for name, f in sorted(listed.items()):
+        fp = os.path.join(fonts_dir, name)
+        if not os.path.isfile(fp):
+            problems.append(f"{name}: listed but not bundled")
+            continue
+        if hashlib.sha256(open(fp, "rb").read()).hexdigest() != f.get("sha256"):
+            problems.append(f"{name}: sha256 does not match the manifest")
+        lic = f.get("licenceFile")
+        if not lic or not os.path.isfile(os.path.join(fonts_dir, lic)):
+            problems.append(f"{name}: licence file {lic or '(none named)'} is missing")
+        for k in ("family", "weight", "subset", "licence", "source", "version"):
+            if f.get(k) in (None, ""):
+                problems.append(f"{name}: the manifest states no {k}")
+    for name in sorted(os.listdir(fonts_dir)) if os.path.isdir(fonts_dir) else []:
+        if name.endswith((".woff2", ".woff", ".ttf", ".otf")) and name not in listed:
+            problems.append(f"{name}: bundled but not in the font manifest")
+    rep.add("FONTS", "FAIL" if problems else "PASS",
+            "a font is remote, unlisted, unlicensed or does not match its hash" if problems
+            else f"every font is bundled, listed with its sha256 and licensed ({len(listed)} files, {len(used)} referenced)",
+            "; ".join(problems[:8]))
+
+
 def check_live(stack, internal, rep):
     base = stack.rstrip("/")
     for s in SERVICES:
@@ -382,7 +453,7 @@ def check_live(stack, internal, rep):
                 "; ".join(outside))
 
 
-def run(env, internal, stack=None):
+def run(env, internal, stack=None, frontend_src=None):
     rep = Report()
     lists = check_egress(env, internal, rep)
     check_llm(env, internal, lists, rep)
@@ -390,6 +461,7 @@ def run(env, internal, stack=None):
     check_connectors(env, internal, rep)
     check_modules(env, internal, rep)
     check_telemetry(env, rep)
+    check_fonts(frontend_src, rep)
     if stack:
         check_live(stack, internal, rep)
     return rep
@@ -401,10 +473,11 @@ def main(argv=None):
     ap.add_argument("--internal-hosts", default="", help="comma-separated hosts the bank declares internal")
     ap.add_argument("--stack", help="a running stack's gateway URL: also read every service's effective lane")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
+    ap.add_argument("--frontend-src", help="the frontend src directory whose fonts FONTS checks (default: this repo's)")
     a = ap.parse_args(argv)
     env = load_env(a.env_file) if a.env_file else dict(os.environ)
     internal = set(hosts(a.internal_hosts))
-    rep = run(env, internal, a.stack)
+    rep = run(env, internal, a.stack, a.frontend_src)
     if a.json:
         print(json.dumps({"checks": rep.rows, "failed": len(rep.failed()), "internalHosts": sorted(internal)}, indent=1))
     else:

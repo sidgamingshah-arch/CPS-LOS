@@ -73,7 +73,7 @@ def main():
     check("...the report names the egress, model, OCR, scan, connector, module and telemetry checks",
           {"EGRESS_LLM", "EGRESS_OCR", "EGRESS_SCAN", "EGRESS_DATA", "LLM_BASE_URL", "OCR", "SCAN", "CONNECTORS",
            "MODULE_AICAM", "MODULE_FINEXTRACT", "MODULE_AUTOSCORING", "TELEMETRY_ENV", "TELEMETRY_BUILD",
-           "TELEMETRY_FRONTEND", "TELEMETRY_ACTUATOR"} <= ids, str(sorted(ids)))
+           "TELEMETRY_FRONTEND", "TELEMETRY_ACTUATOR", "FONTS"} <= ids, str(sorted(ids)))
 
     print("\n-- 2. each planted failure is named --")
     planted = [
@@ -113,6 +113,37 @@ def main():
     rc, out = cli(["HELIX_LLM_PROVIDER=recorded"])
     check("the test-only recorded lane is a WARN, never a PASS and never a hard failure",
           rc == 0 and any(c["check"] == "LLM_BASE_URL" and c["status"] == "WARN" for c in out.get("checks") or []), json.dumps(out)[:300])
+
+    print("\n-- 2b. FONTS: a remote src and a hash mismatch, planted in a temporary copy --")
+    import shutil
+    fe_src = os.path.join(ROOT, "frontend", "src")
+    tmp = tempfile.mkdtemp(prefix="airgap-fonts-")
+    try:
+        copy = os.path.join(tmp, "src")
+        os.makedirs(copy)
+        shutil.copytree(os.path.join(fe_src, "assets", "fonts"), os.path.join(copy, "assets", "fonts"))
+        shutil.copy(os.path.join(fe_src, "studio.css"), os.path.join(copy, "studio.css"))
+        rep = AC.run({}, set(), frontend_src=copy)
+        check("FONTS passes on an untouched copy of the bundled fonts", status(rep, "FONTS") == "PASS",
+              str([(r["check"], r["detail"]) for r in rep.rows if r["check"] == "FONTS"]))
+        with open(os.path.join(copy, "planted.css"), "w", encoding="utf-8") as f:
+            f.write('@font-face { font-family: "Planted"; src: url("https://fonts.gstatic.example/planted.woff2") format("woff2"); }\n')
+        rep = AC.run({}, set(), frontend_src=copy)
+        fonts = [r for r in rep.rows if r["check"] == "FONTS"]
+        check("FONTS FAILs on a remote @font-face src, naming it", status(rep, "FONTS") == "FAIL"
+              and "planted.woff2" in (fonts[0]["detail"] if fonts else ""), str(fonts))
+        os.unlink(os.path.join(copy, "planted.css"))
+        victim = os.path.join(copy, "assets", "fonts", "ibm-plex-sans-arabic-arabic-400-normal.woff2")
+        with open(victim, "ab") as f:
+            f.write(b"\0")
+        rep = AC.run({}, set(), frontend_src=copy)
+        fonts = [r for r in rep.rows if r["check"] == "FONTS"]
+        check("FONTS FAILs on a bundled font whose bytes no longer match the manifest's sha256",
+              status(rep, "FONTS") == "FAIL" and "sha256" in (fonts[0]["detail"] if fonts else ""), str(fonts))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    rep = AC.run({}, set())
+    check("...and the repository's own fonts are untouched (FONTS passes on the real tree)", status(rep, "FONTS") == "PASS", "")
 
     print("\n-- 3. the AI-BOM --")
     bom = ai_bom.build()
