@@ -8,10 +8,11 @@ Asserts:
     than 20 standard conditions, a QA outcome list without AUTO_APPROVE, a QA rate of 0, one approve drift key without
     the other and a bureau-only cap are each 400 at draft, the message naming the problem; the sign-off re-runs the
     validator on the STORED draft (409 naming the problem: a decline reason retired since the draft, and — where the
-    live config.db is reachable — each draft case above stored as the draft's payload, else SKIP); an
-    APPROVE_AND_DECLINE version's author (holding the signer's role) and the lane's service principal are 403 as
-    signers, the model-risk sign-off is 409 until that signer recorded the impact preview, and a line that never ran
-    DECLINE_ONLY is 409 AUTO_DECISION_ROLLOUT_ORDER at its activating sign-off (owner decision 1).
+    live config.db is reachable — each draft case above stored as the draft's payload, else a SKIP naming the store
+    kind; a draft row no longer unsigned and inactive is a FAIL); an APPROVE_AND_DECLINE version's author (holding
+    the signer's role) and the lane's service principal are 403 as signers, the model-risk sign-off is 409 until that
+    signer recorded the impact preview, and a line that never ran DECLINE_ONLY is 409 AUTO_DECISION_ROLLOUT_ORDER at
+    its activating sign-off (owner decision 1).
   * THE HUMAN ROUTE — a lane-OFF control route is the reference: every REFER below (and the DECLINE_ONLY
     APPROVAL_NOT_AUTOMATED one) routes exactly as people's route — requiredAuthority, committee, quorum, rule, routed
     exposure and DoA pin equal to the read-only exposure-norms preview of the same deal, the routing basis's norm
@@ -39,8 +40,9 @@ Asserts:
     now 403, a person with the routed authority DECLINEs it (append-only: the automated row byte-identical; origination
     APPROVED -> PENDING_APPROVAL -> DECLINED on the override's decision; the workflow reopened, APPROVAL and every later
     stage re-armed, then DECLINED); after the window 409 OVERRIDE_WINDOW_CLOSED (decided_at aged in the live
-    decision.db, else SKIP); appeal of an approval 409; after CAD opens, override 409 AUTO_APPROVAL_IN_CAD; CAD and the
-    limit release are run by people on an automated approval.
+    decision.db, else a SKIP naming the store kind; a row that is not that decision is a FAIL); appeal of an approval
+    409; after CAD opens, override 409 AUTO_APPROVAL_IN_CAD; CAD and the limit release are run by people on an
+    automated approval.
   * QA samples an automated approval as AUTO_APPROVE; at a rate of 0.5 each approval is sampled exactly when the
     recomputed SHA-256 score is below the rate (a sampled and an unsampled one asserted); on a sampled approval the
     review is 400 without a reason, 403 for a signer of the policy who holds the reviewer role, 200 for a reviewer, and
@@ -251,43 +253,58 @@ def wait_for(fn, seconds=20):
 # ---------------------------------------------------------------- the live SQLite files (test-only states)
 
 def sqlite_file(svc, name):
-    """The live SQLite file of `svc`, when the stack under test runs on SQLite with its data in DATA_DIR; else None."""
-    if "--private" in sys.argv or "--private-none" in sys.argv:
-        return None
+    """(path, store): the live SQLite file of `svc` when the stack under test runs on SQLite with its data in DATA_DIR,
+    else None; `store` names the store kind either way, so a SKIP says what coverage the run gave up and why."""
     st, info = call("GET", f"/{svc}/api/schema/database", actor=None)
+    vendor = info.get("vendor") if st == 200 and isinstance(info, dict) else None
+    store = f"{svc}-service on {vendor}" if vendor else f"{svc}-service store NOT_STATED (schema/database HTTP {st})"
+    if "--private" in sys.argv or "--private-none" in sys.argv:
+        return None, f"{store}, a private stack whose data is not in {DATA_DIR}"
     path = os.path.join(DATA_DIR, name)
-    ok = st == 200 and isinstance(info, dict) and info.get("vendor") == "SQLITE" and os.path.exists(path)
-    return path if ok else None
+    if vendor != "SQLITE":
+        return None, store
+    if not os.path.exists(path):
+        return None, f"{store}, but {path} is not on this machine"
+    return path, store
 
 
 def set_draft_payload(path, pack, payload):
     """Test-only: rewrite an UNSIGNED, inactive draft's stored payload in the live config.db — a state the draft gate
-    never lets in — after checking the row is that draft (id, code and version)."""
+    never lets in — after checking the row is that draft (id, code and version). Returns None once rewritten, else
+    what the row of that id is instead (nothing written)."""
     conn = sqlite3.connect(f"file:{path}?mode=rw", uri=True, timeout=30)
     try:
         row = conn.execute("SELECT code, version, active, policy_signed_off_by, model_risk_signed_off_by"
                            " FROM rule_packs WHERE id = ?", (pack["id"],)).fetchone()
-        if not row or row[0] != pack["code"] or row[1] != pack["version"] or row[2] or row[3] or row[4]:
-            return False
+        if not row:
+            return f"no rule_packs row of id {pack['id']}"
+        if row[0] != pack["code"] or row[1] != pack["version"] or row[2] or row[3] or row[4]:
+            return (f"the row of id {pack['id']} is {row[0]} v{row[1]}, active {bool(row[2])}, policy signer {row[3]},"
+                    f" model-risk signer {row[4]} — not the unsigned, inactive draft"
+                    f" {pack['code']} v{pack['version']}")
         conn.execute("UPDATE rule_packs SET payload = ? WHERE id = ?", (json.dumps(payload), pack["id"]))
         conn.commit()
-        return True
+        return None
     finally:
         conn.close()
 
 
 def backdate(path, decision_id, ref, days):
     """Test-only: move a decision's decided_at back in the live decision.db (a state only time produces), after
-    checking the row is that decision of `ref`."""
+    checking the row is that decision of `ref`. Returns None once moved, else what the row of that id is instead
+    (nothing written)."""
     conn = sqlite3.connect(f"file:{path}?mode=rw", uri=True, timeout=30)
     try:
         cur = conn.execute("SELECT decided_at, application_reference FROM credit_decisions WHERE id = ?",
                            (decision_id,)).fetchone()
-        if not cur or not isinstance(cur[0], int) or cur[1] != ref:
-            return False
+        if not cur:
+            return f"no credit_decisions row of id {decision_id}"
+        if cur[1] != ref or not isinstance(cur[0], int):
+            return (f"the row of id {decision_id} is {cur[1]}'s, decided_at {cur[0]!r} — not {ref}'s decision with"
+                    f" decided_at in epoch milliseconds")
         conn.execute("UPDATE credit_decisions SET decided_at = ? WHERE id = ?", (cur[0] - days * 86_400_000, decision_id))
         conn.commit()
-        return True
+        return None
     finally:
         conn.close()
 
@@ -536,16 +553,18 @@ def signoff_section(cases):
     check("a valid APPROVE_AND_DECLINE draft for the stored-payload checks (200)", st == 200, (st, msg(d2)[:240]))
     if st != 200:
         return
-    path = sqlite_file("config", "config.db")
+    path, store = sqlite_file("config", "config.db")
     if not path:
-        check("SKIP — the live config.db is not reachable here, so a stored draft cannot be rewritten per draft case",
-              True)
+        check(f"SKIP [{store}] — the live config.db is not reachable here, so a stored draft cannot be rewritten per"
+              " draft case", True)
         return
     # Every case the draft gate refused, stored behind it as the draft's payload: the sign-off refuses each one itself.
+    # The row must still be that unsigned, inactive draft: one an earlier sign-off signed or activated is a failure.
     for label, payload, needle in cases:
-        if not set_draft_payload(path, d2, payload):
-            check(f"SKIP — draft #{d2['id']} is not the row of that id in {path}, so its stored payload is not rewritten",
-                  True)
+        problem = set_draft_payload(path, d2, payload)
+        if problem:
+            check(f"stored as the draft, {label}: draft #{d2['id']} is still the unsigned, inactive row of that id in"
+                  f" {path}", False, problem)
             return
         st, b = sign(d2["id"], "policy", A.POLICY_SIGNER)
         check(f"stored as the draft, {label} is 409 at sign-off, the validator naming it",
@@ -554,7 +573,11 @@ def signoff_section(cases):
     row = pack_row(d2["id"])
     check("none of the refused sign-offs signed the draft", row.get("id") == d2["id"] and not row.get("policySignedOffBy"),
           {k: row.get(k) for k in ("id", "policySignedOffBy")})
-    set_draft_payload(path, d2, A.policy("APPROVE_AND_DECLINE", schemes=[A.scheme(SA)]))
+    problem = set_draft_payload(path, d2, A.policy("APPROVE_AND_DECLINE", schemes=[A.scheme(SA)]))
+    if problem:
+        check(f"the valid payload is stored again as draft #{d2['id']}, still the unsigned, inactive row of that id",
+              False, problem)
+        return
     st, b = sign(d2["id"], "policy", A.POLICY_SIGNER)
     check("the same draft with its valid payload stored again takes the policy signature (200): the 409s were the"
           " stored payload's", st == 200 and (b or {}).get("policySignedOffBy") == A.POLICY_SIGNER, (st, msg(b)[:240]))
@@ -1054,9 +1077,15 @@ def override_section(ref, wref):
     wait_status(wref, "APPROVED")
     w_decider = decider_for(wref)
     check("a person with the routed authority exists for W's override (within the window)", w_decider is not None)
-    path = sqlite_file("decision", "decision.db")
-    if not path or not backdate(path, w.get("id"), wref, 20):
-        check("SKIP — the live decision.db is not reachable here, so the override window cannot be aged", True)
+    path, store = sqlite_file("decision", "decision.db")
+    if not path:
+        check(f"SKIP [{store}] — the live decision.db is not reachable here, so the override window cannot be aged",
+              True)
+        return new.get("id")
+    problem = backdate(path, w.get("id"), wref, 20)
+    if problem:
+        check(f"W's automated approval #{w.get('id')} is the decision row of that id for {wref} in {path}, so the"
+              " override window can be aged", False, problem)
         return new.get("id")
     w_before = canon(history(wref))
     st, r = call("POST", f"/decision/api/decisions/{wref}/auto/override", body, actor=w_decider)
