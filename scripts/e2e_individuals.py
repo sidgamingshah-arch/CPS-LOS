@@ -38,6 +38,7 @@ On exit the suite deactivates its policies and puts STUB_BH_EKYC back as it foun
 import base64
 import concurrent.futures
 import datetime
+import hashlib
 import json
 import os
 import random
@@ -588,9 +589,14 @@ def run(stub, state_):
                                (ref_a,)).fetchone()
         finally:
             conn.close()
+        # an unkeyed digest of the normalised identity (or of the bare ID) would be reversible by enumerating every CPR:
+        # the stored index must be neither, so only a keyed HMAC of 64 hex characters passes
+        unkeyed = {hashlib.sha256(v.encode()).hexdigest() for v in (
+            f"{p1['idType']}|{p1['issuingCountry']}|{p1['nationalId']}", p1["nationalId"])}
         check("at rest the national ID, name and date of birth are not the clear values; the index is a keyed HMAC",
               row and p1["nationalId"] not in str(row[0]) and p1["fullName"] not in str(row[1])
-              and p1["dateOfBirth"] not in str(row[2]) and row[3] and len(row[3]) == 64, str(row)[:200])
+              and p1["dateOfBirth"] not in str(row[2]) and row[3] and len(row[3]) == 64
+              and all(c in "0123456789abcdef" for c in row[3]) and row[3] not in unkeyed, str(row)[:200])
 
     print("\n-- 11. figures of record --")
     check("the BH-CBB counterparty master and UBO graph are byte-identical across every person act",
