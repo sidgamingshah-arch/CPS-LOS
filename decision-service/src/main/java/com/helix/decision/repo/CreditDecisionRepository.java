@@ -21,4 +21,25 @@ public interface CreditDecisionRepository extends JpaRepository<CreditDecision, 
      */
     List<CreditDecision> findByApplicationReferenceInOrderByCreatedAtDescIdDesc(
             java.util.Collection<String> applicationReferences);
+
+    /**
+     * BDB H.4: whether a person has taken over an automated decline of this application — some decision row of it names
+     * the decline it supersedes (an override's or an appeal's route). A route of such a deal does not run a deciding
+     * automated lane again.
+     */
+    boolean existsByApplicationReferenceAndSupersedesDecisionIdIsNotNull(String applicationReference);
+
+    /**
+     * BDB H.4: the first decision row of the application that supersedes {@code decisionId} (an override's or appeal's
+     * route), if any. Narrowed by the application reference, which is indexed ({@code idx_decision_app}) — the
+     * {@code supersedes_decision_id} column is not, and the notice gate reads this at every delivery attempt.
+     */
+    Optional<CreditDecision> findFirstByApplicationReferenceAndSupersedesDecisionIdOrderByIdAsc(
+            String applicationReference, Long decisionId);
+
+    /**
+     * BDB H.4: whether a routed decision row of the application was written for the override / appeal
+     * {@code autoReversalId} (narrowed by the indexed application reference; {@code auto_reversal_id} is not indexed).
+     */
+    boolean existsByApplicationReferenceAndAutoReversalId(String applicationReference, Long autoReversalId);
 }

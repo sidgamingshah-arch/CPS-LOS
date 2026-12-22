@@ -222,7 +222,72 @@ public class LifecycleOutbox {
     /** A reversal's route was refused after its evidence was written: workflow evidence only (the decline stands). */
     public void enqueueReversalFailed(Long reversalId, String applicationRef) {
         if (reversalId == null || applicationRef == null || applicationRef.isBlank()) return;
-        enqueue(applicationRef, null, null, "AUTO_DECISION_REVERSAL_FAILED", "reversal:" + reversalId);
+        enqueue(applicationRef, null, null, REVERSAL_FAILED_ACT, "reversal:" + reversalId);
+    }
+
+    /** The workflow act that returns a lifecycle a failed override / appeal had reopened to DECLINED. */
+    public static final String REVERSAL_FAILED_ACT = "AUTO_DECISION_REVERSAL_FAILED";
+
+    /**
+     * BDB H.4: the WORKFLOW rows of one act of one application that are still PENDING — evidence posts that may yet
+     * land in workflow-service. A short read-only transaction; never inside the caller's.
+     */
+    public List<LifecycleOutboxRow> pendingWorkflowRows(String ref, String act) {
+        if (ref == null || ref.isBlank() || act == null) return List.of();
+        List<LifecycleOutboxRow> all = tx.execute(s -> rows.findByApplicationRefOrderByIdAsc(ref));
+        List<LifecycleOutboxRow> out = new ArrayList<>();
+        for (LifecycleOutboxRow r : all == null ? List.<LifecycleOutboxRow>of() : all) {
+            if (WORKFLOW.equals(r.getTarget()) && act.equals(r.getAct()) && "PENDING".equals(r.getStatus())) out.add(r);
+        }
+        return out;
+    }
+
+    /**
+     * Whether a direct attempt ({@link #deliverPendingNow}) may claim this PENDING row now: it was never attempted, or
+     * it is DUE (its backoff passed, or the lease of an attempt that never marked it expired). A row an attempt holds
+     * (claimed, lease running) or one waiting out its backoff is not.
+     */
+    public static boolean claimableNow(LifecycleOutboxRow r, Instant at) {
+        return r != null && "PENDING".equals(r.getStatus())
+                && (r.getLastAttemptAt() == null || r.getNextAttemptAt() == null || !r.getNextAttemptAt().isAfter(at));
+    }
+
+    /**
+     * BDB H.4: one attempt at a PENDING row now, for a caller that serialises the row's immediate deliveries itself (an
+     * override / appeal under the credit-route lock, which every REVERSAL_FAILED delivery of the deal is made under). The
+     * claim is the sweep's own — under the row's act and row locks, only a row {@link #claimableNow} — so it never posts
+     * beside an attempt in flight, and the answer is marked exactly as the sweep marks it. Returns the row's status
+     * afterwards (PENDING when it was not claimable, could not be claimed, or is still to be delivered). Never inside a
+     * transaction; never throws for the post.
+     */
+    public String deliverPendingNow(LifecycleOutboxRow row) {
+        if (!enabled || row == null || row.getId() == null) return null;
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("an outbox row is posted outside any transaction");
+        }
+        Long id = row.getId();
+        Instant at = Instant.now();
+        LifecycleOutboxRow claimed;
+        try {
+            claimed = tx.execute(s -> {
+                if (keyedLock != null) {
+                    keyedLock.lock("decision.lifecycle-outbox.act", row.getApplicationRef() + "|" + row.getAct() + "|"
+                            + row.getEvidenceRef());
+                }
+                lockRow(id);
+                LifecycleOutboxRow cur = rows.findById(id).orElse(null);
+                return claimableNow(cur, at) ? claim(cur, at) : null;
+            });
+        } catch (RuntimeException e) {
+            log.warn("lifecycle outbox #{} could not be claimed for a direct attempt ({}) — the sweep retries it", id,
+                    e.getMessage());
+            return "PENDING";
+        }
+        if (claimed == null) {
+            LifecycleOutboxRow cur = tx.execute(s -> rows.findById(id).orElse(null));
+            return cur == null ? "GONE" : cur.getStatus();
+        }
+        return mark(claimed, post(claimed), claimed.getAttempts() > 0).status();
     }
 
     /** A CAD completion / limit release committed: workflow evidence only (the status graph has no CAD state). */

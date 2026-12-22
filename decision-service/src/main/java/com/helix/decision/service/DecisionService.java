@@ -208,7 +208,7 @@ public class DecisionService {
      * here does not close the case for this one route ({@link #refuseRouteAfterDecline}), and the new row names it in
      * {@code supersedesDecisionId} (the automated row is never edited). {@code beforeWrite} sees the routing — the DoA
      * evaluated now — after every read and before anything is written or convened; it may refuse (an override's
-     * authority check) or stop a dry run ({@link RouteDryRun}).
+     * authority check). A dry run that writes nothing is {@link #evaluateReversalRoute}, which takes no lock.
      */
     public record ReversalRoute(Long supersedesDecisionId, Long reversalId,
                                 java.util.function.Consumer<RouteEvaluation> beforeWrite) {
@@ -218,20 +218,6 @@ public class DecisionService {
     public record RouteEvaluation(String requiredAuthority, String ruleApplied, boolean committee, int quorum,
                                   String committeeLabel, String doaPackCode, int doaPackVersion, double routedExposure,
                                   String matrixCurrency, Map<String, Object> exposureNorms) {
-    }
-
-    /** Thrown by a {@link ReversalRoute#beforeWrite} that only wanted the evaluation: nothing was written. */
-    public static final class RouteDryRun extends RuntimeException {
-        private final RouteEvaluation evaluation;
-
-        public RouteDryRun(RouteEvaluation evaluation) {
-            super("dry run", null, false, false);
-            this.evaluation = evaluation;
-        }
-
-        public RouteEvaluation evaluation() {
-            return evaluation;
-        }
     }
 
     /**
@@ -281,125 +267,75 @@ public class DecisionService {
         }
     }
 
+    /**
+     * BDB H.4: the DoA an override / appeal of the automated decline {@code supersedesDecisionId} would route the case
+     * to NOW — the reversal route's own reads and resolution, every refusal included, WITHOUT the credit-route lock and
+     * writing nothing (no decision row, no committee convened, no automated lane). For the gates' readiness read and the
+     * reversal service's pre-check; the reversal's real route reads and resolves again under the lock and re-checks
+     * there ({@link ReversalRoute#beforeWrite}), so nothing is decided on this answer alone.
+     */
+    public RouteEvaluation evaluateReversalRoute(String reference, Long supersedesDecisionId) {
+        RouteReads reads = readRoute(reference, new ReversalRoute(supersedesDecisionId, null, null));
+        return evaluationOf(reads, resolveRoute(reference, reads));
+    }
+
+    /**
+     * What a route READ before it decides anything: every read and every refusal of {@link #routeUnlocked} up to the
+     * automated lane, in the order they always ran. Forming it writes nothing anywhere.
+     */
+    private record RouteReads(CreditDecision priorRow, PriorSnapshot prior, boolean reversing, CreditInputsDto inputs,
+                              RiskSummaryDto risk, com.fasterxml.jackson.databind.JsonNode spreadVersions,
+                              List<String> deviations, RulePackDto doaPack, RoutedExposure exposure,
+                              Map<String, Object> normsSection, com.helix.common.policy.DealSelector.Facts dealFacts,
+                              Map<String, Object> eligibility) {
+    }
+
+    /** The DoA {@link #resolveRoute} resolved from a {@link RouteReads}, after the automated lane. */
+    private record RouteResolution(DoaRouter.Routing routing, boolean committeeClassEnforced,
+                                   ExposureNormEscalation.Outcome norms) {
+    }
+
+    /** The DoA evaluated by a reversal's route, as its {@link ReversalRoute#beforeWrite} sees it. */
+    private static RouteEvaluation evaluationOf(RouteReads reads, RouteResolution resolved) {
+        DoaRouter.Routing routing = resolved.routing();
+        return new RouteEvaluation(routing.requiredAuthority(), routing.ruleApplied(),
+                routing.committee(), routing.committee() ? Math.max(1, routing.quorum()) : 1,
+                routing.committeeLabel(), reads.doaPack().code(), reads.doaPack().version(), reads.exposure().amount(),
+                reads.exposure().matrixCurrency(), resolved.norms().section());
+    }
+
     private CreditDecision routeUnlocked(String reference, String actor, ReversalRoute reversal) {
-        // A WITHDRAWN application is never routed (LIFECYCLE-PLAN §4.2) — read outside any transaction, before
-        // anything is written; an unreadable origination is a 502 (as the credit-inputs read already is).
-        refuseWithdrawnApplication(reference, "routed");
-        CreditDecision priorRow = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
-                .orElse(null);
-        PriorSnapshot prior = PriorSnapshot.of(priorRow, votes);
-        boolean reversing = reversal != null && priorRow != null && reversal.supersedesDecisionId() != null
-                && reversal.supersedesDecisionId().equals(priorRow.getId())
-                && AutoDecisionService.MODE_AUTOMATED.equals(priorRow.getDecisionMode());
-        if (reversal != null && !reversing) {
-            throw ApiException.conflict("AUTO_DECISION_NOT_LATEST: the decision of record of " + reference + " is no "
-                    + "longer the automated decision #" + reversal.supersedesDecisionId() + " (it is #"
-                    + (priorRow == null ? "none" : priorRow.getId()) + "); nothing was routed");
-        }
-        if (!reversing) refuseRouteAfterDecline(reference, priorRow);
-        refuseRerouteOverLiveRound(reference, priorRow);
-        CreditInputsDto inputs = upstream.creditInputs(reference);
-        // THE SPREAD OF RECORD IS CONFIRMED (checked before anything else is read or saved). Routing used to
-        // check only the rating, so a deal re-spread after rating — with SIMULATED demo lines that
-        // confirmSpread refuses, or with real lines no second human had confirmed — routed on the rating
-        // left over from the earlier spread, could be APPROVED, and the financials lock then froze the
-        // unconfirmed spread under the APPROVE and refused the borrower's real figures. Origination's
-        // spreadConfirmed is true only while the LATEST version is maker-checker confirmed, and a spread
-        // holding a SIMULATED cell can never be confirmed, so this one flag closes both doors.
-        if (!Boolean.TRUE.equals(inputs.spreadConfirmed())) {
-            throw ApiException.conflict("SPREAD_NOT_CONFIRMED: cannot route " + reference + " for approval — the"
-                    + " latest spread is not maker-checker confirmed (origination reports spreadConfirmed="
-                    + inputs.spreadConfirmed() + "). A spread holding SIMULATED data can never be confirmed;"
-                    + " re-spread on the borrower's figures, have a second human confirm it, then re-rate");
-        }
-        RiskSummaryDto risk = upstream.riskSummary(reference);
-        if (risk.rating() == null) {
-            throw ApiException.conflict("Cannot route for approval: no rating exists yet");
-        }
-        if (!risk.rating().confirmed()) {
-            throw ApiException.conflict("Cannot route for approval: rating is not yet approver-confirmed");
-        }
-        com.fasterxml.jackson.databind.JsonNode spreadVersions = refuseStaleRating(reference, risk.rating());
-
-        List<String> deviations = deviationsOf(risk);
-
-        // The GOVERNED matrix, read strictly: no effective pack for the jurisdiction is a 409, an outage a
-        // 502 — never the built-in fallback (which named no jurisdiction and carried IN-RBI's thresholds).
-        RulePackDto doaPack = upstream.doaMatrixStrict(inputs.jurisdiction());
-
-        // DoA ON THE OBLIGOR'S AGGREGATE, IN THE MATRIX'S CURRENCY (5.5-3(a)). Resolved — every envelope
-        // read and every FX quote — BEFORE any row is written, so an unreadable envelope (502) or an
-        // unconvertible facility (409) leaves nothing.
-        RoutedExposure exposure = routedExposure(reference, inputs, doaPack);
-
-        // THE EXPOSURE NORMS (B4), evaluated by limit-service on the facilities this routing counted, the deal's
-        // collateral and the obligor's other live decisions — STRICT, still before anything is written: limit-service
-        // unreachable is a 502, its refusal a 409, and nothing is routed. A breach does not refuse the deal; it lifts
-        // the required authority below.
-        String what = "cannot route " + reference;
-        Map<String, Object> normsSection = normEscalation.evaluate(what, reference, inputs.counterpartyRef(),
-                inputs.jurisdiction(), exposure.facilityLines(), exposure.envelope(), exposure.pipeline(),
-                exposure.matrixCurrency());
-        normEscalation.requireSameFx(what, exposure.basis().get("fxSnapshot"), normsSection);
-
-        // Theme K: the deal's configuration dimensions, for a DOA_MATRIX level scoped by segment / facility type /
-        // scheme / sector / amount band (a pack with no scoped level routes exactly as before).
-        com.helix.common.policy.DealSelector.Facts dealFacts = dealFacts(inputs, exposure);
-
-        // BDB H.1: origination's eligibility verdict, read strictly (502 on an outage). No applicable policy
-        // (every shipped deployment: the seeded policies are inactive) leaves the route byte-identical.
-        Map<String, Object> eligibility = upstream.eligibilityVerdict(reference);
+        RouteReads reads = readRoute(reference, reversal);
+        PriorSnapshot prior = reads.prior();
+        boolean reversing = reads.reversing();
+        CreditInputsDto inputs = reads.inputs();
+        RiskSummaryDto risk = reads.risk();
+        List<String> deviations = reads.deviations();
+        RulePackDto doaPack = reads.doaPack();
+        RoutedExposure exposure = reads.exposure();
+        com.helix.common.policy.DealSelector.Facts dealFacts = reads.dealFacts();
         // BDB H.3: the automated decision path, under the route lock. OFF (shipped), out of scope, missing
         // evidence, suspended, unreadable: REFER — the routing below is unchanged. DECLINE_ONLY may decline here.
-        // BDB H.4: an override / appeal routes to people — the automated lane is not evaluated again.
+        // BDB H.4: an override / appeal routes to people — the automated lane is not evaluated again. Nor does a
+        // DECIDING lane run on any later route of a deal a person has taken over (an override or an appeal superseded
+        // its automated decline): people decide it from then on (AutoDecisionService#evaluate). A local read, before
+        // anything is written; false on every deal no automated decline was ever reversed on, so their routes are
+        // unchanged.
+        boolean takenOver = autoDecision != null && !reversing
+                && decisions.existsByApplicationReferenceAndSupersedesDecisionIdIsNotNull(reference);
         AutoDecisionService.Step auto = autoDecision == null || reversing ? AutoDecisionService.Step.REFER
                 : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
-                        exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations, normsSection,
-                        eligibility, exposure.basis(), spreadVersions), actor);
+                        exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations,
+                        reads.normsSection(), reads.eligibility(), exposure.basis(), reads.spreadVersions()), actor,
+                        takenOver);
         if (auto.decided() != null) return auto.decided();
-        if (Boolean.TRUE.equals(eligibility.get("blocking"))) {
-            throw ApiException.conflict("ELIGIBILITY_NOT_MET: cannot route " + reference + " — eligibility policy "
-                    + eligibility.get("policyKey") + " v" + eligibility.get("policyVersion") + " says "
-                    + eligibility.get("outcome") + ": " + eligibility.get("reason") + ". Nothing was routed;"
-                    + " restructure the deal, have a SOFT exception overridden, or withdraw it");
-        }
-        if (eligibility.get("policyKey") != null) {
-            Map<String, Object> el = new LinkedHashMap<>();
-            el.put("policyKey", eligibility.get("policyKey"));
-            el.put("policyVersion", eligibility.get("policyVersion"));
-            el.put("outcome", eligibility.get("outcome"));
-            el.put("overrideId", eligibility.get("overrideId"));
-            el.put("fingerprint", eligibility.get("fingerprint"));
-            exposure.basis().put("eligibility", el);
-        }
-        DoaRouter.Resolution resolution = router.resolve(exposure.amount(), risk.rating().finalGrade(),
-                !deviations.isEmpty(), doaPack, dealFacts);
-        DoaRouter.Routing routed = resolution.routing();
-        // Theme K: a scoped level that matched, and whether it was lifted to the unscoped ladder's authority (a scoped
-        // level may only raise it). Recorded only when a scoped level matched, so a ladder route's basis is unchanged.
-        if (resolution.scopedLevel() != null) {
-            exposure.basis().put("scopedDoaLevel", resolution.scopedLevel());
-        }
-        // A breached norm lifts the authority to the one the norm names (no breach: `routed` itself, unchanged).
-        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack, dealFacts);
-        exposure.basis().put("exposureNorms", norms.section());
-        // Roadmap D1: routed on the bank system's grade of record. Recorded only in the EXTERNAL lane, so a route in
-        // INTERNAL_OF_RECORD keeps exactly the basis it always had.
-        if (risk.externalLane()) {
-            exposure.basis().put("ratingOfRecord", new java.util.LinkedHashMap<>(risk.ratingOfRecord()));
-        }
-        // COMMITTEE-CLASS INVARIANT (P0-3a): a committee authority is decided by a committee, whatever
-        // the pack's level flags declare. Credit-decision routing only — route() is unchanged for its
-        // other callers.
-        DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
-        boolean committeeClassEnforced = routing.committee() != norms.routing().committee()
-                || routing.quorum() != norms.routing().quorum();
+        RouteResolution resolved = resolveRoute(reference, reads);
+        DoaRouter.Routing routing = resolved.routing();
+        boolean committeeClassEnforced = resolved.committeeClassEnforced();
+        ExposureNormEscalation.Outcome norms = resolved.norms();
         if (reversing && reversal.beforeWrite() != null) {
             // The DoA evaluated now, after every read and before anything is written or convened.
-            reversal.beforeWrite().accept(new RouteEvaluation(routing.requiredAuthority(), routing.ruleApplied(),
-                    routing.committee(), routing.committee() ? Math.max(1, routing.quorum()) : 1,
-                    routing.committeeLabel(), doaPack.code(), doaPack.version(), exposure.amount(),
-                    exposure.matrixCurrency(), norms.section()));
+            reversal.beforeWrite().accept(evaluationOf(reads, resolved));
         }
 
         CreditDecision decision = new CreditDecision();
@@ -470,6 +406,132 @@ public class DecisionService {
             }
             throw e;
         }
+    }
+
+    /** {@link #routeUnlocked}'s reads, every refusal in its order; writes nothing (see {@link RouteReads}). */
+    private RouteReads readRoute(String reference, ReversalRoute reversal) {
+        // A WITHDRAWN application is never routed (LIFECYCLE-PLAN §4.2) — read outside any transaction, before
+        // anything is written; an unreadable origination is a 502 (as the credit-inputs read already is).
+        refuseWithdrawnApplication(reference, "routed");
+        CreditDecision priorRow = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+                .orElse(null);
+        PriorSnapshot prior = PriorSnapshot.of(priorRow, votes);
+        boolean reversing = reversal != null && priorRow != null && reversal.supersedesDecisionId() != null
+                && reversal.supersedesDecisionId().equals(priorRow.getId())
+                && AutoDecisionService.MODE_AUTOMATED.equals(priorRow.getDecisionMode());
+        if (reversal != null && !reversing) {
+            throw ApiException.conflict("AUTO_DECISION_NOT_LATEST: the decision of record of " + reference + " is no "
+                    + "longer the automated decision #" + reversal.supersedesDecisionId() + " (it is #"
+                    + (priorRow == null ? "none" : priorRow.getId()) + "); nothing was routed");
+        }
+        if (!reversing) refuseRouteAfterDecline(reference, priorRow);
+        refuseRerouteOverLiveRound(reference, priorRow);
+        CreditInputsDto inputs = upstream.creditInputs(reference);
+        // THE SPREAD OF RECORD IS CONFIRMED (checked before anything else is read or saved). Routing used to
+        // check only the rating, so a deal re-spread after rating — with SIMULATED demo lines that
+        // confirmSpread refuses, or with real lines no second human had confirmed — routed on the rating
+        // left over from the earlier spread, could be APPROVED, and the financials lock then froze the
+        // unconfirmed spread under the APPROVE and refused the borrower's real figures. Origination's
+        // spreadConfirmed is true only while the LATEST version is maker-checker confirmed, and a spread
+        // holding a SIMULATED cell can never be confirmed, so this one flag closes both doors.
+        if (!Boolean.TRUE.equals(inputs.spreadConfirmed())) {
+            throw ApiException.conflict("SPREAD_NOT_CONFIRMED: cannot route " + reference + " for approval — the"
+                    + " latest spread is not maker-checker confirmed (origination reports spreadConfirmed="
+                    + inputs.spreadConfirmed() + "). A spread holding SIMULATED data can never be confirmed;"
+                    + " re-spread on the borrower's figures, have a second human confirm it, then re-rate");
+        }
+        RiskSummaryDto risk = upstream.riskSummary(reference);
+        if (risk.rating() == null) {
+            throw ApiException.conflict("Cannot route for approval: no rating exists yet");
+        }
+        if (!risk.rating().confirmed()) {
+            throw ApiException.conflict("Cannot route for approval: rating is not yet approver-confirmed");
+        }
+        com.fasterxml.jackson.databind.JsonNode spreadVersions = refuseStaleRating(reference, risk.rating());
+
+        List<String> deviations = deviationsOf(risk);
+
+        // The GOVERNED matrix, read strictly: no effective pack for the jurisdiction is a 409, an outage a
+        // 502 — never the built-in fallback (which named no jurisdiction and carried IN-RBI's thresholds).
+        RulePackDto doaPack = upstream.doaMatrixStrict(inputs.jurisdiction());
+
+        // DoA ON THE OBLIGOR'S AGGREGATE, IN THE MATRIX'S CURRENCY (5.5-3(a)). Resolved — every envelope
+        // read and every FX quote — BEFORE any row is written, so an unreadable envelope (502) or an
+        // unconvertible facility (409) leaves nothing.
+        RoutedExposure exposure = routedExposure(reference, inputs, doaPack);
+
+        // THE EXPOSURE NORMS (B4), evaluated by limit-service on the facilities this routing counted, the deal's
+        // collateral and the obligor's other live decisions — STRICT, still before anything is written: limit-service
+        // unreachable is a 502, its refusal a 409, and nothing is routed. A breach does not refuse the deal; it lifts
+        // the required authority below.
+        String what = "cannot route " + reference;
+        Map<String, Object> normsSection = normEscalation.evaluate(what, reference, inputs.counterpartyRef(),
+                inputs.jurisdiction(), exposure.facilityLines(), exposure.envelope(), exposure.pipeline(),
+                exposure.matrixCurrency());
+        normEscalation.requireSameFx(what, exposure.basis().get("fxSnapshot"), normsSection);
+
+        // Theme K: the deal's configuration dimensions, for a DOA_MATRIX level scoped by segment / facility type /
+        // scheme / sector / amount band (a pack with no scoped level routes exactly as before).
+        com.helix.common.policy.DealSelector.Facts dealFacts = dealFacts(inputs, exposure);
+
+        // BDB H.1: origination's eligibility verdict, read strictly (502 on an outage). No applicable policy
+        // (every shipped deployment: the seeded policies are inactive) leaves the route byte-identical.
+        Map<String, Object> eligibility = upstream.eligibilityVerdict(reference);
+        return new RouteReads(priorRow, prior, reversing, inputs, risk, spreadVersions, deviations, doaPack,
+                exposure, normsSection, dealFacts, eligibility);
+    }
+
+    /**
+     * The DoA of a route from what it read, after the automated lane REFERred: the eligibility block, the ladder (and
+     * a scoped level), the exposure-norm lift and the committee-class invariant, in the order they always ran. Pure
+     * but for the facts it records on the routing basis it is handed; writes nothing.
+     */
+    private RouteResolution resolveRoute(String reference, RouteReads reads) {
+        Map<String, Object> eligibility = reads.eligibility();
+        RoutedExposure exposure = reads.exposure();
+        RiskSummaryDto risk = reads.risk();
+        List<String> deviations = reads.deviations();
+        RulePackDto doaPack = reads.doaPack();
+        Map<String, Object> normsSection = reads.normsSection();
+        com.helix.common.policy.DealSelector.Facts dealFacts = reads.dealFacts();
+        if (Boolean.TRUE.equals(eligibility.get("blocking"))) {
+            throw ApiException.conflict("ELIGIBILITY_NOT_MET: cannot route " + reference + " — eligibility policy "
+                    + eligibility.get("policyKey") + " v" + eligibility.get("policyVersion") + " says "
+                    + eligibility.get("outcome") + ": " + eligibility.get("reason") + ". Nothing was routed;"
+                    + " restructure the deal, have a SOFT exception overridden, or withdraw it");
+        }
+        if (eligibility.get("policyKey") != null) {
+            Map<String, Object> el = new LinkedHashMap<>();
+            el.put("policyKey", eligibility.get("policyKey"));
+            el.put("policyVersion", eligibility.get("policyVersion"));
+            el.put("outcome", eligibility.get("outcome"));
+            el.put("overrideId", eligibility.get("overrideId"));
+            el.put("fingerprint", eligibility.get("fingerprint"));
+            exposure.basis().put("eligibility", el);
+        }
+        DoaRouter.Resolution resolution = router.resolve(exposure.amount(), risk.rating().finalGrade(),
+                !deviations.isEmpty(), doaPack, dealFacts);
+        DoaRouter.Routing routed = resolution.routing();
+        // Theme K: a scoped level that matched, and whether it was lifted to the unscoped ladder's authority (a scoped
+        // level may only raise it). Recorded only when a scoped level matched, so a ladder route's basis is unchanged.
+        if (resolution.scopedLevel() != null) {
+            exposure.basis().put("scopedDoaLevel", resolution.scopedLevel());
+        }
+        // A breached norm lifts the authority to the one the norm names (no breach: `routed` itself, unchanged).
+        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack, dealFacts);
+        exposure.basis().put("exposureNorms", norms.section());
+        // Roadmap D1: routed on the bank system's grade of record. Recorded only in the EXTERNAL lane, so a route in
+        // INTERNAL_OF_RECORD keeps exactly the basis it always had.
+        if (risk.externalLane()) {
+            exposure.basis().put("ratingOfRecord", new java.util.LinkedHashMap<>(risk.ratingOfRecord()));
+        }
+        // COMMITTEE-CLASS INVARIANT (P0-3a): a committee authority is decided by a committee, whatever
+        // the pack's level flags declare. Credit-decision routing only — route() is unchanged for its
+        // other callers.
+        DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
+        boolean committeeClassEnforced = routing.committee() != norms.routing().committee()
+                || routing.quorum() != norms.routing().quorum();
+        return new RouteResolution(routing, committeeClassEnforced, norms);
     }
 
     /**
