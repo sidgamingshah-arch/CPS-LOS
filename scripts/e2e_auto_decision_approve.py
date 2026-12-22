@@ -252,9 +252,14 @@ def wait_for(fn, seconds=20):
 
 # ---------------------------------------------------------------- the live SQLite files (test-only states)
 
-def sqlite_file(svc, name):
+def sqlite_file(svc, name, probe):
     """(path, store): the live SQLite file of `svc` when the stack under test runs on SQLite with its data in DATA_DIR,
-    else None; `store` names the store kind either way, so a SKIP says what coverage the run gave up and why."""
+    else None; `store` names the store kind either way, so a SKIP says what coverage the run gave up and why.
+
+    `probe` is (what, sql, params): a row THIS run created through the API (so only the live store can hold it). A
+    file at the path that does not hold it is a stale or foreign copy (a docker-compose volume, another
+    HELIX_DATA_DIR), not the store under test: that is a SKIP naming the file, never a FAIL — a FAIL is kept for a
+    file shown to be the live store whose row is not the expected one."""
     st, info = call("GET", f"/{svc}/api/schema/database", actor=None)
     vendor = info.get("vendor") if st == 200 and isinstance(info, dict) else None
     store = f"{svc}-service on {vendor}" if vendor else f"{svc}-service store NOT_STATED (schema/database HTTP {st})"
@@ -265,6 +270,18 @@ def sqlite_file(svc, name):
         return None, store
     if not os.path.exists(path):
         return None, f"{store}, but {path} is not on this machine"
+    what, sql, params = probe
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+        try:
+            held = conn.execute(sql, params).fetchone() is not None
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return None, f"{store}, but {path} could not be read ({e})"
+    if not held:
+        return None, (f"{store}, but {path} does not hold {what} this run created through the API, so it is not the"
+                      " live store (a stale or foreign copy)")
     return path, store
 
 
@@ -553,7 +570,9 @@ def signoff_section(cases):
     check("a valid APPROVE_AND_DECLINE draft for the stored-payload checks (200)", st == 200, (st, msg(d2)[:240]))
     if st != 200:
         return
-    path, store = sqlite_file("config", "config.db")
+    path, store = sqlite_file("config", "config.db",
+                              (f"the draft {d2['code']} v{d2['version']}",
+                               "SELECT 1 FROM rule_packs WHERE code = ? AND version = ?", (d2["code"], d2["version"])))
     if not path:
         check(f"SKIP [{store}] — the live config.db is not reachable here, so a stored draft cannot be rewritten per"
               " draft case", True)
@@ -1077,7 +1096,9 @@ def override_section(ref, wref):
     wait_status(wref, "APPROVED")
     w_decider = decider_for(wref)
     check("a person with the routed authority exists for W's override (within the window)", w_decider is not None)
-    path, store = sqlite_file("decision", "decision.db")
+    path, store = sqlite_file("decision", "decision.db",
+                              (f"a decision of {wref}", "SELECT 1 FROM credit_decisions WHERE application_reference = ?",
+                               (wref,)))
     if not path:
         check(f"SKIP [{store}] — the live decision.db is not reachable here, so the override window cannot be aged",
               True)
