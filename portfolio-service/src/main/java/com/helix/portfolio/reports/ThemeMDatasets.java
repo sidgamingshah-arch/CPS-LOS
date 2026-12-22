@@ -69,6 +69,7 @@ final class ThemeMDatasets {
                         FieldSpec.dim("sector", FieldSpec.Type.STRING),
                         FieldSpec.dim("facilityType", FieldSpec.Type.STRING),
                         FieldSpec.dim("scheme", FieldSpec.Type.STRING),
+                        FieldSpec.dim("sourceChannel", FieldSpec.Type.STRING),
                         FieldSpec.dim("status", FieldSpec.Type.STRING),
                         FieldSpec.dim("currency", FieldSpec.Type.STRING),
                         FieldSpec.dim("secured", FieldSpec.Type.STRING),
@@ -89,6 +90,9 @@ final class ThemeMDatasets {
                         r.put("sector", text(a.get("sector")));
                         r.put("facilityType", text(a.get("facilityType")));
                         r.put("scheme", text(a.get("scheme")));
+                        // Theme I: the channel the application came through (null on a legacy row: Not stated).
+                        r.put("sourceChannel", a.get("sourceChannel") == null || String.valueOf(a.get("sourceChannel")).isBlank()
+                                ? "Not stated" : text(a.get("sourceChannel")));
                         r.put("status", text(a.get("status")));
                         r.put("currency", text(a.get("currency")));
                         r.put("secured", yesNo(a.get("secured")));

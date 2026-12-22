@@ -149,6 +149,8 @@ public final class ApiClientScopes {
             // /origination/api/intake/*/* and GET|POST /decision/api/channel-decisions/*) stay grantable.
             "* /counterparty/api/initiation/intake/**",
             "GET /origination/api/intake",
+            "GET /origination/api/applications/*/intake",
+            "GET /origination/api/applications/*/channel-duplicates",
             "GET /decision/api/channel-decisions/*/readiness",
             "GET /decision/api/channel-decisions/*/record");
 

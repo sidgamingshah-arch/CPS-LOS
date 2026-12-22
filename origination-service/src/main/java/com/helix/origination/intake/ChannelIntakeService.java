@@ -323,7 +323,7 @@ public class ChannelIntakeService {
 
     /** The bank's documents verdict for one application (a person holding channel-intake-review). */
     public Map<String, Object> verdict(String reference, String actor) {
-        requireBankPerson(actor);
+        requireBankPersonOrVerdictReader(actor);
         ChannelIntake row = tx.execute(s -> intakes.findFirstByApplicationRef(reference).orElse(null));
         LoanApplication app = tx.execute(s -> applications.findByReference(reference).orElse(null));
         if (app == null) throw ApiException.notFound("No application: " + reference);
@@ -526,6 +526,28 @@ public class ChannelIntakeService {
                     + (kind == null ? "a principal whose kind cannot be read" : "a " + kind + " principal")
                     + "; only a channel's API client may " + what);
         }
+    }
+
+    /**
+     * H.7: the SERVICE principals that may read the documents verdict for a channel decision's readiness
+     * ({@code helix.origination.intake.verdict-readers}, shipped {@code system.decision-service}). Every other caller is a
+     * bank person holding channel-intake-review. The door is on {@code ApiClientScopes.INTERNAL_ONLY}, so no API client
+     * reaches it through the gateway.
+     */
+    @org.springframework.beans.factory.annotation.Value("${helix.origination.intake.verdict-readers:system.decision-service}")
+    private String verdictReaders = "system.decision-service";
+
+    private void requireBankPersonOrVerdictReader(String actor) {
+        if (!ActorIdentity.isAbsent(actor)) {
+            String a = actor.strip().toLowerCase(Locale.ROOT);
+            for (String r : (verdictReaders == null ? "" : verdictReaders).split(",")) {
+                if (!r.isBlank() && r.strip().toLowerCase(Locale.ROOT).equals(a)
+                        && PrincipalKind.byName(a) == PrincipalKind.SERVICE) {
+                    return;
+                }
+            }
+        }
+        requireBankPerson(actor);
     }
 
     /** A bank person holding channel-intake-review (a SERVICE or AI principal is 403 before the gate). */
