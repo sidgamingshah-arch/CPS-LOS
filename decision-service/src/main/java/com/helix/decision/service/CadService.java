@@ -107,6 +107,15 @@ public class CadService {
     @org.springframework.beans.factory.annotation.Autowired
     private LifecycleOutbox lifecycleOutbox;
 
+    /**
+     * BDB week 3 (review b-correctness-3): the credit-route lock, taken around {@link #initiate}'s persist. An override
+     * of an automated approval holds it from its "no CAD case yet" check to its route, so a case is either written
+     * before that check (the override is then 409 AUTO_APPROVAL_IN_CAD) or after the override's act (and is opened for
+     * the decision that act left). Lazy: DecisionService is not a construction-time dependency of this service.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<DecisionService> decisionService;
+
     public CadService(CadCaseRepository cases, ChecklistItemRepository items, DeviationRepository deviations,
                       UpstreamClient upstream, LimitClient limits, AuditService audit,
                       PerfectionService perfection, NotificationService notifications,
@@ -173,7 +182,13 @@ public class CadService {
                     + res.checklistKey() + ") — a CAD case cannot open with nothing to perfect; author the"
                     + " CHECKLIST_MASTER records it names");
         }
-        return txTemplate.execute(status -> persistInitiated(req, actor, res));
+        // The upstream reads above run outside the lock; the lock is taken before the one short transaction (never
+        // while a connection is held), as the override takes it before its own.
+        DecisionService routes = decisionService == null ? null : decisionService.getIfAvailable();
+        try (com.helix.common.db.ClusterLock.Held held = routes == null ? null
+                : routes.acquireRouteLock(req.applicationRef())) {
+            return txTemplate.execute(status -> persistInitiated(req, actor, res));
+        }
     }
 
     private CadCaseView persistInitiated(InitiateCadRequest req, String actor, CadChecklistResolution res) {
