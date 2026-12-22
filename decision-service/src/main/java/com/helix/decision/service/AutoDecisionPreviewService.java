@@ -81,13 +81,14 @@ import java.util.function.Supplier;
  * record a preview with an entry that does: origination-service always does (its scheme tag decides scope),
  * risk-service only when a rule of the candidate tests {@code rating.pd} (the one fact it states here), and
  * portfolio-service never (it states only the later performance, which no rule reads). Per-case reads use this
- * service's own bounded clients (3 s connect / 8 s read, at most three per case: about 33 s), so a run lasts at most
- * the budget plus one case's reads (about 78 s with the default budget).</p>
+ * service's own bounded clients (3 s connect / 8 s read, at most four per case — risk, origination's credit inputs,
+ * origination's deal envelope for the tenor of record, portfolio: about 44 s), so a run lasts at most the budget plus
+ * one case's reads (about 89 s with the default budget).</p>
  *
  * <p><b>Three timeouts move together.</b> config-service's reader ({@code config.decision-preview}, 100 s) must wait
  * longer than the budget plus one case's reads, and the gateway's bound on config-service's route (the global
  * {@code HELIX_GATEWAY_RESPONSE_TIMEOUT}, 120 s: {@code POST /config/api/rulepacks/{id}/preview-ack} is on the plain
- * {@code /config/**} route) must be longer than that reader's wait. A budget above about 67 s therefore needs
+ * {@code /config/**} route) must be longer than that reader's wait. A budget above about 56 s therefore needs
  * {@code helix.http.clients.config.decision-preview.read-timeout} raised, and a reader above 120 s needs the gateway's
  * bound raised (or the ack put on a long config route). This service warns at boot when its budget outgrows the
  * reader's shipped wait. The UI's own read is on the gateway's {@code decision-service-long} route (900 s).</p>
@@ -105,8 +106,9 @@ public class AutoDecisionPreviewService {
     static final long DEFAULT_TIME_BUDGET_SECONDS = 45;
     /** config-service's shipped wait for this preview ({@code config.decision-preview} read timeout). */
     static final long CONFIG_READER_WAIT_SECONDS = 100;
-    /** One case's worst bounded reads after the budget check: risk, origination, portfolio, each 3 s + 8 s. */
-    static final long ONE_CASE_READS_SECONDS = 33;
+    /** One case's worst bounded reads after the budget check: risk, origination's credit inputs, origination's deal
+     *  envelope (the tenor of record), portfolio, each 3 s + 8 s. */
+    static final long ONE_CASE_READS_SECONDS = 44;
     static final List<String> PEOPLE = List.of("APPROVE", "CONDITIONAL_APPROVE", "DECLINE");
     static final List<String> WOULD_BE = List.of("AUTO_DECLINE", "AUTO_APPROVE", "REFER");
 
