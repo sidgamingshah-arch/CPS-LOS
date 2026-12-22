@@ -357,15 +357,19 @@ def main():
                     SECRETS_SEEN.append(body["token"])
                 return r.status, body
         except urllib.error.HTTPError as e:
-            return e.code, e.read().decode()
+            txt = e.read().decode()
+            try:
+                return e.code, json.loads(txt)
+            except Exception:
+                return e.code, txt
 
     refusals = set()
     for i in range(20):
         st, b = direct_login(f"no-such-user-{RUNTAG}-{i}", WRONG)
-        refusals.add((st, msg(b) if not isinstance(b, str) else b))
+        refusals.add((st, msg(b)))
     st, b = direct_login(PROBE, PASSWORD)
     check("after 20 failures from one address, even the right password from it is refused 401", st == 401, (st, b))
-    refusals.add((st, b if isinstance(b, str) else msg(b)))
+    refusals.add((st, msg(b)))
     check("... with the same words as any other refusal", len({r[1] for r in refusals}) == 1, refusals)
     ev = events(username=PROBE, limit=3)
     check("the refusal is on the sign-in log as ADDRESS_THROTTLED with that source",

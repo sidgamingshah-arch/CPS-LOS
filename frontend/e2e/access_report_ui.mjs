@@ -33,7 +33,11 @@ try {
 
   console.log("== 1. the screen ==");
   await login(page, ADMIN);
-  const v = await gotoView(page, "accessreport", "User Access & Activity");
+  let v = await gotoView(page, "accessreport", "User Access & Activity");
+  if (!v.h1.length) {   // a cold Vite compiles the screen on first request: give it one more load
+    await page.waitForSelector("[data-access-report]", { timeout: 60000 }).catch(() => {});
+    v = await gotoView(page, "accessreport", "User Access & Activity");
+  }
   check("one page header titled User Access & Activity", v.h1.length === 1 && v.h1[0] === "User Access & Activity", JSON.stringify(v.h1));
   await page.waitForSelector('[data-access-report] table tbody tr', { timeout: 20000 });
   const people = await page.locator("[data-access-report]").innerText();
