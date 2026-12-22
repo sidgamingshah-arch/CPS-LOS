@@ -21,11 +21,19 @@ Asserts:
     cases naming pricingAccepted / noDeviations in evidenceNotStated, and the mode note names both items.
   * b-governance-2 — a quote's subjectRef is a Helix reference only: a PAN, a name and an identity number are each 400
     and record nothing; a counterparty and a deal reference are accepted.
-  * b-correctness-1 — once people route a deal again after its automated approval (STANDING_DECISION) and then decline
-    it, the held applicant notice of the approval cannot be released (409 DECISION_SUPERSEDED, before and after the
-    human decline) and the applicant is never told "approved".
-  * b-autodecision-1 — a person's send-back (DECIDED REFER) above a standing automated approval does not hide it: the
-    next route is REFER STANDING_DECISION naming the approval, never an AUTO_DECLINE.
+  * b-correctness-1 / b-r2-2 — once people route a deal again after its automated approval (STANDING_DECISION), the
+    approval is under their review: its held applicant notice cannot be released (409 DECISION_UNDER_REVIEW naming the
+    pending round, never "no longer the decision of record"); once a person declines it, the approval is off record
+    (409 DECISION_SUPERSEDED naming the decline) and the applicant is never told "approved".
+  * b-autodecision-1 / b-r2-2 — a person's send-back (DECIDED REFER) above a standing automated approval does not hide
+    it: the application stays APPROVED, the release is 409 DECISION_UNDER_REVIEW naming the send-back (not
+    DECISION_SUPERSEDED), the next route is REFER STANDING_DECISION naming the approval, never an AUTO_DECLINE; a
+    person's approval of that round then takes the automated one off record (409 DECISION_SUPERSEDED).
+  * b-r2-1 — refusals on an automated approval's path say "approval", never "decline": an override to an outcome no
+    override takes, and a release asked for by a non-person.
+  * b-r2-3 — the H.6 preview reads the tenor of a people-decided deal (no automated evaluation: the DECISION_OF_RECORD
+    basis) as the live lane does, its longest facility tenor: a decline rule on deal.tenorMonths above 60 holds on a
+    deal whose header says 36 but which carries an 84-month facility.
 Figures of record are byte-identical across every advisory / refused step. The suite restores the jurisdiction's
 AUTO_DECISION_POLICY to OFF and retires its eligibility policies before it exits.
 """
@@ -41,7 +49,7 @@ from e2e_auto_decision_approve import (  # noqa: E402
     evaluations, replay, history, route, wait_status, notifications, applicant, lifecycle_notice, gates, decider_for,
     wf_stage, prefer_channel, refer_row)
 
-S1, ST, SD = A.SCHEME + "S", A.SCHEME + "T", A.SCHEME + "N"
+S1, ST, SD, SV = A.SCHEME + "S", A.SCHEME + "T", A.SCHEME + "N", A.SCHEME + "V"
 AMOUNT = 20_000_000
 CTRL = "/decision/api/auto-decision/control"
 TENOR_CAP = 60
@@ -54,7 +62,12 @@ def schemes(decline_s1=False):
     return [A.scheme(S1, decline_pd=0.0 if decline_s1 else None),
             A.scheme(ST, caps={"maxAmount": 100_000_000, "maxTenorMonths": TENOR_CAP, "maxPd": 1.0,
                                "maxAuthority": "CRO"}),
-            A.scheme(SD, approve=False, decline_pd=0.0)]
+            A.scheme(SD, approve=False, decline_pd=0.0),
+            # b-r2-3: a decline-only scheme whose one rule reads the tenor fact, and whose evidence the decision of
+            # record states (spread and rating confirmed), so the preview evaluates the rule on that basis.
+            A.scheme(SV, approve=False, requiredEvidence=["spreadConfirmed", "ratingConfirmed"],
+                     declineWhen=[{"id": "TENOR_ABOVE", "label": "Tenor above policy", "fact": "deal.tenorMonths",
+                                   "op": "GT", "value": TENOR_CAP, "reasonCode": "DR_CREDIT_POLICY"}])]
 
 
 def wf_view(ref):
@@ -127,8 +140,10 @@ def run(_provider):
         deals = {t: A.make_ready_deal(f"W3S{t}", scheme=s, amount=AMOUNT) for t, s in (
             ("HA", S1), ("HD", SD), ("L", S1), ("P", S1), ("F", S1))}
         deals["T"] = make_long_tenor_deal("W3ST", ST)
+        deals["V"] = make_long_tenor_deal("W3SV", SV)
         prefer_channel(deals["L"])
         pending = pending_rounds_section(deals)
+        people_decided_long_tenor_section(deals["V"])
         time.sleep(11)   # the notice reader's master cache sees the applicant preference
         pack = A.activate_policy("APPROVE_AND_DECLINE", A.policy("APPROVE_AND_DECLINE", schemes=schemes()))
         check("an APPROVE_AND_DECLINE pack is ACTIVE, dual-signed",
@@ -139,8 +154,9 @@ def run(_provider):
         tenor_section(deals["T"])
         approved = {t: approve(deals[t], t) for t in ("L", "P", "F")}
         hold_agreement_section(deals["L"], approved["L"])
+        approval_wording_section(deals["L"], approved["L"])
         failed_override_section(deals["F"], approved["F"])
-        preview_section(pack)
+        preview_section(pack, deals["V"])
         quote_section(deals["L"])
         declining = A.activate_policy("APPROVE_AND_DECLINE",
                                       A.policy("APPROVE_AND_DECLINE", schemes=schemes(decline_s1=True)))
@@ -167,6 +183,27 @@ def pending_rounds_section(deals):
               {k: d.get(k) for k in ("id", "status", "decisionMode", "requiredAuthority", "committeeMode")})
         out[t] = d
     return out
+
+
+def people_decided_long_tenor_section(ref):
+    print("== 1b. b-r2-3: under OFF a person approves a deal whose longest facility is longer than its header ==")
+    _, facs = call("GET", f"/origination/api/applications/{ref}/facilities")
+    tenors = sorted(int(f.get("tenorMonths") or 0) for f in (facs if isinstance(facs, list) else []))
+    _, app = call("GET", f"/origination/api/applications/{ref}")
+    check(f"non-vacuity: the header says 36 months (not above the tenor rule's {TENOR_CAP}) and a facility of record"
+          f" says {LONG_TENOR}",
+          (app or {}).get("tenorMonths") == 36 and tenors and tenors[-1] == LONG_TENOR > TENOR_CAP,
+          ((app or {}).get("tenorMonths"), tenors))
+    d = route(ref)
+    check("a human route under OFF (PENDING_APPROVAL, not automated)",
+          d.get("status") == "PENDING_APPROVAL" and d.get("decisionMode") != AUTOMATED,
+          {k: d.get(k) for k in ("id", "status", "decisionMode", "requiredAuthority")})
+    st, out = decide_routed(ref, d, "APPROVE", "Approved by people: the long-dated tranche is within appetite.")
+    check("a person approves the deal through the ordinary decide",
+          st == 200 and isinstance(out, dict) and out.get("status") == "DECIDED" and out.get("outcome") == "APPROVE",
+          (st, msg(out)[:240]))
+    check("the automated lane never evaluated the deal (the preview reads it on the DECISION_OF_RECORD basis)",
+          not evaluations(ref), [(e.get("outcome"), e.get("referReasons")) for e in evaluations(ref)])
 
 
 def in_peoples_hands_section(deals, pending):
@@ -245,6 +282,29 @@ def hold_agreement_section(ref, auto):
           (g.get("release") or {}).get("allowed") is True, g.get("release"))
 
 
+def approval_wording_section(ref, auto):
+    print("== 4b. b-r2-1: refusals on an automated approval's path say approval, never decline ==")
+    before = canon(history(ref))
+    st, r = call("POST", f"/decision/api/decisions/{ref}/auto/override",
+                 {"outcome": "WAIVE", "reason": "Probe of the outcome vocabulary of an approval override."},
+                 actor="credit.officer")
+    m = msg(r)
+    check("an override to an outcome no override takes is 400, worded for the approval (CONDITIONAL_APPROVE or"
+          " DECLINE) and never saying 'decline'", st == 400 and "OVERRIDE_OUTCOME_NOT_SUPPORTED" in m
+          and "an automated approval is overridden to" in m and "CONDITIONAL_APPROVE" in m and "decline" not in m,
+          (st, m[:300]))
+    st, r = call("POST", f"/decision/api/decisions/{ref}/auto/release-notice",
+                 {"reason": "Probe: a service principal asks to release the notice."}, actor="system.auto-decision")
+    m = msg(r)
+    check("a release asked for by a non-person is 403 about an automated decision's applicant notice, never saying"
+          " 'decline'", st == 403 and "automated decision's applicant notice" in m and "decline" not in m,
+          (st, m[:300]))
+    g = gates(ref, "credit.officer")
+    check("nothing was decided or released: the history is unchanged and a person may still release the notice",
+          canon(history(ref)) == before and (g.get("release") or {}).get("allowed") is True
+          and (g.get("applicantHold") or {}).get("decisionId") == auto.get("id"), g.get("release"))
+
+
 def failed_override_section(ref, auto):
     print("== 5. b-correctness-2: a failed override of an automated approval closes APPROVAL again ==")
     want = f"decision:{auto.get('id')}"
@@ -309,11 +369,26 @@ def failed_override_section(ref, auto):
           reached and all(x[1] in ("COMPLETE", "COMPLETED") and str(x[2]).startswith("cad:") for x in reached), reached)
 
 
-def preview_section(pack):
+def preview_section(pack, vref):
     print("== 6. b-autodecision-3: the preview counts the cases an APPROVE_AND_DECLINE candidate cannot approve ==")
+    st, ix = call("POST", "/decision/api/decision-memory/index", actor="credit.officer", timeout=600)
+    check("the decision memory index refreshes (it holds the people's decision of section 1b)", st == 200,
+          (st, msg(ix)[:200]))
     p = must(*call("GET", f"/decision/api/auto-decision/preview?packCode={q(A.CODE)}&version={pack.get('version')}",
                    actor=A.MRM_SIGNER, timeout=300), "preview")
     cases = p.get("cases") or []
+    print("== 6b. b-r2-3: the preview reads the tenor fact by the live lane's rule (the longest facility tenor) ==")
+    vc = [c for c in cases if c.get("applicationReference") == vref]
+    c = vc[0] if vc else {}
+    check(f"the people-approved long-tenor deal is previewed on the DECISION_OF_RECORD basis, and its decision rule on"
+          f" deal.tenorMonths above {TENOR_CAP} holds on the {LONG_TENOR}-month facility (header 36): AUTO_DECLINE",
+          len(vc) == 1 and c.get("inputsBasis") == "DECISION_OF_RECORD" and c.get("wouldBeOutcome") == "AUTO_DECLINE"
+          and "TENOR_ABOVE" in (c.get("ruleIds") or []) and c.get("schemeCode") == SV,
+          (len(vc), {k: c.get(k) for k in ("inputsBasis", "wouldBeOutcome", "ruleIds", "referReasons", "notStated")},
+           {k: p.get(k) for k in ("casesInScope", "casesEvaluated", "truncated", "upstreamOutages")}))
+    check("it is listed among the would-be declines of deals people approved",
+          any(x.get("applicationReference") == vref for x in p.get("wouldBeDeclinesOfApprovedDeals") or []),
+          [x.get("applicationReference") for x in p.get("wouldBeDeclinesOfApprovedDeals") or []][:10])
     named = sum(1 for c in cases if APPROVAL_EVIDENCE & set(c.get("evidenceNotStated") or []))
     n = p.get("approvalsNotAssessable")
     check("approvalsNotAssessable is stated and equals the cases naming pricingAccepted / noDeviations as not stated",
@@ -359,17 +434,25 @@ def release_after_people_section(ref, auto):
           {k: d.get(k) for k in ("id", "status", "decisionMode")})
     reason = {"reason": "Reviewed the automated approval; tell the applicant."}
     st, r = call("POST", f"/decision/api/decisions/{ref}/auto/release-notice", reason, actor="credit.officer")
-    check("while people hold the case, the approval's notice is not released (409 DECISION_SUPERSEDED)",
-          st == 409 and "DECISION_SUPERSEDED" in msg(r) and "no longer the decision of record" in msg(r)
-          and "automated approval #" in msg(r), (st, msg(r)[:300]))
+    m = msg(r)
+    check("while people hold the case the approval is under review: its notice is not released (409"
+          " DECISION_UNDER_REVIEW naming the pending round, never 'no longer the decision of record')",
+          st == 409 and "DECISION_UNDER_REVIEW" in m and f"decision #{d.get('id')} is PENDING_APPROVAL" in m
+          and "automated approval #" in m and "DECISION_SUPERSEDED" not in m
+          and "no longer the decision of record" not in m, (st, m[:300]))
+    g = gates(ref, "credit.officer")
+    check("the gates agree: the release is not allowed and the applicant leg is held, both because it is under review",
+          held_under_review(g), (g.get("release"), g.get("applicantHold")))
     st, out = decide_routed(ref, d, "DECLINE", "Declined after review of the automated approval.")
     check("a person declines the case through the ordinary decide",
           st == 200 and isinstance(out, dict) and out.get("status") == "DECIDED" and out.get("outcome") == "DECLINE",
           (st, msg(out)[:240]))
     check("the application is DECLINED", wait_status(ref, "DECLINED") == "DECLINED")
     st, r = call("POST", f"/decision/api/decisions/{ref}/auto/release-notice", reason, actor="credit.officer")
-    check("after the human decline the approval's notice is still refused (409 DECISION_SUPERSEDED naming the"
-          " decline)", st == 409 and "DECISION_SUPERSEDED" in msg(r) and "DECLINE" in msg(r), (st, msg(r)[:300]))
+    check("after the human decline the approval is off record: the release is 409 DECISION_SUPERSEDED naming the"
+          " person's decline", st == 409 and "DECISION_SUPERSEDED" in msg(r)
+          and "no longer the decision of record" in msg(r) and f"decision #{d.get('id')}, DECIDED DECLINE" in msg(r),
+          (st, msg(r)[:300]))
     g = gates(ref, "credit.officer")
     check("the gates say release is not allowed and the applicant leg stays held",
           (g.get("release") or {}).get("allowed") is False and (g.get("applicantHold") or {}).get("held") is True
@@ -383,9 +466,24 @@ def release_after_people_section(ref, auto):
     check("rating, pricing, capital and spread are byte-identical", A.figures(ref) == figs)
 
 
+def held_under_review(g):
+    """The gates' release readiness refused and the applicant leg held, both saying the decision is under review."""
+    rel, hold = g.get("release") or {}, g.get("applicantHold") or {}
+    return (rel.get("allowed") is False and "under review" in str(rel.get("reason"))
+            and hold.get("held") is True and "under review" in str(hold.get("reason")))
+
+
+def release_refused(ref):
+    st, r = call("POST", f"/decision/api/decisions/{ref}/auto/release-notice",
+                 {"reason": "Reviewed the automated approval; tell the applicant."}, actor="credit.officer")
+    return st, msg(r)
+
+
 def send_back_section(ref, auto):
-    print("== 9. b-autodecision-1: a person's send-back above a standing approval does not hide it ==")
+    print("== 9. b-autodecision-1 / b-r2-2: a person's send-back above a standing approval does not hide it ==")
     figs = A.figures(ref)
+    check("non-vacuity: while the approval is the latest decision a non-signer may release its notice",
+          (gates(ref, "credit.officer").get("release") or {}).get("allowed") is True)
     d = route(ref)
     check("the re-route over the standing approval goes to people (STANDING_DECISION)",
           d.get("status") == "PENDING_APPROVAL" and d.get("decisionMode") != AUTOMATED
@@ -394,6 +492,17 @@ def send_back_section(ref, auto):
     check("a person sends the case back (DECIDED REFER — binding nothing)",
           st == 200 and isinstance(out, dict) and out.get("status") == "DECIDED" and out.get("outcome") == "REFER",
           (st, msg(out)[:240], d.get("committeeMode")))
+    check("the application is still APPROVED: a send-back lifts nothing beneath it (origination's status of record)",
+          wait_status(ref, "APPROVED") == "APPROVED")
+    st, m = release_refused(ref)
+    check("the release is 409 DECISION_UNDER_REVIEW naming the send-back — the approval is still the decision of"
+          " record, never 'no longer the decision of record'",
+          st == 409 and "DECISION_UNDER_REVIEW" in m and f"decision #{d.get('id')}, DECIDED REFER" in m
+          and "still the decision of record" in m and "DECISION_SUPERSEDED" not in m
+          and "no longer the decision of record" not in m, (st, m[:300]))
+    g = gates(ref, "credit.officer")
+    check("the gates agree: release not allowed and the applicant leg held, both because it is under review",
+          held_under_review(g), (g.get("release"), g.get("applicantHold")))
     st, again = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
     again = again if isinstance(again, dict) else {}
     check("the next route goes to people, never an automated decline over the approval",
@@ -413,6 +522,24 @@ def send_back_section(ref, auto):
     check("exactly one automated decision on the deal, still the approval",
           len(a) == 1 and a[0].get("id") == auto.get("id") and a[0].get("outcome") == "APPROVE",
           [(h.get("id"), h.get("outcome")) for h in a])
+    st, m = release_refused(ref)
+    check("with the new round pending, the release is 409 DECISION_UNDER_REVIEW naming it",
+          st == 409 and "DECISION_UNDER_REVIEW" in m and f"decision #{again.get('id')} is PENDING_APPROVAL" in m,
+          (st, m[:300]))
+    st, out = decide_routed(ref, again, "APPROVE", "Approved by people after the restated projections.")
+    check("a person approves the case through the ordinary decide",
+          st == 200 and isinstance(out, dict) and out.get("status") == "DECIDED" and out.get("outcome") == "APPROVE",
+          (st, msg(out)[:240]))
+    check("the application is APPROVED on the person's decision", wait_status(ref, "APPROVED") == "APPROVED")
+    st, m = release_refused(ref)
+    check("the automated approval is now off record: the release is 409 DECISION_SUPERSEDED naming the person's"
+          " approval",
+          st == 409 and "DECISION_SUPERSEDED" in m and f"decision #{again.get('id')}, DECIDED APPROVE" in m,
+          (st, m[:300]))
+    h = gates(ref, "credit.officer").get("applicantHold") or {}
+    check("the automated approval's applicant leg stays held, because it is no longer the decision of record",
+          h.get("decisionId") == auto.get("id") and h.get("held") is True
+          and "no longer the decision of record" in str(h.get("reason")), h)
     check("rating, pricing, capital and spread are byte-identical", A.figures(ref) == figs)
 
 
