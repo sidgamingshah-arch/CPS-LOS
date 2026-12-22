@@ -113,6 +113,14 @@ public class RatingEngine {
         quantSource.put("financialsUsed", in.latestFinancials() == null ? Map.of() : in.latestFinancials());
         quantSource.put("note", "Factor values are ratios derived from the confirmed financial spread; "
                 + "the scorecard is deterministic and reproducible (no AI in the figure path).");
+        if (bureauValues != null && !bureauValues.isEmpty()) {
+            // Theme U: some factor values are bureau facts of record, not spread ratios — say so (absent otherwise,
+            // so a rating with no BUREAU factor is byte-identical to before).
+            quantSource.put("bureauFactors", new java.util.ArrayList<>(new java.util.TreeSet<>(bureauValues.keySet())));
+            quantSource.put("note", "Factor values are ratios derived from the confirmed financial spread, except the "
+                    + "BUREAU factors, which are bureau facts of record (see bureauInputs); the scorecard is deterministic "
+                    + "and reproducible (no AI in the figure path).");
+        }
         breakdown.put("quantitativeSource", quantSource);
 
         return new Computation(round(score), grade, pd, lgd, ead, breakdown);

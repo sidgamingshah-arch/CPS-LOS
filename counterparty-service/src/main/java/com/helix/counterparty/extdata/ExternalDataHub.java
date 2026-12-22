@@ -268,7 +268,7 @@ public class ExternalDataHub {
             return out;
         }
         out.put("state", "STATED");
-        out.put("record", recordView(cur, d.effectiveRefreshDays(currentRefreshDays(cur)), null));
+        out.put("record", recordView(cur, d.effectiveRefreshDays(currentRefreshDays(cur)), null, d.label()));
         return out;
     }
 
@@ -566,7 +566,14 @@ public class ExternalDataHub {
     private Map<String, Object> landOrHandOver(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Spec domain,
                                                Map<String, Object> raw, Landing landing, boolean land, boolean fallback) {
         String providerRef = raw.get("providerReference") == null ? null : String.valueOf(raw.get("providerReference"));
-        String key = ExternalData.idempotencyKey(domain.code(), p.code(), providerRef, a.row.getResponseSha256());
+        // A screening answer is a point-in-time result: a provider that keeps one case reference across screenings must
+        // not have a NEW answer (a new match) read as a replay of the old one, so its key also carries the answer's
+        // content hash. Every other domain keeps the D3 key exactly (a re-delivery under one reference restates nothing).
+        String keyRef = providerRef;
+        if (domain.isScreening() && providerRef != null && !providerRef.isBlank() && a.row.getResponseSha256() != null) {
+            keyRef = providerRef.trim() + "#" + a.row.getResponseSha256().substring(0, Math.min(16, a.row.getResponseSha256().length()));
+        }
+        String key = ExternalData.idempotencyKey(domain.code(), p.code(), keyRef, a.row.getResponseSha256());
         a.row.setIdempotencyKey(key);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("domain", domain.code());
@@ -615,7 +622,7 @@ public class ExternalDataHub {
             save(a);
             out.put("outcome", "DUPLICATE");
             out.put("ingestion", Ingestion.Result.duplicate(domain.source(), key, prior.get().getCanonicalRef()));
-            out.put("record", existing == null ? null : recordView(existing, p.refreshDays(), null));
+            out.put("record", existing == null ? null : recordView(existing, p.refreshDays(), null, domain.label()));
             return out;
         }
         for (ExternalDataRecord cur : records.findByCounterpartyRefAndDomainAndRecordStateOrderByIdDesc(cp.getReference(),
@@ -680,7 +687,7 @@ public class ExternalDataHub {
         out.put("outcome", "LANDED");
         out.put("ingestion", Ingestion.Result.accepted(domain.source(), key, "ExternalDataRecord/" + saved.getId(),
                 domain.label() + " landed", warnings));
-        out.put("record", recordView(saved, p.refreshDays(), null));
+        out.put("record", recordView(saved, p.refreshDays(), null, domain.label()));
         if (screened != null) out.put("screeningIngestion", screened);
         return out;
     }
@@ -820,7 +827,7 @@ public class ExternalDataHub {
         out.put("state", "STATED");
         out.put("reason", "the current record is within its refresh policy (" + refresh + " days); no provider was called"
                 + " — ask with force to refresh it");
-        out.put("record", recordView(cur, refresh, null));
+        out.put("record", recordView(cur, refresh, null, domain.label()));
         out.put("attempts", List.of());
         return out;
     }
@@ -883,11 +890,17 @@ public class ExternalDataHub {
     // ============================================================================================ views
 
     public Map<String, Object> recordView(ExternalDataRecord r, Integer refreshDays, LocalDate asOf) {
+        return recordView(r, refreshDays, asOf, labelOf(r.getDomain()));
+    }
+
+    /** As above with the label already in hand — the landing path uses this, so it never reads the registry inside
+     *  its write transaction. */
+    private Map<String, Object> recordView(ExternalDataRecord r, Integer refreshDays, LocalDate asOf, String label) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", r.getId());
         m.put("counterpartyRef", r.getCounterpartyRef());
         m.put("domain", r.getDomain());
-        m.put("domainLabel", labelOf(r.getDomain()));
+        m.put("domainLabel", label);
         m.put("providerCode", r.getProviderCode());
         m.put("providerName", r.getProviderName());
         m.put("licenceReference", r.getLicenceReference());

@@ -41,7 +41,7 @@ public class ExternalDataRegistry {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record MasterRecordDto(Long id, String masterType, String recordKey, Map<String, Object> payload,
-                                  String status, int version, String maker, String checker) {
+                                  String status, int version, String maker, String checker, String jurisdiction) {
     }
 
     /** One governed provider, as its ACTIVE record states it. */
@@ -106,6 +106,13 @@ public class ExternalDataRegistry {
         List<ExternalDataDomains.Spec> builtIn = new ArrayList<>();
         java.util.TreeMap<String, ExternalDataDomains.Spec> rest = new java.util.TreeMap<>();
         for (MasterRecordDto r : read(ExternalData.DOMAIN_MASTER)) {
+            // A domain is scoped by its payload's `jurisdictions`, never by a jurisdiction override of the record: an
+            // override would silently replace the definition every jurisdiction uses (one code, one definition).
+            if (r.jurisdiction() != null && !r.jurisdiction().isBlank()) {
+                log.warn("{} record {} carries jurisdiction {} and is not served: scope a domain with payload.jurisdictions",
+                        ExternalData.DOMAIN_MASTER, r.recordKey(), r.jurisdiction());
+                continue;
+            }
             ExternalDataDomains.Spec spec;
             try {
                 spec = ExternalDataDomains.parse(r.recordKey(), r.payload(), r.version(), r.maker(), r.checker());

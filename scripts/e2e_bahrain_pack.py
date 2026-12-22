@@ -302,6 +302,9 @@ def run(stub, state):
           and pf.get("value") == 701 and pf.get("recordId") and pf.get("providerCode") == "BHCB_E2E"
           and pf.get("evidenceSha256") == rec1.get("evidenceSha256") and pf.get("mappingKey") == "BUREAU_SCORE",
           f"{st} {msg(pin)[:400]}")
+    qs = ((b or {}).get("scoreBreakdown") or {}).get("quantitativeSource") or {}
+    check("...and its provenance names the BUREAU factor beside the spread ratios",
+          qs.get("bureauFactors") == ["BUREAU_SCORE"] and "bureau facts of record" in (qs.get("note") or ""), msg(qs)[:300])
     rb1 = canon(rating_of(ref_b))
     stub.set("bhcb", mode="adverse", version=2)
     st, f2 = call("POST", xd, {"identifiers": {"cpr": "870512345"}, "force": True}, actor="analyst.user")

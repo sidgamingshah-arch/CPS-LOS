@@ -139,6 +139,16 @@ def run(stack, stub):
     check("...a second person approves it (ACTIVE)", s3 == 200, f"{s3}")
     s, b = D3.submit_master(cfg, "EXTERNAL_DATA_PROVIDER", "XT_WRONG", dict(hub.provider("XT_WRONG", "WEATHER", "x")))
     check("a provider for a domain that is not governed is refused (400)", s == 400, f"{s} {msg(b)[:200]}")
+    st, rec = H.call(cfg, "POST", "/api/masters/EXTERNAL_DATA_DOMAIN",
+                     {"recordKey": "MCA", "jurisdiction": "BH-CBB",
+                      "payload": dict(domain_payload(), label="MCA override (must not be served)", landingConnector="FACTS")},
+                     actor="config.admin")
+    if st == 200:
+        D3.approve(cfg, rec)
+    _, doms2 = H.call(cp_url, "GET", f"{XD}/domains")
+    mca = next((d for d in doms2 or [] if d.get("domain") == "MCA"), {})
+    check("a jurisdiction override of a domain record is never served: MCA keeps its one definition",
+          mca.get("label") == D3_DOMAINS["MCA"][0] and mca.get("landingConnector") == "MCA", f"{st} {json.dumps(mca)[:200]}")
 
     print("\n-- 3. the configured domain, end to end on the stub --")
     XS.EXTRA["xt_registry"] = xt_sample
@@ -248,7 +258,9 @@ def run(stack, stub):
     sc = (b or {}).get("screening") or {}
     check("the same answer again is an idempotent replay (duplicate, nothing new ingested)",
           s == 200 and sc.get("duplicate") is True, f"{s} {msg(b)[:300]}")
-    stub.set("screenalpha", mode="match", version=2)
+    # the SAME provider reference (version 1) with a NEW answer: a screening is point-in-time, so this must land, not
+    # be read as a replay of the clean answer (the review finding: a persistent vendor case id)
+    stub.set("screenalpha", mode="match")
     s, b = H.call(cp_url, "POST", rt, {}, actor="analyst.user")
     sc = (b or {}).get("screening") or {}
     hits_after = H.call(cp_url, "GET", f"/api/counterparties/{cp1['id']}/screening")[1] or []
