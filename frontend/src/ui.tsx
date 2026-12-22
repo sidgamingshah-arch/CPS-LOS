@@ -49,6 +49,10 @@ export function Card({ title, sub, right, children, id }: {
   );
 }
 
+/** The forward arrow of a "→" link, mirrored under right to left through the one direction-glyph class (never a figure,
+ *  logo, chart or status icon). Hidden from assistive technology: the link text carries the meaning. */
+export function Fwd() { return <span className="dir-glyph" aria-hidden="true">→</span>; }
+
 /**
  * Theme O: a figure isolated left to right inside `<bdi dir="ltr">` — ONLY while the UI language is right to left, so
  * an amount or a ratio reads the same string in both languages. In an ltr language the node is returned unchanged
@@ -597,7 +601,7 @@ export function GovFlow({ ai, human, note, lane, modelDrafted, aiLabel, engineLa
           ? <UnstatedBadge label={`${label} · PROVENANCE NOT STATED`}
               title="This flow does not state whether a model or an engine produced the left-hand output" />
           : <LaneBadge lane={resolved} label={label} />}
-      {" "}<span className="gov-flow-arrow" aria-hidden="true">→</span> <HumanBadge label={human} />
+      {" "}<span className="gov-flow-arrow dir-glyph" aria-hidden="true">→</span> <HumanBadge label={human} />
       {note && <span className="gov-flow-note">{note}</span>}
     </div>
   );
@@ -703,7 +707,7 @@ export function GovSplit({
         </div>
         <div className="gov-pane-body">{advisory}</div>
       </div>
-      <div className="gov-arrow" aria-hidden="true">→</div>
+      <div className="gov-arrow" aria-hidden="true"><span className="dir-glyph">→</span></div>
       <div className="gov-pane auth">
         <div className="gov-pane-head"><DeterministicBadge label={authBadgeLabel} /> <Unchanged label={unchangedLabel} /></div>
         <div className="gov-pane-body">
@@ -2944,7 +2948,7 @@ export function RefusalNotice({ message, rule, kind }: { message: string; rule?:
       <div className="notice-body">
         {message}
         {k === "capability" && (
-          <>{" "}<NavLink to="governance" opts={cap ? { focus: `capability:${cap}` } : undefined}>See AI Governance →</NavLink></>
+          <>{" "}<NavLink to="governance" opts={cap ? { focus: `capability:${cap}` } : undefined}>See AI Governance <Fwd /></NavLink></>
         )}
       </div>
     </div>
@@ -4086,7 +4090,7 @@ export function DealContextBar({ filter, filterLabel, label = "Deal" }: {
         )}
         {ctx.ref && (
           <div className="deal-bar-links">
-            {ctx.view !== "workspace" && <NavLink to="workspace">Deal Workspace →</NavLink>}
+            {ctx.view !== "workspace" && <NavLink to="workspace">Deal Workspace <Fwd /></NavLink>}
             {ctx.view !== "customer360" && <NavLink to="customer360">Customer-360</NavLink>}
           </div>
         )}
@@ -4241,7 +4245,7 @@ export function CounterpartyContextBar({ filter, label = "Counterparty" }: { fil
             {deal && <span className="muted small">from deal <span className="ref">{deal.reference}</span></span>}
           </div>
           <div className="deal-bar-links">
-            {value && ctx.view !== "counterparties" && <NavLink to="counterparties" opts={{ cp: value }}>Counterparty profile →</NavLink>}
+            {value && ctx.view !== "counterparties" && <NavLink to="counterparties" opts={{ cp: value }}>Counterparty profile <Fwd /></NavLink>}
             <Button kind="subtle" size="sm" onClick={() => setPickOther(true)}>Another counterparty…</Button>
           </div>
         </div>
@@ -4263,7 +4267,7 @@ export function CounterpartyContextBar({ filter, label = "Counterparty" }: { fil
         )}
         {value && (
           <div className="deal-bar-links">
-            {ctx.view !== "counterparties" && <NavLink to="counterparties" opts={{ cp: value }}>Counterparty profile →</NavLink>}
+            {ctx.view !== "counterparties" && <NavLink to="counterparties" opts={{ cp: value }}>Counterparty profile <Fwd /></NavLink>}
             {deal && deal.counterpartyRef === (cp?.reference ?? cpRef) && <NavLink to="customer360">Customer-360</NavLink>}
           </div>
         )}
@@ -4302,7 +4306,7 @@ export function RequireDeal({ children, title, sub, filter, filterLabel }: {
           <div className="btnrow recent-deals">
             {recent.map((r) => <Button key={r} kind="subtle" size="sm" onClick={() => ctx.setDeal(r)}>{r}</Button>)}
           </div>
-        ) : <NavLink to="deals">Open the pipeline →</NavLink>} />
+        ) : <NavLink to="deals">Open the pipeline <Fwd /></NavLink>} />
     );
   }
   if (!deal && loading) return <LoadingState label={`Loading ${ref}`} />;
@@ -4310,7 +4314,7 @@ export function RequireDeal({ children, title, sub, filter, filterLabel }: {
     if (errorStatus === 404) {
       return <EmptyState glyph="?" title={`Deal ${ref} not found`}
         sub={framed ? "The link names a deal that does not exist. Use Switch deal in the case head." : "The link names a deal that does not exist. Pick another deal above."}
-        action={<NavLink to="deals">Open the pipeline →</NavLink>} />;
+        action={<NavLink to="deals">Open the pipeline <Fwd /></NavLink>} />;
     }
     if (error) return <ErrorState what={`deal ${ref}`} error={error} status={errorStatus} />;
     return <LoadingState label={`Loading ${ref}`} />;
@@ -4322,7 +4326,7 @@ export function RequireDeal({ children, title, sub, filter, filterLabel }: {
       sub={lbl === SANCTIONED_LABEL
         ? `${ref} reads ${dealStatusText(deal)} — this screen works on ${lbl}; see Review & sanction for where the decision stands.`
         : `This screen works on ${lbl}; use Switch deal in the case head for another deal.`}
-      action={lbl === SANCTIONED_LABEL ? <StageLink stage="review" kind="chip">Review &amp; sanction →</StageLink> : undefined} />;
+      action={lbl === SANCTIONED_LABEL ? <StageLink stage="review" kind="chip">Review &amp; sanction <Fwd /></StageLink> : undefined} />;
   }
   if (filter && !filter(deal)) {
     const lbl = filterLabel ?? SANCTIONED_LABEL;

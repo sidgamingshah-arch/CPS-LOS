@@ -3170,3 +3170,11 @@ button.btn.wb-split-toggle[aria-pressed="true"] { background: var(--light-blue-s
   .wb-split[data-split="on"] > .wb-panes { display: block; height: auto; }
   .wb-split[data-split="on"] > .wb-panes > .wb-pane { overflow: visible; padding: 0; border: 0; background: none; }
 }
+
+/* ── Theme O: right to left (docs/ARABIC-RTL.md, UI-CONTRACT §10A) ───────────────────────────────────────────────
+ * The ONE direction-glyph class: a crumb separator, a GovFlow / GovSplit arrow, a "→" link's arrow. It mirrors only
+ * under [dir="rtl"]; a figure, logo, chart or status icon never carries it. */
+[dir="rtl"] .dir-glyph { display: inline-block; transform: scaleX(-1); }
+/* Arabic is a joined script: tracking breaks the joins and it has no letter case. Only elements whose own language is
+ * Arabic are reset (an element marked lang="en" inside keeps its styling). */
+*:lang(ar) { letter-spacing: normal !important; text-transform: none !important; }

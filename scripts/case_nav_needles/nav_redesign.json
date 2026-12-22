@@ -64,12 +64,12 @@
     ],
     [
       "case-frame.tsx",
-      "Find a deal in the pipeline →",
+      "Find a deal in the pipeline <Fwd />",
       "...and the way to the pipeline"
     ],
     [
       "case-frame.tsx",
-      "Pick a deal →",
+      "Pick a deal <Fwd />",
       "...or, for a viewer whose scope lacks the pipeline, a deal picker (the Deal file's, now the Request hub is retired)"
     ],
     [

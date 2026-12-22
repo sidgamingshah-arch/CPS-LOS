@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { config, governance, masters } from "../api";
 import { loadNomenclature } from "../nomenclature";
 import { loadBranding } from "../branding";
+import { loadI18n } from "../i18n";
 import { invalidateFieldPolicy } from "../field-policy";
 import { routeForMaster, useApp } from "../app-context";
 import { screenMeta } from "../screens";
@@ -129,6 +130,10 @@ const TYPES: MasterType[] = [
     note: "Rename a term once and every screen follows: payload {term, label} — e.g. term \"Facility amount\", label \"Limit amount\" — with optional termPlural / labelPlural (\"Counterparties\" → \"Customers\"). Applied to form fields and hints, table headers, figures, key / value labels, page titles, tabs, the navigation and the server's field-rule messages, as a whole phrase in the matching case. active: false retires a rename. Buttons and running prose keep their wording." },
   { key: "BRANDING", label: "Branding (product name, logo, palette)", family: "Reference / Generic",
     note: "One record, key DEFAULT: productName (1–40), tagline (optional), palette {token: #rrggbb} over the Studio tokens page, canvas, ink, body, ocean-8, ocean-7, accent-ink, accent-quiet, brand-deep, brand-deep-line, hero-ink (every text pair must meet WCAG AA 4.5 : 1; the AI / human / deterministic lane colours are not brandable), and logo {dataUri, alt}: a stored PNG or JPEG data URI up to 8 KB and 16–256 px — never a link. Applied to the colours, the brand mark, the sign-in page and the browser title once approved by a second person; with no active record the shipped look stays. active: false retires it." },
+  { key: "LANGUAGE", label: "Languages (screen language and direction)", family: "Reference / Generic",
+    note: "One record per language, key its ISO 639-1 code (en, ar): label, nativeLabel, direction ltr | rtl, script, default, active. Exactly one active language is the default and it cannot be retired. An rtl language lays every screen out right to left. Not the machine-translation target list (Translation languages)." },
+  { key: "UI_TRANSLATION", label: "Screen translations", family: "Reference / Generic",
+    note: "One record per language and namespace, key <language>:<namespace> (ar:shell): entries {\"English text\": \"translation\"}, matched as a whole text after Nomenclature. A text with no translation shows in English. illustrative: true until the bank's translators have reviewed it." },
   { key: "VENDOR_MASTER", label: "Vendors", family: "Reference / Generic" },
 ];
 const TYPE_BY_KEY: Record<string, MasterType> = Object.fromEntries(TYPES.map((t) => [t.key, t]));
@@ -246,6 +251,7 @@ export default function Masters() {
     // A rename or a field rule takes effect on this screen at once (other open screens re-read on focus).
     if (rec.masterType === "NOMENCLATURE") void loadNomenclature(true);
     if (rec.masterType === "BRANDING") void loadBranding(true);
+    if (rec.masterType === "LANGUAGE" || rec.masterType === "UI_TRANSLATION") void loadI18n(true);
     if (rec.masterType === "FIELD_POLICY") invalidateFieldPolicy();
   };
 

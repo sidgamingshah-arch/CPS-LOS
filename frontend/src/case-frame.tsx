@@ -46,7 +46,7 @@ import {
 import type { CaseStateResult } from "./case-state";
 import { buildViewer, describeStep, firstClause, RULE_DERIVED_LABEL } from "./case-next-action";
 import {
-  Badge, Button, Card, CaseFact, DegradedNotice, EntityPicker, GradeBadge, InfoDot, NavLink, Notice, StatusChip,
+  Badge, Button, Card, CaseFact, DegradedNotice, EntityPicker, Fwd, GradeBadge, InfoDot, NavLink, Notice, StatusChip,
   dealPickerItems, figureNode, figureTitle, humanize, useCanOpen, useDeal, useDeals,
 } from "./ui";
 
@@ -353,7 +353,7 @@ function CaseCards({ reference, deal, cs, line2, summaryLine }: {
             <CaseFact fact="existing" k="Existing" title={existing ? figureTitle(existing) : "Loading"} figure={existing}>
               {existing ? figureNode(existing) : <span className="case-fact-v not-stated">…</span>}
             </CaseFact>
-            <span aria-hidden="true" className="muted">→</span>
+            <span aria-hidden="true" className="muted dir-glyph">→</span>
             <CaseFact fact="proposed" k="Proposed" title={proposed ? figureTitle(proposed) : "Loading"} figure={proposed}>
               {proposed ? figureNode(proposed) : <span className="case-fact-v not-stated">…</span>}
             </CaseFact>
@@ -542,11 +542,11 @@ function NextActionStrip({ frame }: { frame: CaseFrameValue }) {
         )}
         {here && scoped && !step.terminal ? <span className="muted small">You are on the screen for this action</span>
           : scoped && t.link && t.stance.control === "action"
-            ? <NavLink to={t.link.to} kind="action" opts={{ focus: t.link.focus, cp: t.link.cp }}>Open {t.link.label} →</NavLink>
+            ? <NavLink to={t.link.to} kind="action" opts={{ focus: t.link.focus, cp: t.link.cp }}>Open {t.link.label} <Fwd /></NavLink>
             : scoped && t.link && t.stance.control === "view"
               ? <NavLink to={t.link.to} kind="button" opts={{ focus: t.link.focus, cp: t.link.cp }}>View on {t.link.label}</NavLink>
               : !step.terminal && stageTo && frame.stage !== step.stage
-                ? <NavLink to={stageTo} kind="button" opts={stageToTab ? tabOpts(stageToTab, cs.deal) : undefined}>Go to {STAGE_LABELS[step.stage]} →</NavLink>
+                ? <NavLink to={stageTo} kind="button" opts={stageToTab ? tabOpts(stageToTab, cs.deal) : undefined}>Go to {STAGE_LABELS[step.stage]} <Fwd /></NavLink>
                 : null}
       </span>
     </div>
@@ -643,12 +643,12 @@ export function CaseNavSection({ state, activeStage }: { state: CaseStateResult 
         {pipeline ? (
           <a className="nav-case-find" href={buildHash("deals")} data-view-link="deals"
             onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); ctx.nav("deals"); }}>
-            Find a deal in the pipeline →
+            Find a deal in the pipeline <Fwd />
           </a>
         ) : (
           <a className="nav-case-find" href={buildHash("workspace")} data-view-link="workspace"
             onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); ctx.nav("workspace"); }}>
-            Pick a deal →
+            Pick a deal <Fwd />
           </a>
         )}
       </div>
