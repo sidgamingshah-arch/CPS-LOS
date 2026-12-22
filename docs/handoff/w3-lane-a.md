@@ -125,6 +125,8 @@ A two-lens review (backend; frontend + tests), each finding checked by a separat
    Resolution now takes one `KeyedLock.lockAll` over the customer ref and every identifier (sorted).
 3. *A per-customer idempotency key replayed an old resolution* (stale negative check). The key is per intake now.
 4. *A customer ref matching a DROPPED / DISCARDED prospect re-used it.* Now 409 `INTAKE_COUNTERPARTY_CLOSED`.
+   **Superseded by owner decision 15 (§6):** such a prospect is now reopened; the 409 stays only for a customer the
+   negative list hits now and for a record that is no longer a prospect.
 5. *Scope was checked on the declared jurisdiction only.* The resolved counterparty's jurisdiction is checked too
    (409 OUT_OF_SCOPE).
 6. *The Received-via card rendered on every deal and for readers without the review role.* It now shows only for an
@@ -163,14 +165,15 @@ an "unused" origination pack read; a role comment.
 8. **A pre-existing gap, not fixed:** counterparty's CRM pull creates a prospect with `createdBy` = a service
    principal. The new adoption SoD does not apply to it; only channel prospects need adoption.
 9. **The channel's projection never shows an automated outcome while the notice gate holds it.** The gate's
-   `holdReason` covers declines; an automated APPROVE is now held by the projection itself (item 16).
+   `holdReason` covers declines; an automated APPROVE is now held by the projection itself (item 16). **Reconciled
+   (§10):** lane b's gate now holds approvals too, and the projection defers to it.
 10. **p95 load-gate candidate (for lane e):** `POST /decision/api/channel-decisions/{ref}` against the policy budget
     of 5000 ms. Measured here: p50 ≈ 390 ms, p95 ≈ 530–610 ms on SQLite (single-instance, not a load test).
 11. **The seeded caps:** 5 documents × 5 MiB = 25 MiB of bytes, which is ≈ 33.4 MiB of base64. That is under the
     gateway's 50 MiB `max-bytes`.
 12. **Review-fix choices, each the stricter option:** a channel prospect's CDD sign-off waits for adoption and the
     adopter is the maker; resolution locks every identifier, not just the ref; a closed prospect is refused (409),
-    never revived; the card is hidden unless the reader holds `channel-intake-review` (the UI's
+    never revived (**superseded by owner decision 15**: reopened, except the two refusals that item names); the card is hidden unless the reader holds `channel-intake-review` (the UI's
     `mayReviewChannelIntake` mirrors the ProtectedAction's roles — display only, the server still decides).
 13. **`CHD-` added to `PromptNormaliser.PREFIXES` without a VERSION bump** (stays `pn-3`). Bumping it invalidates every
     committed cassette header, and no stored prompt carries a `CHD-` ref, so the normalised output is unchanged.
@@ -191,12 +194,15 @@ an "unused" origination pack read; a role comment.
     person's act before anything can be approved. **Stays refused (409 `INTAKE_COUNTERPARTY_CLOSED`, neutral words):**
     a customer the negative list hits now, and a record that is no longer a prospect. The negative list is read at
     the time of the new delivery; a drop's free-text reason is not parsed.
-16. **An automated approval is held from the channel like a decline.** `ChannelDecisionService.automatedApprovalHold`:
-    IN_REVIEW while the decision is superseded or under review (`AutomatedDeclineNoticeGate.underReview`) and until an
-    `applicant_notice_releases` row exists for it. Read-only; it moves no decision. **For the integrator / lane b:**
-    today's `…/auto/release-notice` refuses a non-decline (409 `NO_AUTOMATED_DECLINE`), so until lane b gives approvals
-    a release path the channel reads IN_REVIEW for an automated approval indefinitely — the conservative direction.
-    Not exercised end to end here (no automated approval exists on this branch).
+16. **An automated approval is held from the channel like a decline.** `ChannelDecisionService.automatedApprovalHold`
+    DEFERS to lane b's `AutomatedDeclineNoticeGate`, so the channel shows APPROVED exactly when the applicant notice
+    would be (or was) sent: IN_REVIEW while the decision is superseded or a reversal is OPEN / ROUTED (`underReview`);
+    otherwise the gate's own verdict on the decided notice (`holdReason`, which honours the jurisdiction's
+    `holdApplicantWhenAutomated` route flag and a recorded release); with no notice for the decision, the gate's
+    decision-row verdict (`applicantHoldReason`). A gate that cannot be read is IN_REVIEW. With
+    `holdApplicantWhenAutomated=false` the approval is shown once decided (the gate does not hold it), never IN_REVIEW
+    forever. Read-only; it moves no decision. Lane b's `…/auto/release-notice` accepts an automated approval, so open
+    question 3 is answered (§8). Not exercised end to end on this branch: `e2e_channel_instant_decision` §12 SKIPs.
 17. **The test-only budget override stays** (owner: keep the switch). **The CRM-pull prospect does not need
     adoption** (owner: no — unchanged).
 
@@ -214,9 +220,23 @@ Questions 1, 3, 5, 6 and 7 of the first draft were answered by the owner on 2026
 
 1. Should OFF requests be recorded? (Decision 4.)
 2. Is RM_HEAD the right fallback recipient of a `CHANNEL_DUPLICATE` when the matched counterparty has no RM?
-3. Lane b: what releases the applicant notice of an automated APPROVAL? (Item 16 holds it until one exists.)
+3. ~~Lane b: what releases the applicant notice of an automated APPROVAL?~~ **Answered** on the integration branch by
+   lane b's release path: `POST /decision/api/decisions/{ref}/auto/release-notice` accepts an automated approval, and
+   the channel's projection defers to lane b's gate (§6 item 16).
 4. Should a prospect dropped for a reason the negative list does not capture (e.g. fraud noted in free text) also stay
    refused on reopening? Today only a current negative-list hit keeps it refused. (Item 15.)
+5. **The refusal's code name.** A reopening that stays refused answers 409 `INTAKE_COUNTERPARTY_CLOSED` with neutral
+   words ("cannot be received automatically … the bank will contact the customer"), but the code name itself still
+   tells the channel the bank closed that customer (the concern of review finding a-governance-4). The owner should
+   confirm the name, or rename it to a neutral one (e.g. `INTAKE_NOT_RECEIVED`) — a channel contract change.
+6. **A replay after the record closed.** When the counterparty door resolved an intake ref but the application was
+   never written (e.g. origination failed after the door answered), and that counterparty was dropped since, a
+   redelivery of the same ref hits the door's guard and answers `INTAKE_NOT_RECEIVABLE` (the channel sees "deliver it
+   again") every time, so that ref can never be received; a delivery under a new intake ref reopens the prospect.
+   Should the door's replay reopen too? (Conservative today: nothing is written.)
+7. **One in-scope beside one out-of-scope identifier match.** The door counts "exactly one" match across every
+   jurisdiction, so this case creates a new prospect (not linked) and a later delivery may find two matches
+   (AMBIGUOUS). Should the out-of-scope match be ignored when counting?
 
 ## 9. Proposed CLAUDE.md text
 
@@ -226,8 +246,9 @@ Questions 1, 3, 5, 6 and 7 of the first draft were answered by the owner on 2026
     `helix.intake/1` envelope.
   - **Who may call it.** Its principal is an `apiclient.<id>` named on the maker-checker `CHANNEL_INTAKE_POLICY/<CHANNEL>`
     (validated at submit, approval and read; shipped OFF). A person or `system.*` is 403.
-  - **Idempotency.** It is idempotent on (channel, external ref), with a `ClusterLock` across the counterparty call.
-    Every refusal writes nothing.
+  - **Idempotency.** It is idempotent on (channel, external ref): the local write is one transaction whose first
+    statement is the guard key's `KeyedLock` (no lock held across the counterparty call; the counterparty door is
+    idempotent on its own guard per intake ref). Every refusal writes nothing.
   - **Documents** go through `storeAsService` (E1 scanned; a quarantined one is NOT_ACCEPTED). They count without a
     person; a person holding `channel-intake-review` may correct a type with a reason (the declared type kept beside it).
   - **The customer** resolves by (channel, customer ref), else exactly ONE identifier match, else a NEW PROSPECT with
@@ -244,10 +265,58 @@ Questions 1, 3, 5, 6 and 7 of the first draft were answered by the owner on 2026
   - **When it routes.** It routes only when the deal is ready (nine readiness items, each with its source). Then it
     calls `DecisionService.routeAutomatedOnly`, which never routes to people: a REFER leaves routing to the RM
     byte-identical.
-  - **Showing an automated outcome.** It is shown only when `AutomatedDeclineNoticeGate.holdReason` would send the
-    applicant notice; otherwise the channel sees IN_REVIEW. An automated APPROVAL is held the same way, until a release
-    of its notice is recorded. Facts are `APPLICANT_VARS` only.
+  - **Showing an automated outcome.** It is shown only when `AutomatedDeclineNoticeGate` would send (or sent) the
+    applicant notice, for a decline and an approval alike; otherwise the channel sees IN_REVIEW. Facts are
+    `APPLICANT_VARS` only.
   - **The record.** Every request is a `channel_decisions` row with latency against the policy's budget; over budget
     changes no outcome.
   - **Never add** a decide or route door for a channel principal.
   - Suite: `e2e_channel_instant_decision`.
+
+## 10. Reconciliation (week-3 fix round, branch `w3fx-a5`)
+
+The fix round's three fixers worked on the lane as reviewed (`b4ab09a`) while the owner answered the open questions on
+`22b9746` (§6 items 14–17). This branch merges both; where an owner decision and a review fix disagree, the owner
+decision holds.
+
+**Conflicts and how they were resolved:**
+
+- *counterparty `ChannelIntakeService`.* a1's strict negative read, customer digest, canonical jurisdiction and
+  out-of-scope rule (a-channelsecurity-3) kept; the lane's reopening kept. Order: a record under the customer ref held
+  outside the policy's jurisdictions is never linked or reopened (new prospect, `MATCH_OUT_OF_SCOPE`); a closed one is
+  refused when the negative list hits now or it is no longer a prospect, else reopened. A refusal rolls the
+  transaction back and is recorded afterwards as `INTAKE_COUNTERPARTY_REFUSED` (SYSTEM, the internal reason
+  `NEGATIVE_LIST_HIT` / `NOT_A_PROSPECT`, `appliedNothing`); the channel sees only the neutral 409. The guard summary
+  says `reopened=true` on a reopening.
+- *origination `ChannelIntakeService`.* a1's transaction shape (no `ClusterLock`; one transaction led by the guard's
+  `KeyedLock`) kept, with the lane's type correction under `KeyedLock("channel-intake-doc-type", ref)` as its first
+  statement; the policy read moved BEFORE that write transaction (the lane read it inside). The neutral mapping of
+  `INTAKE_COUNTERPARTY_CLOSED` (dropped by a1, untouched by the lane, so lost by the auto-merge) restored.
+- *docs/INTEGRATIONS.md §2e.* a1's transaction text merged with the owner decisions.
+- *`ChannelReceivedCard.tsx`.* a3's declared-by-the-channel source badge, shown-view text and "Existing …" rule kept
+  beside the lane's *Correct type* column; the documents line now renders the server's verdict (`complete` / `missing`,
+  `data-documents-verdict`), never a client-side recomputation.
+- *`frontend/e2e/channel_intake_ui.mjs`.* a3's condition waits and checks kept; the lane's type-correction check
+  added; a new check that the card's documents line equals the API verdict.
+
+**Review fixes reshaped by an owner decision:**
+
+- *a-governance-2* (a1: a channel document counts only once a bank person verified it) — **reversed by item 14.**
+  `complete` = every required type is met by a document of that type of record (declared or corrected) that the
+  integrity gate does not refuse. Kept from a1: an integrity-refused document never meets a type. `needsReview` is
+  shown (document ids) and never blocks; `awaitingVerification` is gone. The suites' "verify the documents first"
+  setup was removed (`e2e_channel_intake` §5, `e2e_channel_instant_decision` `make_ready`,
+  `e2e_channel_intake_safeguards` §3 — which now proves an unverified statement completes the verdict and an EICAR one
+  does not).
+- *a-governance-4* (a1: a dropped prospect stays refused) — **replaced by item 15** as above.
+  `e2e_channel_intake_safeguards` §6 now proves the reopening attaches to the same counterparty with the channel's
+  answer shaped as a clean one, and that an out-of-scope record under the ref is never reopened. Open question 5
+  records the code-name concern.
+- *H.7 approval hold* (lane, item 16) — **defers to lane b's gate**; the lane's own `applicant_notice_releases` read was
+  removed from `ChannelDecisionService`.
+- *Item 17* — unchanged (the test budget switch and the CRM-pull prospect).
+
+**Merge breaks fixed:** `e2e_channel_decision_safeguards` built its ONLINE policy without the closed scheme list a1
+introduced (now `ID.channel_policy(..., True)`, which lists the schemes); `run_regression.py` registers the two new
+safeguard suites after `e2e_channel_instant_decision` (no other entry moved).
+
