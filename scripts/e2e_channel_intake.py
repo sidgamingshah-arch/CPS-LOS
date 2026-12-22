@@ -27,7 +27,14 @@ Asserts:
   * a cross-channel duplicate warns and records exactly one notice (to the RM of record, or the RM_HEAD route);
   * the pipeline filter, the PIPELINE dataset's sourceChannel dimension, legacy rows Not stated;
   * access: another channel's receipt 404 (same words as unknown); the register / verdict refused for the channel token
-    and 200 for a person holding channel-intake-review;
+    and 200 for a person holding channel-intake-review; the verdict complete with no person verifying a document
+    (owner decision 2026-12-22, item 14);
+  * a bank person corrects a channel document's type (item 14): reason 400, unknown type 400, channel token 403,
+    non-person 403, another application's document 404, same type 409; the declared and first types kept, the verdict
+    and the channel's receipt follow, the application unchanged;
+  * a dropped channel prospect under the same customer ref is reopened as a fresh draft (item 15) and the application
+    attaches to it; a dropped customer the negative list hits now stays 409 INTAKE_COUNTERPARTY_CLOSED in neutral
+    words, nothing created, the reason only on the bank's INTAKE_COUNTERPARTY_REFUSED event;
   * obligor SoD: approval before adoption 403; adoption by a non-person 403, no reason 400, twice 409; the adopter's
     approval 403, a second person's 200;
   * ownership: ASSIGN 409 OWNER_NOT_RECORDED, a CLAIM decided by an RM head moves rmId, the intake never set rmId;
@@ -465,10 +472,13 @@ def run(tok_on, tok_pa):
     check("the register is 200 for a person holding channel-intake-review",
           st == 200 and any(r.get("applicationRef") == app_ref for r in reg), f"{st}")
     st, b = call("GET", f"/origination/api/applications/{q(app_ref)}/intake", actor=REVIEWER)
-    # Review fix a-governance-2: a delivered document meets a required type only once a bank person verified it.
-    check("the documents verdict is 200 for that person (nothing missing; the financial statement awaits a person's"
-          " verification, so not complete)", st == 200 and b.get("complete") is False and b.get("missing") == []
-          and b.get("awaitingVerification") == ["FINANCIAL_STATEMENT"], f"{st} {b}")
+    # Owner decision 2026-12-22 (item 14; reverses review fix a-governance-2): a channel document counts without a
+    # person — the delivered financial statement meets the required type with nobody verifying it.
+    st_d, held_docs = call("GET", f"/origination/api/applications/{q(app_ref)}/documents", actor=RM)
+    check("the documents verdict is 200 for that person and complete with no person verifying the documents",
+          st == 200 and b.get("complete") is True and b.get("missing") == [] and "awaitingVerification" not in b
+          and st_d == 200 and len(held_docs or []) >= 1 and not any(d.get("verified") for d in held_docs),
+          f"{st} {b} | {st_d} {held_docs}")
     st, b = call("GET", "/origination/api/intake", actor=CC.OWNER)
     check("a person recognised only outside first-line / credit / compliance is refused the register (403)",
           st == 403, f"{st} {msg(b)}")
@@ -562,6 +572,11 @@ def run(tok_on, tok_pa):
           st == 409 and "INTAKE_COUNTERPARTY_CLOSED" in msg(b) and counts() == before
           and cp_by_ref(xcp["reference"])["lifecycleStatus"] == "DROPPED", f"{st} {msg(b)} {before} {counts()}")
     check("…in neutral words (no tipping-off)", not [w for w in TIPPING if w in msg(b).lower()], msg(b))
+    ev = events("counterparty", "Counterparty", xcp["reference"], "INTAKE_COUNTERPARTY_REFUSED")
+    check("…and the real reason is on the bank's own trail only (INTAKE_COUNTERPARTY_REFUSED, NEGATIVE_LIST_HIT, SYSTEM)",
+          len(ev) == 1 and ev[0].get("actorType") == "SYSTEM"
+          and (ev[0].get("detail") or {}).get("reason") == "NEGATIVE_LIST_HIT"
+          and not events("counterparty", "Counterparty", xcp["reference"], "INTAKE_PROSPECT_REOPENED"), ev)
 
     print("== 7. FIELD_POLICY COUNTERPARTY_ONBOARDING on every intake ==")
     fp = copy.deepcopy((active("FIELD_POLICY", "COUNTERPARTY_ONBOARDING") or {}).get("payload") or {"fields": []})

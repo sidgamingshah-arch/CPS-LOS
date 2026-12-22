@@ -5,9 +5,9 @@ HELIX_DECISION_CHANNEL_TEST_BUDGET_OVERRIDE_ENABLED=true for the over-budget pro
 
 Setup: two run-unique API clients (ONLINE, PARTNER) on their policies; a dual-signed DECLINE_ONLY AUTO_DECISION_POLICY
 (preview-ack recorded) with two SME schemes — one whose decline rule fires on every rated deal, one whose rule never
-fires (both on the channel policies' schemes[]). A deal is made ready as a person would: its documents verified by a
-bank person, adopted, approved by a second person, owned through a CLAIM an RM head accepts, spread confirmed, rated and
-confirmed, priced and the price accepted. At exit the pack is OFF again, every
+fires (both on the channel policies' schemes[]). A deal is made ready as a person would: adopted, approved by a second
+person, owned through a CLAIM an RM head accepts, spread confirmed, rated and confirmed, priced and the price accepted
+(its delivered documents count as received, verified by no one: owner decision 2026-12-22, item 14). At exit the pack is OFF again, every
 master is back, the kill switch is lifted and the clients are revoked.
 
 Asserts:
@@ -127,9 +127,8 @@ def intake(tok, scheme, docs=None, channel="ONLINE"):
 
 
 def make_ready(ref, cp_ref, accept_price=True):
-    # Review fix a-governance-2: DOCUMENTS_COMPLETE needs the delivered documents verified by a bank person.
-    for d in must(*call("GET", f"/origination/api/applications/{ref}/documents", actor=RM), "documents"):
-        must(*call("POST", f"/origination/api/applications/documents/{d['id']}/verify", actor=REVIEWER), "verify document")
+    # Owner decision 2026-12-22 (item 14; reverses review fix a-governance-2): a channel document counts without a
+    # person, so DOCUMENTS_COMPLETE is met by the delivered documents as received — no one verifies them here.
     cp = CI.cp_by_ref(cp_ref)
     must(*call("POST", f"/counterparty/api/initiation/intake/{cp['id']}/adopt", {"reason": "e2e: intake pack reviewed"},
                actor=RM), "adopt")
