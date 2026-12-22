@@ -8,4 +8,7 @@ import java.util.List;
 public interface ShariaOpinionRepository extends JpaRepository<ShariaOpinion, Long> {
 
     List<ShariaOpinion> findByReviewIdOrderByIdAsc(Long reviewId);
+
+    /** Every projection of the deal, all rounds (idx_sharia_opinions_ref): a vote is matched by its engine approval id. */
+    List<ShariaOpinion> findByApplicationReferenceOrderByIdAsc(String applicationReference);
 }

@@ -1111,7 +1111,7 @@ public class WorkflowEngine {
                            int dissents, boolean satisfied, String excludedActor, Long entryStamp,
                            Instant slaDueAt, boolean slaBreached, String blockedReason,
                            List<WorkflowApproval> recordedApprovals, String approvalAction,
-                           Integer approvalMinQuorum) {
+                           Integer approvalMinQuorum, String lastConvener) {
     }
 
     /**
@@ -2680,7 +2680,11 @@ public class WorkflowEngine {
                 stage.getApprovalExcludedActor(),
                 stage.getEnteredAt() == null ? null : stage.getEnteredAt().toEpochMilli(),
                 stage.getSlaDueAt(), stage.isSlaBreached(), stage.getBlockedReason(), round,
-                stage.getApprovalAction(), stage.getApprovalMinQuorum());
+                stage.getApprovalAction(), stage.getApprovalMinQuorum(),
+                // Theme T: on a stage that declares its vote action, who convened its gate last — the one principal
+                // openApprovalGate lets change an entered, empty round's terms — so a caller can say so before the
+                // click. Null on every other stage, whose view is unchanged.
+                stage.getApprovalAction() == null ? null : lastConvener(wf, stage.getStageKey()));
     }
 
     void rollupSlaBreach(WorkflowInstance wf) {

@@ -60,7 +60,7 @@ Each criterion can be checked by reading the template.
 | S2 | Every image is referenced **by digest**, never by tag. Provider versions are pinned exactly, as `scripts/check_pinned_supply_chain.py` requires. |
 | S3 | Secrets (database password, gateway secret, S3 keys, tokenisation key) are only in the task definition's `secrets` (Secrets Manager). No secret-shaped name appears under `environment`. |
 | S4 | The rendered task environment passes `python3 scripts/airgap_check.py --env-file <rendered> --internal-hosts <S3, RDS, Service Connect hosts>`: every egress list is loopback or internal, and every connector base URL is empty or internal. |
-| S5 | No Prometheus endpoint is exposed (`MetricsScrapeListener` stays off, or bound to loopback for a sidecar). No test-only switch is set: `HELIX_LLM_CASSETTE_ENABLED`, `HELIX_ORIGINATION_STATUS_PATCH_MODE=ADMIN`, `helix.auto-decision.control.test-fault-enabled`, `HELIX_AUTH_ALLOW_DEV_SECRET`. |
+| S5 | No Prometheus endpoint is exposed (`MetricsScrapeListener` stays off, or bound to loopback for a sidecar). No test-only switch is set: `HELIX_LLM_CASSETTE_ENABLED`, `HELIX_ORIGINATION_STATUS_PATCH_MODE=ADMIN`, `helix.auto-decision.control.test-fault-enabled`, `helix.sharia.opinion-test-pause-enabled` (`HELIX_SHARIA_OPINION_TEST_PAUSE_ENABLED`), `HELIX_AUTH_ALLOW_DEV_SECRET`. |
 | S6 | Health checks use `/<route>/actuator/health`, the only actuator path that is open. |
 
 ## 3. Known gaps

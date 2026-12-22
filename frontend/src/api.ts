@@ -1221,8 +1221,36 @@ export type ShariaVerdict = {
   currentPricingId?: number | null; currentAcceptedBy?: string | null; structureFingerprint?: string | null;
   currentStructureFingerprint?: string | null; opinions?: ShariaOpinion[]; approvals?: number; dissents?: number;
   islamicWindowNote?: string | null; rmOfRecord?: string | null; rmOfRecordReason?: string | null;
-  /** Votes found on the workflow gate with no opinion recorded through decision-service: listed, never counted. */
-  uncountedEngineVotes?: Array<{ voter: string; outcome: string; castAt?: string | null; reason?: string | null }>;
+  /**
+   * Votes on this round's entry that do not count: ENGINE_ONLY (recorded on the workflow gate with no opinion through
+   * decision-service) or OTHER_PINS (an approval given on an earlier round, on another price of record or facilities).
+   */
+  uncountedEngineVotes?: Array<{
+    voter: string; outcome: string; castAt?: string | null; reason?: string | null;
+    basis?: "ENGINE_ONLY" | "OTHER_PINS" | string; givenInRound?: number | null;
+  }>;
+  /** A dissent recorded through decision-service that the workflow holds on another entry of the stage: it stands. */
+  standingDissents?: Array<{
+    voter: string; outcome?: string; rationale?: string | null; castAt?: string | null; entryStamp?: number | null;
+  }>;
+  /** A round the workflow voided (a send-back to or before the stage): stated, never counted; the board convenes again. */
+  voidedRound?: {
+    roundNo?: number | null; convenedBy?: string | null; opinions?: ShariaOpinion[]; liveStageStatus?: string | null;
+    /** The workflow's last convener of the stage's gate; on a re-entered stage only `reconveneOnlyBy` may convene. */
+    engineConvener?: string | null; reconveneOnlyBy?: string | null;
+    /** The stage is COMPLETE / SKIPPED on its current entry: the workflow opens no new round there. */
+    stageClosed?: boolean;
+    /** Approvals the workflow holds on the stage's current entry, given on an earlier round (counted only on the same pins). */
+    heldOnEntry?: Array<{
+      voter: string; outcome?: string; castAt?: string | null; givenInRound?: number | null; samePins?: boolean;
+      reason?: string | null;
+    }>;
+  } | null;
+  roundVoided?: boolean; engineStageStatus?: string | null;
+  /** Whether the deal's lifecycle carries the declared Sharia board stage (null: it could not be read). */
+  stageInFlow?: boolean | null; stageInFlowReason?: string | null;
+  /** NOT_STATED when the price of record could not be read (with the reason); never read as "moved". */
+  currentPricing?: string | null; currentPricingReason?: string | null;
 };
 export const sharia = {
   verdict: (ref: string) => call<ShariaVerdict>(`/decision/api/sharia/${encodeURIComponent(ref)}`, "GET"),
