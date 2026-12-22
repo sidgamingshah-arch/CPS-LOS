@@ -9,10 +9,15 @@
  *   3. the ID&V card: "Run online check" is offered only for the ID type the policy maps (CPR), not for the PAN;
  *      the card's provenance is DETERMINISTIC + a human gate, never an AI badge; its state chip is the history read's;
  *      a manual check recorded while the integrity read fails says the integrity is unread (never NOT CHECKED) and
- *      clears the recorded file; a document chosen on one person's card is not carried to the next person's card;
+ *      clears the recorded file, its picker mounted afresh (the native input holds nothing, so the same file chosen
+ *      again is a change the browser reports); a document chosen on one person's card is not carried to the next
+ *      person's card;
  *   4. registering an identity that is already held offers to link that person instead;
  *   5. an RM head: "Run online check" follows the server's two gates (individual-maintain AND external-data-fetch, read
- *      from counterparty-service's effective RBAC catalogue), so the missing action is named before the click.
+ *      from counterparty-service's effective RBAC catalogue), so the missing action is named before the click;
+ *   6. Data protection → Data-subject requests (as COMPLIANCE, which holds data-protection-manage): an ACCESS and an
+ *      ERASURE registered on the screen with only the person's "Individual reference" are saved under INDIVIDUAL_REF;
+ *      the ACCESS export carries that person's register rows and the erasure assessment covers them.
  * The masking runs under a PII_MASKING_POLICY naming the NATIONALITY kind: when the active version lacks it the suite
  * proposes one (maker-checker) and restores the previous payload on exit.
  */
@@ -173,6 +178,9 @@ try {
     cardText.slice(cardText.indexOf("Stored document"), cardText.indexOf("Stored document") + 300));
   check("...and the recorded file is cleared, so the same document is not recorded twice",
     (await fileCount(cardA)) === "No files selected" && await recordBtn(cardA).isDisabled(), await fileCount(cardA));
+  const heldA = await cardA.locator('input[type="file"]').evaluate((el) => ({ files: el.files?.length ?? -1, value: el.value }));
+  check("...its picker is mounted afresh: the native input holds no file, so choosing that same document again is a change",
+    heldA.files === 0 && heldA.value === "", JSON.stringify(heldA));
 
   // a document chosen on A's card, then B's card opened: B's card starts empty
   const kindA2 = await chooseDocument(cardA, `passport_${SUF}.txt`);
@@ -234,6 +242,72 @@ try {
     } catch (e) {
       check("rm.head opens the People tab and the ID&V card", false, e?.message ?? e);
     }
+  }
+
+  console.log("== 6. Data protection: a data-subject request names the person by their individual reference ==");
+  await coPage.goto(`${BASE}/#/dataprotection`, { waitUntil: "domcontentloaded" });
+  await coPage.locator('[role="tab"]:has-text("Data-subject requests"), .tabs button:has-text("Data-subject requests")').first()
+    .click({ timeout: 25000 });
+  const dsrCard = coPage.locator(".card", { has: coPage.locator('button:has-text("Register request")') }).first();
+  await dsrCard.waitFor({ timeout: 20000 });
+  const dlg = coPage.locator(".qc-modal");
+  // a Field is a <label class="field"> whose .lbl is the label (plus " *" when required) around its control
+  const fld = (label) => dlg.locator("label.field")
+    .filter({ has: coPage.locator(".lbl", { hasText: new RegExp(`^${label}( \\*)?$`) }) }).locator("input, textarea");
+  const registerOnScreen = async (type, subject, individualRef) => {
+    await dsrCard.locator("select").first().selectOption(type);
+    await dsrCard.locator('button:has-text("Register request")').click();
+    await dlg.waitFor({ timeout: 10000 });
+    if ((await fld("Individual reference").count()) !== 1) {
+      await dlg.locator('.qc-foot button:has-text("Cancel")').click();
+      return { field: false };
+    }
+    await fld("Data principal").fill(subject);
+    await fld("Individual reference").fill(individualRef);
+    const enabled = await dlg.locator('.qc-foot button:has-text("Register")').isEnabled();
+    if (!enabled) {
+      await dlg.locator('.qc-foot button:has-text("Cancel")').click();
+      return { field: true, enabled: false };
+    }
+    await dlg.locator('.qc-foot button:has-text("Register")').click();
+    await dlg.waitFor({ state: "detached", timeout: 15000 }).catch(() => null);
+    const reqs = await gw("GET", "/counterparty/api/privacy/requests", undefined, "compliance.officer");
+    return { field: true, enabled: true, row: (Array.isArray(reqs.data) ? reqs.data : []).find((r) => r.subjectName === subject) };
+  };
+  const cpRows = (body, cat, subjectRef) => ((body?.services ?? []).find((s) => s.service === "counterparty-service")?.categories ?? [])
+    .filter((c) => c.dataCategory === cat && (!subjectRef || String(c.subjectRef ?? "").toLowerCase() === subjectRef.toLowerCase()))
+    .flatMap((c) => c.rows ?? []);
+  const registered = [];
+
+  const acc = await registerOnScreen("ACCESS", `Ravi Kumar ${SUF} (individuals_ui access)`, b.reference);
+  check("the register dialog offers an 'Individual reference' field", acc.field, "");
+  if (acc.row) registered.push(acc.row);
+  check("...an ACCESS registered on the screen with only it is saved under INDIVIDUAL_REF (no counterparty reference)",
+    acc.row?.identifiers?.INDIVIDUAL_REF === b.reference && !acc.row?.identifiers?.COUNTERPARTY_REF, JSON.stringify(acc.row ?? acc));
+  if (acc.row) {
+    const ex = await gw("GET", `/counterparty/api/privacy/requests/${acc.row.id}/export`, undefined, "compliance.officer");
+    const people = cpRows(ex.data, "INDIVIDUALS"), roles = cpRows(ex.data, "INDIVIDUAL_ROLES");
+    check("...its export carries that person's register row and roles, and no other person's",
+      ex.status === 200 && people.length === 1 && people[0].reference === b.reference && roles.length > 0
+      && roles.every((r) => r.individual_ref === b.reference) && !JSON.stringify(ex.data).includes(a.reference),
+      `${ex.status} ${JSON.stringify(people).slice(0, 200)}`);
+  }
+  const era = await registerOnScreen("ERASURE", `Ravi Kumar ${SUF} (individuals_ui erasure)`, b.reference);
+  if (era.row) registered.push(era.row);
+  check("an ERASURE registered on the screen with only the individual reference is accepted by the hub (INDIVIDUAL_REF)",
+    era.enabled === true && era.row?.requestType === "ERASURE" && era.row?.identifiers?.INDIVIDUAL_REF === b.reference
+    && !era.row?.identifiers?.COUNTERPARTY_REF, JSON.stringify(era.row ?? era));
+  if (era.row) {
+    const asm = await gw("GET", `/counterparty/api/privacy/requests/${era.row.id}/erasure-assessment`, undefined, "compliance.officer");
+    check("...and its erasure assessment covers that person's register row",
+      asm.status === 200 && cpRows(asm.data, "INDIVIDUALS", b.reference).some((r) => String(r.id ?? "") !== ""),
+      `${asm.status} ${JSON.stringify(asm.data).slice(0, 300)}`);
+  }
+  // close what the suite registered: nothing was erased, and the export was a test read
+  for (const r of registered) {
+    const done = await gw("POST", `/counterparty/api/privacy/requests/${r.id}/complete`,
+      { outcome: "REFUSED", note: "individuals_ui: a screen test; nothing was provided or erased" }, "compliance.officer");
+    if (done.status !== 200) console.log(`  WARN complete ${r.reference}: ${done.status}`);
   }
 } catch (e) {
   check("the suite ran to completion", false, e?.message ?? e);
