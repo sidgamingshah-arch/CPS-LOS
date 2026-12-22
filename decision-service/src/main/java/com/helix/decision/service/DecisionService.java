@@ -576,6 +576,8 @@ public class DecisionService {
         routedDetail.put("committeeMode", routing.committee());
         routedDetail.put("quorumRequired", saved.getQuorumRequired());
         routedDetail.put("decisionMode", saved.getDecisionMode());
+        // W3 lane a: who routed, so a person's route after a channel REFER is named on the trail (additive key).
+        if (saved.getRoutedBy() != null) routedDetail.put("routedBy", saved.getRoutedBy());
         routedDetail.put("committeeClassEnforced", committeeClassEnforced);
         routedDetail.put("routedExposure", exposure.amount());
         routedDetail.put("dealExposure", exposure.dealExposure());

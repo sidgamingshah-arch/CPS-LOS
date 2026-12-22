@@ -251,7 +251,7 @@ public class ChannelDecisionService {
     private Answer answer(Subject s, String requestId, String principal, String outcome, boolean replayed,
                           CreditDecision d, Long autoId, List<String> missing, List<String> reasons, String refusal,
                           long t0, long budget, Instant receivedAt) {
-        Map<String, Object> view = projection(s, d);
+        Map<String, Object> view = projection(s, d, true);
         view.put("requestId", requestId);
         view.put("replayed", replayed);
         ChannelDecision row = record(s, requestId, principal, outcome, replayed, d == null ? null : d.getId(), autoId,
@@ -325,7 +325,7 @@ public class ChannelDecisionService {
         String principal = requireChannelCaller(actor);
         Subject s = subject(reference, principal);
         CreditDecision d = latestDecision(reference);
-        Map<String, Object> view = projection(s, d);
+        Map<String, Object> view = projection(s, d, false);
         List<ChannelDecision> asked = tx.execute(st -> rows.findByApplicationReferenceOrderByIdAsc(reference));
         if (asked != null && !asked.isEmpty()) view.put("requestId", asked.get(asked.size() - 1).getRequestId());
         return view;
@@ -335,7 +335,7 @@ public class ChannelDecisionService {
      * The projection: a status, the application's refs, and facts from APPLICANT_VARS only. An automated outcome is
      * shown only when the applicant-notice gate would send the decision's own recorded notice.
      */
-    Map<String, Object> projection(Subject s, CreditDecision d) {
+    Map<String, Object> projection(Subject s, CreditDecision d, boolean askingNow) {
         Map<String, Object> v = new LinkedHashMap<>();
         v.put("applicationRef", s.reference());
         v.put("externalRef", s.externalRef());
@@ -348,7 +348,7 @@ public class ChannelDecisionService {
         } else if (d == null) {
             Map<String, Object> verdict = verdictOrNull(s.reference());
             List<String> missing = verdict == null ? List.of() : strings(verdict.get("missing"));
-            boolean asked = Boolean.TRUE.equals(tx.execute(st -> rows.existsByApplicationReference(s.reference())));
+            boolean asked = askingNow || Boolean.TRUE.equals(tx.execute(st -> rows.existsByApplicationReference(s.reference())));
             if (!missing.isEmpty()) {
                 status = INFORMATION_REQUIRED;
                 documentsRequired = missing;
