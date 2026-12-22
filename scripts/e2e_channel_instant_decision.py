@@ -277,20 +277,32 @@ def channel_status(ref, tok, quiet=False):
 
 
 def wf_state(ref):
-    """The deal's whole workflow, strict (review fix a-testhonesty-2): the instance's stage, status and last evidence,
-    every stage's status, completion, attribution and block, and every transition — canonical JSON, compared before and
-    after a REFER. An unreadable view is a failure, never a state that compares equal to itself."""
+    """The deal's whole workflow, strict (review fix a-testhonesty-2): the instance's stage, status, completion, SLA
+    breach and last evidence, every stage's status, completion, attribution (the evidence that closed it) and block,
+    and every transition — canonical JSON, compared before and after a REFER. An unreadable view is a failure, never a
+    state that compares equal to itself. Review fix a-r3-10: the keys are exactly the fields WorkflowInstance and
+    WorkflowStageState serialise (the view answers the entities themselves), and a key the view does not answer is a
+    failure, never a None that compares equal to itself."""
     st, wf = call("GET", f"/workflow/api/workflow/instances/{q(ref)}", actor=RM)
     if st != 200 or not isinstance(wf, dict) or not isinstance(wf.get("instance"), dict) \
             or not isinstance(wf.get("stages"), list) or not isinstance(wf.get("transitions"), list):
         must(st if st != 200 else None, wf, f"workflow view {ref} (instance, stages, transitions)")
     i = wf["instance"]
+    absent = [k for k in WF_INSTANCE_KEYS if k not in i] + sorted({k for s in wf["stages"] for k in WF_STAGE_KEYS
+                                                                   if k not in s})
+    if absent:
+        must(None, absent, f"workflow view {ref} answers every snapshotted field")
     return json.dumps({
-        "instance": {k: i.get(k) for k in ("applicationReference", "currentStageKey", "status", "lastEvidenceAct",
-                                           "lastEvidenceAt")},
-        "stages": [{k: s.get(k) for k in ("stageKey", "status", "completedAt", "completedBy", "attributedTo",
-                                          "blockedReason")} for s in wf["stages"]],
+        "instance": {k: i.get(k) for k in WF_INSTANCE_KEYS},
+        "stages": [{k: s.get(k) for k in WF_STAGE_KEYS} for s in wf["stages"]],
         "transitions": [t.get("id") for t in wf["transitions"]]}, sort_keys=True)
+
+
+# WorkflowInstance's and WorkflowStageState's own field names (workflow-service entity/), as the view serialises them.
+WF_INSTANCE_KEYS = ("applicationReference", "currentStageKey", "status", "completedAt", "slaBreached", "lastEvidenceAct",
+                    "lastEvidenceAt")
+WF_STAGE_KEYS = ("stageKey", "status", "completedAt", "completedBy", "completedByType", "completionBasis",
+                 "attributedTo", "attributedToKind", "evidenceKind", "evidenceRef", "evidencedAt", "blockedReason")
 
 
 def on_approval_queue(ref):
