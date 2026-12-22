@@ -163,7 +163,8 @@ public class AutoDecisionService {
                              String amountCurrency, List<String> facilityTypes, List<String> deviations,
                              Map<String, Object> normsSection, Map<String, Object> eligibility,
                              Map<String, Object> exposureBasis, JsonNode spreadVersions,
-                             java.util.function.Supplier<Map<String, Object>> approvalTier) {
+                             java.util.function.Supplier<Map<String, Object>> approvalTier,
+                             List<com.helix.decision.client.UpstreamClient.FacilityViewDto> facilities) {
 
         /** The week-2 shape: no dry DoA tier (an approval then REFERs {@code APPROVAL_AUTHORITY}). */
         public RouteFacts(String reference, CreditInputsDto inputs, RiskSummaryDto risk, double amount,
@@ -171,7 +172,20 @@ public class AutoDecisionService {
                           Map<String, Object> normsSection, Map<String, Object> eligibility,
                           Map<String, Object> exposureBasis, JsonNode spreadVersions) {
             this(reference, inputs, risk, amount, amountCurrency, facilityTypes, deviations, normsSection, eligibility,
-                    exposureBasis, spreadVersions, null);
+                    exposureBasis, spreadVersions, null, null);
+        }
+
+        /**
+         * The shape before review b-autodecision-2: no facilities of record handed over, so the deal's tenor fact is
+         * the application header's ({@link #dealTenorMonths}).
+         */
+        public RouteFacts(String reference, CreditInputsDto inputs, RiskSummaryDto risk, double amount,
+                          String amountCurrency, List<String> facilityTypes, List<String> deviations,
+                          Map<String, Object> normsSection, Map<String, Object> eligibility,
+                          Map<String, Object> exposureBasis, JsonNode spreadVersions,
+                          java.util.function.Supplier<Map<String, Object>> approvalTier) {
+            this(reference, inputs, risk, amount, amountCurrency, facilityTypes, deviations, normsSection, eligibility,
+                    exposureBasis, spreadVersions, approvalTier, null);
         }
     }
 
@@ -642,7 +656,13 @@ public class AutoDecisionService {
         evidence.put("pricingOfRecord", f.risk().pricing() != null);
         facts.put("spreadConfirmed", spread);
         facts.put("deal.amount", f.amount());
-        facts.put("deal.tenorMonths", in.tenorMonths());
+        Integer tenor = dealTenorMonths(in.tenorMonths(), f.facilities());
+        if (tenor != null) {
+            facts.put("deal.tenorMonths", tenor);
+        } else {
+            notes.add("deal tenor: a proposed facility or sublimit of record states no positive tenor —"
+                    + " deal.tenorMonths is not stated");
+        }
         facts.put("deal.segment", in.segment());
         facts.put("deal.sector", in.sector());
         facts.put("deal.facilityType", in.facilityType());
@@ -957,6 +977,32 @@ public class AutoDecisionService {
     // ================================================================ BDB week 3: approvals
 
     /** Every evidence item any scheme of the payload lists. */
+    /**
+     * Review b-autodecision-2: the deal's tenor fact ({@code deal.tenorMonths}, which a scheme's
+     * {@code approveCaps.maxTenorMonths} and any tenor rule read) is its LONGEST tenor of record — every proposed
+     * facility's own tenor, and every sublimit's override of it (a sublimit stating none runs on its parent's) — never
+     * the application header alone, which only the primary facility mirrors: a 120-month second facility must not pass
+     * a 60-month cap on a 36-month header. A facility or sublimit whose tenor is not positive leaves the fact unstated
+     * (null: a cap or rule on it is NOT_EVALUATED, so the case REFERs, never read as 0). With no facility listed, or
+     * none handed over (the older {@link RouteFacts} shapes), it is the header's tenor, as before.
+     */
+    static Integer dealTenorMonths(int headerTenor,
+                                   List<com.helix.decision.client.UpstreamClient.FacilityViewDto> facilities) {
+        if (facilities == null || facilities.isEmpty()) return headerTenor;
+        int max = 0;
+        for (com.helix.decision.client.UpstreamClient.FacilityViewDto fv : facilities) {
+            if (fv == null || fv.tenorMonths() <= 0) return null;
+            max = Math.max(max, fv.tenorMonths());
+            if (fv.sublimits() == null) continue;
+            for (com.helix.decision.client.UpstreamClient.SublimitViewDto sl : fv.sublimits()) {
+                if (sl == null || sl.tenorMonths() == null) continue;
+                if (sl.tenorMonths() <= 0) return null;
+                max = Math.max(max, sl.tenorMonths());
+            }
+        }
+        return max;
+    }
+
     static Set<String> listedEvidence(Map<String, Object> payload) {
         Set<String> out = new java.util.HashSet<>();
         if (payload != null && payload.get("schemes") instanceof List<?> schemes) {
