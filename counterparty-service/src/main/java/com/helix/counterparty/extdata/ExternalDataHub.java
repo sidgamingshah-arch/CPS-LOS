@@ -569,9 +569,12 @@ public class ExternalDataHub {
         // A screening answer is a point-in-time result: a provider that keeps one case reference across screenings must
         // not have a NEW answer (a new match) read as a replay of the old one, so its key also carries the answer's
         // content hash. Every other domain keeps the D3 key exactly (a re-delivery under one reference restates nothing).
+        // The hash is over the parsed RESULT (the screened name and its matches, canonical JSON), not the raw bytes: a
+        // re-asked identical result (whose envelope echoes a new request id) is still the same answer.
         String keyRef = providerRef;
-        if (domain.isScreening() && providerRef != null && !providerRef.isBlank() && a.row.getResponseSha256() != null) {
-            keyRef = providerRef.trim() + "#" + a.row.getResponseSha256().substring(0, Math.min(16, a.row.getResponseSha256().length()));
+        if (domain.isScreening() && providerRef != null && !providerRef.isBlank()) {
+            String h = resultHash(landing.data());
+            keyRef = providerRef.trim() + "#" + h.substring(0, 16);
         }
         String key = ExternalData.idempotencyKey(domain.code(), p.code(), keyRef, a.row.getResponseSha256());
         a.row.setIdempotencyKey(key);
@@ -1109,6 +1112,16 @@ public class ExternalDataHub {
             return h == null ? null : LlmEgressPolicy.normalise(h);
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /** sha256 of a parsed result as canonical JSON (keys sorted), for a content-keyed screening answer. */
+    private String resultHash(Map<String, Object> data) {
+        try {
+            ObjectMapper canon = json.copy().configure(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
+            return sha256(canon.writeValueAsBytes(data == null ? Map.of() : data));
+        } catch (Exception e) {
+            throw new IllegalStateException("could not hash the screening result", e);
         }
     }
 
