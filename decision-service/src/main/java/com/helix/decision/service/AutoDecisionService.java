@@ -107,6 +107,8 @@ public class AutoDecisionService {
     static final String APPROVAL_AUTHORITY = "APPROVAL_AUTHORITY:";
     static final String APPROVAL_ELIGIBILITY = "APPROVAL_ELIGIBILITY:";
     static final String STANDING_DECISION = "STANDING_DECISION:";
+    /** Review b-governance-1: the latest decision is a person's round still PENDING_APPROVAL (approvals and declines). */
+    static final String IN_PEOPLES_HANDS = "IN_PEOPLES_HANDS:";
     static final String MODE_NOT_ENABLED = "MODE_NOT_ENABLED:";
 
     /**
@@ -163,7 +165,8 @@ public class AutoDecisionService {
                              String amountCurrency, List<String> facilityTypes, List<String> deviations,
                              Map<String, Object> normsSection, Map<String, Object> eligibility,
                              Map<String, Object> exposureBasis, JsonNode spreadVersions,
-                             java.util.function.Supplier<Map<String, Object>> approvalTier) {
+                             java.util.function.Supplier<Map<String, Object>> approvalTier,
+                             List<com.helix.decision.client.UpstreamClient.FacilityViewDto> facilities) {
 
         /** The week-2 shape: no dry DoA tier (an approval then REFERs {@code APPROVAL_AUTHORITY}). */
         public RouteFacts(String reference, CreditInputsDto inputs, RiskSummaryDto risk, double amount,
@@ -171,7 +174,20 @@ public class AutoDecisionService {
                           Map<String, Object> normsSection, Map<String, Object> eligibility,
                           Map<String, Object> exposureBasis, JsonNode spreadVersions) {
             this(reference, inputs, risk, amount, amountCurrency, facilityTypes, deviations, normsSection, eligibility,
-                    exposureBasis, spreadVersions, null);
+                    exposureBasis, spreadVersions, null, null);
+        }
+
+        /**
+         * The shape before review b-autodecision-2: no facilities of record handed over, so the deal's tenor fact is
+         * the application header's ({@link #dealTenorMonths}).
+         */
+        public RouteFacts(String reference, CreditInputsDto inputs, RiskSummaryDto risk, double amount,
+                          String amountCurrency, List<String> facilityTypes, List<String> deviations,
+                          Map<String, Object> normsSection, Map<String, Object> eligibility,
+                          Map<String, Object> exposureBasis, JsonNode spreadVersions,
+                          java.util.function.Supplier<Map<String, Object>> approvalTier) {
+            this(reference, inputs, risk, amount, amountCurrency, facilityTypes, deviations, normsSection, eligibility,
+                    exposureBasis, spreadVersions, approvalTier, null);
         }
     }
 
@@ -230,6 +246,24 @@ public class AutoDecisionService {
             // somehow became active: decide nothing.
             refer(f.reference(), pack, mode, r, pins, List.of(MODE_NOT_ENABLED + " " + mode));
             return Step.REFER;
+        }
+        boolean deciding = r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_DECLINE
+                || (approveMode && r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_APPROVE);
+        if (deciding) {
+            // Review b-governance-1: a re-route of a deal whose latest decision is a person's round still pending (the
+            // DoA placed it with a named authority) goes to people again — the lane never decides a case people hold,
+            // which would leave that round orphaned and its decider refused "already decided".
+            CreditDecision pending = pendingHumanRound(f.reference());
+            if (pending != null) {
+                Map<String, Object> gates = new LinkedHashMap<>();
+                gates.put("pendingDecisionId", pending.getId());
+                pins.put("approvalGates", gates);
+                refer(f.reference(), pack, mode, referredByRegister(r, IN_PEOPLES_HANDS + " decision #"
+                        + pending.getId() + " is PENDING_APPROVAL with " + pending.getRequiredAuthority()
+                        + " (routed by " + pending.getRoutedBy() + ") — the automated lane does not decide a case people"
+                        + " hold; a person decides"), pins, List.of());
+                return Step.REFER;
+            }
         }
         if (approveMode && r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_APPROVE) {
             // Idempotent per facts + pack: a repeat of the route that made THIS automated approval (a retry, a double
@@ -364,7 +398,7 @@ public class AutoDecisionService {
         List<String> recordedReasons = a.getReferReasons() == null ? List.of() : a.getReferReasons();
         List<String> laneChecks = recordedReasons.stream().filter(x -> x.startsWith(APPROVAL_AUTHORITY)
                 || x.startsWith(APPROVAL_ELIGIBILITY) || x.startsWith(STANDING_DECISION)
-                || x.startsWith(MODE_NOT_ENABLED)).toList();
+                || x.startsWith(IN_PEOPLES_HANDS) || x.startsWith(MODE_NOT_ENABLED)).toList();
         boolean suspendedAtTheTime = recordedReasons.stream().anyMatch(x -> x.startsWith(SUSPENDED));
         boolean reasonCodeInactiveAtTheTime = recordedReasons.stream()
                 .anyMatch(x -> x.startsWith(REASON_CODE_INACTIVE) || x.startsWith(REASON_CODES_UNREADABLE));
@@ -580,6 +614,7 @@ public class AutoDecisionService {
         else if (r.referReasons().stream().anyMatch(x -> x.startsWith(REASON_CODE_INACTIVE))) register = "REASON_CODE_INACTIVE";
         else if (r.referReasons().stream().anyMatch(x -> x.startsWith(REASON_CODES_UNREADABLE))) register = "REASON_CODES_UNREADABLE";
         else if (r.referReasons().stream().anyMatch(x -> x.startsWith(STANDING_DECISION))) register = "STANDING_DECISION";
+        else if (r.referReasons().stream().anyMatch(x -> x.startsWith(IN_PEOPLES_HANDS))) register = "IN_PEOPLES_HANDS";
         else if (r.referReasons().stream().anyMatch(x -> x.startsWith(APPROVAL_ELIGIBILITY))) register = "APPROVAL_ELIGIBILITY";
         else if (r.referReasons().stream().anyMatch(x -> x.startsWith(APPROVAL_AUTHORITY))) register = "APPROVAL_AUTHORITY";
         String raw = r.fingerprint() + "|" + mode + "|" + outcome + "|" + register;
@@ -642,7 +677,13 @@ public class AutoDecisionService {
         evidence.put("pricingOfRecord", f.risk().pricing() != null);
         facts.put("spreadConfirmed", spread);
         facts.put("deal.amount", f.amount());
-        facts.put("deal.tenorMonths", in.tenorMonths());
+        Integer tenor = dealTenorMonths(in.tenorMonths(), f.facilities());
+        if (tenor != null) {
+            facts.put("deal.tenorMonths", tenor);
+        } else {
+            notes.add("deal tenor: a proposed facility or sublimit of record states no positive tenor —"
+                    + " deal.tenorMonths is not stated");
+        }
         facts.put("deal.segment", in.segment());
         facts.put("deal.sector", in.sector());
         facts.put("deal.facilityType", in.facilityType());
@@ -957,6 +998,32 @@ public class AutoDecisionService {
     // ================================================================ BDB week 3: approvals
 
     /** Every evidence item any scheme of the payload lists. */
+    /**
+     * Review b-autodecision-2: the deal's tenor fact ({@code deal.tenorMonths}, which a scheme's
+     * {@code approveCaps.maxTenorMonths} and any tenor rule read) is its LONGEST tenor of record — every proposed
+     * facility's own tenor, and every sublimit's override of it (a sublimit stating none runs on its parent's) — never
+     * the application header alone, which only the primary facility mirrors: a 120-month second facility must not pass
+     * a 60-month cap on a 36-month header. A facility or sublimit whose tenor is not positive leaves the fact unstated
+     * (null: a cap or rule on it is NOT_EVALUATED, so the case REFERs, never read as 0). With no facility listed, or
+     * none handed over (the older {@link RouteFacts} shapes), it is the header's tenor, as before.
+     */
+    static Integer dealTenorMonths(int headerTenor,
+                                   List<com.helix.decision.client.UpstreamClient.FacilityViewDto> facilities) {
+        if (facilities == null || facilities.isEmpty()) return headerTenor;
+        int max = 0;
+        for (com.helix.decision.client.UpstreamClient.FacilityViewDto fv : facilities) {
+            if (fv == null || fv.tenorMonths() <= 0) return null;
+            max = Math.max(max, fv.tenorMonths());
+            if (fv.sublimits() == null) continue;
+            for (com.helix.decision.client.UpstreamClient.SublimitViewDto sl : fv.sublimits()) {
+                if (sl == null || sl.tenorMonths() == null) continue;
+                if (sl.tenorMonths() <= 0) return null;
+                max = Math.max(max, sl.tenorMonths());
+            }
+        }
+        return max;
+    }
+
     static Set<String> listedEvidence(Map<String, Object> payload) {
         Set<String> out = new java.util.HashSet<>();
         if (payload != null && payload.get("schemes") instanceof List<?> schemes) {
@@ -1066,7 +1133,10 @@ public class AutoDecisionService {
 
     /**
      * The automated approval this same pack version already made on these same facts (its evaluation row's key), when
-     * it is still the binding decision of record; null otherwise.
+     * it is still the binding decision of record and no row was written after it; null otherwise. Review b-r2-2: once
+     * people have routed the case again after it (a round, or a send-back, which leave it the decision of record under
+     * their review), a route is no longer a retry of the one that made it: it goes to people (STANDING_DECISION), so
+     * the case people hold is decided by a person.
      */
     private CreditDecision sameApproval(String reference, Map<String, Object> pack, String key) {
         String code = String.valueOf(pack.get("code"));
@@ -1075,24 +1145,44 @@ public class AutoDecisionService {
             AutoDecision prior = autoDecisions.findFirstByApplicationReferenceAndPackCodeAndPackVersionAndFingerprint(
                     reference, code, version, key).orElse(null);
             if (prior == null || prior.getDecisionId() == null) return null;
+            if (!decisions.findByApplicationReferenceAndIdGreaterThanOrderByIdAsc(reference, prior.getDecisionId())
+                    .isEmpty()) return null;
             CreditDecision standing = standingApproval(reference);
             return standing != null && standing.getId().equals(prior.getDecisionId()) ? standing : null;
         });
     }
 
     /**
-     * The binding approval of record: the latest DECIDED decision of the application, when it is APPROVE /
-     * CONDITIONAL_APPROVE and no later row supersedes it. Null otherwise.
+     * Review b-governance-1: the application's latest decision when it is a person's round still PENDING_APPROVAL (a
+     * human route — single signatory or a committee with no vote cast, which routing lets a re-route replace); null
+     * otherwise. An automated row is never pending.
+     */
+    private CreditDecision pendingHumanRound(String reference) {
+        return tx.execute(st -> decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+                .filter(d -> "PENDING_APPROVAL".equals(d.getStatus()) && !MODE_AUTOMATED.equals(d.getDecisionMode()))
+                .orElse(null));
+    }
+
+    /**
+     * The binding approval of record, read the way origination derives the status of record ({@code StatusOfRecord}):
+     * newest first, a PENDING_APPROVAL row is never binding, an AUTOMATED decision a later row supersedes (an override's
+     * or an appeal's route) is lifted, and a DECIDED REFER (a send-back) cannot lift what lies beneath it — so each is
+     * skipped. The first row left is the binding decision: returned when it is APPROVE / CONDITIONAL_APPROVE, else
+     * (a DECLINE) null. Null too when nothing binding exists. Review b-autodecision-1: it used to stop at the newest
+     * DECIDED row, so a person's send-back above an approval hid it and the lane could decide over it.
      */
     private CreditDecision standingApproval(String reference) {
         return tx.execute(st -> {
             for (CreditDecision d : decisions.findByApplicationReferenceOrderByCreatedAtDesc(reference)) {
                 if (!"DECIDED".equals(d.getStatus())) continue;
+                if (MODE_AUTOMATED.equals(d.getDecisionMode())
+                        && decisions.findFirstByApplicationReferenceAndSupersedesDecisionIdOrderByIdAsc(
+                        reference, d.getId()).isPresent()) {
+                    continue;   // a superseded automated decision is not binding
+                }
+                if ("REFER".equals(d.getOutcome())) continue;   // a send-back lifts nothing beneath it
                 boolean approval = "APPROVE".equals(d.getOutcome()) || "CONDITIONAL_APPROVE".equals(d.getOutcome());
-                if (!approval) return null;
-                boolean superseded = decisions.findFirstByApplicationReferenceAndSupersedesDecisionIdOrderByIdAsc(
-                        reference, d.getId()).isPresent();
-                return superseded ? null : d;
+                return approval ? d : null;
             }
             return null;
         });

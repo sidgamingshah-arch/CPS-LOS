@@ -57,7 +57,10 @@ import java.util.function.Supplier;
  *       its routing basis, and the facility types of the facility lines the route counted (as routing's own deal facts
  *       read them: every type, so a mixed deal falls outside a scope naming only one);</li>
  *   <li>from origination's credit inputs (the application's own fields, set at creation): scheme, sector, facility
- *       type, tenor, jurisdiction, and the confirmed spread's ratios (financials are locked once a deal is routed);</li>
+ *       type, jurisdiction, and the confirmed spread's ratios (financials are locked once a deal is routed); the tenor
+ *       is the live lane's own — the longest facility / sublimit tenor of record in origination's deal envelope
+ *       ({@code AutoDecisionService.dealTenorMonths}; the structure is locked once a deal is routed), not stated when
+ *       the envelope cannot be read;</li>
  *   <li>from risk-service: the PD, only while the rating of record is shown to be the one the decision was routed on
  *       (same grade, same lane, and computed no later than the routing — or, in the bank's rating-system lane, the same
  *       external rating and authorisation).</li>
@@ -78,13 +81,14 @@ import java.util.function.Supplier;
  * record a preview with an entry that does: origination-service always does (its scheme tag decides scope),
  * risk-service only when a rule of the candidate tests {@code rating.pd} (the one fact it states here), and
  * portfolio-service never (it states only the later performance, which no rule reads). Per-case reads use this
- * service's own bounded clients (3 s connect / 8 s read, at most three per case: about 33 s), so a run lasts at most
- * the budget plus one case's reads (about 78 s with the default budget).</p>
+ * service's own bounded clients (3 s connect / 8 s read, at most four per case — risk, origination's credit inputs,
+ * origination's deal envelope for the tenor of record, portfolio: about 44 s), so a run lasts at most the budget plus
+ * one case's reads (about 89 s with the default budget).</p>
  *
  * <p><b>Three timeouts move together.</b> config-service's reader ({@code config.decision-preview}, 100 s) must wait
  * longer than the budget plus one case's reads, and the gateway's bound on config-service's route (the global
  * {@code HELIX_GATEWAY_RESPONSE_TIMEOUT}, 120 s: {@code POST /config/api/rulepacks/{id}/preview-ack} is on the plain
- * {@code /config/**} route) must be longer than that reader's wait. A budget above about 67 s therefore needs
+ * {@code /config/**} route) must be longer than that reader's wait. A budget above about 56 s therefore needs
  * {@code helix.http.clients.config.decision-preview.read-timeout} raised, and a reader above 120 s needs the gateway's
  * bound raised (or the ack put on a long config route). This service warns at boot when its budget outgrows the
  * reader's shipped wait. The UI's own read is on the gateway's {@code decision-service-long} route (900 s).</p>
@@ -102,8 +106,9 @@ public class AutoDecisionPreviewService {
     static final long DEFAULT_TIME_BUDGET_SECONDS = 45;
     /** config-service's shipped wait for this preview ({@code config.decision-preview} read timeout). */
     static final long CONFIG_READER_WAIT_SECONDS = 100;
-    /** One case's worst bounded reads after the budget check: risk, origination, portfolio, each 3 s + 8 s. */
-    static final long ONE_CASE_READS_SECONDS = 33;
+    /** One case's worst bounded reads after the budget check: risk, origination's credit inputs, origination's deal
+     *  envelope (the tenor of record), portfolio, each 3 s + 8 s. */
+    static final long ONE_CASE_READS_SECONDS = 44;
     static final List<String> PEOPLE = List.of("APPROVE", "CONDITIONAL_APPROVE", "DECLINE");
     static final List<String> WOULD_BE = List.of("AUTO_DECLINE", "AUTO_APPROVE", "REFER");
 
@@ -236,6 +241,8 @@ public class AutoDecisionPreviewService {
         List<Map<String, Object>> approvalsOfDeclines = new ArrayList<>();
         Map<String, Integer> basisCounts = new TreeMap<>();
         int reached = 0;
+        boolean approveMode = "APPROVE_AND_DECLINE".equals(mode);
+        int approvalsNotAssessable = 0;
         for (DecisionMemoryEntry e : cases) {
             if (run.spent()) break;   // the time budget: the rest are NOT evaluated, and the response says so
             reached++;
@@ -270,6 +277,15 @@ public class AutoDecisionPreviewService {
             row.put("referReasons", r.referReasons().size() > 3 ? r.referReasons().subList(0, 3) : r.referReasons());
             row.put("inputsBasis", in.basis());
             if (!in.notStated().isEmpty()) row.put("notStated", in.notStated());
+            // Review b-autodecision-3 (APPROVE_AND_DECLINE only, so every other mode's preview is unchanged): the
+            // evidence items the matched approving scheme requires that this case's inputs do not state at all.
+            List<String> evidenceAbsent = approveMode ? absentEvidence(payload, r.schemeCode(), in.evidence()) : List.of();
+            if (!evidenceAbsent.isEmpty()) {
+                row.put("evidenceNotStated", evidenceAbsent);
+                if (evidenceAbsent.stream().anyMatch(AutoDecisionPolicyValidator.APPROVAL_EVIDENCE::contains)) {
+                    approvalsNotAssessable++;
+                }
+            }
             row.put("agrees", agrees(wouldBe, people));
             rowsOut.add(row);
             boolean approved = !"DECLINE".equals(people);
@@ -319,7 +335,10 @@ public class AutoDecisionPreviewService {
             case "APPROVE_AND_DECLINE" -> "In APPROVE_AND_DECLINE the policy acts on AUTO_DECLINE and AUTO_APPROVE; an"
                     + " approval is made only within the scheme's approval caps and DoA ceiling, with every evidence item"
                     + " (on the decision-of-record basis pricing is not stated, so only cases with the lane's stored"
-                    + " SHADOW inputs can be approved here)";
+                    + " SHADOW inputs can be approved here). The lane gathers pricingAccepted and noDeviations only for a"
+                    + " scheme that lists them, so a stored case can be approved here only when the earlier SHADOW /"
+                    + " DECLINE_ONLY version it was evaluated under listed both in requiredEvidence; the cases that"
+                    + " cannot are counted in approvalsNotAssessable, each naming its evidenceNotStated";
             case "SHADOW" -> "In SHADOW the policy decides nothing; the would-be outcome is recorded beside the human route";
             default -> "In OFF the policy is not evaluated";
         });
@@ -357,6 +376,13 @@ public class AutoDecisionPreviewService {
         out.put("wouldBeDeclinesOfApprovedDeals", declinesOfApprovals);
         out.put("wouldBeApprovalsOfApprovedDeals", approvalsOfApprovals);
         out.put("wouldBeApprovalsOfDeclinedDeals", approvalsOfDeclines);
+        if (approveMode) {
+            out.put("approvalsNotAssessable", approvalsNotAssessable);
+            out.put("approvalsNotAssessableBasis", approvalsNotAssessable + " of the " + rowsOut.size() + " case(s)"
+                    + " considered state no " + String.join(" / ", AutoDecisionPolicyValidator.APPROVAL_EVIDENCE)
+                    + " evidence for their approving scheme, so the candidate cannot approve them here whatever their"
+                    + " facts (they REFER as MISSING_EVIDENCE)");
+        }
         out.put("cases", rowsOut);
         out.put("provenance", "DETERMINISTIC · POLICY");
         out.put("modelCall", false);
@@ -368,6 +394,29 @@ public class AutoDecisionPreviewService {
     }
 
     // ---------------------------------------------------------------- internals
+
+    /**
+     * Review b-autodecision-3: the {@code requiredEvidence} items of the candidate's scheme {@code schemeCode} that are
+     * ABSENT from a case's evidence (not stated at all — a stated false is a real answer, not counted), when that scheme
+     * approves (states {@code approveWhen}); empty otherwise.
+     */
+    @SuppressWarnings("unchecked")
+    static List<String> absentEvidence(Map<String, Object> payload, String schemeCode, Map<String, Boolean> evidence) {
+        if (schemeCode == null || !(payload.get("schemes") instanceof List<?> schemes)) return List.of();
+        for (Object o : schemes) {
+            if (!(o instanceof Map<?, ?> m) || !schemeCode.equals(String.valueOf(m.get("code")))) continue;
+            Map<String, Object> scheme = (Map<String, Object>) m;
+            if (!(scheme.get("approveWhen") instanceof List<?> aw) || aw.isEmpty()) return List.of();
+            if (!(scheme.get("requiredEvidence") instanceof List<?> req)) return List.of();
+            List<String> out = new ArrayList<>();
+            for (Object k : req) {
+                String key = String.valueOf(k);
+                if (evidence == null || !evidence.containsKey(key)) out.add(key);
+            }
+            return out;
+        }
+        return List.of();
+    }
 
     private record Inputs(String basis, DealSelector.Facts deal, Map<String, Boolean> evidence, Map<String, Object> facts,
                           List<String> notStated) {
@@ -644,7 +693,21 @@ public class AutoDecisionPreviewService {
             scheme = in.scheme();
             sector = in.sector();
             jurisdiction = in.jurisdiction();
-            facts.put("deal.tenorMonths", in.tenorMonths());
+            // Review b-r2-3: the tenor fact the live lane reads — the deal's longest facility / sublimit tenor of
+            // record, by the lane's own rule (AutoDecisionService.dealTenorMonths) over the same origination read
+            // (the deal envelope routing made; the structure is locked once routed), never the header alone.
+            Read<UpstreamClient.DealEnvelopeDto> env = read(run, ORIGINATION, ref,
+                    () -> origination.get().uri("/api/applications/{ref}/envelope", ref).retrieve()
+                            .body(UpstreamClient.DealEnvelopeDto.class));
+            Integer tenor = env.body() == null ? null
+                    : AutoDecisionService.dealTenorMonths(in.tenorMonths(), env.body().facilities());
+            if (tenor != null) {
+                facts.put("deal.tenorMonths", tenor);
+            } else {
+                notStated.add("deal.tenorMonths (" + (env.body() == null
+                        ? "the deal's facilities of record could not be read: " + env.reason()
+                        : "a proposed facility or sublimit of record states no positive tenor") + ")");
+            }
             if (sector != null) facts.put("deal.sector", sector);
             if (in.facilityType() != null) facts.put("deal.facilityType", in.facilityType());
             if (Boolean.TRUE.equals(in.spreadConfirmed()) && in.ratios() != null) {

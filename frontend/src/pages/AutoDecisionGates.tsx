@@ -19,7 +19,7 @@ import {
 /** An automated APPROVAL is overridden only to a decline or a conditional approval (a plain APPROVE is refused, 400). */
 const APPROVAL_OVERRIDE_OUTCOMES = [
   { code: "DECLINE", label: "Decline (a person's decline replaces the automated approval)" },
-  { code: "CONDITIONAL_APPROVE", label: "Approve with conditions (a person's conditions replace the policy's)" },
+  { code: "CONDITIONAL_APPROVE", label: "Approve with conditions (a person's conditions are added; the policy's standard conditions stay in force)" },
 ];
 
 const isApproval = (o: string | null | undefined) => o === "APPROVE" || o === "CONDITIONAL_APPROVE";
