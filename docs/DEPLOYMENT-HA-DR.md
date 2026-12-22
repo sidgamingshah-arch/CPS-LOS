@@ -113,6 +113,7 @@ answer **409**, never 500 (`GlobalExceptionHandler`, matched on SQLSTATE only, s
 | a delivery is applied once per (source, idempotency key); a replay answers as a duplicate | `IngestionGuard` (every connector) | `KeyedLock` in `priorIngestion` + the existing `uq_ingest_source_key` | 20 parallel ingests: 1 row, 1 set of hits, 19 replays |
 | one PENDING ownership transfer per counterparty; `rmId` moves only on an ACCEPTED one | `RelationshipService` | `KeyedLock` on request / decide / book reassign / batch decide + partial unique `uq_ownership_one_pending` (both lines); a superseded transfer is flushed before its replacement is inserted | 20 parallel claims: 1 PENDING, 19 × 409 naming it; direct duplicate insert refused [6] |
 | one export batch per feed and as-of day | `ExportService` (8 feeds) | `KeyedLock` on the key + `uq_export_idem` (declared, now physical) | 20 ERM + 10 RATING exports: one batch each |
+| a scheduled report is sent once per schedule and period (Theme M) | portfolio `ReportScheduleSweep` | `KeyedLock` `report-schedule` on `<schedule>|<period>` before the in-transaction re-check + `uq_report_schedule_period` (portfolio V1.170, both lines); the notice is idempotent on `report-schedule:<schedule>:<period>` | `e2e_reporting_exports` (run-now twice: one run row, one notice) |
 | a notification once per (event, subject, dedupe) | `NotificationService` | `KeyedLock` + `uq_notify_idem` (declared, now physical) | 10 parallel enqueues: 1 row; direct duplicate refused [6] |
 | a CRM write-back once per case and day; a syndication feed once per deal and day | `CrmWriteBackService`, `SyndicationService` | `KeyedLock` + `uq_crm_idem` / `uq_syndfeed_idem` | — |
 | an outbox row is claimed and marked once | decision / origination `LifecycleOutbox` | per-row and per-act `KeyedLock`; the sweep under `ClusterLock` | sweep waits for an outside holder |
@@ -260,6 +261,7 @@ Run the drill quarterly; record the time from crash to the first successful writ
 | notification sweep (scheduled dispatch, reminders, scheduled query release) | every service | 60 s (`helix.notify.sweep-interval-ms`) | SAFE: `ClusterLock.runIfFree` `<service>.notification-sweep` — one instance per tick, the other skips it |
 | SLA sweep | workflow | cron `0 */5 * * * *` | SAFE: `runIfFree` `workflow.sla-sweep` |
 | auto-movement sweep | workflow | cron `0 */5 * * * *` | SAFE: `runIfFree` `workflow.auto-movement-sweep` |
+| report schedule sweep (Theme M) | portfolio | cron `0 41 * * * *` (`helix.reports.schedule-sweep.cron`; `helix.reports.schedule-sweep.enabled`) | SAFE: `ScheduledSweepRunner` (`ClusterLock.runIfFree` `portfolio.report-schedule-sweep`) and, per send, the `report-schedule` KeyedLock + unique index above |
 | RATING_PD_MAP coverage scan | risk | once at startup | SAFE: read-only; each instance reports its own scan |
 | PD calibration / DoA matrix health | config | once at startup | SAFE: read-only warnings |
 | seeders and backfills | config, counterparty | at startup | SAFE: `StartupSerialiser` (`<service>.startup`) |

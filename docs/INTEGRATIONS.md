@@ -367,6 +367,46 @@ live, and only as a dual-signed RATING_PD_MAP. risk-service stays the only engin
 - **Trail.** RULEPACK_DRAFTED / RULEPACK_PREVIEW_ACKNOWLEDGED / RULEPACK_SIGNOFF are HUMAN,
   RULEPACK_ACTIVATED is SYSTEM. Nothing on this path is AI.
 
+### Outbound read: Power BI (and any BI tool) → governed report datasets (`portfolio-service`, Theme M)
+
+A BI tool reads the same governed datasets the Ad-hoc Reports screen runs over, as JSON, through one read-only
+principal. There is **no write path**: nothing a BI tool sends can change a record.
+
+- **Principal.** `powerbi.reader`, seeded as an `ACTOR_ROLE` record (config `ReportingSeeder`, maker-checker like any
+  other) with role `REPORT_READER_SERVICE` and **declared `principalKind: SERVICE`** — it is never a person, so every
+  person-only gate (decide, sign-off, approve, run-now) refuses it 403 `forbiddenAutonomy`. The platform's own
+  internal reader is `system.report-reader` (same role, same kind); portfolio-service uses it to read the owners'
+  source APIs. Neither has a login: no password is seeded for them.
+- **Read.** `GET /portfolio/api/reports/datasets` lists every dataset with its fields (type, role, the money
+  field's currency field), whether it is scoped and the owner read(s) it quotes. `GET
+  /portfolio/api/reports/datasets/{key}/rows` returns `{dataset, label, scope, sources, fields, rowCount, rows,
+  warnings, provenance: DETERMINISTIC}` — one JSON object per row, capped at `helix.reports.max-rows`. A missing
+  X-Actor is 400; a reader holding neither `report-dataset-bankwide` nor `report-dataset-own-book` is 403 (an RM
+  gets only their own book — counterparties whose `rmId` they are, read live — and the response says
+  `scope: OWN_BOOK`). Every read is audited `REPORT_DATASET_READ` with the actor and scope.
+- **Datasets (Theme M + H.8).** `PIPELINE`, `TASKS_SLA`, `USERS_SLA`, `COLLATERAL_VALIDITY`, `MER`, `DECISIONS`,
+  `COMPLIANCE_RULE_EVENTS`, `AUTO_DECISIONS`, plus the earlier `EXPOSURE_BOOK` and siblings. Each reads its OWNER's
+  API (origination, workflow, decision, counterparty, the services' audit trails) — never another service's tables —
+  and an owner that cannot be read is a 502 naming it, never zero rows. `AUTO_DECISIONS` states overrides and appeals
+  as `NOT_STATED` (no source records them yet), never 0.
+- **Money.** A money field names its currency field. A report that sums money across two currencies returns null
+  ("Not stated") with `currencies: {field: MIXED}` and a warning; put the currency in the dimensions to get one total
+  per currency (`PER_ROW`). The BI tool must not add two currencies either.
+- **Read-only guard.** `ReadOnlyPrincipalGuard` (helix-common, every service) refuses any non-GET / HEAD / OPTIONS
+  request whose X-Actor is a name on `helix.reports.read-only-principals` (default `powerbi.reader,
+  system.report-reader`) or holds `REPORT_READER_SERVICE`: 403 `READ_ONLY_PRINCIPAL`, before the controller runs.
+- **Authentication.** Under the gateway's PERMISSIVE posture the X-Actor header is enough (demo / e2e only). Under
+  ENFORCED every request needs a bearer and the gateway overwrites X-Actor with the token's subject; a service
+  principal therefore needs a token issued for `powerbi.reader` (a client-credentials grant from the bank's identity
+  provider, or a minted service token). Issuing that token is not part of this change — see the open question in
+  `docs/handoff/w2-lane-c.md`.
+- **Scheduled sends.** A `REPORT_SCHEDULE` master record (maker-checker; `ReportScheduleValidator`: an ACTIVE
+  `REPORT_DEFINITION`, cadence DAILY / WEEKLY / MONTHLY, 1–20 recipient ROLES, plain-text title) is run by
+  portfolio's `report-schedule-sweep` once per period. It records one `report_schedule_runs` row and ONE lifecycle
+  notice (`REPORT_SCHEDULED_SEND`, worded by the `EMAIL_TEMPLATE` of that name) to the roles — the notice names the
+  report and the period and carries **no rows and no figures**; the reader opens the report in Helix, under their
+  own scope. `GET /portfolio/api/reports/schedule-runs[?schedule=]` lists the runs.
+
 ## Contract-only sources (schemas defined, adapters not yet wired)
 
 `MARKET_DATA` has a canonical schema and the `Connector` contract in `helix-common`, ready to wire (it would feed
