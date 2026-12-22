@@ -178,7 +178,12 @@ export default function Deals() {
             onRowClick={(a) => openDeal(a.reference)}
             loading={loading && deals.length === 0}
             error={error}
-            empty={cpFilter ? (
+            empty={channelFilter ? (
+              // Theme I: a channel filter that matches nothing says so — never the whole pipeline's empty copy.
+              <EmptyState glyph="✦" title={`No deals received via ${channelFilter === "NOT_STATED" ? term("no stated channel") : channelLabel(channelFilter)}`}
+                sub="No deal on the pipeline matches this channel filter."
+                action={<Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>} />
+            ) : cpFilter ? (
               <EmptyState glyph="✦" title="No deals for this counterparty yet"
                 sub={canCreate ? "Start one with + New deal for this counterparty." : "A deal for this counterparty appears here once its relationship team starts one."}
                 action={canCreate ? <Button size="sm" onClick={() => openNew(cpFilter)}>+ New deal</Button> : undefined} />
