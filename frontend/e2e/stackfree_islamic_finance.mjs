@@ -79,6 +79,16 @@ try {
     R.check("...the opinions table lists the vote with its rationale and condition",
       /sharia\.amina reasoned/.test(asScholar) && /Title passes to the bank/.test(asScholar), asScholar.slice(-1500));
 
+    const rmView = view({ ...inReview, rmOfRecord: "sharia.rm" }, "sharia.rm", ["RM", "SHARIA_BOARD"]);
+    all.push(rmView);
+    R.check("...the RM of record is blocked before the click (SoD · RM ≠ SHARIA VOTER), even holding SHARIA_BOARD",
+      /RM ≠ SHARIA VOTER/.test(rmView), rmView);
+    const unc = view({ ...inReview, uncountedEngineVotes: [{ voter: "sharia.only", outcome: "APPROVE", castAt: null }] },
+      "sharia.bilal", ["SHARIA_BOARD"]);
+    all.push(unc);
+    R.check("...a vote cast straight on the workflow gate is listed as not counted",
+      /Votes not counted/.test(unc) && /sharia\.only \(approve\)/.test(unc) && /do not count towards the review/.test(unc), unc);
+
     const approved = view({ ...round, status: "APPROVED", approvals: 2, opinions: [op("sharia.amina", "APPROVE"), op("sharia.bilal", "APPROVE")] },
       "sharia.chaudhry", ["SHARIA_BOARD"]);
     const rejected = view({ ...round, status: "REJECTED", refusal: "SHARIA_REJECTED", reason: "A Sharia scholar dissented.",

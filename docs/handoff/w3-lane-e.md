@@ -1,0 +1,157 @@
+# Week 3 · Lane e hand-off: Theme T Islamic finance (one Murabaha deal end to end) and Theme S AWS / performance
+
+Branch `claude/bdb-w3-e-islamic-aws`, cut from `5d5377f`. No pull request was opened and nothing was merged.
+Every commit below is pushed.
+
+Tiers reached: **T1 (must) done · T2 (must) done · S1 (should) done · S2 (should) done, one measured run · S3 (cut first) CUT**
+(section 7).
+
+## 1. What was built
+
+| Item | Where | Summary |
+|---|---|---|
+| Islamic contract vocabulary | helix-common `facility/IslamicContract` | MURABAHA (sale), IJARA (lease), MUSHARAKA (partnership): the canonical facility types, each with its nature. `Composition` of a deal's facilities and sublimits is NONE / ISLAMIC / MIXED. The Islamic types are canonical in `FacilityTypeRegistry`. They are NOT added to CODE_VALUE (section 6). |
+| Facility and CP masters | config `MasterSeeder` (FACILITY_MASTER and CP_MASTER rows), `IslamicFacilityMasterValidator` (one call in `MasterController.gate()`) | A Murabaha / Ijara / Musharaka FACILITY_MASTER record must be FUND_BASED with its contract nature. Anything else is 400 at submit and again at the checker's approve of a pending record. |
+| Sharia-board vote | helix-common `ProtectedAction.SHARIA_BOARD_VOTE` (role `SHARIA_BOARD`) | A distinct action, so a committee member cannot vote on a Sharia round and a scholar cannot vote on a credit committee. The seed gives NO ONE `SHARIA_BOARD`: a bank grants it through ACTOR_ROLE maker-checker. |
+| Stage approval declaration | config `ConfigService.stageApprovalProblems`; workflow `WorkflowEngine`, `WorkflowStageState`, `DirectoryPin` (V1.250) | A WORKFLOW_DEFINITION stage may declare `approval: {action, minQuorum}`. An unknown action or a quorum below 2 is 400 at draft and 409 at sign-off. The engine materialises the stage with that action, so `recordApproval` checks `SHARIA_BOARD_VOTE` instead of `COMMITTEE_VOTE`. A stage without the key is byte-identical to before. |
+| Sharia review | decision `ShariaReviewService`, `ShariaController` `GET /api/sharia/{ref}`, `POST /convene`, `POST /opinions` (V99.8.250: `sharia_reviews`, `sharia_opinions`, unique indexes) | The verdict is NOT_APPLICABLE / NOT_CONVENED / IN_REVIEW / APPROVED / REJECTED / STALE, with a `refusal` code (a MIXED deal reads NOT_CONVENED with `ISLAMIC_DEAL_MIXED`). **Convene**: X-Actor 400; a person holding WORKFLOW_ADVANCE; only after the price of record is accepted (409 otherwise). It runs under `ClusterLock decision.sharia-convene` (it calls workflow between its read and its write), then `KeyedLock sharia-review`. **Opinion**: a person holding `SHARIA_BOARD_VOTE`; never the RM of record or the convener (403 `forbiddenAutonomy`); one opinion per scholar per round. It is cast through the engine's gate, then projected. The round pins the accepted price of record (its pricing id) and a fingerprint (`sharia-fingerprint/2`) over every facility and sublimit (id, type, amount, currency, tenor); either moving makes it STALE. A dissent is REJECTED, and REJECTED takes precedence over STALE. Only opinions recorded through this service count; a vote cast directly on the engine is listed as `uncountedEngineVotes` and is never counted. |
+| Routing gate | decision `DecisionService.shariaGate` (the one `readRoute` line) | An ISLAMIC deal routes only when the verdict is APPROVED (409 `SHARIA_APPROVAL_REQUIRED` / `SHARIA_REJECTED` / `SHARIA_REVIEW_STALE`). A MIXED deal is 409 `ISLAMIC_DEAL_MIXED`. This covers every route: automated, human, and an H.4 override or appeal. A passing route records `routingBasis.sharia`. A conventional deal has no `sharia` key and is byte-identical. |
+| Amendment refusal | decision `FacilityAmendmentService` | An amendment touching an Islamic facility is 409 `SHARIA_REREVIEW_REQUIRED`: one Sharia round per deal this week. |
+| Profit-rate pricing | helix-common `IslamicPricingSchema`; config PRICING draft 400 / sign-off 409; risk `IslamicPricingService` (the `RiskService.price` hook) | A PRICING pack's optional `islamic` block names the contracts it prices and their terms. An Islamic deal's pricing gains `detail.islamic` with `profitRate == recommendedRate`. Murabaha: installment by annuity `(pv − fv/(1+r)^n)·r/(1−(1+r)^−n)`, profit and sale price, rounded HALF_UP to the currency's minor units (BHD 3). Ijara: the rental schedule. Musharaka: the profit-sharing ratio is **Not stated**. `recommendedRate`, `raroc`, `breakdown`, capital and the D-L2 accept are untouched. MIXED and unconfigured deals are 409. |
+| BH-CBB content | `config/jurisdiction-packs/BH-CBB/islamic-finance.json`; `docs/JURISDICTION-PACK-BH-CBB.md` row | The PRICING `islamic` block, the WORKFLOW_DEFINITION with the SHARIA_REVIEW stage (`approval: SHARIA_BOARD_VOTE`, quorum 2), and the FACILITY_MASTER rows. It ships illustrative, unsigned and inactive, like the rest of BH-CBB. |
+| UI | `pages/ShariaBoardCard.tsx` (Deal Workspace `#ws-sharia`), `pages/IslamicContractPanel.tsx` (Pricing Lab, only with `detail.islamic`), `api.ts` `sharia` namespace | The card shows the verdict StatusChip, the round, the opinions table, uncounted engine votes as a warning, and three GateButtons (Convene, Approve, Reject). Each states its SoD reason before the click: RM of record, convener, or not a Sharia-board member. It refreshes when the workspace's pricing or facilities change. The panel is DETERMINISTIC: the profit rate, the schedule table, and Not stated for Musharaka. |
+| HA / DR notes | `docs/DEPLOYMENT-HA-DR.md` §4 (invariant row, gate row), §8 (the per-module table, the week-4 cache path) | One Sharia round per (reference, round); the per-module table for FinExtract, AI CAM (and its ten services) and Auto-scoring. Each module has 1 instance, EFS restore, RTO / RPO Not stated, and the owning service's behaviour while it is down. |
+| AWS acceptance criteria | `docs/DEPLOYMENT-AWS.md` | Network N1–N5, edge E1–E6, data D1–D5 and secrets / supply chain S1–S6, as acceptance criteria for the cut S3 templates, plus known gaps. |
+| Load suite | `scripts/perf_load_suite.py`, `config/perf/targets.json` (`helix.perf.targets/1`) | Standard library only. It boots a private PostgreSQL 16 and a `PerfStack` (`-Xms1g -Xmx1g`, private gateway on the shipped Theme L limits) on OS-assigned ports, with principals rotating per virtual user. Gates: p90 and p95 per class at nominal and peak load, zero unexpected statuses, and correctness (figures byte-identical after the run). Degradation is reported, not gated. Exit codes: 0 pass, 1 gate failure, 2 not run. `--selftest`: 29 checks. It is NOT in `run_regression.py`. |
+| CI | `.github/workflows/ci.yml` job `deploy-perf-static` (after `supply-chain`, before `backend`) | The SHA-pinned checkout with `persist-credentials: false` and a 5-minute timeout. One step: `python3 scripts/perf_load_suite.py --selftest`. `check_deploy_templates.py` did not land (S3 cut), so there is no step for it. |
+
+## 2. Commits
+
+In order, all on `claude/bdb-w3-e-islamic-aws`:
+
+| Commit | What |
+|---|---|
+| `c24e2f4` | Theme T1 backend: Islamic facility types, the stage approval declaration, the Sharia review and the routing gate |
+| `c794052` | Theme T2: profit-rate pricing (`IslamicPricingSchema`, `detail.islamic`, the BH-CBB content file) |
+| `c056eb5` | `e2e_islamic_finance`, the Sharia board card and the Islamic contract panel, the stack-free UI suite |
+| `e412c7c` | Theme T / S1 docs: the BH-CBB row, the HA / DR rows and per-module table, `DEPLOYMENT-AWS.md` |
+| `98eec54` | Theme S2: the load suite, the targets file, one measured run, the CI job |
+| `e1d092f` | Fixes for the independent review's seven confirmed findings (section 5) |
+| (this file's commit) | This hand-off |
+
+## 3. Migrations (both lines)
+
+| Service | SQLite | PostgreSQL twin | What |
+|---|---|---|---|
+| workflow-service | `V1.250__t_stage_approval_action.sql` | `V1.250__t_stage_approval_action.sql` | `workflow_stage_states.approval_action`, `approval_min_quorum` (nullable) |
+| decision-service | `V99.8.250__t_sharia_reviews.sql` | `V99.8.250__t_sharia_reviews.sql` | `sharia_reviews` (unique on reference + round), `sharia_opinions` (unique on review + scholar) |
+
+config `V2.25x` and risk `V109.25x` were reserved and not needed. `check_migration_parity.py`: OK.
+
+## 4. Verification
+
+Two code states were verified. The FIRST state is the code through `98eec54` plus the review fixes in the working
+tree (frontend and test scripts current, jars built before the backend fix). The FINAL state is `e1d092f` and later
+(clean rebuild, fresh stacks). Nothing after `e1d092f` touches code.
+
+| Step | State | Result |
+|---|---|---|
+| `mvn -DskipTests -Dmaven.compiler.release=21 clean package` | final | BUILD SUCCESS (offline, `-o`) |
+| Fresh `HELIX_DATA_DIR`, `run-all.sh`, full `run_regression.py` | first | **203 / 204 suites PASS, 15,596 assertions passed, 3 failed** (report `regression-reports/20261222T113626.md`). Every pre-existing suite is green, so nothing that was green before broke. The 3 failures are all in `e2e_islamic_finance`. They are exactly the three assertions written for the review fixes (the direct engine vote, the RM of record, the mixed sublimit), run against jars that did not yet contain the fix. The week-2 head ran 203 suites; this run has 204, the new one being `e2e_islamic_finance`. |
+| `e2e_islamic_finance` (new) | final | **52 passed, 0 failed**. Before this run, the mixed-sublimit check was corrected to rate the deal first, so routing reaches the Sharia gate. |
+| The brief's stay-green list, one fresh stack, in this order: `e2e_facility_vocabulary` 58 / 0, `e2e_facility_alias_resolution` 101 / 0, `e2e_cp_config` 160 / 0, `e2e_config_dimensions` 31 / 0, `e2e_workflow_engine` 102 / 0, `e2e_amendment` 42 / 0, `e2e_pricing_proposal_acts` 57 / 0, `e2e_bahrain_pack` 52 / 0, `e2e_auto_decisioning` 77 / 0 | final | all PASS |
+| `e2e_smoke` | final | **549 / 0** on a fresh stack. When it ran LAST in the batch above it gave 547 / 2. The two failures are the book-wide checks "clean run produces no variances on freshly built book" and "ledger-consistent utilisation reconciles cleanly", which read the limit book the nine earlier suites had filled. In the full regression it runs first and gave 549 / 0. Nothing in lane e writes the limit ledger. |
+| Full regression on the final jars | — | **NOT re-run.** It takes about 2.5 hours. The fix changed only `ShariaReviewService` (no other service, no migration, nothing that suites other than Islamic finance read), so the affected and stay-green suites above were re-run instead. |
+| Load suite measured run (`perf_load_suite.py`) | `98eec54` | **PASS** on every gate. p95 at nominal: read 236 ms, write 217 ms, compute 202 ms. p95 at peak: 310 / 276 / 262 ms. 0 unexpected statuses, correctness OK, degradation about 1.3×, PostgreSQL 16.16, 4 CPUs. Report: `docs/handoff/w3-lane-e-perf/`. This is a reference measurement on this host, not a production capacity claim. It ran before the snapshot-status guard (B4); its snapshots carried pricing, so the correctness gate's input was usable. |
+| `perf_load_suite.py --selftest` | final | PASS (29 checks) |
+| Frontend: `npm ci`, `tsc --noEmit`, `vite build` | final | OK |
+| `ui-contract-lint --strict` (all files) | final | 0 violations in 196 files |
+| Every `npm run *:selftest` (case, work, nomenclature, workbench, lint, screens, session, export) | final | all exit 0 |
+| `browser_smoke.mjs` | final | 85 passed, 0 failed, 0 page errors |
+| `ui_contract_sweep.mjs` | final | 87 routes × 2 widths, 2,852 assertions, 0 failed |
+| Lane suite `stackfree_islamic_finance.mjs` (`npm run e2e:stackfree:islamic`) | final | 27 passed, 0 failed |
+| Static guards: `check_migration_parity`, `check_http_client_timeouts`, `gen_http_client_inventory --check`, `check_pinned_supply_chain` (14 files), `airgap_check` (18 checks) | final | all OK |
+| `build_sbom.py --online` | — | Not run: no prompt and no dependency changed. |
+
+## 5. Independent review
+
+Workflow `wf_d9f00528-170`: a backend lens and a frontend lens, each followed by an adversarial verifier told to
+refute every finding. All seven findings were CONFIRMED and all seven are fixed in `e1d092f`.
+
+| # | Lens | Severity | Finding | Fix |
+|---|---|---|---|---|
+| B0 | backend | important | The verdict counted every approval on the engine's gate, including a vote a scholar posted directly to `/workflow/.../approval-gates/SHARIA_REVIEW/record`, which skips the RM-of-record and convener checks. | An engine vote counts only when a projected `ShariaOpinion` exists for that voter with the same outcome. Any other vote is listed in `uncountedEngineVotes` and is not counted. The UI shows it as a warning. The e2e casts one directly: the verdict stays IN_REVIEW, approvals 0, routing 409. |
+| B1 | backend | important | The duplicate-round probe in the e2e inserted a row missing NOT NULL columns, so it "passed" on a NOT NULL error rather than the unique index. | The probe fills every NOT NULL column and asserts the error names UNIQUE. |
+| B2 | backend | important | No assertion reached the engine's declared-action check (a committee member posting directly to the Sharia gate, or a scholar to the credit committee gate). | Two direct engine posts, both 403: `cro` on SHARIA_REVIEW, and the scholar on APPROVAL. The suite also asserts the decision's `decision_mode == COMMITTEE` and a 403 for the scholar on `/decide`. |
+| B3 | backend | nit | Composition and the fingerprint ignored sublimits, so a conventional OVERDRAFT sublimit under a Murabaha read ISLAMIC. | `withSublimits` adds sublimit product types to the composition, and the fingerprint (now `/2`) includes them. The e2e adds an OVERDRAFT sublimit: `ISLAMIC_DEAL_MIXED`, routing 409. |
+| B4 | backend | nit | The load suite's correctness snapshot ignored the read's status, so two failed reads compared equal. | `snapshot()` raises on a non-200 or a pricing-less read, and the correctness gate is False when a snapshot is unusable. The measured report predates this guard; its snapshots carried pricing, so it stands. |
+| F0 | frontend | important | The Sharia card did not reload when the workspace reloaded after a re-price or a facility edit, so it could show APPROVED for a deal that is now STALE. | `ShariaBoardCard` takes a `refreshKey` built from the pricing id, its acceptor and each facility's id / type / amount / tenor / sublimit count. |
+| F1 | frontend | nit | The vote buttons did not state the RM-of-record refusal before the click. | The verdict carries a fail-soft `rmOfRecord` (or `rmOfRecordReason`). `voteBlock` states "RM ≠ SHARIA VOTER" before the click. `opinion()` still re-reads it strictly. |
+
+## 6. Decisions taken (the conservative defaults)
+
+- **One Sharia round per deal** this week. An amendment touching an Islamic facility is refused (409 `SHARIA_REREVIEW_REQUIRED`) rather than reopening a round.
+- **No route of any kind until APPROVED**: automated or human, decline or approval, including an H.4 override or appeal. A REJECTED deal is left to its RM to withdraw.
+- **REJECTED takes precedence over STALE**: a dissent is not erased by a later change to the deal.
+- **Engine votes never count**: only opinions recorded through `ShariaReviewService`, which applies the SoD checks, move the verdict. A known consequence is in section 8.
+- **The "Islamic window" flag (`DealStructure.islamic`) does not trigger the gate.** The verdict quotes it as a note only, because `e2e_smoke` sets it on a conventional deal.
+- **Classification is by canonical facility type only.** No alias resolution is used for the gate, and the Islamic types are not added to CODE_VALUE.
+- **An absent `ShariaReviewService` bean refuses Islamic deals**; it never lets them through.
+- **Capital is unchanged**: CCF 1.0 funded and the standard exposure class.
+- **The RM-of-record read in the verdict is fail-soft** (display only); the opinion path re-reads it strictly and fails closed.
+- **The seed grants no one SHARIA_BOARD.** Remedy: an ACCESS_ADMIN maker submits an ACTOR_ROLE record adding `SHARIA_BOARD` to each scholar, a different checker approves. A FACILITY_TYPE_REGISTRY that predates the canonical types reconciles through the existing registry reconciliation (`e2e_facility_vocabulary`).
+- **S3 cut whole** (Terraform and its lint land together or not at all), so CI runs only the perf selftest.
+
+## 7. What was cut, and what week 4 must pick up
+
+**S3, the AWS Terraform reference and `scripts/check_deploy_templates.py`, was cut entirely.** Nothing of it is in
+the tree: no `.tf`, no `deploy/aws/services.json`, no stub lint. The acceptance criteria it must meet are written in
+`docs/DEPLOYMENT-AWS.md` (N1–N5, E1–E6, D1–D5, S1–S6). Week 4 scope:
+
+- `deploy/aws/` Terraform for ECS Fargate. Pin provider versions exactly; take images by a digest variable; make the region a required variable with no default and no cross-region replication. Read the `services.json` catalogue with `jsondecode` / `for_each`. It must contain:
+  - the VPC (private subnets in 2+ AZs, no NAT or internet gateway, VPC endpoints);
+  - RDS PostgreSQL 16 Multi-AZ (encrypted, deletion protection, 35-day backups, `rds.force_ssl=1`);
+  - the S3 DMS bucket (versioned, SSE-KMS, four public-access blocks, a TLS-only and VPC-endpoint policy, no expiration);
+  - the internal ALB (TLS 1.2+, `drop_invalid_header_fields`, `idle_timeout` ≥ 900 s).
+- `scripts/check_deploy_templates.py` (stdlib) asserting each criterion in `DEPLOYMENT-AWS.md`, plus the catalogue against `run-all.sh` and compose. Add one step for it to `deploy-perf-static`.
+- The PostgreSQL concurrency proof of "one Sharia round per (reference, round)" in `e2e_postgres_profile.py`: two concurrent convenes, one 409, one row. Lane e did not edit that file this week. Today the proof is `e2e_islamic_finance` on SQLite (the unique index refusing a duplicate).
+
+## 8. Open questions for the owner (answer-changing only)
+
+1. **Direct engine votes.** An engine vote is never counted. But one cast directly on the engine's gate (bypassing `ShariaReviewService`) can still meet the engine's own quorum and complete the stage. Real opinions then cannot be recorded, and the deal stays blocked, which is safe but stuck. Should the engine's `recordApproval` refuse a declared `SHARIA_BOARD_VOTE` unless it comes from the decision service (a SERVICE principal recording on behalf of the scholar)?
+2. **May a decline route without the Sharia review?** Today nothing routes until APPROVED.
+3. **Strict classification once week 4 adds bank aliases:** must the gate classify strictly, so that an aliased Islamic type cannot route as conventional?
+4. **CODE_VALUE enablement** of the Islamic types for the facility pickers.
+5. **CBB / IFSB risk weights** for Islamic exposures, Musharaka especially (capital is unchanged today).
+6. **The Islamic-window flag**: should `DealStructure.islamic` trigger the gate on a conventional-type deal?
+7. **The Musharaka profit-sharing ratio's source** (today Not stated).
+8. **The optimiser and concessions on the profit rate** run unchanged. Is a concession on a Murabaha's profit rate acceptable without a new Sharia round?
+9. **The BRD endpoint mapping** for the load suite's classes (the shipped map is a default), and **a degradation bound** (reported, not gated).
+10. **k6 / Gatling** instead of the stdlib driver; **ECS vs EKS / Helm**; **data residency** (no cross-region replication); **an internal ALB by default**; **task-role S3 credentials** (`S3DocumentStore` reads static keys today); **terraform validate in CI**.
+
+## 9. Proposed CLAUDE.md text
+
+Add to "Conventions and footguns":
+
+- **An Islamic deal routes only on an approved Sharia review, and only opinions recorded through the review count**
+  (Theme T, decision V99.8.250, workflow V1.250). A deal whose facilities and sublimits are all MURABAHA / IJARA /
+  MUSHARAKA (helix-common `IslamicContract`) is ISLAMIC; any mix is 409 `ISLAMIC_DEAL_MIXED`. The one `readRoute` line
+  `shariaGate` refuses every route (automated, human, H.4) until `GET /decision/api/sharia/{ref}` is APPROVED
+  (`SHARIA_APPROVAL_REQUIRED` / `SHARIA_REJECTED` / `SHARIA_REVIEW_STALE`); a conventional deal has no `sharia` key.
+  - A WORKFLOW_DEFINITION stage may declare `approval: {action, minQuorum ≥ 2}` (draft 400, sign-off 409). The engine
+    then checks that action on the gate, never COMMITTEE_VOTE.
+  - Convene: a person with WORKFLOW_ADVANCE, after the price is accepted, under `ClusterLock decision.sharia-convene`.
+  - Opinion: `SHARIA_BOARD_VOTE`, never the RM of record or the convener. A vote cast directly on the engine is
+    `uncountedEngineVotes`, never counted.
+  - The round pins the accepted pricing id and `sharia-fingerprint/2` (facilities + sublimits); either moving is
+    STALE. REJECTED beats STALE. An amendment touching an Islamic facility is 409 `SHARIA_REREVIEW_REQUIRED`.
+  - The seed grants no one SHARIA_BOARD.
+  - `DealStructure.islamic` (the Islamic-window flag) is a note, not a trigger. `e2e_islamic_finance`.
+- **Islamic profit-rate pricing is a figure beside the price, never a second price** (Theme T2). A PRICING pack's optional
+  `islamic` block (helix-common `IslamicPricingSchema`; draft 400, sign-off 409, engine) adds `detail.islamic` with
+  `profitRate == recommendedRate` and the Murabaha installment / profit / sale price or Ijara rental, rounded HALF_UP to
+  the currency's minor units. The Musharaka ratio is Not stated. `recommendedRate`, `raroc`, `breakdown` and capital
+  are byte-identical; a conventional deal carries no `detail.islamic`.
+- **`scripts/perf_load_suite.py` is a reference measurement, not a regression suite** (Theme S2). It runs on a private
+  PostgreSQL + `PerfStack` (own JVM flags, OS-assigned ports) with targets from `config/perf/targets.json`. It is NOT
+  in `run_regression.py`. CI runs `--selftest` only (`deploy-perf-static`). Exit 2 = not run.

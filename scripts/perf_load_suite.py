@@ -315,7 +315,9 @@ def run(args):
             out = {}
             for ref in compute:
                 st, rs = call("GET", f"/risk/api/risk/{ref}")
-                rs = rs or {}
+                if st != 200 or not isinstance(rs, dict) or not rs.get("pricing"):
+                    # a failed read is never compared as "unchanged": the snapshot is unusable and the gate fails
+                    raise RuntimeError(f"snapshot read of {ref} failed: {st} {str(rs)[:200]}")
                 r, c, p = rs.get("rating") or {}, rs.get("capital") or {}, rs.get("pricing") or {}
                 out[ref] = H.canon({"rating": {k: r.get(k) for k in ("finalGrade", "modelGrade", "pd", "lgd", "ead")},
                                     "capital": {k: c.get(k) for k in ("rwa", "capitalRequired")},
@@ -382,8 +384,12 @@ def run(args):
         levels = {}
         for name in ("nominal", "peak"):
             levels[name] = level(name, targets["load"][name])
-        after = snapshot()
-        correctness = after == before
+        try:
+            after = snapshot()
+            correctness = after == before
+        except RuntimeError as e:
+            print(f"correctness snapshot unusable: {e}")
+            after, correctness = {}, False
         moved = [r for r in compute if before.get(r) != after.get(r)]
         gates = evaluate(targets, levels, correctness)
         deg = degradation(targets, levels)
