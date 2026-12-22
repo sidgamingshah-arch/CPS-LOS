@@ -525,7 +525,7 @@ public class ChannelDecisionService {
      * that cannot be read never reaches here: the caller holds (IN_REVIEW), the reason on the bank's log only.
      */
     String automatedApprovalHold(String reference, CreditDecision d, LifecycleNotice n) {
-        String review = gate.underReview(reference, d.getId());
+        String review = gate.underReview(reference, d.getId(), d.getOutcome());
         if (review != null) return review;
         if (n != null && AutomatedDeclineNoticeGate.HELD_EVENTS.contains(n.getEventType())
                 && n.getVars() != null && AutoDecisionService.MODE_AUTOMATED.equals(String.valueOf(n.getVars().get("decisionMode")))
