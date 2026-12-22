@@ -66,7 +66,9 @@ public class GovernanceControlAuthority {
 
     /** The master types whose payload IS an authority grant rather than reference data. */
     public static final Set<String> GOVERNED_TYPES =
-            Set.of("GOVERNANCE_POSTURE", "ACTOR_ROLE", "ACTION_ROLE", "ASSIGNMENT_POOL");
+            Set.of("GOVERNANCE_POSTURE", "ACTOR_ROLE", "ACTION_ROLE", "ASSIGNMENT_POOL",
+                    // Theme R: who may sign in how (lockout, session cap, step-up) and which API client reaches what.
+                    "LOGIN_POLICY", "API_CLIENT");
 
     /** The access-administration role: user / role / queue / posture maintenance. */
     public static final String ACCESS_ADMIN_ROLE = "ACCESS_ADMIN";

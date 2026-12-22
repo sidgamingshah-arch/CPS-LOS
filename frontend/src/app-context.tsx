@@ -491,4 +491,6 @@ export const ACTORS = [
   // Rule-pack sign-off personas (POLICY_APPROVER / MODEL_RISK). demo.user holds neither on purpose.
   "policy.officer",
   "model.risk.officer",
+  // Access administrator (ACCESS_ADMIN, Theme R): unlocks a locked sign-in, reads User Access & Activity.
+  "config.admin",
 ];

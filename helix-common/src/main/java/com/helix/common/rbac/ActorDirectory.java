@@ -70,6 +70,8 @@ public class ActorDirectory {
     private static final Logger log = LoggerFactory.getLogger(ActorDirectory.class);
 
     private final RestClient client;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.security.StepUpGuard stepUp;
     private final long ttlSeconds;
     private final long postureTtlSeconds;
     private final boolean failClosedDefault;
@@ -186,6 +188,8 @@ public class ActorDirectory {
      * holds none of the action's allowed roles.
      */
     public void require(String actor, ProtectedAction action) {
+        // Theme R: a sensitive act the governed LOGIN_POLICY lists needs a recent re-authentication (OFF as shipped).
+        if (stepUp != null) stepUp.check(actor, action);
         Set<String> roles = rolesFor(actor);
         if (roles == null) {
             // Cold-start outage — no directory ever fetched — under the governed FAIL-OPEN posture

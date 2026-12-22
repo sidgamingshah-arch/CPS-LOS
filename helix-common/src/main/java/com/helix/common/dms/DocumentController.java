@@ -42,6 +42,8 @@ import java.util.List;
 public class DocumentController {
 
     private final DocumentStoreService documents;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ProtectedExportService protectedExports;
 
     public DocumentController(DocumentStoreService documents) {
         this.documents = documents;
@@ -151,5 +153,39 @@ public class DocumentController {
     public List<StoredDocument> list(@RequestParam(required = false) String subjectRef,
                                      @RequestParam(required = false) String subjectType) {
         return documents.list(subjectType, subjectRef);
+    }
+
+    /**
+     * Theme R: a password-protected (AES-256) watermarked copy of a stored PDF. The password is answered ONCE, in this
+     * body only (no-store); the file is fetched by the same person from {@code download}. The password never appears
+     * in a URL, a header, a log or the audit trail.
+     */
+    @PostMapping("/{id}/protected-export")
+    public ResponseEntity<ProtectedExportService.Prepared> protectedExport(@PathVariable Long id,
+            @RequestHeader(value = "X-Actor", required = false) String actor) {
+        ProtectedExportService.Prepared p = protectedExports().prepare(id, actor);
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .header("Pragma", "no-cache").body(p);
+    }
+
+    /** The prepared protected copy — once, to the person who prepared it. */
+    @GetMapping("/protected-exports/{exportId}")
+    public ResponseEntity<Resource> protectedExportFile(@PathVariable String exportId,
+            @RequestHeader(value = "X-Actor", required = false) String actor) {
+        ProtectedExportService.Fetched f = protectedExports().fetch(exportId, actor);
+        ContentDisposition cd = ContentDisposition.attachment().filename(f.filename()).build();
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, cd.toString())
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .header("X-Document-Sha256", String.valueOf(f.originalSha256()))
+                .header("X-Protection", "PASSWORD_AES_256")
+                .contentLength(f.content().length)
+                .body(new ByteArrayResource(f.content()));
+    }
+
+    private ProtectedExportService protectedExports() {
+        if (protectedExports == null) throw ApiException.notFound("Protected exports are not available on this service");
+        return protectedExports;
     }
 }

@@ -379,6 +379,9 @@ export const SCREENS: ScreenMeta[] = [
   S("audit", "Audit Trail", "Administration", GROUP_CONFIG, "config",
     "The immutable, examiner-ready trail of every act, stamped AI, HUMAN or SYSTEM.",
     "Immutable, examiner-ready trail. Every write carries the verified actor and an actor type of AI, HUMAN or SYSTEM."),
+  S("accessreport", "User Access & Activity", "Administration", GROUP_CONFIG, "config",
+    "Who holds which roles, last sign-in, sign-in lockouts and acts by person; registered API clients.",
+    "User access and activity (Theme R): every principal the role directory, the sign-in users or a service's audit trail knows, with its roles, kind (person / service / AI agent), last sign-in, failed sign-ins and acts per service in the window — a service that cannot be read is Not stated, never zero. Sign-in lockouts are lifted by an access administrator with a reason, never on their own account. Sign-in events record source address and browser, never a password or token. API clients are service principals and can never act as a person. Nothing here changes a figure of record."),
 
   // ---- non-nav routes ----
   S("portal", "Counterparty portal", "Overview", GROUP_OVERVIEW, "none",

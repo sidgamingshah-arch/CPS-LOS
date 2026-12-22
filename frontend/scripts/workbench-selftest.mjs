@@ -90,7 +90,7 @@ const WANT = [
   ["wb-policy", "Credit Policy & Rules Studio", "Administration", ["rulepacks", "calibrationpreview", "modelbuilder", "formulabuilder", "approvalrules", "memotemplates", "borrowerprofilepolicy", "masters", "branding"]],
   ["wb-ai", "AI Governance & Telemetry", "Administration", ["governance", "llmconfig", "llmusage", "autodecisionmonitor"]],
   ["wb-integrations", "Integrations & Outbox", "Administration", ["integrationhub", "dataconnectors", "notifications", "apiusage"]],
-  ["wb-audit", "Audit & Data Protection", "Administration", ["audit", "dataprotection"]],
+  ["wb-audit", "Audit & Data Protection", "Administration", ["audit", "dataprotection", "accessreport"]],
 ];
 t("sixteen workbenches, in order", eq(W.WORKBENCHES.map((w) => w.key), WANT.map((w) => w[0])), W.WORKBENCHES.map((w) => w.key).join(", "));
 for (const [key, label, tier, tabs] of WANT) {
@@ -116,9 +116,9 @@ for (const w of W.WORKBENCHES) for (const x of w.tabs) homes.set(x.key, [...(hom
 const NAV = REG.filter((s) => s.nav);
 const placed = NAV.filter((s) => s.key !== "copilot");
 t(`${placed.length} nav screens (all but Credit Intel), each a tab of exactly one workbench`,
-  placed.length === 85 && placed.every((s) => homes.get(s.key)?.length === 1),
+  placed.length === 86 && placed.every((s) => homes.get(s.key)?.length === 1),
   placed.filter((s) => homes.get(s.key)?.length !== 1).map((s) => `${s.key}:${homes.get(s.key)?.length ?? 0}`).join(", "));
-t("85 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 85 && [...homes.values()].every((h) => h.length === 1));
+t("86 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 86 && [...homes.values()].every((h) => h.length === 1));
 t("every tab is a nav registry key", [...homes.keys()].every((k) => META[k]?.nav), [...homes.keys()].filter((k) => !META[k]?.nav).join(", "));
 t("no retired stage hub is a tab or a registry key (a #/stage-… link only redirects)",
   Object.keys(S.RETIRED_HUBS).length === 5 && Object.keys(S.RETIRED_HUBS).every((k) => !homes.has(k) && !META[k]));
@@ -162,7 +162,7 @@ t("Treasury ops: the country FI review sits in Counterparty & Group 360 (its sco
   keys(W.workbenchTabs("wb-counterparty", treasury)).includes("icrcountry") && !keys(W.workbenchTabs("wb-counterparty", rm)).includes("icrcountry"));
 t("Compliance, AI Governance & Telemetry: AI Governance only (an item), the LLM screens are absent",
   eq(keys(W.workbenchTabs("wb-ai", compliance)), ["governance"]));
-t("Compliance, Audit & Data Protection: both (items)", eq(keys(W.workbenchTabs("wb-audit", compliance)), ["audit", "dataprotection"]));
+t("Compliance, Audit & Data Protection: all three (items)", eq(keys(W.workbenchTabs("wb-audit", compliance)), ["audit", "dataprotection", "accessreport"]));
 let widens = [];
 for (const [who, can] of [["rm", rm], ["portfolio", portfolio], ["compliance", compliance], ["treasury", treasury]]) {
   for (const g of W.workbenchesByTier(can)) for (const w of g.items) {
@@ -235,7 +235,7 @@ const P = W.paletteEntries(REG);
 const byKind = (k) => P.filter((e) => e.kind === k);
 t("Case: no rows — the stage hubs are retired, no registry entry is in the Case group", byKind("case").length === 0 && !REG.some((s) => s.group === "Case"));
 t("Workbenches: all sixteen, their keys the alias", eq(byKind("workbench").map((e) => e.key), W.WORKBENCHES.map((w) => w.key)) && byKind("workbench").every((e) => W.isWorkbenchKey(e.key)));
-t("Screens: the 85 tabs, workbench by workbench, each at its canonical screen key",
+t("Screens: the 86 tabs, workbench by workbench, each at its canonical screen key",
   eq(byKind("screen").map((e) => e.key), W.WORKBENCHES.flatMap((w) => keys(w.tabs))));
 t("Assistant: Credit Intel alone", eq(byKind("assistant").map((e) => [e.key, e.label, e.section]), [["copilot", "Credit Intel", "Assistant"]]));
 const navKeysListed = P.filter((e) => e.kind !== "workbench").map((e) => e.key);

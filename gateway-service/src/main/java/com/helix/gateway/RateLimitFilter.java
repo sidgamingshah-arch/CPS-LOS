@@ -57,12 +57,16 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
         ServerHttpRequest req = exchange.getRequest();
         if (!rate.isEnabled() || HttpMethod.OPTIONS.equals(req.getMethod())) return chain.filter(exchange);
         String route = GatewayRefusal.routeId(exchange);
-        GatewayLimitsProperties.Bucket cfg = rate.forRoute(route);
+        // Theme R: an API client's token names a rate tier; a configured tier replaces the route's bucket.
+        Object tierAttr = exchange.getAttribute(AuthGlobalFilter.RATE_TIER_ATTR);
+        String tier = tierAttr == null ? null : String.valueOf(tierAttr);
+        GatewayLimitsProperties.Bucket cfg = tier != null && rate.getTiers().containsKey(tier)
+                ? rate.forTier(tier, route) : rate.forRoute(route);
         long capacity = cfg.getCapacity() == null ? 0 : cfg.getCapacity();
         double refill = cfg.getRefillPerSecond() == null ? 0 : cfg.getRefillPerSecond();
         if (capacity <= 0) return chain.filter(exchange);
         String principal = principal(req);
-        String routeKey = route == null ? "-" : route;
+        String routeKey = (route == null ? "-" : route) + (tier == null ? "" : "#" + tier);
         String key = principal + "|" + routeKey;
         long now = System.nanoTime();
         if (buckets.size() > SWEEP_ABOVE) maybeSweep(now);

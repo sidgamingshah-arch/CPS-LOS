@@ -39,9 +39,23 @@ import java.util.Base64;
 public class PortalController {
 
     private final PortalService portal;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.portal.captcha.CaptchaGate captcha;
 
     public PortalController(PortalService portal) {
         this.portal = portal;
+    }
+
+    /** Theme R: the check question for this link's writes ({@code required:false} under the shipped provider none). */
+    @GetMapping("/{token}/captcha")
+    public java.util.Map<String, Object> captcha(@PathVariable String token) {
+        portal.context(token);   // an unknown / expired link is refused exactly as the view refuses it
+        if (captcha == null) return java.util.Map.of("provider", "none", "required", false);
+        return captcha.challenge(token);
+    }
+
+    private void captchaCheck(String token, String answer) {
+        if (captcha != null) captcha.check(token, answer);
     }
 
     public record RespondRequest(String message) {
@@ -58,13 +72,17 @@ public class PortalController {
 
     @PostMapping("/{token}/respond")
     public PortalService.PortalContext respond(@PathVariable String token,
-                                               @RequestBody(required = false) RespondRequest req) {
+                                               @RequestBody(required = false) RespondRequest req,
+                                               @org.springframework.web.bind.annotation.RequestHeader(value = "X-Captcha-Token", required = false) String captchaToken) {
+        captchaCheck(token, captchaToken);
         return portal.respond(token, req == null ? null : req.message());
     }
 
     @PostMapping(value = "/{token}/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public PortalService.UploadResult uploadMultipart(@PathVariable String token,
-                                                      @RequestParam("file") MultipartFile file) {
+                                                      @RequestParam("file") MultipartFile file,
+                                                      @org.springframework.web.bind.annotation.RequestHeader(value = "X-Captcha-Token", required = false) String captchaToken) {
+        captchaCheck(token, captchaToken);
         if (file == null || file.isEmpty()) {
             throw ApiException.badRequest("file part is required");
         }
@@ -80,7 +98,9 @@ public class PortalController {
 
     @PostMapping(value = "/{token}/documents", consumes = MediaType.APPLICATION_JSON_VALUE)
     public PortalService.UploadResult uploadJson(@PathVariable String token,
-                                                 @RequestBody UploadRequest req) {
+                                                 @RequestBody UploadRequest req,
+                                                 @org.springframework.web.bind.annotation.RequestHeader(value = "X-Captcha-Token", required = false) String captchaToken) {
+        captchaCheck(token, captchaToken);
         if (req == null || req.contentBase64() == null || req.contentBase64().isBlank()) {
             throw ApiException.badRequest("contentBase64 is required");
         }

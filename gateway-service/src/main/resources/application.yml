@@ -27,7 +27,7 @@ spring:
                 # carried cross-origin: allowCredentials stays false.
                 allowedOriginPatterns: ${HELIX_ALLOWED_ORIGINS:http://localhost:[*],http://127.0.0.1:[*]}
                 allowedMethods: GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS
-                allowedHeaders: Authorization,Content-Type,Accept,Accept-Language,X-Actor,X-Requested-With
+                allowedHeaders: Authorization,Content-Type,Accept,Accept-Language,X-Actor,X-Requested-With,X-Captcha-Token
                 exposedHeaders: Content-Disposition
                 allowCredentials: false
                 maxAge: 1800
@@ -40,6 +40,13 @@ spring:
               uri: no://op
               predicates:
                 - Path=/config/api/auth/revocations,/config/api/auth/revocations/**
+              filters:
+                - SetStatus=403
+            # Theme R: config-service's side of the client-credentials grant; clients use the gateway's POST /auth/token.
+            - id: config-auth-client-token-blocked
+              uri: no://op
+              predicates:
+                - Path=/config/api/auth/client-token,/config/api/auth/client-token/**
               filters:
                 - SetStatus=403
             - id: config-service
@@ -241,6 +248,17 @@ helix:
         enabled: ${HELIX_GATEWAY_LIMITS_RATE_ENABLED:true}
         capacity: ${HELIX_GATEWAY_LIMITS_RATE_CAPACITY:5000}
         refill-per-second: ${HELIX_GATEWAY_LIMITS_RATE_REFILL_PER_SECOND:1000}
+        # Theme R: an API client's rate tier (API_CLIENT rateTier, in its token) replaces the route's bucket.
+        tiers:
+          RESTRICTED:
+            capacity: ${HELIX_GATEWAY_LIMITS_TIER_RESTRICTED_CAPACITY:20}
+            refill-per-second: ${HELIX_GATEWAY_LIMITS_TIER_RESTRICTED_REFILL:2}
+          STANDARD:
+            capacity: ${HELIX_GATEWAY_LIMITS_TIER_STANDARD_CAPACITY:200}
+            refill-per-second: ${HELIX_GATEWAY_LIMITS_TIER_STANDARD_REFILL:50}
+          ELEVATED:
+            capacity: ${HELIX_GATEWAY_LIMITS_TIER_ELEVATED_CAPACITY:1000}
+            refill-per-second: ${HELIX_GATEWAY_LIMITS_TIER_ELEVATED_REFILL:200}
       size:
         enabled: ${HELIX_GATEWAY_LIMITS_SIZE_ENABLED:true}
         max-bytes: ${HELIX_GATEWAY_LIMITS_SIZE_MAX_BYTES:52428800}

@@ -88,6 +88,7 @@ export const SCREEN_LOADERS: Readonly<Record<string, PageLoader>> = {
   memotemplates: () => import("./pages/MemoTemplates"),
   policylibrary: () => import("./pages/PolicyLibrary"),
   dataprotection: () => import("./pages/DataProtection"),
+  accessreport: () => import("./pages/AccessReport"),
   decisionmemory: () => import("./pages/DecisionMemory"),
   companyintel: () => import("./pages/CompanyIntel"),
   opportunities: () => import("./pages/Opportunities"),
