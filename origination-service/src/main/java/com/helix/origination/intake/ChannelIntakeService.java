@@ -1,0 +1,718 @@
+package com.helix.origination.intake;
+
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.helix.common.actor.ActorIdentity;
+import com.helix.common.actor.PrincipalKind;
+import com.helix.common.audit.AuditService;
+import com.helix.common.db.ClusterLock;
+import com.helix.common.dms.DocumentStoreService;
+import com.helix.common.ingest.Canonical.ApplicationIntake;
+import com.helix.common.ingest.Canonical.ApplicationIntake.Customer;
+import com.helix.common.ingest.Canonical.ApplicationIntake.IntakeDocument;
+import com.helix.common.ingest.ChannelIntakePolicy;
+import com.helix.common.ingest.Ingestion;
+import com.helix.common.ingest.IngestionGuard;
+import com.helix.common.ingest.SourceSystem;
+import com.helix.common.model.Enums;
+import com.helix.common.rbac.ActorDirectory;
+import com.helix.common.rbac.ProtectedAction;
+import com.helix.common.web.ApiException;
+import com.helix.origination.client.OriginationMasterClient;
+import com.helix.origination.client.OriginationMasterClient.MasterRecordDto;
+import com.helix.origination.dto.Dtos.CreateApplicationRequest;
+import com.helix.origination.entity.Document;
+import com.helix.origination.entity.LoanApplication;
+import com.helix.origination.repo.DocumentRepository;
+import com.helix.origination.repo.LoanApplicationRepository;
+import com.helix.origination.service.OriginationService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Theme I (W3 lane a): the APPLICATION_INTAKE connector — {@code POST /api/intake/applications}, an
+ * {@link Ingestion.Envelope} of a closed {@link ApplicationIntake} from a channel acting as a registered API client.
+ *
+ * <p><b>Refusals, in this order, before anything is written:</b> no X-Actor 400; a HUMAN or AI_AGENT principal 403
+ * (people use the New-deal form); the channel's policy unreadable 502; no policy 409 {@code CHANNEL_INTAKE_NOT_CONFIGURED};
+ * a principal not on the policy 403 ({@code system.*} included); intake off 409 {@code CHANNEL_INTAKE_DISABLED}; a
+ * jurisdiction outside the policy 409 {@code OUT_OF_SCOPE}; then the payload, the code lists and the FIELD_POLICY forms
+ * {@code ORIGINATION_APPLICATION} and {@code COUNTERPARTY_ONBOARDING} 400 naming the field.</p>
+ *
+ * <p><b>Idempotent on (channel, external ref)</b>: the guard key {@code INTAKE/<CHANNEL>/<ref>}, the unique index on
+ * {@code channel_intakes}, and a {@link ClusterLock} {@code origination.channel-intake.<CHANNEL>.<h>} ({@code h} the first
+ * hex digit of sha256(ref): 16 names per channel) held across the counterparty call and the local write — no transaction
+ * spans the HTTP call. A replay answers the first intake ({@code duplicate: true}) and creates nothing; a replay whose
+ * payload differs says {@code payloadDiffers} and applies nothing.</p>
+ *
+ * <p><b>Channel-safe text.</b> Nothing the channel receives names a negative-list, screening, KYC, eligibility, rating,
+ * spread or pricing state, a readiness item, another customer or an RM; an upstream refusal is mapped to neutral text.</p>
+ */
+@Service
+public class ChannelIntakeService {
+
+    public static final String LOCK_PREFIX = "origination.channel-intake.";
+    public static final Pattern REF = Pattern.compile("[A-Za-z0-9._~-]{1,120}");
+    public static final Set<String> ENVELOPE_KEYS = Set.of("source", "vendor", "idempotencyKey", "payloadVersion", "payload");
+
+    public static final String RECEIVED = "RECEIVED";
+    public static final String INFORMATION_REQUIRED = "INFORMATION_REQUIRED";
+    public static final String WITHDRAWN = "WITHDRAWN";
+    public static final String DOC_RECEIVED = "RECEIVED";
+    public static final String DOC_NOT_ACCEPTED = "NOT_ACCEPTED";
+
+    /** Same words for another channel's ref and an unknown one. */
+    static final String NOT_FOUND = "No intake with that reference is held for this channel";
+
+    private final ActorDirectory roles;
+    private final OriginationMasterClient masters;
+    private final ChannelCounterpartyClient counterparties;
+    private final OriginationService origination;
+    private final ChannelSupport channels;
+    private final ChannelIntakeRepository intakes;
+    private final LoanApplicationRepository applications;
+    private final DocumentRepository documents;
+    private final DocumentStoreService documentStore;
+    private final IngestionGuard guard;
+    private final ClusterLock clusterLock;
+    private final AuditService audit;
+    private final ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
+    private final TransactionTemplate tx;
+    private final ObjectMapper strict;
+
+    public ChannelIntakeService(ActorDirectory roles, OriginationMasterClient masters,
+                                ChannelCounterpartyClient counterparties, OriginationService origination,
+                                ChannelSupport channels, ChannelIntakeRepository intakes,
+                                LoanApplicationRepository applications, DocumentRepository documents,
+                                DocumentStoreService documentStore, IngestionGuard guard, ClusterLock clusterLock,
+                                AuditService audit,
+                                ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy,
+                                PlatformTransactionManager txm) {
+        this.roles = roles;
+        this.masters = masters;
+        this.counterparties = counterparties;
+        this.origination = origination;
+        this.channels = channels;
+        this.intakes = intakes;
+        this.applications = applications;
+        this.documents = documents;
+        this.documentStore = documentStore;
+        this.guard = guard;
+        this.clusterLock = clusterLock;
+        this.audit = audit;
+        this.fieldPolicy = fieldPolicy;
+        this.tx = new TransactionTemplate(txm);
+        this.strict = JsonMapper.builder()
+                .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+                .disable(DeserializationFeature.ACCEPT_SINGLE_VALUE_AS_ARRAY)
+                .build();
+    }
+
+    // ================================================================ intake
+
+    /** The intake's answer: the canonical result and what the channel may be told. */
+    public record IntakeAnswer(Ingestion.Result result, Map<String, Object> channelView, boolean payloadDiffers) {
+    }
+
+    public IntakeAnswer intake(JsonNode body, String actor) {
+        // 1-2. who is asking
+        if (ActorIdentity.isAbsent(actor)) throw ApiException.badRequest("X-Actor is required");
+        String principal = actor.strip();
+        requireServiceCaller(principal, "submit an application");
+        // 3-7. the channel's policy (the vendor is read first, leniently: nothing else can be checked without it)
+        if (body == null || !body.isObject()) throw ApiException.badRequest("the body must be an intake envelope (a JSON object)");
+        String channel = text(body.get("vendor"));
+        if (channel == null || !channel.matches("[A-Z0-9_]{2,40}")) {
+            throw ApiException.badRequest("vendor must be the channel code (2-40 capital letters, digits or '_')");
+        }
+        ChannelIntakePolicy policy = policy(channel);
+        if (!policy.admits(principal)) {
+            throw ApiException.forbiddenAutonomy("'" + principal + "' is not a principal of the " + channel
+                    + " channel's intake policy");
+        }
+        if (!policy.intakeEnabled()) {
+            throw ApiException.conflict("CHANNEL_INTAKE_DISABLED: the " + channel + " channel's intake is switched off");
+        }
+        JsonNode payloadNode = body.get("payload");
+        String jurisdiction = payloadNode == null ? null : text(payloadNode.path("customer").get("jurisdiction"));
+        if (jurisdiction == null || !policy.inScope(jurisdiction)) {
+            throw ApiException.conflict("OUT_OF_SCOPE: the " + channel + " channel's intake does not cover jurisdiction '"
+                    + (jurisdiction == null ? "" : jurisdiction) + "'");
+        }
+        // 8. the payload, the code lists and the FIELD_POLICY forms — before anything is written
+        Parsed p = parse(body, channel, policy);
+        String sha = sha256(canonicalBytes(payloadNode));
+        String guardKey = "INTAKE/" + channel + "/" + p.ref();
+
+        String lockName = LOCK_PREFIX + channel + "." + sha256(p.ref().getBytes(StandardCharsets.UTF_8)).charAt(0);
+        ClusterLock.Held held;
+        try {
+            held = clusterLock.acquire(lockName, Duration.ofSeconds(30));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ApiException.conflict("INTAKE_BUSY: interrupted while waiting; nothing was applied — deliver again");
+        }
+        if (held == null) {
+            throw ApiException.conflict("INTAKE_BUSY: another delivery of this channel is in progress; nothing was"
+                    + " applied — deliver again");
+        }
+        try {
+            ChannelIntake prior = tx.execute(s -> intakes.findByChannelAndExternalRef(channel, p.ref()).orElse(null));
+            if (prior != null) return replay(prior, sha, principal, policy);
+
+            ChannelCounterpartyClient.Resolution cp;
+            try {
+                cp = counterparties.resolve(channel, p.ref(), principal, p.intake().customer());
+            } catch (ChannelCounterpartyClient.Refused r) {
+                throw neutral(r);
+            }
+            if (cp == null || cp.counterpartyRef() == null) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "The application could not be received just now; nothing"
+                        + " was applied — deliver it again later");
+            }
+            ChannelIntake row;
+            try {
+                row = tx.execute(s -> write(channel, principal, p, sha, guardKey, cp));
+            } catch (DataIntegrityViolationException e) {
+                // A delivery that got past the lock (another instance on SQLite, a lost lock) is stopped by the index.
+                throw ApiException.conflict("INTAKE_ALREADY_RECEIVED: this application reference was received by a"
+                        + " concurrent delivery; nothing was applied twice — read its receipt");
+            }
+            LoanApplication app = tx.execute(s -> applications.findByReference(row.getApplicationRef()).orElseThrow());
+            Map<String, Object> view = channelView(row, app, policy);
+            Ingestion.Result result = Ingestion.Result.accepted(SourceSystem.APPLICATION_INTAKE, p.ref(),
+                    row.getApplicationRef(), "Application received", channelWarnings(row));
+            return new IntakeAnswer(result, view, false);
+        } finally {
+            held.close();
+        }
+    }
+
+    private ChannelIntake write(String channel, String principal, Parsed p, String sha, String guardKey,
+                                ChannelCounterpartyClient.Resolution cp) {
+        guard.priorIngestion(SourceSystem.APPLICATION_INTAKE, guardKey);   // the (source, key) lock on PostgreSQL
+        ApplicationIntake in = p.intake();
+        CreateApplicationRequest req = new CreateApplicationRequest(cp.counterpartyId(), cp.counterpartyRef(),
+                cp.counterpartyName(), cp.jurisdiction() == null ? in.customer().jurisdiction().strip() : cp.jurisdiction(),
+                cp.segment() == null ? in.customer().segment().strip() : cp.segment(),
+                in.facilityType().strip(), in.requestedAmount(), in.currency().strip().toUpperCase(Locale.ROOT),
+                in.tenorMonths(), in.purpose(), in.collateralType(), in.collateralValue(),
+                Boolean.TRUE.equals(in.secured()), in.scheme(), channel);
+        LoanApplication app = origination.createFromIntake(req, p.ref(), principal);
+        List<Map<String, Object>> docs = new ArrayList<>();
+        int i = 0;
+        for (IntakeDocument d : in.documents() == null ? List.<IntakeDocument>of() : in.documents()) {
+            Document doc = origination.uploadDocumentFromIntake(app.getReference(), d.fileName().strip(),
+                    d.contentType(), p.bytes().get(i++), d.declaredType(), principal);
+            boolean refused = doc.getStoredDocId() != null && documentStore.notServedBecause(doc.getStoredDocId()) != null;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("documentId", doc.getId());
+            m.put("storedDocId", doc.getStoredDocId());
+            m.put("declaredType", d.declaredType() == null ? null : d.declaredType().strip().toUpperCase(Locale.ROOT));
+            m.put("classifiedType", doc.getClassifiedType());
+            m.put("verdict", refused ? DOC_NOT_ACCEPTED : DOC_RECEIVED);
+            docs.add(m);
+        }
+        List<String> warnings = new ArrayList<>();
+        for (Map<String, Object> m : docs) {
+            if (DOC_NOT_ACCEPTED.equals(m.get("verdict"))) {
+                warnings.add("DOCUMENT_NOT_ACCEPTED: document #" + m.get("documentId") + " is quarantined by the"
+                        + " integrity scan (kept, not read)");
+            }
+        }
+        for (LoanApplication other : channels.crossChannelDuplicates(app)) {
+            warnings.add("CHANNEL_DUPLICATE: counterparty " + app.getCounterpartyRef() + " already has open application "
+                    + other.getReference() + " (" + ChannelSupport.channelText(other.getSourceChannel()) + ")");
+        }
+        if (!cp.possibleDuplicates().isEmpty()) {
+            warnings.add("POSSIBLE_DUPLICATE_COUNTERPARTY: a name alone matched " + String.join(", ", cp.possibleDuplicates())
+                    + "; a new prospect was created — check before adopting it");
+        }
+        ChannelIntake row = new ChannelIntake();
+        row.setChannel(channel);
+        row.setExternalRef(p.ref());
+        row.setPrincipal(principal);
+        row.setPayloadSha256(sha);
+        row.setApplicationRef(app.getReference());
+        row.setCounterpartyRef(cp.counterpartyRef());
+        row.setCounterpartyId(cp.counterpartyId());
+        row.setMatchKind(cp.matchKind() == null ? "NOT_STATED" : cp.matchKind());
+        row.setPossibleDuplicates(new ArrayList<>(cp.possibleDuplicates() == null ? List.of() : cp.possibleDuplicates()));
+        row.setNegativeCheckHit(cp.negativeCheckHit());
+        row.setDocuments(docs);
+        row.setWarnings(warnings);
+        row.setReceivedAt(Instant.now());
+        ChannelIntake saved = intakes.saveAndFlush(row);
+        guard.record(SourceSystem.APPLICATION_INTAKE, guardKey, app.getReference(),
+                "application=" + app.getReference() + ";counterparty=" + cp.counterpartyRef() + ";intake=" + saved.getId());
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("channel", channel);
+        d.put("externalRef", p.ref());
+        d.put("intakeId", saved.getId());
+        d.put("counterpartyRef", cp.counterpartyRef());
+        d.put("matchKind", saved.getMatchKind());
+        d.put("documents", docs.size());
+        d.put("payloadSha256", sha);
+        audit.system(principal, "CHANNEL_INTAKE_ACCEPTED", "Application", app.getReference(),
+                "Application %s received through the %s channel (ref %s)".formatted(app.getReference(), channel, p.ref()),
+                d);
+        return saved;
+    }
+
+    private IntakeAnswer replay(ChannelIntake prior, String sha, String principal, ChannelIntakePolicy policy) {
+        boolean differs = !prior.getPayloadSha256().equals(sha);
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("channel", prior.getChannel());
+        d.put("externalRef", prior.getExternalRef());
+        d.put("payloadDiffers", differs);
+        d.put("appliedNothing", true);
+        tx.executeWithoutResult(s -> audit.system(principal, "CHANNEL_INTAKE_REPLAYED", "Application",
+                prior.getApplicationRef(), "Replay of %s intake %s%s — nothing applied".formatted(prior.getChannel(),
+                        prior.getExternalRef(), differs ? " with a DIFFERENT payload" : ""), d));
+        LoanApplication app = tx.execute(s -> applications.findByReference(prior.getApplicationRef()).orElse(null));
+        Ingestion.Result dup = new Ingestion.Result(true, true, SourceSystem.APPLICATION_INTAKE, prior.getExternalRef(),
+                prior.getApplicationRef(), differs
+                ? "Idempotent replay — this reference was received before with a different payload; nothing was applied"
+                : "Idempotent replay — payload already ingested", channelWarnings(prior));
+        Map<String, Object> view = channelView(prior, app, policy);
+        view.put("payloadDiffers", differs);
+        return new IntakeAnswer(dup, view, differs);
+    }
+
+    // ================================================================ reads
+
+    /** The channel's receipt: that channel's principals only; another channel's or an unknown ref is 404 (same words). */
+    public Map<String, Object> receipt(String channel, String externalRef, String actor) {
+        if (ActorIdentity.isAbsent(actor)) throw ApiException.badRequest("X-Actor is required");
+        String principal = actor.strip();
+        requireServiceCaller(principal, "read an intake receipt");
+        String ch = channel == null ? "" : channel.strip();
+        if (!ch.matches("[A-Z0-9_]{2,40}") || externalRef == null || !REF.matcher(externalRef).matches()) {
+            throw ApiException.notFound(NOT_FOUND);
+        }
+        ChannelIntakePolicy policy = policyOrNull(ch);
+        if (policy == null || !policy.admits(principal)) throw ApiException.notFound(NOT_FOUND);
+        ChannelIntake row = tx.execute(s -> intakes.findByChannelAndExternalRef(ch, externalRef).orElse(null));
+        if (row == null) throw ApiException.notFound(NOT_FOUND);
+        LoanApplication app = tx.execute(s -> applications.findByReference(row.getApplicationRef()).orElse(null));
+        return channelView(row, app, policy);
+    }
+
+    /** The bank's documents verdict for one application (a person holding channel-intake-review). */
+    public Map<String, Object> verdict(String reference, String actor) {
+        requireBankPerson(actor);
+        ChannelIntake row = tx.execute(s -> intakes.findFirstByApplicationRef(reference).orElse(null));
+        LoanApplication app = tx.execute(s -> applications.findByReference(reference).orElse(null));
+        if (app == null) throw ApiException.notFound("No application: " + reference);
+        if (row == null) {
+            throw ApiException.notFound("Application " + reference + " did not come through a channel's intake");
+        }
+        ChannelIntakePolicy policy = policy(row.getChannel());
+        Map<String, Object> out = documentsVerdict(app, policy);
+        out.put("applicationRef", reference);
+        out.put("channel", row.getChannel());
+        out.put("externalRef", row.getExternalRef());
+        out.put("intakeId", row.getId());
+        out.put("receivedAt", row.getReceivedAt() == null ? null : row.getReceivedAt().toString());
+        out.put("documents", row.getDocuments());
+        out.put("decisionLatencyBudgetMs", policy.decisionLatencyBudgetMs());
+        out.put("instantDecision", policy.instantDecision());
+        out.put("principals", policy.principals());
+        out.put("applicationStatus", app.getStatus());
+        out.put("crossChannelDuplicates", channels.crossChannelDuplicates(app).stream().map(this::dupView).toList());
+        return out;
+    }
+
+    /** The internal register (a person holding channel-intake-review). Names are read live, never stored. */
+    public List<Map<String, Object>> register(String actor) {
+        requireBankPerson(actor);
+        List<ChannelIntake> rows = tx.execute(s -> intakes.findAllByOrderByIdDesc());
+        List<Map<String, Object>> out = new ArrayList<>();
+        Map<String, Map<String, Object>> cpCache = new LinkedHashMap<>();
+        for (ChannelIntake r : rows == null ? List.<ChannelIntake>of() : rows) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("intakeId", r.getId());
+            m.put("channel", r.getChannel());
+            m.put("externalRef", r.getExternalRef());
+            m.put("principal", r.getPrincipal());
+            m.put("applicationRef", r.getApplicationRef());
+            m.put("counterpartyRef", r.getCounterpartyRef());
+            m.put("counterpartyId", r.getCounterpartyId());
+            m.put("matchKind", r.getMatchKind());
+            m.put("possibleDuplicates", r.getPossibleDuplicates());
+            m.put("negativeCheckHit", r.isNegativeCheckHit());
+            m.put("documents", r.getDocuments());
+            m.put("warnings", r.getWarnings());
+            m.put("receivedAt", r.getReceivedAt() == null ? null : r.getReceivedAt().toString());
+            LoanApplication app = tx.execute(s -> applications.findByReference(r.getApplicationRef()).orElse(null));
+            m.put("applicationStatus", app == null ? null : app.getStatus());
+            Map<String, Object> cp;
+            String cpReadFailure = null;
+            try {
+                cp = cpCache.containsKey(r.getCounterpartyRef()) ? cpCache.get(r.getCounterpartyRef())
+                        : counterparties.counterparty(r.getCounterpartyRef());
+                cpCache.put(r.getCounterpartyRef(), cp);
+            } catch (RuntimeException e) {
+                cp = null;
+                cpReadFailure = e.getMessage();
+            }
+            if (cp != null) {
+                m.put("counterpartyName", cp.get("legalName"));
+                m.put("recordType", cp.get("recordType"));
+                m.put("lifecycleStatus", cp.get("lifecycleStatus"));
+                m.put("rmOfRecord", cp.get("rmId"));
+                m.put("adoptedBy", cp.get("intakeAdoptedBy"));
+                m.put("adoptedAt", cp.get("intakeAdoptedAt"));
+                boolean channelProspect = cp.get("sourceChannel") != null && "PROSPECT".equals(cp.get("recordType"));
+                m.put("adoptionState", !channelProspect ? "NOT_APPLICABLE"
+                        : cp.get("intakeAdoptedBy") == null ? "AWAITING_ADOPTION" : "ADOPTED");
+            } else {
+                m.put("counterpartyName", null);
+                m.put("adoptionState", "NOT_STATED");
+                m.put("notStated", cpReadFailure == null ? "counterparty-service holds no " + r.getCounterpartyRef()
+                        : cpReadFailure);
+            }
+            out.add(m);
+        }
+        return out;
+    }
+
+    /** The cross-channel duplicates of one application (bank persons; the channel is never told). */
+    public Map<String, Object> duplicates(String reference, String actor) {
+        requireBankPerson(actor);
+        LoanApplication app = tx.execute(s -> applications.findByReference(reference).orElse(null));
+        if (app == null) throw ApiException.notFound("No application: " + reference);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("applicationRef", reference);
+        out.put("sourceChannel", app.getSourceChannel());
+        out.put("counterpartyRef", app.getCounterpartyRef());
+        List<Map<String, Object>> d = tx.execute(s -> channels.crossChannelDuplicates(app).stream().map(this::dupView).toList());
+        out.put("duplicates", d);
+        out.put("duplicateCount", d == null ? 0 : d.size());
+        return out;
+    }
+
+    private Map<String, Object> dupView(LoanApplication o) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("applicationRef", o.getReference());
+        m.put("sourceChannel", o.getSourceChannel());
+        m.put("status", o.getStatus());
+        m.put("createdAt", o.getCreatedAt() == null ? null : o.getCreatedAt().toString());
+        return m;
+    }
+
+    // ================================================================ views
+
+    /**
+     * What the channel may be told: refs, each document RECEIVED / NOT_ACCEPTED, and RECEIVED or INFORMATION_REQUIRED
+     * with {@code documentsRequired} (document types) — computed from this service's own documents verdict.
+     */
+    Map<String, Object> channelView(ChannelIntake row, LoanApplication app, ChannelIntakePolicy policy) {
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("channel", row.getChannel());
+        v.put("externalRef", row.getExternalRef());
+        v.put("applicationRef", row.getApplicationRef());
+        List<Map<String, Object>> docs = new ArrayList<>();
+        for (Map<String, Object> d : row.getDocuments() == null ? List.<Map<String, Object>>of() : row.getDocuments()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("documentId", d.get("documentId"));
+            m.put("declaredType", d.get("declaredType"));
+            m.put("status", DOC_NOT_ACCEPTED.equals(d.get("verdict")) ? DOC_NOT_ACCEPTED : DOC_RECEIVED);
+            docs.add(m);
+        }
+        v.put("documents", docs);
+        if (app != null && WITHDRAWN.equals(app.getStatus())) {
+            v.put("status", WITHDRAWN);
+            v.put("documentsRequired", List.of());
+        } else {
+            Map<String, Object> verdict = app == null ? Map.of("missing", List.of()) : documentsVerdict(app, policy);
+            @SuppressWarnings("unchecked")
+            List<String> missing = (List<String>) verdict.get("missing");
+            v.put("status", missing.isEmpty() ? RECEIVED : INFORMATION_REQUIRED);
+            v.put("documentsRequired", missing);
+        }
+        v.put("receivedAt", row.getReceivedAt() == null ? null : row.getReceivedAt().toString());
+        return v;
+    }
+
+    /**
+     * Origination's own documents verdict: each document type the channel's policy requires, met by a document of the
+     * application whose classified type is that type and which the integrity gate does not refuse.
+     */
+    public Map<String, Object> documentsVerdict(LoanApplication app, ChannelIntakePolicy policy) {
+        List<Document> held = tx.execute(s -> documents.findByApplicationId(app.getId()));
+        Set<String> accepted = new LinkedHashSet<>();
+        for (Document d : held == null ? List.<Document>of() : held) {
+            if (d.getStoredDocId() != null && documentStore.notServedBecause(d.getStoredDocId()) != null) continue;
+            if (d.getClassifiedType() != null) accepted.add(d.getClassifiedType());
+        }
+        List<String> missing = new ArrayList<>();
+        for (String req : policy.requiredDocuments()) if (!accepted.contains(req)) missing.add(req);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("requiredDocuments", policy.requiredDocuments());
+        out.put("acceptedTypes", List.copyOf(accepted));
+        out.put("missing", missing);
+        out.put("complete", missing.isEmpty());
+        out.put("basis", "CHANNEL_INTAKE_POLICY/" + policy.channel() + " requiredDocuments, met by a document of that"
+                + " classified type the integrity gate does not refuse");
+        return out;
+    }
+
+    private List<String> channelWarnings(ChannelIntake row) {
+        long notAccepted = row.getDocuments() == null ? 0
+                : row.getDocuments().stream().filter(d -> DOC_NOT_ACCEPTED.equals(d.get("verdict"))).count();
+        return notAccepted == 0 ? List.of() : List.of(notAccepted + " document(s) could not be accepted; send them again");
+    }
+
+    // ================================================================ policy + callers
+
+    /** The channel's policy, read STRICTLY and validated again: 502 unreadable, 409 absent / invalid. */
+    public ChannelIntakePolicy policy(String channel) {
+        ChannelIntakePolicy p = policyOrNull(channel);
+        if (p == null) {
+            throw ApiException.conflict("CHANNEL_INTAKE_NOT_CONFIGURED: no channel intake policy is held for channel '"
+                    + channel + "'");
+        }
+        return p;
+    }
+
+    private ChannelIntakePolicy policyOrNull(String channel) {
+        List<MasterRecordDto> recs = masters.listActiveStrict(ChannelIntakePolicy.TYPE);   // 502 on an outage
+        for (MasterRecordDto r : recs) {
+            if (r.recordKey() == null || !r.recordKey().equals(channel)) continue;
+            if (r.jurisdiction() != null && !r.jurisdiction().isBlank()) continue;
+            List<String> problems = ChannelIntakePolicy.problems(r.recordKey(), r.payload());
+            if (!problems.isEmpty()) {
+                throw ApiException.conflict("CHANNEL_INTAKE_POLICY_INVALID: the " + channel + " channel's policy does"
+                        + " not pass its schema (" + String.join("; ", problems) + "); nothing is accepted on it");
+            }
+            return ChannelIntakePolicy.of(r.recordKey(), r.payload());
+        }
+        return null;
+    }
+
+    /** A channel acts only as a SERVICE principal: a person or an AI agent is 403 (people use the New-deal form). */
+    private void requireServiceCaller(String principal, String what) {
+        PrincipalKind kind = roles.principalKind(principal);
+        if (kind == PrincipalKind.HUMAN) {
+            throw ApiException.forbiddenAutonomy("'" + principal + "' is a person: a person creates a deal with the"
+                    + " New-deal form; a channel's API client may " + what);
+        }
+        if (kind != PrincipalKind.SERVICE) {
+            throw ApiException.forbiddenAutonomy("'" + principal + "' is "
+                    + (kind == null ? "a principal whose kind cannot be read" : "a " + kind + " principal")
+                    + "; only a channel's API client may " + what);
+        }
+    }
+
+    /** A bank person holding channel-intake-review (a SERVICE or AI principal is 403 before the gate). */
+    public String requireBankPerson(String actor) {
+        if (ActorIdentity.isAbsent(actor)) throw ApiException.badRequest("X-Actor is required");
+        String a = actor.strip();
+        PrincipalKind kind = roles.principalKind(a);
+        if (kind != PrincipalKind.HUMAN) {
+            throw ApiException.forbiddenAutonomy("'" + a + "' is " + (kind == null ? "a principal whose kind cannot be read"
+                    : "a " + kind + " principal") + ": the channel intake's internal reads are a bank person's");
+        }
+        roles.requireRecognised(a, ProtectedAction.CHANNEL_INTAKE_REVIEW);
+        return a;
+    }
+
+    /** An upstream refusal mapped to text a channel may read (no customer, list or check is named). */
+    private ApiException neutral(ChannelCounterpartyClient.Refused r) {
+        if (r.status() == 400) {
+            return ApiException.badRequest("The customer record was refused: " + safeFieldMessage(r.getMessage()));
+        }
+        if (r.status() == 409) {
+            String m = r.getMessage() == null ? "" : r.getMessage();
+            if (m.contains("INTAKE_COUNTERPARTY_AMBIGUOUS")) {
+                return ApiException.conflict("INTAKE_COUNTERPARTY_AMBIGUOUS: the application cannot be received"
+                        + " automatically; nothing was applied — the bank will contact the customer");
+            }
+            return ApiException.conflict("INTAKE_NOT_RECEIVED: the application could not be received just now; nothing"
+                    + " was applied — deliver it again");
+        }
+        return new ApiException(HttpStatus.BAD_GATEWAY, "The application could not be received just now; nothing was"
+                + " applied — deliver it again later");
+    }
+
+    /** A 400 from the customer door names a field (identifier format, a FIELD_POLICY form): kept, everything else dropped. */
+    private static String safeFieldMessage(String m) {
+        if (m == null) return "a field is invalid";
+        String s = m.replaceFirst("^counterparty-service[^:]*:\\s*", "");
+        if (s.length() > 300) s = s.substring(0, 300);
+        return s;
+    }
+
+    // ================================================================ parsing
+
+    private record Parsed(String ref, ApplicationIntake intake, List<byte[]> bytes) {
+    }
+
+    private Parsed parse(JsonNode body, String channel, ChannelIntakePolicy policy) {
+        List<String> unknown = new ArrayList<>();
+        body.fieldNames().forEachRemaining(f -> {
+            if (!ENVELOPE_KEYS.contains(f)) unknown.add(f);
+        });
+        if (!unknown.isEmpty()) {
+            throw ApiException.badRequest("unknown envelope field(s): " + String.join(", ", unknown)
+                    + " (allowed: source, vendor, idempotencyKey, payloadVersion, payload)");
+        }
+        if (!SourceSystem.APPLICATION_INTAKE.name().equals(text(body.get("source")))) {
+            throw ApiException.badRequest("source must be APPLICATION_INTAKE");
+        }
+        if (!ApplicationIntake.PAYLOAD_VERSION.equals(text(body.get("payloadVersion")))) {
+            throw ApiException.badRequest("payloadVersion must be " + ApplicationIntake.PAYLOAD_VERSION);
+        }
+        String ref = body.get("idempotencyKey") == null || !body.get("idempotencyKey").isTextual() ? null
+                : body.get("idempotencyKey").asText();
+        if (ref == null || !REF.matcher(ref).matches()) {
+            throw ApiException.badRequest("idempotencyKey must be the channel's application reference: 1-120 letters,"
+                    + " digits or . _ ~ - (never truncated)");
+        }
+        JsonNode payload = body.get("payload");
+        if (payload == null || !payload.isObject()) throw ApiException.badRequest("payload is required");
+        ApplicationIntake in;
+        try {
+            in = strict.treeToValue(payload, ApplicationIntake.class);
+        } catch (com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException e) {
+            throw ApiException.badRequest("unknown payload field '" + e.getPropertyName() + "'"
+                    + (e.getPath().size() > 1 ? " in " + e.getPath().get(0).getFieldName() : "")
+                    + ": the intake takes business fields only");
+        } catch (Exception e) {
+            throw ApiException.badRequest("the payload is not a " + ApplicationIntake.PAYLOAD_VERSION + " application: "
+                    + firstLine(e.getMessage()));
+        }
+        Customer c = in.customer();
+        if (c == null) throw ApiException.badRequest("payload.customer is required");
+        require(c.legalName(), "customer.legalName");
+        require(c.jurisdiction(), "customer.jurisdiction");
+        require(c.segment(), "customer.segment");
+        if (c.customerExternalRef() != null && !c.customerExternalRef().isBlank()
+                && !REF.matcher(c.customerExternalRef().strip()).matches()) {
+            throw ApiException.badRequest("customer.customerExternalRef must be 1-120 letters, digits or . _ ~ -");
+        }
+        require(in.facilityType(), "facilityType");
+        require(in.currency(), "currency");
+        if (in.requestedAmount() == null || !(in.requestedAmount() > 0) || in.requestedAmount().isInfinite()) {
+            throw ApiException.badRequest("requestedAmount must be a positive amount");
+        }
+        if (in.tenorMonths() == null || in.tenorMonths() <= 0) throw ApiException.badRequest("tenorMonths must be positive");
+        if (!in.currency().strip().matches("[A-Za-z]{3}")) throw ApiException.badRequest("currency must be a 3-letter code");
+        if (in.collateralValue() != null && (in.collateralValue() < 0 || in.collateralValue().isInfinite())) {
+            throw ApiException.badRequest("collateralValue must not be negative");
+        }
+        // Code lists: the channel itself, and the facility type when the bank authored a FACILITY_TYPE list.
+        channels.requireActiveChannel(channel);
+        List<String> facilityTypes = masters.codeValueCodesStrict("FACILITY_TYPE");
+        if (!facilityTypes.isEmpty() && facilityTypes.stream().noneMatch(f -> f.equalsIgnoreCase(in.facilityType().strip()))) {
+            throw ApiException.badRequest("facilityType '" + in.facilityType().strip() + "' is not in the FACILITY_TYPE list");
+        }
+        // Documents within the policy's caps.
+        List<IntakeDocument> docs = in.documents() == null ? List.of() : in.documents();
+        if (docs.size() > policy.maxDocuments()) {
+            throw ApiException.badRequest("at most " + policy.maxDocuments() + " document(s) per intake (sent " + docs.size() + ")");
+        }
+        Set<String> types = new LinkedHashSet<>(Arrays.stream(Enums.DocumentType.values()).map(Enum::name).toList());
+        List<byte[]> bytes = new ArrayList<>();
+        for (int i = 0; i < docs.size(); i++) {
+            IntakeDocument d = docs.get(i);
+            String at = "documents[" + i + "]";
+            if (d == null) throw ApiException.badRequest(at + " is empty");
+            require(d.fileName(), at + ".fileName");
+            if (d.fileName().strip().length() > 200) throw ApiException.badRequest(at + ".fileName must be at most 200 characters");
+            if (d.declaredType() != null && !d.declaredType().isBlank()
+                    && !types.contains(d.declaredType().strip().toUpperCase(Locale.ROOT))) {
+                throw ApiException.badRequest(at + ".declaredType '" + d.declaredType() + "' is not a document type");
+            }
+            require(d.contentBase64(), at + ".contentBase64");
+            byte[] b;
+            try {
+                b = Base64.getDecoder().decode(d.contentBase64().strip());
+            } catch (IllegalArgumentException e) {
+                throw ApiException.badRequest(at + ".contentBase64 is not base64");
+            }
+            if (b.length == 0) throw ApiException.badRequest(at + " is empty");
+            if (b.length > policy.maxDocumentBytes()) {
+                throw ApiException.badRequest(at + " is " + b.length + " bytes; the channel's cap is "
+                        + policy.maxDocumentBytes());
+            }
+            bytes.add(b);
+        }
+        // FIELD_POLICY: the application form and the customer form, on EVERY intake, matched or not.
+        com.helix.common.fieldpolicy.FieldPolicyService fp = fieldPolicy.getIfAvailable();
+        if (fp != null) {
+            Map<String, Object> submitted = new LinkedHashMap<>();
+            submitted.put("facilityType", in.facilityType());
+            submitted.put("requestedAmount", in.requestedAmount());
+            submitted.put("currency", in.currency());
+            submitted.put("tenorMonths", in.tenorMonths());
+            submitted.put("purpose", in.purpose());
+            submitted.put("collateralType", in.collateralType());
+            submitted.put("collateralValue", in.collateralValue());
+            submitted.put("secured", Boolean.TRUE.equals(in.secured()));
+            fp.enforce("ORIGINATION_APPLICATION", submitted);
+            fp.enforceRecord("COUNTERPARTY_ONBOARDING", c);
+        }
+        return new Parsed(ref, in, bytes);
+    }
+
+    private static void require(String v, String field) {
+        if (v == null || v.isBlank()) throw ApiException.badRequest(field + " is required");
+    }
+
+    private static String text(JsonNode n) {
+        return n == null || !n.isTextual() || n.asText().isBlank() ? null : n.asText().strip();
+    }
+
+    private static String firstLine(String m) {
+        if (m == null) return "unreadable";
+        String s = m.split("\\R", 2)[0];
+        int at = s.indexOf(" at [Source");
+        if (at > 0) s = s.substring(0, at);
+        return s.length() > 200 ? s.substring(0, 200) : s;
+    }
+
+    /** A stable byte form of the payload (keys sorted), so a re-serialised identical payload hashes the same. */
+    private byte[] canonicalBytes(JsonNode payload) {
+        try {
+            ObjectMapper sorted = JsonMapper.builder()
+                    .enable(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).build();
+            Object tree = sorted.treeToValue(payload, Object.class);
+            return sorted.writeValueAsBytes(tree);
+        } catch (Exception e) {
+            return String.valueOf(payload).getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    static String sha256(byte[] b) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(b));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

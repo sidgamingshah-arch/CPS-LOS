@@ -127,8 +127,13 @@ public class OriginationController {
     }
 
     @GetMapping
-    public List<LoanApplication> list() {
-        return origination.list();
+    public List<LoanApplication> list(@RequestParam(value = "sourceChannel", required = false) String sourceChannel) {
+        List<LoanApplication> all = origination.list();
+        if (sourceChannel == null || sourceChannel.isBlank()) return all;
+        // Theme I (additive): one channel's applications; NOT_STATED = the rows that state no channel.
+        String want = sourceChannel.strip();
+        return all.stream().filter(a -> "NOT_STATED".equalsIgnoreCase(want) ? a.getSourceChannel() == null
+                : want.equalsIgnoreCase(a.getSourceChannel() == null ? "" : a.getSourceChannel())).toList();
     }
 
     @GetMapping("/by-counterparty/{counterpartyRef}")

@@ -8,5 +8,5 @@
 ALTER TABLE counterparties ADD COLUMN source_channel text;
 ALTER TABLE counterparties ADD COLUMN source_external_ref text;
 ALTER TABLE counterparties ADD COLUMN intake_adopted_by text;
-ALTER TABLE counterparties ADD COLUMN intake_adopted_at timestamptz;
+ALTER TABLE counterparties ADD COLUMN intake_adopted_at timestamp(6) with time zone;
 CREATE UNIQUE INDEX uq_counterparty_source_ref ON counterparties (source_channel NULLS FIRST, source_external_ref NULLS FIRST);
