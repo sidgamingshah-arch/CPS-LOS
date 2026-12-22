@@ -12,6 +12,10 @@
  *      unread price is stated, never read as "not accepted"; on a stage the workflow entered again only its last
  *      convener convenes; a stale review names the send-back), the opinions table. ShariaBoardCardBody (the card for a
  *      verdict already read): the HUMAN GATE badge, and nothing at all for a conventional deal (NOT_APPLICABLE).
+ *      A dissent the workflow holds on another entry (standingDissents: who, why, when), an approval given on other
+ *      pins listed with the server's own reason, the opinion act's `recorded.note` shown after the act, a stage the
+ *      workflow closed again and an entry holding an approval given on other pins blocking Convene with the reason,
+ *      and an already-convened round naming the send-back instead of "one round per deal".
  *   P. IslamicContractPanel: the DETERMINISTIC badge, the one rate under "Recommended profit rate" (never a second
  *      rate), the Murabaha schedule in BHD at 3 decimals, a Musharaka's ratio "Not stated" (never 0), nothing for a
  *      price with no islamic block.
@@ -38,7 +42,8 @@ try {
     dealBarMounted: false });
   const render = (el, actor = "sharia.amina", roles = ["SHARIA_BOARD"]) =>
     renderToStaticMarkup(h(QueryClientProvider, { client: queryClient }, h(AppContext.Provider, { value: ctxFor(actor, roles) }, el)));
-  const view = (verdict, actor, roles) => render(h(card.ShariaBoardView, { verdict, actor, roles, onConvene() {}, onOpinion() {} }), actor, roles);
+  const view = (verdict, actor, roles, extra = {}) =>
+    render(h(card.ShariaBoardView, { verdict, actor, roles, onConvene() {}, onOpinion() {}, ...extra }), actor, roles);
   const rawJson = (m) => /\{\s*&quot;|\{"[a-zA-Z]+":|\[object Object\]/.test(m);
   const all = [];
 
@@ -164,6 +169,84 @@ try {
     all.push(mixed);
     R.check("a mixed deal: convene is blocked with the server's reason", /mixes Islamic and conventional/.test(mixed), mixed);
 
+    // A dissent recorded through decision-service that the workflow holds on another entry of the stage: who, why, when.
+    const standingRej = view({ ...round, status: "REJECTED", refusal: "SHARIA_REJECTED", roundVoided: true,
+      reason: "1 Sharia board opinion(s) rejected the structure. 1 of them is held by the workflow on another entry of its SHARIA_REVIEW stage.",
+      approvals: 0, dissents: 1, opinions: [],
+      standingDissents: [{ voter: "sharia.bilal", outcome: "REJECT", rationale: "The promise to purchase binds the customer.",
+        castAt: "2026-12-22T11:00:00Z", entryStamp: 1766401200000 }] }, "sharia.amina", ["SHARIA_BOARD"]);
+    all.push(standingRej);
+    R.check("REJECTED by a dissent held on another entry: the card names the dissenter, the rationale and when, under its own heading",
+      /Dissent held on another entry of the stage/.test(standingRej) && /sharia\.bilal/.test(standingRej)
+      && /The promise to purchase binds the customer\./.test(standingRej) && /2026-12-22T11:00:00Z/.test(standingRej)
+      && /data-sharia-card="REJECTED"/.test(standingRej), standingRej);
+    const noStanding = view({ ...round, status: "REJECTED", refusal: "SHARIA_REJECTED", approvals: 1, dissents: 1,
+      opinions: [op("sharia.amina", "APPROVE"), op("sharia.chaudhry", "REJECT")] }, "sharia.bilal", ["SHARIA_BOARD"]);
+    R.check("...and a dissent in the round's own table carries no 'held on another entry' heading",
+      !/Dissent held on another entry/.test(noStanding), noStanding);
+
+    // An approval given on round 1's pins, held by the workflow on round 2's entry: listed with the server's reason.
+    const pinsReason = "Given through decision-service on round 1 of the Sharia board, on other pins than round 2's (it reviewed price of record #41, not #52), so the approval does not count in round 2.";
+    const otherPins = view({ ...round, roundNo: 2, pricingId: 52, currentPricingId: 52, status: "IN_REVIEW", approvals: 1,
+      opinions: [op("sharia.amina", "APPROVE")],
+      uncountedEngineVotes: [{ voter: "sharia.chaudhry", outcome: "APPROVE", castAt: null, basis: "OTHER_PINS", givenInRound: 1, reason: pinsReason }] },
+      "sharia.bilal", ["SHARIA_BOARD"]);
+    all.push(otherPins);
+    R.check("an approval given on other pins is listed as not counted with the server's own reason (never as 'without a Sharia board opinion')",
+      /Votes not counted/.test(otherPins) && /sharia\.chaudhry \(approve\) — Given through decision-service on round 1/.test(otherPins)
+      && /it reviewed price of record #41, not #52/.test(otherPins) && !/without a Sharia board opinion/.test(otherPins)
+      && /1 of 2 approvals/.test(otherPins), otherPins);
+    const mixedUnc = view({ ...inReview, uncountedEngineVotes: [{ voter: "sharia.only", outcome: "APPROVE", basis: "ENGINE_ONLY" },
+      { voter: "sharia.chaudhry", outcome: "APPROVE", basis: "OTHER_PINS", reason: pinsReason }] }, "sharia.bilal", ["SHARIA_BOARD"]);
+    all.push(mixedUnc);
+    R.check("...beside a vote cast straight on the workflow gate, each with its own reason",
+      /sharia\.only \(approve\) — recorded on the workflow gate without a Sharia board opinion/.test(mixedUnc)
+      && /sharia\.chaudhry \(approve\) — Given through decision-service/.test(mixedUnc), mixedUnc);
+
+    // The opinion act's recorded.note, shown after the act (the vote landed on the stage's next entry).
+    const note = "The opinion was given on round 1, but the workflow entered its SHARIA_REVIEW stage again while it was being recorded, so the workflow holds it on the new entry and round 1 is voided. The approval counts only in a round convened on that same entry of the stage.";
+    R.check("recordedNoteOf reads the act's recorded.note, and nothing else",
+      card.recordedNoteOf({ status: "NOT_CONVENED", recorded: { act: "SHARIA_OPINION_RECORDED", note } }) === note
+      && card.recordedNoteOf({ status: "IN_REVIEW" }) === null && card.recordedNoteOf(null) === null
+      && card.recordedNoteOf({ recorded: { note: { x: 1 } } }) === null);
+    const voidedBase = { ...base, status: "NOT_CONVENED", refusal: "SHARIA_APPROVAL_REQUIRED", roundVoided: true,
+      reason: "Round 1 of the Sharia board was voided by the workflow." };
+    const withNote = view({ ...voidedBase, voidedRound: { roundNo: 1, convenedBy: "sharia.convener", liveStageStatus: "IN_PROGRESS",
+      engineConvener: "sharia.convener", reconveneOnlyBy: "sharia.convener", heldOnEntry: [], opinions: [] } },
+      "sharia.chaudhry", ["SHARIA_BOARD"], { recordedNote: note });
+    const withoutNote = view({ ...voidedBase, voidedRound: { roundNo: 1, opinions: [] } }, "sharia.chaudhry", ["SHARIA_BOARD"]);
+    all.push(withNote, withoutNote);
+    R.check("...shown as a notice after the act: where the workflow recorded the opinion, and that it counts only on that entry",
+      /Where the workflow recorded your opinion/.test(withNote) && /holds it on the new entry and round 1 is voided/.test(withNote)
+      && /counts only in a round convened on that same entry/.test(withNote) && !/Where the workflow recorded your opinion/.test(withoutNote),
+      withNote);
+
+    // A voided round on a stage the workflow closed again on its current entry: no round opens there.
+    const closed = view({ ...voidedBase, voidedRound: { roundNo: 1, liveStageStatus: "COMPLETE", stageClosed: true,
+      engineConvener: "sharia.convener", reconveneOnlyBy: null, heldOnEntry: [], opinions: [] } }, "credit.ops", ["CREDIT_OPS"]);
+    all.push(closed);
+    R.check("a voided round on a stage the workflow closed again: Convene is blocked before the click, naming the send-back that re-opens it",
+      /SHARIA_REVIEW stage is complete on its current entry and opens no new round there — a send-back of the workflow to or before the stage re-opens it/.test(closed),
+      closed);
+    // An entry holding an approval given on other pins: no round is convened on the pins as they stand.
+    const heldStale = view({ ...voidedBase, voidedRound: { roundNo: 1, liveStageStatus: "IN_PROGRESS", engineConvener: "sharia.convener",
+      reconveneOnlyBy: "sharia.convener", heldOnEntry: [{ voter: "sharia.chaudhry", outcome: "APPROVE", givenInRound: 1, samePins: false,
+        reason: "Given through decision-service on round 1, on other pins than the deal's as it stands." }], opinions: [] } },
+      "sharia.convener", ["CREDIT_OPS", "SHARIA_BOARD"]);
+    const heldSame = view({ ...voidedBase, voidedRound: { roundNo: 1, liveStageStatus: "IN_PROGRESS", engineConvener: "sharia.convener",
+      reconveneOnlyBy: "sharia.convener", heldOnEntry: [{ voter: "sharia.chaudhry", outcome: "APPROVE", givenInRound: 1, samePins: true }],
+      opinions: [] } }, "sharia.convener", ["CREDIT_OPS", "SHARIA_BOARD"]);
+    all.push(heldStale, heldSame);
+    R.check("an entry holding an approval given on other pins: Convene is blocked before the click (even for the last convener), naming the send-back to before the stage",
+      /holds the approval of sharia\.chaudhry on the SHARIA_REVIEW stage(?:'|&#x27;)s current entry/.test(heldStale)
+      && /a send-back of the workflow to before the SHARIA_REVIEW stage opens a fresh entry/.test(heldStale), heldStale);
+    R.check("...and an approval held on the same pins does not block the convening (it counts in the round convened there)",
+      !/holds the approval of/.test(heldSame) && card.conveneBlock({ ...voidedBase, voidedRound: { heldOnEntry: [{ voter: "x", samePins: true }],
+        reconveneOnlyBy: "sharia.convener" } }, "sharia.convener") === null, heldSame);
+    R.check("an already-convened round names the send-back that voids it, never 'one round per deal'",
+      card.conveneBlock(inReview, "credit.ops") === "The board is already convened on this deal — a send-back of the workflow voids this round"
+      && !/one round per deal/.test(asScholar));
+
     R.check("conveneBlock / voteBlock name no one when signed out", card.conveneBlock(round, "") === "Sign in as a named person first"
       && card.voteBlock(round, "", []) === "Sign in as a named person first");
     R.check("a conventional deal (NOT_APPLICABLE): the view states no vote is possible",
@@ -209,4 +292,4 @@ try {
 } finally {
   await vite.close();
 }
-process.exit(R.done(38) ? 0 : 1);
+process.exit(R.done(48) ? 0 : 1);

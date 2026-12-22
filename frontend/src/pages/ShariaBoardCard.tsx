@@ -5,8 +5,10 @@
  * it and never re-derives the rule. The buttons show why the signed-in person may not act BEFORE the click (the
  * convener does not vote, one vote per scholar, a closed, stale or voided round takes no vote, a board member holds
  * SHARIA_BOARD, the RM of record does not vote, the deal's lifecycle carries the stage, on a stage the workflow entered
- * again only its last convener convenes); the server re-checks every rule.
+ * again only its last convener convenes, a stage the workflow closed again opens no round, and an entry holding an
+ * approval given on other pins takes no round on the pins as they stand); the server re-checks every rule.
  */
+import { useState } from "react";
 import { sharia, type ShariaOpinion, type ShariaVerdict } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
@@ -40,13 +42,20 @@ export function conveneBlock(v: ShariaVerdict | null | undefined, actor: string)
   if (v.status === "STALE") {
     return "The review no longer covers the deal — a send-back of the workflow to or before the SHARIA_REVIEW stage voids this round, and the board is then convened again on the deal as it stands";
   }
-  if (v.status !== "NOT_CONVENED") return "The board has already been convened on this deal (one round per deal)";
+  if (v.status !== "NOT_CONVENED") return "The board is already convened on this deal — a send-back of the workflow voids this round";
   if (v.stageInFlow === false) {
     return "The deal's lifecycle carries no SHARIA_REVIEW stage for the Sharia board — the bank's WORKFLOW_DEFINITION adds it before the deal is created";
+  }
+  if (v.voidedRound?.stageClosed) {
+    return `The workflow's SHARIA_REVIEW stage is ${v.voidedRound.liveStageStatus === "SKIPPED" ? "skipped" : "complete"} on its current entry and opens no new round there — a send-back of the workflow to or before the stage re-opens it, and the board is then convened again`;
   }
   if (v.currentPricing === "NOT_STATED") return v.currentPricingReason || "The price of record could not be read";
   if (v.currentPricingId == null || !v.currentAcceptedBy) {
     return "The price of record must be accepted by a named person before the board is convened";
+  }
+  const heldStale = (v.voidedRound?.heldOnEntry ?? []).filter((h) => h.samePins !== true);
+  if (heldStale.length > 0) {
+    return `The workflow holds the approval of ${heldStale.map((h) => h.voter).join(", ")} on the SHARIA_REVIEW stage's current entry, given on an earlier round on another price of record or other facilities — a round convened there would not count it, and the workflow takes no second vote there; a send-back of the workflow to before the SHARIA_REVIEW stage opens a fresh entry`;
   }
   const onlyBy = v.voidedRound?.reconveneOnlyBy;
   if (onlyBy && !sameActor(actor, onlyBy)) {
@@ -85,12 +94,31 @@ export function voteBlock(v: ShariaVerdict | null | undefined, actor: string, ro
   return null;
 }
 
-export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpinion }: {
+/** The note an opinion act answers with when the workflow recorded the vote on another entry of the stage, or null. */
+export function recordedNoteOf(result: unknown): string | null {
+  const note = (result as { recorded?: { note?: unknown } } | null | undefined)?.recorded?.note;
+  return typeof note === "string" && note.trim() ? note : null;
+}
+
+type StandingDissent = NonNullable<ShariaVerdict["standingDissents"]>[number];
+
+export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpinion, recordedNote }: {
   verdict: ShariaVerdict; actor: string; roles: string[]; busy?: boolean;
   onConvene: () => void; onOpinion: (outcome: "APPROVE" | "REJECT") => void;
+  /** The server's note on the signed-in person's last opinion (`recorded.note`), when it landed on another entry. */
+  recordedNote?: string | null;
 }) {
   const v = verdict;
   const opinions = v.opinions ?? [];
+  const standing = v.standingDissents ?? [];
+  const uncounted = v.uncountedEngineVotes ?? [];
+  const engineOnly = uncounted.filter((u) => u.basis !== "OTHER_PINS");
+  const otherPins = uncounted.filter((u) => u.basis === "OTHER_PINS");
+  const dissentCols: Col<StandingDissent>[] = [
+    { key: "voter", header: "Scholar", render: (r) => <span className="ref">{r.voter}</span> },
+    { key: "rationale", header: "Rationale", render: (r) => r.rationale || <span className="muted">Not stated</span> },
+    { key: "castAt", header: "Given", render: (r) => r.castAt || <span className="muted">Not stated</span> },
+  ];
   const cols: Col<ShariaOpinion>[] = [
     { key: "voter", header: "Scholar", render: (r) => <span className="ref">{r.voter}</span> },
     { key: "outcome", header: "Opinion", render: (r) => <StatusChip status={r.outcome === "APPROVE" ? "APPROVED" : "REJECTED"}
@@ -131,10 +159,24 @@ export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpin
           consequence="one dissent rejects the review; the deal cannot route for its credit decision"
           onClick={() => onOpinion("REJECT")}>Reject…</GateButton>
       </div>
-      {(v.uncountedEngineVotes ?? []).length > 0 && (
+      {recordedNote && <Notice kind="info" title="Where the workflow recorded your opinion">{recordedNote}</Notice>}
+      {standing.length > 0 && (
+        <Notice kind="warn" title="Dissent held on another entry of the stage">
+          <DataTable id="sharia-standing-dissents" minimal rows={standing} columns={dissentCols}
+            rowKey={(r) => `${r.voter}-${r.castAt ?? ""}`} />
+        </Notice>
+      )}
+      {uncounted.length > 0 && (
         <Notice kind="warn" title="Votes not counted">
-          {(v.uncountedEngineVotes ?? []).map((u) => `${u.voter} (${u.outcome === "APPROVE" ? "approve" : "reject"})`).join(", ")}
-          {" — recorded on the workflow gate without a Sharia board opinion, so they do not count towards the review."}
+          {engineOnly.length > 0 && <>
+            {engineOnly.map((u) => `${u.voter} (${u.outcome === "APPROVE" ? "approve" : "reject"})`).join(", ")}
+            {" — recorded on the workflow gate without a Sharia board opinion, so they do not count towards the review."}
+          </>}
+          {otherPins.map((u) => (
+            <div key={`${u.voter}-${u.castAt ?? ""}`} data-uncounted-basis="OTHER_PINS">
+              {`${u.voter} (${u.outcome === "APPROVE" ? "approve" : "reject"}) — ${u.reason || "given on an earlier round on another price of record or other facilities, so it does not count in this round."}`}
+            </div>
+          ))}
         </Notice>
       )}
       {opinions.length > 0 && <DataTable id="sharia-opinions" minimal rows={opinions} columns={cols}
@@ -163,6 +205,7 @@ export function ShariaBoardCardBody({ reference, verdict, onChanged }: {
 }) {
   const { actor, roles } = useApp();
   const act = useAction();
+  const [recordedNote, setRecordedNote] = useState<string | null>(null);
   const v = verdict;
   if (v.status === "NOT_APPLICABLE") return null;
   const reload = onChanged;
@@ -172,13 +215,13 @@ export function ShariaBoardCardBody({ reference, verdict, onChanged }: {
       right={<HumanBadge label="HUMAN GATE" />}>
       {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined}
         rule="SHARIA_BOARD · NOT THE CONVENER · NOT THE RM OF RECORD" />}
-      <ShariaBoardView verdict={v} actor={actor} roles={roles} busy={act.busy}
+      <ShariaBoardView verdict={v} actor={actor} roles={roles} busy={act.busy} recordedNote={recordedNote}
         onConvene={() => act.run((i) => sharia.convene(reference, String(i?.note ?? "").trim(), actor), {
           confirm: {
             title: "Convene the Sharia board", confirmLabel: "Convene",
             fields: [{ name: "note", label: "Note to the board (optional)", kind: "textarea" }],
           },
-          success: "The Sharia board is convened", onDone: reload,
+          success: "The Sharia board is convened", onDone: () => { setRecordedNote(null); reload(); },
         })}
         onOpinion={(outcome) => act.run((i) => sharia.opinion(reference, {
           outcome, rationale: String(i?.rationale ?? "").trim(),
@@ -197,7 +240,8 @@ export function ShariaBoardCardBody({ reference, verdict, onChanged }: {
                 { name: "conditions", label: "Conditions (one per line)", kind: "textarea" },
               ],
             },
-          success: outcome === "REJECT" ? "Your dissent is recorded" : "Your approval is recorded", onDone: reload,
+          success: outcome === "REJECT" ? "Your dissent is recorded" : "Your approval is recorded",
+          onDone: (r) => { setRecordedNote(recordedNoteOf(r)); reload(); },
         })} />
     </Card>
   );
