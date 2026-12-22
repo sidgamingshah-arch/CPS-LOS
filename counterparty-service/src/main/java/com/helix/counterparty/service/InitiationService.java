@@ -274,9 +274,21 @@ public class InitiationService {
 
     @Transactional(readOnly = true)
     public NegativeResult negativeCheck(String name, String country) {
+        return negativeCheck(name, country, config.negativeList());
+    }
+
+    /**
+     * Theme I (review fix a-correctness-3): the same check over the NEGATIVE_LIST read STRICTLY — a 502 when the list
+     * cannot be read, so a check that never ran is never recorded as clean. The channel intake's door uses it.
+     */
+    public NegativeResult negativeCheckStrict(String name, String country) {
+        return negativeCheck(name, country, config.negativeListStrict());
+    }
+
+    private NegativeResult negativeCheck(String name, String country, List<MasterRecordDto> list) {
         List<NegativeHit> hits = new ArrayList<>();
         Set<String> nameTokens = nameTokens(name);
-        for (MasterRecordDto r : config.negativeList()) {
+        for (MasterRecordDto r : list) {
             Map<String, Object> p = r.payload();
             String type = String.valueOf(p.getOrDefault("type", ""));
             String value = String.valueOf(p.getOrDefault("value", ""));

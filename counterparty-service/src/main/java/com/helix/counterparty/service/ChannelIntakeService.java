@@ -153,6 +153,9 @@ public class ChannelIntakeService {
         // Review fix (a-correctness-1): the customer record this intake resolved is kept on its guard, so a redelivery of
         // the same intake ref with a DIFFERENT customer is refused instead of replaying the first resolution.
         String customerSha = customerSha256(c, jurisdiction);
+        // Review fix (a-correctness-3): the negative list is read STRICTLY, before the transaction — an outage is 502 and
+        // nothing is resolved or recorded, so the recorded result is always a check that ran, never an unread list.
+        boolean negative = initiation.negativeCheckStrict(c.legalName(), c.country()).hit();
         String customerRef = blank(c.customerExternalRef()) ? null : text(c.customerExternalRef(), "customerExternalRef", 120);
         String lockKey = channel + "/" + (customerRef != null ? "cust:" + customerRef : "intake:" + intakeRef);
         // The guard is per INTAKE (review fix): a later intake for the same customer resolves afresh (its negative check
@@ -247,7 +250,6 @@ public class ChannelIntakeService {
             }
             for (String ref : notLinked.keySet()) if (!possible.contains(ref)) possible.add(ref);
             List<String> unlinked = notLinked.entrySet().stream().map(e -> e.getKey() + " " + e.getValue()).toList();
-            boolean negative = initiation.negativeCheck(c.legalName(), c.country()).hit();
             boolean created = matched == null;
             Counterparty cp = created
                     ? initiation.createProspectFromIntake(prospect, channel, newProspectRef, principal)

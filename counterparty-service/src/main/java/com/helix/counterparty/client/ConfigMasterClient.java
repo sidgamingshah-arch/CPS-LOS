@@ -220,6 +220,26 @@ public class ConfigMasterClient {
     }
 
     /**
+     * Theme I (review fix a-correctness-3): the ACTIVE NEGATIVE_LIST read STRICTLY — a 502 naming config-service on any
+     * failure, never an empty list standing in for one that could not be read (an unread list is not a clean check).
+     */
+    public List<MasterRecordDto> negativeListStrict() {
+        MasterRecordDto[] arr;
+        try {
+            arr = client.get().uri("/api/masters/{t}", "NEGATIVE_LIST").retrieve().body(MasterRecordDto[].class);
+        } catch (RuntimeException e) {
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    com.helix.common.web.UpstreamErrors.reason("config-service", e) + " — NEGATIVE_LIST could not be read,"
+                            + " so nothing was written");
+        }
+        if (arr == null) {
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "config-service answered NEGATIVE_LIST with no body, so nothing was written");
+        }
+        return List.of(arr);
+    }
+
+    /**
      * The counterparty RISK_FLAG catalogue (config-service master). Degrades to a built-in list
      * byte-identical to the seeded 6 flags so advisory screening stays deterministic when
      * config-service is unreachable. The WIRED (behaviour-driving) fields are the screening
