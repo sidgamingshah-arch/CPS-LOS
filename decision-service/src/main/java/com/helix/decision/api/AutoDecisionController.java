@@ -30,7 +30,9 @@ public class AutoDecisionController {
     /**
      * BDB H.6: the impact preview of a candidate AUTO_DECISION_POLICY version over the decision memory's past cases
      * (bank-wide). READ-ONLY. The model-risk signer records it ({@code POST /config/api/rulepacks/{id}/preview-ack})
-     * before any version that decides anything can activate.
+     * before any version that decides anything can activate. The run is bounded by a time budget; a run it cut short
+     * answers {@code truncated: true} with {@code casesEvaluated} / {@code casesNotEvaluated}, and config-service
+     * refuses to record that one. The gateway serves this path on its long decision-service route.
      */
     @org.springframework.web.bind.annotation.GetMapping("/auto-decision/preview")
     public Map<String, Object> preview(@org.springframework.web.bind.annotation.RequestParam String packCode,

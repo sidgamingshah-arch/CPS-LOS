@@ -13,7 +13,7 @@ import { autoDecisionReversal, fmt, pdCalibration, type AutoGates } from "../api
 import { useApp } from "../app-context";
 import {
   Card, DataTable, DeterministicBadge, ErrorState, GateButton, HumanBadge, KeyValue, LoadingState, Modal, Notice,
-  RefusalNotice, StatusChip, useAction, useAsync, type Col,
+  RefusalNotice, StatusChip, useAction, useAsync, type AsyncResult, type Col,
 } from "../ui";
 
 const OVERRIDE_OUTCOMES = [
@@ -143,10 +143,36 @@ export function AutoDecisionReversalCard({ reference, onChange }: { reference: s
 
 type CaseRow = Record<string, any>;
 
+/**
+ * Why the preview on screen cannot be recorded as the model-risk evidence, or null. It mirrors config-service's own
+ * refusal of the acknowledgement (409 PREVIEW_TRUNCATED / PREVIEW_INCOMPLETE), so the gate shows the reason before the
+ * click; the server stays authoritative (the acknowledgement re-runs the preview).
+ */
+export function previewIncompleteReason(p: any): string | null {
+  if (!p) return null;
+  if (p.truncated === true || (typeof p.casesNotEvaluated === "number" && p.casesNotEvaluated > 0)) {
+    return p.truncatedNote
+      || "The run was cut short by its time budget, so this preview is incomplete and cannot be recorded; run it again";
+  }
+  const outages: any[] = Array.isArray(p.upstreamOutages) ? p.upstreamOutages : [];
+  const affecting = outages.filter((o) => !o || typeof o !== "object" || o.affectsRuleFacts !== false);
+  if (affecting.length > 0) {
+    const names = affecting.map((o) => o?.service).filter(Boolean).map(String);
+    return `The preview could not read ${names.length > 0 ? names.join(" and ") : "a service it needs"} during the run, `
+      + `so it is incomplete and cannot be recorded; run it again when ${names.length > 1 ? "they answer" : "it answers"}`;
+  }
+  return null;
+}
+
 /** The candidate's agreement with what people decided, and the would-be declines of approved deals. */
 export function AutoDecisionPreviewPanel({ packCode, version }: { packCode: string; version: number }) {
   const { actor } = useApp();
   const q = useAsync<any>(() => autoDecisionReversal.preview(packCode, version, actor), [packCode, version, actor]);
+  return <AutoDecisionPreviewView q={q} />;
+}
+
+/** One read of the preview, rendered (the modal holds the read so its gate can state why a preview cannot be recorded). */
+function AutoDecisionPreviewView({ q }: { q: AsyncResult<any> }) {
   if (q.loading && !q.data) return <LoadingState label="Re-evaluating the decision memory" />;
   if (q.error) return <ErrorState what="the automated-decision impact preview" error={q.error} onRetry={q.reload} />;
   const p = q.data;
@@ -171,7 +197,12 @@ export function AutoDecisionPreviewPanel({ packCode, version }: { packCode: stri
       <span><DeterministicBadge label="DETERMINISTIC · POLICY" /></span>
       <KeyValue items={[
         ["Mode", <span key="m">{p.mode} — {p.modeNote}</span>],
-        ["Cases re-evaluated", `${p.casesConsidered}${p.truncated ? ` (${p.truncatedNote})` : ""}`],
+        ["Cases re-evaluated", `${p.casesConsidered}${p.caseCapApplied ? ` (${p.caseCapNote})` : ""}`],
+        ...(p.truncated ? [["Run cut short", String(p.truncatedNote ?? "")] as [string, string]] : []),
+        ...((p.upstreamOutages ?? []).length > 0 ? [["Services not read",
+          (p.upstreamOutages as any[]).map((o) => `${o.service} (${o.reason}; ${o.readsNotMade ?? 0} later reads not made)`
+            + (o.effect ? ` — ${o.effect}` : ""))
+            .join("; ")] as [string, string]] : []),
         ["Agreement with people", ag.agreementRate == null ? <span className="muted">{ag.agreementRateBasis}</span>
           : `${(ag.agreementRate * 100).toFixed(1)}% — ${ag.agreementRateBasis}`],
         ["Referred to people", String(ag.referredToPeople ?? 0)],
@@ -196,7 +227,12 @@ export function AutoDecisionPreviewModal({ packId, packCode, version, actor, blo
   onClose: () => void; onRecorded: () => void;
 }) {
   const { run, busy, refusal, refusalKind } = useAction();
-  const reason = !actor ? "Sign in as a named person first" : blockReason ?? null;
+  const q = useAsync<any>(() => autoDecisionReversal.preview(packCode, version, actor), [packCode, version, actor]);
+  // The same order the view renders in: a failed read shows the error (not the last answer), then the answer.
+  const previewReason = q.error ? "The preview could not be read, so there is nothing to record; run it again"
+    : q.data ? previewIncompleteReason(q.data)
+    : "Reading the preview…";
+  const reason = !actor ? "Sign in as a named person first" : blockReason ?? previewReason;
   return (
     <Modal wide title={`Automated-decision impact preview · ${packCode} v${version}`}
       sub="Read-only. The candidate policy re-evaluated over past decisions; nothing is decided or written." onClose={onClose}
@@ -214,7 +250,7 @@ export function AutoDecisionPreviewModal({ packId, packCode, version, actor, blo
           })}>Record that I reviewed it</GateButton>
       }>
       {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule="MODEL-RISK SIGNER RECORDS" />}
-      <AutoDecisionPreviewPanel packCode={packCode} version={version} />
+      <AutoDecisionPreviewView q={q} />
     </Modal>
   );
 }
