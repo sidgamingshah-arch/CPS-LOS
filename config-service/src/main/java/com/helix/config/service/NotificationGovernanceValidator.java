@@ -16,7 +16,8 @@ import java.util.Map;
  *   <li>{@code APPLICANT_CHANNEL_PREFERENCE} (record key = the counterparty reference): {@code channels} a non-empty
  *       list of {@code EMAIL} / {@code SMS}, no repeats; an {@code email} that looks like one when EMAIL is chosen; a
  *       {@code phone} that looks like one when SMS is chosen. An inactive record ({@code active: false}) needs no
- *       body.</li>
+ *       body. An optional {@code language} (Theme O) must be an ACTIVE {@code LANGUAGE}; absent = the default
+ *       language.</li>
  *   <li>{@code SLA_NOTICE_POLICY}: {@code aboutToBreachShare} a ratio strictly between 0 and 1;
  *       {@code reminderEveryHours} 1–720; {@code maxReminders} 0–10.</li>
  * </ul>
@@ -27,10 +28,20 @@ public class NotificationGovernanceValidator {
     public static final String CHANNEL_PREFERENCE = "APPLICANT_CHANNEL_PREFERENCE";
     public static final String SLA_POLICY = "SLA_NOTICE_POLICY";
 
+    /** Theme O: the in-process LANGUAGE read an applicant preference's optional {@code language} is checked against. */
+    private final LanguageMasterValidator languages;
+
+    public NotificationGovernanceValidator(MasterDataService masters) {
+        this.languages = new LanguageMasterValidator(masters);
+    }
+
     public void validate(String masterType, String recordKey, Map<String, Object> payload) {
         if (masterType == null) return;
         Map<String, Object> p = payload == null ? Map.of() : payload;
-        if (CHANNEL_PREFERENCE.equalsIgnoreCase(masterType)) channelPreference(recordKey, p);
+        if (CHANNEL_PREFERENCE.equalsIgnoreCase(masterType)) {
+            channelPreference(recordKey, p);
+            preferenceLanguage(recordKey, p);
+        }
         else if (SLA_POLICY.equalsIgnoreCase(masterType)) slaPolicy(recordKey, p);
     }
 
@@ -56,6 +67,14 @@ public class NotificationGovernanceValidator {
         if (seen.contains("SMS") && !phone.matches("\\+?[0-9][0-9\\- ]{5,}")) {
             throw bad(CHANNEL_PREFERENCE, key, "SMS is chosen, so phone must be a phone number");
         }
+    }
+
+    /** Theme O: an optional {@code language} — an ACTIVE LANGUAGE code; absent means the default language. */
+    private void preferenceLanguage(String key, Map<String, Object> p) {
+        if (Boolean.FALSE.equals(p.get("active")) || p.get("language") == null) return;
+        String lang = String.valueOf(p.get("language")).trim();
+        if (lang.isEmpty()) return;
+        languages.requireActive(CHANNEL_PREFERENCE, key, "language", lang);
     }
 
     private static void slaPolicy(String key, Map<String, Object> p) {

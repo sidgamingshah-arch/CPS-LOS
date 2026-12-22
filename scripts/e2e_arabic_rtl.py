@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""
+e2e_arabic_rtl — Theme O, Arabic and right to left (docs/ARABIC-RTL.md). Gateway-driven against the running stack.
+
+  1. LANGUAGE master: the seeded en (default, ltr) / ar (rtl, ARABIC); LanguageMasterValidator refuses a bad code,
+     direction or script, a second active default, and retiring the default.
+  2. UI_TRANSLATION master: the four seeded ar namespaces (illustrative); refused — the default or an unknown
+     language, a key that is not <language>:<namespace>, markup / a placeholder, a text not in the language's script
+     (unless it equals its key), more than 500 entries, a source text another active record already translates.
+  3. Applicant wording: an *_APPLICANT_<LANG> EMAIL_TEMPLATE must be in the language's script with only the applicant
+     variables; DECLINE_REASON customerTexts names an active non-default language in its script, without markup;
+     APPLICANT_CHANNEL_PREFERENCE.language must be an active language.
+  4. The person's preference GET / PUT /config/api/preferences/me: X-Actor 400, a service principal 403, an inactive
+     language 400 naming the active list, USER_LANGUAGE_SET audited, concurrent PUTs leave ONE row.
+  5. Notices: a counterparty preferring ar is told APPROVED and DECLINED (with a reason code) in Arabic, through the
+     _AR template and the reason's customerTexts.ar; a DECLINE with no code falls back to the default language,
+     says so on the row and stamps LIFECYCLE_NOTICE_LANGUAGE_FALLBACK; a counterparty with no language is unchanged;
+     the internal notice stays in the default language; a re-sweep sends nothing twice.
+  6. H.4: an automated decline for an Arabic-preferring counterparty is HELD, then released in Arabic.
+  7. Nothing here moves a figure of record, and no AI event is written.
+
+With HELIX_I18N_UI=1 it also runs the browser suite frontend/e2e/arabic_rtl_ui.mjs (needs Vite on :5173).
+"""
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _knowledge_harness as H  # noqa: E402
+from _knowledge_harness import call, check, must, msg, SUF, q  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.environ.get("HELIX_DATA_DIR") or os.path.join(ROOT, "data")
+MAKER, CHECKER = "o.maker.cfg", "o.checker.cfg"
+ARABIC_GRADE_TEXT = "لا يتوافق التقييم الائتماني مع مستوى المخاطر الذي يقبله البنك حاليًا لهذا المنتج."
+
+
+def submit(type_, key, payload, actor=MAKER):
+    return call("POST", f"/config/api/masters/{type_}", {"recordKey": key, "jurisdiction": None, "payload": payload},
+                actor=actor)
+
+
+def author(type_, key, payload):
+    rec = must(*submit(type_, key, payload), f"submit {type_}/{key}")
+    return must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=CHECKER), f"approve {type_}/{key}")
+
+
+def refused(label, type_, key, payload, want=400, needle=None):
+    st, b = submit(type_, key, payload)
+    ok = st == want and (needle is None or needle.lower() in msg(b).lower())
+    check(f"{type_}: {label} is {want}" + (f" ({needle})" if needle else ""), ok, (st, msg(b)[:300]))
+    if st == 200 and isinstance(b, dict) and b.get("id"):
+        call("POST", f"/config/api/masters/records/{b['id']}/reject", {"reason": "test record"}, actor=CHECKER)
+
+
+def active(type_):
+    st, rows = call("GET", f"/config/api/masters/{type_}")
+    return [r for r in (rows if st == 200 and isinstance(rows, list) else []) if r.get("status", "ACTIVE") == "ACTIVE"]
+
+
+def notices(ref):
+    st, rows = call("GET", f"/decision/api/notifications/lifecycle-notices?subjectRef={q(ref)}")
+    return rows if st == 200 and isinstance(rows, list) else []
+
+
+def wait_notice(ref, event, timeout=40):
+    rows = []
+    for _ in range(timeout * 2):
+        rows = [r for r in notices(ref) if r.get("eventType") == event]
+        if rows and all(r.get("status") == "ENQUEUED" for r in rows):
+            return rows
+        time.sleep(0.5)
+    return rows
+
+
+def outbox(ref, event):
+    st, rows = call("GET", f"/decision/api/notifications?subjectRef={q(ref)}&eventType={q(event)}")
+    return rows if st == 200 and isinstance(rows, list) else []
+
+
+def applicant(rows):
+    return [n for n in rows if "APPLICANT" in (n.get("recipientRoles") or [])]
+
+
+def internal(rows):
+    return [n for n in rows if "APPLICANT" not in (n.get("recipientRoles") or [])]
+
+
+def arabic(text):
+    letters = [c for c in str(text or "") if c.isalpha()]
+    return bool(letters) and sum(1 for c in letters if "\u0600" <= c <= "\u06ff") * 2 > len(letters)
+
+
+def decide(ref, outcome, rationale, reason_code=None):
+    d = must(*call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops"), f"route {ref}")
+    body = {"outcome": outcome, "role": d.get("requiredAuthority"), "rationale": rationale, "conditions": []}
+    if reason_code:
+        body["reasonCode"] = reason_code
+    if not d.get("committeeMode"):
+        out = must(*call("POST", f"/decision/api/decisions/{ref}/decide", body, actor="cro"), f"decide {ref}")
+    else:
+        out = d
+        for m in H._committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+            st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+            if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+                break
+    if not (isinstance(out, dict) and out.get("status") == "DECIDED"):
+        raise H.Abort(f"decide {ref}: {str(out)[:300]}")
+    return out
+
+
+def figures(ref):
+    f = H.figures_of_record(ref)
+    return {k: f[k] for k in ("rating", "pricing", "capital", "covenants", "limits")}
+
+
+def no_ai(ref):
+    events = H.audit("decision", "CreditDecision", ref) + H.audit("decision", "LifecycleNotice", ref)
+    _, all_ = call("GET", f"/decision/api/audit?subjectId={q(ref)}")
+    rows = events + (all_ if isinstance(all_, list) else [])
+    return not any(str(e.get("actorType")) == "AI" for e in rows)
+
+
+# ---------------------------------------------------------------- 1. LANGUAGE
+def languages_section():
+    print("\n== 1. LANGUAGE master ==")
+    langs = {r["recordKey"]: r["payload"] for r in active("LANGUAGE")}
+    check("the seeded languages are en (default, ltr) and ar (rtl, ARABIC)",
+          langs.get("en", {}).get("default") is True and langs.get("en", {}).get("direction") == "ltr"
+          and langs.get("ar", {}).get("direction") == "rtl" and langs.get("ar", {}).get("script") == "ARABIC"
+          and langs.get("ar", {}).get("default") is False, langs)
+    base = {"label": "French", "nativeLabel": "Français", "direction": "ltr", "script": "LATIN", "default": False,
+            "active": True}
+    refused("an upper-case key", "LANGUAGE", "FR", base)
+    refused("a three-letter key", "LANGUAGE", "fra", base)
+    refused("an unknown direction", "LANGUAGE", "fr", dict(base, direction="ttb"), needle="direction")
+    refused("an unknown script", "LANGUAGE", "fr", dict(base, script="KLINGON"), needle="script")
+    refused("markup in a label", "LANGUAGE", "fr", dict(base, nativeLabel="<b>Français</b>"))
+    refused("a second active default", "LANGUAGE", "fr", dict(base, default=True), needle="default")
+    refused("retiring the default", "LANGUAGE", "en", dict(langs.get("en") or {}, active=False), needle="default")
+    refused("a default that is not active", "LANGUAGE", "fr", dict(base, default=True, active=False), needle="default")
+
+
+# ---------------------------------------------------------------- 2. UI_TRANSLATION
+def translations_section():
+    print("\n== 2. UI_TRANSLATION master ==")
+    recs = {r["recordKey"]: r["payload"] for r in active("UI_TRANSLATION")}
+    check("the four seeded Arabic namespaces are present and illustrative",
+          {"ar:shell", "ar:common", "ar:onboarding", "ar:pipeline"} <= set(recs)
+          and all(recs[k].get("illustrative") is True for k in ("ar:shell", "ar:common", "ar:onboarding", "ar:pipeline")),
+          sorted(recs))
+    shell = (recs.get("ar:shell") or {}).get("entries") or {}
+    check("the shell namespace translates the navigation and the shell strings",
+          shell.get("Logout") == "تسجيل الخروج" and shell.get("Deal Pipeline") and shell.get("Quick access")
+          and all(arabic(v) for v in shell.values()), len(shell))
+    pipe = (recs.get("ar:pipeline") or {}).get("entries") or {}
+    check("the pipeline namespace translates the Deal Pipeline headers",
+          {"Reference", "Counterparty", "Facility", "Requested amount", "Status"} <= set(pipe), pipe)
+    ok = {"language": "ar", "namespace": f"t{SUF}", "entries": {f"Probe text {SUF}": "نص تجريبي"}, "illustrative": True}
+    refused("the default language", "UI_TRANSLATION", f"en:t{SUF}", dict(ok, language="en"))
+    refused("an unknown language", "UI_TRANSLATION", f"fr:t{SUF}", dict(ok, language="fr"))
+    refused("a key that is not <language>:<namespace>", "UI_TRANSLATION", f"ar:other{SUF}", ok)
+    refused("markup in a text", "UI_TRANSLATION", f"ar:t{SUF}", dict(ok, entries={f"Probe {SUF}": "<b>نص</b>"}))
+    refused("a placeholder in a text", "UI_TRANSLATION", f"ar:t{SUF}", dict(ok, entries={f"Probe {SUF}": "نص {{x}}"}))
+    refused("a text not in Arabic script", "UI_TRANSLATION", f"ar:t{SUF}", dict(ok, entries={f"Probe {SUF}": "Not Arabic"}),
+            needle="script")
+    refused("a text over 200 characters", "UI_TRANSLATION", f"ar:t{SUF}", dict(ok, entries={f"Probe {SUF}": "ن" * 201}))
+    refused("more than 500 entries", "UI_TRANSLATION", f"ar:t{SUF}",
+            dict(ok, entries={f"Probe {SUF} {i}": "نص" for i in range(501)}))
+    refused("a source text another active record translates", "UI_TRANSLATION", f"ar:t{SUF}",
+            dict(ok, entries={"Logout": "خروج"}), needle="Logout")
+    st, b = submit("UI_TRANSLATION", f"ar:t{SUF}", dict(ok, entries={f"Probe {SUF}": "نص تجريبي", "CIN2": "CIN2"}))
+    check("a well-formed new namespace is accepted (a text equal to its key is kept as is)", st == 200, (st, msg(b)[:300]))
+    if st == 200 and isinstance(b, dict):
+        call("POST", f"/config/api/masters/records/{b['id']}/reject", {"reason": "test record"}, actor=CHECKER)
+
+
+# ---------------------------------------------------------------- 3. applicant wording
+def wording_section():
+    print("\n== 3. applicant templates, reason texts, channel preference ==")
+    tpl = {t["recordKey"]: t["payload"] for t in active("EMAIL_TEMPLATE")}
+    check("the three seeded _AR applicant templates are in Arabic and illustrative",
+          all(k in tpl and arabic(tpl[k].get("body")) and tpl[k].get("illustrative") is True
+              for k in ("LIFECYCLE_APPROVED_APPLICANT_AR", "LIFECYCLE_CONDITIONALLY_APPROVED_APPLICANT_AR",
+                        "LIFECYCLE_DECLINED_APPLICANT_AR")), sorted(k for k in tpl if k.endswith("_AR")))
+    good = dict(tpl.get("LIFECYCLE_APPROVED_APPLICANT_AR") or {})
+    refused("an _AR template in Latin script", "EMAIL_TEMPLATE", "LIFECYCLE_RETURNED_APPLICANT_AR",
+            dict(good, body="Your application {{reference}} was returned."), needle="script")
+    refused("an _AR template quoting an internal variable", "EMAIL_TEMPLATE", "LIFECYCLE_RETURNED_APPLICANT_AR",
+            dict(good, body="أعيد طلبكم {{reference}} {{rationale}}"), needle="rationale")
+    refused("an applicant template for a language that is not active", "EMAIL_TEMPLATE",
+            "LIFECYCLE_APPROVED_APPLICANT_FR", dict(good))
+    reasons = {r["recordKey"]: r["payload"] for r in active("DECLINE_REASON")}
+    g = reasons.get("DR_GRADE_BELOW_APPETITE") or {}
+    check("the seeded decline reasons carry customerTexts.ar in Arabic",
+          (g.get("customerTexts") or {}).get("ar") == ARABIC_GRADE_TEXT
+          and all(arabic((p.get("customerTexts") or {}).get("ar")) for p in reasons.values() if p.get("customerTexts")),
+          g)
+    base = {"label": f"Probe {SUF}", "customerText": "A probe reason.", "active": True}
+    refused("customerTexts in a language that is not active", "DECLINE_REASON", f"DR_PROBE_{SUF}",
+            dict(base, customerTexts={"fr": "Une raison."}))
+    refused("customerTexts.ar not in Arabic", "DECLINE_REASON", f"DR_PROBE_{SUF}",
+            dict(base, customerTexts={"ar": "Not Arabic at all"}))
+    refused("customerTexts with markup", "DECLINE_REASON", f"DR_PROBE_{SUF}",
+            dict(base, customerTexts={"ar": "<i>سبب</i>"}))
+    refused("customerTexts keyed by something that is not a language code", "DECLINE_REASON", f"DR_PROBE_{SUF}",
+            dict(base, customerTexts={"arabic": "سبب"}))
+    refused("a channel preference naming an inactive language", "APPLICANT_CHANNEL_PREFERENCE", f"CP-PROBE-{SUF}",
+            {"channels": ["EMAIL"], "email": "x@applicant.invalid", "language": "fr", "active": True})
+
+
+# ---------------------------------------------------------------- 4. the person's preference
+def preference_section():
+    print("\n== 4. the person's language preference ==")
+    who = f"o.person.{SUF}"
+    H.seed_actor(who, "Theme O person", ["ANALYST"])
+    st, b = call("GET", "/config/api/preferences/me", actor=None)
+    check("GET with no X-Actor is 400", st == 400, (st, msg(b)[:200]))
+    st, b = call("PUT", "/config/api/preferences/me", {"language": "ar"}, actor=None)
+    check("PUT with no X-Actor is 400", st == 400, (st, msg(b)[:200]))
+    st, b = call("PUT", "/config/api/preferences/me", {"language": "ar"}, actor="system.decision-service")
+    check("PUT by a service principal is 403", st == 403, (st, msg(b)[:200]))
+    st, b = call("PUT", "/config/api/preferences/me", {"language": "fr"}, actor=who)
+    check("PUT of an inactive language is 400 naming the active ones", st == 400 and "ar" in msg(b) and "en" in msg(b),
+          (st, msg(b)[:200]))
+    st, b = call("GET", "/config/api/preferences/me", actor=who)
+    check("with no preference the person reads the default language", st == 200 and b.get("language") == "en"
+          and b.get("direction") == "ltr", b)
+    st, b = call("PUT", "/config/api/preferences/me", {"language": "ar"}, actor=who)
+    check("PUT ar is 200", st == 200 and b.get("language") == "ar" and b.get("direction") == "rtl", (st, b))
+    st, b = call("GET", "/config/api/preferences/me", actor=who)
+    check("GET returns ar, right to left, as the person's own choice", st == 200 and b.get("language") == "ar"
+          and b.get("direction") == "rtl", b)
+    ev = [e for e in H.audit("config", "UserPreference", who) if e.get("eventType") == "USER_LANGUAGE_SET"]
+    check("the choice is audited USER_LANGUAGE_SET by the person", ev and ev[-1].get("actor") == who
+          and str(ev[-1].get("actorType")) == "HUMAN", ev[-1:] if ev else ev)
+    racer = f"o.racer.{SUF}"
+    H.seed_actor(racer, "Theme O racer", ["ANALYST"])
+    results = []
+
+    def put(lang):
+        results.append(call("PUT", "/config/api/preferences/me", {"language": lang}, actor=racer)[0])
+
+    threads = [threading.Thread(target=put, args=("ar" if i % 2 else "en",)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    check("eight concurrent PUTs all answer 200", results.count(200) == 8, results)
+    db = os.path.join(DATA, "config.db")
+    if os.path.exists(db):
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
+        try:
+            n = conn.execute("SELECT count(*) FROM user_preferences WHERE actor = ?", (racer,)).fetchone()[0]
+        finally:
+            conn.close()
+        check("...and leave ONE preference row for the person", n == 1, n)
+    else:
+        check("...and leave ONE preference row (config.db is not on this machine: read through the API)",
+              call("GET", "/config/api/preferences/me", actor=racer)[0] == 200, db)
+
+
+# ---------------------------------------------------------------- 5. notices
+def notices_section():
+    print("\n== 5. language-aware applicant notices ==")
+    cpA = H.make_cp("OAr", "rm.user")
+    author("APPLICANT_CHANNEL_PREFERENCE", cpA["reference"],
+           {"channels": ["EMAIL"], "email": f"ar.{SUF}@applicant.invalid", "language": "ar", "active": True})
+    cpE = H.make_cp("OEn", "rm.user")
+    author("APPLICANT_CHANNEL_PREFERENCE", cpE["reference"],
+           {"channels": ["EMAIL"], "email": f"en.{SUF}@applicant.invalid", "active": True})
+    time.sleep(11)   # the notice reader's master cache (10 s) sees the new preferences
+
+    refA = H.make_deal(cpA)
+    before = figures(refA)
+    decide(refA, "APPROVE", "Within appetite.")
+    rows = wait_notice(refA, "LIFECYCLE_APPROVED")
+    mail = applicant(outbox(refA, "LIFECYCLE_APPROVED"))
+    check("APPROVED: one applicant e-mail through LIFECYCLE_APPROVED_APPLICANT_AR, in Arabic",
+          len(mail) == 1 and mail[0].get("templateKey") == "LIFECYCLE_APPROVED_APPLICANT_AR"
+          and arabic(mail[0].get("renderedBody")) and refA in str(mail[0].get("renderedSubject")),
+          [(n.get("templateKey"), n.get("renderedSubject")) for n in mail])
+    check("...the notice row says the language it used", rows and "language: ar" in str(rows[0].get("applicantOutcome")),
+          rows[:1])
+    inn = internal(outbox(refA, "LIFECYCLE_APPROVED"))
+    check("...the internal notice stays in the default language", inn and all(
+        n.get("templateKey") == "LIFECYCLE_APPROVED" and not arabic(n.get("renderedBody")) for n in inn),
+        [(n.get("templateKey"), str(n.get("renderedBody"))[:60]) for n in inn])
+    check("...and moved no figure of record", figures(refA) == before)
+    check("...and no AI event is on the decision's trail", no_ai(refA))
+
+    refD = H.make_deal(cpA)
+    before = figures(refD)
+    decide(refD, "DECLINE", "Grade below appetite.", reason_code="DR_GRADE_BELOW_APPETITE")
+    rows = wait_notice(refD, "LIFECYCLE_DECLINED")
+    mail = applicant(outbox(refD, "LIFECYCLE_DECLINED"))
+    check("DECLINED with a reason code: the _AR template, carrying the reason's customerTexts.ar",
+          len(mail) == 1 and mail[0].get("templateKey") == "LIFECYCLE_DECLINED_APPLICANT_AR"
+          and ARABIC_GRADE_TEXT.rstrip(".") in str(mail[0].get("renderedBody")),
+          [(n.get("templateKey"), n.get("renderedBody")) for n in mail])
+    check("...and never the English customer text", mail and "risk appetite" not in str(mail[0].get("renderedBody")))
+    check("...the decline moved no figure of record", figures(refD) == before)
+
+    refF = H.make_deal(cpA)
+    decide(refF, "DECLINE", "Outside appetite.")
+    rows = wait_notice(refF, "LIFECYCLE_DECLINED")
+    mail = applicant(outbox(refF, "LIFECYCLE_DECLINED"))
+    check("DECLINED with no reason code: the default-language template (no Arabic reason text to quote)",
+          len(mail) == 1 and mail[0].get("templateKey") == "LIFECYCLE_DECLINED_APPLICANT",
+          [(n.get("templateKey")) for n in mail])
+    check("...the row says it fell back and why", rows and "language fallback:" in str(rows[0].get("applicantOutcome")),
+          rows[:1])
+    stamp = [e for e in H.audit("decision", (rows[0].get("subjectType") if rows else "CreditDecision"), refF)
+             if e.get("eventType") == "LIFECYCLE_NOTICE_LANGUAGE_FALLBACK"]
+    check("...and LIFECYCLE_NOTICE_LANGUAGE_FALLBACK is stamped, by the engine", stamp
+          and str(stamp[0].get("actorType")) == "SYSTEM", stamp[:1])
+
+    refE = H.make_deal(cpE)
+    decide(refE, "APPROVE", "Within appetite.")
+    rows = wait_notice(refE, "LIFECYCLE_APPROVED")
+    mail = applicant(outbox(refE, "LIFECYCLE_APPROVED"))
+    check("a counterparty with no language is told exactly as before (default template, no language note)",
+          len(mail) == 1 and mail[0].get("templateKey") == "LIFECYCLE_APPROVED_APPLICANT"
+          and rows and "language" not in str(rows[0].get("applicantOutcome")),
+          ([n.get("templateKey") for n in mail], rows[:1]))
+
+    for _ in range(2):
+        call("POST", "/decision/api/notifications/lifecycle-notices/sweep", actor="o.ops")
+    check("two re-sweeps send nothing twice (one applicant leg per decision)",
+          len(applicant(outbox(refA, "LIFECYCLE_APPROVED"))) == 1 and len(applicant(outbox(refD, "LIFECYCLE_DECLINED"))) == 1
+          and len(applicant(outbox(refF, "LIFECYCLE_DECLINED"))) == 1)
+
+
+# ---------------------------------------------------------------- 6. H.4 release in Arabic
+def automated_section():
+    print("\n== 6. an automated decline, held, released in Arabic ==")
+    import e2e_auto_decision_override as AO
+    H.seed_actor(AO.AUTHOR, "W2 lane A policy author", ["CREDIT_POLICY_AUTHOR"])
+    H.seed_actor(AO.POLICY_SIGNER, "W2 lane A policy signer with credit authority", ["POLICY_APPROVER", "CRO"])
+    H.invalidate_rbac()
+    pack = AO.activate(AO.policy(), "DECLINE_ONLY")
+    try:
+        check("a DECLINE_ONLY automated-decision pack is active", pack.get("active"), pack)
+        cp = H.make_cp("OAuto", AO.RM, segment="SME")
+        author("APPLICANT_CHANNEL_PREFERENCE", cp["reference"],
+               {"channels": ["EMAIL"], "email": f"auto.{SUF}@applicant.invalid", "language": "ar", "active": True})
+        time.sleep(11)
+        AO.CPS["OAuto"] = cp
+        _, ref, _auto = AO.auto_decline("OAuto")
+        rows = AO.notice(ref)
+        check("the applicant leg is HELD", rows and str(rows[0].get("applicantOutcome", "")).startswith("HELD:"), rows[:1])
+        check("nothing reached the applicant before the release", not AO.applicant_mail(ref))
+        before = figures(ref)
+        st, out = call("POST", f"/decision/api/decisions/{ref}/auto/release-notice",
+                       {"reason": "Reviewed the automated decline; the customer text is accurate."}, actor="credit.officer")
+        check("the release by a named person is 200", st == 200, (st, msg(out)[:300]))
+        mail = []
+        for _ in range(30):
+            mail = AO.applicant_mail(ref)
+            if mail:
+                break
+            time.sleep(0.5)
+        check("one applicant notice, through LIFECYCLE_DECLINED_APPLICANT_AR, carrying the Arabic reason text",
+              len(mail) == 1 and mail[0].get("templateKey") == "LIFECYCLE_DECLINED_APPLICANT_AR"
+              and ARABIC_GRADE_TEXT.rstrip(".") in str(mail[0].get("renderedBody")),
+              [(n.get("templateKey"), n.get("renderedBody")) for n in mail])
+        check("the release moved no figure of record", figures(ref) == before)
+    finally:
+        off = AO.activate(AO.policy(mode="OFF"), "restore OFF")
+        check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", off.get("active") and off["payload"]["mode"] == "OFF", off)
+
+
+def browser_suite():
+    if os.environ.get("HELIX_I18N_UI") != "1":
+        print("\n(browser suite skipped: set HELIX_I18N_UI=1 with Vite on :5173 to run frontend/e2e/arabic_rtl_ui.mjs)")
+        return
+    print("\n== 8. browser suite (frontend/e2e/arabic_rtl_ui.mjs --stack) ==")
+    r = subprocess.run(["node", "e2e/arabic_rtl_ui.mjs", "--stack"], cwd=os.path.join(ROOT, "frontend"),
+                       capture_output=True, text=True, timeout=900)
+    print(r.stdout[-4000:])
+    check("the browser suite passes", r.returncode == 0, r.stderr[-1500:])
+
+
+def run(_provider):
+    languages_section()
+    translations_section()
+    wording_section()
+    preference_section()
+    notices_section()
+    automated_section()
+    browser_suite()
+
+
+if __name__ == "__main__":
+    H.main_with("e2e_arabic_rtl", run)

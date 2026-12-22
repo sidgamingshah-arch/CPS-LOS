@@ -39,9 +39,25 @@ let rules: Rules | null = compileNomenclature(readStored());
 let version = 0;
 const listeners = new Set<() => void>();
 
-/** A text with every active term renamed (the current dictionary). */
+/**
+ * Theme O: the UI language's exact whole-text lookup (i18n.ts registers it). It receives the renamed text and the
+ * shipped one and returns the translation, else the renamed text — so with no translator, or in the default
+ * language, `term` is byte-identical to the rename alone.
+ */
+type Translator = (renamed: string, shipped: string) => string;
+let translator: Translator | null = null;
+
+/** A text with every active term renamed (the current dictionary), then in the UI language when one is chosen. */
 export function term(text: string): string {
-  return applyNomenclature(rules, text);
+  const renamed = applyNomenclature(rules, text);
+  return translator ? translator(renamed, text) : renamed;
+}
+
+/** Theme O: install (or remove) the UI-language lookup and re-render every subscribed screen through the same listeners. */
+export function setTranslator(t: Translator | null) {
+  translator = t;
+  version++;
+  listeners.forEach((l) => l());
 }
 
 /** `term` for a label that may not be a string (a node is returned unchanged). */

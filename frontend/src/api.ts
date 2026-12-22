@@ -2285,6 +2285,12 @@ export const masters = {
     call<any>(`/config/api/masters/records/${id}/reject${comment ? `?comment=${encodeURIComponent(comment)}` : ""}`, "POST", undefined, actor),
 };
 
+// ---- Theme O: the caller's own UI language (config-service /api/preferences/me; no path names another actor) ----
+export const preferences = {
+  me: (actor: string) => call<any>("/config/api/preferences/me", "GET", undefined, actor),
+  setLanguage: (language: string, actor: string) => call<any>("/config/api/preferences/me", "PUT", { language }, actor),
+};
+
 // ---- copilot ----
 export const copilot = {
   ask: (body: any, actor: string) => call<any>("/copilot/api/copilot/ask", "POST", body, actor),

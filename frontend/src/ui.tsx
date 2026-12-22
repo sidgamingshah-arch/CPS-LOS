@@ -9,12 +9,13 @@ import {
 } from "@tanstack/react-table";
 import { useCodes } from "./code-values";
 import { term, termNode, useNomenclature } from "./nomenclature";
+import { activeLanguage, controlDir, isRtl } from "./i18n";
 import {
   AppContext, useApp, canOpen, cannotOpenReason, buildHash, routeFor, type NavOpts,
 } from "./app-context";
 import { screenMeta, isSyndicatedDeal, stageEntry, SANCTIONED_LABEL, SYNDICATED_LABEL, type StageKey } from "./screens";
 import { counterparty as counterpartyApi, fmt, origination, printing, syndication } from "./api";
-import { dayStamp, printHtml, XLSX_MIME, xlsxBytes, type ExportCell } from "./table-export";
+import { CSV_BOM, dayStamp, printHtml, XLSX_MIME, xlsxBytes, type ExportCell } from "./table-export";
 import { isUnmasked, maskValue, piiRuleFor, usePiiPolicy } from "./pii";
 import {
   INCREMENTAL_NOT_STATED, caseRating, existingExposure, invalidateCaseHeader, proposedExposure, useCaseHeader, validityText,
@@ -48,6 +49,34 @@ export function Card({ title, sub, right, children, id }: {
   );
 }
 
+/** The forward arrow of a "→" link, mirrored under right to left through the one direction-glyph class (never a figure,
+ *  logo, chart or status icon). Hidden from assistive technology: the link text carries the meaning. */
+export function Fwd() { return <span className="dir-glyph" aria-hidden="true">→</span>; }
+
+/**
+ * Theme O: a figure isolated left to right inside `<bdi dir="ltr">` — ONLY while the UI language is right to left, so
+ * an amount or a ratio reads the same string in both languages. In an ltr language the node is returned unchanged
+ * (no `<bdi>` is rendered).
+ */
+export function ltrFigure(node: React.ReactNode): React.ReactNode {
+  if (!isRtl() || node == null || node === false || node === "") return node;
+  return <bdi dir="ltr">{node}</bdi>;
+}
+
+/** `ltrFigure` only for a FIGURE: a number, or a string with a digit and no right-to-left letter (an amount, a date, a
+ *  reference). Text and elements (a status chip, "Not stated", an Arabic sentence) keep the page's direction. */
+function ltrIfFigure(node: React.ReactNode): React.ReactNode {
+  if (typeof node === "number") return ltrFigure(node);
+  if (typeof node === "string" && /\d/.test(node) && !/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(node)) return ltrFigure(node);
+  return node;
+}
+
+/** Theme O: a DataTable cell's `dir` under rtl — a figure column (align right = the end side) ltr, text auto. */
+function cellDir(align: string | undefined): { dir?: "ltr" | "auto" } {
+  if (!isRtl()) return {};
+  return align === "right" ? { dir: "ltr" } : { dir: "auto" };
+}
+
 /**
  * A stat tile. `tone` "ok" | "warn" | "bad" colours the VALUE and the tile's left rule (contract
  * §8.2 — before this, a breach rendered as healthy because tone only tinted the delta); any other
@@ -76,7 +105,7 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
       >
         {/* ui-contract: allow undefined-class — the Stat tile's own label */}
         <div className="label">{term(label)}</div>
-        <div className="value">{value}</div>
+        <div className="value">{ltrIfFigure(value)}</div>
         {delta && <div className="delta">{delta}</div>}
       </div>
     );
@@ -94,7 +123,7 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
     >
       {/* ui-contract: allow undefined-class — the Stat tile's own label */}
       <div className="label">{term(label)}</div>
-      <div className="value">{value}</div>
+      <div className="value">{ltrIfFigure(value)}</div>
       {delta && <div className="delta" style={{ color: tone }}>{delta}</div>}
     </div>
   );
@@ -309,10 +338,14 @@ export function Field({ label, children, required, hint, error }: {
     forId = (cp.id as string | undefined) ?? `${rid}-ctl`;
     const mergedDescribedBy =
       [cp["aria-describedby"] as string | undefined, describedBy].filter(Boolean).join(" ") || undefined;
+    // Theme O: only under a right-to-left language, a native text control without its own `dir` follows its
+    // content (dir=auto) and a figure / date / address control stays ltr; in an ltr language nothing is added.
+    const dir = isRtl() && cp.dir == null && typeof children.type === "string" ? controlDir(children.type, cp.type) : null;
     control = React.cloneElement(children as React.ReactElement<Record<string, unknown>>, {
       id: forId,
       "aria-invalid": error ? true : cp["aria-invalid"],
       "aria-describedby": mergedDescribedBy,
+      ...(dir ? { dir } : {}),
     });
   }
 
@@ -576,7 +609,7 @@ export function GovFlow({ ai, human, note, lane, modelDrafted, aiLabel, engineLa
           ? <UnstatedBadge label={`${label} · PROVENANCE NOT STATED`}
               title="This flow does not state whether a model or an engine produced the left-hand output" />
           : <LaneBadge lane={resolved} label={label} />}
-      {" "}<span className="gov-flow-arrow" aria-hidden="true">→</span> <HumanBadge label={human} />
+      {" "}<span className="gov-flow-arrow dir-glyph" aria-hidden="true">→</span> <HumanBadge label={human} />
       {note && <span className="gov-flow-note">{note}</span>}
     </div>
   );
@@ -682,7 +715,7 @@ export function GovSplit({
         </div>
         <div className="gov-pane-body">{advisory}</div>
       </div>
-      <div className="gov-arrow" aria-hidden="true">→</div>
+      <div className="gov-arrow" aria-hidden="true"><span className="dir-glyph">→</span></div>
       <div className="gov-pane auth">
         <div className="gov-pane-head"><DeterministicBadge label={authBadgeLabel} /> <Unchanged label={unchangedLabel} /></div>
         <div className="gov-pane-body">
@@ -1010,7 +1043,8 @@ function DataTableInner<T>({
     };
     const lines = [cols.map((c) => esc(c.header)).join(",")];
     for (const row of sorted) lines.push(cols.map((c) => esc(basisStr(c, row))).join(","));
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    // Theme O: a right-to-left export starts with a UTF-8 BOM; the default-language file is byte-identical.
+    const blob = new Blob([(isRtl() ? CSV_BOM : "") + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const d = new Date();
     const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
@@ -1035,7 +1069,8 @@ function DataTableInner<T>({
     if (pii.policy && cols.some((c) => piiRuleFor(pii.policy, c.key)) && !isUnmasked(pii.policy, viewerRoles))
       notes.push("Personal data is masked as on screen (PII_MASKING_POLICY).");
     notes.push(`Exported by ${viewer || "an unnamed reader"} · ${sorted.length} rows, as filtered and sorted on screen.`);
-    return { title: exportTitle || id, headers: cols.map((c) => c.header), rows: sorted.map((row) => cols.map((c) => cell(c, row))), notes };
+    const rtl = isRtl() ? { rtl: { lang: activeLanguage()?.code ?? "ar" } } : {};
+    return { title: exportTitle || id, headers: cols.map((c) => c.header), rows: sorted.map((row) => cols.map((c) => cell(c, row))), notes, ...rtl };
   };
   const exportXlsx = () => {
     const blob = new Blob([xlsxBytes(exportTable()) as BlobPart], { type: XLSX_MIME });
@@ -1198,7 +1233,7 @@ function DataTableInner<T>({
                         const cellEditable = !!(c.editable && onCellSave);
                         if (!cellEditable) {
                           return (
-                            <td key={c.key} className={alignCls(c)}>
+                            <td key={c.key} className={alignCls(c)} {...cellDir(c.align)}>
                               {c.render ? c.render(row) : defaultCell((row as any)[c.key])}
                             </td>
                           );
@@ -2921,7 +2956,7 @@ export function RefusalNotice({ message, rule, kind }: { message: string; rule?:
       <div className="notice-body">
         {message}
         {k === "capability" && (
-          <>{" "}<NavLink to="governance" opts={cap ? { focus: `capability:${cap}` } : undefined}>See AI Governance →</NavLink></>
+          <>{" "}<NavLink to="governance" opts={cap ? { focus: `capability:${cap}` } : undefined}>See AI Governance <Fwd /></NavLink></>
         )}
       </div>
     </div>
@@ -3115,7 +3150,7 @@ export function KeyValue({ items, keyPrefix = "kv" }: { items: Array<[React.Reac
       {items.map(([k, v], i) => (
         <React.Fragment key={`${keyPrefix}-${i}`}>
           <div className="k">{termNode(k)}</div>
-          <div className="v">{v}</div>
+          <div className="v">{ltrIfFigure(v)}</div>
         </React.Fragment>
       ))}
     </div>
@@ -3350,7 +3385,8 @@ export function plainText(value: unknown, opts?: { full?: boolean }): string {
 function VvScalar({ value, k }: { value: unknown; k?: string }) {
   if (value === null || value === undefined || value === "") return <span className="muted">—</span>;
   if (isOpaqueId(value)) return <span className="mono vv-id" title={value}>{shortId(value)}</span>;
-  return <span className="vv-scalar">{formatScalar(value, k)}</span>;
+  const shown = <span className="vv-scalar">{formatScalar(value, k)}</span>;
+  return typeof value === "number" ? ltrFigure(shown) : shown;
 }
 
 function VvMore({ hidden, open, onToggle }: { hidden: number; open: boolean; onToggle: () => void }) {
@@ -3485,6 +3521,7 @@ export function ValueView({ value, depth = 0, maxRows = 10, compact = false, k }
   /** The field key the value sits under (formatting hint: a year / code / id is not digit-grouped). */
   k?: string;
 }) {
+  useNomenclature();   // Theme O: the figures' ltr isolation follows a language change
   const v = coerceStructured(value);
   if (isScalarValue(v)) return <VvScalar value={v} k={k} />;
   if (Array.isArray(v)) return <VvArray items={v} depth={depth} maxRows={maxRows} compact={compact} k={k} />;
@@ -4061,7 +4098,7 @@ export function DealContextBar({ filter, filterLabel, label = "Deal" }: {
         )}
         {ctx.ref && (
           <div className="deal-bar-links">
-            {ctx.view !== "workspace" && <NavLink to="workspace">Deal Workspace →</NavLink>}
+            {ctx.view !== "workspace" && <NavLink to="workspace">Deal Workspace <Fwd /></NavLink>}
             {ctx.view !== "customer360" && <NavLink to="customer360">Customer-360</NavLink>}
           </div>
         )}
@@ -4216,7 +4253,7 @@ export function CounterpartyContextBar({ filter, label = "Counterparty" }: { fil
             {deal && <span className="muted small">from deal <span className="ref">{deal.reference}</span></span>}
           </div>
           <div className="deal-bar-links">
-            {value && ctx.view !== "counterparties" && <NavLink to="counterparties" opts={{ cp: value }}>Counterparty profile →</NavLink>}
+            {value && ctx.view !== "counterparties" && <NavLink to="counterparties" opts={{ cp: value }}>Counterparty profile <Fwd /></NavLink>}
             <Button kind="subtle" size="sm" onClick={() => setPickOther(true)}>Another counterparty…</Button>
           </div>
         </div>
@@ -4238,7 +4275,7 @@ export function CounterpartyContextBar({ filter, label = "Counterparty" }: { fil
         )}
         {value && (
           <div className="deal-bar-links">
-            {ctx.view !== "counterparties" && <NavLink to="counterparties" opts={{ cp: value }}>Counterparty profile →</NavLink>}
+            {ctx.view !== "counterparties" && <NavLink to="counterparties" opts={{ cp: value }}>Counterparty profile <Fwd /></NavLink>}
             {deal && deal.counterpartyRef === (cp?.reference ?? cpRef) && <NavLink to="customer360">Customer-360</NavLink>}
           </div>
         )}
@@ -4277,7 +4314,7 @@ export function RequireDeal({ children, title, sub, filter, filterLabel }: {
           <div className="btnrow recent-deals">
             {recent.map((r) => <Button key={r} kind="subtle" size="sm" onClick={() => ctx.setDeal(r)}>{r}</Button>)}
           </div>
-        ) : <NavLink to="deals">Open the pipeline →</NavLink>} />
+        ) : <NavLink to="deals">Open the pipeline <Fwd /></NavLink>} />
     );
   }
   if (!deal && loading) return <LoadingState label={`Loading ${ref}`} />;
@@ -4285,7 +4322,7 @@ export function RequireDeal({ children, title, sub, filter, filterLabel }: {
     if (errorStatus === 404) {
       return <EmptyState glyph="?" title={`Deal ${ref} not found`}
         sub={framed ? "The link names a deal that does not exist. Use Switch deal in the case head." : "The link names a deal that does not exist. Pick another deal above."}
-        action={<NavLink to="deals">Open the pipeline →</NavLink>} />;
+        action={<NavLink to="deals">Open the pipeline <Fwd /></NavLink>} />;
     }
     if (error) return <ErrorState what={`deal ${ref}`} error={error} status={errorStatus} />;
     return <LoadingState label={`Loading ${ref}`} />;
@@ -4297,7 +4334,7 @@ export function RequireDeal({ children, title, sub, filter, filterLabel }: {
       sub={lbl === SANCTIONED_LABEL
         ? `${ref} reads ${dealStatusText(deal)} — this screen works on ${lbl}; see Review & sanction for where the decision stands.`
         : `This screen works on ${lbl}; use Switch deal in the case head for another deal.`}
-      action={lbl === SANCTIONED_LABEL ? <StageLink stage="review" kind="chip">Review &amp; sanction →</StageLink> : undefined} />;
+      action={lbl === SANCTIONED_LABEL ? <StageLink stage="review" kind="chip">Review &amp; sanction <Fwd /></StageLink> : undefined} />;
   }
   if (filter && !filter(deal)) {
     const lbl = filterLabel ?? SANCTIONED_LABEL;

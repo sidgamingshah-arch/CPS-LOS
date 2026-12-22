@@ -1,0 +1,3 @@
+/* Fixture (rtl-css-check --selftest): a physical declaration marked rtl-ok and logical ones — must PASS. */
+.fixture-a { margin-inline-start: 8px; text-align: start; inset-inline-end: 0; }
+.fixture-art { left: 50%; transform: translateX(-50%); } /* rtl-ok: centred art, direction-neutral */

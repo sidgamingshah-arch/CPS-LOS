@@ -208,6 +208,34 @@ public final class LanguageDetector {
                 mixed, letters, bestHits);
     }
 
+    /**
+     * Theme O: the script holding the most letters of {@code text} (ties broken in the reporting order), or null when
+     * it holds no letter of a known script. Unlike {@link #detect} it needs no minimum length, so a two-letter UI label
+     * still reads its script.
+     */
+    public static String dominantScript(String text) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        if (text == null) return null;
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if (!Character.isLetter(cp)) continue;
+            String script = scriptOf(cp);
+            if (script != null) counts.merge(script, 1, Integer::sum);
+        }
+        String best = null;
+        for (String s : SCRIPT_ORDER) {
+            Integer c = counts.get(s);
+            if (c != null && (best == null || c > counts.get(best))) best = s;
+        }
+        return best;
+    }
+
+    /** Theme O: the script names {@link #dominantScript} can answer (a LANGUAGE record's {@code script} is one). */
+    public static List<String> scripts() {
+        return SCRIPT_ORDER;
+    }
+
     /** Lower-cased word tokens (letters and combining marks kept, so Indic words stay whole). */
     public static List<String> tokens(String text) {
         List<String> out = new ArrayList<>();
