@@ -19,7 +19,15 @@ Asserts, through the gateway on the integrated stack, with a dual-signed DECLINE
   * APPLICANT NOTICE  — the automated decline's applicant leg is HELD (route flag holdApplicantWhenAutomated, default
     true); nothing reaches the applicant until a named person releases it (signer 403, service 403, reason 400);
     the released notice carries the DECLINE_REASON customerText; a second release is 409; an overridden decision's
-    notice can no longer be released (409).
+    notice can no longer be released (409); a signer of the policy IN FORCE (a later version, not the pinned one) is
+    403 on the release and refused by the gates read. A release made while the decline notice is still PENDING (its
+    first enqueue failed, the test-only fault arm) is final: the notice's delivery sends the legs under it, a second
+    release by another person is 409 ALREADY_RELEASED both before and after that delivery (the gates read agrees), and
+    the release row keeps the first releaser with an outcome that says the notice was sent.
+  * TAKEN OVER BY PEOPLE — appeal, the appeal route sent back (REFER) by its approver, the RM routes again: the route
+    goes to people (a PENDING human decision, not AUTOMATED), the automated lane records nothing, the superseded
+    decline is not delivered again and the application is PENDING_APPROVAL.
+  * GATES READ — GET …/auto/gates is a lock-free dry run: the same readiness on every read, and nothing written.
 The suite restores the jurisdiction's AUTO_DECISION_POLICY to OFF before it exits.
 """
 import os
@@ -38,6 +46,7 @@ SCHEME = f"OV{SUF}"
 CODE = f"w2a_override_{SUF}"
 AUTHOR = "policy.author.w2a"
 POLICY_SIGNER = "policy.signer.w2a"   # a policy approver who ALSO holds credit authority (CRO)
+POLICY_SIGNER2 = "policy.signer2.w2a"  # signs a LATER version only: a signer of the pack in force, never of the pinned one
 MRM_SIGNER = "modelrisk.carol"
 RM = "rm.user"
 NOBODY = "analyst.w2a"          # a person with no credit authority
@@ -56,11 +65,11 @@ def policy(mode="DECLINE_ONLY", override_days=30, appeal_days=15):
                 "approveWhen": []}]}
 
 
-def activate(payload, label):
+def activate(payload, label, policy_signer=POLICY_SIGNER):
     d = must(*call("POST", "/config/api/rulepacks", {"jurisdiction": JUR, "type": "AUTO_DECISION_POLICY", "code": CODE,
                                                     "payload": payload, "effectiveFrom": "2026-01-01",
                                                     "rationale": "w2 lane A override e2e"}, actor=AUTHOR), f"draft {label}")
-    must(*call("POST", f"/config/api/rulepacks/{d['id']}/signoff?control=policy", actor=POLICY_SIGNER), f"policy sign {label}")
+    must(*call("POST", f"/config/api/rulepacks/{d['id']}/signoff?control=policy", actor=policy_signer), f"policy sign {label}")
     if payload.get("mode") not in ("OFF", "SHADOW"):
         must(*call("POST", f"/config/api/rulepacks/{d['id']}/preview-ack", actor=MRM_SIGNER), f"preview-ack {label}")
     return must(*call("POST", f"/config/api/rulepacks/{d['id']}/signoff?control=model-risk", actor=MRM_SIGNER), f"mrm sign {label}")
@@ -118,6 +127,10 @@ def reversals(ref):
 
 def gates(ref, actor):
     return must(*call("GET", f"/decision/api/decisions/{ref}/auto/gates?actor={q(actor)}", actor=actor), f"gates {ref}")
+
+
+def evaluations(ref):
+    return must(*call("GET", f"/decision/api/decisions/{ref}/auto-decisions"), f"auto-decisions {ref}")
 
 
 def figures(ref):
@@ -185,6 +198,7 @@ def run(_provider):
     H.seed_actor(AUTHOR, "W2 lane A policy author", ["CREDIT_POLICY_AUTHOR"])
     H.seed_actor(NOBODY, "W2 lane A analyst", ["ANALYST"])
     H.seed_actor(POLICY_SIGNER, "W2 lane A policy signer with credit authority", ["POLICY_APPROVER", "CRO"])
+    H.seed_actor(POLICY_SIGNER2, "W2 lane A signer of a later policy version", ["POLICY_APPROVER"])
     H.invalidate_rbac()
     try:
         pack = activate(policy(), "DECLINE_ONLY")
@@ -200,13 +214,16 @@ def sections():
     st, customer = call("GET", "/config/api/masters/DECLINE_REASON/DR_PD_ABOVE_APPETITE")
     customer_text = ((customer or {}).get("payload") or {}).get("customerText") if st == 200 else None
     check("the DECLINE_REASON carries a governed customerText", bool(customer_text), (st, customer))
-    for tag in ("OvA", "OvB", "OvC", "OvD"):
+    for tag in ("OvA", "OvB", "OvC", "OvD", "OvE", "OvF", "OvG"):
         counterparty(tag)
     time.sleep(11)   # the notice reader's master cache (10 s) sees the applicant preferences just approved
     override_section(customer_text)
     appeal_section()
     release_section(customer_text)
     window_section()
+    appeal_refer_section()
+    release_pending_section()
+    in_force_signer_section()   # LAST: it puts a second policy version in force, which the sections above must not see
 
 
 def override_section(customer_text):
@@ -228,6 +245,16 @@ def override_section(customer_text):
     body = {"outcome": "APPROVE", "reason": "The PD rule misreads this borrower's cyclical trough."}
     decider = decider_for(ref)
     check("a person with the routed authority exists for the override", decider is not None, DECIDERS)
+    # Review a-backend #7: the gates read is a lock-free dry run of the override's route (it no longer takes the
+    # service-wide credit-route lock) — the same readiness as before, and nothing written.
+    snap = (H.canon(history(ref)), H.canon(reversals(ref)), H.canon(evaluations(ref)))
+    g1, g2 = gates(ref, decider), gates(ref, decider)
+    check("the gates read answers the decider the same readiness twice: override allowed, appeal refused (not the RM)",
+          decider is not None and g1 == g2 and g1.get("automatedDecisionId") == auto["id"]
+          and g1["override"]["allowed"] and g1["override"]["reason"] is None and not g1["appeal"]["allowed"]
+          and "RM of record" in str(g1["appeal"]["reason"]), (g1, g2))
+    check("the gates reads wrote nothing (history, reversals and the automated evaluations unchanged)",
+          (H.canon(history(ref)), H.canon(reversals(ref)), H.canon(evaluations(ref))) == snap)
     cases = [
         ("no X-Actor", body, None, 400),
         ("a short reason", {"outcome": "APPROVE", "reason": "too short"}, decider, 400),
@@ -371,6 +398,7 @@ def release_section(customer_text):
     check("the notice row records the release", rows and str(rows[0].get("applicantOutcome", "")).startswith("RELEASED"), rows[:1])
     rel = reversals(ref)["noticeReleases"]
     check("the release is recorded once, by the person", len(rel) == 1 and rel[0].get("releasedBy") == "credit.officer", rel)
+    check("the release history states the notice SENT", rel and rel[0].get("noticeState") == "SENT", rel)
     st, r = call("POST", f"/decision/api/decisions/{ref}/auto/release-notice", reason, actor="credit.officer")
     check("a second release is 409", st == 409, (st, msg(r)[:200]))
     check("the release moved no decision and no figure", H.canon(history(ref)) == before and figures(ref) == before_figs)
@@ -397,6 +425,147 @@ def window_section():
     check("40 days on, the override is 409 OVERRIDE_WINDOW_CLOSED", st == 409 and "OVERRIDE_WINDOW_CLOSED" in msg(r),
           (st, msg(r)[:200]))
     check("the refused acts wrote nothing", H.canon(history(ref)) == before and reversals(ref)["reversals"] == [])
+
+
+def appeal_refer_section():
+    print("== 7. after an appeal, a re-route goes to PEOPLE: the automated lane never decides a reviewed case again ==")
+    # Review a-backend #0: appeal -> the appeal route is sent back (REFER) by its approver -> the RM routes again. That
+    # route used to run the automated lane, which returned the SUPERSEDED automated decline (the case stuck) or declined
+    # again a case people had reviewed. A deal some decision supersedes an automated one on is taken over by people.
+    cp, ref, auto = auto_decline("OvE")
+    evals_before = H.canon(evaluations(ref))
+    before_figs = figures(ref)
+    must(*call("POST", f"/decision/api/decisions/{ref}/auto/appeal",
+               {"reason": "The borrower's audited accounts were restated after the decline."}, actor=RM), "appeal OvE")
+    hist = history(ref)
+    d = hist[0] if hist else {}
+    check("the appeal route is PENDING_APPROVAL and supersedes the automated decline",
+          d.get("status") == "PENDING_APPROVAL" and d.get("supersedesDecisionId") == auto["id"], hist[:2])
+    if not d.get("committeeMode"):
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide",
+                       {"outcome": "REFER", "role": d.get("requiredAuthority"),
+                        "rationale": "Send back: restate the projections before a decision.", "conditions": []},
+                       actor="cro")
+        check("the appeal route's approver decides REFER (a send-back; nothing binding)",
+              st == 200 and isinstance(out, dict) and out.get("status") == "DECIDED" and out.get("outcome") == "REFER",
+              (st, msg(out)[:240]))
+    else:
+        check("NOTE — the appeal routed to a committee, whose round a REFER vote does not close; the RM re-routes over the"
+              " round with no votes cast, the same taken-over route", True)
+    st, rr = call("POST", f"/decision/api/decisions/{ref}/route", actor=RM)
+    check("the RM's re-route is 200 and a NEW decision for people: PENDING_APPROVAL, not AUTOMATED, not the superseded"
+          " automated decline",
+          st == 200 and isinstance(rr, dict) and rr.get("id") not in (auto["id"], d.get("id"))
+          and rr.get("status") == "PENDING_APPROVAL" and rr.get("decisionMode") != "AUTOMATED", (st, msg(rr)[:300]))
+    hist = history(ref)
+    check("the history holds ONE automated row — the original decline, kept — and the re-route on top",
+          [h.get("id") for h in hist if h.get("decisionMode") == "AUTOMATED"] == [auto["id"]]
+          and hist and hist[0].get("id") == (rr or {}).get("id"), [(h.get("id"), h.get("status"), h.get("decisionMode"))
+                                                                   for h in hist])
+    check("the automated lane recorded nothing on the re-route (no new decline, no evaluation row)",
+          H.canon(evaluations(ref)) == evals_before, evaluations(ref))
+    check("the application is PENDING_APPROVAL — the superseded decline was not delivered again",
+          wait_status(ref, "PENDING_APPROVAL") == "PENDING_APPROVAL")
+    check("the held applicant decline notice was never sent", not applicant_mail(ref))
+    check("figures of record unchanged", figures(ref) == before_figs)
+
+
+def release_pending_section():
+    print("== 8a. a release made while the decline notice is still PENDING is final once the notice is delivered ==")
+    # Review round 2 of a-backend #4: a release recorded while the notice was PENDING ('PENDING: …') was retryable on its
+    # stored outcome alone. The notice's later delivery sends the legs without rewriting the release row, so a second
+    # person could release it "again", overwriting who released the notice that went out. A second release is now taken
+    # only while the notice's applicant legs are still HELD.
+    cp, ref = deal("OvG")
+    st, arm = call("POST", "/decision/api/notifications/_simulate-lifecycle-enqueue-failure",
+                   {"subjectRef": ref, "times": 1}, actor="credit.ops")
+    if st != 200:
+        check("SKIP — the test-only notice fault arm is not on this stack (helix.notify.test-enqueue-enabled)", True)
+        return
+    d = must(*call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops"), "route OvG")
+    check("OvG is auto-declined", d.get("decisionMode") == "AUTOMATED" and d.get("outcome") == "DECLINE", d)
+    rows = []
+    for _ in range(20):
+        _, rows = call("GET", f"/decision/api/notifications/lifecycle-notices?subjectRef={q(ref)}")
+        rows = [r for r in (rows if isinstance(rows, list) else []) if r.get("eventType") == "LIFECYCLE_DECLINED"]
+        if rows and (rows[0].get("attempts") or 0) >= 1:
+            break
+        time.sleep(0.5)
+    check("the decline notice is PENDING after its first attempt failed (the armed fault)",
+          rows and rows[0].get("status") == "PENDING" and rows[0].get("attempts") == 1, rows[:1])
+    reason = {"reason": "Reviewed the automated decline; the customer text is accurate."}
+    st, out = call("POST", f"/decision/api/decisions/{ref}/auto/release-notice", reason, actor="credit.officer")
+    first = (out or {}).get("release") or {} if isinstance(out, dict) else {}
+    check("the release while the notice is PENDING is 200 and records PENDING (the delivery sends the legs)",
+          st == 200 and str(first.get("outcome", "")).startswith("PENDING"), (st, msg(out)[:300]))
+    g = gates(ref, "cro")
+    check("while the notice is undelivered the gates read offers no second release, naming the first releaser",
+          not g["release"]["allowed"] and "credit.officer" in str(g["release"]["reason"]), g.get("release"))
+    st, r = call("POST", f"/decision/api/decisions/{ref}/auto/release-notice", reason, actor="cro")
+    check("a second release while the notice is undelivered is 409 ALREADY_RELEASED",
+          st == 409 and "ALREADY_RELEASED" in msg(r), (st, msg(r)[:240]))
+    rel = reversals(ref)["noticeReleases"]
+    check("the release history states the notice AWAITING_DELIVERY (read from the notice row, not the stored outcome)",
+          len(rel) == 1 and rel[0].get("noticeState") == "AWAITING_DELIVERY" and rel[0].get("noticeStateReason"), rel)
+    time.sleep(6)   # past the notice's first backoff (5 s)
+    call("POST", "/decision/api/notifications/lifecycle-notices/sweep", actor="credit.ops")
+    rows = notice(ref)
+    check("the delivery sends the applicant legs under the earlier release (ENQUEUED, not HELD)",
+          rows and rows[0].get("status") == "ENQUEUED" and not str(rows[0].get("applicantOutcome", "")).startswith("HELD"),
+          rows[:1])
+    mail = []
+    for _ in range(30):
+        mail = applicant_mail(ref)
+        if mail:
+            break
+        time.sleep(0.5)
+    check("one applicant decline notice is sent", len(mail) == 1, mail)
+    rel = reversals(ref)["noticeReleases"]
+    check("before anyone tries again, the history states the notice SENT though the stored outcome still says PENDING"
+          " (the read writes nothing)",
+          len(rel) == 1 and rel[0].get("noticeState") == "SENT"
+          and str(rel[0].get("outcome", "")).startswith("PENDING"), rel)
+    g = gates(ref, "cro")
+    check("once the notice went out the gates read shows the release closed, naming the first releaser",
+          not g["release"]["allowed"] and "credit.officer" in str(g["release"]["reason"]), g.get("release"))
+    st, r = call("POST", f"/decision/api/decisions/{ref}/auto/release-notice", reason, actor="cro")
+    check("a second release by another person is 409 ALREADY_RELEASED, naming the person whose release sent it",
+          st == 409 and "ALREADY_RELEASED" in msg(r) and "credit.officer" in msg(r), (st, msg(r)[:240]))
+    rel = reversals(ref)["noticeReleases"]
+    check("the release row still names credit.officer, and its outcome now says the notice was sent",
+          len(rel) == 1 and rel[0].get("releasedBy") == "credit.officer"
+          and str(rel[0].get("outcome", "")).startswith("RELEASED"), rel)
+    released = [e for e in H.audit("decision", "Application", ref) if e.get("eventType") == "APPLICANT_NOTICE_RELEASED"]
+    check("one APPLICANT_NOTICE_RELEASED on the trail, by credit.officer (no '(retry)' by anyone else)",
+          len(released) == 1 and released[0].get("actor") == "credit.officer", [(e.get("actor"), e.get("summary"))
+                                                                               for e in released])
+    check("still exactly one applicant notice", len(applicant_mail(ref)) == 1)
+
+
+def in_force_signer_section():
+    print("== 8. release: a signer of the policy IN FORCE (but not of the pinned one) is refused ==")
+    # Review a-backend #3: the release passed no jurisdiction to the signer rule, so only the PINNED pack's signers were
+    # excluded. It now reads the deal's jurisdiction first and excludes the signers of the pack in force as well.
+    cp, ref, auto = auto_decline("OvF")
+    rows = notice(ref)
+    check("OvF: the applicant leg is HELD", rows and str(rows[0].get("applicantOutcome", "")).startswith("HELD:"), rows[:1])
+    v2 = activate(policy(override_days=31), "DECLINE_ONLY v2", policy_signer=POLICY_SIGNER2)
+    check("a later DECLINE_ONLY version is in force, policy-signed by a person who did not sign the pinned one",
+          v2.get("active") and v2.get("policySignedOffBy") == POLICY_SIGNER2
+          and v2.get("version") != auto.get("policyPackVersion"), (v2.get("version"), auto.get("policyPackVersion")))
+    before = (H.canon(history(ref)), H.canon(reversals(ref)))
+    reason = {"reason": "Reviewed the automated decline; the customer text is accurate."}
+    g = gates(ref, POLICY_SIGNER2)
+    check("the gates read refuses that signer the release, naming the policy in force",
+          not g["release"]["allowed"] and "in force" in str(g["release"]["reason"]), g.get("release"))
+    st, r = call("POST", f"/decision/api/decisions/{ref}/auto/release-notice", reason, actor=POLICY_SIGNER2)
+    check("release by a signer of the policy in force (not of the pinned pack) is 403, naming the policy in force",
+          st == 403 and "in force" in msg(r), (st, msg(r)[:240]))
+    check("the refused release wrote nothing and reached no applicant",
+          (H.canon(history(ref)), H.canon(reversals(ref))) == before and not applicant_mail(ref))
+    st, r = call("POST", f"/decision/api/decisions/{ref}/auto/release-notice", reason, actor="credit.officer")
+    check("a person who signed neither version releases it (200): the 403 above was the signer rule", st == 200,
+          (st, msg(r)[:240]))
 
 
 if __name__ == "__main__":

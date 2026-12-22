@@ -22,8 +22,30 @@ const OVERRIDE_OUTCOMES = [
   { code: "DECLINE", label: "Decline (a person's decline replaces the automated one)" },
 ];
 
-/** The release's outcome in words: RELEASED, NOT_HELD (nothing was held: e.g. no applicant channel), or PENDING. */
-function releaseText(outcome: string | null | undefined): string {
+type ReleaseRow = { outcome?: string | null; noticeState?: string | null; noticeStateReason?: string | null };
+
+/**
+ * A release in words. The server's `noticeState` is read from the notice row NOW, so it is worded first: the stored
+ * `outcome` is what the release itself saw, and a release recorded while the notice was PENDING keeps "PENDING" after
+ * the notice was sent — or held, when nothing will send it unless a person releases it again.
+ */
+function releaseText(r: ReleaseRow): string {
+  const why = String(r.noticeStateReason ?? "").trim();
+  switch (r.noticeState) {
+    case "SENT": return "Sent to the applicant";
+    case "NOT_HELD": return why || "Nothing was held — the notice had no held applicant leg";
+    case "HELD_RELEASE_AGAIN": return "Not sent — the notice was held; release it again";
+    case "UNDER_REVIEW": return why || "Held while people review the automated decline";
+    case "AWAITING_DELIVERY": return "Recorded — the notice is still being built; it is sent when delivered";
+    case "NOTICE_FAILED": return why || "Not sent — the decline notice failed";
+    case "HELD": return why || "The notice's applicant legs are held";
+    case "NOT_STATED": return why || "Not stated";
+    default: return outcomeText(r.outcome);
+  }
+}
+
+/** The stored outcome in words (a server that states no `noticeState`): RELEASED, NOT_HELD, or PENDING. */
+function outcomeText(outcome: string | null | undefined): string {
   const o = String(outcome ?? "");
   if (o.startsWith("RELEASED")) return "Sent to the applicant";
   if (o.startsWith("NOT_HELD")) return `Nothing was held — ${o.replace(/^NOT_HELD:?\s*/, "").replace(/^NOT_STATED:\s*/, "") || "the notice had no held applicant leg"}`;
@@ -113,7 +135,7 @@ export function AutoDecisionReversalCard({ reference, onChange }: { reference: s
         : rows.length > 0 && <DataTable id="auto-decision-reversals" minimal rows={rows} columns={cols} rowKey={(r) => String(r.id)} />}
       {releases.length > 0 && (
         <KeyValue items={releases.map((r: any) => [`Notice release #${r.id}`,
-          <span key={r.id}>{releaseText(r.outcome)} · by <span className="ref">{r.releasedBy}</span> · {fmt.dateTime(r.releasedAt)}</span>])} />
+          <span key={r.id}>{releaseText(r)} · by <span className="ref">{r.releasedBy}</span> · {fmt.dateTime(r.releasedAt)}</span>])} />
       )}
     </Card>
   );
