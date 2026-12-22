@@ -14,7 +14,8 @@ import java.util.Set;
  * Theme M: resolves a reader's {@link ReportScope} from RBAC — never from a name rule. A holder of
  * {@link ProtectedAction#REPORT_DATASET_BANKWIDE} is BANKWIDE; a holder of {@link ProtectedAction#REPORT_DATASET_OWN_BOOK}
  * is OWN_BOOK over the counterparties whose RM of record ({@code rmId}) they are, read LIVE; anyone else is 403. No
- * directory, or an unreadable one, is refused (fail closed): a scoped dataset is never served unscoped.
+ * directory, or an unreadable one, is refused (fail closed): a scoped dataset is never served unscoped. The scope's
+ * action is a step-up-listable act: {@code ActorDirectory.requireStepUp} runs for the scope chosen (Theme R).
  */
 @Component
 public class ReportScopeResolver {
@@ -39,6 +40,8 @@ public class ReportScopeResolver {
             throw ApiException.forbiddenAutonomy("Report datasets are refused: the role directory could not be read");
         }
         if (intersects(roles, directory.allowedRolesFor(ProtectedAction.REPORT_DATASET_BANKWIDE))) {
+            // Theme R: a LOGIN_POLICY step-up on the scope's action applies to the read it admits (persons only).
+            directory.requireStepUp(actor, ProtectedAction.REPORT_DATASET_BANKWIDE);
             return new ReportScope(ReportScope.BANKWIDE, actor, Set.of(), Set.of());
         }
         if (!intersects(roles, directory.allowedRolesFor(ProtectedAction.REPORT_DATASET_OWN_BOOK))) {
@@ -46,6 +49,7 @@ public class ReportScopeResolver {
                     + ProtectedAction.REPORT_DATASET_BANKWIDE.key() + " (every row) or "
                     + ProtectedAction.REPORT_DATASET_OWN_BOOK.key() + " (their own book)");
         }
+        directory.requireStepUp(actor, ProtectedAction.REPORT_DATASET_OWN_BOOK);
         Set<String> cps = new LinkedHashSet<>();
         for (Map<String, Object> c : sources.list("Own-book scope", "counterparty", "/api/counterparties")) {
             Object rm = c.get("rmId");

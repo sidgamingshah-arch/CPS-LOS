@@ -225,12 +225,17 @@ public class ReportsController {
         if (actor == null || actor.isBlank()) throw ApiException.badRequest("X-Actor is required to read a dataset");
         if (roles == null) throw ApiException.forbiddenAutonomy("Dataset reads are refused: no role directory");
         java.util.Set<String> held = roles.rolesFor(actor);
-        boolean may = held != null && (intersects(held, roles.allowedRolesFor(ProtectedAction.REPORT_DATASET_EXPORT))
-                || intersects(held, roles.allowedRolesFor(ProtectedAction.REPORT_RUN)));
-        if (!may) {
+        boolean viaExport = held != null && intersects(held, roles.allowedRolesFor(ProtectedAction.REPORT_DATASET_EXPORT));
+        boolean viaRun = held != null && intersects(held, roles.allowedRolesFor(ProtectedAction.REPORT_RUN));
+        if (!viaExport && !viaRun) {
             throw ApiException.forbiddenAutonomy(actor + " may not read dataset rows: it needs "
                     + ProtectedAction.REPORT_DATASET_EXPORT.key() + " or " + ProtectedAction.REPORT_RUN.key());
         }
+        // Theme R: this read is the export act for an export holder and a report run for a REPORT_RUN holder, so a
+        // LOGIN_POLICY step-up on EITHER action it admits the reader through applies here as on /run (persons only:
+        // the Power BI reader, declared SERVICE, is never asked). The scope's own action is checked by the resolver.
+        if (viaExport) roles.requireStepUp(actor, ProtectedAction.REPORT_DATASET_EXPORT);
+        if (viaRun) roles.requireStepUp(actor, ProtectedAction.REPORT_RUN);
         DatasetSpec ds = registry.require(key);
         com.helix.portfolio.reports.ReadContext ctx = engine.context(actor);
         com.helix.portfolio.reports.ReportScope scope = ctx.scope();

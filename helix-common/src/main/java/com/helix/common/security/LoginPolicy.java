@@ -88,9 +88,26 @@ public record LoginPolicy(int maxFailures, int windowMinutes, int autoUnlockMinu
         return p;
     }
 
-    /** Protected actions whose gate does not run the step-up check, so the policy may not list them. */
-    public static final Set<String> NOT_STEP_UP_ENFORCED = Set.of(
-            ProtectedAction.RULEPACK_SIGNOFF_POLICY.key(), ProtectedAction.RULEPACK_SIGNOFF_MODEL_RISK.key());
+    /**
+     * Protected actions whose gate cannot ask a person for a re-authentication, each with the reason, so the policy may
+     * not list them (listing one would promise a protection that is not enforced). Every OTHER action's gates run the
+     * step-up check: {@code ActorDirectory.require} / {@code requireRecognised} / {@code requireStepUp}, or
+     * {@link StepUpGuard#enforce} in config-service's in-process access gates. A helix-common gate also runs in
+     * config-service, which has NO directory: its directory-absent branch must enforce
+     * {@code InProcessRoles.stepUpPolicy()} too (API usage, the integrity disposition), never just return. A NEW gate
+     * that resolves an action's roles another way must call {@code ActorDirectory.requireStepUp}, or its action goes
+     * here.
+     */
+    public static final Map<String, String> NOT_STEP_UP_ENFORCED_REASONS = Map.of(
+            ProtectedAction.RULEPACK_SIGNOFF_POLICY.key(),
+            "it is decided in-process by config-service's rule-pack sign-off, which cannot ask for a step-up yet",
+            ProtectedAction.RULEPACK_SIGNOFF_MODEL_RISK.key(),
+            "it is decided in-process by config-service's rule-pack sign-off, which cannot ask for a step-up yet",
+            ProtectedAction.APPLICATION_LIFECYCLE.key(),
+            "it is a service-only door that no person holds, so there is no person to re-authenticate");
+
+    /** The keys of {@link #NOT_STEP_UP_ENFORCED_REASONS}. */
+    public static final Set<String> NOT_STEP_UP_ENFORCED = Set.copyOf(NOT_STEP_UP_ENFORCED_REASONS.keySet());
 
     private static final Set<String> TOP = Set.of("maxFailures", "windowMinutes", "autoUnlockMinutes",
             "maxSessionSeconds", "clientTokenSeconds", "maxFailuresPerAddress", "stepUp");
@@ -126,8 +143,8 @@ public record LoginPolicy(int maxFailures, int windowMinutes, int autoUnlockMinu
         for (ProtectedAction a : ProtectedAction.values()) known.add(a.key());
         for (String a : actions) if (!known.contains(a)) out.add("'" + a + "' in stepUp.actions is not a protected action");
         for (String a : actions) if (NOT_STEP_UP_ENFORCED.contains(a)) {
-            out.add("'" + a + "' in stepUp.actions is decided in-process by config-service's rule-pack sign-off, which cannot "
-                    + "ask for a step-up yet: listing it would promise a protection that is not enforced");
+            out.add("'" + a + "' in stepUp.actions cannot ask for a re-authentication (" + NOT_STEP_UP_ENFORCED_REASONS.get(a)
+                    + "): listing it would promise a protection that is not enforced");
         }
         if (Boolean.TRUE.equals(step.get("enabled")) && actions.isEmpty()) {
             out.add("step-up enabled with no actions protects nothing: list the protected actions, or leave it off");

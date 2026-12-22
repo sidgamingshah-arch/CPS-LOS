@@ -79,6 +79,10 @@ public class ApiUsageController {
                     + ProtectedAction.API_USAGE_READ.key() + " (needs one of " + HumanText.sorted(permitted) + "; has "
                     + HumanText.sorted(held == null ? Set.of() : held) + ") — see the ACTOR_ROLE master");
         }
+        // Theme R: the in-process branch (config-service) runs the step-up rule too; a service principal is not asked.
+        if (roles != null && com.helix.common.actor.PrincipalKind.byName(actor) == null) {
+            com.helix.common.security.StepUpGuard.enforce(roles.stepUpPolicy(), ProtectedAction.API_USAGE_READ);
+        }
     }
 
     /** The usage of one registry, grouped per method + URI template (decision-service reads its own in process). */

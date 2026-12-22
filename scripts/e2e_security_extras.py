@@ -13,6 +13,17 @@ Proves:
      the file is fetched once, by that person only (another person 403, a second fetch 404); it is an AES-256
      encrypted PDF that opens with that password and not without it, carries the watermark, and the stored
      original's bytes and SHA-256 are unchanged; a non-PDF is 409;
+ 1b. protected export caps: one person holds at most 3 waiting exports (a 4th is 409 PROTECTED_EXPORT_LIMIT in a plain
+     sentence), the same document again replaces that person's earlier copy (its id then 404s), another person is
+     unaffected, and a download frees the slot;
+ 1c. protected export byte budget (the private counterparty-service, booted with a 1 MiB budget): a request the
+     budget cannot take is refused 409 PROTECTED_EXPORT_BUSY in a plain sentence BEFORE any copy is made (the
+     pre-check's estimate from the stored size, told apart from the final check only by its "needs about" wording),
+     a refused prepare of another document leaves the person's waiting copy downloadable, and preparing the same
+     document again replaces the earlier copy without counting it against the budget. The same-document refusal
+     ordering (every cap checked before the replaced copy is removed, so a refused RE-prepare keeps the earlier copy)
+     has no sequential e2e: the replaced copy is not counted against any cap, so that refusal needs a concurrent
+     prepare;
   2. tokenisation: with no key the export is refused 409 TOKENISATION_KEY_NOT_SET (never the clear value); with a
      key every identifier is `tok_<domain>_<hex>`, equal to HMAC-SHA256(key, DOMAIN 0x00 VALUE) recomputed here,
      identical across two exports (deterministic), different across domains for the same text and different under
@@ -26,7 +37,12 @@ Proves:
      re-authentication is 403 STEP_UP_REQUIRED; POST /config/api/auth/step-up (the password again) answers a
      fresh token carrying the time, the old token is signed out, and through the gateway the stepped-up token
      passes the guard while a forged X-Helix-Step-Up-At header on a plain token does not; a wrong step-up password
-     is 401 and on the sign-in log.
+     is 401 and on the sign-in log;
+  5. step-up on gates that resolve roles outside ActorDirectory.require: a policy listing a service-only door
+     (application-lifecycle) is refused 400; with limit-release and report-dataset-export listed, limit-service's
+     release and the BI dataset-rows read are 403 STEP_UP_REQUIRED without a re-authentication and pass after
+     POST /config/api/auth/step-up, while the declared-SERVICE Power BI reader still reads the rows; the shipped
+     policy is restored (and left to propagate) before the suite ends.
 """
 import base64
 import hashlib
@@ -109,9 +125,13 @@ def msg(b):
     return str(b.get("message") or b.get("error") or b) if isinstance(b, dict) else str(b)
 
 
-def tiny_pdf(text):
-    """A small, valid one-page PDF built by hand (offsets computed)."""
+def tiny_pdf(text, filler=0):
+    """A small, valid one-page PDF built by hand (offsets computed). ``filler`` pads the page's content stream with
+    about that many bytes of content-stream comments (random hex, so the stored size is what it says; the watermark
+    and the encryption keep the stream verbatim)."""
     stream = f"BT /F1 18 Tf 72 720 Td ({text}) Tj ET".encode()
+    if filler > 0:
+        stream += b"\n" + b"".join(b"% " + os.urandom(48).hex().encode() + b"\n" for _ in range(filler // 99))
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
@@ -201,6 +221,96 @@ def section_protected_export():
     txt = must(st, txt, "store txt")
     st, b, _ = call("POST", f"{base}/{txt['id']}/protected-export", actor=OFFICER)
     check("a non-PDF is 409", st == 409, (st, msg(b)))
+    section_protected_export_caps(base)
+
+
+def section_protected_export_caps(base):
+    """e-security #5: one person may hold at most 3 waiting protected exports (shipped
+    helix.dms.protected-export.max-pending-per-person); the same document again REPLACES their earlier copy."""
+    print("== 1b. protected export: per-person cap ==")
+    stamp = str(int(time.time() * 1000))
+    person = "e2e.pex." + stamp   # a person no other run or suite holds an export for (unknown name = a person)
+    docs = []
+    for i in range(4):
+        st, d, _ = call("POST", base, {"subjectType": "Application", "subjectRef": f"E2E-PEX-{stamp}-{i}",
+                                       "filename": f"cap-{i}.pdf", "contentType": "application/pdf",
+                                       "contentBase64": base64.b64encode(tiny_pdf(f"CAP PROBE {i}")).decode()}, actor="rm.user")
+        docs.append(must(st, d, f"store cap pdf {i}")["id"])
+    waiting = {}
+    for i in range(3):
+        st, b, _ = call("POST", f"{base}/{docs[i]}/protected-export", actor=person)
+        b = must(st, b, f"prepare protected export {i}")
+        waiting[docs[i]] = b["exportId"]
+    check("a person prepares 3 protected exports", len(waiting) == 3, waiting)
+    first = waiting[docs[0]]
+    st, b, _ = call("POST", f"{base}/{docs[0]}/protected-export", actor=person)
+    check("the same document again is accepted at the cap (it replaces, it does not add)", st == 200, (st, msg(b)))
+    if st == 200:
+        waiting[docs[0]] = b["exportId"]
+    st, _, _ = raw("GET", f"{base}/protected-exports/{first}", headers={"X-Actor": person})
+    check("... and the replaced export id is no longer served (404)", st == 404, st)
+    st, b, _ = call("POST", f"{base}/{docs[3]}/protected-export", actor=person)
+    check("a 4th waiting export for the same person is refused 409 PROTECTED_EXPORT_LIMIT",
+          st == 409 and "PROTECTED_EXPORT_LIMIT" in msg(b), (st, msg(b)))
+    check("... in one plain sentence naming the cap (no stack, no JSON)",
+          isinstance(b, dict) and "waiting to be downloaded" in msg(b) and "{" not in msg(b), msg(b))
+    st, b, _ = call("POST", f"{base}/{docs[3]}/protected-export", actor=OFFICER)
+    check("the cap is per person: another person still prepares one", st == 200, (st, msg(b)))
+    if st == 200:
+        raw("GET", f"{base}/protected-exports/{b['exportId']}", headers={"X-Actor": OFFICER})
+    st, f, _ = raw("GET", f"{base}/protected-exports/{waiting.pop(docs[1])}", headers={"X-Actor": person})
+    check("downloading one frees a slot", st == 200 and f.startswith(b"%PDF"), st)
+    st, b, _ = call("POST", f"{base}/{docs[3]}/protected-export", actor=person)
+    check("... after which the 4th document is accepted", st == 200, (st, msg(b)))
+    if st == 200:
+        waiting[docs[3]] = b["exportId"]
+    for eid in waiting.values():   # leave nothing waiting on the shared instance
+        raw("GET", f"{base}/protected-exports/{eid}", headers={"X-Actor": person})
+
+
+def section_protected_export_budget(pbase):
+    """e-security #5 follow-up: on the private counterparty-service (helix.dms.protected-export.max-held-bytes =
+    1 MiB) a request the byte budget cannot take is refused before a copy is made, a refused prepare of another
+    document leaves the person's waiting copy downloadable, and a same-document replacement is not counted against
+    the budget. (A refused RE-prepare of the same document keeping the earlier copy is not driven here: the replaced
+    copy is excluded from every cap, so that refusal is reachable only through a concurrent prepare.)"""
+    print("== 1c. protected export: byte budget (private instance, 1 MiB) ==")
+    base = pbase + "/api/documents"
+    stamp = str(int(time.time() * 1000))
+    a, b_ = "e2e.pexb.a." + stamp, "e2e.pexb.b." + stamp   # unknown names = persons, on an empty instance
+
+    def store(name, filler):
+        st, d, _ = call("POST", base, {"subjectType": "Application", "subjectRef": f"E2E-PEXB-{stamp}",
+                                       "filename": name, "contentType": "application/pdf",
+                                       "contentBase64": base64.b64encode(tiny_pdf(name, filler)).decode()}, actor="rm.user")
+        return must(st, d, f"store {name}")["id"]
+
+    x = store("budget-x.pdf", 300_000)   # ~0.29 MB
+    y = store("budget-y.pdf", 600_000)   # ~0.57 MB  (x + y fit in 1 MiB; x + y + z, or x twice + y, do not)
+    z = store("budget-z.pdf", 200_000)   # ~0.19 MB
+    st, bx, _ = call("POST", f"{base}/{x}/protected-export", actor=a)
+    a1 = must(st, bx, "prepare x for a")["exportId"]
+    st, by, _ = call("POST", f"{base}/{y}/protected-export", actor=b_)
+    b1 = must(st, by, "prepare y for b")["exportId"]
+    st, bz, _ = call("POST", f"{base}/{z}/protected-export", actor=a)
+    check("a copy the held-bytes budget cannot take is refused 409 PROTECTED_EXPORT_BUSY",
+          st == 409 and "PROTECTED_EXPORT_BUSY" in msg(bz), (st, msg(bz)))
+    check("... before any copy is made (the estimate from the stored size), in one plain sentence",
+          isinstance(bz, dict) and "needs about" in msg(bz) and "try again" in msg(bz) and "{" not in msg(bz), msg(bz))
+    st, f, _ = raw("GET", f"{base}/protected-exports/{a1}", headers={"X-Actor": a})
+    check("a refused prepare of another document leaves the person's waiting copy downloadable",
+          st == 200 and f.startswith(b"%PDF"), st)
+    st, bx, _ = call("POST", f"{base}/{x}/protected-export", actor=a)
+    a2 = must(st, bx, "prepare x again for a")["exportId"]
+    st, bx, _ = call("POST", f"{base}/{x}/protected-export", actor=a)
+    check("the same document again is accepted with the budget nearly full (the replaced copy is not counted)",
+          st == 200, (st, msg(bx)))
+    a3 = bx.get("exportId") if st == 200 and isinstance(bx, dict) else None
+    st, _, _ = raw("GET", f"{base}/protected-exports/{a2}", headers={"X-Actor": a})
+    check("... and the copy it replaced is no longer served (404)", st == 404, st)
+    for eid, who in ((a3, a), (b1, b_)):   # leave nothing waiting
+        if eid:
+            raw("GET", f"{base}/protected-exports/{eid}", headers={"X-Actor": who})
 
 
 def section_tokenisation(pbase):
@@ -360,6 +470,67 @@ def section_step_up(pbase):
         print("  (policy restored to the shipped values)")
 
 
+def section_step_up_gates():
+    """e-security #1 / seams #4: gates that resolve an action's roles OUTSIDE ActorDirectory.require enforce the
+    step-up too — limit-service's release gate (limit-release) and the BI dataset-rows read (report-dataset-export) —
+    while the declared-SERVICE Power BI reader is never asked; a service-only door cannot be listed at all."""
+    print("== 5. step-up on gates outside ActorDirectory.require ==")
+    st, pol, _ = call("GET", GW + "/config/api/auth/policy")
+    pol = must(st, pol, "policy")
+    shipped = {k: pol[k] for k in ("maxFailures", "windowMinutes", "autoUnlockMinutes", "maxSessionSeconds", "clientTokenSeconds", "stepUp")}
+    check("shipped: step-up off", pol["stepUp"]["enabled"] is False)
+    st, b, _ = call("POST", GW + "/config/api/masters/LOGIN_POLICY", {"recordKey": "DEFAULT", "payload": {
+        **shipped, "stepUp": {**shipped["stepUp"], "enabled": True, "actions": ["application-lifecycle"]}}}, actor="config.admin")
+    check("a step-up on a service-only door (application-lifecycle) is refused 400", st == 400, (st, msg(b)))
+    no_tree = GW + "/limits/api/limits/by-application/E2E-STEPUP-NO-TREE-" + str(int(time.time())) + "/release"
+    rows = GW + "/portfolio/api/reports/datasets/EXPOSURE_BOOK/rows"
+
+    def past_rows_guard(st, b):
+        # 200, or the dataset's own row cap: either way the reader passed every gate
+        return st == 200 or (st == 400 and "row cap" in msg(b))
+
+    st, b, _ = call("POST", no_tree, {"reason": "e2e step-up probe"}, actor="cad.maker")
+    check("step-up off: a CAD releaser reaches the release (404, no tree)", st == 404, (st, msg(b)))
+    put_policy({**shipped, "stepUp": {**shipped["stepUp"], "enabled": True,
+                                      "actions": ["limit-release", "report-dataset-export"], "maxAgeSeconds": 300}})
+    try:
+        time.sleep(17)   # every service's guard re-reads the policy every 15 s
+        # limit-service's release gate (rolesFor + allowedRolesFor, never ActorDirectory.require)
+        st, b, _ = call("POST", no_tree, {"reason": "e2e step-up probe"}, actor="cad.maker")
+        check("limit-release listed: no re-authentication is 403 STEP_UP_REQUIRED (before anything is read)",
+              st == 403 and "STEP_UP_REQUIRED" in msg(b), (st, msg(b)))
+        st, b, _ = call("POST", no_tree, {"reason": "e2e step-up probe"}, actor="rm.user")
+        check("... a person without a release role is still refused (403)", st == 403, (st, msg(b)))
+        tok = login("cad.maker")
+        st, b, _ = call("POST", no_tree, {"reason": "e2e step-up probe"}, token=tok)
+        check("gateway, plain token: the release is 403 STEP_UP_REQUIRED", st == 403 and "STEP_UP_REQUIRED" in msg(b), (st, msg(b)))
+        st, b, _ = call("POST", GW + "/config/api/auth/step-up", {"password": PASSWORD}, token=tok)
+        stepped = must(st, b, "step-up cad.maker")["token"]
+        st, b, _ = call("POST", no_tree, {"reason": "e2e step-up probe"}, token=stepped)
+        check("gateway, stepped-up token: past the step-up (limit-service then answers 404: no tree)",
+              st == 404 and "STEP_UP_REQUIRED" not in msg(b), (st, msg(b)))
+        # the BI rows read (rolesFor + allowedRolesFor, never ActorDirectory.require)
+        st, b, _ = call("GET", rows, actor=OFFICER)
+        check("report-dataset-export listed: a person reading dataset rows without a re-authentication is 403 STEP_UP_REQUIRED",
+              st == 403 and "STEP_UP_REQUIRED" in msg(b), (st, msg(b)))
+        st, b, _ = call("GET", rows, actor="powerbi.reader")
+        check("... the Power BI reader (declared SERVICE) is never asked: it still reads the rows",
+              past_rows_guard(st, b), (st, msg(b)))
+        tok = login(OFFICER)
+        st, b, _ = call("GET", rows, token=tok)
+        check("gateway, plain token: dataset rows 403 STEP_UP_REQUIRED", st == 403 and "STEP_UP_REQUIRED" in msg(b), (st, msg(b)))
+        st, b, _ = call("POST", GW + "/config/api/auth/step-up", {"password": PASSWORD}, token=tok)
+        stepped = must(st, b, "step-up compliance.officer")["token"]
+        st, b, _ = call("GET", rows, token=stepped)
+        check("gateway, stepped-up token: the dataset rows are read", past_rows_guard(st, b), (st, msg(b)))
+    finally:
+        put_policy(shipped)
+        time.sleep(17)   # let every service's guard re-read the shipped (OFF) policy before the next suite runs
+        print("  (policy restored to the shipped values)")
+    st, b, _ = call("POST", no_tree, {"reason": "e2e step-up probe"}, actor="cad.maker")
+    check("restored: the release needs no re-authentication again (404, no tree)", st == 404, (st, msg(b)))
+
+
 def main():
     if not JAR.exists():
         print(f"  ERROR {JAR} not built")
@@ -369,7 +540,10 @@ def main():
     data = tempfile.mkdtemp(prefix="helix-sec-extras-")
     env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=data, CONFIG_SERVICE_URL=CONFIG_URL,
                HELIX_TOKENISATION_KEY=KEY, HELIX_PORTAL_CAPTCHA_PROVIDER="builtin")
-    proc = subprocess.Popen(["java", "-jar", str(JAR)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # A 1 MiB protected-export budget (the floor) so section 1c can fill it with two small PDFs; a system property,
+    # not an environment variable, so the property name binds exactly.
+    proc = subprocess.Popen(["java", "-Dhelix.dms.protected-export.max-held-bytes=1048576", "-jar", str(JAR)],
+                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     pbase = f"http://127.0.0.1:{port}"
     try:
         up = False
@@ -384,9 +558,11 @@ def main():
         check("private counterparty-service (key + built-in CAPTCHA) came up", up)
         if not up:
             raise SystemExit(1)
+        section_protected_export_budget(pbase)
         section_tokenisation(pbase)
         section_captcha(pbase)
         section_step_up(pbase)
+        section_step_up_gates()
     finally:
         proc.terminate()
         try:
