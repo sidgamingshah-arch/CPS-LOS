@@ -110,7 +110,10 @@ public record ChannelIntakePolicy(String channel, boolean intakeEnabled, boolean
                 out.add("principal '" + v + "' is not a service principal");
             }
         }
-        strings(payload, "jurisdictions", out);
+        // Review fix (a-correctness-4): a null or blank element is refused here, never left for of() to trip over.
+        for (String j : strings(payload, "jurisdictions", out)) {
+            if (j == null || j.isBlank()) out.add("a jurisdiction may not be blank");
+        }
         Set<String> types = new LinkedHashSet<>(Arrays.stream(Enums.DocumentType.values()).map(Enum::name).toList());
         for (String d : strings(payload, "requiredDocuments", out)) {
             if (d == null || !types.contains(d.strip().toUpperCase(Locale.ROOT))) {
@@ -127,7 +130,7 @@ public record ChannelIntakePolicy(String channel, boolean intakeEnabled, boolean
         Long bytes = integer(payload, "maxDocumentBytes", out);
         if (bytes != null && bytes <= 0) out.add("maxDocumentBytes must be positive");
         for (String required : List.of("decisionLatencyBudgetMs", "maxDocuments", "maxDocumentBytes")) {
-            if (!payload.containsKey(required)) out.add(required + " is required");
+            if (payload.get(required) == null) out.add(required + " is required");   // absent or null alike
         }
         return out;
     }
