@@ -76,7 +76,7 @@ const ALL = () => true;
 console.log("== 1. the mapping ==");
 const WANT = [
   ["wb-workspace", "My Workspace", "Personal & Pipeline", ["home", "casework"]],
-  ["wb-pipeline", "Pipeline & RM Book", "Personal & Pipeline", ["deals", "opportunities", "cpt", "ipnotes", "scf", "raroccase", "workspace", "workflowtracker"]],
+  ["wb-pipeline", "Pipeline & RM Book", "Personal & Pipeline", ["deals", "opportunities", "cpt", "ipnotes", "scf", "raroccase", "autodecisionquote", "workspace", "workflowtracker"]],
   ["wb-counterparty", "Counterparty & Group 360", "Entity Hub", ["counterparties", "customer360", "groups", "globalcashflow", "companyintel", "sourcefeeds", "limits", "icrcountry", "collateraljourney"]],
   ["wb-request", "Request & Structuring", "Deal Stages", ["structuring", "syndication", "syndicationim"]],
   ["wb-evidence", "Evidence & Financials", "Deal Stages", ["docintel", "thirdpartyreports", "bankingasr", "spreading", "projections", "assessment"]],
@@ -104,8 +104,8 @@ t("every workbench's tier is declared, and the workbenches run tier by tier",
   W.WORKBENCHES.every((w) => W.WORKBENCH_TIERS.includes(w.tier))
   && eq(W.WORKBENCHES.map((w) => W.WORKBENCH_TIERS.indexOf(w.tier)), [...W.WORKBENCHES.map((w) => W.WORKBENCH_TIERS.indexOf(w.tier))].sort((a, b) => a - b)));
 const labelled = W.WORKBENCHES.flatMap((w) => w.tabs.filter((x) => x.label).map((x) => [x.key, x.label]));
-t("three tabs carry their own label: Quick price, Deal file, Workflow & SLA",
-  eq(labelled, [["raroccase", "Quick price"], ["workspace", "Deal file"], ["workflowtracker", "Workflow & SLA"]]), JSON.stringify(labelled));
+t("four tabs carry their own label: Quick price, Quick decision, Deal file, Workflow & SLA",
+  eq(labelled, [["raroccase", "Quick price"], ["autodecisionquote", "Quick decision"], ["workspace", "Deal file"], ["workflowtracker", "Workflow & SLA"]]), JSON.stringify(labelled));
 t("every workbench key starts with wb- and collides with no registry key",
   W.WORKBENCHES.every((w) => w.key.startsWith(W.WORKBENCH_PREFIX) && !META[w.key]));
 
@@ -116,9 +116,9 @@ for (const w of W.WORKBENCHES) for (const x of w.tabs) homes.set(x.key, [...(hom
 const NAV = REG.filter((s) => s.nav);
 const placed = NAV.filter((s) => s.key !== "copilot");
 t(`${placed.length} nav screens (all but Credit Intel), each a tab of exactly one workbench`,
-  placed.length === 86 && placed.every((s) => homes.get(s.key)?.length === 1),
+  placed.length === 87 && placed.every((s) => homes.get(s.key)?.length === 1),
   placed.filter((s) => homes.get(s.key)?.length !== 1).map((s) => `${s.key}:${homes.get(s.key)?.length ?? 0}`).join(", "));
-t("86 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 86 && [...homes.values()].every((h) => h.length === 1));
+t("87 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 87 && [...homes.values()].every((h) => h.length === 1));
 t("every tab is a nav registry key", [...homes.keys()].every((k) => META[k]?.nav), [...homes.keys()].filter((k) => !META[k]?.nav).join(", "));
 t("no retired stage hub is a tab or a registry key (a #/stage-… link only redirects)",
   Object.keys(S.RETIRED_HUBS).length === 5 && Object.keys(S.RETIRED_HUBS).every((k) => !homes.has(k) && !META[k]));
@@ -160,8 +160,8 @@ const treasury = canOpenFor("treasury.ops", ["TREASURY_OPS"]);
 const demo = canOpenFor("demo.user", []);
 t("RM, Counterparty & Group 360: counterparties, groups, companyintel, sourcefeeds, collateraljourney (no 360, cash-flow, limits, country review)",
   eq(keys(W.workbenchTabs("wb-counterparty", rm)), ["counterparties", "groups", "companyintel", "sourcefeeds", "collateraljourney"]), keys(W.workbenchTabs("wb-counterparty", rm)).join(", "));
-t("RM, Pipeline & RM Book: everything but Quick price (RAROC Calculator is Assess & Decide); Deal file and Workflow & SLA stay (Overview / an RM item)",
-  eq(keys(W.workbenchTabs("wb-pipeline", rm)), ["deals", "opportunities", "cpt", "ipnotes", "scf", "workspace", "workflowtracker"]), keys(W.workbenchTabs("wb-pipeline", rm)).join(", "));
+t("RM, Pipeline & RM Book: everything but Quick price (RAROC Calculator is Assess & Decide); Quick decision, Deal file and Workflow & SLA stay (RM items / Overview)",
+  eq(keys(W.workbenchTabs("wb-pipeline", rm)), ["deals", "opportunities", "cpt", "ipnotes", "scf", "autodecisionquote", "workspace", "workflowtracker"]), keys(W.workbenchTabs("wb-pipeline", rm)).join(", "));
 t("RM, Evidence & Financials: the assessment item joins the Originate screens",
   eq(keys(W.workbenchTabs("wb-evidence", rm)), ["docintel", "thirdpartyreports", "bankingasr", "spreading", "assessment"]), keys(W.workbenchTabs("wb-evidence", rm)).join(", "));
 t("RM: no Administration workbench is listed (none of their tabs opens)",
@@ -272,7 +272,7 @@ const P = W.paletteEntries(REG);
 const byKind = (k) => P.filter((e) => e.kind === k);
 t("Case: no rows — the stage hubs are retired, no registry entry is in the Case group", byKind("case").length === 0 && !REG.some((s) => s.group === "Case"));
 t("Workbenches: all sixteen, their keys the alias", eq(byKind("workbench").map((e) => e.key), W.WORKBENCHES.map((w) => w.key)) && byKind("workbench").every((e) => W.isWorkbenchKey(e.key)));
-t("Screens: the 86 tabs, workbench by workbench, each at its canonical screen key",
+t("Screens: the 87 tabs, workbench by workbench, each at its canonical screen key",
   eq(byKind("screen").map((e) => e.key), W.WORKBENCHES.flatMap((w) => keys(w.tabs))));
 t("Assistant: Credit Intel alone", eq(byKind("assistant").map((e) => [e.key, e.label, e.section]), [["copilot", "Credit Intel", "Assistant"]]));
 const navKeysListed = P.filter((e) => e.kind !== "workbench").map((e) => e.key);

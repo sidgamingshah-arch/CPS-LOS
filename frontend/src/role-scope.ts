@@ -110,8 +110,9 @@ export const FALLBACK: RoleWorkspaceMap = {
   // (owner decision 2026-12-03), and the RM head reassigns an absent owner, so both must be able to open it.
   // Facility Assessment (Theme B1-B3) is an item for the RM too: a read of the assessed limits against what the RM
   // proposed (the analyst runs it; a credit officer confirms it).
-  RM:               { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "assessment"], landing: "home" },
-  RM_HEAD:          { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "portfoliodashboard"], landing: "home" },
+  // Quick decision (BDB H.7): both hold auto-decision-quote, an indicative read of the automated-decision policy.
+  RM:               { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "assessment", "autodecisionquote"], landing: "home" },
+  RM_HEAD:          { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "portfoliodashboard", "autodecisionquote"], landing: "home" },
   ANALYST:          { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
   // Disbursement & CPs (owner default, reversible — docs/CASE-NAV-PLAN.md §14 Q2): CREDIT_OPS holds
   // DISBURSEMENT_REQUEST (ProtectedAction.java:18), so the drawdown request screen is in its scope.
