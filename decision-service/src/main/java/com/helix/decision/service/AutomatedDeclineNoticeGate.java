@@ -34,6 +34,21 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
 
     public static final String FLAG = "holdApplicantWhenAutomated";
 
+    /**
+     * BDB week 3, lane b — THE hold predicate (lane a's channel status reads it, so a channel never shows APPROVED while
+     * the applicant's notice is held): an AUTOMATED decision whose outcome is DECLINE, APPROVE or CONDITIONAL_APPROVE,
+     * with the route flag not FALSE (null = absent = hold). The full verdict is {@link #applicantHoldReason}.
+     */
+    public static boolean holdsApplicantLeg(String decisionMode, String outcome, Boolean holdFlag) {
+        return AutoDecisionService.MODE_AUTOMATED.equals(decisionMode)
+                && ("DECLINE".equals(outcome) || "APPROVE".equals(outcome) || "CONDITIONAL_APPROVE".equals(outcome))
+                && !Boolean.FALSE.equals(holdFlag);
+    }
+
+    /** The decided lifecycle events whose applicant leg an automated decision holds. */
+    static final java.util.Set<String> HELD_EVENTS = java.util.Set.of("LIFECYCLE_DECLINED", "LIFECYCLE_APPROVED",
+            "LIFECYCLE_CONDITIONALLY_APPROVED");
+
     private final ApplicantNoticeReleaseRepository releases;
     private final CreditDecisionRepository decisions;
     private final AutoDecisionReversalRepository reversals;
@@ -50,24 +65,65 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
 
     @Override
     public String holdReason(LifecycleNotice notice, Map<String, Object> vars) {
-        if (notice == null || !"LIFECYCLE_DECLINED".equals(notice.getEventType())) return null;
+        if (notice == null || !HELD_EVENTS.contains(notice.getEventType())) return null;
         Object mode = vars == null ? null : vars.get("decisionMode");
-        if (!AutoDecisionService.MODE_AUTOMATED.equals(mode == null ? null : String.valueOf(mode))) return null;
+        String m = mode == null ? null : String.valueOf(mode);
+        if (!AutoDecisionService.MODE_AUTOMATED.equals(m)) return null;
         Long decisionId = decisionId(notice.getDedupeKey());
         if (decisionId == null) return null;
-        String review = underReview(notice.getSubjectRef(), decisionId);
+        String outcome = outcomeOf(notice.getEventType());
+        return verdict(notice.getSubjectRef(), decisionId, m, outcome, notice.getEventType(), notice.getJurisdiction());
+    }
+
+    /**
+     * BDB week 3, lane b — the full verdict for one credit decision: the reason {@link #holdReason} would give its
+     * decided notice's applicant leg, or null when that leg is not held. It combines {@link #holdsApplicantLeg}, the
+     * under-review state, the release record and the route flag (read for the decision's own event type on the default
+     * route, since a decision row states no jurisdiction). An unreadable route throws (fail closed).
+     */
+    public String applicantHoldReason(CreditDecision d) {
+        if (d == null || d.getId() == null || !"DECIDED".equals(d.getStatus())) return null;
+        String event = eventOf(d.getOutcome());
+        if (event == null || !AutoDecisionService.MODE_AUTOMATED.equals(d.getDecisionMode())) return null;
+        return verdict(d.getApplicationReference(), d.getId(), d.getDecisionMode(), d.getOutcome(), event, null);
+    }
+
+    private String verdict(String reference, Long decisionId, String mode, String outcome, String event,
+                           String jurisdiction) {
+        if (!holdsApplicantLeg(mode, outcome, null)) return null;
+        String review = underReview(reference, decisionId);
         if (review != null) return review;
         if (releases.findByDecisionId(decisionId).isPresent()) return null;
         NoticeMasterReader m = masters.getIfAvailable();
-        Boolean hold = m == null ? Boolean.TRUE : m.routeFlag(notice.getEventType(), notice.getJurisdiction(), FLAG, true);
+        Boolean hold = m == null ? Boolean.TRUE : m.routeFlag(event, jurisdiction, FLAG, true);
         if (hold == null) {
             throw new IllegalStateException("NOTIFICATION_ROUTE could not be read, so whether the applicant's notice of"
-                    + " an automated decline is held cannot be decided");
+                    + " an automated decision is held cannot be decided");
         }
-        if (!hold) return null;
+        if (!holdsApplicantLeg(mode, outcome, hold)) return null;
         return "the applicant's notice of automated decision #" + decisionId + " waits for a named person's release"
-                + " (Deal Workspace · automated lane, or POST /decision/api/decisions/" + notice.getSubjectRef()
+                + " (Deal Workspace · automated lane, or POST /decision/api/decisions/" + reference
                 + "/auto/release-notice)";
+    }
+
+    /** The decided-notice event of an outcome (null for none). */
+    static String eventOf(String outcome) {
+        if (outcome == null) return null;
+        return switch (outcome) {
+            case "DECLINE" -> "LIFECYCLE_DECLINED";
+            case "APPROVE" -> "LIFECYCLE_APPROVED";
+            case "CONDITIONAL_APPROVE" -> "LIFECYCLE_CONDITIONALLY_APPROVED";
+            default -> null;
+        };
+    }
+
+    static String outcomeOf(String event) {
+        return switch (event) {
+            case "LIFECYCLE_DECLINED" -> "DECLINE";
+            case "LIFECYCLE_APPROVED" -> "APPROVE";
+            case "LIFECYCLE_CONDITIONALLY_APPROVED" -> "CONDITIONAL_APPROVE";
+            default -> null;
+        };
     }
 
     /**

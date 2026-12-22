@@ -233,6 +233,7 @@ public class AutoDecisionPreviewService {
         List<Map<String, Object>> rowsOut = new ArrayList<>();
         List<Map<String, Object>> declinesOfApprovals = new ArrayList<>();
         List<Map<String, Object>> approvalsOfApprovals = new ArrayList<>();
+        List<Map<String, Object>> approvalsOfDeclines = new ArrayList<>();
         Map<String, Integer> basisCounts = new TreeMap<>();
         int reached = 0;
         for (DecisionMemoryEntry e : cases) {
@@ -280,6 +281,11 @@ public class AutoDecisionPreviewService {
                 Map<String, Object> x = new LinkedHashMap<>(row);
                 x.put("laterPerformance", performance(d.getApplicationReference(), run));
                 approvalsOfApprovals.add(x);
+            } else if (!approved && r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_APPROVE) {
+                // BDB week 3: the deals people DECLINED that the candidate would approve, with the people's reasons.
+                Map<String, Object> x = new LinkedHashMap<>(row);
+                x.put("peopleReasonCodes", d.getReasonCodes() == null ? List.of() : d.getReasonCodes());
+                approvalsOfDeclines.add(x);
             }
         }
         int notEvaluated = cases.size() - reached;
@@ -310,6 +316,10 @@ public class AutoDecisionPreviewService {
         out.put("decidesAnything", AutoDecisionPolicyValidator.decidesAnything(payload));
         out.put("modeNote", switch (mode) {
             case "DECLINE_ONLY" -> "In DECLINE_ONLY the policy acts on AUTO_DECLINE only; an AUTO_APPROVE is referred to people";
+            case "APPROVE_AND_DECLINE" -> "In APPROVE_AND_DECLINE the policy acts on AUTO_DECLINE and AUTO_APPROVE; an"
+                    + " approval is made only within the scheme's approval caps and DoA ceiling, with every evidence item"
+                    + " (on the decision-of-record basis pricing is not stated, so only cases with the lane's stored"
+                    + " SHADOW inputs can be approved here)";
             case "SHADOW" -> "In SHADOW the policy decides nothing; the would-be outcome is recorded beside the human route";
             default -> "In OFF the policy is not evaluated";
         });
@@ -346,6 +356,7 @@ public class AutoDecisionPreviewService {
         out.put("agreement", agreement);
         out.put("wouldBeDeclinesOfApprovedDeals", declinesOfApprovals);
         out.put("wouldBeApprovalsOfApprovedDeals", approvalsOfApprovals);
+        out.put("wouldBeApprovalsOfDeclinedDeals", approvalsOfDeclines);
         out.put("cases", rowsOut);
         out.put("provenance", "DETERMINISTIC · POLICY");
         out.put("modelCall", false);
@@ -520,6 +531,11 @@ public class AutoDecisionPreviewService {
 
     static String actedOn(String mode, AutoDecisionEvaluator.Outcome o) {
         if ("DECLINE_ONLY".equals(mode)) return o == AutoDecisionEvaluator.Outcome.AUTO_DECLINE ? "AUTO_DECLINE" : "REFER";
+        if (AutoDecisionPolicyValidator.APPROVE_MODE.equals(mode)) {
+            // The lane's own approval gates (DoA ceiling, eligibility, a standing decision) are evaluated at the route,
+            // not here: an AUTO_APPROVE in this column may still REFER on them.
+            return o == AutoDecisionEvaluator.Outcome.REFER ? "REFER" : o.name();
+        }
         return "REFER";
     }
 

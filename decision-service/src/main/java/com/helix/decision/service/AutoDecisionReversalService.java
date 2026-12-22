@@ -68,6 +68,9 @@ public class AutoDecisionReversalService {
     public static final String APPEAL = "APPEAL";
     static final Set<String> OVERRIDE_OUTCOMES = Set.of(DecisionOutcome.APPROVE.name(),
             DecisionOutcome.CONDITIONAL_APPROVE.name(), DecisionOutcome.DECLINE.name());
+    /** BDB week 3: an automated APPROVAL is overridden to DECLINE or CONDITIONAL_APPROVE only (APPROVE is 400). */
+    static final Set<String> APPROVAL_OVERRIDE_OUTCOMES = Set.of(DecisionOutcome.CONDITIONAL_APPROVE.name(),
+            DecisionOutcome.DECLINE.name());
     static final int MIN_REASON = 10;
     /**
      * Review a-backend #6: an OPEN reversal older than this, seen under the credit-route lock with no credit decision
@@ -96,6 +99,10 @@ public class AutoDecisionReversalService {
     private final TransactionTemplate tx;
     private final RestClient config;
     private final RestClient counterparty;
+
+    /** BDB week 3: an automated approval is overridden only before any CAD case exists for the application. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.decision.repo.CadCaseRepository cadCases;
 
     public AutoDecisionReversalService(DecisionService decisions, CreditDecisionRepository creditDecisions,
                                        AutoDecisionReversalRepository reversals, ApplicantNoticeReleaseRepository releases,
@@ -155,6 +162,9 @@ public class AutoDecisionReversalService {
         requirePerson(actor, "an override of an automated decision");
         try (var held = decisions.acquireRouteLock(reference)) {
             CreditDecision auto = automatedDeclineOfRecord(reference, "overridden");
+            if (isAutomatedApproval(auto)) {
+                refuseApprovalOverride(reference, auto, outcome);
+            }
             Pinned pinned = pinnedPack(auto);
             Instant ends = windowEnd(auto, pinned, "overrideWindowDays");
             if (Instant.now().isAfter(ends)) {
@@ -238,6 +248,13 @@ public class AutoDecisionReversalService {
         String reason = requireReason(rawReason, "an appeal");
         requirePerson(actor, "an appeal of an automated decline");
         try (var held = decisions.acquireRouteLock(reference)) {
+            CreditDecision latestRow = decisions.latest(reference);
+            if (isAutomatedApproval(latestRow)) {
+                throw ApiException.conflict("APPEAL_NOT_APPLICABLE: the decision of record of " + reference + " is the"
+                        + " automated approval #" + latestRow.getId() + " (" + latestRow.getOutcome() + "); an appeal is"
+                        + " the RM's answer to an automated decline. A person holding the routed authority may override"
+                        + " the approval before CAD. Nothing was recorded");
+            }
             CreditDecision auto = automatedDeclineOfRecord(reference, "appealed");
             List<AutoDecisionReversal> abandoned = refuseOpen(auto, APPEAL);
             String rm = rmOfRecord(reference);
@@ -290,14 +307,14 @@ public class AutoDecisionReversalService {
         List<CreditDecision> history = decisions.history(reference);
         CreditDecision auto = null;
         for (CreditDecision d : history) {
-            if (isAutomatedDecline(d)) {
+            if (isAutomatedDecision(d)) {
                 auto = d;
                 break;
             }
         }
         if (auto == null) {
-            throw ApiException.conflict("NO_AUTOMATED_DECLINE: " + reference + " holds no automated decline, so there is"
-                    + " no held applicant notice to release");
+            throw ApiException.conflict("NO_AUTOMATED_DECLINE: " + reference + " holds no automated decline or approval,"
+                    + " so there is no held applicant notice to release");
         }
         CreditDecision a = auto;
         for (CreditDecision d : history) {
@@ -502,13 +519,18 @@ public class AutoDecisionReversalService {
         Map<String, Object> out = new LinkedHashMap<>();
         String actor = rawActor == null ? null : rawActor.strip();
         CreditDecision latest = decisions.history(reference).stream().findFirst().orElse(null);
-        CreditDecision auto = latest != null && isAutomatedDecline(latest) ? latest : null;
+        CreditDecision auto = latest != null && isAutomatedDecision(latest) ? latest : null;
         out.put("applicationReference", reference);
         out.put("automatedDecisionId", auto == null ? null : auto.getId());
+        out.put("automatedOutcome", auto == null ? null : auto.getOutcome());
         if (auto == null) {
-            String why = "the decision of record is not an automated decline";
+            String why = "the decision of record is not an automated decision";
             out.put("override", gate(false, why));
             out.put("appeal", gate(false, why));
+        } else if (isAutomatedApproval(auto)) {
+            out.put("override", readinessOf(() -> overridePrecheck(reference, auto, actor)));
+            out.put("appeal", gate(false, "An automated approval is not appealed; a person holding the routed"
+                    + " authority may override it before CAD"));
         } else {
             out.put("override", readinessOf(() -> overridePrecheck(reference, auto, actor)));
             out.put("appeal", readinessOf(() -> appealPrecheck(reference, auto, actor)));
@@ -530,13 +552,44 @@ public class AutoDecisionReversalService {
                 && AutoDecisionService.MODE_AUTOMATED.equals(d.getDecisionMode());
     }
 
+    /** BDB week 3: an AUTOMATED, DECIDED APPROVE / CONDITIONAL_APPROVE. */
+    static boolean isAutomatedApproval(CreditDecision d) {
+        return d != null && "DECIDED".equals(d.getStatus()) && AutoDecisionService.MODE_AUTOMATED.equals(d.getDecisionMode())
+                && (DecisionOutcome.APPROVE.name().equals(d.getOutcome())
+                || DecisionOutcome.CONDITIONAL_APPROVE.name().equals(d.getOutcome()));
+    }
+
+    static boolean isAutomatedDecision(CreditDecision d) {
+        return isAutomatedDecline(d) || isAutomatedApproval(d);
+    }
+
+    /**
+     * BDB week 3: the extra gates of an override of an automated APPROVAL — the outcome is DECLINE or
+     * CONDITIONAL_APPROVE (APPROVE is 400: it would restate the approval), and no CAD case exists yet for the
+     * application (409 AUTO_APPROVAL_IN_CAD: from CAD on the approval is acted on, and people change it by amendment).
+     */
+    private void refuseApprovalOverride(String reference, CreditDecision auto, String outcome) {
+        if (outcome != null && !APPROVAL_OVERRIDE_OUTCOMES.contains(outcome)) {
+            throw ApiException.badRequest("OVERRIDE_OUTCOME_NOT_SUPPORTED: an automated approval is overridden to "
+                    + HumanText.sorted(APPROVAL_OVERRIDE_OUTCOMES) + " (got '" + outcome + "'); nothing was recorded");
+        }
+        List<com.helix.decision.entity.CadCase> cases = cadCases == null ? List.of()
+                : tx.execute(s -> cadCases.findByApplicationRefOrderByIdAsc(reference));
+        if (cases != null && !cases.isEmpty()) {
+            throw ApiException.conflict("AUTO_APPROVAL_IN_CAD: the automated approval #" + auto.getId() + " of "
+                    + reference + " is already in CAD (case #" + cases.get(0).getId() + "); it is no longer overridden"
+                    + " here — people change a sanctioned deal through an amendment. Nothing was recorded");
+        }
+    }
+
     private CreditDecision automatedDeclineOfRecord(String reference, String verb) {
         CreditDecision latest = decisions.latest(reference);
-        if (!isAutomatedDecline(latest)) {
+        if (!isAutomatedDecline(latest) && !("overridden".equals(verb) && isAutomatedApproval(latest))) {
             throw ApiException.conflict("AUTO_DECISION_NOT_REVERSIBLE: the decision of record of " + reference + " is #"
                     + latest.getId() + " (" + latest.getStatus() + (latest.getOutcome() == null ? "" : ", "
                     + latest.getOutcome()) + ", " + (latest.getDecisionMode() == null ? "LEGACY_SINGLE_SIGNATORY"
-                    : latest.getDecisionMode()) + "); only an AUTOMATED decline is " + verb + " here. Nothing was recorded");
+                    : latest.getDecisionMode()) + "); only an AUTOMATED " + ("overridden".equals(verb)
+                    ? "decline or approval" : "decline") + " is " + verb + " here. Nothing was recorded");
         }
         return latest;
     }
@@ -1028,6 +1081,7 @@ public class AutoDecisionReversalService {
     private void overridePrecheck(String reference, CreditDecision auto, String actor) {
         if (actor == null || actor.isBlank()) throw ApiException.badRequest("Select a named actor first");
         requirePerson(actor, "an override of an automated decision");
+        if (isAutomatedApproval(auto)) refuseApprovalOverride(reference, auto, null);
         Pinned pinned = pinnedPack(auto);
         if (Instant.now().isAfter(windowEnd(auto, pinned, "overrideWindowDays"))) {
             throw ApiException.conflict("The override window (" + pinned.window("overrideWindowDays") + " days) has ended");
@@ -1084,7 +1138,9 @@ public class AutoDecisionReversalService {
         LifecycleNoticeService ns = notices.getIfAvailable();
         if (ns == null) return new DeclineNotice(false, null);
         for (LifecycleNotice n : ns.forSubject(reference)) {
-            if ("LIFECYCLE_DECLINED".equals(n.getEventType()) && ("decision:" + decisionId).equals(n.getDedupeKey())) {
+            // BDB week 3: the decided notice of an automated decline OR approval (one per decision id).
+            if (AutomatedDeclineNoticeGate.HELD_EVENTS.contains(n.getEventType())
+                    && ("decision:" + decisionId).equals(n.getDedupeKey())) {
                 return new DeclineNotice(true, n);
             }
         }
@@ -1169,12 +1225,12 @@ public class AutoDecisionReversalService {
         CreditDecision auto = null;
         List<CreditDecision> history = decisions.history(reference);
         for (CreditDecision d : history) {
-            if (isAutomatedDecline(d)) {
+            if (isAutomatedDecision(d)) {
                 auto = d;
                 break;
             }
         }
-        if (auto == null) throw ApiException.conflict("There is no automated decline on this case");
+        if (auto == null) throw ApiException.conflict("There is no automated decline or approval on this case");
         for (CreditDecision d : history) {
             if (auto.getId().equals(d.getSupersedesDecisionId())) {
                 throw ApiException.conflict("The automated decline was superseded by decision #" + d.getId());
