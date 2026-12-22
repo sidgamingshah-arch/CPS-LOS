@@ -503,6 +503,24 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   live purpose is REFUSED with the reason and the request cannot be recorded FULFILLED. A DataTable column keyed by a
   field `PII_MASKING_POLICY` names is masked for a reader without an unmasked role (`frontend/src/pii.ts`; display
   only). A NEW table holding borrower-side personal data must be declared in its service's catalog. `e2e_data_protection`.
+- **An individual is one encrypted record per identity, read only by people, and its facts leave only derived**
+  (Theme P, counterparty `individual/`, V109.240). Name, ID, nationality, date of birth and expiry are encrypted
+  (`EncryptedStringConverter`); the ID is matched only by helix-common `BlindIndex` (HMAC under a derived key) and
+  shown masked — the clear ID is never returned, logged, audited or used as a lock key, and leaves only as the eKYC
+  request's identifier. `KeyedLock("individual-identity" | "individual-role" | "individual-idv")` first, with a unique
+  index on both lines. Every read and write is a named PERSON (`individual-maintain`; `individual-idv-verify` decides
+  a check, never its recorder or requester, only the latest performed check, only while the identity is unchanged).
+  The governed `INDIVIDUAL_IDENTITY_POLICY` holds ID types and online mappings (`onlineMatchNeedsReview` true). An
+  online check counts only when the hub LANDED a record for THIS call (else 409 `INDIVIDUAL_IDV_UNATTRIBUTABLE`).
+  Eligibility person rules (`applies`, `minPersons`, closed `PERSON_FACTS`) read the SERVICE-only
+  `GET /counterparty/api/individuals/eligibility-facts` (callers `helix.counterparty.individuals.facts-callers`; on
+  `ApiClientScopes.INTERNAL_ONLY`); missing evidence is NOT_EVALUATED, never a decline; a policy without person rules
+  is byte-identical. A NEW door exposing derived personal facts is SERVICE-only and on INTERNAL_ONLY, and a NEW
+  personal column is declared in `CounterpartyPersonalData` and masked by `PII_MASKING_POLICY`.
+  A person's identity document (DMS subject `Individual`) is read — bytes and integrity reads alike, through
+  helix-common `DocumentReadGuards` — only by a person holding `individual-maintain` / `individual-idv-verify`; an
+  RBAC outage refuses (the posture's refusal, or 503), never a false 403 or a silently filtered list.
+  `e2e_individuals`, `e2e_individuals_privacy`, `individuals_ui`.
 - **Ports 8091-8093 and 8101-8110 belong to the built-in modules** (FinExtract, AI CAM and its ten
   services, Auto-scoring). A suite that boots a private service must bind an OS-assigned free port
   (see `_free_port()` in `e2e_customer_portal.py`), never a fixed one in that range.
@@ -574,6 +592,27 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   outside its transaction, and the screen renders the field through `PolicyField` (or `policyAskFields` for a confirm
   dialog). A newly governed form needs all three plus a seeded field list with no rule. `e2e_field_policy_forms`
   (API) and `frontend/e2e/nomenclature_ui.mjs` (browser) assert both.
+- **Screen language is governed data; the default language is the shipped UI byte for byte** (Theme O,
+  `docs/ARABIC-RTL.md`, UI-CONTRACT §10A).
+  - **Masters.** `LANGUAGE` (ISO 639-1 key; `direction` decides `<html dir>`; exactly one active default) and
+    `UI_TRANSLATION` (`<lang>:<namespace>`, exact English text → translation, in the language's script, no markup or
+    `{{`) are maker-checker, validated by config `LanguageMasterValidator`.
+  - **`term()`.** NOMENCLATURE first, then an exact whole-text lookup, else English. A NEW label point calls `term()`;
+    never add a second lookup.
+  - **Right to left only.** Bidi (Field `dir`, DataTable cell `dir`, `ltrFigure` on figures) applies only under RTL.
+    Layout uses logical CSS (`npm run rtl:selftest`; a physical side needs `/* rtl-ok: <why> */` in a strict sheet
+    or the shrink-only baseline). A direction glyph takes the ONE class `dir-glyph` only under RTL, through
+    `dirGlyph(cls)` / `<Fwd />`; a screen never writes it literally, only `ui.tsx`'s own primitives may, behind
+    `isRtl()` (`npm run i18n:selftest`, run by CI).
+  - **Fonts.** A new font goes in `src/assets/fonts/fonts-manifest.json` with its sha256 and licence
+    (`airgap_check.py` FONTS).
+  - **Preference.** The person's language is `GET/PUT /config/api/preferences/me`: a person, `KeyedLock`
+    `user-preference`, `USER_LANGUAGE_SET`.
+  - **Applicant notices.** The applicant leg uses `<EVENT>_APPLICANT_<LANG>` only when the counterparty's
+    `APPLICANT_CHANNEL_PREFERENCE.language` is a non-default language, the template resolves and every reason code
+    states `customerTexts.<lang>`. Otherwise it uses the default language, `; language fallback: …` on the row, and
+    `LIFECYCLE_NOTICE_LANGUAGE_FALLBACK`.
+  - **Tests.** `e2e_arabic_rtl`, `frontend/e2e/arabic_rtl_ui.mjs`.
 - **Print / PDF pages run in the APP's origin.** The frontend opens them as blob URLs (`printing.openHtmlWindow`),
   and a blob inherits its creator's origin, so script there could read the signed-in user's token. Every value woven
   into document HTML is HTML-escaped (`DocGenService.h`, `CreditProposalService` builder, `CompanyRating` `esc`), and
@@ -634,13 +673,15 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `ELIGIBILITY_POLICY` (schema in helix-common `EligibilityPolicySchema`), append-only `eligibility_assessments`, 409
   `ELIGIBILITY_NOT_MET`; a SOFT override needs `eligibility-override`, a person, never the RM of record, a current
   fingerprint. `e2e_eligibility`.
-- **The automated decision lane declines only, under a dual-signed pack, and never approves** (H.2/H.3, decision
-  V99.8.110). `AUTO_DECISION_POLICY` (validator helix-common `AutoDecisionPolicyValidator`: OFF / SHADOW /
-  DECLINE_ONLY, closed vocabulary, advisory sources refused) runs inside `DecisionService.initiate` before DoA routing
-  under the route lock + `KeyedLock("auto-decision", ref)`. A REFER leaves routing byte-identical; an AUTO_DECLINE is a
-  decision `decisionMode AUTOMATED`, `decidedBy policy:<code>@<v>`, `authorisedBy` the two signers, delivered through
-  the lifecycle outbox, principal `system.auto-decision` (declared SERVICE). Never add a decide-as-system endpoint; the
-  UI shows `DETERMINISTIC · POLICY`, never an AI badge. `e2e_auto_decisioning`.
+- **The automated decision lane declines, and approves only under APPROVE_AND_DECLINE** (H.2/H.3, BDB week 3).
+  - **The pack.** `AUTO_DECISION_POLICY` (validator: OFF / SHADOW / DECLINE_ONLY / APPROVE_AND_DECLINE, closed vocabulary, advisory sources refused) runs inside `DecisionService.initiate` before DoA routing, under the route lock + `KeyedLock("auto-decision", ref)`.
+  - **What an approving scheme states.** Every evidence item plus `pricingAccepted` / `noDeviations`, `approveCaps {maxAmount, maxTenorMonths, maxPd, maxAuthority}` (never committee-class), at most 20 `standardConditions`, and `AUTO_APPROVE` in `qaSampleOutcomes`.
+  - **Activation.** An APPROVE_AND_DECLINE version activates only when every approving scheme ran in an earlier dual-signed DECLINE_ONLY version of the same line (409 `AUTO_DECISION_ROLLOUT_ORDER`).
+  - **When the lane approves.** Only with eligibility exactly ELIGIBLE, within the caps, on a dry DoA tier (`DecisionService.dryApprovalTier`) no higher than `maxAuthority` and not norm-lifted, and never over a standing approval (read as `StatusOfRecord` reads it) or a person's pending round. Otherwise it REFERs: `APPROVAL_CAP:` / `APPROVAL_ELIGIBILITY:` / `APPROVAL_AUTHORITY:` / `STANDING_DECISION:` / `IN_PEOPLES_HANDS:`, and routing is byte-identical.
+  - **The write.** An approval is `decisionMode AUTOMATED`, `decidedBy policy:<code>@<v>`, `authorisedBy` the two signers, delivered through the lifecycle outbox, principal `system.auto-decision` (declared SERVICE); standard conditions make it CONDITIONAL_APPROVE with SANCTION CPs.
+  - **Reversal.** An approval is overridden only before CAD (409 `AUTO_APPROVAL_IN_CAD`) and only to DECLINE / CONDITIONAL_APPROVE; it is never appealed. Its applicant leg is held like a decline's; the release is 409 `DECISION_UNDER_REVIEW` while people hold a later round (pending, or sent back), and 409 `DECISION_SUPERSEDED` once a later decision supersedes it.
+  - **Workflow.** APPROVAL closes on the re-fetched `CREDIT_DECISION_DECIDED_BY_POLICY` admission.
+  - Never add a decide-as-system endpoint; the UI shows `DETERMINISTIC · POLICY`, never an AI badge (UI-CONTRACT §3.8). `e2e_auto_decisioning`, `e2e_auto_decision_approve`.
 - **An automated decline is reversed only by people, append-only** (H.4, decision V99.8.150).
   - **Override** `POST /decision/api/decisions/{ref}/auto/override`: a person with authority at least the tier the case
     routes to NOW (a lock-free dry route, `DecisionService.evaluateReversalRoute`, re-checked under the lock), within the
@@ -669,6 +710,13 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   run hit an outage that affects the rule facts (`PREVIEW_INCOMPLETE`; a later-performance outage alone does not) is
   refused. A suite that activates such a pack records the ack first.
   `e2e_auto_decision_preview`.
+- **An indicative quote is recorded, never a decision** (H.7, decision V99.8.220).
+  - **Endpoint and who may quote.** `POST /decision/api/auto-decision/quote`: a person holding `auto-decision-quote` (RM, RM_HEAD, CREDIT_OFFICER, CREDIT_HEAD).
+  - **What may be entered.** Facts only: an unknown key, a non-numeric figure, a non-standard ratio and any evidence flag are 400.
+  - **How it is evaluated.** `AutoDecisionEvaluator.quote` runs over the pack in force (read strictly, 502), reporting every evidence item `TO_BE_EVIDENCED`.
+  - **What it records.** An append-only `auto_decision_quotes` row (`ADQ-<id>`, a fingerprint over the entered facts and the pinned pack + eligibility records), read back only by its quoter (404 otherwise). Replay writes nothing.
+  - **The print page.** `PrintService.indicativeQuote`, escaped, with the nonce CSP first, headed INDICATIVE — NOT A CREDIT DECISION, NOT AN OFFER.
+  - **Invariant.** It writes no decision, automated row, eligibility assessment, outbox row or notice (`e2e_auto_decision_quote` counts them).
 - **The automated lane has a kill switch, a QA sample and a drift alert, all deterministic** (H.5, config V2.160,
   decision V99.8.160).
   - **Switch.** `AUTO_DECISION_CONTROL` (scope ALL / PACK / SCHEME; it absorbed `AUTO_DECISION_SUSPENSION`, now refused)
@@ -685,6 +733,38 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     (NOT_STATED with none); REFERs the switch or an unreadable reason-code register caused are counted apart
     (`referredByRegister`), never as policy behaviour. Drift reads only the pack's `driftThresholds` and alerts once per
     metric per day (`auto-decision-drift` sweep). `e2e_auto_decision_monitoring`.
+- **An Islamic deal routes only on an approved Sharia review, and only opinions recorded through the review count**
+  (Theme T, decision V99.8.250, workflow V1.250). A deal whose facilities and sublimits are all MURABAHA / IJARA /
+  MUSHARAKA (helix-common `IslamicContract`) is ISLAMIC; any mix is 409 `ISLAMIC_DEAL_MIXED`. The one `readRoute` line
+  `shariaGate` refuses every route (automated, human, H.4) until `GET /decision/api/sharia/{ref}` is APPROVED
+  (`SHARIA_APPROVAL_REQUIRED` / `SHARIA_REJECTED` / `SHARIA_REVIEW_STALE`); a conventional deal has no `sharia` key.
+  - A WORKFLOW_DEFINITION stage may declare `approval: {action, minQuorum ≥ 2}` (draft 400, sign-off 409). The engine
+    then checks that action on the gate, never COMMITTEE_VOTE.
+  - Convene: a person with WORKFLOW_ADVANCE, after the price is accepted, under `ClusterLock decision.sharia-convene`.
+  - Opinion: `SHARIA_BOARD_VOTE`, never the RM of record or the convener. A vote cast directly on the engine is
+    `uncountedEngineVotes`, never counted.
+  - A send-back to or before the stage voids the round (the engine's entry stamp moved), a STALE one too:
+    NOT_CONVENED with `voidedRound`, opinions 409 `SHARIA_ROUND_VOIDED`, and convene opens the next round on fresh
+    pins (on a re-entered stage only the engine's last convener, `voidedRound.reconveneOnlyBy`). A projection is
+    matched to its engine vote by `engineApprovalId` in any round, so a vote the engine recorded on the next entry
+    counts there, an approval only in a round on the pins it was given on (else `OTHER_PINS`, and convene on such an
+    entry is 409 `SHARIA_ENTRY_HOLDS_OTHER_PINS` until a send-back to before the stage); a dissent stands across a
+    void and wherever the engine holds it. The test-only opinion pause (`helix.sharia.opinion-test-pause-enabled`) is
+    set only on a suite's private boot.
+  - The verdict reads risk strictly once a round exists (an outage is 502, never STALE); an act whose read-back fails
+    answers NOT_STATED with the act as recorded.
+  - The round pins the accepted pricing id and `sharia-fingerprint/2` (facilities + sublimits); either moving is
+    STALE. REJECTED beats STALE. An amendment touching an Islamic facility is 409 `SHARIA_REREVIEW_REQUIRED`.
+  - The seed grants no one SHARIA_BOARD.
+  - `DealStructure.islamic` (the Islamic-window flag) is a note, not a trigger. `e2e_islamic_finance`.
+- **Islamic profit-rate pricing is a figure beside the price, never a second price** (Theme T2). A PRICING pack's optional
+  `islamic` block (helix-common `IslamicPricingSchema`; draft 400, sign-off 409, engine) adds `detail.islamic` with
+  `profitRate == recommendedRate` and the Murabaha installment / profit / sale price or Ijara rental, rounded HALF_UP to
+  the currency's minor units. The Musharaka ratio is Not stated. `recommendedRate`, `raroc`, `breakdown` and capital
+  are byte-identical; a conventional deal carries no `detail.islamic`.
+- **`scripts/perf_load_suite.py` is a reference measurement, not a regression suite** (Theme S2). It runs on a private
+  PostgreSQL + `PerfStack` (own JVM flags, OS-assigned ports) with targets from `config/perf/targets.json`. It is NOT
+  in `run_regression.py`. CI runs `--selftest` only (`deploy-perf-static`). Exit 2 = not run.
 - **A lifecycle act notifies through its notice row, never inline** (Theme J, helix-common `notify/LifecycleNoticeService`,
   every service's `lifecycle_notices`).
   - **Recording.** The act calls `record(Notice)` in its own transaction: one row, idempotent on `event|subject|dedupe`, no HTTP.

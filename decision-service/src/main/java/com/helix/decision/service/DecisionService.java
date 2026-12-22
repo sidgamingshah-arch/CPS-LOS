@@ -361,7 +361,8 @@ public class DecisionService {
                 : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
                         exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations,
                         reads.normsSection(), reads.eligibility(), exposure.basis(), reads.spreadVersions(),
-                        () -> dryApprovalTier(reference, reads)), actor, takenOver);
+                        () -> dryApprovalTier(reference, reads),
+                        exposure.envelope() == null ? null : exposure.envelope().facilities()), actor, takenOver);
         if (auto.decided() != null) return auto.decided();
         AutomatedOnlyCall automatedOnly = AUTOMATED_ONLY.get();
         if (automatedOnly != null) {

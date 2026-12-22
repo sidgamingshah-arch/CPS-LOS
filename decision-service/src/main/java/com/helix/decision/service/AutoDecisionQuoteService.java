@@ -79,7 +79,15 @@ public class AutoDecisionQuoteService {
         s.addAll(List.of("rating.confirmed", "rating.overridden", "confirmed", "overridden", "evidence"));
         EVIDENCE_FLAGS = Set.copyOf(s);
     }
-    private static final Pattern SUBJECT_REF = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,59}");
+    /**
+     * Review b-governance-2 (the conservative option): a quote's optional {@code subjectRef} is a HELIX reference in the
+     * exact shape helix-common {@code References} generates — a counterparty or prospect {@code CP-XXXXXXXX}, a group
+     * {@code GRP-CP-XXXXXXXX}, a deal {@code HLX-YYYY-XXXXXX} (its alphabet: no I, O, 0 or 1). The earlier free pattern
+     * also took a dotted name, a PAN, an Aadhaar or a mobile number, which this table must never hold: it is
+     * append-only and declared in no personal-data catalog. The shape is checked, not resolved against the owners.
+     */
+    static final Pattern SUBJECT_REF = Pattern.compile(
+            "(?:GRP-)?CP-[A-HJ-NP-Z2-9]{8}|HLX-[0-9]{4}-[A-HJ-NP-Z2-9]{6}");
 
     private final AutoDecisionQuoteRepository quotes;
     private final ActorDirectory directory;
@@ -551,7 +559,9 @@ public class AutoDecisionQuoteService {
         if (body.get("subjectRef") != null && !String.valueOf(body.get("subjectRef")).isBlank()) {
             String s = String.valueOf(body.get("subjectRef")).trim();
             if (!SUBJECT_REF.matcher(s).matches()) {
-                throw ApiException.badRequest("subjectRef must be a reference (letters, digits, . _ / -; at most 60), never a name");
+                throw ApiException.badRequest("subjectRef must be a Helix reference — a counterparty CP-XXXXXXXX, a group"
+                        + " GRP-CP-XXXXXXXX or a deal HLX-YYYY-XXXXXX — never a name, an identity number or other free"
+                        + " text; nothing was recorded");
             }
             out.put("subjectRef", s);
         }

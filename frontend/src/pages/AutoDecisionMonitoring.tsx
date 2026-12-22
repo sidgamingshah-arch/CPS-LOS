@@ -90,7 +90,7 @@ type OutcomeRow = {
 
 const CHECK_TEXT: Record<string, string> = {
   STANDING_DECISION: "a standing decision", APPROVAL_ELIGIBILITY: "eligibility not ELIGIBLE",
-  APPROVAL_AUTHORITY: "the DoA tier above the cap",
+  APPROVAL_AUTHORITY: "the DoA tier above the cap", IN_PEOPLES_HANDS: "a person's round pending",
 };
 
 /** The lane's checks before an approval that sent a case to people: "2 · eligibility not ELIGIBLE 1, …", or None. */

@@ -292,8 +292,9 @@ public class AutoDecisionMonitoringService {
         ac.put("count", checks.values().stream().mapToInt(Integer::intValue).sum());
         ac.put("byCheck", checks);
         ac.put("basis", "REFER evaluations whose pack outcome was AUTO_APPROVE but a lane check before the approval sent"
-                + " the case to people (STANDING_DECISION, APPROVAL_ELIGIBILITY, APPROVAL_AUTHORITY); counted in the"
-                + " refers above");
+                + " the case to people (STANDING_DECISION, APPROVAL_ELIGIBILITY, APPROVAL_AUTHORITY), or a decision"
+                + " the lane does not make over a standing approval or a person's pending round (STANDING_DECISION,"
+                + " IN_PEOPLES_HANDS); counted in the refers above");
         m.put("approvalChecks", ac);
         m.put("overrides", reversalRate(AutoDecisionReversalService.OVERRIDE, declined, reversed));
         m.put("appeals", reversalRate(AutoDecisionReversalService.APPEAL, declined, reversed));
@@ -301,8 +302,12 @@ public class AutoDecisionMonitoringService {
         return m;
     }
 
-    /** BDB week 3: the lane checks before an approval (AutoDecisionService's prefixes), in the order they run. */
-    static final List<String> APPROVAL_CHECKS = List.of("STANDING_DECISION", "APPROVAL_ELIGIBILITY", "APPROVAL_AUTHORITY");
+    /**
+     * BDB week 3: the lane checks before an approval (AutoDecisionService's prefixes), in the order they run; then
+     * IN_PEOPLES_HANDS (review b-governance-1), which runs before them but is listed last so no existing key moves.
+     */
+    static final List<String> APPROVAL_CHECKS = List.of("STANDING_DECISION", "APPROVAL_ELIGIBILITY", "APPROVAL_AUTHORITY",
+            "IN_PEOPLES_HANDS");
 
     static String approvalCheckOf(List<String> referReasons) {
         if (referReasons == null) return null;

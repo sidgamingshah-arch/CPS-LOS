@@ -16,12 +16,14 @@ import { documents, individuals, integrity, masters, fmt } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import {
-  Button, Card, CodeSelect, DataTable, DatePicker, DeterministicBadge, Field, Fold, GateButton, HumanBadge, KeyValue, MultiFileInput, Notice,
-  RefusalNotice, Select, StatusChip, useAction, useAsync, type Col, type Tone,
+  Button, Card, CodeSelect, DataTable, DatePicker, DegradedNotice, DeterministicBadge, Field, Fold, GateButton, HumanBadge, KeyValue,
+  MultiFileInput, Notice, RefusalNotice, Select, StatusChip, useAction, useAsync, type Col, type Tone,
 } from "../ui";
 
 const MAINTAIN_ROLES = ["RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "COMPLIANCE"];
 const VERIFY_ROLES = ["COMPLIANCE", "CREDIT_OPS"];
+// external-data-fetch (ProtectedAction EXTERNAL_DATA_FETCH): the hub's own gate on the online check, beside individual-maintain
+const FETCH_ROLES = ["RM", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "COMPLIANCE", "PORTFOLIO"];
 const ROLE_OPTIONS = [
   { code: "GUARANTOR", label: "Guarantor" },
   { code: "KEY_PERSON", label: "Key person" },
@@ -149,9 +151,17 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
   const { run, busy, refusal } = useAction();
   const [file, setFile] = useState<File | null>(null);
   const [kind, setKind] = useState("");
+  // bumped after each recorded check: the file picker is mounted afresh, so its native input no longer holds the recorded
+  // file and choosing that same file again (a re-record after a rejection) is a change the browser reports
+  const [picker, setPicker] = useState(0);
   const [lastDoc, setLastDoc] = useState<any>(null);
   const mayMaintain = (roles ?? []).some((r) => MAINTAIN_ROLES.includes(r));
   const mayVerify = (roles ?? []).some((r) => VERIFY_ROLES.includes(r));
+  const mayFetch = (roles ?? []).some((r) => FETCH_ROLES.includes(r));
+  const onlineReason = mayMaintain && mayFetch ? null
+    : !mayMaintain && !mayFetch ? "A person holding individual-maintain and external-data-fetch asks the registry"
+    : !mayMaintain ? "A person holding individual-maintain (RM, RM head, analyst, credit ops, compliance) asks the registry"
+    : "A person holding external-data-fetch (RM, analyst, credit ops / officer, compliance, portfolio) asks the registry";
   const kinds: any[] = (Array.isArray(policy?.documentKinds) ? policy.documentKinds : []).map((k: any) => ({ code: k.code, label: k.label ?? k.code }));
   const online = (policy?.onlineChecks ?? []).some((o: any) => o.idType === person.idType);
   const checks: any[] = hist.data?.checks ?? [];
@@ -164,11 +174,15 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
 
   const recordManual = () => run(async () => {
     const doc: any = await documents.storeForSubject("Individual", ref, file as File, actor);
+    // An unread report is said as unread, never as NOT_CHECKED (which means stored before the integrity checks existed)
     let report: any = null;
-    try { report = await integrity.report("counterparty", doc.id); } catch { report = null; }
-    setLastDoc({ doc, report });
+    let reportError: string | null = null;
+    try { report = await integrity.report("counterparty", doc.id); } catch (e: any) { reportError = String(e?.message || "the read failed"); }
+    setLastDoc({ doc, report, reportError });
     return individuals.idvManual(ref, doc.id, kind, actor);
-  }, { success: "Manual check recorded (pending review)", conflict: (m: string) => m, reload });
+  }, { success: "Manual check recorded (pending review)", conflict: (m: string) => m, reload,
+    // the recorded file is not offered again: a second click would store and record it a second time
+    onDone: () => { setFile(null); setKind(""); setPicker((n) => n + 1); } });
   const runOnline = () => run(() => individuals.idvOnline(ref, cpId, actor), {
     confirm: { title: `Run the online check for ${ref}`, confirmLabel: "Run check",
       body: "The registry is asked through the governed external data hub (a metered call). The person's ID is sent to the provider only as the request's identifier and recorded masked." },
@@ -212,7 +226,7 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
         <Fold label="Record a manual check">
           <div className="stack">
             <div className="form-grid">
-              <Field label="Identity document" required><MultiFileInput multiple={false} files={file ? [file] : []} buttonLabel="Choose document" onChange={(fs) => setFile(fs[0] ?? null)} /></Field>
+              <Field label="Identity document" required><MultiFileInput key={picker} multiple={false} files={file ? [file] : []} buttonLabel="Choose document" onChange={(fs) => setFile(fs[0] ?? null)} /></Field>
               <Field label="Document kind" required><Select value={kind} onChange={setKind} placeholder="Choose…" options={kinds} /></Field>
             </div>
             <div className="row">
@@ -220,12 +234,14 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
                 disabled={!file || !kind} consequence="a PENDING REVIEW check for a second person to decide" onClick={recordManual}>Record manual check</GateButton>
             </div>
             {lastDoc && <KeyValue items={[["Stored document", `#${lastDoc.doc?.id} ${lastDoc.doc?.filename ?? ""}`],
-              ["Integrity", <StatusChip key="i" status={lastDoc.report?.status ?? lastDoc.report?.state ?? "NOT_CHECKED"} />]]} />}
+              ["Integrity", lastDoc.report
+                ? <StatusChip key="i" status={lastDoc.report.status ?? lastDoc.report.state} />
+                : <DegradedNotice key="i" source="Integrity report" error={lastDoc.reportError}>the document's integrity could not be read and is not shown</DegradedNotice>]]} />}
           </div>
         </Fold>
         {online && (
           <div className="row">
-            <GateButton allowed={mayMaintain} reason="A person holding individual-maintain and external-data-fetch asks the registry" busy={busy}
+            <GateButton allowed={!onlineReason} reason={onlineReason} busy={busy}
               consequence="a metered registry call; the answer is PENDING REVIEW" onClick={runOnline}>Run online check</GateButton>
           </div>
         )}
@@ -293,7 +309,8 @@ export default function IndividualsPanel({ cpId }: { cpId: number }) {
           {refusal && <RefusalNotice message={refusal} />}
         </div>
       </Card>
-      {selected && <IdvHistory cpId={cpId} person={selected} policy={policy} onChange={list.reload} />}
+      {/* keyed by person: another person's card starts empty (no file, kind, stored document or refusal carried over) */}
+      {selected && <IdvHistory key={selected.individualRef ?? selected.reference} cpId={cpId} person={selected} policy={policy} onChange={list.reload} />}
     </div>
   );
 }

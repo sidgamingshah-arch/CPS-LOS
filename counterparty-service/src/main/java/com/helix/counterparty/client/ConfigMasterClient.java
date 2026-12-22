@@ -189,13 +189,22 @@ public class ConfigMasterClient {
     }
 
     /**
-     * Theme P: the ACTIVE codes of a CODE_VALUE domain ({@code GET /api/code-values/{domain}}), read STRICTLY — a 502
-     * on an outage or an empty answer, never an invented list.
+     * Theme P: the ACTIVE codes of a CODE_VALUE domain ({@code GET /api/code-values/{domain}}), read STRICTLY — a 404
+     * naming the record when config-service holds no active one (a stated absence, not an outage), a 502 on an outage
+     * or an empty answer, never an invented list.
      */
     public List<CodeValue> codeValuesStrict(String domain) {
         CodeValueSet set;
         try {
             set = client.get().uri("/api/code-values/{d}", domain).retrieve().body(CodeValueSet.class);
+        } catch (org.springframework.web.client.RestClientResponseException e) {
+            if (e.getStatusCode().value() == 404) {
+                throw com.helix.common.web.ApiException.notFound("config-service holds no active CODE_VALUE/" + domain
+                        + " record, so no " + domain + " code is governed; nothing was written");
+            }
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    com.helix.common.web.UpstreamErrors.reason("config-service", e) + " — the " + domain
+                            + " code list could not be read, so nothing was written");
         } catch (RuntimeException e) {
             throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
                     com.helix.common.web.UpstreamErrors.reason("config-service", e) + " — the " + domain

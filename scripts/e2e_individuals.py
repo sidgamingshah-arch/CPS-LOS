@@ -16,10 +16,11 @@ Through the gateway on the shared stack, with the contract stub scripts/external
      IN-RBI counterparty; a duplicate active link 409; an ended role kept;
   5. manual ID&V: the recorder verifying 403, a non-person 403, another person VERIFIED; an EICAR document 409 with
      nothing recorded, another subject's document 409; a corrected date of birth makes the check STALE (verify 409);
-  6. online ID&V on BH_EKYC: unapproved 409 with zero stub hits, audited, state unchanged; MATCH -> PENDING_REVIEW pinning
-     record / call / evidence, the requester's verify 403, another person's VERIFIED; two CPRs ending in the same three
-     digits under ONE fixed provider reference each pin their own record and call, the first unchanged (its record
-     SUPERSEDED, still pinned); adverse -> NO_MATCH; down -> 502, nothing moves; the IN-RBI counterparty 409;
+  6. online ID&V on BH_EKYC: pointed at the stub but unapproved 409 naming the approval gate with zero stub hits,
+     audited, state unchanged; MATCH -> PENDING_REVIEW pinning record / call / evidence, the requester's verify 403,
+     another person's VERIFIED; two CPRs ending in the same three digits under ONE fixed provider reference each pin
+     their own record and call, the first unchanged (its record SUPERSEDED, still pinned); adverse -> NO_MATCH; down ->
+     502, nothing moves; the IN-RBI counterparty 409;
   7. the facts door: X-Actor 400; an RM, an AI agent and another service 403; origination 200 with no name / ID / date
      of birth; an API_CLIENT asking for the person register is refused (400);
   8. eligibility under a scheme-scoped policy with person rules: an unknown person fact / applies 400; no guarantor
@@ -37,6 +38,7 @@ On exit the suite deactivates its policies and puts STUB_BH_EKYC back as it foun
 import base64
 import concurrent.futures
 import datetime
+import hashlib
 import json
 import os
 import random
@@ -358,17 +360,23 @@ def run(stub, state_):
     check("...and verifying it is then 409 INDIVIDUAL_IDV_STALE", st == 409 and "INDIVIDUAL_IDV_STALE" in msg(b), f"{st} {msg(b)[:200]}")
 
     print("\n-- 6. online ID&V (BH_EKYC through the hub) --")
+    st, rec = call("GET", "/config/api/masters/EXTERNAL_DATA_PROVIDER/STUB_BH_EKYC", actor=None)
+    state_["provider"] = (rec or {}).get("payload")
+    prov = dict(state_["provider"] or {}, baseUrl=f"{stub.base}/ekyc", host="127.0.0.1",
+                licenceReference=f"LIC-E2E-EKYC-{SUF}", coverage="Bahrain residents (test)")
+    # connected to the stub but NOT approved: only the approval gate stands between the call and the stub, so zero hits
+    # and the refusal's own sentence prove that gate (the shipped record is not connected, which the hub refuses too)
+    st, b = master("EXTERNAL_DATA_PROVIDER", "STUB_BH_EKYC", dict(prov, approved=False))
+    check("STUB_BH_EKYC is pointed at the contract stub maker-checker, still unapproved", st == 200, f"{st} {msg(b)[:200]}")
     st, b = online(ref_a, cp_bh)
     st_a = read(ref_a).get("idv")
     trail = K.audit("counterparty", "Individual", ref_a)
-    check("the provider unapproved: 409, zero stub hits, INDIVIDUAL_IDV_NOT_PERFORMED audited, state unchanged",
-          st == 409 and not stub.hits("ekyc") and any(e.get("eventType") == "INDIVIDUAL_IDV_NOT_PERFORMED" for e in trail)
-          and st_a.get("state") == "VERIFIED", f"{st} {msg(b)[:200]}")
-    st, rec = call("GET", "/config/api/masters/EXTERNAL_DATA_PROVIDER/STUB_BH_EKYC", actor=None)
-    state_["provider"] = (rec or {}).get("payload")
-    prov = dict(state_["provider"] or {}, baseUrl=f"{stub.base}/ekyc", host="127.0.0.1", approved=True,
-                licenceReference=f"LIC-E2E-EKYC-{SUF}", coverage="Bahrain residents (test)")
-    st, b = master("EXTERNAL_DATA_PROVIDER", "STUB_BH_EKYC", prov)
+    check("the provider connected but unapproved: 409 naming the approval gate, zero stub hits, INDIVIDUAL_IDV_NOT_PERFORMED"
+          " audited, state unchanged",
+          st == 409 and "EXTERNAL_DATA_PROVIDER_NOT_APPROVED" in msg(b) and "is not approved in the governed registry" in msg(b)
+          and not stub.hits("ekyc") and any(e.get("eventType") == "INDIVIDUAL_IDV_NOT_PERFORMED" for e in trail)
+          and st_a.get("state") == "VERIFIED", f"{st} {msg(b)[:300]} hits={len(stub.hits('ekyc'))}")
+    st, b = master("EXTERNAL_DATA_PROVIDER", "STUB_BH_EKYC", dict(prov, approved=True))
     check("STUB_BH_EKYC is approved maker-checker onto the contract stub", st == 200, f"{st} {msg(b)[:200]}")
     p3 = person("Mariam Haddad", cpr())
     ref_c = register(p3)["reference"]
@@ -581,9 +589,14 @@ def run(stub, state_):
                                (ref_a,)).fetchone()
         finally:
             conn.close()
+        # an unkeyed digest of the normalised identity (or of the bare ID) would be reversible by enumerating every CPR:
+        # the stored index must be neither, so only a keyed HMAC of 64 hex characters passes
+        unkeyed = {hashlib.sha256(v.encode()).hexdigest() for v in (
+            f"{p1['idType']}|{p1['issuingCountry']}|{p1['nationalId']}", p1["nationalId"])}
         check("at rest the national ID, name and date of birth are not the clear values; the index is a keyed HMAC",
               row and p1["nationalId"] not in str(row[0]) and p1["fullName"] not in str(row[1])
-              and p1["dateOfBirth"] not in str(row[2]) and row[3] and len(row[3]) == 64, str(row)[:200])
+              and p1["dateOfBirth"] not in str(row[2]) and row[3] and len(row[3]) == 64
+              and all(c in "0123456789abcdef" for c in row[3]) and row[3] not in unkeyed, str(row)[:200])
 
     print("\n-- 11. figures of record --")
     check("the BH-CBB counterparty master and UBO graph are byte-identical across every person act",
