@@ -354,8 +354,12 @@ the shown language is a non-default one, and the bidi rules only when it is righ
   a four-value shorthand whose right and left differ, a `to left` / `to right` gradient in a mask or background) needs
   an `/* rtl-ok: <why> */` marker or a baseline entry, and `npm run rtl:selftest` / `scripts/rtl-css-check.mjs` fails a
   new one.
-- 10A.3 **Glyphs.** A direction glyph — the crumb `›`, the GovFlow / GovSplit arrows, a `→` link's arrow (`<Fwd />`) —
-  carries the ONE class `dir-glyph`, mirrored under `[dir="rtl"]`. A figure, logo, chart or status icon never carries it.
+- 10A.3 **Glyphs.** A direction glyph — the crumb `›`, the GovFlow / GovSplit arrows, a `→` link's arrow — takes the
+  ONE class `dir-glyph`, mirrored under `[dir="rtl"]`, ONLY while the shown language is right to left, and only through
+  `dirGlyph(cls)` (a `className`) or `<Fwd />` (a `→` link's arrow) from `ui.tsx`. In the default language the shipped
+  markup is unchanged (the bare `→`, the plain class), so a screen never writes `dir-glyph` literally;
+  `npm run i18n:selftest` fails a source file outside `ui.tsx` that does. A figure, logo, chart or status icon never
+  takes it.
 - 10A.4 **Bidi, only under right to left.** `Field` gives a native text control `dir="auto"` and a number / date /
   email / tel control `dir="ltr"` (a control's own `dir` is kept); a `DataTable` text cell is `dir="auto"` and a
   right-aligned cell `dir="ltr"` that still aligns to the page's end, like its header; a FIGURE sits in

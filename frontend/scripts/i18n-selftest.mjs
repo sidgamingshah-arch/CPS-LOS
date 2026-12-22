@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Theme O selftest (pure, no browser, no stack): the UI-language rules in src/i18n-rules.ts, the right-to-left print /
- * PDF page of src/table-export.ts (figures isolated left to right, text cells dir=auto), and the coverage of the
+ * PDF page of src/table-export.ts (figures isolated left to right, text cells dir=auto), that no source file but
+ * src/ui.tsx writes the direction-glyph class (UI-CONTRACT §10A.3), and the coverage of the
  * shipped Arabic catalogue (config-service/src/main/resources/i18n/ui-translation-ar.json) over the PINNED labels
  * (scripts/i18n-pinned-labels.json). A pinned label with no Arabic FAILS; a navigation label in the registry that is
  * not pinned (added after week 3) is REPORTED, not failed.
@@ -86,6 +87,22 @@ eq("print rtl: the figure is the same string as in the default page",
 eq("print default: no rtl markup", [ltrPage.includes("<bdi"), ltrPage.includes('dir="auto"'), ltrPage.includes('dir="rtl"')], [false, false, false]);
 const mixed = printHtmlSections("Book", [PT, { ...PT, title: "Arabic", rtl: { lang: "ar" } }], "2026-12-22T00:00:00Z", "n0");
 eq("print rtl: on an rtl page every section's figures are isolated", (mixed.match(/<bdi dir="ltr">-1234\.5<\/bdi>/g) || []).length, 2);
+
+// ── the direction-glyph class reaches the DOM only through ui.tsx's dirGlyph() / <Fwd />, which add it under rtl only
+// (UI-CONTRACT §10A.3): a screen writing it literally would change the default language's markup ──
+const srcRoot = path.join(here, "../src");
+const literal = [];
+const walk = (dir) => {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p);
+    else if (/\.(ts|tsx)$/.test(e.name) && path.relative(srcRoot, p) !== "ui.tsx"
+      && fs.readFileSync(p, "utf8").includes("dir-glyph")) literal.push(path.relative(srcRoot, p));
+  }
+};
+walk(srcRoot);
+eq("no source file outside ui.tsx writes the dir-glyph class literally (dirGlyph() / <Fwd /> add it, under rtl only)",
+  literal, []);
 
 // ── coverage ──
 const shipped = JSON.parse(fs.readFileSync(path.join(here, "../../config-service/src/main/resources/i18n/ui-translation-ar.json"), "utf8"));
