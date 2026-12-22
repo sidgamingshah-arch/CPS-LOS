@@ -40,6 +40,7 @@ function Scene() {
       <Field label="Requested amount"><input id="f-num" type="number" defaultValue="5" /></Field>
       <Field label="Sector"><input id="f-own" type="text" dir="ltr" defaultValue="" /></Field>
       <div id="stat"><Stat label="Exposures" value="INR 1,25,00,000" /></div>
+      <div id="stat-text"><Stat label="Status" value="لم يُذكر" /></div>
       <div id="kv"><KeyValue items={[["Reference", "APP-000101"]]} /></div>
       <div id="vv"><ValueView value={1234567} /></div>
       <div id="flow"><GovFlow ai="AI EXTRACTS" human="HUMAN CONFIRMS" modelDrafted /></div>

@@ -65,6 +65,8 @@ public class LifecycleNoticeService {
     public static final String NOTICE_NO_INTERNAL = "LIFECYCLE_NOTICE_NO_INTERNAL";
     /** Theme O: the applicant leg was sent in the default language although the preference names another. */
     public static final String NOTICE_LANGUAGE_FALLBACK = "LIFECYCLE_NOTICE_LANGUAGE_FALLBACK";
+    /** {{customerReasonText}} as the renderer reads it: whitespace inside the braces allowed. */
+    private static final java.util.regex.Pattern REASON_PLACEHOLDER = java.util.regex.Pattern.compile("\\{\\{\\s*customerReasonText\\s*\\}\\}");
     public static final String SENDER = "system.notifications";
     /** Placeholder rendered when the act carries reason codes but no customer-facing text is governed for them. */
     public static final String REASON_TEXT_NOT_STATED = "[reason text not stated]";
@@ -454,7 +456,7 @@ public class LifecycleNoticeService {
             } else {
                 reasonText = String.join("ARABIC".equalsIgnoreCase(lang.script()) ? "\u061B " : "; ", texts);
             }
-        } else if (tpl != null && (tpl.subject() + tpl.body()).contains("{{customerReasonText}}")) {
+        } else if (tpl != null && REASON_PLACEHOLDER.matcher(tpl.subject() + tpl.body()).find()) {
             missing.add(templateKey + " quotes a reason but the notice names no reason code");
         }
         if (!missing.isEmpty()) return LegLanguage.fallback(String.join("; ", missing));

@@ -51,7 +51,9 @@ public class LanguageSeeder implements CommandLineRunner {
 
     @Override
     public void run(String... args) {
-        rollout = !masters.listActive(LanguageMasterValidator.LANGUAGE).isEmpty();
+        // A store that already held any master record is a release roll-out onto a live installation: audit each
+        // delivery (MASTER_SEEDED), as the other seeders do. LANGUAGE itself is new, so it cannot be the signal.
+        rollout = masters.hasAny();
         seed(LanguageMasterValidator.LANGUAGE, "en", map("label", "English", "nativeLabel", "English",
                 "direction", "ltr", "script", "LATIN", "default", true, "active", true));
         seed(LanguageMasterValidator.LANGUAGE, "ar", map("label", "Arabic", "nativeLabel", "العربية",

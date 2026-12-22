@@ -63,6 +63,14 @@ export function ltrFigure(node: React.ReactNode): React.ReactNode {
   return <bdi dir="ltr">{node}</bdi>;
 }
 
+/** `ltrFigure` only for a FIGURE: a number, or a string with a digit and no right-to-left letter (an amount, a date, a
+ *  reference). Text and elements (a status chip, "Not stated", an Arabic sentence) keep the page's direction. */
+function ltrIfFigure(node: React.ReactNode): React.ReactNode {
+  if (typeof node === "number") return ltrFigure(node);
+  if (typeof node === "string" && /\d/.test(node) && !/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(node)) return ltrFigure(node);
+  return node;
+}
+
 /** Theme O: a DataTable cell's `dir` under rtl — a figure column (align right = the end side) ltr, text auto. */
 function cellDir(align: string | undefined): { dir?: "ltr" | "auto" } {
   if (!isRtl()) return {};
@@ -97,7 +105,7 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
       >
         {/* ui-contract: allow undefined-class — the Stat tile's own label */}
         <div className="label">{term(label)}</div>
-        <div className="value">{ltrFigure(value)}</div>
+        <div className="value">{ltrIfFigure(value)}</div>
         {delta && <div className="delta">{delta}</div>}
       </div>
     );
@@ -115,7 +123,7 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
     >
       {/* ui-contract: allow undefined-class — the Stat tile's own label */}
       <div className="label">{term(label)}</div>
-      <div className="value">{ltrFigure(value)}</div>
+      <div className="value">{ltrIfFigure(value)}</div>
       {delta && <div className="delta" style={{ color: tone }}>{delta}</div>}
     </div>
   );
@@ -3142,7 +3150,7 @@ export function KeyValue({ items, keyPrefix = "kv" }: { items: Array<[React.Reac
       {items.map(([k, v], i) => (
         <React.Fragment key={`${keyPrefix}-${i}`}>
           <div className="k">{termNode(k)}</div>
-          <div className="v">{ltrFigure(v)}</div>
+          <div className="v">{ltrIfFigure(v)}</div>
         </React.Fragment>
       ))}
     </div>

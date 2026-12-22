@@ -114,6 +114,8 @@ export function illustrativeTranslation(): boolean {
 }
 
 let lastLoad = 0;
+/** Bumped by every person-level act (sign-in read, choice): a slower answer for an earlier person is dropped. */
+let userSeq = 0;
 
 /** (Re)load LANGUAGE and UI_TRANSLATION; a failure keeps what is shown. */
 export async function loadI18n(force = false): Promise<void> {
@@ -138,10 +140,12 @@ export async function loadI18n(force = false): Promise<void> {
 /** At sign-in: the person's own preference (config-service); a failed read keeps this browser's copy. */
 export async function applyUserLanguage(actor: string): Promise<void> {
   if (!actor) return;
+  const seq = ++userSeq;
   const local = chosenFor(actor);
   if (local) show(local);
   try {
     const me = await preferences.me(actor);
+    if (seq !== userSeq) return;   // another person signed in (or a choice was made) meanwhile: theirs stands
     const code = me?.language && me.language !== "NOT_STATED" ? String(me.language) : null;
     if (code) {
       if (me?.source === "USER") remember(actor, code);
@@ -154,8 +158,9 @@ export async function applyUserLanguage(actor: string): Promise<void> {
 
 /** The person chooses a language: saved as their own preference, then shown. */
 export async function chooseLanguage(code: string, actor: string): Promise<void> {
+  const seq = ++userSeq;
   const saved = await preferences.setLanguage(code, actor);
   const c = String(saved?.language ?? code);
   remember(actor, c);
-  show(c);
+  if (seq === userSeq) show(c);
 }

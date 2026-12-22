@@ -86,6 +86,11 @@ async function stackFree() {
     R.check("a Stat label is translated", await p.evaluate(() => document.querySelector("#stat")?.textContent?.includes("التعرضات")));
     const cells = await p.evaluate(() => [...document.querySelectorAll(".dt-table tbody tr:first-child td")].map((td) => td.getAttribute("dir")));
     R.check("DataTable: text cells dir=auto, the right-aligned amount dir=ltr", cells[0] === "auto" && cells[1] === "auto" && cells[2] === "ltr", JSON.stringify(cells));
+    R.check("a figure column's header and its values sit on the same (page end) edge", await p.evaluate(() => {
+      const th = [...document.querySelectorAll(".dt-table th")][2], td = document.querySelector(".dt-table tbody tr td:nth-child(3)");
+      return getComputedStyle(td).textAlign === "left" && ["left", "end"].includes(getComputedStyle(th).textAlign) && getComputedStyle(th).direction === "rtl";
+    }));
+    R.check("a Stat holding text (not a figure) is not forced left to right", await p.evaluate(() => !document.querySelector("#stat-text bdi")));
     R.check("DataTable headers in Arabic", await p.evaluate(() => {
       const t = [...document.querySelectorAll(".dt-table th")].map((th) => th.textContent ?? "").join("|");
       return t.includes("المرجع") && t.includes("الطرف المقابل") && t.includes("المبلغ المطلوب");

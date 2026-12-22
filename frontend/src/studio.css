@@ -462,3 +462,7 @@
 /* Theme N: a stored branding logo in the brand mark and on the sign-in page (shown only when BRANDING is active). */
 [data-skin="studio"] .rail-logo img.logo { object-fit: contain; background: var(--canvas); padding: 2px; }
 [data-skin="studio"] .portal-brand img.brand-logo-img { height: 32px; width: auto; vertical-align: middle; margin-inline-end: 10px; }
+
+/* Theme O: a figure cell is isolated dir="ltr" (so its digits and sign read in order); it still aligns to the PAGE's end,
+ * like its header (th.num, end under rtl) and the print page's td.num. */
+html[data-skin="studio"][dir="rtl"] td.num[dir="ltr"] { text-align: left; /* rtl-ok: the page's end under rtl, on a cell isolated ltr */ }
