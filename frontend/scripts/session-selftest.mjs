@@ -14,7 +14,12 @@
  *   4. another tab's token, identity and working set, and every localStorage value (preferences, the per-actor maps),
  *      are untouched by that logout;
  *   5. recent deals are per actor in localStorage (survive the logout, never read by another actor);
- *   6. the sources hold no token in localStorage and no cross-tab `storage` listener.
+ *   6. the sources hold no token in localStorage and no cross-tab `storage` listener;
+ *   7. step-up (Theme R): POST /config/api/auth/step-up with this tab's bearer and the password in the body only; on 200
+ *      the answered token REPLACES this tab's (memory + sessionStorage, never localStorage, identity unchanged) — but
+ *      not when the answer names another person or the tab signed in again meanwhile; a refusal is the server's
+ *      sentence and leaves the token; the password is never stored; the refusal is recognised and worded for people;
+ *      api.ts retries a refused request once through the step-up handler, and the shell mounts the dialog.
  *
  *   node scripts/session-selftest.mjs        (npm run session:selftest)
  */
@@ -25,7 +30,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(HERE, "..", "src");
-const MIN_CASES = 30;
+const MIN_CASES = 50;
 process.removeAllListeners("warning");
 
 let pass = 0, fail = 0;
@@ -58,13 +63,27 @@ async function openTab(name) {
 /** Run fn as `tab` (its sessionStorage is the one the browser exposes while it runs). */
 async function as(tab, fn) { const prev = currentSession; currentSession = tab.ss; try { return await fn(tab.mod); } finally { currentSession = prev; } }
 
-/* ---- the gateway stub: POST /auth/logout answers what the case asks for, and records what it was sent ---- */
+/* ---- the gateway stub: POST /auth/logout and POST /config/api/auth/step-up answer what the case asks for, and record
+        what they were sent ---- */
 let answer = 204;
+let stepAnswer = { status: 200, body: { token: "token-stepped-up", actor: "rm.user" } };
+let beforeStepAnswer = null;   // a hook run while the step-up request is in flight (a sign-in in between)
 const seen = [];
 const server = http.createServer((req, res) => {
-  seen.push({ method: req.method, url: req.url, auth: req.headers.authorization ?? null, cookie: req.headers.cookie ?? null });
-  if (req.method === "POST" && req.url === "/auth/logout") { res.writeHead(answer); res.end(); return; }
-  res.writeHead(404); res.end();
+  let body = "";
+  req.on("data", (c) => { body += c; });
+  req.on("end", async () => {
+    seen.push({ method: req.method, url: req.url, auth: req.headers.authorization ?? null, cookie: req.headers.cookie ?? null,
+      body, contentType: req.headers["content-type"] ?? null });
+    if (req.method === "POST" && req.url === "/auth/logout") { res.writeHead(answer); res.end(); return; }
+    if (req.method === "POST" && req.url === "/config/api/auth/step-up") {
+      if (beforeStepAnswer) await beforeStepAnswer();
+      res.writeHead(stepAnswer.status, { "content-type": "application/json" });
+      res.end(JSON.stringify(stepAnswer.body));
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const GW = `http://127.0.0.1:${server.address().port}`;
@@ -171,6 +190,92 @@ try {
   await as(B, (S) => S.clearSession());
   t("B's own clear leaves A's (empty) session and localStorage alone", local.snapshot() === localBefore && B.ss.keys().length === 0);
 
+  /* ================================================================== 7. step-up: the token swap */
+  console.log("== step-up: the token swap ==");
+  const C = await openTab("c");
+  const PW = "Pass-Word-of-c-7Q";
+  const SERVER_REFUSAL = "STEP_UP_REQUIRED: login-unlock is a sensitive act that needs a re-authentication within the last 300 seconds "
+    + "(MASTER LOGIN_POLICY/DEFAULT v2). Re-enter your password (POST /config/api/auth/step-up) or re-authenticate at the identity "
+    + "provider, then retry.";
+  await as(C, (S) => { S.setSessionToken("token-of-tab-c"); S.setSessionIdentity("rm.user", ["RM", "ACCESS_ADMIN"]); S.sessionSet(S.REF_KEY, "HLX-C"); });
+  t("swapSessionToken refuses when the tab holds another token (a sign-in in between wins)",
+    await as(C, (S) => S.swapSessionToken("token-someone-else", "token-x")) === false && await as(C, (S) => S.sessionToken()) === "token-of-tab-c");
+  t("swapSessionToken refuses an empty replacement", await as(C, (S) => S.swapSessionToken("token-of-tab-c", "")) === false
+    && await as(C, (S) => S.sessionToken()) === "token-of-tab-c");
+  const localBeforeStep = local.snapshot();
+  t("swapSessionToken replaces the token it was given: memory + this tab's sessionStorage, not localStorage",
+    await as(C, (S) => S.swapSessionToken("token-of-tab-c", "token-c-swapped")) === true
+    && C.ss.getItem("helix.token") === "token-c-swapped" && await as(C, (S) => S.sessionToken()) === "token-c-swapped"
+    && local.snapshot() === localBeforeStep && !local.snapshot().includes("token-c-swapped"));
+  t("...and leaves the identity and position as they were (the same person)",
+    (await as(C, (S) => S.sessionIdentity())).actor === "rm.user" && C.ss.getItem("helix.ref") === "HLX-C");
+  await as(C, (S) => S.setSessionToken("token-of-tab-c"));
+
+  console.log("== step-up: the re-authentication request ==");
+  const S0 = C.mod;
+  t("a STEP_UP_REQUIRED refusal is recognised; other refusals are not",
+    S0.isStepUpRequired(SERVER_REFUSAL) && S0.isStepUpRequired("  STEP_UP_REQUIRED: x") && !S0.isStepUpRequired("Segregation of duties: STEP_UP_REQUIRED")
+    && !S0.isStepUpRequired(undefined) && !S0.isStepUpRequired("Forbidden"));
+  const reason = S0.stepUpReason(SERVER_REFUSAL);
+  t("the reason a person reads is the server's sentence without its code or the endpoint hint",
+    reason === "login-unlock is a sensitive act that needs a re-authentication within the last 300 seconds (MASTER LOGIN_POLICY/DEFAULT v2)."
+    && !/STEP_UP_REQUIRED|POST|\/config\/api/.test(reason), reason);
+  t("a bare code still reads as a sentence", S0.stepUpReason("STEP_UP_REQUIRED") === "This act needs you to confirm your sign-in again.");
+
+  stepAnswer = { status: 200, body: { token: "token-c-stepped-up", actor: "rm.user", displayName: "RM User", expiresInSeconds: 600, roles: ["RM"] } };
+  seen.length = 0;
+  const bTokBefore = await as(B, (S) => S.sessionToken());
+  const ok1 = await as(C, (S) => S.stepUp(GW, PW));
+  t("step-up POSTs /config/api/auth/step-up with this tab's bearer, JSON, no cookie",
+    seen.length === 1 && seen[0].method === "POST" && seen[0].url === "/config/api/auth/step-up" && seen[0].auth === "Bearer token-of-tab-c"
+    && seen[0].cookie === null && /application\/json/.test(seen[0].contentType ?? ""), JSON.stringify(seen));
+  t("...with the password in the request body only", JSON.parse(seen[0]?.body || "{}").password === PW && !String(seen[0]?.url).includes(PW));
+  t("200: the outcome is ok", ok1.ok === true && ok1.status === 200, JSON.stringify(ok1));
+  t("200: the re-authenticated token replaced this tab's (memory and sessionStorage)",
+    await as(C, (S) => S.sessionToken()) === "token-c-stepped-up" && C.ss.getItem("helix.token") === "token-c-stepped-up");
+  t("200: localStorage holds neither token nor the password", !local.snapshot().includes("token-c-stepped-up") && !local.snapshot().includes(PW)
+    && local.getItem("helix.token") === null, local.snapshot());
+  t("200: the password is nowhere in this tab's sessionStorage", !C.ss.snapshot().includes(PW), C.ss.snapshot());
+  t("200: the identity is unchanged (the same person, the same roles)",
+    JSON.stringify(await as(C, (S) => S.sessionIdentity())) === JSON.stringify({ actor: "rm.user", roles: ["RM", "ACCESS_ADMIN"] }));
+  t("200: another tab's session is untouched", await as(B, (S) => S.sessionToken()) === bTokBefore);
+
+  stepAnswer = { status: 401, body: { status: 401, error: "Unauthorized", message: "Sign-in refused: check the username and password." } };
+  seen.length = 0;
+  const bad = await as(C, (S) => S.stepUp(GW, "wrong-" + PW));
+  t("401 (a wrong password): not ok, the server's own sentence, the token unchanged",
+    bad.ok === false && bad.status === 401 && bad.message === "Sign-in refused: check the username and password."
+    && await as(C, (S) => S.sessionToken()) === "token-c-stepped-up", JSON.stringify(bad));
+  const custom = await as(C, (S) => S.stepUp(GW, "wrong-" + PW, fetch, (st) => `reader says ${st}`));
+  t("a refusal is worded by the caller's reader when one is given (api.ts passes errorMessageFrom)",
+    custom.ok === false && custom.message === "reader says 401", JSON.stringify(custom));
+
+  stepAnswer = { status: 200, body: { token: "token-of-someone-else", actor: "credit.officer" } };
+  const other = await as(C, (S) => S.stepUp(GW, PW));
+  t("200 naming another person: refused, this tab's token left as it was",
+    other.ok === false && await as(C, (S) => S.sessionToken()) === "token-c-stepped-up", JSON.stringify(other));
+
+  stepAnswer = { status: 200, body: { actor: "rm.user" } };
+  const noTok = await as(C, (S) => S.stepUp(GW, PW));
+  t("200 with no token: not ok, the token unchanged", noTok.ok === false && await as(C, (S) => S.sessionToken()) === "token-c-stepped-up", JSON.stringify(noTok));
+
+  stepAnswer = { status: 200, body: { token: "token-c-late", actor: "rm.user" } };
+  beforeStepAnswer = async () => { await as(C, (S) => S.setSessionToken("token-c-signed-in-again")); };
+  const raced = await as(C, (S) => S.stepUp(GW, PW));
+  beforeStepAnswer = null;
+  t("a sign-in in between wins: the late step-up answer is not swapped in",
+    raced.ok === false && await as(C, (S) => S.sessionToken()) === "token-c-signed-in-again", JSON.stringify(raced));
+
+  await as(C, (S) => S.clearSession());
+  seen.length = 0;
+  const none = await as(C, (S) => S.stepUp(GW, PW));
+  t("no session: nothing is sent, not ok", none.ok === false && seen.length === 0, JSON.stringify({ none, seen }));
+  await as(C, (S) => S.setSessionToken("token-c-unreachable"));
+  const unreach = await as(C, (S) => S.stepUp(deadGw, PW));
+  t("an unreachable gateway: not ok (status 0), the token unchanged",
+    unreach.ok === false && unreach.status === 0 && await as(C, (S) => S.sessionToken()) === "token-c-unreachable", JSON.stringify(unreach));
+  await as(C, (S) => S.clearSession());
+
   /* ================================================================== 6. the sources */
   console.log("== the sources ==");
   const read = (f) => fs.readFileSync(path.join(SRC, f), "utf8");
@@ -197,6 +302,24 @@ try {
     ["helix.token", "helix.actor", "helix.roles", "helix.view", "helix.ref", "helix.cp", "helix.wb.lastTab"].every((k) => S.SESSION_KEYS.includes(k))
     && !S.SESSION_KEYS.some((k) => /recent/i.test(k)));
   t("session.ts has no import statement (dependency-free)", !/^\s*import\s/m.test(read("session.ts")));
+  t("api.ts: the step-up POST is exempt from the sign-in-again interceptor (a wrong password is a 401 too)",
+    /AUTH_EXEMPT_PATHS = \[[\s\S]*?STEP_UP_PATH,?[\s\S]*?\];/.test(api));
+  t("api.ts: call() and postForm() send a step-up-refused request again ONCE, with the re-authenticated token",
+    /async function call<T>[\s\S]*?if \(!\(await steppedUp\(path, e, sent\)\)\) throw e;\s*\/\/[^\n]*\n\s*return callOnce<T>\(path, method, body, actor, currentToken\(\)\);/.test(api)
+    && /async function postForm<T>[\s\S]*?if \(!\(await steppedUp\(path, e, sent\)\)\) throw e;\s*return postFormOnce<T>\(path, form, actor, currentToken\(\)\);/.test(api));
+  t("api.ts: auth.stepUp goes through session.stepUp with the gateway and the human error reader",
+    /stepUp: \(password: string\)[^\n]*\n\s*sessionStepUp\(GATEWAY, password, fetch, \(status, statusText, text\) => errorMessageFrom\(status, statusText, text\)\)/.test(api));
+  const anon = api.slice(api.indexOf("async function callAnon<T>"), api.indexOf("// ---- authentication ----"));
+  t("api.ts: the anonymous portal calls take no part in step-up (callAnon / postFormAnon never call steppedUp)",
+    anon.includes("async function postFormAnon<T>") && !/steppedUp/.test(anon), anon.slice(0, 120));
+  const dlg = read("StepUpDialog.tsx");
+  const dlgCode = dlg.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  t("StepUpDialog.tsx keeps nothing in browser storage and logs nothing (code, comments aside)",
+    !/localStorage|sessionStorage|console\./.test(dlgCode));
+  t("StepUpDialog.tsx empties the password field the moment it is sent", /const pw = password;\s*setPassword\(""\);/.test(dlg));
+  t("StepUpDialog.tsx is a Modal (DialogShell, Radix) with a password field only under the built-in sign-in",
+    /<Modal\b/.test(dlg) && /kind === "builtin" && \(\s*<form/.test(dlg) && /type="password"/.test(dlg) && /kind === "idp"/.test(dlg));
+  t("App.tsx mounts the step-up host once, in the internal shell", (app.match(/<StepUpHost \/>/g) ?? []).length === 1);
 } finally {
   server.close();
 }

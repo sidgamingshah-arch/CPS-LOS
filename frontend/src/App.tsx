@@ -30,6 +30,7 @@ import WorkbenchTabs from "./workbench-tabs";
 import WorkbenchPanes from "./workbench-split";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
+import { StepUpHost } from "./StepUpDialog";
 import Login from "./pages/Login";
 import RoleDashboard from "./pages/RoleDashboard";
 import Portal from "./pages/Portal";
@@ -1370,6 +1371,8 @@ function InternalApp() {
           not only from the sidebar. Hidden on the Credit Intel screen itself. */}
       {view !== "copilot" && canOpen("copilot", { aiEnabled, workspace }) && <CopilotDock reference={ref} launcherSlot={intelSlot} />}
       <ConfirmHost />
+      {/* Theme R: an act refused STEP_UP_REQUIRED asks for the sign-in again here, then is sent again once. */}
+      <StepUpHost />
       {refused && (
         <Modal title="Your session has ended" dismissable={false} onClose={() => { /* not dismissable: sign in again or sign out */ }}
           sub="The gateway no longer accepts this tab's sign-in. Sign in again to carry on: this page and anything you have typed stay as they are."

@@ -11,7 +11,7 @@
  * Reached INSIDE the internal shell (no token), the page explains that RFIs are answered by the
  * counterparty through their own link, and points to the internal query threads on My Workspace.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { portal, type PortalCaptcha, type PortalContext, fmt } from "../api";
 import {
   Button, Card, EmptyState, MultiFileInput, NavLink, PageHeader, StatusChip, type Tone, useAction,
@@ -48,17 +48,55 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
   const [loading, setLoading] = useState(false);
   const [reply, setReply] = useState("");
   const [files, setFiles] = useState<File[]>([]);
-  // Theme R: the check question, only when the bank turned a CAPTCHA provider on (none as shipped).
+  // Theme R: the check question, only when the bank turned a CAPTCHA provider on (none as shipped). Until the read
+  // answers, whether one is required is UNKNOWN — never "not required": a failed read keeps its reason
+  // (captchaError), offers a retry, and the writes stay disabled until a read answers.
   const [captcha, setCaptcha] = useState<PortalCaptcha | null>(null);
+  const [captchaError, setCaptchaError] = useState<string | null>(null);
+  const [captchaLoading, setCaptchaLoading] = useState(false);
   const [captchaAnswer, setCaptchaAnswer] = useState("");
+  // Only the latest read settles the state: an older one answering late never overwrites a newer question.
+  const captchaSeq = useRef(0);
+  // A failed read's reason stays on screen while the next read runs: the card (and its Retry, shown busy) stays where
+  // it is, and is cleared only by a read that answers. Retry is disabled while it runs, so focus drops at the click;
+  // when the retry settles focus is handed back — to Retry if it failed again, to the answer field if it read a
+  // question, to the reply if no check is required — but only if it is still dropped: a person who moved on (typing
+  // their reply while the read ran) keeps their place.
+  const retryRow = useRef<HTMLDivElement>(null);
+  const answerField = useRef<HTMLInputElement>(null);
+  const replyField = useRef<HTMLTextAreaElement>(null);
+  const retryClicked = useRef(false);
   const refreshCaptcha = useCallback(async (t: string) => {
+    const seq = ++captchaSeq.current;
     setCaptchaAnswer("");
-    try { setCaptcha(await portal.captcha(t)); } catch { setCaptcha(null); }
+    setCaptchaLoading(true);
+    setCaptcha(null);
+    try {
+      const c = await portal.captcha(t);
+      if (seq === captchaSeq.current) { setCaptcha(c); setCaptchaError(null); }
+    } catch (e: any) {
+      if (seq === captchaSeq.current) setCaptchaError(String(e?.message || "The check question could not be loaded."));
+    } finally {
+      if (seq === captchaSeq.current) setCaptchaLoading(false);
+    }
   }, []);
+  useEffect(() => {
+    if (captchaLoading || !retryClicked.current) return;
+    retryClicked.current = false;
+    const active = document.activeElement;
+    if (active && active !== document.body && !retryRow.current?.contains(active)) return;   // the person moved on
+    if (captchaError) retryRow.current?.querySelector("button")?.focus({ preventScroll: true });
+    else if (captcha?.required) answerField.current?.focus({ preventScroll: true });
+    else replyField.current?.focus({ preventScroll: true });
+  }, [captchaLoading, captchaError, captcha]);
   /** One answer per write: the built-in challenge is single-use, so a fresh one is fetched after each send. */
   const captchaToken = () => (captcha?.required && captcha.challengeId)
     ? `${captcha.challengeId}:${captchaAnswer.trim()}` : undefined;
-  const needsAnswer = !!captcha?.required && !captchaAnswer.trim();
+  /** Whether a check is required is not known yet (reading, or the read failed): no write goes out. */
+  const captchaUnknown = !captcha;
+  const needsAnswer = captchaUnknown || (!!captcha?.required && !captchaAnswer.trim());
+  /** A write refused for its check answer (400 CAPTCHA_*): the answer is spent or wrong, whatever the page believed. */
+  const captchaRefused = (e: any) => /^\s*CAPTCHA_/.test(String(e?.message ?? ""));
 
   const load = useCallback(async (t: string) => {
     const tok = t.trim();
@@ -84,13 +122,16 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
 
   const sendReply = () => run(async () => {
     if (!token) return null;
+    const required = !!captcha?.required;
     try {
       const c = await portal.respond(token, reply.trim(), undefined, captchaToken());
       setCtx(c);
       setReply("");
+      if (required) await refreshCaptcha(token);   // the answer is spent: the next question for the next write
       return c;
-    } finally {
-      if (captcha?.required) await refreshCaptcha(token);
+    } catch (e) {
+      if (required || captchaRefused(e)) await refreshCaptcha(token);
+      throw e;
     }
   }, { success: "Response submitted" });
 
@@ -109,9 +150,15 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
         throw e;
       }
     } else {
-      for (const f of files) {
-        const r = await portal.upload(token, f);
-        names.push(r.fileName ?? f.name);
+      try {
+        for (const f of files) {
+          const r = await portal.upload(token, f);
+          names.push(r.fileName ?? f.name);
+        }
+      } catch (e) {
+        // The page believed no check was required, but the server asked for one (CAPTCHA_*): read the question now.
+        if (captchaRefused(e)) await refreshCaptcha(token);
+        throw e;
       }
       setFiles([]);
     }
@@ -119,7 +166,12 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
     return names;
   }, { success: (names) => `Uploaded ${(names ?? []).join(", ")}` });
 
-  const reset = () => { setToken(null); setCtx(null); setError(null); setReply(""); setFiles([]); };
+  const reset = () => {
+    captchaSeq.current++;   // a read still running for the old link never settles the next one's state
+    retryClicked.current = false;
+    setToken(null); setCtx(null); setError(null); setReply(""); setFiles([]);
+    setCaptcha(null); setCaptchaError(null); setCaptchaLoading(false); setCaptchaAnswer("");
+  };
 
   return (
     <div className="portal-shell">
@@ -191,6 +243,7 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
           <section className="portal-card">
             <h4 className="portal-section-title">Your response</h4>
             <textarea
+              ref={replyField}
               className="portal-reply"
               rows={4}
               value={reply}
@@ -199,7 +252,8 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
               aria-label="Your response"
             />
             <div className="row mt-8">
-              <Button onClick={sendReply} busy={busy} disabled={!reply.trim() || needsAnswer}>Submit response</Button>
+              <Button onClick={sendReply} busy={busy} disabled={!reply.trim() || needsAnswer}
+                title={captchaUnknown ? "Waiting for the check question" : undefined}>Submit response</Button>
             </div>
           </section>
 
@@ -209,18 +263,37 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
             <MultiFileInput files={files} onChange={setFiles} ariaLabel="Choose documents to upload"
               buttonLabel="Choose documents" disabled={busy} />
             <div className="row mt-8">
-              <Button onClick={doUpload} busy={busy} disabled={files.length === 0 || needsAnswer}>Upload</Button>
+              <Button onClick={doUpload} busy={busy} disabled={files.length === 0 || needsAnswer}
+                title={captchaUnknown ? "Waiting for the check question" : undefined}>Upload</Button>
             </div>
             {captcha?.required && files.length > 1 && (
               <p className="portal-lede">Each file is sent with its own check answer: the first file goes now, then answer the next question for the rest.</p>
             )}
           </section>
 
+          {/* The read failed: whether a check is required is unknown, so nothing is sent until a retry answers. The
+              card stays while a retry runs (Retry shows busy) and goes only when a read answers. (A first read in
+              flight waits quietly: under the shipped provider there is no question at all.) */}
+          {!captcha && captchaError && (
+            <section className="portal-card" data-portal-captcha="error" aria-busy={captchaLoading || undefined}>
+              <h4 className="portal-section-title">Check question</h4>
+              <div className="alert err portal-error" role="alert">
+                Could not load the check question, so nothing can be sent yet. {captchaError}
+              </div>
+              <div className="row mt-8" ref={retryRow}>
+                <Button kind="ghost" busy={captchaLoading}
+                  onClick={() => { if (token) { retryClicked.current = true; void refreshCaptcha(token); } }}>
+                  Retry
+                </Button>
+              </div>
+            </section>
+          )}
+
           {captcha?.required && (
             <section className="portal-card" data-portal-captcha>
               <h4 className="portal-section-title">Check question</h4>
               <p className="portal-lede">Answer this before you send a response or a document. {captcha.question}</p>
-              <input className="portal-token-input" value={captchaAnswer} inputMode="numeric"
+              <input ref={answerField} className="portal-token-input" value={captchaAnswer} inputMode="numeric"
                 onChange={(e) => setCaptchaAnswer(e.target.value)} aria-label="Answer to the check question" />
             </section>
           )}
