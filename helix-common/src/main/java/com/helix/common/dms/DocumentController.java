@@ -39,19 +39,19 @@ import java.util.List;
  *
  * <p>A subject type a service guards ({@link DocumentReadGuard}; Theme P: {@code Individual} identity documents in
  * counterparty-service) is served — bytes, watermarked or protected copy, metadata, verification — only to a reader
- * the guard admits, and left out of a listing for anyone else.</p>
+ * the guard admits; a listing naming that subject type is refused to anyone else, and any other listing leaves those
+ * documents out ({@link DocumentReadGuards}, which the integrity reads beside these apply too).</p>
  */
 @RestController
 @RequestMapping("/api/documents")
 public class DocumentController {
 
     private final DocumentStoreService documents;
-    private final org.springframework.beans.factory.ObjectProvider<DocumentReadGuard> guards;
+    private final DocumentReadGuards guards;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ProtectedExportService protectedExports;
 
-    public DocumentController(DocumentStoreService documents,
-                              org.springframework.beans.factory.ObjectProvider<DocumentReadGuard> guards) {
+    public DocumentController(DocumentStoreService documents, DocumentReadGuards guards) {
         this.documents = documents;
         this.guards = guards;
     }
@@ -165,15 +165,9 @@ public class DocumentController {
     public List<StoredDocument> list(@RequestParam(required = false) String subjectRef,
                                      @RequestParam(required = false) String subjectType,
                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
-        if (subjectType != null && !subjectType.isBlank()) {
-            for (DocumentReadGuard g : guardsFor(subjectType)) g.requireReader(subjectType, actor, "listing stored documents");
-        }
-        List<StoredDocument> all = documents.list(subjectType, subjectRef);
-        if (guards.orderedStream().findAny().isEmpty()) return all;
+        guards.requireSubjectType(subjectType, actor, "listing stored documents");
         // a listing leaves out the guarded documents this reader may not read (never a 403 for the whole list)
-        java.util.Map<String, Boolean> readable = new java.util.HashMap<>();
-        return all.stream().filter(d -> readable.computeIfAbsent(String.valueOf(d.getSubjectType()),
-                t -> guardsFor(t).stream().allMatch(g -> g.mayRead(t, actor)))).toList();
+        return guards.readable(documents.list(subjectType, subjectRef), StoredDocument::getSubjectType, actor);
     }
 
     /**
@@ -211,19 +205,7 @@ public class DocumentController {
      * exist passes here: the read that follows answers for it exactly as it did before (404, or its own earlier gate).
      */
     private void guard(Long id, String actor, String act) {
-        if (guards.orderedStream().findAny().isEmpty()) return;
-        StoredDocument doc;
-        try {
-            doc = documents.metadata(id);
-        } catch (ApiException e) {
-            return;
-        }
-        for (DocumentReadGuard g : guardsFor(doc.getSubjectType())) g.requireReader(doc.getSubjectType(), actor, act);
-    }
-
-    private List<DocumentReadGuard> guardsFor(String subjectType) {
-        if (subjectType == null) return List.of();
-        return guards.orderedStream().filter(g -> g.guards(subjectType)).toList();
+        guards.requireDocument(id, actor, act);
     }
 
     private ProtectedExportService protectedExports() {

@@ -5,9 +5,10 @@ import com.helix.common.web.ApiException;
 /**
  * A service's rule for who may read the stored documents of a subject type it guards (Theme P: the identity documents
  * of the individuals register carry the clear national ID, the name, the date of birth and a photograph). Without a
- * guard bean a service's DMS is unchanged. {@link DocumentController} consults every guard before it serves a guarded
- * document's bytes (download, watermarked copy, protected export) or its metadata, and leaves guarded documents the
- * reader may not see out of a listing.
+ * guard bean a service's DMS is unchanged. {@link DocumentReadGuards} applies every guard before a guarded document's
+ * bytes (download, watermarked copy, protected export), its metadata or its integrity report and findings are served
+ * ({@link DocumentController}, {@code DocumentIntegrityController}), refuses a listing that names a guarded subject
+ * type, and leaves guarded documents the reader may not see out of any other listing.
  */
 public interface DocumentReadGuard {
 
