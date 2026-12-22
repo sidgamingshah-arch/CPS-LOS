@@ -33,6 +33,11 @@ public class ChannelDecisionController {
      * puts it deterministically in the window between its first decision-of-record read and the readiness read.
      */
     public static final String TEST_HOLD_HEADER = "X-Helix-Test-Hold-Ms";
+    /**
+     * Test-only, under the same switch: hold the request this many ms (capped) right after it got its application's
+     * gate, so a suite keeps the gate held while a second request arrives (review fix a-r3-3).
+     */
+    public static final String TEST_GATE_HOLD_HEADER = "X-Helix-Test-Gate-Hold-Ms";
 
     private final ChannelDecisionService channel;
 
@@ -47,8 +52,11 @@ public class ChannelDecisionController {
                                                        @RequestHeader(value = TEST_BUDGET_HEADER, required = false)
                                                        Long testBudgetMs,
                                                        @RequestHeader(value = TEST_HOLD_HEADER, required = false)
-                                                       Long testHoldMs) {
-        ChannelDecisionService.Answer a = channel.request(reference, body, actor, testBudgetMs, testHoldMs);
+                                                       Long testHoldMs,
+                                                       @RequestHeader(value = TEST_GATE_HOLD_HEADER, required = false)
+                                                       Long testGateHoldMs) {
+        ChannelDecisionService.Answer a = channel.request(reference, body, actor, testBudgetMs, testHoldMs,
+                testGateHoldMs);
         return ResponseEntity.status(a.status()).body(a.body());
     }
 

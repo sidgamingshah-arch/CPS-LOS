@@ -481,7 +481,8 @@ the same evaluation it matched, `SAME_EVALUATION_AS_RECORDED`); a lane that eval
 `AUTOMATED_LANE_NOT_DECIDING` naming what the lane itself read (OFF, SHADOW, none in force, taken over), and a REFER
 whose lane read another pack than the request's facts key carries no facts key. TEST-ONLY, with
 `helix.decision.channel.test-budget-override-enabled` (off as shipped, run-all.sh on): `X-Helix-Test-Budget-Ms`
-replaces the budget and `X-Helix-Test-Hold-Ms` (at most 15 s) holds a request before its readiness read. The channel sees
+replaces the budget, `X-Helix-Test-Hold-Ms` (at most 15 s) holds a request before its readiness read and
+`X-Helix-Test-Gate-Hold-Ms` (same cap) holds it right after it got its application's gate. The channel sees
 RECEIVED / INFORMATION_REQUIRED / IN_REVIEW / APPROVED / DECLINED / WITHDRAWN only; an automated outcome is shown only
 once `AutomatedDeclineNoticeGate` would send the applicant notice (held by default: IN_REVIEW until a named person
 releases it), a decline with the DECLINE_REASON `customerText`; an automated APPROVAL is held the same way (owner

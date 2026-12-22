@@ -132,7 +132,9 @@ helix:
     # BDB H.7: a TEST-ONLY switch — with it on, a channel decision request's X-Helix-Test-Budget-Ms header replaces the
     # policy's decisionLatencyBudgetMs (whose governed floor is 100 ms) so a suite can prove the over-budget path, and
     # its X-Helix-Test-Hold-Ms header (at most 15000) holds the request before its readiness is read, so a suite can put
-    # it in the window between its first decision-of-record read and the readiness read (review fix a-r2-6).
+    # it in the window between its first decision-of-record read and the readiness read (review fix a-r2-6), and its
+    # X-Helix-Test-Gate-Hold-Ms header (same cap) holds it right after it got its application's gate, so a suite can
+    # keep the gate held while a second request is answered BUSY (review fix a-r3-3).
     # Off as shipped; scripts/run-all.sh turns it on for the regression stack only.
     channel:
       test-budget-override-enabled: ${HELIX_DECISION_CHANNEL_TEST_BUDGET_OVERRIDE_ENABLED:false}

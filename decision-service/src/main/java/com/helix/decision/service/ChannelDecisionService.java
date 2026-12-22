@@ -194,12 +194,15 @@ public class ChannelDecisionService {
     // ================================================================ the request
 
     /**
-     * {@code testBudgetMs} and {@code testHoldMs} are TEST-ONLY, honoured only with
+     * {@code testBudgetMs}, {@code testHoldMs} and {@code testGateHoldMs} are TEST-ONLY, honoured only with
      * {@code helix.decision.channel.test-budget-override-enabled} (off as shipped; run-all.sh only): a budget to measure
-     * against, and a hold (at most {@link #TEST_HOLD_CAP_MS}) right after the first decision-of-record read, before the
-     * readiness is read, so a suite can put a request deterministically in the window review fix a-correctness-5 closes.
+     * against; a hold (at most {@link #TEST_HOLD_CAP_MS}) right after the first decision-of-record read, before the
+     * readiness is read, so a suite can put a request deterministically in the window review fix a-correctness-5 closes;
+     * and a hold (same cap) right after the request GOT its application's gate, so a suite can keep the gate held while a
+     * second request on the policy's budget arrives and is answered BUSY within it (review fix a-r3-3, proving a-r2-4).
      */
-    public Answer request(String reference, JsonNode body, String actor, Long testBudgetMs, Long testHoldMs) {
+    public Answer request(String reference, JsonNode body, String actor, Long testBudgetMs, Long testHoldMs,
+                          Long testGateHoldMs) {
         long t0 = System.nanoTime();
         Instant receivedAt = Instant.now();
         String principal = requireChannelCaller(actor);
@@ -288,6 +291,13 @@ public class ChannelDecisionService {
                         List.of("CHANNEL_DECISION_BUSY: another instant-decision request on this application was still"
                                 + " being answered after " + wait + " ms; this one routed nothing and did not wait"
                                 + " for the credit-route lock"), null, t0, budget, receivedAt, null);
+            }
+            if (testBudgetOverride && testGateHoldMs != null && testGateHoldMs > 0) {
+                try {
+                    Thread.sleep(Math.min(testGateHoldMs, TEST_HOLD_CAP_MS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
             }
             // The request ahead of this one at the gate may have decided the deal or evaluated these facts.
             Answer ahead = fromRecord(s, requestId, principal, factsKey, t0, budget, receivedAt);

@@ -15,8 +15,10 @@ Asserts:
     - a repeat on the same facts does not run the lane: with the kill switch suspended in between, it writes no
       SUSPENDED evaluation row and names the evaluated request;
     - a moved fact (the in-force pack) runs it again; and the RM of record then routes the deal as a person, as today;
-    - a-r2-4: a request that does not get its deal's gate is answered within its budget (the wait is bounded by
-      helix.decision.channel.gate-wait-ms, never the whole budget);
+    - a-r2-4: a request on the policy's budget that does not get its deal's gate is answered BUSY within that budget
+      (the wait is bounded by helix.decision.channel.gate-wait-ms, never the whole budget) — DRIVEN (review fix a-r3-3):
+      a first request holds the gate (test-only X-Helix-Test-Gate-Hold-Ms) while a second arrives, which is BUSY within
+      budget and answered before the holder; at least one such BUSY is measured, never a pass over none;
   * a-correctness-8 (a REFER cites only an evaluation the request made): with the pack switched to OFF, and then to
     SHADOW, the REFER states AUTOMATED_LANE_NOT_DECIDING naming the mode, cites no evaluation (autoDecisionId null) and
     never SAME_EVALUATION_AS_RECORDED; back in DECLINE_ONLY the fresh evaluation is cited;
@@ -176,17 +178,56 @@ def sections(tok, suspended):
           [(r.get("internalOutcome"), r.get("autoDecisionId"), r.get("referReasons")) for r in others])
     print(f"  INFO  burst: {sum(1 for r in others if r.get('internalOutcome') == 'BUSY')} BUSY,"
           f" {sum(1 for r in others if repeat_of(r, ev.get('requestId')))} repeats")
-    # Review fix a-r2-4: a request that does not get the gate waits at most gate-wait-ms (250 shipped), never the whole
-    # budget (5000 here) — before the fix every BUSY row had waited the full budget.
     full = [r for r in others if r.get("internalOutcome") == "BUSY" and (r.get("budgetMs") or 0) >= 1000]
-    check("every BUSY request on the policy's budget was answered within it (the gate wait is bounded, not the budget)",
-          all(isinstance(r.get("latencyMs"), int) and r["latencyMs"] < r["budgetMs"] and r.get("withinBudget") is True
-              for r in full), [(r.get("latencyMs"), r.get("budgetMs")) for r in full])
-    print(f"  INFO  {len(full)} BUSY request(s) on the full budget measured")
     evs = evaluations(ref_r)
     check("nothing routed: no credit decision, ONE automated evaluation row, cited by the evaluated request",
           ID.history(ref_r) == [] and len(evs) == 1 and evs[0].get("outcome") == "REFER"
           and ev.get("autoDecisionId") == evs[0].get("id"), f"{ID.history(ref_r)} {evs} {ev}")
+
+    print("== 1b. a request on the policy's budget that does not get the gate is answered within it (a-r2-4) ==")
+    # Review fix a-r3-3: the burst above yields a full-budget BUSY only when the lane outlasts the gate wait, so it can
+    # measure nothing. Here one is DRIVEN: request A (the policy's budget) is held right after it got the gate
+    # (test-only X-Helix-Test-Gate-Hold-Ms, honoured on the run-all.sh stack) while request B (the policy's budget, no
+    # test header) arrives. B must be BUSY within its budget and answered before A — the gate wait is bounded by
+    # gate-wait-ms (250 shipped), never the whole budget; before a-r2-4 B waited the full budget and was over it. A row
+    # is saved when its request is answered, so B's row id below A's says B was answered first.
+    ref_g = ID.ready_deal(tok, ID.SCHEME_R)
+    gate_hold_ms = 8000
+    got = {}
+
+    def holder():
+        got["A"] = ask(ref_g, tok, headers={"X-Helix-Test-Gate-Hold-Ms": str(gate_hold_ms)})
+
+    th = threading.Thread(target=holder)
+    th.start()
+    time.sleep(3.0)   # A is past its pre-gate reads and inside the gate, held
+    got["B"] = ask(ref_g, tok)
+    th.join()
+    (st_a, a_b), (st_b, b_b) = got.get("A", (None, None)), got["B"]
+    rows_g = requests(ref_g)
+    row = {r.get("requestId"): r for r in rows_g}
+    ra = row.get((a_b or {}).get("requestId") if isinstance(a_b, dict) else None) or {}
+    rb = row.get((b_b or {}).get("requestId") if isinstance(b_b, dict) else None) or {}
+    check("the gate holder A ran the lane (a REFER with a facts key) and B did not wait for it",
+          st_a == 200 and ra.get("internalOutcome") == "REFER" and ra.get("factsKey")
+          and isinstance(ra.get("latencyMs"), int) and ra["latencyMs"] >= gate_hold_ms
+          and isinstance(rb.get("id"), int) and isinstance(ra.get("id"), int) and rb["id"] < ra["id"],
+          f"{st_a} {a_b} | A {ra} | B {rb}")
+    check("B, on the policy's budget, is answered IN_REVIEW and recorded BUSY",
+          st_b == 200 and isinstance(b_b, dict) and b_b.get("status") == "IN_REVIEW" and busy_ok(rb)
+          and (rb.get("budgetMs") or 0) >= 1000, f"{st_b} {b_b} | {rb}")
+    if busy_ok(rb):
+        full.append(rb)
+    # Review fix a-r2-4: a request that does not get the gate waits at most gate-wait-ms (250 shipped), never the whole
+    # budget (5000 here). Review fix a-r3-3: at least one full-budget BUSY is measured, never a pass over nothing.
+    check("every BUSY request on the policy's budget was answered within it (the gate wait is bounded, not the budget);"
+          " at least one was measured",
+          len(full) >= 1 and all(isinstance(r.get("latencyMs"), int) and r["latencyMs"] < r["budgetMs"]
+                                 and r.get("withinBudget") is True for r in full),
+          [(r.get("latencyMs"), r.get("budgetMs")) for r in full])
+    print(f"  INFO  {len(full)} BUSY request(s) on the full budget measured (the burst's and B)")
+    check("nothing routed on the gate probe's deal: ONE automated evaluation row (A's), no credit decision",
+          ID.history(ref_g) == [] and len(evaluations(ref_g)) == 1, f"{ID.history(ref_g)} {evaluations(ref_g)}")
 
     print("== 2. a repeat on the same facts does not run the lane ==")
     sw = ID.must(*call("POST", "/decision/api/auto-decision/control/suspend",
