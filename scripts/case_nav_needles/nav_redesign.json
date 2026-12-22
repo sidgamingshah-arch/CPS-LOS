@@ -4,7 +4,7 @@
   "required": [
     [
       "App.tsx",
-      "<span className=\"nav-label\">All screens</span>",
+      "<span className=\"nav-label\">{term(\"All screens\")}</span>",
       "the case-mode index is called All screens"
     ],
     [
@@ -29,7 +29,7 @@
     ],
     [
       "App.tsx",
-      "<div className=\"nav-quick\" role=\"group\" aria-label=\"Quick access\">",
+      "<div className=\"nav-quick\" role=\"group\" aria-label={term(\"Quick access\")}>",
       "Quick access is a labelled group outside every .nav-group"
     ],
     [
