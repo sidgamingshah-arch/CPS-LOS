@@ -22,6 +22,8 @@ import {
 
 const MAINTAIN_ROLES = ["RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "COMPLIANCE"];
 const VERIFY_ROLES = ["COMPLIANCE", "CREDIT_OPS"];
+// external-data-fetch (ProtectedAction EXTERNAL_DATA_FETCH): the hub's own gate on the online check, beside individual-maintain
+const FETCH_ROLES = ["RM", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "COMPLIANCE", "PORTFOLIO"];
 const ROLE_OPTIONS = [
   { code: "GUARANTOR", label: "Guarantor" },
   { code: "KEY_PERSON", label: "Key person" },
@@ -152,6 +154,11 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
   const [lastDoc, setLastDoc] = useState<any>(null);
   const mayMaintain = (roles ?? []).some((r) => MAINTAIN_ROLES.includes(r));
   const mayVerify = (roles ?? []).some((r) => VERIFY_ROLES.includes(r));
+  const mayFetch = (roles ?? []).some((r) => FETCH_ROLES.includes(r));
+  const onlineReason = mayMaintain && mayFetch ? null
+    : !mayMaintain && !mayFetch ? "A person holding individual-maintain and external-data-fetch asks the registry"
+    : !mayMaintain ? "A person holding individual-maintain (RM, RM head, analyst, credit ops, compliance) asks the registry"
+    : "A person holding external-data-fetch (RM, analyst, credit ops / officer, compliance, portfolio) asks the registry";
   const kinds: any[] = (Array.isArray(policy?.documentKinds) ? policy.documentKinds : []).map((k: any) => ({ code: k.code, label: k.label ?? k.code }));
   const online = (policy?.onlineChecks ?? []).some((o: any) => o.idType === person.idType);
   const checks: any[] = hist.data?.checks ?? [];
@@ -227,7 +234,7 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
         </Fold>
         {online && (
           <div className="row">
-            <GateButton allowed={mayMaintain} reason="A person holding individual-maintain and external-data-fetch asks the registry" busy={busy}
+            <GateButton allowed={!onlineReason} reason={onlineReason} busy={busy}
               consequence="a metered registry call; the answer is PENDING REVIEW" onClick={runOnline}>Run online check</GateButton>
           </div>
         )}
