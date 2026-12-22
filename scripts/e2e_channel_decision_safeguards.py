@@ -104,7 +104,9 @@ def main():
     suspended = []
     try:
         tok = CI.client(CI.ONLINE_ID)
-        CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", CI.policy([CI.ONLINE_P], instant=True))
+        # The policy lists the two schemes the deals are delivered under (review fix a-channelsecurity-5: a channel
+        # sets only a scheme its policy lists; without them every intake here is 400 after the a1 merge).
+        CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", ID.channel_policy([CI.ONLINE_P], True))
         ID.activate(ID.auto_policy(), "DECLINE_ONLY")
         sections(tok, suspended)
     finally:
