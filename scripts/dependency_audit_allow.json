@@ -1,1 +1,32 @@
-{"ignore": []}
+{
+  "ignore": [
+    {
+      "id": "GHSA-9qf2-26p9-2q2q",
+      "package": "org.springframework:spring-webflux",
+      "version": "6.2.19",
+      "reason": "Not reachable: Helix defines no functional endpoint (no RouterFunction, RouterFunctions.toHttpHandler / toWebHandler or RequestPredicates anywhere in its source or configuration), and the flaw needs a RouterFunction deployed without the DispatcherHandler. spring-webflux is only in gateway-service, through Spring Cloud Gateway, which routes on Path predicates with GlobalFilters and annotated controllers. Spring Framework 6.2.19 is the last open-source 6.2 release; the fix is only in 7.0.9 (Spring Boot 4), an owner decision. Assessed 2026-12-22 by an analyst and an adversarial verifier against source, config and every bundled jar.",
+      "until": "2027-01-31"
+    },
+    {
+      "id": "GHSA-j9f9-w8pj-32f8",
+      "package": "org.springframework:spring-webflux",
+      "version": "6.2.19",
+      "reason": "Not reachable: Helix never streams Spring view fragments over Server-Sent Events. No handler returns Fragment / FragmentsRendering / ModelAndView over an SseEmitter or event stream, none builds ServerResponse.sse(), no endpoint produces text/event-stream, every controller is a JSON @RestController and no template engine is on the classpath. Spring Framework 6.2.19 is the last open-source 6.2 release; the fix is only in 7.0.9 (Spring Boot 4), an owner decision. Assessed 2026-12-22 by an analyst and an adversarial verifier against source, config and every bundled jar.",
+      "until": "2027-01-31"
+    },
+    {
+      "id": "GHSA-j9f9-w8pj-32f8",
+      "package": "org.springframework:spring-webmvc",
+      "version": "6.2.19",
+      "reason": "Not reachable: Helix never streams Spring view fragments over Server-Sent Events. No handler returns Fragment / FragmentsRendering / ModelAndView over an SseEmitter or event stream, none builds ServerResponse.sse(), no endpoint produces text/event-stream, every controller is a JSON @RestController and no template engine is on the classpath. Spring Framework 6.2.19 is the last open-source 6.2 release; the fix is only in 7.0.9 (Spring Boot 4), an owner decision. Assessed 2026-12-22 by an analyst and an adversarial verifier against source, config and every bundled jar.",
+      "until": "2027-01-31"
+    },
+    {
+      "id": "GHSA-pc63-qcmh-9cmg",
+      "package": "org.springframework:spring-webmvc",
+      "version": "6.2.19",
+      "reason": "Not reachable: XsltView / XsltViewResolver ship in spring-webmvc but are never instantiated by Helix code, Spring Boot 3.5.16 auto-configuration or any bundled library; every handler is a @RestController with no view resolution. Spring Framework 6.2.19 is the last open-source 6.2 release; the fix is only in 7.0.9 (Spring Boot 4), an owner decision. Assessed 2026-12-22 by an analyst and an adversarial verifier against source, config and every bundled jar.",
+      "until": "2027-01-31"
+    }
+  ]
+}

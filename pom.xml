@@ -21,6 +21,15 @@
         <lombok.version>1.18.46</lombok.version>
         <!-- Theme L: OpenAPI documents per service (/v3/api-docs). Pinned exactly; the API-docs starter only, no UI. -->
         <springdoc.version>2.8.13</springdoc.version>
+        <!-- Security patch releases inside the lines Spring Boot 3.5.16 manages (the last 3.5 release), each clearing
+             HIGH / CRITICAL advisories the dependency audit reports. Boot's own version properties cannot be overridden
+             here (Boot is imported as a BOM), so these are declared in dependencyManagement AHEAD of the Boot import.
+             Spring Framework 6.2.19 has no open-source fix: see scripts/dependency_audit_allow.json. -->
+        <tomcat.patch.version>10.1.63</tomcat.patch.version>
+        <netty.patch.version>4.1.142.Final</netty.patch.version>
+        <jackson.patch.version>2.21.10</jackson.patch.version>
+        <postgresql.patch.version>42.7.15</postgresql.patch.version>
+        <bouncycastle.patch.version>1.87</bouncycastle.patch.version>
     </properties>
 
     <modules>
@@ -40,6 +49,67 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- Security patch overrides (see the properties): BOM imports listed before Boot's win; explicit entries
+                 in this pom win over every import. -->
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-bom</artifactId>
+                <version>${netty.patch.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson</groupId>
+                <artifactId>jackson-bom</artifactId>
+                <version>${jackson.patch.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.tomcat.embed</groupId>
+                <artifactId>tomcat-embed-core</artifactId>
+                <version>${tomcat.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.tomcat.embed</groupId>
+                <artifactId>tomcat-embed-el</artifactId>
+                <version>${tomcat.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.tomcat.embed</groupId>
+                <artifactId>tomcat-embed-websocket</artifactId>
+                <version>${tomcat.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.tomcat.embed</groupId>
+                <artifactId>tomcat-embed-jasper</artifactId>
+                <version>${tomcat.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.tomcat</groupId>
+                <artifactId>tomcat-annotations-api</artifactId>
+                <version>${tomcat.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.tomcat</groupId>
+                <artifactId>tomcat-jdbc</artifactId>
+                <version>${tomcat.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.tomcat</groupId>
+                <artifactId>tomcat-jsp-api</artifactId>
+                <version>${tomcat.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.postgresql</groupId>
+                <artifactId>postgresql</artifactId>
+                <version>${postgresql.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.bouncycastle</groupId>
+                <artifactId>bcprov-jdk18on</artifactId>
+                <version>${bouncycastle.patch.version}</version>
+            </dependency>
             <dependency>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>

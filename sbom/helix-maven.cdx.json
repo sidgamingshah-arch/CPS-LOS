@@ -3,7 +3,7 @@
   "specVersion" : "1.5",
   "version" : 1,
   "metadata" : {
-    "timestamp" : "2026-12-21T16:44:47Z",
+    "timestamp" : "2026-12-22T11:25:35Z",
     "lifecycles" : [
       {
         "phase" : "build"
@@ -1019,45 +1019,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4?type=jar",
+      "bom-ref" : "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.10?type=jar",
       "publisher" : "FasterXML",
       "group" : "com.fasterxml.jackson.core",
       "name" : "jackson-databind",
-      "version" : "2.21.4",
+      "version" : "2.21.10",
       "description" : "General data-binding functionality for Jackson: works on core streaming API",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "99769ad660a66c43caee5d539d19ed96"
+          "content" : "cce7453058bf9d8044155a69c7843047"
         },
         {
           "alg" : "SHA-1",
-          "content" : "09e495680be707d466527d734368ebf36e464da2"
+          "content" : "7ec4877db01a5e71e0867791834ec821638f78d3"
         },
         {
           "alg" : "SHA-256",
-          "content" : "3888e9e69ab66fbacaacc9aea0e9ffbf15368288e4aca468b024dba11c09fbf9"
+          "content" : "5cbec414f9ca96c0426fb34ec1620bb5e22e7a1e8c4270105625aaa1da0fa635"
         },
         {
           "alg" : "SHA-512",
-          "content" : "11df9de9e69c0261b206a6c9add1d995af2e0711f895e2c8521d6bd2bb555671af0c3709931f9fa8abf987df9f37f46b891ea7b86d6edc3f437c43a757db45e7"
+          "content" : "c2c3c9ce0427fbf5096dc9bb8f9bea7c78152463fa8d2b132444f1253d986226dd46fe0fbd29747b4044b5016d90b131cc836a1c66c9eeae1981a9de903030cd"
         },
         {
           "alg" : "SHA-384",
-          "content" : "fdce9c6a945f19708b6b62134d581640de490ec5da5513548d714601dd676031d082cba8682467620df92fb7ad1da2ec"
+          "content" : "dd333e4744399d8187d0b628dc3debecfc709299b8fbc637a6439307f6fcaf95765981e24b9289bf2e9649d9f18e0746"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "1802ae9db77d09667657e91e127edaaabc7f184173671fae18743974db7365b1862364910c52607f751602982fb82911"
+          "content" : "10e885c052d0db50c1df6fce6067e1634cf15de92f03095123fc21f54ff60cc0396edc8f5eda25493ef15328c61a5abb"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "f4518cc429021650e13029087ac3793d6fb0f6fbd2762dd7dd81124100d55c53"
+          "content" : "968a07e92dc6abf7a6aec0e20e05880103020e52ffa8f76b5f5bf9bd5b963f0b"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "3056ee2af42c04c1af119ff4e7bed127e4ed428015b2105f5a618e4c13a740755b90422e7da194425ae501f663716a68738fedbf98fef2b59cbbb5d7cdc57be2"
+          "content" : "155ccd6f3c677741334df55402e1afe1f3295842c09f986456e118991907fe7126b0a11eb97e353cfc0feee8dbad9f644bf3174de66f6b6af65b51c40daa1ee3"
         }
       ],
       "licenses" : [
@@ -1067,7 +1067,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4?type=jar",
+      "purl" : "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.10?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -1089,45 +1089,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jdk8@2.21.4?type=jar",
+      "bom-ref" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jdk8@2.21.10?type=jar",
       "publisher" : "FasterXML",
       "group" : "com.fasterxml.jackson.datatype",
       "name" : "jackson-datatype-jdk8",
-      "version" : "2.21.4",
+      "version" : "2.21.10",
       "description" : "Add-on module for Jackson (https://github.com/FasterXML/jackson) to support JDK 8 data types.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "282ec253ef93128ef2df436f02971b98"
+          "content" : "1ae1f497164512e9a6472c11d58a8f8a"
         },
         {
           "alg" : "SHA-1",
-          "content" : "0a1b9fe3b6e8d4418fe09a1ba9a8f6640137cfb5"
+          "content" : "e94f0ce1ece36d68ba763f4f73207e4004a89e19"
         },
         {
           "alg" : "SHA-256",
-          "content" : "2dde4a8f1aad3306c040f56ff40da81c6d58dcef3434c00849c9bce09f56a074"
+          "content" : "fa3a58d57f2757cea81ddd6f761339f6977a3641eb46939b8bb53a2ba5d0a865"
         },
         {
           "alg" : "SHA-512",
-          "content" : "3a465c52167d2c5c42409013dcd106b0412849793d0f988d72772de0e1829ad498d50c5682c41c40420ce27f3bd9553b1b35fdb84315e8531f22f8d250069aa6"
+          "content" : "8dfc10f6269ce6754d93f3885a1c68a5e0520b39f31e160cc85caa818450183bb171349c2567d0d212d1e4f60b2bc4634aa7f4c5fa09bdbe30fff436f94514bb"
         },
         {
           "alg" : "SHA-384",
-          "content" : "45be0eebfccaaa465c16324649d1da89bd4f70d1f20ac63f00cb9573437f9b0eb09069fff2bc9e25089bc86ef0358f4f"
+          "content" : "900f3603e4d9eba6a33ee6c2e15068cb1206412644300d5a4c89e15df55fcbd3450113e7023b620b327501efc04bcb9e"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "3e35bcd66612ab531c8c5824151dff7c15237c49992c8f4340cf0c8385162148841328b6179f9f2a2f9a698100b12d54"
+          "content" : "2494e234f1f64096d95730444ff460eb7c4479cc6496fd27cf2d5ff4fe630901b5f79dd19284c8e6c5e65a73ce576507"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "98652a6134180462b4b7fbad99135a030a54b1b158651d36e830c6fded201c43"
+          "content" : "9c68e92831b5b5fcf923644052fc2dbb1ac47061b78c9318dd844bdbb54d605a"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "e0cb9c2f4068078c7e3474434fb2d5417a9797f3f65e0cd8646e59c7eab9f4efce6f479d303e9ef77d611a617836eac0ef5e71481fc8d8602c10806e22687eb7"
+          "content" : "05a2aabb8b626d3e9523b0dc5695b45595f4f5db02e5a8532beee54c8840b117e71bfaa117693a41126ff48a676e153a9768c82b377c0e5494a33760662d1294"
         }
       ],
       "licenses" : [
@@ -1137,7 +1137,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jdk8@2.21.4?type=jar",
+      "purl" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jdk8@2.21.10?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -1159,45 +1159,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/com.fasterxml.jackson.module/jackson-module-parameter-names@2.21.4?type=jar",
+      "bom-ref" : "pkg:maven/com.fasterxml.jackson.module/jackson-module-parameter-names@2.21.10?type=jar",
       "publisher" : "FasterXML",
       "group" : "com.fasterxml.jackson.module",
       "name" : "jackson-module-parameter-names",
-      "version" : "2.21.4",
+      "version" : "2.21.10",
       "description" : "Add-on module for Jackson (https://github.com/FasterXML/jackson) to support introspection of method/constructor parameter names, without having to add explicit property name annotation.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "525a10fe688f472c821e5779155e6023"
+          "content" : "b741a56789d97c242a8a8cd3e4ce82df"
         },
         {
           "alg" : "SHA-1",
-          "content" : "5f1439ff7bebf7601e12a9ee7919b81ab9cb7c78"
+          "content" : "da09e0a0c8df5948195409b7ad0657b5587b9f85"
         },
         {
           "alg" : "SHA-256",
-          "content" : "9510f91a4be2c700753ad244596b67424cb32c23659db1dc534219226e5df3a3"
+          "content" : "0123608a36f3e7f35763bc9d0f3e4e867645d801ce5dc120a2e199f1627f1556"
         },
         {
           "alg" : "SHA-512",
-          "content" : "749918d1de81c7e3639f75aeb154e41c9a18399d6f3e6bcef8764777794b33957229bdf9d1801ecb7e169a4284070c41c968878190ee19d17a7fadc9df91f605"
+          "content" : "ff9381516acf4791f3adf6f71dd16fca816f8d2ef7f5caaf9dba409deeae4fb8e3ceb08c44768f086af6a92efb9fb50f7738ca0ff1f2afd40409553841e0a586"
         },
         {
           "alg" : "SHA-384",
-          "content" : "3c57f89eedee25563e9a5fe9f3883679dbbbbedaf9dcddca34437b12fcaedb832d0484d9121f8100fd4a263baa2d414f"
+          "content" : "4c65e3d04e03672f410a4e58f41377bcf7c934f6a24ba9a2487be536c742d547c6e132aa018563ffe29ef4629c0f6bdf"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "de9b0d26e75159ed0fc2f53a4b4ffcca51c911e3a0589c5808d407ad5cadea1a6ea03baf69e4a01cf143d1368d4b4520"
+          "content" : "c9be51456da38e20f89ec680bbaf304673d478802f69f3f5bff3c2c7c7795760200bb0107843b03d2db1c52f722369cc"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "2aeb288283525da1490b4c9b5101924c3d78025015261b94468a8e125eb830ee"
+          "content" : "4f8fae1f756d0b8f86655a072c6d60f5f426f3c539cc47fbdfda46b20882e7aa"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "ac5a5bd191da0252e4c2946b2ec753f1c2acb686737c47b8a1516210c6d073b70feb8c3333914b51d8d95b4aa15307d4732c907b8f3d38eb373431b8361f76dc"
+          "content" : "302df0bd7b592022a83f3026e0b3b096b2e10af9754957443edcf6cfeb22fd1fee076dbb26613ed99d6a530eac3dc6b8de86f0473aca219335721baf24086e13"
         }
       ],
       "licenses" : [
@@ -1207,7 +1207,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/com.fasterxml.jackson.module/jackson-module-parameter-names@2.21.4?type=jar",
+      "purl" : "pkg:maven/com.fasterxml.jackson.module/jackson-module-parameter-names@2.21.10?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -1295,44 +1295,44 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@10.1.55?type=jar",
+      "bom-ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@10.1.63?type=jar",
       "group" : "org.apache.tomcat.embed",
       "name" : "tomcat-embed-core",
-      "version" : "10.1.55",
+      "version" : "10.1.63",
       "description" : "Core Tomcat implementation",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "b56211060ef226699d7c6746444c94e9"
+          "content" : "51f4454e65e66adb91bf19c8f9059457"
         },
         {
           "alg" : "SHA-1",
-          "content" : "740c1000c60766b3a4d99903434fd1a1d67ec229"
+          "content" : "b43d65a423c343e5f4ca94fce8d57540ff23e041"
         },
         {
           "alg" : "SHA-256",
-          "content" : "82473f841824095e03f2c938c18707e44e388e34fb1735b2b338bb4f22fd54f0"
+          "content" : "75093529ec91c3975d6eb06cfc0fc3dbf1b3e36cced3ea0800277329cc2843b2"
         },
         {
           "alg" : "SHA-512",
-          "content" : "10a14f075ec4d7c5f84b00fd13b2150ebe1d0a8bc6a6e963286807689700d3fbfd03c8eb63aa2da28baeb7586fcbf325de40036e331e3b08863d6e2d72827d6e"
+          "content" : "01566d8e382a4370c8040e1c86303995ea536c9fc40b09ed64ef24916d85ae1334dc676b4098d44e52b0d218adc57c51a837192b67e398b24778128bbc3a86d6"
         },
         {
           "alg" : "SHA-384",
-          "content" : "3aac1c1fe0c5347eff2899b51573ce4e8c01407b41af17e022128ba10a71980d1001b4bcf045eab0cbfcb756a83e5b2b"
+          "content" : "9e353bb43cf5be4bff1a925438969675f1fcbb8bb24145a0be80d9f04a242771350433e249d9b900631ff90dc33debe3"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "7c586f4899a49b9aa89643292403a76318ec2382a8c5691f880a3f1949db3c8e4b13e98d6f9ff41895438ef187377ecf"
+          "content" : "4e199cc022034d03e442a0ee498d741a58ff0e4fb4bb0eb4034c7fdf2642a5f52c8f2ef2cb376269ce79447ee68ccbc8"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "d53b761ce4868085c197999718e463cd86c43e91a4580c556d7a62f78d7be057"
+          "content" : "87bc69e6919f24fe50d2f0eb0196f90e80848d2f87dc6a077047c5a83fb8025e"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "474288785353e9c3fca33ca88fc76ec967f363cdc91d8319a3f030705959385cc0ba010f75521c703e0ed5e8258da6d5b0b096943c24f94e5865fcdbefee5f17"
+          "content" : "0c8f3033db42111250a035d195d281293fa4e8dd13f507aa68507e9e038b52fda399f01fb105aa5a86e65cf145cd8697efa9a14e3072bc861d0f8f24daaa0e5a"
         }
       ],
       "licenses" : [
@@ -1342,7 +1342,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@10.1.55?type=jar",
+      "purl" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@10.1.63?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -1352,44 +1352,44 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-websocket@10.1.55?type=jar",
+      "bom-ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-websocket@10.1.63?type=jar",
       "group" : "org.apache.tomcat.embed",
       "name" : "tomcat-embed-websocket",
-      "version" : "10.1.55",
+      "version" : "10.1.63",
       "description" : "Core Tomcat implementation",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "82bf59988201166d80a060a5e00a1fa9"
+          "content" : "f6cd2f7759d4d07d5658f2c195531b88"
         },
         {
           "alg" : "SHA-1",
-          "content" : "b07cf802e82f358903a07f70757a4bcbe4fece20"
+          "content" : "e7228bda077afadb94695e8318024b02cb5d79b8"
         },
         {
           "alg" : "SHA-256",
-          "content" : "81800431395fe2ef317fc14075ed49faaa64679a3458ee8791159111a1aa1b37"
+          "content" : "dad7b90a12c2aad225bb2107290e132d299d361d4a813c2075967db9a49af4e7"
         },
         {
           "alg" : "SHA-512",
-          "content" : "33313566ea0197dcdcd8b6f912a6d17e161e41427752e6da0f3650aa29d89161c0a0da499bc045cd88e1ec51ef23d89f41102001a078e6e8665a1345aa6b5251"
+          "content" : "448a7a0bc7a70f2ccdcfd043293505b0072e45d707e8d57d7da7cec2b9ed4391f484fedb2b4fe7a31a40e1ed0851571947d6e29fdae2cf0aacef3e537bb728e1"
         },
         {
           "alg" : "SHA-384",
-          "content" : "158507eee3f35e2b72c12d11cd9708e4e6f46d7b72cc3888375a60bebe50811a5b4f3f0f786c28e05c9ed1b71987f1ad"
+          "content" : "bfcc7669be3ac296a8c37dad99e700785c0cfee3f7f9b42c092312613cd3fe17c829a49a3aad81ca5e696c097daeea41"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "cd860c49b77ae42a1380ec91d896bad9902f82c38b424e968fb26ecdd2322c3f8f54c9c9bcc58dc811274fe3ca3d383f"
+          "content" : "858ec499e3a18596127e5294b1a92756867f6f77f765450f39f694d4cfd259cbae28bf6d42c174c2c21abc8aa032b39b"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "9e0f7f4c3535c64c553764905de7a84bac3aba6b71a1f4538b4ec9880c0567d9"
+          "content" : "7fad4bd8735f73135a9f16a0d4a39b924618c1913a66d8037a7baa4b087a1239"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "c65da85628726e9e4e40aa3156f97f9a605063b19aa282fb2229b04680185a2103482e3316fe1cd6a758db8bb138177bb2d8547f1bcb0ee0eeeac042b12feeda"
+          "content" : "72b6378e6a8f70c524148a761dbc6e5b8ec5223c63ef5f5f9d70660f4c65237920538c6da938bdf1a47d78999afac2bb2f9c278fd4310e917a7ccaa2fbdea286"
         }
       ],
       "licenses" : [
@@ -1399,7 +1399,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-websocket@10.1.55?type=jar",
+      "purl" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-websocket@10.1.63?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -1668,45 +1668,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-toml@2.21.4?type=jar",
+      "bom-ref" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-toml@2.21.10?type=jar",
       "publisher" : "FasterXML",
       "group" : "com.fasterxml.jackson.dataformat",
       "name" : "jackson-dataformat-toml",
-      "version" : "2.21.4",
+      "version" : "2.21.10",
       "description" : "Support for reading and writing TOML-encoded data via Jackson abstractions.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "691ba4fd665a8ba54c046c55b9aebecf"
+          "content" : "74add4096f964c2da59642fedd68fc8e"
         },
         {
           "alg" : "SHA-1",
-          "content" : "08a16502ac35d743e3ca0d2351174766e8be5b24"
+          "content" : "ccf5d895086dc83121bbcff5dcf95b8487e7e2fd"
         },
         {
           "alg" : "SHA-256",
-          "content" : "c22e9f650a45d5697116e9beb85cb218792f03d19cf79134e692fe1a65f50cc6"
+          "content" : "01dde0fa1bbaa8efc9f110fc97d2f05a90c655e2fcf2eb3376fd5d84b0d3867d"
         },
         {
           "alg" : "SHA-512",
-          "content" : "8ad37284cc727d8f96aa4d7045e20f3c8c10389c7769b6164868000f781ecab4715de3e536cc16463234a797fe6a1773d8bf972cdbab042738b1b205e5447c60"
+          "content" : "caaab20832fc24511079b8f4a2b158b75f8246482410aeb6406e3735550a323d5d6747de1bbd34740c2a20bd436d6c40c012ad7894b031b3b4e0bc05258e4862"
         },
         {
           "alg" : "SHA-384",
-          "content" : "22b4ba1c63fbdbb0e1f18b18a84c4ce3eba284377333fa12cf40e884fa42838b5d4ee72404e2702f8583395aa150f7f3"
+          "content" : "0e1f6f601c22f75e86773022aed1625dc3b20e8b3e1917b38b7bd315cec0a683f67ad52537364e81ccd201417df8dcd4"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "c497f15ee5b24450e08f075f98292e9488903138b85f1751f9cc53a13f04c1455d7f64931bcd0a71c31856bd3ef18484"
+          "content" : "a00fd819e72693e7497c805864c7ec7dc121487d89fccd758e5cf54165716c48865a3367d32837cf773badcc94543e8c"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "f0d32fa8cb90f97474e9f6a32b9745615c02a3c5345c06d7fb07b9654c99d514"
+          "content" : "47057511bebbde506e595cbc48975695b7af96ea91ba426d47332fcc710a8064"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "01bedc68d020f387ca9ad85b89b76c2db8af392e3278aab9cce77ab2216e6eb28801451396523e765b98f0ddfaea276029d6a19b79dc5df09eddd55ef3f82410"
+          "content" : "5fa9fb7a30b77d664d39fc975fadf7f8ef093b0756da34e02f1057605c6513e195bc5cca8b683645d301d32210a62c1dfaba296e57019e06563891a0a92a6071"
         }
       ],
       "licenses" : [
@@ -1716,7 +1716,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-toml@2.21.4?type=jar",
+      "purl" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-toml@2.21.10?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -1738,45 +1738,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.4?type=jar",
+      "bom-ref" : "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.10?type=jar",
       "publisher" : "FasterXML",
       "group" : "com.fasterxml.jackson.core",
       "name" : "jackson-core",
-      "version" : "2.21.4",
+      "version" : "2.21.10",
       "description" : "Core Jackson processing abstractions (aka Streaming API), implementation for JSON",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "2f3d2557bb48afa00fe924c9689ab3b6"
+          "content" : "ec35cce2bcad99e96269e1bdace5fad1"
         },
         {
           "alg" : "SHA-1",
-          "content" : "56a503ba45016714394807ea89f95f5093760089"
+          "content" : "73604d3947634745c6d9af185581268fbb3483ff"
         },
         {
           "alg" : "SHA-256",
-          "content" : "4b40a06396f239f8de2da57419adde6e94e5edc18a2171d471ea05eeed4e5c2d"
+          "content" : "2b6b26c0191ec1f6c65229cbaadc14714066f1602b619420d9d619e42ffb68b7"
         },
         {
           "alg" : "SHA-512",
-          "content" : "61ae58e91d7773ee5afca6f51ffd3dd419017f6871a58825fec1f88badd9274d14fca81821a89b842f6f7467339797dfcf1e94051fdcfec6725fc4e50ad6a546"
+          "content" : "96f08f84599d612a35b63e9ea9d436c4a86c0d9909d87349184f7b94cca253165b53e5fec1232ef75a31abb0dd25479e4828a8130db3a43b94f23d1bdd55d029"
         },
         {
           "alg" : "SHA-384",
-          "content" : "f9903a49b02145b425737c96cce15a17f0f895ad358031d8e8503a4dc64c356167fd4bbba2b5d62870920034e4bcc882"
+          "content" : "7db60bed358338c508d3d682dfb8e868a2cd69bdfd2d963b803822572e1bcd4e9dd87fe563e123c11293fe79fbe30e30"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "85a4816ecf418a912a31e520ad1bd9a2e9d09d88ab3d746c076e5efef05d8dc08f8f14a38ddbf8bfad915f5adb8023be"
+          "content" : "279f693b5825d311df572c250ecab4e7b52e2087e762a0005310a450a3a9dd0e0693ffe09b1ef6e25c2ef1195ad70798"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "cff275255fe03dc2f99e7dda462236d4fe25e44a1214519047cfcfd68756d4d5"
+          "content" : "392f35814d9cec1e2caa68e6d79d55fa0e9c92daae7464423ff09a0341135727"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "beae4ec10480d4b9ad9482ab203ebf13bdfaa719c20207c3f0e9110950fcc6db2dfca3b97bd2d3ea5e334b0701b01314105db8733fa527ec6c033b28c582ba49"
+          "content" : "bfd9f035da5098fd7aff5130314ceff1c6f78e39b020bc077cd8de720da5c19f9d6965d45c5df097ec074cf12697d4c5788073bc1344037d3d02deeb86871c49"
         }
       ],
       "licenses" : [
@@ -1786,7 +1786,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.4?type=jar",
+      "purl" : "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.10?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -1808,45 +1808,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.4?type=jar",
+      "bom-ref" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.10?type=jar",
       "publisher" : "FasterXML",
       "group" : "com.fasterxml.jackson.datatype",
       "name" : "jackson-datatype-jsr310",
-      "version" : "2.21.4",
+      "version" : "2.21.10",
       "description" : "Add-on module to support JSR-310 (Java 8 Date & Time API) data types.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "8d64e799458e78f5d46765da252270fa"
+          "content" : "94a94130d5312caffe35e5cc265da711"
         },
         {
           "alg" : "SHA-1",
-          "content" : "51f9ede30826b05cdf8a70b47bc68bd6271dfaaa"
+          "content" : "5b29e6284bc3e2330e511e0e0b977843a66a11f7"
         },
         {
           "alg" : "SHA-256",
-          "content" : "d1ac4b98b70304e56448423589fde5e775b100889643ad1ead62cc7811633684"
+          "content" : "4789b008552a424e17776a1c2263547082fcada142e9713c0c50bb51ac614d93"
         },
         {
           "alg" : "SHA-512",
-          "content" : "045046b01e480a753234f03b8550be6c5acbcf6cc82ee1d67a7f048b8de55d419b3ebc9f9c7623cdded5d962ed4a6317593545396c0d106a5bb9583611e02910"
+          "content" : "39ae7243fcb4835a9e6f5efed2318fdb7578155476e9ad2b63504789940e0e0f84c3a75c833ce2ed8f4c148b019e335f842dd5ca9543b3f0e0dadd8c313d544c"
         },
         {
           "alg" : "SHA-384",
-          "content" : "d898a4cab3cce594deb9af194ef56d3ce15f341cba01d6da539485dc81237100922ef67491355c2604d71482e56bf72b"
+          "content" : "7a01c9365cca2489f13144c58a1bc4f898403e011bfa1aedbffdb7ed7170337ace4d46be538896011c472ade9b65999f"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "112d7215e19e14cd1ff31623ea605993ab6939857654f05a2b563c5a63961da93053257458091e1c8a55f16173ed87ab"
+          "content" : "ad6e8029069b6cdf80e0d4d5c043632fc75555b71be32c0ded6906f718857bb87fef68daf7515e0e8f4f6998bd563d26"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "05f8d6e338252485ca7205dc2f546545e4b54798cffc14349de1e60e4fad9450"
+          "content" : "c2e9da9eda87fad7b60c6f2fa7b8aa9a784ecfcca22b3c49f83af1dd7dd4d96f"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "ef01e75a126b2130a29d32d0aa8ff15842968e82c1c408999efdf0784075625bbeb4b28bc2ffdaf17c767fcd28a5b7a3df55f4eb2f77ec9c5173f852092c573e"
+          "content" : "06429cd60982736d08939a63300958b599df5e11bab928f97601c3d8c704e0b0ec74b6fd8a24ec5f74a2cb54ff6b2356bbfd5727b6112af8690032b534af3422"
         }
       ],
       "licenses" : [
@@ -1856,7 +1856,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.4?type=jar",
+      "purl" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.10?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -3672,44 +3672,44 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-el@10.1.55?type=jar",
+      "bom-ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-el@10.1.63?type=jar",
       "group" : "org.apache.tomcat.embed",
       "name" : "tomcat-embed-el",
-      "version" : "10.1.55",
+      "version" : "10.1.63",
       "description" : "Core Tomcat implementation",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "3aa05b1e98fe6122d642e890db5f599c"
+          "content" : "b1b9cdbdcfaa8afb1cbd399f258eac05"
         },
         {
           "alg" : "SHA-1",
-          "content" : "202f2de13bd61be720cf302f28d63eda558d29f3"
+          "content" : "2913ddc53d8489d2de4fb9d10ebeb5400a411c0d"
         },
         {
           "alg" : "SHA-256",
-          "content" : "a527fe51c6f9428c5116f78fe28588e55357b4492309b51fb0453372da16fa5f"
+          "content" : "f0c0c32113e13909cbd8cafd79a7eb52e43e4744b53eee9af6ab2e761bdc6ddb"
         },
         {
           "alg" : "SHA-512",
-          "content" : "3cbe300142776c79fd81589a908f791cae908d87010b1040a49f305e8e230d8db8cf4a662ff3124de429a5afe570b52bbee89cb8ca32add6d4b7b26d527d706c"
+          "content" : "62e814127230c374442edfb521e728b0383782027ed978fea2a9f0bb84acd1ed7a68910514373bca794613b5e7890fe189a50125c9293ee3dfe50ddbe8790021"
         },
         {
           "alg" : "SHA-384",
-          "content" : "8ab5fccdb93577f4647a5cbd8e8c05681715e2400ffca8a846d7ccb728c9795c59f0e9bb2f8dfe83b53c6f059a3c0a66"
+          "content" : "5640ce7cb69f3acedae59c25e6b53a36c37e5739e0a350220109b1ed13dc65b896c6e6e9e78aabfb11360e308bfa070b"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "281350b84c6ca359ad78a8eb682df998d00ddd1e0342fc677ba493fbe887ba85b720e0e1c55955c1390129ff5f49890b"
+          "content" : "830530aa204a8e7438e2c78e7e9a57ede6ad6dd682da187f414167a1fccc7c2f226d3be98a732f929cbe226dfbfe20c0"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "567d8e431f7d0d8186dd1e7d8d43c17a657f30712bb6f96bf71b4b8e8059b1ef"
+          "content" : "a087cfa2d5d338604b1e2d186fb3adcb38c1e1cff758fc167872022e737c84f3"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "4c70bd56b697b1e7565d0565294584955718872a256a977511c27ae3e30f3b7cc6536967fb41fe4acecee9e74ba623a3d2e2765ba489580eec1834dce1b8cbac"
+          "content" : "72402c1d30d4abbab546078dd8f39fe4fedfb2192d8121d88de2f97f6e11a8ab7a4b287fee97317af8ec6582885564371cbdbd0c8cb82898784e253c8792247e"
         }
       ],
       "licenses" : [
@@ -3719,7 +3719,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-el@10.1.55?type=jar",
+      "purl" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-el@10.1.63?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -6515,45 +6515,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-yaml@2.21.4?type=jar",
+      "bom-ref" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-yaml@2.21.10?type=jar",
       "publisher" : "FasterXML",
       "group" : "com.fasterxml.jackson.dataformat",
       "name" : "jackson-dataformat-yaml",
-      "version" : "2.21.4",
+      "version" : "2.21.10",
       "description" : "Support for reading and writing YAML-encoded data via Jackson abstractions.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "dbcdab46b92513cc9a3d40283ab38722"
+          "content" : "c98a82f6379aea2a0fcdac95a3fe3839"
         },
         {
           "alg" : "SHA-1",
-          "content" : "d506a8a96ba24172110aca439e78fd6a38a11799"
+          "content" : "c913db7a973d45dafff734e143f2a9c4fe6ba59d"
         },
         {
           "alg" : "SHA-256",
-          "content" : "055eb4c008ab12f0cb63e93a6454463d032fde0fca85943d69f8dc7469489e4b"
+          "content" : "b9aef10960e2186596a70d1cda183163d64b0727247a8a5089a65f34e366e832"
         },
         {
           "alg" : "SHA-512",
-          "content" : "38584504be298e13c811ff19aeeb4257400f979d44427f38b55f76b6e0cd1d8a1cdbe627d93899099d7fd468fcdbee196feb1760a2f7128adbf88acaf499b364"
+          "content" : "235f95b3e0693665395a1a0a159b9cfe333256a1174dc9b4b1833e3d2c1850c585a971992bc9db5412a8d6bb4c8caf8d509b09715cc8fe56f9c1f4f38739ba45"
         },
         {
           "alg" : "SHA-384",
-          "content" : "78921887b85d67178ab2b41bf942c42defa3591feeeb4f584e04e9e358c5e2b880be0414c297e5cdf46743a88f65399a"
+          "content" : "0a929608942bd567b5980c9ea1967ff45fa6248bd9fc4d8e114f67b9bc7d6662f5aaa6f9273991df677ab8a69550c184"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "910a2d7def9f8633e74ee919acaabed2fdc6a20736ecb70ef4a1d13fe358b774de3b171ac54657d02a7a2e97b1f69a3e"
+          "content" : "e4d616089fa89c9751b5014421ab599195920827953a65884fb0842d70b97dfea0470eb22184282079f7a3383a0ffd70"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "077989d3f63c6570f4aba1d88f48a0d9b7ff2b82a0f347caa6170d581cd01b47"
+          "content" : "05f334922bc282ce2ec6722bc2c908822e79a5e85b763089d1860bef637e75b9"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "3219d87203f67f9a00651c53319637eb2f438a121bfd8ccccddd78946abd15d32ffe2fba2fe2f51459c4a44c237be67488c330603b1138b209cd4a548ed17f91"
+          "content" : "6296d96a16fb75d76db40f7632b24a42be727544cd14b106d23fceccf26f71177a4ac58765885d5bbfa11c096403bdf0dc2973416c7d32bd9d25e978863ddae4"
         }
       ],
       "licenses" : [
@@ -6563,7 +6563,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-yaml@2.21.4?type=jar",
+      "purl" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-yaml@2.21.10?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -7457,45 +7457,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+      "bom-ref" : "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
       "publisher" : "PostgreSQL Global Development Group",
       "group" : "org.postgresql",
       "name" : "postgresql",
-      "version" : "42.7.11",
+      "version" : "42.7.15",
       "description" : "PostgreSQL JDBC Driver Postgresql",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "b969f87f07d6434bd77cdc5e440da49a"
+          "content" : "40301247bcff3e4f0ed3e6002bfbb0aa"
         },
         {
           "alg" : "SHA-1",
-          "content" : "4c21cdd1b3938f400703716d37c4e8ca4d332808"
+          "content" : "b914f940d45e3a661e9faab38b0091f432b65c27"
         },
         {
           "alg" : "SHA-256",
-          "content" : "1981b31d3993c58702783c1cddf10a34e48c1f413d70ff1cb6def0a143484647"
+          "content" : "9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef8881"
         },
         {
           "alg" : "SHA-512",
-          "content" : "7022c5eb9ca40612748af2d51fedaf773beeef60d46742c807ea0eb4a72107ea98bd1bb7fde484afa199f862b8be9dc827cc203a36c61df832fe6797413bf944"
+          "content" : "c8de745e92c29cb14fadfa60cf783ecb64d7a36cb2c3eb4adaa8a69edf2ad35a49bf4ec94d522d55a5fa20dc07a92f58a77dc33c453e8c722631245cbfa6d429"
         },
         {
           "alg" : "SHA-384",
-          "content" : "71efac9613404865e11e81f96086aec5f851ebdf96b68b915bff57ccc8359b9a2114123e09ba897280518e64f6cfb0ad"
+          "content" : "125e9e5ff7b48d550be939b51acc88d26d6bc24d36961df7ec2822a6c698277425c703227986b2c4648eea2291523c6f"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "65aa9b43829ac1998496b941fb12f2b8d1220ce025a426fcb93d68b83637a72fbd3d899195209d0f0b061f085d9b32da"
+          "content" : "c925428af654bcf80a266c0a00cb10a062b318c1b204684f3ea0a84f17e0b8744509d19067c0f18a0310f8fa78274949"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "1b7b5d4ac5792d6a8223d567790a2d6c999d3166813e41d3774c5e3f8619c988"
+          "content" : "f20403813b0559efed41636dbaf91c2f356f01bbac474cc42b3377d53ba19e07"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "2a4f18f20598ed0b8c0a7cc9f4b9b28be4856d03e4f6ae399b1aec07b3362e4632e6e8132dc2ca6e010faf92362e291d0acb2542c84a45c9c1dc746dd872b4e6"
+          "content" : "d6925ee078200e758298137c9a73695f90bdd9cc8a1c4cfb02e58d4a2d2ef3abffe79940ecd6e99646bf7fc0ab4d2df16be77895ade6fbc61d76e72df7eb72a7"
         }
       ],
       "licenses" : [
@@ -7506,7 +7506,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+      "purl" : "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -7523,6 +7523,67 @@
         {
           "type" : "vcs",
           "url" : "https://github.com/pgjdbc/pgjdbc"
+        }
+      ]
+    },
+    {
+      "type" : "library",
+      "bom-ref" : "pkg:maven/org.checkerframework/checker-qual@3.55.1?type=jar",
+      "group" : "org.checkerframework",
+      "name" : "checker-qual",
+      "version" : "3.55.1",
+      "description" : "checker-qual contains annotations (type qualifiers) that a programmerwrites to specify Java code for type-checking by the Checker Framework.",
+      "scope" : "required",
+      "hashes" : [
+        {
+          "alg" : "MD5",
+          "content" : "05361199dc29af8334d1405f28b83109"
+        },
+        {
+          "alg" : "SHA-1",
+          "content" : "3d40699936a66b2d4c1f759f2f1a0446c8cf64fc"
+        },
+        {
+          "alg" : "SHA-256",
+          "content" : "857658c8bdcbff794949a8d9922f88d63ee3751c203c7cd7d21ea97f9e745288"
+        },
+        {
+          "alg" : "SHA-512",
+          "content" : "564b78a1a0e76c756b74c60f9441a43cc5232b5d887bf7a701fdf8ff9e646f2900a10a56254534fa69499dff864338037edfb6d05f59ba52351e1013a522f316"
+        },
+        {
+          "alg" : "SHA-384",
+          "content" : "cd20464a20b4f93e85f5e1917f747696b28803d171fa8d34762b3eac6b4541a0472772c21585fa5f43c1ae188a6dab48"
+        },
+        {
+          "alg" : "SHA3-384",
+          "content" : "1c7d8fe4a8922ef5a739ff7cf52c1a93f3aec79c7024a0e6f827ec865e6c63ee2818ce1d9412d9768bb2f45eb441bc0b"
+        },
+        {
+          "alg" : "SHA3-256",
+          "content" : "9eae4832715938932bbaf8846e4f8d24daf664bc2f368f65a6847644faab7329"
+        },
+        {
+          "alg" : "SHA3-512",
+          "content" : "5be2781a61e995e9cf1b284a9439f32391fc280b41d5b5c34c75539e055be9fd519564caef2f4a96672ad4946fd83ee391126c45d74f30c1ef606e5338dd842e"
+        }
+      ],
+      "licenses" : [
+        {
+          "license" : {
+            "id" : "MIT"
+          }
+        }
+      ],
+      "purl" : "pkg:maven/org.checkerframework/checker-qual@3.55.1?type=jar",
+      "externalReferences" : [
+        {
+          "type" : "website",
+          "url" : "https://checkerframework.org/"
+        },
+        {
+          "type" : "vcs",
+          "url" : "https://github.com/typetools/checker-framework.git"
         }
       ]
     },
@@ -8065,44 +8126,44 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.80.2?type=jar",
+      "bom-ref" : "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.87?type=jar",
       "group" : "org.bouncycastle",
       "name" : "bcprov-jdk18on",
-      "version" : "1.80.2",
-      "description" : "The Bouncy Castle Crypto package is a Java implementation of cryptographic algorithms. This jar contains the JCA/JCE provider and low-level API for the BC Java version 1.80.2 for Java 1.8 and later.",
+      "version" : "1.87",
+      "description" : "The Bouncy Castle Crypto package is a Java implementation of cryptographic algorithms. This jar contains the JCA/JCE provider and low-level API for the BC Java version 1.87 for Java 1.8 and later.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "55e4e200cf428d4040c3dc9fc127ac76"
+          "content" : "a92e20542c707afd3274a229bbee3e23"
         },
         {
           "alg" : "SHA-1",
-          "content" : "698ebb5539a939849576a6854bd52e191cbe1c5c"
+          "content" : "3cf2bbc1280a743fd3d4d7d556883c13e5d28be5"
         },
         {
           "alg" : "SHA-256",
-          "content" : "b33227f07dce264daf1aac2e798ef109a4901f31abedac53635746dd93679d3b"
+          "content" : "12d2d3dd82a9ec15e92ec7c7943ee64f6097c6dc12c07e984f1693b77565b9aa"
         },
         {
           "alg" : "SHA-512",
-          "content" : "e10408106bfb52e67ec56fd28185bf835ca47c56ed020167dffdaafaf1cfcf78d7d8e52feb0c8b9b98106df23399ca874d044c29fe2e751fd2c73d91436ba476"
+          "content" : "fec4187f2d152ec10dcbb6928407bfa6dacea393d716bd024cbed907251d181e4eeda389501792435d6b5dac13a468b2f230c2fac80dd6382b9c0a6e4d85ff71"
         },
         {
           "alg" : "SHA-384",
-          "content" : "192c6241e7db98b3abb7f758bc642998c854f232ed5396ac88e3618e72a9860a811eb4e40965a0189650a060af5e89db"
+          "content" : "15c760de2553442f7ffadb8ce11d588322591d944ce4aa564b5585032c951b0e3184873842df9be6740930bae86e31a5"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "1bb6707ce62dfb11cf7aa077ffe8280a098f3503e7c6f500dcc4573d7c80e41fcd36c68475202e2c223b57956e243f14"
+          "content" : "c6f023a95268fa9092d201b8225e7c2c8934f18d44d5eb13daa9d780215bcf4eaf46e5fafabc5b0e7554e34689641421"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "eee6a9d0577bfc05bd2abbc8931fc2e771578caeaea0004f124c0af9e6ce1667"
+          "content" : "8c05defb10b3b6f03127fef3b45f1553b75d57a26e43910cc9dd10a3d20f9d08"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "ffc32177e00a95499323552e5d1670d3fe0c4fddc8f0100d2c9be8ee0c920b2f493be4110a145f79974966621e6293bb7cd51c7b9166f9b6c8279920b5876053"
+          "content" : "775a7cad19e9792b4b9553e665f8f1d7540acec39984162406219d6b2dccf9272ef871f6c068cf46dfcc462383c3810b10e49bda087b7344e17eab4bbecdedc8"
         }
       ],
       "licenses" : [
@@ -8113,7 +8174,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.80.2?type=jar",
+      "purl" : "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.87?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -8527,45 +8588,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-codec-http@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-codec-http@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-codec-http",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "17647f3dcda67916dac602de8c8f2ca5"
+          "content" : "b67353d61e3f4412e7132fd8152eb33e"
         },
         {
           "alg" : "SHA-1",
-          "content" : "69d785784208bae296fa74d802772687c6947754"
+          "content" : "59284077727f7cc3fc08ecf6a67e4fcf49a6f9ff"
         },
         {
           "alg" : "SHA-256",
-          "content" : "4018529d3d6aecf4044b98c75d9a90c91839ddf49c7aa484c5ac81c90a15da02"
+          "content" : "0fb53d01b974433ca8d3eede6ac29380c701b86092c645f2a528d4be7c941eef"
         },
         {
           "alg" : "SHA-512",
-          "content" : "47d41c724aa9763ba2b36618d4905f02546e83ea0b498f0022a9a9483c158ce88794c657a679a6cf4495680f18d2a7d2f9c70038d5d0cb27d97f36cf4b36f423"
+          "content" : "cd385acea1d777bc4aa44fcf8db6c5df675b131df23701aeeac34dd4183a22d044291427631fc59846772ed0bb57940b0bc52634b6343de532d64f2274afa844"
         },
         {
           "alg" : "SHA-384",
-          "content" : "a986969aaa528a168981b4b70031a3ec9adc482a78224a96ee7110840acce8d4c8c5ce0b39d330821c993f1a6483a94b"
+          "content" : "c4ca69089da9d2c79b48fffbf07f425e0bb0f4371f777ccd33c88367762b58c2c8d807836a5cc1e9ec658b3a490f659f"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "ec7423bd39906638bfd36a127f18f9fc9c8d51431aa7daa4981bc7361a1851e6afbd939f9d5c56e24ab94ada08c6ff52"
+          "content" : "f1ec673a7ff2d1def2dc12d46dc309da73619c7b6fccc2d4bd9702b629d6b8752b26ba3e46825067e7cc5ba8d08166b9"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "c108c82107511a4d96a6dd7613f2f7a7887e6c79c2f2c0256abfbd7fa93bba54"
+          "content" : "d079db5da2add43f54bf2c4e000d5337e21a3c08ec7253036faab3243b1e8e0e"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "05d36acb34894cbfb3160bf2ec19950a0a1fdd15772c9e11a7006b8357b8a9c3b0111673b2fd1ac44f3d3a9cff7f37f56671baeec290428d0df008c086ebfb03"
+          "content" : "4427a762342ff623b05f3d8e5f42e57e9d919b09a399e50ade1987df0a6cc076ef8a0b2aa0261d7bbd74ab610528f18de8130048d8f659aa9e64f1e24c944622"
         }
       ],
       "licenses" : [
@@ -8575,7 +8636,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-codec-http@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-codec-http@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -8593,45 +8654,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-common",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "bfa2258e927ec224143136eda472297c"
+          "content" : "bcb8243dcdee05b795de9f92c0ffce57"
         },
         {
           "alg" : "SHA-1",
-          "content" : "3f1fd5004102cd1146a53d29127804569b63c90f"
+          "content" : "ed4b59f9e00d614bfe53ba01ab231544128daa8b"
         },
         {
           "alg" : "SHA-256",
-          "content" : "26775ca95820711403cf065fa2ec0134a0a04ff5417c688c0237aee68b55838d"
+          "content" : "1779a6861449e82bdd3e3604b7e6ff48f1164d9ca0029ba07ff010fc3eb5343f"
         },
         {
           "alg" : "SHA-512",
-          "content" : "a4317485b0b1434b552c98bcb69a1e1fffdffcdee22c84e61c107dfa9752faff7f5799617c81ba80861f929fe7dcf4436d7bf2af95c4eddd550ebfb75df12cc6"
+          "content" : "523e11529cc62e8b4524218b94eb6d773eadea3e542ebdbdec77ff0634ca4d86e3e6faece8ce48f9438b1a3f4ab29eda9834b136dcb063c2823fdc7872495c0a"
         },
         {
           "alg" : "SHA-384",
-          "content" : "f6dbd09db24ddfbe0b0c7c4480eddbbfc29c9db89ecd38b56e4c9f0ca49907ea45a88479ec6d95ae83c98d490159ab58"
+          "content" : "107b1d6577efda6851bf7c9a9a32c511b48ccb29e2a4b084f5f11b70155ddf73813bf6290dadc9429b46ad35cacd3520"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "151dc11ed193e806580144e00260c6e98f82e7716fe81d7181b923fb1f2656a07acf6e324c90c35cf066e90c023462ba"
+          "content" : "1ae24497d207ffb22233c224b4b2c3cf92ff1a4d08af79241a83972693d2c314c4f8cd48117b7cbc52c7c056e4a42648"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "5c0286ab9cd98756e203f38d8172577ed184c8236478532bbd78f85d4a583ea2"
+          "content" : "9e28d78ce5809b16b2ca8c059f741fe31aa17a0252c130d29947b1d51c9606b8"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "d2f40345230b7f1d5b04b78fd82de5cb94134ca12510d0e53a22245f9c24dcb420c30e8a2cffb26b474782d09cf986c57f9f99df856a481c2fc7f8d066839c10"
+          "content" : "bd2118897bff4b045fcda04af4c6e9e8801f3b704a723ec568bc34a20c0588c64ae24d9779360822d7233711dfafe60c7bc7a9352f129d03c2fd3348b2945338"
         }
       ],
       "licenses" : [
@@ -8641,7 +8702,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -8659,45 +8720,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-buffer",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "fcd9f423d78592d1ca785b68ee9b16ee"
+          "content" : "18704e0818a1b9f3dbcd5dd484e618b6"
         },
         {
           "alg" : "SHA-1",
-          "content" : "6e60e222c27d3534e63e519fb1a9d66c485f62bd"
+          "content" : "8892801c5a57e57ee0cf686ef8ff66c6a60ffa41"
         },
         {
           "alg" : "SHA-256",
-          "content" : "2a194f99fc93d07c4d442d04ac71bd2dc56d3188cd0e4270cdc2a953d1956bf9"
+          "content" : "f7752cc28b39be7191cc01bcb29f9cf681fb302543850764bd0f75b7df88ad20"
         },
         {
           "alg" : "SHA-512",
-          "content" : "a839731d75317f515256c8340d73ea4344c9f488ce2cc31c99c2788d2a33a055482ebc438ebca63a27c0d49728fe778e7d0b06a031a0244728d0b0ccddfe6407"
+          "content" : "73b8cf9589f8ee05d5942414b2029fa61a0c2d32be43053ef3b02b49635a96b750833073dd02c7b5a9d722b404467ec834c398ad1a9fc2cc742170080c0ba6d1"
         },
         {
           "alg" : "SHA-384",
-          "content" : "ed107c69a75793161a6e3ade436cb564224b7bd58ea551b42c5b7d10dd6384fa25538a0064dba4521beb3ca69857c455"
+          "content" : "b49f177079fe9a473971aedc47c278d5cd80ec6d7fca2c5960a5bb134e891036dd8d48d6cbdadfda511a74eb51c92f2e"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "6f1c0b2b2c428e9fdbda3aa37558fa91330be87a7fda93eb2ba66d3b224feef63120216a06e3de2388bdf8648c549f28"
+          "content" : "ec6fe2f9a27171512294f840a524846b423aef7ca9fdfad1a1889576ba118611610975d0c6186c6218305634f3145a0b"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "bb6f4ce57de81fb991b78f4e6861088e46a3e8de176a84757d48d14a2ac1ce74"
+          "content" : "81f679a206ba7a6143b6d1c9d2bc13f7b01426b28f8e0f6998e8aa3a0657e7a0"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "13f9bafd0b5534316b77170719aab58a46daf9d7303b5541887b9171522501fff7b1fbbe6ab887a2a94b2d8455aa42fa059fce9dc21db98309d02e6539e32835"
+          "content" : "c5c7a888d945a44bd037eb94e9d106d0d1caf0921178a2edd8df9dca9d4edeba75190f58525c9d687f6548da54ec7d5424b94e584448e8c085b89797545a4bd8"
         }
       ],
       "licenses" : [
@@ -8707,7 +8768,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -8725,45 +8786,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-transport",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "06b22eaac4fad8e22753969b96b2c36a"
+          "content" : "9eaba02b23c720c1d8a59e47f3754f7e"
         },
         {
           "alg" : "SHA-1",
-          "content" : "cbc238f1f9707f3652252fdc48568cce0e9a01d9"
+          "content" : "e1046979086ea66f248622326765cbf03c3fc8bf"
         },
         {
           "alg" : "SHA-256",
-          "content" : "6bde734d1ec073142eed31b1e68cd5d68fbf241e060b37f07a164e5ecb15631c"
+          "content" : "ff4c784a8dad33f5cb39b2b6e316e421f9b52aad64c6e55e452f9f889d89db08"
         },
         {
           "alg" : "SHA-512",
-          "content" : "ff06cf5971ed28f46f73ecc6f5cbcb2b7dc7f54b9c046678737616fde57ec8e7ca215c63cecd5d2f09c174c1483ec7538a63781009955539be782183fba6558f"
+          "content" : "dcc0790e2d33efd1a37c63fd74cc0f11b4f331512392035a67f294202f4c18559da88dd53b86f35af2147969a791d22ec700bc654502ad529bd324a8df188196"
         },
         {
           "alg" : "SHA-384",
-          "content" : "043d7346fd771eba584d272ab0160aa9c10c011c3f3e7006d02191af6fdd33f73eac4d6fc5e727cba4544dea670cf4a6"
+          "content" : "b1f811a57e487383af58eb5a3b98d8349e4612a70fbc9a84f40479896a525921c3a1a0e00e590e9a01f6a0609cc09ff0"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "599fe6ed7bfc5f22614b8bb82d57467e18c45328d6714d5055d6b2d8cd5286fb014f90672f6b51c52759d1b64222717a"
+          "content" : "a838eccd24656fca6c45f3483fd9c8ab73829dd2fd2ab5e2913a5383b090bd196f74c9e501f3714528f28c3beda3f9e5"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "bb0022cdfa7c304bda6aeb620815ca795973cec8ee1f4d5a6e10225bac004f67"
+          "content" : "302e4b3449cb3dfaeb380ceb0bf8589e541ce64b1bd842074d5436b1a01c88f2"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "92a7fee52ff206f36d150aeacab70169b3e89bb5c8c7878c2932cb8cf98738c7122584336e183cfeb132721f8f22a55b44bca1a724336cadece6ccc4d4621946"
+          "content" : "432bc5f4f0bfc976ecd4346c155a430a7eb9f9e8ca3f27baa19ec906847da5fee21547265dc76741f0dc986f4ffb586598f8e5ed97170555e3a2a27baba62d20"
         }
       ],
       "licenses" : [
@@ -8773,7 +8834,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -8791,45 +8852,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-codec@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-codec@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-codec",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "d4c7467d989f3fce353fde66eb1b4bdf"
+          "content" : "28421f5f63c9e7a37c803e9c88ffed5f"
         },
         {
           "alg" : "SHA-1",
-          "content" : "cf36e54dc81aa160a93780478727bdb3c3fa4600"
+          "content" : "257dec211cf5ef34ee08c6237fb5fa31f9d67dbf"
         },
         {
           "alg" : "SHA-256",
-          "content" : "7252171264dbb5bb8ed38e77f89643b31e3cabc96144ec27b6882435d718a61e"
+          "content" : "c413f5210867100933c659817b1dd053fd46de9d323d8f543dad1d1aeef75f67"
         },
         {
           "alg" : "SHA-512",
-          "content" : "663db82a0b3a83a4417b647b0b08620c915c9f476033d241bd57790fb3e024972a2ac421a66bba49451439c101e04915828d109a76316b8533c87848b7e95453"
+          "content" : "042adb44611a7ebc62530661c9e9343301ff6c9737ba52cfd22a4fa5a8e9ffa74503f463be00712d9c100b26194fc2cd28a6e0267e65da169682c23e6d3db43d"
         },
         {
           "alg" : "SHA-384",
-          "content" : "4d66221bfb9846a4abaf037c91acc3b50831210933f4d352559b075a118704eba58024e5bbaea33f1b96e38ff459030e"
+          "content" : "2f0978f2c065ebb7e0a5da23c353a82412f228f3520661347b01222f6dbc869b11b07ff1a2831fec77f89086f9f1481a"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "db590cd2eaa49fe7f49473af1dc4d55bea45c68c56caa6794455182d5fd6a0792b9aa4a614912fd57859803d437138fa"
+          "content" : "23904fef8380ad5a6e5d65fa47869e9723fceed24c25c626de101db4cea10c7455bfc9fcc8189906c27dc70544f8bc10"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "2e87051eec597bbdea9b1c6b621cc1a08c3737ad5d80abbb9dcfa7f5b6412932"
+          "content" : "61ffd9dbe57902e200855d7036156dfede68b9f016f81fa6f80df7c58fdeac84"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "6a7f5b8b01c8cd272ac0f4936867a896489854856f3b65ee7ba6dd3ecfda5bfad9e1e9150cd76d1421a6e6ef04f90847d1180c1a81b29496cf1424c0f2d39d75"
+          "content" : "24e6c606716141bef5727b11ba2846e48b7a66158a2d8bd386fd2dac7d783b9d684d420c2b2ce7ceb07f222e2b0763a0cae87b3b233c5e899ba40bcc8c1d69ad"
         }
       ],
       "licenses" : [
@@ -8839,7 +8900,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-codec@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-codec@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -8857,45 +8918,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-handler@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-handler@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-handler",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "3ac32114d15dc2b284571f5d35c6b790"
+          "content" : "2b4aa2169f655f88be2385747fd4381d"
         },
         {
           "alg" : "SHA-1",
-          "content" : "567f8742a3d7a0a8be0401dada8fbdbaa7bf02b6"
+          "content" : "bdad330f320c652902dab10a5902fae4f2493330"
         },
         {
           "alg" : "SHA-256",
-          "content" : "245e74e04b6f4e8ef98853152412e3bf1499ce6fcf15329b798c8ce36c3537e2"
+          "content" : "cce24349b11cab046b52cc3cf448197cb87e977ecf2283cd2c936e885db7d50b"
         },
         {
           "alg" : "SHA-512",
-          "content" : "33542ba61fa2ae931d06d6e4c1df904331e0c02dee912a06793959982481df15cc284ebb105cd7de9f31b5beb140a9cd31a609f4fd71182c317a82ead35a4299"
+          "content" : "4eb66d25480be47d8749e0b7e630c16955e7fe3d4763b6549ce5f99f2d05f0de2ed683ba73ef4de005d7ae6c83c291064f05516a9df4162d0b38a7c8c71a5653"
         },
         {
           "alg" : "SHA-384",
-          "content" : "9d80cf4a3d8d402b453e7ce34a4d885a2924b6a56c9ffd9fb26100e123b5ca5397deb70c46085e8714c76db792d658ed"
+          "content" : "42c23d260015d79641d6d9f9674b94f24a88d0bc7d35fb243db197b269a94c970409c12613d6082fef4a7f4df6c4d0ca"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "0bcbf90f65c5333a60b15e46ac69f0b669f5a8932c3042dc3bbd4dcd0f6186a21155911148ae2f19a58394d9dddb6cb7"
+          "content" : "6b8b97bf01e8fb270f568af9630603f213d0fa891dfa284d0093e0e108482022621e4380b88a5739fe8b3157b3f6a67b"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "2844a349d6c7446874174272167217bb70287ae50244fe9f6c9159e23d804dad"
+          "content" : "b94200c2f0baf8985b24a4e96d8a075558890ea9a95a4bb9332506390b8cba06"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "c668303216efc23b45f9efd6c02d8b7814941bcdceb63facb165334f1119a7cb76bfc042a6ca982a852f38a753da71515a02839ab325e230d1a362ce38e88760"
+          "content" : "df69d0b4dd1edd9b57d428e3eda1e2e5c1ba796161857c0aba1c0599118af4be1bec00c1b2b05369af497e3d55338ad2106b51108bd25c3c164df98df0c6979b"
         }
       ],
       "licenses" : [
@@ -8905,7 +8966,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-handler@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-handler@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -8923,45 +8984,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-codec-http2@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-codec-http2@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-codec-http2",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "6449e3a486f2ed3a3c3d2e55eee93cd9"
+          "content" : "f04a6c91214b9a86ff6c6d1222181bbb"
         },
         {
           "alg" : "SHA-1",
-          "content" : "56375e341f0ca44079b1bfb62030285b9de5d713"
+          "content" : "be81d6e1954ad001874ced40b08d6d3c83104550"
         },
         {
           "alg" : "SHA-256",
-          "content" : "aa4e81ab5fa3b7b243eb3e814aa582ab26c073d31b0abffdbb58ee150fa49c16"
+          "content" : "b8993d70e6cdb0202cc843527cb26bbdef83051a9ede0377ee6d43f3ad0b8b3d"
         },
         {
           "alg" : "SHA-512",
-          "content" : "aac3e7c20a1af95b8adf69b08cc09c0045f2ca4ec25516d57f8a4d5f05973369005b8b117e0c18e3741a77ffb0f50d9624bb64c81f9ddf33fe572e4607d79f29"
+          "content" : "37c609b0c6d070b5a76d5d710a69f83c49125f59eea78dc8979f44ff4290bce00d4098e6ee88d3af009302d909dceabebadfa24d7022e75c036163c171380a2b"
         },
         {
           "alg" : "SHA-384",
-          "content" : "a38dd44f5cb48587f0fb42c41a64d3d4d677ecfad681c4c4bee404d79294d9b5f099458648ab7047f3846eb9e15f85cf"
+          "content" : "6730b22579bc44632c1d82f47c4a1e46a85f4583675d9ff3bb4bc712ec6a5ce7081986833fcfa44d1d53239f643c5823"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "3d3bf5ee22ddf455393ee7ab15d888640e86618ddce6f4649fbfd06323105113376c1f7c665c76e6d2d5d9f3e34a57cd"
+          "content" : "d577e1f1e685285e1c38b762f3a8c6c02fce56f3ec15258b5d88d8c35318248c4a209e43688092592dacfaea105c5a46"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "612686c5b416a81f2bc9c8a4b553d59e6d218c83c4204b58df56f9109d2f82bb"
+          "content" : "a2744da42226cab9470eb5b136e503cfe2038dabdcd53b490e1419b5959ef41d"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "85d4272bf01de6b1f64725dc168fb2ac00d83b2f2dd0c63f341967554f15b5dd0b902028448e7a24c9d5948f1d25b7163810c3a612b5056e212203635e5fc797"
+          "content" : "e9bd4ccc61804af470f4922482a5fdfc6c6f16aad6d8dc506f36e871dabdcfbbb3d0bee2179ff3c18f27d44f01f655380afaccfedb95de5a3dc460135783b01f"
         }
       ],
       "licenses" : [
@@ -8971,7 +9032,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-codec-http2@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-codec-http2@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -8989,45 +9050,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-resolver-dns@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-resolver-dns@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-resolver-dns",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "2099aaf4771a939f4720897331acacaf"
+          "content" : "deacd43d31340c54f5218d761d381001"
         },
         {
           "alg" : "SHA-1",
-          "content" : "0d092a2851ecef2a07722da7da80a843f7e936ae"
+          "content" : "600485ee1844150bfed5be5733d802cc00789fc7"
         },
         {
           "alg" : "SHA-256",
-          "content" : "ca25581e4cebd55797ef3b4d0953b75df32c1af77fe771b96bfaa9e701cdb7c3"
+          "content" : "83584c96631a4829e706135ae705c3df840941eff9786e274d14842ef7a2e9a1"
         },
         {
           "alg" : "SHA-512",
-          "content" : "6fc7130da77cfef4510fe9ae2bacd985980cb357d993242605e956c8c4f51bbbdfa9caf1950adaf524793ae0caa520277c0c036be9b5ae2a03447f836fe30256"
+          "content" : "087cb49067918b2a7e254768720b96d26eb93cc78aa136d7cd83d9d4f4627e574214a7a644947e508af5f84b3a4445abad59631684f12f2e42c2b76566417a43"
         },
         {
           "alg" : "SHA-384",
-          "content" : "d858b05204f75696016ad813e8fdfd18a87d8f403bb32154fabcf1c5a08df2f97f8821142c07e08871575fb61093963a"
+          "content" : "fa7fbfb41cc65ffc91d9b8bd8e9060b21fd49a717fca03ded594597d47864370c9496e24ee26582091d5623f4b0efb94"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "7d098aad0661a71b9575c9cd6752ce08f4abb3a9fe786c949aa06cf3895f6afaad4debc800565fa710f6ad26bdd97330"
+          "content" : "04c2af6cf86f858e5ac7dc49e95f3eeb4060adb0b9195c23b385ebcc020b119794e92a08f255309dad8235db74d5d181"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "197fbd0361d6136445d478ebf488a050f3ce3ac6f81a95656d13a2c67490b5c4"
+          "content" : "6679d5bd80eca7965d16ff68abaa5108d36372946077d15e1cedc06358876036"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "d561f016fc0be5fddf0b45d3b84fdfd482f5fa3b8a9373778e2183a4ab3e7ca3a9e0ac66626e75763d374911358ee3e74d249037c6d2cbd1b9de416b466b5779"
+          "content" : "63d754bb9cfcdee440445db1f0cddebbb3393549e0711c2fe4624b31e1a6bb3ae1282f1f9969982abd61e0c77060c9a1571a6e98bc6aa8bda873c4ef3cbfa44b"
         }
       ],
       "licenses" : [
@@ -9037,7 +9098,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-resolver-dns@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-resolver-dns@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -9055,45 +9116,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-resolver@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-resolver@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-resolver",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "129c1aa96462490d58a358aceaba0553"
+          "content" : "bc152ca911790c3eeb27c5d8fcb4c741"
         },
         {
           "alg" : "SHA-1",
-          "content" : "d43b00856050cfd4445a063d5816a4782ae422f9"
+          "content" : "cc35c3492d3822d77e2d8126ab154ec5437bbbe8"
         },
         {
           "alg" : "SHA-256",
-          "content" : "77dd03865965b6c12b9e521bddec82f035caeb33156e09c158289c5094318481"
+          "content" : "99370e6f227acc1a2cdbc9d25b1527c2aa73732b42eb744a7bc0af2c27971d6d"
         },
         {
           "alg" : "SHA-512",
-          "content" : "f4f6d22bd7805e631780d660dfec268960780f9c73da4aa5c2835c89719cb738f457d6a833473c621ccf578cbeacfbf83764360bc50ae3d95b72fe7b5cf3a6c5"
+          "content" : "61e79a8f9ace2a06ce9cfac5ababc896fe2f387a359a1a7078b4c9bbd483c9dfc264feba014335167297c7023a83d5df38012a79afb809afc599e7377f294752"
         },
         {
           "alg" : "SHA-384",
-          "content" : "efa50893602f0bbd54e7cf6e0066192882fb77b0f7271ccb8ba2f5efad3365fe0c5257dab21873300019113376ae9bcf"
+          "content" : "0f021fb2cf3a6dd02b53e3bd75dff1c40f85fa5700a3e39bc11cc353ab5674bf2a69bbd965ecbc69f6f8ce030e053b5c"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "edd91ab9326b41343c7030bef8d897e0ba861ee9e40898ed4b7a38512c31c76b34a8e085f6f96886686b4732e7d3d7a2"
+          "content" : "f114eee33b34949d5fe238fa1bf255c4f2862f833c30bd87dd665e9fa91a50a9ae493a0dcbadf386668c875140e8c078"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "316ea500ee5b62175051f725693669a4909c046e4b009164a23584a0169d6b35"
+          "content" : "f1ca20807aa126808d81a6abc8cc96e38bb43abe6788bc5a7bb32603676beba4"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "3b44e554de6c1aee42d2087eb04e8b9096a5a1ed85ebdd5f8d8e2254dc4b1b3d0a3cf3daad4dfc3d9486de88c70b0b03d75f3e055e6880343d821f147f36e0bd"
+          "content" : "3e1fbccec6dffb659cd7bab726dd35438e50bfb536c72b469f968812c8e46dd09c1fc29de5e6c59fbec2a400dd37309a900ed8bd91074ec9e0bcd80623f2e262"
         }
       ],
       "licenses" : [
@@ -9103,7 +9164,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-resolver@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-resolver@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -9121,45 +9182,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-codec-dns@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-codec-dns@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-codec-dns",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "a424ef4d2ebfea699f9d1218c41f8662"
+          "content" : "d7b4d81ac698a4bb33524c2ba9bedaa1"
         },
         {
           "alg" : "SHA-1",
-          "content" : "0814e353f6c5f9383f2b93d941961f89565f4161"
+          "content" : "1e8101160f8a15e69a32c652cf216f232c7cb16c"
         },
         {
           "alg" : "SHA-256",
-          "content" : "5e996d7ac7597f368ab114fbb91d16788918c7e5bf166345c51e56db54d50fd1"
+          "content" : "39981791d8f6e7ff570c30dde8dd221d269c6c2042d988c0c10179f16ef8ac0b"
         },
         {
           "alg" : "SHA-512",
-          "content" : "6776da183ffbdef92da487c1ff071cb77f1f020c2f9730183a1959226d3bb4f8a592fa8118ea78f3f8938d35129c1bcfd60176d0802803b8897ead66a6e92846"
+          "content" : "5654c3f6f8d8dee3c7bf7fa0048dcceb144f1b1b7f3d493200ab6e30f3474c7aa4c71d077b42140d17bba76cc5209d0c12b69b882cc2c3e248a039cbb2d693ec"
         },
         {
           "alg" : "SHA-384",
-          "content" : "8cf961cacb0ca2ad8edc654105d746078c76a8922780ca209babf65037cdbe1f9cdbbaa9cf6a4d602e88877032867c38"
+          "content" : "536f3139abfb7461cc436e62dd3590e255e88996b4bf436ea913d433405d4203702afde306ef535ed418f5fcbf0810bf"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "cb6d88cdc3ccf23c20d89322ffb35c6172746bb8b9a785599245fc72c645aee44cad19c69a5305e0559158a7fc62b562"
+          "content" : "27821aceb0ff909a50468117093c7c84f68dfc6b70505b30414fc5b7e17e936cd710c1f3144835ae38fa6d0636167943"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "d396287ecffdf697be77ea8bdb43da2f9ce91e13e5abc07ee931a889c5406e99"
+          "content" : "9434a975a12418005ebdc6e9d8407524fef59c0e0a8af26c011fd4a372c536bf"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "d9cb1b743e95eed44fd9fe40db6638e6f0f870b536c240ac23364acc3be06b86e49421bc38d138c6bc30f272a90ccc9ba7cf9d0017acf03d3664cc69a40aa6e0"
+          "content" : "cee0b5d4868f8a1ee067d4863ae406ad8c06c409b85349a19ddee4ed5d291f1d5447dc98c4041b82c8e8981dc7e9b17a253160b01aa85600e1a81374181ccc0f"
         }
       ],
       "licenses" : [
@@ -9169,7 +9230,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-codec-dns@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-codec-dns@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -9187,45 +9248,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-resolver-dns-native-macos@4.1.135.Final?classifier=osx-x86_64&type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-resolver-dns-native-macos@4.1.142.Final?classifier=osx-x86_64&type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-resolver-dns-native-macos",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "9aff4b62bef6c3e4cccb8fc5e72db35c"
+          "content" : "a8454a68e1ef73466b3ed9140beadf53"
         },
         {
           "alg" : "SHA-1",
-          "content" : "160036ecf20002bf9b7b563ea2101f26c3ee64d8"
+          "content" : "b7cd425ffb6089758700e0fec9b14a7e9f342286"
         },
         {
           "alg" : "SHA-256",
-          "content" : "0c86fa27317c4172fff03a0c20286e2c62ef9d60ad78f389a83ede48a5bb54cd"
+          "content" : "d89046d36c1c63c1bcf4d4e3874c8030d04f133ae405ab279241a62061dce85b"
         },
         {
           "alg" : "SHA-512",
-          "content" : "74ce3f47ea26a890d51e8fcbc2e25fba034b12a067b4df61734d5c7ac7d44971e8f55c3360e031f7e867e30b43ba4b8ca8d22e57ae78ed6a0cd769869feec128"
+          "content" : "151e5aee9cca2bcd803341e412c361a2494eb74c0e9424a8edeebf47ea06af7d7743145ec64052ae2d1dc60fcb96a8fec9517772dccabebb8a22f445dda92ef9"
         },
         {
           "alg" : "SHA-384",
-          "content" : "849b343d9e7ef7ad09756ac9e347c0c08315ee60eab116f236eacec23af1ecf4d7a8329f2a0f8699faaf5e8888e135ac"
+          "content" : "3832d9030306acf25777b226a1d098070039fb3466dbad527e4205ac5cb35e49ff591eeee5ea9e1a082fc4ba1489370e"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "9f64f63e61b7c8b7d57d196bb6067e8842643321e32afc7ad62362c8915fdc0f92f3efa639c80173715024cf5916c41d"
+          "content" : "372fb837ea65f2c2eb1deba6e9a34c090cddddfceb01689b5a04c90d62f2c26facec32fbb12b71592292b43e47775683"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "907a413fb830590379df951cfe91051df322ac640e5d8a4f4c4306d6217b0737"
+          "content" : "9546d71fbc6d3360aadc2130b9674da53451e19911601823b9855f4288757455"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "932585e4251601a5d6a6a482ae45a924fae7452e19609bc446d74c584977b6264e60bcc58761cf74b89912dad834520ec1dae16600978528a34a99488cec0b4f"
+          "content" : "4b83edd0b5f2907e337b25fecf94e09bc31f90aec81dcc826d3ca6241df5988861bed847ff0b33dacefa9e6bc47c14cb76a0fc94ca86d1cf284e65b8dce1e3dd"
         }
       ],
       "licenses" : [
@@ -9235,7 +9296,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-resolver-dns-native-macos@4.1.135.Final?classifier=osx-x86_64&type=jar",
+      "purl" : "pkg:maven/io.netty/netty-resolver-dns-native-macos@4.1.142.Final?classifier=osx-x86_64&type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -9253,45 +9314,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-resolver-dns-classes-macos@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-resolver-dns-classes-macos@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-resolver-dns-classes-macos",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "1cc229f2acf3ac7ea3331021f38a684f"
+          "content" : "713814991646ce37f5b4b4bf39653aa7"
         },
         {
           "alg" : "SHA-1",
-          "content" : "508fc43de462e60c814e76d7e23dea59b0cc4fe8"
+          "content" : "305d9fd37466d44498ecd22f9886886ddc4e82f2"
         },
         {
           "alg" : "SHA-256",
-          "content" : "4aab49a507dbbe446ad2c6a7587fe69c511defa6c273ce1a559e3458a3378a5b"
+          "content" : "731de9c583f529dd1125a0fd9b79d407ffce253052d90fbae3e667b6ea3aa4a7"
         },
         {
           "alg" : "SHA-512",
-          "content" : "47d2792a6c257b22d4f61a3dbbc3150d8cada4f89343869c67af5d04282af9f53d3ae1f55b20b173d425725a8e41bb98747a37f8652428a39f0ed02cd801a326"
+          "content" : "3d7ee6fe24d31f537fdd7585e006e2d4a65b56dbaeb8d03dac9eb16514ac1972ee0010b93a19b89d60ab4e24bc3bcec95ba20139d3ded7c4f6152c8d9f83b698"
         },
         {
           "alg" : "SHA-384",
-          "content" : "6cce60f35b59287ca061318411681bba557e046580065d326baaa9097593935b28904d10303cf6cad7b75e71648301cd"
+          "content" : "eaeb62ab312eaa67321bb2bd4a73e3434058690c49fae26629dee1238cd1500c2a0fa212612aa89cc893bb969f3de954"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "ea645153e34d957274f4c98d1796976abe8bbf11655f77f6534143a24c003f1c26a6b70ac1449a5c64058c9be157e682"
+          "content" : "668b3ebd2af59ff66829376269fa7d1313884348056ede1ce1684013d386a4845d9bee31022d974c57ada0620d56da4e"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "de57d13e362c759ec02c183ff526b130deff23b4c376084ed8dd36f760311159"
+          "content" : "12d4f4fdb4a3787f4c879709a1b9b9c57f14a8e39f48548ffa4afb84be740d29"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "b9dd08e2ea0d488f3943027d8a92837697f4687ab3e8fbe54af9ce64c04423740e8a392042e28e81902bc4c1efc5afe7731eaf4553b546ff1900868a70ed1c20"
+          "content" : "1a2a7d41390061f03a46bb3ad6b8f71f46b8523fe8fe715fdd47a266184e6ee35ec2a9a056968099a460cf6310b8ff697bfeba9110da719800f884e41812d47f"
         }
       ],
       "licenses" : [
@@ -9301,7 +9362,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-resolver-dns-classes-macos@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-resolver-dns-classes-macos@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -9319,45 +9380,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-transport-native-epoll@4.1.135.Final?classifier=linux-x86_64&type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-transport-native-epoll@4.1.142.Final?classifier=linux-x86_64&type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-transport-native-epoll",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "97756f389188954811a6dacbfe0005ab"
+          "content" : "ab84481757aff503b6d7efe488525645"
         },
         {
           "alg" : "SHA-1",
-          "content" : "9321b17feb084585c9286208ad2c438cc9abed30"
+          "content" : "085fcebb31eb0f1efcc256680658834abd6db676"
         },
         {
           "alg" : "SHA-256",
-          "content" : "18a40063da3364cffff81c6c2097fb6ebcb45c62264dabcce45aade4fdac3125"
+          "content" : "0c39cd65ebf0c4177b8a5ee1df6cac7d32b5813f64a0060caca69185b870709b"
         },
         {
           "alg" : "SHA-512",
-          "content" : "89e0517d5aded7a91dab4560ff65b7dd8ec30d8a0acadff8fd708dda843df7648cbed22225724376b699c221758a02c674b443a7d18dd707bae7c1985380cc0a"
+          "content" : "c411b582a6d0df5a510094a441b29ccb0c5b371413e0a56db712186502a160835130e3329ad513d46af919fc6839221d61e6c0396260aedd3adc34efebcdb5c1"
         },
         {
           "alg" : "SHA-384",
-          "content" : "a87d40e90002dac61eff262131570623bac1d6a40ceb576601c8e68f5aa791539ac1c5983b6cfc783804fcbe7b2fa51f"
+          "content" : "249adfd5efb5899aa50fa6505da16ba671970118e9cc32ae1822ff6aade553123b2e68b330ea6899ffaf5604264be562"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "015a7d8c67bd0354c13ceabc183ed717b4977d54e2b2c19602d75f439fef81e5e6618ea3222781d6bd7eecb865d5118b"
+          "content" : "c03312bd0f3bef7bcf4d3f17db25204a1a458c98ef8e631b57ad204f238067cf3b59d04f78680470638666ef0452ff72"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "48ba69067259e8ca33aecf4fa5849089ad078a309338e2f2a89a3fcb3aabc2a4"
+          "content" : "79d9ed31fabd7b8cbeb8d590253362862d25f6e8b458ca0fa64e52433bbeb19b"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "102fdaf685a08dcf3e57101b3470b967a1aa84373b1a874c3e253a66b611daade82faf6954958f018d6e4ed82c612a250bec806d0c7a60966703054fa1ac328b"
+          "content" : "c31f9907dba8072030107728e4ba7c5bfc6e6ee4061589cf828ffda8c4733c5a3bd429b720c4e0c17497954d6e8ba49d747f7acc0969534408b2272dc5393ce4"
         }
       ],
       "licenses" : [
@@ -9367,7 +9428,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-transport-native-epoll@4.1.135.Final?classifier=linux-x86_64&type=jar",
+      "purl" : "pkg:maven/io.netty/netty-transport-native-epoll@4.1.142.Final?classifier=linux-x86_64&type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -9385,45 +9446,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-transport-native-unix-common",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Static library which contains common unix utilities.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "1e2845ca46311605e0a5e1623bc22e47"
+          "content" : "599a01d836c2fca3fb675a674cfcce45"
         },
         {
           "alg" : "SHA-1",
-          "content" : "9ceeb22325232e9998e3f0ae396e5e4cb462672f"
+          "content" : "b4c15768cb8a91e199104bcb8c13d82108f05d18"
         },
         {
           "alg" : "SHA-256",
-          "content" : "a7895075f112611d1640a596c2678a28aab92d5681c1c14755b109b8998f995e"
+          "content" : "6274938315c791f5f1343cc8c5b3682987e7300bf44cbc137b1b33be9fdd0002"
         },
         {
           "alg" : "SHA-512",
-          "content" : "e6be72757a08d1389ec5f78c2cb4ab099ed1dc4f1d1003ca892641a07b2fbe248bf2fb5f0b23a67999b98f2feb0e6fa9d897dae4fb6413c912a8b8945986bc11"
+          "content" : "3dddd8f15b06776fe2d1fbb8ef8741fcdc21d7350d283df7f0801f83bcf4e5e9889fbedc8f07e8e75f6c3e370e27734c3e61506d1323aa53b16005fc60e7beea"
         },
         {
           "alg" : "SHA-384",
-          "content" : "fcb44d8789ce69fa7e3245ee13d01754a3a85c6fe9a6a9ecb0ef6c904ea8833525001cfb817db8afa6e412f670f93fcd"
+          "content" : "d27593e1aae9ee629d3ee0d13387c96fccbdf8afe8e8e18b25ee25ed8b26b2ca20de5d600bfb9fc8314787dfc1df73db"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "c8ae6de42edbfe2cff295a4b808beae783eacdfa9b431b090a59340548e03f138bb50dfca3e83ea6365b96fb4a86ee7d"
+          "content" : "2c476eb5264efceed7ccbf3db7c49db963b6fa679fba5796ae9e061cbc4306de771c4110459ca935f6d7332ad2c3cc88"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "111d714be16afedf991598213fd8cab5f0b8ccaa6596ac6cb635b8bda62c61a0"
+          "content" : "0dd8eaa6449f435919ea662917c442375e71d44998dd8e7162d80690d0eb3184"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "b6bc5cbb82b3cbcb250bbc1d1548084ca6d92bf3ced1bced111f4aa3bbfe6f77f87208d781165f49045262e4fc502d5a2349257046b08a6b8432ec2e6afc3819"
+          "content" : "72972f219ee2ecd4b114b2238ae99bb88e4b3c2dacc2e296b80083fc9d617117622abadc780aec6676ab81372d96f0ae3aa2f9ab3f672b739df3adbceea765c3"
         }
       ],
       "licenses" : [
@@ -9433,7 +9494,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -9451,45 +9512,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-transport-classes-epoll@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-transport-classes-epoll@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-transport-classes-epoll",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "5494b16595a173bc4353eb1fbc4b8033"
+          "content" : "da6f7059d2fea4937681f5635c1c53c9"
         },
         {
           "alg" : "SHA-1",
-          "content" : "4f2bd9bcd7c91768c1f9aca8e62870ece18527bd"
+          "content" : "f4c6fab331d91503465b2e249f3994c67e10a2e6"
         },
         {
           "alg" : "SHA-256",
-          "content" : "9d9537ab9e15164c9f0dc0748884c148814a18d78ac6dfa65cf4b3d06068ce01"
+          "content" : "66d6c9018cbe370e99bb0db3e65a82b45a5295f33528f0cf43425ff1978a99ea"
         },
         {
           "alg" : "SHA-512",
-          "content" : "1fb2bd89e154d771580ad2a14f954f3b0325bdf949c1cfe4102a62ff9eb53fd8b1c45373206262a64b644016302cf13f8ae8dfc8a757350402212f82b1dc4e8a"
+          "content" : "a6d3b5196db448145845ff5df9e43af04d5ce81cedbf82a6d15c581b60b760ec6207fb2aaa68dc0cb2f67141d2cc047f04a703980cbc50f107a4c1a8e76ad2e6"
         },
         {
           "alg" : "SHA-384",
-          "content" : "d676506b94103de1b1adc82083eb84e4132c4419ee838a0cdbadef251a835d61bb427e3b4a258fd5d02493615ef67107"
+          "content" : "976aca933a8b565202b41409595f5d495f65ee4f0662a72e4207131a46fefb6cc124c46801992d2c896572a033d71ae6"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "f71e38b5f318a186c0f405fa27a88f35a6029a64226730094db93f8714331d023775f84317d5bf4c6c9e40727f520e87"
+          "content" : "11b918ff4f6f834de2bd16f502a610e40193e12f36f3fda51742f323712ee8963706d6456c8203a7ea2d72e504500cb2"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "bc4e704f8a354fe07524d7eebe2852b8bcc7b61ef5dc285176f8c1d0867d9d08"
+          "content" : "82f61977bff37ed3648d86a3084cc9df76df0435c6b9a2a9613a9021d0cbbfbb"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "1e2f5e1c527812bcda9830eac830242614842b2e0d1292f53bc0e7bddd9b6ab5816dfd0350c29cb2699b736f4e5319cce743bf3890ea117073cb350cda622e81"
+          "content" : "a4da2e33a6cd339e53aa940883fcc038acef0eabfa3c9de5c29b5ffa7786e369a802871ccfe44969d4541c9ae22a676004c6d124d9c44d428cadf8fc3a1792e4"
         }
       ],
       "licenses" : [
@@ -9499,7 +9560,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-transport-classes-epoll@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-transport-classes-epoll@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -9583,45 +9644,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-handler-proxy@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-handler-proxy@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-handler-proxy",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "e981f38ac2e481c77e0685e5bcb0e284"
+          "content" : "cd314f2540f49a25c691702d1353e312"
         },
         {
           "alg" : "SHA-1",
-          "content" : "df2a683563e8ca8442a49ddc9c2da9110dcc3cef"
+          "content" : "0a75cb3fa0a5bbcd46742e6d54cdcc2491c6e697"
         },
         {
           "alg" : "SHA-256",
-          "content" : "75661010630a44468f0e85d7ed8be7779c0cb1369fe85d30799cedc52e9ed3b7"
+          "content" : "07a90ed5a0d076045872c515d0461f765afa63c80ab2f58c1f0501ca14673bd3"
         },
         {
           "alg" : "SHA-512",
-          "content" : "367aff1b592e168775d8de14f5256a714a2bbbf85deb19a2b1c5d21f85d5bd067356dc028466080b6086301bf0a9df16be98286f0b4ddae6e1a679e3f68a58a5"
+          "content" : "219fc79c70ce25b21e2f5d3c499527924cdbbffcad58ecd56b616463fb8998dbdb65314f25a0866fb96053dddc43a8e500aee107d2dafe65f3bd25bf6a207749"
         },
         {
           "alg" : "SHA-384",
-          "content" : "fcd074ad72eea319a8c479f91a2ccf352199d32ea608dad8ec8f243e19e4cdbaeca3c3cdf9fdf568e73c77804b050f34"
+          "content" : "b480ce8bf8844d9102dc9be0f5e082d07d937591304b4143ce9eae491b9a9029ee71cf5237d352b2675eb787dd73309f"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "bfd4c4c8f7a4f57239a824b442cf1ad5d11e70d7abf26794342b296bc8c1e59f510f6f7c082fca349e2cc1aa9c0d5fb8"
+          "content" : "f35aa7d57fb7ae2e6bab70290e6dc47fde6e62f3887729031e41c98fb8e561f93dd625266a0eb5b5d88a58b7ed55072d"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "2bbd040bd29192dca98f50c9f28a711613d2bc72e1b38e20aaf91d7c8e6e0a7c"
+          "content" : "683035a523ec2b08184211e9ae2c5fa57cf7fc8796f1d4b4e900cc1102b48e4a"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "b815dc49bfc7bccae35905aae97546c9156673f7c524ec1a0f505c8e7fc0e462710e611bc212c8b5ae803c2a77d458701ae02c54d127d18a0aeaa64ead762232"
+          "content" : "cf0fee42b7a796aacd1b63a501cccdabcb6e1231ba1ba1ad690f3aa310eb1a61896192bb52f0008e13d6d7efde3c4a5d485ed37c014c24b0afb2ff3d3a539ebf"
         }
       ],
       "licenses" : [
@@ -9631,7 +9692,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-handler-proxy@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-handler-proxy@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -9649,45 +9710,45 @@
     },
     {
       "type" : "library",
-      "bom-ref" : "pkg:maven/io.netty/netty-codec-socks@4.1.135.Final?type=jar",
+      "bom-ref" : "pkg:maven/io.netty/netty-codec-socks@4.1.142.Final?type=jar",
       "publisher" : "The Netty Project",
       "group" : "io.netty",
       "name" : "netty-codec-socks",
-      "version" : "4.1.135.Final",
+      "version" : "4.1.142.Final",
       "description" : "Netty is an asynchronous event-driven network application framework for rapid development of maintainable high performance protocol servers and clients.",
       "scope" : "required",
       "hashes" : [
         {
           "alg" : "MD5",
-          "content" : "f022acaa2b77f55e286168e22a868932"
+          "content" : "94d8720186fd201fc6d7781dd725e023"
         },
         {
           "alg" : "SHA-1",
-          "content" : "65675a46d40f11b27dce2593d05be327d083f5f2"
+          "content" : "b0f7deec3055b5915ed1ac3d7dc303828312d671"
         },
         {
           "alg" : "SHA-256",
-          "content" : "ec7a39e8d7d7e223014115a021273f011c3cb1e8fb187cbfb90a74e76d68c25c"
+          "content" : "1be27e0234113f7707fd374931089fd9291ee321eeedd203f54d19522232daef"
         },
         {
           "alg" : "SHA-512",
-          "content" : "ab55a58bb253d2ad63adaef77e642f009902efa8749746798ad598e219ed487445ccc5f5c4dfaeb8a0616122b5b12257ef709c3ca834786152d7b887a674ec51"
+          "content" : "5cbba6a33e6db57b4a18e2c514038dcff02a5091dee7059a64cc1152f22a70492e984400800b95e493e39a3bc0eb704845219f042f7c4bef04c650e500503710"
         },
         {
           "alg" : "SHA-384",
-          "content" : "68d1053454ae05519e6092ec23c1b11986dac155e128dc6f3f249653bcf8c90e71e31c8db6c88b5691efe5cc26530dd0"
+          "content" : "82e961c85a39fdca4680108c5f10f2ab095f0d26416dafbf734cf26e6a63848c7aecf39ab30c1d3276ec9cb7ac26ef79"
         },
         {
           "alg" : "SHA3-384",
-          "content" : "bd2903d5efe990b81cfc9844cbfbfc2cf36d9f73a7d137bd89eda2590d507a622d0e89ff7d5f08d52be5d2944e71d360"
+          "content" : "2e8a5ac15de9452685f794c6599ab2f18d12025088aa6236d78806eee398f3d52e648e26070a05a45d926403f15c6e85"
         },
         {
           "alg" : "SHA3-256",
-          "content" : "5d6ebec22d5ae3695aea50fff14777bc1b1452477b593ad3d44127149bf9b883"
+          "content" : "0e8a8c2e762e33aea33e9b51dc0e87522f6776e25689870faafa0661b5a27869"
         },
         {
           "alg" : "SHA3-512",
-          "content" : "06686081615d84611543363cdb0398e9411fd7d7c47765b9cf4ee6a2599095c8d55aed91c21759b50e9507eb535b825623a4b5be39caa60444bec00b5cb22805"
+          "content" : "e8d2edc198568ab5f6632a1ab3339837976272d9ab32c5384e7010252dca27a242947b9f2fa7550ec872231241b46f0dd7ef3261c39c4709eb33452f3afbceda"
         }
       ],
       "licenses" : [
@@ -9697,7 +9758,7 @@
           }
         }
       ],
-      "purl" : "pkg:maven/io.netty/netty-codec-socks@4.1.135.Final?type=jar",
+      "purl" : "pkg:maven/io.netty/netty-codec-socks@4.1.142.Final?type=jar",
       "externalReferences" : [
         {
           "type" : "website",
@@ -10213,10 +10274,10 @@
       "dependsOn" : [
         "pkg:maven/org.springframework.boot/spring-boot-starter@3.5.16?type=jar",
         "pkg:maven/org.springframework/spring-web@6.2.19?type=jar",
-        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jdk8@2.21.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.module/jackson-module-parameter-names@2.21.4?type=jar"
+        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.10?type=jar",
+        "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jdk8@2.21.10?type=jar",
+        "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.10?type=jar",
+        "pkg:maven/com.fasterxml.jackson.module/jackson-module-parameter-names@2.21.10?type=jar"
       ]
     },
     {
@@ -10228,10 +10289,10 @@
       ]
     },
     {
-      "ref" : "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4?type=jar",
+      "ref" : "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.10?type=jar",
       "dependsOn" : [
         "pkg:maven/com.fasterxml.jackson.core/jackson-annotations@2.21?type=jar",
-        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.4?type=jar"
+        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.10?type=jar"
       ]
     },
     {
@@ -10239,52 +10300,52 @@
       "dependsOn" : [ ]
     },
     {
-      "ref" : "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.4?type=jar",
+      "ref" : "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.10?type=jar",
       "dependsOn" : [ ]
     },
     {
-      "ref" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jdk8@2.21.4?type=jar",
+      "ref" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jdk8@2.21.10?type=jar",
       "dependsOn" : [
-        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4?type=jar"
+        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.10?type=jar",
+        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.10?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.4?type=jar",
+      "ref" : "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.10?type=jar",
       "dependsOn" : [
         "pkg:maven/com.fasterxml.jackson.core/jackson-annotations@2.21?type=jar",
-        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4?type=jar"
+        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.10?type=jar",
+        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.10?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/com.fasterxml.jackson.module/jackson-module-parameter-names@2.21.4?type=jar",
+      "ref" : "pkg:maven/com.fasterxml.jackson.module/jackson-module-parameter-names@2.21.10?type=jar",
       "dependsOn" : [
-        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4?type=jar"
+        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.10?type=jar",
+        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.10?type=jar"
       ]
     },
     {
       "ref" : "pkg:maven/org.springframework.boot/spring-boot-starter-tomcat@3.5.16?type=jar",
       "dependsOn" : [
         "pkg:maven/jakarta.annotation/jakarta.annotation-api@2.1.1?type=jar",
-        "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@10.1.55?type=jar",
-        "pkg:maven/org.apache.tomcat.embed/tomcat-embed-el@10.1.55?type=jar",
-        "pkg:maven/org.apache.tomcat.embed/tomcat-embed-websocket@10.1.55?type=jar"
+        "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@10.1.63?type=jar",
+        "pkg:maven/org.apache.tomcat.embed/tomcat-embed-el@10.1.63?type=jar",
+        "pkg:maven/org.apache.tomcat.embed/tomcat-embed-websocket@10.1.63?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@10.1.55?type=jar",
+      "ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@10.1.63?type=jar",
       "dependsOn" : [ ]
     },
     {
-      "ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-el@10.1.55?type=jar",
+      "ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-el@10.1.63?type=jar",
       "dependsOn" : [ ]
     },
     {
-      "ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-websocket@10.1.55?type=jar",
+      "ref" : "pkg:maven/org.apache.tomcat.embed/tomcat-embed-websocket@10.1.63?type=jar",
       "dependsOn" : [
-        "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@10.1.55?type=jar"
+        "pkg:maven/org.apache.tomcat.embed/tomcat-embed-core@10.1.63?type=jar"
       ]
     },
     {
@@ -10301,15 +10362,15 @@
     {
       "ref" : "pkg:maven/org.flywaydb/flyway-core@11.7.2?type=jar",
       "dependsOn" : [
-        "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-toml@2.21.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.4?type=jar"
+        "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-toml@2.21.10?type=jar",
+        "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.10?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-toml@2.21.4?type=jar",
+      "ref" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-toml@2.21.10?type=jar",
       "dependsOn" : [
-        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.4?type=jar"
+        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.10?type=jar",
+        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.10?type=jar"
       ]
     },
     {
@@ -10489,7 +10550,7 @@
       "ref" : "pkg:maven/org.springframework.boot/spring-boot-starter-validation@3.5.16?type=jar",
       "dependsOn" : [
         "pkg:maven/org.springframework.boot/spring-boot-starter@3.5.16?type=jar",
-        "pkg:maven/org.apache.tomcat.embed/tomcat-embed-el@10.1.55?type=jar",
+        "pkg:maven/org.apache.tomcat.embed/tomcat-embed-el@10.1.63?type=jar",
         "pkg:maven/org.hibernate.validator/hibernate-validator@8.0.3.Final?type=jar"
       ]
     },
@@ -10711,9 +10772,9 @@
         "pkg:maven/jakarta.xml.bind/jakarta.xml.bind-api@4.0.5?type=jar",
         "pkg:maven/jakarta.validation/jakarta.validation-api@3.0.2?type=jar",
         "pkg:maven/com.fasterxml.jackson.core/jackson-annotations@2.21?type=jar",
-        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-yaml@2.21.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.4?type=jar"
+        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.10?type=jar",
+        "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-yaml@2.21.10?type=jar",
+        "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.10?type=jar"
       ]
     },
     {
@@ -10731,11 +10792,11 @@
       ]
     },
     {
-      "ref" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-yaml@2.21.4?type=jar",
+      "ref" : "pkg:maven/com.fasterxml.jackson.dataformat/jackson-dataformat-yaml@2.21.10?type=jar",
       "dependsOn" : [
-        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4?type=jar",
+        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.10?type=jar",
         "pkg:maven/org.yaml/snakeyaml@2.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.4?type=jar"
+        "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.21.10?type=jar"
       ]
     },
     {
@@ -10794,8 +10855,8 @@
         "pkg:maven/org.springframework.boot/spring-boot@3.5.16?type=jar",
         "pkg:maven/org.springframework.boot/spring-boot-actuator@3.5.16?type=jar",
         "pkg:maven/org.springframework.boot/spring-boot-autoconfigure@3.5.16?type=jar",
-        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.4?type=jar",
-        "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.4?type=jar"
+        "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.21.10?type=jar",
+        "pkg:maven/com.fasterxml.jackson.datatype/jackson-datatype-jsr310@2.21.10?type=jar"
       ]
     },
     {
@@ -10822,7 +10883,7 @@
         "pkg:maven/org.springframework.boot/spring-boot-starter-actuator@3.5.16?type=jar",
         "pkg:maven/org.hibernate.orm/hibernate-community-dialects@6.6.53.Final?type=jar",
         "pkg:maven/org.xerial/sqlite-jdbc@3.46.1.3?type=jar",
-        "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+        "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
         "pkg:maven/org.flywaydb/flyway-database-postgresql@11.7.2?type=jar",
         "pkg:maven/org.flywaydb/flyway-core@11.7.2?type=jar",
         "pkg:maven/org.projectlombok/lombok@1.18.46?type=jar"
@@ -10840,7 +10901,13 @@
       "dependsOn" : [ ]
     },
     {
-      "ref" : "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+      "ref" : "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
+      "dependsOn" : [
+        "pkg:maven/org.checkerframework/checker-qual@3.55.1?type=jar"
+      ]
+    },
+    {
+      "ref" : "pkg:maven/org.checkerframework/checker-qual@3.55.1?type=jar",
       "dependsOn" : [ ]
     },
     {
@@ -10864,7 +10931,7 @@
         "pkg:maven/org.hibernate.orm/hibernate-community-dialects@6.6.53.Final?type=jar",
         "pkg:maven/org.apache.pdfbox/pdfbox@3.0.3?type=jar",
         "pkg:maven/org.xerial/sqlite-jdbc@3.46.1.3?type=jar",
-        "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+        "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
         "pkg:maven/org.flywaydb/flyway-database-postgresql@11.7.2?type=jar",
         "pkg:maven/org.flywaydb/flyway-core@11.7.2?type=jar",
         "pkg:maven/org.projectlombok/lombok@1.18.46?type=jar"
@@ -10881,7 +10948,7 @@
         "pkg:maven/org.hibernate.orm/hibernate-community-dialects@6.6.53.Final?type=jar",
         "pkg:maven/org.apache.pdfbox/pdfbox@3.0.3?type=jar",
         "pkg:maven/org.xerial/sqlite-jdbc@3.46.1.3?type=jar",
-        "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+        "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
         "pkg:maven/org.flywaydb/flyway-database-postgresql@11.7.2?type=jar",
         "pkg:maven/org.flywaydb/flyway-core@11.7.2?type=jar",
         "pkg:maven/org.projectlombok/lombok@1.18.46?type=jar"
@@ -10897,7 +10964,7 @@
         "pkg:maven/org.springframework.boot/spring-boot-starter-actuator@3.5.16?type=jar",
         "pkg:maven/org.hibernate.orm/hibernate-community-dialects@6.6.53.Final?type=jar",
         "pkg:maven/org.xerial/sqlite-jdbc@3.46.1.3?type=jar",
-        "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+        "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
         "pkg:maven/org.flywaydb/flyway-database-postgresql@11.7.2?type=jar",
         "pkg:maven/org.flywaydb/flyway-core@11.7.2?type=jar",
         "pkg:maven/org.projectlombok/lombok@1.18.46?type=jar"
@@ -10913,7 +10980,7 @@
         "pkg:maven/org.springframework.boot/spring-boot-starter-actuator@3.5.16?type=jar",
         "pkg:maven/org.hibernate.orm/hibernate-community-dialects@6.6.53.Final?type=jar",
         "pkg:maven/org.xerial/sqlite-jdbc@3.46.1.3?type=jar",
-        "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+        "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
         "pkg:maven/org.flywaydb/flyway-database-postgresql@11.7.2?type=jar",
         "pkg:maven/org.flywaydb/flyway-core@11.7.2?type=jar",
         "pkg:maven/org.projectlombok/lombok@1.18.46?type=jar"
@@ -10929,7 +10996,7 @@
         "pkg:maven/org.springframework.boot/spring-boot-starter-actuator@3.5.16?type=jar",
         "pkg:maven/org.hibernate.orm/hibernate-community-dialects@6.6.53.Final?type=jar",
         "pkg:maven/org.xerial/sqlite-jdbc@3.46.1.3?type=jar",
-        "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+        "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
         "pkg:maven/org.flywaydb/flyway-database-postgresql@11.7.2?type=jar",
         "pkg:maven/org.flywaydb/flyway-core@11.7.2?type=jar",
         "pkg:maven/org.projectlombok/lombok@1.18.46?type=jar"
@@ -10945,7 +11012,7 @@
         "pkg:maven/org.springframework.boot/spring-boot-starter-actuator@3.5.16?type=jar",
         "pkg:maven/org.hibernate.orm/hibernate-community-dialects@6.6.53.Final?type=jar",
         "pkg:maven/org.xerial/sqlite-jdbc@3.46.1.3?type=jar",
-        "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+        "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
         "pkg:maven/org.flywaydb/flyway-database-postgresql@11.7.2?type=jar",
         "pkg:maven/org.flywaydb/flyway-core@11.7.2?type=jar",
         "pkg:maven/org.projectlombok/lombok@1.18.46?type=jar"
@@ -10961,7 +11028,7 @@
         "pkg:maven/org.springframework.boot/spring-boot-starter-actuator@3.5.16?type=jar",
         "pkg:maven/org.hibernate.orm/hibernate-community-dialects@6.6.53.Final?type=jar",
         "pkg:maven/org.xerial/sqlite-jdbc@3.46.1.3?type=jar",
-        "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+        "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
         "pkg:maven/org.flywaydb/flyway-database-postgresql@11.7.2?type=jar",
         "pkg:maven/org.flywaydb/flyway-core@11.7.2?type=jar",
         "pkg:maven/org.projectlombok/lombok@1.18.46?type=jar"
@@ -10977,7 +11044,7 @@
         "pkg:maven/org.springframework.boot/spring-boot-starter-actuator@3.5.16?type=jar",
         "pkg:maven/org.hibernate.orm/hibernate-community-dialects@6.6.53.Final?type=jar",
         "pkg:maven/org.xerial/sqlite-jdbc@3.46.1.3?type=jar",
-        "pkg:maven/org.postgresql/postgresql@42.7.11?type=jar",
+        "pkg:maven/org.postgresql/postgresql@42.7.15?type=jar",
         "pkg:maven/org.flywaydb/flyway-database-postgresql@11.7.2?type=jar",
         "pkg:maven/org.flywaydb/flyway-core@11.7.2?type=jar",
         "pkg:maven/org.projectlombok/lombok@1.18.46?type=jar"
@@ -11007,7 +11074,7 @@
         "pkg:maven/org.springframework.boot/spring-boot-starter@3.5.16?type=jar",
         "pkg:maven/org.springframework.cloud/spring-cloud-context@4.3.3?type=jar",
         "pkg:maven/org.springframework.cloud/spring-cloud-commons@4.3.3?type=jar",
-        "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.80.2?type=jar"
+        "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.87?type=jar"
       ]
     },
     {
@@ -11023,7 +11090,7 @@
       ]
     },
     {
-      "ref" : "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.80.2?type=jar",
+      "ref" : "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.87?type=jar",
       "dependsOn" : [ ]
     },
     {
@@ -11075,170 +11142,170 @@
     {
       "ref" : "pkg:maven/io.projectreactor.netty/reactor-netty-http@1.2.18?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-codec-http@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec-http2@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-resolver-dns@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-resolver-dns-native-macos@4.1.135.Final?classifier=osx-x86_64&type=jar",
-        "pkg:maven/io.netty/netty-transport-native-epoll@4.1.135.Final?classifier=linux-x86_64&type=jar",
+        "pkg:maven/io.netty/netty-codec-http@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec-http2@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-resolver-dns@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-resolver-dns-native-macos@4.1.142.Final?classifier=osx-x86_64&type=jar",
+        "pkg:maven/io.netty/netty-transport-native-epoll@4.1.142.Final?classifier=linux-x86_64&type=jar",
         "pkg:maven/io.projectreactor.netty/reactor-netty-core@1.2.18?type=jar",
         "pkg:maven/io.projectreactor/reactor-core@3.7.19?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-codec-http@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-codec-http@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-handler@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-handler@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
       "dependsOn" : [ ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-resolver@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-resolver@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-resolver@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-resolver@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-codec@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-codec@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-handler@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-handler@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-resolver@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-resolver@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-codec-http2@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-codec-http2@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-handler@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec-http@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-handler@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec-http@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-resolver-dns@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-resolver-dns@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-resolver@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec-dns@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-handler@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-resolver@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec-dns@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-handler@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-codec-dns@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-codec-dns@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-resolver-dns-native-macos@4.1.135.Final?classifier=osx-x86_64&type=jar",
+      "ref" : "pkg:maven/io.netty/netty-resolver-dns-native-macos@4.1.142.Final?classifier=osx-x86_64&type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-resolver-dns-classes-macos@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-resolver-dns-classes-macos@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-resolver-dns-classes-macos@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-resolver-dns-classes-macos@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-resolver-dns@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-resolver-dns@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-transport-native-epoll@4.1.135.Final?classifier=linux-x86_64&type=jar",
+      "ref" : "pkg:maven/io.netty/netty-transport-native-epoll@4.1.142.Final?classifier=linux-x86_64&type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport-classes-epoll@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport-classes-epoll@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-transport-classes-epoll@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-transport-classes-epoll@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport-native-unix-common@4.1.142.Final?type=jar"
       ]
     },
     {
       "ref" : "pkg:maven/io.projectreactor.netty/reactor-netty-core@1.2.18?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-handler@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-handler-proxy@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-resolver-dns@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-resolver-dns-native-macos@4.1.135.Final?classifier=osx-x86_64&type=jar",
-        "pkg:maven/io.netty/netty-transport-native-epoll@4.1.135.Final?classifier=linux-x86_64&type=jar",
+        "pkg:maven/io.netty/netty-handler@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-handler-proxy@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-resolver-dns@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-resolver-dns-native-macos@4.1.142.Final?classifier=osx-x86_64&type=jar",
+        "pkg:maven/io.netty/netty-transport-native-epoll@4.1.142.Final?classifier=linux-x86_64&type=jar",
         "pkg:maven/io.projectreactor/reactor-core@3.7.19?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-handler-proxy@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-handler-proxy@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec-socks@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec-http@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec-socks@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec-http@4.1.142.Final?type=jar"
       ]
     },
     {
-      "ref" : "pkg:maven/io.netty/netty-codec-socks@4.1.135.Final?type=jar",
+      "ref" : "pkg:maven/io.netty/netty-codec-socks@4.1.142.Final?type=jar",
       "dependsOn" : [
-        "pkg:maven/io.netty/netty-common@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-buffer@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-transport@4.1.135.Final?type=jar",
-        "pkg:maven/io.netty/netty-codec@4.1.135.Final?type=jar"
+        "pkg:maven/io.netty/netty-common@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-buffer@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-transport@4.1.142.Final?type=jar",
+        "pkg:maven/io.netty/netty-codec@4.1.142.Final?type=jar"
       ]
     },
     {
