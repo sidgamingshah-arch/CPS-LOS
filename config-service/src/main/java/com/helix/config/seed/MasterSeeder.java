@@ -390,6 +390,13 @@ public class MasterSeeder implements CommandLineRunner {
         // alias onto its canonical form can never move a figure.
         seedShipped("FACILITY_MASTER", "LC", null, map("classification", "NON_FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
         seedShipped("FACILITY_MASTER", "BG", null, map("classification", "NON_FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
+        // Theme T — the three Islamic-finance contracts (helix-common IslamicContract). Each is FUNDED by
+        // definition (the bank buys / owns / invests in the asset), which IslamicFacilityMasterValidator holds
+        // every later edit to. The type / category are ILLUSTRATIVE: a Murabaha is typically a short deferred
+        // sale, an Ijara and a Musharaka longer-term; a bank restates them through maker-checker.
+        seedShipped("FACILITY_MASTER", "MURABAHA", null, map("classification", "FUND_BASED", "type", "NON_REVOLVING", "category", "SHORT_TERM", "illustrative", true));
+        seedShipped("FACILITY_MASTER", "IJARA", null, map("classification", "FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM", "illustrative", true));
+        seedShipped("FACILITY_MASTER", "MUSHARAKA", null, map("classification", "FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM", "illustrative", true));
 
         // ---- FACILITY_TYPE_REGISTRY — the ONE canonical facility-type vocabulary ----
         // Facility types ran under three incompatible vocabularies (the offered CODE_VALUE list,
@@ -619,6 +626,26 @@ public class MasterSeeder implements CommandLineRunner {
                 map("code", "CP-TRADE",   "title", "Accepted bills / invoices on record", "mandatory", true,  "description", "Drawee-accepted bills or invoices with proof of dispatch, evidencing the underlying trade."),
                 map("code", "CP-ASSGN",   "title", "Assignment of receivables",           "mandatory", true,  "description", "Charge / assignment over the discounted receivables perfected in the bank's favour."),
                 map("code", "CP-DRAWEE",  "title", "Drawee-wise sub-limits recorded",     "mandatory", true,  "description", "Per-drawee concentration sub-limits recorded before the first discounting."),
+                map("code", "CP-MAC",     "title", "No material adverse change",          "mandatory", true))));
+        // Theme T — ILLUSTRATIVE conditions precedent for the three Islamic contracts, so each canonical type has
+        // a usable template (the pre-disbursement gate fails closed on an empty register). The bank's Sharia and
+        // documentation policy supplies the real lists.
+        seedShipped("CP_MASTER", "MURABAHA", null, map("illustrative", true, "items", List.of(
+                map("code", "CP-MMA",     "title", "Master Murabaha agreement executed",  "mandatory", true),
+                map("code", "CP-PROMISE", "title", "Customer's promise to purchase",      "mandatory", true,  "description", "Wa'd to buy the asset from the bank at cost plus the stated profit."),
+                map("code", "CP-OWN",     "title", "Bank's title to the asset evidenced", "mandatory", true,  "description", "Purchase / commodity certificate showing the bank owned the asset before the onward sale."),
+                map("code", "CP-SHARIA",  "title", "Sharia board approval on file",       "mandatory", true),
+                map("code", "CP-MAC",     "title", "No material adverse change",          "mandatory", true))));
+        seedShipped("CP_MASTER", "IJARA", null, map("illustrative", true, "items", List.of(
+                map("code", "CP-IJA",     "title", "Ijara agreement executed",            "mandatory", true),
+                map("code", "CP-OWN",     "title", "Bank's title to the leased asset",    "mandatory", true),
+                map("code", "CP-INS",     "title", "Takaful / insurance of the asset",    "mandatory", true,  "description", "Cover arranged by the owner (the bank), as the lessor bears ownership risk."),
+                map("code", "CP-SHARIA",  "title", "Sharia board approval on file",       "mandatory", true),
+                map("code", "CP-MAC",     "title", "No material adverse change",          "mandatory", true))));
+        seedShipped("CP_MASTER", "MUSHARAKA", null, map("illustrative", true, "items", List.of(
+                map("code", "CP-MSH",     "title", "Musharaka agreement executed",        "mandatory", true,  "description", "States each partner's capital contribution and the profit-sharing ratio."),
+                map("code", "CP-CAPITAL", "title", "Customer's capital contribution",     "mandatory", true),
+                map("code", "CP-SHARIA",  "title", "Sharia board approval on file",       "mandatory", true),
                 map("code", "CP-MAC",     "title", "No material adverse change",          "mandatory", true))));
 
         // ---- CP_MASTER jurisdiction overrides ----
@@ -1569,9 +1596,11 @@ public class MasterSeeder implements CommandLineRunner {
                 vs("CREDIT_OFFICER", "Credit officer", 2),
                 vs("CREDIT_COMMITTEE", "Credit committee", 99),
                 vs("CRO", "Chief risk officer", 99));
-        // Facility types — this dropdown offers exactly the CANONICAL vocabulary
+        // Facility types — this dropdown offers the CANONICAL vocabulary
         // (FacilityTypeRegistry.SHIPPED_PAYLOAD "canonical"), which is also the set of
-        // FACILITY_MASTER / CP_MASTER record keys. OVERDRAFT and BILL_DISCOUNTING are added here
+        // FACILITY_MASTER / CP_MASTER record keys, EXCEPT the three Islamic contracts (MURABAHA,
+        // IJARA, MUSHARAKA), deliberately not offered: this is one global record, so offering them
+        // here would offer them in every jurisdiction. A bank enables them by a maker-checker edit. OVERDRAFT and BILL_DISCOUNTING are added here
         // because both already appear in real facility/sublimit data (and in the FTP curve's
         // behavioural map) while no dropdown could produce them — a list that cannot express the
         // values the data holds is what let three vocabularies drift apart in the first place.

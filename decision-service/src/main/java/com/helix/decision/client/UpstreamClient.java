@@ -867,4 +867,23 @@ public class UpstreamClient {
                         + " DOA_MATRIX packs; not a governed pack");
         return new RulePackDto("fallback_doa_matrix", 0, payload);
     }
+
+    /**
+     * Theme T: whether origination's deal structure carries the "Islamic window" flag. Fail-soft (null when it cannot be
+     * read or states none): the Sharia verdict quotes it as a NOTE only, it never triggers or satisfies the gate.
+     */
+    public Boolean dealStructureIslamicOrNull(String reference) {
+        try {
+            com.fasterxml.jackson.databind.JsonNode n = origination.get()
+                    .uri("/api/applications/{ref}/structure", reference)
+                    .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
+            if (n == null) return null;
+            com.fasterxml.jackson.databind.JsonNode v = n.has("structure") ? n.path("structure").path("islamic")
+                    : n.path("islamic");
+            return v.isBoolean() ? v.asBoolean() : null;
+        } catch (Exception e) {
+            log.debug("deal structure unavailable for {} ({})", reference, e.getMessage());
+            return null;
+        }
+    }
 }

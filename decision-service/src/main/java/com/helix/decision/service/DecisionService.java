@@ -473,6 +473,7 @@ public class DecisionService {
         // Theme K: the deal's configuration dimensions, for a DOA_MATRIX level scoped by segment / facility type /
         // scheme / sector / amount band (a pack with no scoped level routes exactly as before).
         com.helix.common.policy.DealSelector.Facts dealFacts = dealFacts(inputs, exposure);
+        shariaGate(reference, risk, exposure, dealFacts);
 
         // BDB H.1: origination's eligibility verdict, read strictly (502 on an outage). No applicable policy
         // (every shipped deployment: the seeded policies are inactive) leaves the route byte-identical.
@@ -2137,6 +2138,32 @@ public class DecisionService {
     @Transactional(readOnly = true)
     public List<CreditDecision> pending() {
         return decisions.findByStatusOrderByCreatedAtDesc("PENDING_APPROVAL");
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ShariaReviewService shariaReviews;
+
+    /**
+     * Theme T: the Sharia gate, inside {@link #readRoute} so it stops every route (automated, human, an H.4 override /
+     * appeal) before anything is written. No Islamic facility type returns at once: nothing read, nothing added, routing
+     * byte-identical. An Islamic deal routes only once the board APPROVED on the accepted price of record and the
+     * facilities routing just read (409 SHARIA_APPROVAL_REQUIRED / SHARIA_REJECTED / SHARIA_REVIEW_STALE /
+     * ISLAMIC_DEAL_MIXED; 502 when the engine's round cannot be read); then {@code routingBasis.sharia} records it.
+     */
+    private void shariaGate(String reference, RiskSummaryDto risk, RoutedExposure exposure,
+                            com.helix.common.policy.DealSelector.Facts dealFacts) {
+        if (shariaReviews == null) {
+            // Never wired in a shipped build; if it were absent, an Islamic deal is refused rather than routed unreviewed.
+            if (com.helix.common.facility.IslamicContract.composition(null, dealFacts.facilityTypes())
+                    != com.helix.common.facility.IslamicContract.Composition.NONE) {
+                throw ApiException.conflict("SHARIA_APPROVAL_REQUIRED: cannot route " + reference
+                        + " — the Sharia review service is not available, so an Islamic deal is not routed");
+            }
+            return;
+        }
+        Map<String, Object> block = shariaReviews.routeGate(reference, dealFacts.facilityTypes(),
+                risk == null ? null : risk.pricing(), exposure.envelope());
+        if (block != null) exposure.basis().put("sharia", block);
     }
 
     private DecisionOutcome parseOutcome(String value) {

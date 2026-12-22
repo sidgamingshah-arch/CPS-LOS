@@ -269,6 +269,67 @@ public class ConfigService {
                 out.addAll(com.helix.common.policy.DealSelector.closedProblems(st.get("when"),
                         "stages[" + i + "]" + (key == null ? "" : "(" + key + ")") + ".when"));
             }
+            // Theme T: a stage's optional `approval` block declares the engine's vote action and its minimum quorum.
+            if (stages.get(i) instanceof Map<?, ?> st && st.containsKey("approval")) {
+                out.addAll(stageApprovalProblems(st, i));
+            }
+        }
+        return out;
+    }
+
+    /** The vote actions a stage's {@code approval.action} may declare (a closed list). */
+    static final List<String> STAGE_APPROVAL_ACTIONS = List.of(
+            com.helix.common.rbac.ProtectedAction.COMMITTEE_VOTE.name(),
+            com.helix.common.rbac.ProtectedAction.SHARIA_BOARD_VOTE.name());
+
+    /**
+     * Theme T: the authoring problems of one stage's {@code approval} block ({@code {action, minQuorum}}): the action is
+     * from {@link #STAGE_APPROVAL_ACTIONS}, a {@code SHARIA_BOARD_VOTE} quorum is at least 2 (any quorum at least 1), and
+     * the stage is not APPROVAL (the credit decision's own gate, convened per deal by the DoA matrix), is a humanGate and
+     * sits in no parallel group (a satisfied sibling join would retire the gate without its quorum).
+     */
+    static List<String> stageApprovalProblems(Map<?, ?> st, int i) {
+        List<String> out = new java.util.ArrayList<>();
+        Object key = st.get("key");
+        String at = "stages[" + i + "]" + (key == null ? "" : "(" + key + ")") + ".approval";
+        if (!(st.get("approval") instanceof Map<?, ?> a)) {
+            out.add(at + " must be an object {action, minQuorum}");
+            return out;
+        }
+        for (Object k : a.keySet()) {
+            if (!"action".equals(k) && !"minQuorum".equals(k)) {
+                out.add(at + "." + k + " is not an approval field (only action and minQuorum)");
+            }
+        }
+        Object action = a.get("action");
+        String act = action == null ? null : String.valueOf(action).trim();
+        if (act == null || act.isEmpty()) {
+            out.add(at + ".action is required (one of " + String.join(", ", STAGE_APPROVAL_ACTIONS) + ")");
+        } else if (!STAGE_APPROVAL_ACTIONS.contains(act)) {
+            out.add(at + ".action '" + act + "' is not a stage vote action (one of "
+                    + String.join(", ", STAGE_APPROVAL_ACTIONS) + ")");
+        }
+        Object mq = a.get("minQuorum");
+        if (!(mq instanceof Number n) || n.doubleValue() != Math.rint(n.doubleValue())) {
+            out.add(at + ".minQuorum is required and must be a whole number");
+        } else {
+            int q = n.intValue();
+            int floor = com.helix.common.rbac.ProtectedAction.SHARIA_BOARD_VOTE.name().equals(act) ? 2 : 1;
+            if (q < floor) {
+                out.add(at + ".minQuorum " + q + " is below " + floor + (floor == 2
+                        ? ": a Sharia board opinion needs at least two scholars" : ""));
+            }
+        }
+        String k = key == null ? "" : String.valueOf(key);
+        if ("APPROVAL".equals(k) || "APPROVAL".equals(String.valueOf(st.get("lifecycleRole")))) {
+            out.add(at + " is declared on the APPROVAL stage, whose gate the DoA matrix convenes per deal");
+        }
+        if (!Boolean.TRUE.equals(st.get("humanGate"))) {
+            out.add(at + " needs the stage to be a humanGate (humanGate: true): only people vote");
+        }
+        if (st.get("parallelGroup") != null) {
+            out.add(at + " is declared on a stage in parallel group '" + st.get("parallelGroup")
+                    + "': a satisfied sibling join would retire the gate without its quorum");
         }
         return out;
     }

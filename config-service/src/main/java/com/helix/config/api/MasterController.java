@@ -46,6 +46,8 @@ public class MasterController {
     private final com.helix.config.service.RatingSystemMasterValidator ratingSystems;
     private final com.helix.config.service.AiMeasurementMasterValidator aiMeasurement;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.IslamicFacilityMasterValidator islamicFacilities;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.BrandingValidator branding;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.DocumentValidityRuleValidator validityRules;
@@ -94,6 +96,8 @@ public class MasterController {
         formulas.validate(masterType, recordKey, payload);
         models.validate(masterType, recordKey, payload);
         cpConfig.validate(masterType, recordKey, payload);
+        // Theme T: a FACILITY_MASTER record for an Islamic contract (MURABAHA / IJARA / MUSHARAKA, or an alias) is FUND_BASED.
+        if (islamicFacilities != null) islamicFacilities.validate(masterType, recordKey, payload);
         // AUTOSCORING_MAP decides which Auto-scoring answer a human is shown on a scoring-model
         // question (module step 3a): a map onto a module-sourced figure, a label the question does
         // not have, or an inverted option order is refused here.

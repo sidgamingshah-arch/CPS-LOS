@@ -85,6 +85,10 @@ public class FacilityAmendmentService {
 
     // ============================================================ propose
 
+    /** Theme T: the cached, fail-soft facility-type resolver (literal-only on a cold outage) the Islamic refusal reads. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.facility.FacilityTypeResolver facilityTypes;
+
     @Transactional
     public FacilityAmendment propose(String applicationReference, String facilityRef,
                                      Double newAmount, Integer newTenorMonths,
@@ -127,6 +131,16 @@ public class FacilityAmendmentService {
         FacilityViewDto facility = findFacility(env, facilityRef);
         if (facility == null) {
             throw ApiException.badRequest("No facility '" + facilityRef + "' on " + applicationReference);
+        }
+        // Theme T: an Islamic facility was reviewed by the Sharia board on its amount and tenor; amending it needs a
+        // re-review first, which is not available yet — refused before anything is read or written further.
+        com.helix.common.facility.IslamicContract islamic =
+                com.helix.common.facility.IslamicContract.of(facilityTypes, facility.facilityType());
+        if (islamic != null) {
+            throw ApiException.conflict("SHARIA_REREVIEW_REQUIRED: facility " + facilityRef + " on "
+                    + applicationReference + " is a " + islamic.name() + " (a " + islamic.nature().toLowerCase()
+                    + "), reviewed by the Sharia board as it stands. An amendment needs a Sharia re-review, which is not "
+                    + "available yet; nothing was proposed");
         }
         if (!repo.findByApplicationReferenceAndFacilityRefAndStatus(
                 applicationReference, facilityRef, "PROPOSED").isEmpty()) {

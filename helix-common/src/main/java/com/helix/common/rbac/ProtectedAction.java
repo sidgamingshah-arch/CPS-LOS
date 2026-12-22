@@ -373,7 +373,16 @@ public enum ProtectedAction {
      * Export a dataset with its declared identifiers TOKENISED (Theme R, counterparty-service
      * {@code /api/privacy/test-data/**}): for analytics and test data. A HUMAN principal.
      */
-    TOKENISED_EXPORT("tokenised-export", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE"));
+    TOKENISED_EXPORT("tokenised-export", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE")),
+    /**
+     * Cast a Sharia-board opinion on an Islamic deal (Theme T, decision-service {@code POST /api/sharia/{ref}/opinions},
+     * and the workflow engine's vote on a stage whose {@code approval.action} declares it). HARD gate, a HUMAN principal
+     * only, never the deal's RM of record and never the convener. Deliberately disjoint from {@link #COMMITTEE_VOTE}: a
+     * credit-committee member does not vote on the Sharia board, and a scholar does not vote on the credit committee.
+     * The shipped seed gives no one {@code SHARIA_BOARD}: a board member is a named person the bank adds through
+     * ACTOR_ROLE maker-checker.
+     */
+    SHARIA_BOARD_VOTE("sharia-board-vote", Set.of("SHARIA_BOARD"));
 
     private final String key;
     private final Set<String> allowedRoles;
