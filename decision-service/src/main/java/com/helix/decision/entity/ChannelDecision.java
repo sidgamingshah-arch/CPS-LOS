@@ -19,8 +19,8 @@ import java.util.Map;
 /**
  * BDB H.7: one channel's request for an instant decision (decision V99.8.210). APPEND-ONLY. Refs and codes only — never a
  * name, an identifier or a free-text customer field — so it holds no personal data and needs no PersonalDataCatalog
- * entry. {@code internalOutcome} is the bank's (AUTO_DECLINE / AUTO_APPROVE / REFER / REPLAYED / OFF / ERROR); the
- * channel is shown only {@code channelView}.
+ * entry. {@code internalOutcome} is the bank's (AUTO_DECLINE / AUTO_APPROVE / REFER / REPLAYED / OFF / BUSY / ERROR);
+ * the channel is shown only {@code channelView}.
  */
 @Entity
 @Table(name = "channel_decisions")
@@ -94,4 +94,12 @@ public class ChannelDecision {
 
     @Column(name = "answered_at")
     private Instant answeredAt;
+
+    /**
+     * V99.8.260: on a request that ran the automated lane (or reached the route and was refused) and was answered
+     * REFER, the SHA-256 of the facts it was formed on; a repeat on the same facts within the window is answered from
+     * it without the lane. Null on every other row (a repeat itself included, so the window never extends).
+     */
+    @Column(name = "facts_key", length = 64)
+    private String factsKey;
 }
