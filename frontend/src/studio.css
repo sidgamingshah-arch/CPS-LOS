@@ -243,7 +243,7 @@
 
 /* the All screens panel: light, beside the sidebar */
 [data-skin="studio"] .nav-panel { background: var(--canvas); border-inline-end: 1px solid var(--hairline); width: 296px; }
-[data-skin="studio"] .nav-panel-head { color: var(--ink); padding: 22px 12px 8px 20px; }
+[data-skin="studio"] .nav-panel-head { color: var(--ink); padding-block: 22px 8px; padding-inline: 20px 12px; }
 [data-skin="studio"] .nav-panel-title { font: 700 15px var(--font-display); }
 [data-skin="studio"] .nav-panel-btn { border-color: var(--hairline); background: var(--canvas); color: var(--muted); }
 [data-skin="studio"] .nav-panel-btn:hover { color: var(--ink); background: var(--surface-soft); }

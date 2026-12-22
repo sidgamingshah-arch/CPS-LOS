@@ -1,0 +1,4 @@
+/* Fixture (rtl-css-check --selftest): one four-value shorthand whose right and left differ — must FAIL once. */
+.fixture-sided { padding: 0 28px 6px 12px; }
+.fixture-even { margin: 0 8px; padding: 4px 8px 6px; inset: 0 4px 0 4px; border-width: 1px 0 2px 0px; }
+.fixture-logical { padding-block: 0 6px; padding-inline: 12px 28px; }

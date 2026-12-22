@@ -110,7 +110,7 @@ a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: 
 .nav-case-title { color: var(--on-dark-soft); padding: 12px 10px 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
 .nav-case-head {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; position: relative;
-  padding: 0 28px 6px 12px; font-size: 12px; color: var(--on-dark);
+  padding-block: 0 6px; padding-inline: 12px 28px; font-size: 12px; color: var(--on-dark);
 }
 .nav-case-none .nav-case-head { color: var(--on-dark-soft); }
 .nav-case-name { flex: 1 1 100%; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -193,7 +193,8 @@ a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: 
   .case-head-links { margin-inline-start: 0; }
   .case-switch { max-width: none; }
   .stage-bar > li { min-width: 118px; }
-  .stage-bar, .stage-tabs { mask-image: linear-gradient(to right, #000 88%, transparent); -webkit-mask-image: linear-gradient(to right, #000 88%, transparent); }
+  .stage-bar, .stage-tabs { mask-image: linear-gradient(to right, #000 88%, transparent); -webkit-mask-image: linear-gradient(to right, #000 88%, transparent); } /* rtl-ok: the fade at the inline end under ltr; mirrored below */
+  [dir="rtl"] .stage-bar, [dir="rtl"] .stage-tabs { mask-image: linear-gradient(to left, #000 88%, transparent); -webkit-mask-image: linear-gradient(to left, #000 88%, transparent); } /* rtl-ok: the fade at the inline end under rtl */
   .nba-strip { flex-wrap: nowrap; }
   .nba-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 0; }
   .nba-k { display: none; }
@@ -295,7 +296,7 @@ a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: 
 .nba-more > summary { cursor: pointer; list-style: none; color: var(--ocean-8); font-size: 13px; white-space: nowrap; }
 .nba-more > summary::-webkit-details-marker { display: none; }
 .nba-more-list { position: absolute; inset-inline-end: 0; top: calc(100% + 10px); z-index: 30; width: 360px; max-width: 86vw; margin: 0;
-  padding: 10px 14px 10px 30px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; background: var(--canvas);
+  padding-block: 10px; padding-inline: 30px 14px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; background: var(--canvas);
   border: 1px solid var(--hairline); border-radius: var(--r-md); box-shadow: var(--shadow-hover); }
 
 /* the stage's screens on the page's title row */
@@ -331,7 +332,7 @@ a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: 
 /* the stage's tabs, one group per workbench (with two, each opens with the workbench's name) */
 .stage-tab-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px; min-width: 0; }
 .stage-tabs-grouped .stage-tab-group + .stage-tab-group { margin-inline-start: 6px; padding-inline-start: 8px; border-inline-start: 1px solid var(--hairline); }
-.stage-tab-group-label { padding: 0 6px 0 8px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+.stage-tab-group-label { padding-block: 0; padding-inline: 8px 6px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
   color: var(--muted); white-space: nowrap; }
 .ph-tabs .stage-tabs-grouped { gap: 4px; }
 

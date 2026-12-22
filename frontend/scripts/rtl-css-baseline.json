@@ -1,5 +1,5 @@
 {
- "_comment": "Theme O week-4 list: the physical left/right declarations styles.css still holds (selector + property). It may only SHRINK: convert a rule to logical properties, then delete its entry. rtl-css-check.mjs fails a new one.",
+ "_comment": "Theme O week-4 list: the physical left/right declarations styles.css still holds (selector + property). It may only SHRINK: convert a rule to logical properties, then delete its entry. rtl-css-check.mjs fails a new one. The entries for four-value shorthands and horizontal gradients were added when the check began reading them (review fix, week 3): they were already in the sheet, not new.",
  "styles.css": [
   {
    "selector": ".copilot-fab",
@@ -134,6 +134,10 @@
    "prop": "text-align"
   },
   {
+   "selector": ".qc-close",
+   "prop": "margin"
+  },
+  {
    "selector": ".md-view ul, .md-view ol",
    "prop": "padding-left"
   },
@@ -154,6 +158,10 @@
    "prop": "margin-left"
   },
   {
+   "selector": ".rb-chip",
+   "prop": "padding"
+  },
+  {
    "selector": ".peer-grademix-seg + .peer-grademix-seg",
    "prop": "border-left"
   },
@@ -170,12 +178,44 @@
    "prop": "margin-left"
   },
   {
+   "selector": ".table-scroll",
+   "prop": "background"
+  },
+  {
+   "selector": ".ask-check .field-error, .ask-check .field-hint",
+   "prop": "margin"
+  },
+  {
+   "selector": ".info-dot",
+   "prop": "margin"
+  },
+  {
    "selector": ".info-dot::before",
    "prop": "left"
   },
   {
+   "selector": ".info-dot::before",
+   "prop": "margin"
+  },
+  {
+   "selector": ".nav-panel-head",
+   "prop": "padding"
+  },
+  {
    "selector": ".copilot-dock.from-bar",
    "prop": "right"
+  },
+  {
+   "selector": ".user-menu-btn",
+   "prop": "padding"
+  },
+  {
+   "selector": ".wb-tabs-row",
+   "prop": "mask-image"
+  },
+  {
+   "selector": ".wb-tabs-row",
+   "prop": "-webkit-mask-image"
   }
  ]
 }
