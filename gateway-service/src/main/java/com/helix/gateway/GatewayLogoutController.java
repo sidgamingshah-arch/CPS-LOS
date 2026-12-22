@@ -53,7 +53,8 @@ public class GatewayLogoutController {
 
     @PostMapping("/auth/logout")
     public Mono<ResponseEntity<Map<String, Object>>> logout(
-            @RequestHeader(value = "Authorization", required = false) String authz) {
+            @RequestHeader(value = "Authorization", required = false) String authz,
+            org.springframework.web.server.ServerWebExchange exchange) {
         if (resourceServerMode) {
             return Mono.just(error(HttpStatus.CONFLICT, "LOGOUT_AT_IDENTITY_PROVIDER: under oidc / ldap the session"
                     + " belongs to the identity provider; sign out there"));
@@ -68,7 +69,8 @@ public class GatewayLogoutController {
         if (revocations.isRevoked(c.tokenId())) {
             return Mono.just(error(HttpStatus.UNAUTHORIZED, "Token revoked: the session was already signed out"));
         }
-        return revocations.record(token).map(r -> {
+        String ua = exchange.getRequest().getHeaders().getFirst(org.springframework.http.HttpHeaders.USER_AGENT);
+        return revocations.record(token, GatewayTokenController.address(exchange.getRequest()), ua).map(r -> {
             if (r.ok()) {
                 revocations.add(c.tokenId(), c.expiresAtMillis());
                 return ResponseEntity.noContent().<Map<String, Object>>build();

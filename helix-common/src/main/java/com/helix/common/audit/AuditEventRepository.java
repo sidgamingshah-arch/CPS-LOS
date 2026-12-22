@@ -22,4 +22,9 @@ public interface AuditEventRepository extends JpaRepository<AuditEvent, Long> {
     /** Theme C4: the edit events of given outputs (any time), to tell an edited-then-confirmed output apart. */
     List<AuditEvent> findByEventTypeInAndSubjectTypeAndSubjectIdIn(Collection<String> eventTypes, String subjectType,
                                                                   Collection<String> subjectIds);
+
+    /** Theme R access report: [actor, actorType, count, max(occurredAt)] per actor since a time. */
+    @org.springframework.data.jpa.repository.Query("select e.actor, e.actorType, count(e), max(e.occurredAt) from AuditEvent e "
+            + "where e.occurredAt >= ?1 group by e.actor, e.actorType")
+    List<Object[]> actsByActorSince(java.time.Instant since);
 }

@@ -315,7 +315,29 @@ public enum ProtectedAction {
      * (403). HARD gate, a HUMAN principal only. Execution archives or anonymises only what the governed RETENTION_RULE
      * and the absence of a LEGAL_HOLD allow, never an audit trail and never a figure of record.
      */
-    DATA_PROTECTION_APPROVE("data-protection-approve", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE", "CRO"));
+    DATA_PROTECTION_APPROVE("data-protection-approve", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE", "CRO")),
+    /**
+     * Lift a built-in sign-in lockout (Theme R, config-service {@code POST /api/auth/lockouts/{username}/unlock}):
+     * an access administrator, a HUMAN principal, never the locked account's own person, with a reason. Resolved
+     * in-process by config-service.
+     */
+    LOGIN_UNLOCK("login-unlock", Set.of("ACCESS_ADMIN")),
+    /**
+     * Read who holds which roles, their sign-ins and their acts (Theme R, config-service {@code /api/access-report},
+     * the sign-in events and lockouts). A read; it moves nothing.
+     */
+    ACCESS_REPORT_READ("access-report-read", Set.of("ACCESS_ADMIN", "COMPLIANCE", "CRO")),
+    /**
+     * Revoke a registered API client at once (Theme R client credentials): every token it holds is refused at the
+     * gateway from its next refresh, and no new secret is issued for that client id. A HUMAN principal; the client's
+     * own named owner may revoke it too.
+     */
+    API_CLIENT_REVOKE("api-client-revoke", Set.of("ACCESS_ADMIN", "CRO")),
+    /**
+     * Export a dataset with its declared identifiers TOKENISED (Theme R, counterparty-service
+     * {@code /api/privacy/test-data/**}): for analytics and test data. A HUMAN principal.
+     */
+    TOKENISED_EXPORT("tokenised-export", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE"));
 
     private final String key;
     private final Set<String> allowedRoles;
