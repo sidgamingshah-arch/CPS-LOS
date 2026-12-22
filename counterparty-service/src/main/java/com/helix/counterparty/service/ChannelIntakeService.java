@@ -117,12 +117,21 @@ public class ChannelIntakeService {
      * (it is the bank's application); {@code jurisdiction} is the policy's own spelling. {@code possibleDuplicates} are
      * counterparty refs a NAME alone matched, plus every match the door would not link; {@code notLinked} names each of
      * those with its reason ({@code MATCH_OUT_OF_SCOPE}, or for the record an earlier resolution of the same intake ref
-     * named, {@code RECORD_CLOSED} / {@code RECORD_NOT_HELD}), for bank users only.
+     * named, {@code RECORD_CLOSED} / {@code RECORD_NOT_HELD}), for bank users only. {@code relationshipClosed} is true
+     * when the record the intake attaches to is a relationship the bank CLOSED (lifecycle {@code CLOSED},
+     * {@link CounterpartyService#close}): it is linked exactly as before (owner decision 15 rules only on dropped /
+     * discarded prospects; what a channel delivery for a closed relationship should do is an open owner question), and
+     * the flag exists for bank users only — origination puts it on the intake register, never on the channel's answer
+     * (review fix a-r3-5).
      */
     public record Resolution(Long counterpartyId, String counterpartyRef, String counterpartyName, String jurisdiction,
                              String segment, String matchKind, List<String> possibleDuplicates,
-                             boolean negativeCheckHit, boolean created, boolean replayed, List<String> notLinked) {
+                             boolean negativeCheckHit, boolean created, boolean replayed, List<String> notLinked,
+                             boolean relationshipClosed) {
     }
+
+    /** The lifecycle state {@link CounterpartyService#close} gives a relationship the bank exited. */
+    public static final String RELATIONSHIP_CLOSED = "CLOSED";
 
     /**
      * Why a prior resolution is not replayed: the record it named was closed (DROPPED / DISCARDED) since. The intake ref
@@ -240,7 +249,8 @@ public class ChannelIntakeService {
                             canonical(cp.getJurisdiction(), scope), cp.getSegment(), summaryValue(prior.getSummary(), "match"),
                             listOf(prior.getSummary(), "duplicates"),
                             "true".equals(summaryValue(prior.getSummary(), "negative")), false, true,
-                            listOf(prior.getSummary(), "unlinked").stream().map(x -> x.replace(':', ' ')).toList());
+                            listOf(prior.getSummary(), "unlinked").stream().map(x -> x.replace(':', ' ')).toList(),
+                            RELATIONSHIP_CLOSED.equals(cp.getLifecycleStatus()));
                 }
                 // Review fix a-r2-2: the record this intake ref resolved to can no longer be linked (closed, out of scope
                 // or not held), and the application was never written (origination calls the door only then). Refusing
@@ -353,10 +363,15 @@ public class ChannelIntakeService {
             d.put("negativeCheckHit", negative);
             d.put("created", created);
             d.put("reopened", reopened != null);
+            // Review fix a-r3-5 (pre-existing): a CLOSED relationship is linked as before, and said so on the bank's own
+            // trail (the key is present only then, so every other resolution's event is unchanged).
+            boolean relationshipClosed = !created && RELATIONSHIP_CLOSED.equals(cp.getLifecycleStatus());
+            if (relationshipClosed) d.put("relationshipClosed", true);
             audit.system(actor, "INTAKE_COUNTERPARTY_RESOLVED", "Counterparty", cp.getReference(),
-                    "Channel %s intake %s resolved to %s (%s)".formatted(channel, intakeRef, cp.getReference(), kind), d);
+                    "Channel %s intake %s resolved to %s (%s%s)".formatted(channel, intakeRef, cp.getReference(), kind,
+                            relationshipClosed ? "; the relationship is CLOSED" : ""), d);
             return new Resolution(cp.getId(), cp.getReference(), cp.getLegalName(), canonical(cp.getJurisdiction(), scope),
-                    cp.getSegment(), kind, List.copyOf(possible), negative, created, false, unlinked);
+                    cp.getSegment(), kind, List.copyOf(possible), negative, created, false, unlinked, relationshipClosed);
         });
     }
 

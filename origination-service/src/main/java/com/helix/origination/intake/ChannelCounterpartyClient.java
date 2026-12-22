@@ -34,7 +34,8 @@ public class ChannelCounterpartyClient {
      */
     public record Resolution(Long counterpartyId, String counterpartyRef, String counterpartyName, String jurisdiction,
                              String segment, String matchKind, List<String> possibleDuplicates,
-                             boolean negativeCheckHit, boolean created, boolean replayed, List<String> notLinked) {
+                             boolean negativeCheckHit, boolean created, boolean replayed, List<String> notLinked,
+                             boolean relationshipClosed) {
     }
 
     /** Thrown with the upstream's status and its own message (never its body), for the intake to map. */

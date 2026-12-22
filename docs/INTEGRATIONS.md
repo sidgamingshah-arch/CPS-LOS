@@ -441,7 +441,10 @@ the checks and adoption start again and the new application attaches to the same
 list hits now (read strictly at this delivery: an outage is 502, never a pass; a drop's free-text reason is not
 parsed), or a closed record that is no longer a prospect, stays refused with the neutral 409
 `INTAKE_COUNTERPARTY_CLOSED` (no list, reason or counterparty named; nothing written; the reason only on the bank's
-`INTAKE_COUNTERPARTY_REFUSED` audit event). The door's guard keeps the customer record's digest: the same intake ref
+`INTAKE_COUNTERPARTY_REFUSED` audit event). A match whose relationship the bank CLOSED (`CounterpartyService.close`) is
+linked as before — no owner decision rules on it yet — and flagged for the bank only: a `RELATIONSHIP_CLOSED` warning
+on the register and `relationshipClosed` on `INTAKE_COUNTERPARTY_RESOLVED` / `CHANNEL_INTAKE_ACCEPTED`; the channel's
+answer is unchanged (review fix a-r3-5). The door's guard keeps the customer record's digest: the same intake ref
 with a different customer is 409 `INTAKE_PAYLOAD_DIFFERS`, nothing applied. A name-only match never links; it is a
 possible duplicate, notified as `CHANNEL_DUPLICATE` to the RM of record of the matched counterparty (RM_HEAD when it
 has none). Each document goes through the DMS (`storeAsService`, so E1 scans it); a quarantined one is

@@ -290,6 +290,13 @@ public class ChannelIntakeService {
                     ? "a new prospect was created — check before adopting it"
                     : "the application attaches to " + cp.counterpartyRef()));
         }
+        if (cp.relationshipClosed()) {
+            // Review fix a-r3-5 (pre-existing): the counterparty the intake attaches to is a relationship the bank CLOSED.
+            // It is linked as before (owner decision 15 rules only on dropped / discarded prospects; an open owner
+            // question); a bank user sees it here. Internal only: the channel's answer is unchanged.
+            warnings.add("RELATIONSHIP_CLOSED: counterparty " + cp.counterpartyRef() + " is a relationship the bank"
+                    + " closed; the application attaches to it — a bank user decides how to proceed");
+        }
         ChannelIntake row = new ChannelIntake();
         row.setChannel(channel);
         row.setExternalRef(p.ref());
@@ -313,6 +320,7 @@ public class ChannelIntakeService {
         d.put("intakeId", saved.getId());
         d.put("counterpartyRef", cp.counterpartyRef());
         d.put("matchKind", saved.getMatchKind());
+        if (cp.relationshipClosed()) d.put("relationshipClosed", true);
         d.put("documents", docs.size());
         d.put("payloadSha256", sha);
         audit.system(principal, "CHANNEL_INTAKE_ACCEPTED", "Application", app.getReference(),

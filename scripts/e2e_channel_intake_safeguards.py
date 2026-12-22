@@ -21,6 +21,9 @@ Asserts:
   * three deliveries of a customer the bank holds only outside the policy's jurisdictions (a-r2-1) are answered exactly
     as three of an unknown customer: 200, 200, 200 — the first creates a prospect, the next two attach to it (before the
     fix the second duplicated it and the third was 409 AMBIGUOUS, telling the channel the bank held the customer);
+  * a customer whose relationship the bank CLOSED (a-r3-5, pre-existing; no owner decision rules on it): an identifier
+    match to it is linked as before and the channel's answer is shaped exactly like a clean one, while the bank's
+    register carries one RELATIONSHIP_CLOSED warning and both internal events say relationshipClosed;
   * a customer ref naming a prospect the bank DROPPED (owner decision 2026-12-22, item 15, which replaces
     a-governance-4) is a 200 that reopens it as a draft and attaches the application to it, the channel's answer shaped
     like a clean one with no closure or reopening word; a dropped prospect under the ref held outside the policy's
@@ -335,6 +338,52 @@ def run(tok):
         check("…and no answer says anything about scope, a match or where the bank holds the customer",
               not [w for _, b in known for w in TIPPING if w in json.dumps(b).lower()])
         check("…the out-of-scope record is byte-identical", snapshot(held["reference"]) == held_snap)
+
+    print("== 5c. a customer whose relationship the bank CLOSED: linked as before, flagged for the bank only (a-r3-5) ==")
+    # Pre-existing, unruled by the owner (decision 15 covers only dropped / discarded prospects): a match whose
+    # relationship is CLOSED is linked as a live match — kept, so the channel's answer is unchanged — and the bank now
+    # sees it: the register's RELATIONSHIP_CLOSED warning and relationshipClosed on both services' internal events.
+    gone = make_cp(f"Exited Mills {RUN} Ltd", JUR, "IN", pan=pan("ZV"))
+    must(*call("POST", f"/counterparty/api/counterparties/{gone['id']}/close", {"reason": "e2e: relationship exited"},
+               actor=RM), "close the relationship")
+    gone_snap = snapshot(gone["reference"])
+    check("the relationship is CLOSED", gone_snap.get("lifecycleStatus") == "CLOSED", gone_snap)
+    gref = ref("GONE")
+    st, gc = CI.deliver(CI.envelope("ONLINE", gref, CI.customer(f"Exited Mills Trading {RUN} Pvt Ltd",
+                                                                 pan=pan("ZV"))), token=tok)
+    check("a delivery whose identifier names the closed relationship is a 200", st == 200, f"{st} {msg(gc)}")
+    if st == 200:
+        gapp = CI.app_of(gc["channelView"]["applicationRef"]) or {}
+        row = register_row(gapp.get("reference"))
+        check("…it attaches to the closed relationship as before (IDENTIFIER), the record byte-identical",
+              gapp.get("counterpartyRef") == gone["reference"] and row.get("matchKind") == "IDENTIFIER"
+              and snapshot(gone["reference"]) == gone_snap, f"{row} {snapshot(gone['reference'])}")
+        check("…the register tells the bank: one RELATIONSHIP_CLOSED warning naming the counterparty",
+              [w for w in row.get("warnings") or [] if w.startswith("RELATIONSHIP_CLOSED:")
+               and gone["reference"] in w] != [] and len([w for w in row.get("warnings") or []
+                                                         if w.startswith("RELATIONSHIP_CLOSED:")]) == 1,
+              row.get("warnings"))
+        acc = CI.events("origination", "Application", gapp.get("reference"), "CHANNEL_INTAKE_ACCEPTED")
+        res = [e for e in CI.events("counterparty", "Counterparty", gone["reference"], "INTAKE_COUNTERPARTY_RESOLVED")
+               if (e.get("detail") or {}).get("intakeRef") == gref]
+        check("…and both internal events say relationshipClosed (origination's accept, counterparty's resolution)",
+              len(acc) == 1 and (acc[0].get("detail") or {}).get("relationshipClosed") is True
+              and len(res) == 1 and (res[0].get("detail") or {}).get("relationshipClosed") is True, f"{acc} | {res}")
+        check("…while a clean delivery's events carry no such key",
+              all("relationshipClosed" not in (e.get("detail") or {}) for e in
+                  CI.events("origination", "Application", clean["channelView"]["applicationRef"],
+                            "CHANNEL_INTAKE_ACCEPTED")))
+
+        def shape(b):
+            v = b["channelView"]
+            return (sorted(b), sorted(v), v.get("status"), v.get("documentsRequired"),
+                    [d.get("status") for d in v.get("documents") or []], b["result"].get("warnings"),
+                    b.get("duplicate"))
+
+        check("…the channel's answer is shaped exactly like a clean delivery's (keys, status, documents, warnings)",
+              shape(gc) == shape(clean), f"{shape(gc)} | {shape(clean)}")
+        check("…and names no closure, match or relationship", not [w for w in TIPPING + ["relationship"]
+                                                                if w in json.dumps(gc).lower()], gc)
 
     print("== 6. a customer the bank dropped is reopened, and the channel cannot tell (owner decision, item 15) ==")
     # Item 15 replaces review fix a-governance-4: a dropped prospect under the same customer ref is reopened as a fresh
