@@ -40,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
@@ -160,12 +161,17 @@ public class ExternalDataHub {
                 .orElseThrow(() -> ApiException.notFound("No counterparty " + counterpartyId));
         inScope(domain, cp);
         FetchRequest r = req == null ? new FetchRequest(null, null, null, null, null, null) : req;
-        if (domain.servedFromRecord() && !Boolean.TRUE.equals(r.force()) && r.providerCode() == null) {
+        // Theme U (F4): the identifiers are validated BEFORE anything else is decided — an undeclared or mis-shaped one
+        // is refused before a stored record could be served. A request that carries a REQUEST-sourced identifier (a
+        // value the person typed, e.g. a CPR) is always a fresh, governed call: a stored record landed on some other
+        // value is never served in its place.
+        Map<String, Object> subject = subject(cp, r.consentHandle(), r.gstin(), domain, r.identifiers());
+        SubjectTrace entered = requestSubject(domain, subject);
+        if (entered == null && domain.servedFromRecord() && !Boolean.TRUE.equals(r.force()) && r.providerCode() == null) {
             Map<String, Object> served = servedFromRecord(cp, domain);
             if (served != null) return served;
         }
-        return run(cp, domain, r.providerCode(), r.applicationRef(), r.consentHandle(), r.gstin(), r.identifiers(), who,
-                "counterparty-service", true);
+        return run(cp, domain, r.providerCode(), r.applicationRef(), subject, entered, who, "counterparty-service", true);
     }
 
     /** Retrieve (without landing) a domain origination-service keeps (GSTN, AA); origination lands it. */
@@ -183,7 +189,8 @@ public class ExternalDataHub {
         Counterparty cp = counterparties.findByReference(req.counterpartyRef().trim())
                 .orElseThrow(() -> ApiException.notFound("No counterparty " + req.counterpartyRef()));
         inScope(domain, cp);
-        return run(cp, domain, req.providerCode(), req.applicationRef(), req.consentHandle(), req.gstin(), null, who,
+        Map<String, Object> subject = subject(cp, req.consentHandle(), req.gstin(), domain, null);
+        return run(cp, domain, req.providerCode(), req.applicationRef(), subject, requestSubject(domain, subject), who,
                 callerService == null || callerService.isBlank() ? "origination-service" : callerService, false);
     }
 
@@ -191,7 +198,8 @@ public class ExternalDataHub {
      * Theme U — a REAL-TIME screening request: the request goes out through the hub's rules (approved provider,
      * approved host, quota, evidence stored and scanned before it is read) to a governed SCREENING domain, never served
      * from a stored record; the answer's hits land through the EXISTING screening connector as OPEN hits a named person
-     * disposes. Idempotent (the same provider answer is a DUPLICATE: no second set of hits). A refusal, an outage or an
+     * disposes. Idempotent (an answer repeating the CURRENT screening record is a DUPLICATE: no second set of hits; one
+     * repeating an EARLIER, superseded result is a new result and lands). A refusal, an outage or an
      * unusable answer is a STATED failure — {@code screening.state NOT_PERFORMED}, audited — never a clean result.
      */
     public Map<String, Object> realtimeScreening(Long counterpartyId, String domainRaw, String providerCode,
@@ -268,16 +276,26 @@ public class ExternalDataHub {
             return out;
         }
         out.put("state", "STATED");
-        out.put("record", recordView(cur, d.effectiveRefreshDays(currentRefreshDays(cur)), null, d.label()));
+        Map<String, Object> view = recordView(cur, d.effectiveRefreshDays(currentRefreshDays(cur)), null, d.label());
+        if (cur.getSubjectIdentifierType() != null) {
+            // F4: a record landed on a request-entered identifier says so, by the governed label, so a consumer (the
+            // BUREAU scorecard inputs) can refuse it as a fact of the counterparty — the value stays masked.
+            List<String> labels = new ArrayList<>();
+            for (String k : cur.getSubjectIdentifierType().split(",")) {
+                ExternalDataDomains.IdentifierType t = d.identifierType(k.trim());
+                labels.add(t == null ? k.trim() : t.label());
+            }
+            view.put("subjectIdentifierLabel", String.join(", ", labels));
+        }
+        out.put("record", view);
         return out;
     }
 
     // ============================================================================================ the chain
 
     private Map<String, Object> run(Counterparty cp, Spec domain, String providerCode, String applicationRef,
-                                    String consentHandle, String gstin, Map<String, String> identifiers, String who,
-                                    String caller, boolean land) {
-        Map<String, Object> subject = subject(cp, consentHandle, gstin, domain, identifiers);
+                                    Map<String, Object> subject, SubjectTrace entered, String who, String caller,
+                                    boolean land) {
         List<String> missing = new ArrayList<>();
         boolean hasOne = false;
         for (String id : domain.identifiers()) {
@@ -316,7 +334,7 @@ public class ExternalDataHub {
         for (String code : order) {
             n++;
             ExternalDataRegistry.Provider p = byCode.get(code);
-            Attempt a = new Attempt(chain, n, cp, domain, applicationRef, who, caller, p, code);
+            Attempt a = new Attempt(chain, n, cp, domain, applicationRef, who, caller, p, code, entered);
             // ---- refusals before any byte leaves
             if (p == null) {
                 refuse(a, "NOT_LISTED", "provider " + code + " is not an active " + ExternalData.PROVIDER_MASTER + " record");
@@ -566,17 +584,57 @@ public class ExternalDataHub {
     private Map<String, Object> landOrHandOver(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Spec domain,
                                                Map<String, Object> raw, Landing landing, boolean land, boolean fallback) {
         String providerRef = raw.get("providerReference") == null ? null : String.valueOf(raw.get("providerReference"));
-        // A screening answer is a point-in-time result: a provider that keeps one case reference across screenings must
-        // not have a NEW answer (a new match) read as a replay of the old one, so its key also carries the answer's
-        // content hash. Every other domain keeps the D3 key exactly (a re-delivery under one reference restates nothing).
-        // The hash is over the parsed RESULT (the screened name and its matches, canonical JSON), not the raw bytes: a
-        // re-asked identical result (whose envelope echoes a new request id) is still the same answer.
-        String keyRef = providerRef;
-        if (domain.isScreening() && providerRef != null && !providerRef.isBlank()) {
-            String h = resultHash(landing.data());
-            keyRef = providerRef.trim() + "#" + h.substring(0, 16);
+        // F3: the governed domain's cap (freshness.maxRefreshDays) applies to the record views this landing returns, as
+        // it does to the served-from-record and facts-of-record reads. A domain with no cap (the eight D3) is unchanged.
+        Integer refresh = domain.effectiveRefreshDays(p.refreshDays());
+        if (land) {
+            // G1: one CURRENT record per (counterparty, domain) — supersede-then-insert below — serialised on PostgreSQL
+            // as the single SQLite connection serialised it (this runs inside one transaction). No-op on SQLite. Taken
+            // BEFORE the key is decided: a screening key depends on the CURRENT record (below).
+            keyedLock.lock("external-data-current", cp.getReference() + "|" + domain.code());
         }
-        String key = ExternalData.idempotencyKey(domain.code(), p.code(), keyRef, a.row.getResponseSha256());
+        String key;
+        ExternalDataRecord replayOfCurrent = null;
+        if (land && (domain.isScreening() || takesRequestIdentifier(domain))) {
+            // The CURRENT rule. A screening answer is a point-in-time result; a domain that takes an identifier ENTERED
+            // WITH THE REQUEST (a CPR) can be answered under ONE provider reference whoever it was asked on. Either is a
+            // replay ONLY when it repeats the CURRENT record of (counterparty, domain) — the same key family AND the
+            // same request-entered subject (both none for a request on the counterparty master's identifiers). An
+            // answer equal to an EARLIER, now superseded one (match, no match, then the same match again; CPR A, CPR B,
+            // then the counterparty's own CR number) is a new result: it lands and, for screening, its hits open. The
+            // base key K is the provider reference (hashed when longer than 64 characters — F1 — so the whole key always
+            // fits) plus, for screening, the answer's result hash; the CURRENT record landed under K (or K@<id>) with
+            // the same subject makes it a DUPLICATE; else, when the guard already holds K from an earlier landing, this
+            // transition lands under K@<the id it supersedes>. The eight D3 domains take no request identifier: their
+            // key below is unchanged.
+            String base = domain.isScreening()
+                    ? screeningKey(domain, p, providerRef, landing, a.row.getResponseSha256())
+                    : ExternalData.idempotencyKey(domain.code(), p.code(), boundedReference(providerRef),
+                            a.row.getResponseSha256());
+            ExternalDataRecord current = records.findByCounterpartyRefAndDomainAndRecordStateOrderByIdDesc(
+                    cp.getReference(), domain.code(), CURRENT).stream().findFirst().orElse(null);
+            String ck = current == null ? null : current.getIdempotencyKey();
+            if (ck != null && (ck.equals(base) || ck.startsWith(base + "@"))
+                    && Objects.equals(current.getProviderReference(), cut(landing.providerReference(), 120))
+                    && Objects.equals(current.getSubjectIdentifierType(), a.row.getSubjectIdentifierType())
+                    && Objects.equals(current.getSubjectMasked(), a.row.getSubjectMasked())) {
+                replayOfCurrent = current;
+                key = ck;
+            } else if (guard.priorIngestion(domain.source(), base).isPresent()) {
+                // unique per transition: a record id supersedes once. With no CURRENT record the guard's K came from
+                // ANOTHER counterparty (the guard is not per counterparty), so "superseding nothing" is per counterparty
+                // too — a bare @0 would make a third counterparty's answer a DUPLICATE quoting the second's record.
+                key = base + "@" + (current == null ? "0-" + cp.getId() : String.valueOf(current.getId()));
+            } else {
+                key = base;
+            }
+        } else if (domain.isScreening()) {
+            key = screeningKey(domain, p, providerRef, landing, a.row.getResponseSha256());
+        } else {
+            // every other domain — the eight D3 among them — and every hand-over to origination keeps the D3 key exactly
+            // (a re-delivery under one reference restates nothing)
+            key = ExternalData.idempotencyKey(domain.code(), p.code(), providerRef, a.row.getResponseSha256());
+        }
         a.row.setIdempotencyKey(key);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("domain", domain.code());
@@ -602,7 +660,9 @@ public class ExternalDataHub {
                     domain.label() + " fetched from " + p.code() + " for " + a.row.getCallerService() + " to land",
                     ExternalData.Fields.compact("domain", domain.code(), "providerCode", p.code(),
                             "licenceReference", p.licenceReference(), "evidenceSha256", a.row.getResponseSha256(),
-                            "callUid", a.row.getCallUid(), "landedIn", "ORIGINATION", "metered", true));
+                            "callUid", a.row.getCallUid(), "landedIn", "ORIGINATION", "metered", true,
+                            "subjectIdentifierType", a.row.getSubjectIdentifierType(),
+                            "subjectMasked", a.row.getSubjectMasked()));
             out.put("outcome", "RETRIEVED");
             out.put("payload", raw);
             out.put("idempotencyKey", key);
@@ -611,9 +671,22 @@ public class ExternalDataHub {
             out.put("contractVersion", p.contractVersion());
             return out;
         }
-        // G1: one CURRENT record per (counterparty, domain) — supersede-then-insert below — serialised on PostgreSQL
-        // as the single SQLite connection serialised it (this runs inside one transaction). No-op on SQLite.
-        keyedLock.lock("external-data-current", cp.getReference() + "|" + domain.code());
+        // (the external-data-current lock was taken above, before the key was decided)
+        if (replayOfCurrent != null) {
+            // a screening answer that repeats the CURRENT record: the CURRENT record, exactly as a replay below
+            Optional<IngestionRecord> prior = guard.priorIngestion(domain.source(), key);
+            a.row.setOutcome("DUPLICATE");
+            a.row.setDuplicate(true);
+            a.row.setLandedIn("COUNTERPARTY");
+            a.row.setRecordId(replayOfCurrent.getId());
+            a.row.setMessage("the provider answered the same record (" + key + "); it was not applied a second time");
+            save(a);
+            out.put("outcome", "DUPLICATE");
+            out.put("ingestion", Ingestion.Result.duplicate(domain.source(), key,
+                    prior.map(IngestionRecord::getCanonicalRef).orElse(cp.getReference())));
+            out.put("record", recordView(replayOfCurrent, refresh, null, domain.label()));
+            return out;
+        }
         Optional<IngestionRecord> prior = guard.priorIngestion(domain.source(), key);
         if (prior.isPresent()) {
             ExternalDataRecord existing = records.findByIdempotencyKey(key).stream().findFirst().orElse(null);
@@ -625,7 +698,7 @@ public class ExternalDataHub {
             save(a);
             out.put("outcome", "DUPLICATE");
             out.put("ingestion", Ingestion.Result.duplicate(domain.source(), key, prior.get().getCanonicalRef()));
-            out.put("record", existing == null ? null : recordView(existing, p.refreshDays(), null, domain.label()));
+            out.put("record", existing == null ? null : recordView(existing, refresh, null, domain.label()));
             return out;
         }
         for (ExternalDataRecord cur : records.findByCounterpartyRefAndDomainAndRecordStateOrderByIdDesc(cp.getReference(),
@@ -646,6 +719,9 @@ public class ExternalDataHub {
         rec.setAsOf(landing.asOf());
         rec.setFetchedAt(Instant.now());
         rec.setFetchedBy(a.row.getRequestedBy());
+        // F4: the subject this record was asked on when it was entered with the request — masked, never the clear value
+        rec.setSubjectIdentifierType(a.row.getSubjectIdentifierType());
+        rec.setSubjectMasked(a.row.getSubjectMasked());
         rec.setEvidenceSha256(a.row.getResponseSha256());
         rec.setEvidenceStoredDocId(a.row.getEvidenceStoredDocId());
         rec.setCallUid(a.row.getCallUid());
@@ -686,11 +762,12 @@ public class ExternalDataHub {
                         "licenceReference", p.licenceReference(), "evidenceSha256", a.row.getResponseSha256(),
                         "evidenceStoredDocumentId", a.row.getEvidenceStoredDocId(), "recordId", saved.getId(),
                         "callUid", a.row.getCallUid(), "idempotencyKey", key, "warnings", warnings.size(),
-                        "advisory", true));
+                        "advisory", true, "subjectIdentifierType", a.row.getSubjectIdentifierType(),
+                        "subjectMasked", a.row.getSubjectMasked()));
         out.put("outcome", "LANDED");
         out.put("ingestion", Ingestion.Result.accepted(domain.source(), key, "ExternalDataRecord/" + saved.getId(),
                 domain.label() + " landed", warnings));
-        out.put("record", recordView(saved, p.refreshDays(), null, domain.label()));
+        out.put("record", recordView(saved, refresh, null, domain.label()));
         if (screened != null) out.put("screeningIngestion", screened);
         return out;
     }
@@ -737,8 +814,12 @@ public class ExternalDataHub {
         final ExternalDataCall row = new ExternalDataCall();
 
         Attempt(String chain, int n, Counterparty cp, Spec domain, String applicationRef, String who, String caller,
-                ExternalDataRegistry.Provider p, String code) {
+                ExternalDataRegistry.Provider p, String code, SubjectTrace entered) {
             row.setCallUid(UUID.randomUUID().toString());
+            if (entered != null) {
+                row.setSubjectIdentifierType(entered.identifierType());
+                row.setSubjectMasked(entered.masked());
+            }
             row.setChainUid(chain);
             row.setAttemptNo(n);
             row.setCounterpartyId(cp.getId());
@@ -819,6 +900,11 @@ public class ExternalDataHub {
         ExternalDataRecord cur = records.findByCounterpartyRefAndDomainAndRecordStateOrderByIdDesc(cp.getReference(),
                 domain.code(), CURRENT).stream().findFirst().orElse(null);
         if (cur == null) return null;
+        // Theme U (F4): a record asked on an identifier ENTERED WITH THE REQUEST (a CPR someone typed) is not shown to be
+        // the counterparty's — it is never served in place of a fresh, governed call, whoever asks next on whatever
+        // identifier (the conservative mirror of the rule that such a request is never served from a record). A
+        // record asked on the master's own identifiers (no subject; the eight D3 always) is served as before.
+        if (cur.getSubjectIdentifierType() != null) return null;
         Integer refresh = domain.effectiveRefreshDays(currentRefreshDays(cur));
         ExternalData.Freshness f = ExternalData.freshness(cur.getFetchedAt(), refresh, null);
         if (!"FRESH".equals(f.status())) return null;
@@ -914,6 +1000,12 @@ public class ExternalDataHub {
         m.put("asOf", r.getAsOf() == null ? null : r.getAsOf().toString());
         m.put("fetchedAt", r.getFetchedAt() == null ? null : r.getFetchedAt().toString());
         m.put("fetchedBy", r.getFetchedBy());
+        if (r.getSubjectIdentifierType() != null) {
+            // F4: asked on an identifier ENTERED WITH THE REQUEST (masked); absent when asked on the master's own
+            m.put("subjectIdentifierType", r.getSubjectIdentifierType());
+            m.put("subjectMasked", r.getSubjectMasked());
+            m.put("subjectSource", "REQUEST");
+        }
         m.put("evidenceSha256", r.getEvidenceSha256());
         m.put("evidenceStoredDocumentId", r.getEvidenceStoredDocId());
         m.put("evidenceService", "counterparty-service");
@@ -959,6 +1051,11 @@ public class ExternalDataHub {
         m.put("recordId", c.getRecordId());
         m.put("duplicate", c.isDuplicate());
         m.put("requestedBy", c.getRequestedBy());
+        if (c.getSubjectIdentifierType() != null) {
+            m.put("subjectIdentifierType", c.getSubjectIdentifierType());
+            m.put("subjectMasked", c.getSubjectMasked());
+            m.put("subjectSource", "REQUEST");
+        }
         m.put("callerService", c.getCallerService());
         m.put("message", c.getMessage());
         m.put("startedAt", c.getStartedAt() == null ? null : c.getStartedAt().toString());
@@ -1012,6 +1109,82 @@ public class ExternalDataHub {
             s.put(t.key(), v);
         }
         return s;
+    }
+
+    /**
+     * Theme U (F4): who a request asks ON when that came from identifiers ENTERED WITH THE REQUEST — the identifier
+     * type key(s) and the value(s) masked ({@link #mask}). Never the clear value.
+     */
+    record SubjectTrace(String identifierType, String masked) {
+    }
+
+    /**
+     * The request-entered part of a validated subject: every {@code REQUEST}-sourced identifier type of the domain with a
+     * value, in the domain's declared order; null when there is none (the counterparty master's identifiers only — the
+     * eight D3 domains always).
+     */
+    static SubjectTrace requestSubject(Spec domain, Map<String, Object> subject) {
+        List<String> types = new ArrayList<>();
+        List<String> masked = new ArrayList<>();
+        for (ExternalDataDomains.IdentifierType t : domain.identifierTypes()) {
+            if (!"REQUEST".equals(t.source())) continue;
+            Object v = subject.get(t.key());
+            if (v == null) continue;
+            types.add(t.key());
+            masked.add(mask(String.valueOf(v)));
+        }
+        if (types.isEmpty()) return null;
+        return new SubjectTrace(cut(String.join(",", types), 120), cut(String.join(", ", masked), 120));
+    }
+
+    /**
+     * A value masked to its last 3 characters ({@code 870512789} reads {@code ******789}). A value of fewer than 7
+     * characters is masked whole: showing 3 of them would show most of it.
+     */
+    static String mask(String v) {
+        int n = v.length();
+        if (n < 7) return "*".repeat(n);
+        return "*".repeat(Math.min(n - 3, 20)) + v.substring(n - 3);
+    }
+
+    /**
+     * The base idempotency key of a SCREENING answer: the D3 key on the provider's reference plus the parsed RESULT's
+     * hash (the screened name and its matches, canonical JSON — not the raw bytes, so a re-asked identical result whose
+     * envelope echoes a new request id is still the same answer). F1: {@link ExternalData#idempotencyKey} cuts a key at
+     * 200 characters, so a reference longer than 64 characters is keyed by its own hash ({@code sha256:<32 hex>}) — the
+     * whole key, with an {@code @<record id>} transition suffix, always fits. The raw reference stays on the record.
+     */
+    private String screeningKey(Spec domain, ExternalDataRegistry.Provider p, String providerRef, Landing landing,
+                                String responseSha256) {
+        String keyRef = boundedReference(providerRef);
+        if (keyRef != null && !keyRef.isBlank()) {
+            keyRef = keyRef + "#" + resultHash(landing == null ? null : landing.data()).substring(0, 16);
+        }
+        return ExternalData.idempotencyKey(domain.code(), p.code(), keyRef, responseSha256);
+    }
+
+    /**
+     * A provider reference as the CURRENT rule keys it: trimmed, and one longer than 64 characters replaced by its own
+     * hash ({@code sha256:<32 hex>}) so that {@code XDATA/<domain>/<provider>/<ref>} plus a result hash and an
+     * {@code @<record id>} transition suffix stays within 200 characters. Blank stays as given (the D3 key then falls
+     * back to the evidence hash).
+     */
+    private static String boundedReference(String providerRef) {
+        if (providerRef == null || providerRef.isBlank()) return providerRef;
+        String ref = providerRef.trim();
+        return ref.length() > 64 ? "sha256:" + sha256(ref.getBytes(StandardCharsets.UTF_8)).substring(0, 32) : ref;
+    }
+
+    /**
+     * Whether the domain takes an identifier ENTERED WITH THE REQUEST ({@code identifierTypes[].source REQUEST}, e.g. a
+     * Bahrain CPR). Its landings follow the CURRENT rule with the subject in it, and a record asked on such an
+     * identifier is never served in place of a fresh call. The eight D3 domains declare no identifier types: false.
+     */
+    static boolean takesRequestIdentifier(Spec domain) {
+        for (ExternalDataDomains.IdentifierType t : domain.identifierTypes()) {
+            if ("REQUEST".equals(t.source())) return true;
+        }
+        return false;
     }
 
     private static String counterpartyField(Counterparty cp, String field) {

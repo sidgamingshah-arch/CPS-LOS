@@ -17,6 +17,11 @@ pinned, and the contract stub scripts/external_data_stub.py on an OS-assigned po
      scoped to another jurisdiction (409), an undeclared / mis-shaped identifier (400);
   5. real-time screening: a named person's act; the answer lands through the EXISTING screening connector (hits OPEN,
      SCREENING_INGESTED), a replay is idempotent, a potential match is stated, an outage is NOT_PERFORMED — never clear;
+     a replay is a repeat of the CURRENT result only (match, no match, the same match again lands and opens its hit;
+     an identical re-ask stays a DUPLICATE), and a long vendor reference never cuts the result hash off the key;
+     a request-entered identifier is recorded MASKED on the record and the call, such a request is never served
+     from a stored record, a record asked on one is never served in place of a fresh call, and under ONE provider
+     reference a different subject lands while an identical re-ask is a DUPLICATE (section 3);
   6. the domain registry unreadable (config-service down) refuses a fetch with nothing sent.
 Throughout, the counterparty master is byte-identical (nothing here writes it).
 
@@ -165,7 +170,9 @@ def run(stack, stub):
     s, b = hub.fetch(cp1["id"], NEW)
     check("an unapproved provider -> 409 EXTERNAL_DATA_PROVIDER_NOT_APPROVED, nothing sent",
           s == 409 and "NOT_APPROVED" in msg(b) and not stub.hits("xtun"), f"{s} {msg(b)[:200]}")
-    hub.put_provider("XT_ALPHA", NEW, "xtalpha", coverage="Test registry (suite)", ccy="USD")
+    # the provider's refresh policy (90 days) is longer than the domain's cap (freshness.maxRefreshDays 30): every
+    # record view states the capped 30 (F3)
+    hub.put_provider("XT_ALPHA", NEW, "xtalpha", coverage="Test registry (suite)", ccy="USD", refresh=90)
     hub.route(NEW, ["XT_ALPHA"])
     s, b = hub.fetch(cp1["id"], NEW, {"identifiers": {"passport": "X1"}})
     check("an identifier the domain does not declare -> 400, nothing sent",
@@ -196,11 +203,63 @@ def run(stack, stub):
     check("the facts of record read back (STATED, the domain version and source system named)",
           s == 200 and f.get("state") == "STATED" and (f.get("record") or {}).get("summary") == summ
           and f.get("sourceSystem") == "CORPORATE_REGISTRY" and f.get("domainVersion"), f"{s} {msg(f)[:300]}")
+    s, one = H.call(cp_url, "GET", f"{XD}/records/{rec1.get('id')}")
+    _, fr = H.call(cp_url, "GET", f"{XD}/freshness")
+    fr_row = next((x for x in (fr or {}).get("records") or [] if x.get("recordId") == rec1.get("id")), {})
+    _, hist = H.call(cp_url, "GET", f"{XD}/counterparties/{cp1['id']}/history?domain={NEW}")
+    check("(F3) the domain's refresh cap (30 days, under the provider's 90) on the landing, the record, the book-wide"
+          " freshness monitor and the history",
+          (rec1.get("freshness") or {}).get("refreshDays") == 30 and (f.get("record") or {}).get("freshness", {}).get("refreshDays") == 30
+          and ((one or {}).get("freshness") or {}).get("refreshDays") == 30 and fr_row.get("refreshDays") == 30
+          and ((hist or [{}])[0].get("freshness") or {}).get("refreshDays") == 30,
+          json.dumps([(rec1.get("freshness") or {}).get("refreshDays"), ((one or {}).get("freshness") or {}).get("refreshDays"),
+                      fr_row.get("refreshDays"), ((hist or [{}])[0].get("freshness") or {}).get("refreshDays")]))
     s, f = H.call(cp_url, "GET", f"{XD}/facts?counterpartyRef={H.q(cp1['reference'])}&domain=NO_SUCH")
     check("facts of an unknown domain -> 400", s == 400, f"{s} {msg(f)[:200]}")
-    s, b = hub.fetch(cp1["id"], NEW, {"identifiers": {"branchCode": "042"}})
-    check("a second fetch inside the refresh window is served from the stored record (no call)",
-          s == 200 and len(stub.hits("xtalpha")) == 1, f"{s} {len(stub.hits('xtalpha'))}")
+    check("...the record names the request-entered identifier it was asked on, MASKED (a 3-character value wholly)",
+          rec1.get("subjectIdentifierType") == "branchCode" and rec1.get("subjectMasked") == "***"
+          and rec1.get("subjectSource") == "REQUEST", json.dumps({k: rec1.get(k) for k in ("subjectIdentifierType",
+                                                                                          "subjectMasked")}))
+    call1 = next((c for c in hub.calls(counterpartyRef=cp1["reference"]) if c.get("recordId") == rec1.get("id")), {})
+    check("...and so does its call-log row", call1.get("subjectIdentifierType") == "branchCode"
+          and call1.get("subjectMasked") == "***", json.dumps(call1)[:300])
+    # Theme U (F4): a record is served from the store only when it was asked on the counterparty's own identifiers, and
+    # only to a request on them. The stub answers every cp1 ask under ONE provider reference (its master regNo), so
+    # telling the subjects apart is the hub's job, never the reference's.
+    s, b = hub.fetch(cp1["id"], NEW)
+    rec_m = (b or {}).get("record") or {}
+    check("a fetch on the master's identifiers after a landing asked on a request-entered branch code is a FRESH call"
+          " (that record is never served in its place) and lands, under the same reference, with no subject",
+          s == 200 and b.get("outcome") == "LANDED" and len(stub.hits("xtalpha")) == 2
+          and "branchCode" not in ((stub.hits("xtalpha")[-1].get("body") or {}).get("subject") or {})
+          and "subjectMasked" not in rec_m and "subjectIdentifierType" not in rec_m
+          and rec_m.get("id") != rec1.get("id") and rec_m.get("providerReference") == rec1.get("providerReference"),
+          f"{s} {(b or {}).get('outcome')} {len(stub.hits('xtalpha'))} {json.dumps(rec_m)[:200]}")
+    s, b = hub.fetch(cp1["id"], NEW)
+    check("...a second fetch inside the refresh window, on the master's identifiers, is served from THAT record (no call)",
+          s == 200 and b.get("outcome") == "SERVED_FROM_RECORD" and (b.get("record") or {}).get("id") == rec_m.get("id")
+          and len(stub.hits("xtalpha")) == 2, f"{s} {(b or {}).get('outcome')} {len(stub.hits('xtalpha'))}")
+    s, b = hub.fetch(cp1["id"], NEW, {"identifiers": {"branchCode": "077"}})
+    rec_e = (b or {}).get("record") or {}
+    check("a request carrying a request-entered identifier is always a FRESH governed call, never SERVED_FROM_RECORD",
+          s == 200 and b.get("outcome") != "SERVED_FROM_RECORD" and len(stub.hits("xtalpha")) == 3
+          and ((stub.hits("xtalpha")[-1].get("body") or {}).get("subject") or {}).get("branchCode") == "077",
+          f"{s} {(b or {}).get('outcome')} {len(stub.hits('xtalpha'))}")
+    check("...under the same provider reference it LANDS (a different subject from the CURRENT record), masked, CURRENT",
+          b.get("outcome") == "LANDED" and rec_e.get("subjectMasked") == "***" and rec_e.get("recordState") == "CURRENT"
+          and rec_e.get("id") not in (rec1.get("id"), rec_m.get("id"))
+          and rec_e.get("providerReference") == rec1.get("providerReference"), json.dumps(rec_e)[:300])
+    s, b = hub.fetch(cp1["id"], NEW, {"identifiers": {"branchCode": "077"}})
+    check("...an identical re-ask is a fresh call and a DUPLICATE of that CURRENT record (nothing new lands)",
+          s == 200 and b.get("outcome") == "DUPLICATE" and (b.get("record") or {}).get("id") == rec_e.get("id")
+          and len(stub.hits("xtalpha")) == 4, f"{s} {(b or {}).get('outcome')} {len(stub.hits('xtalpha'))}")
+    s, b = hub.fetch(cp1["id"], NEW)
+    check("...and with a record asked on a request-entered identifier CURRENT, a master-only fetch is again a fresh call",
+          s == 200 and b.get("outcome") == "LANDED" and len(stub.hits("xtalpha")) == 5
+          and "subjectMasked" not in ((b.get("record") or {})), f"{s} {(b or {}).get('outcome')} {len(stub.hits('xtalpha'))}")
+    s, b = hub.fetch(cp1["id"], NEW, {"identifiers": {"branchCode": "12AB"}})
+    check("...an invalid one is refused before a stored record could be served (400, nothing sent)",
+          s == 400 and "EXTERNAL_DATA_IDENTIFIER_INVALID" in msg(b) and len(stub.hits("xtalpha")) == 5, f"{s} {msg(b)[:200]}")
     cp2 = D3.make_cp(stack, "Config Source Second Ltd")
     stub.set("xtalpha", mode="adverse")
     s, b = hub.fetch(cp2["id"], NEW)
@@ -216,6 +275,13 @@ def run(stack, stub):
     names = [d.get("domain") for d in pan.get("domains") or []]
     check("the counterparty panel lists the configured domain, and NOT the BH-CBB-scoped ones for an IN-RBI party",
           NEW in names and not ({"BH_CR_REGISTRY", "BH_CREDIT_BUREAU", "BH_EKYC"} & set(names)), str(names))
+    xt_row = hub.domain_of(pan, NEW)
+    check("(F5) the panel row names the identifier a person enters with the request (key and label only, no pattern),"
+          " optional while the master supplies another; a D3 row carries none",
+          xt_row.get("requestIdentifiers") == [{"key": "branchCode", "label": "Branch code"}]
+          and xt_row.get("requestIdentifierRequired") is False and "pattern" not in json.dumps(xt_row.get("requestIdentifiers"))
+          and "requestIdentifiers" not in hub.domain_of(pan, "MCA"),
+          json.dumps({k: xt_row.get(k) for k in ("requestIdentifiers", "requestIdentifierRequired")}))
 
     print("\n-- 4. refusals before any byte leaves --")
     n = len(stub.hits())
@@ -284,6 +350,72 @@ def run(stack, stub):
     check("...audited SCREENING_REALTIME_NOT_PERFORMED (SYSTEM), once more", len(ev) == 2
           and all(e.get("actorType") == "SYSTEM" for e in ev), str(ev)[:200])
     stub.set("screenalpha", mode="ok")
+
+    print("\n-- 5b. a replay is a repeat of the CURRENT result only; a long vendor reference keeps its result hash --")
+
+    def screen():
+        st, body = H.call(cp_url, "POST", rt, {}, actor="analyst.user")
+        return st, body or {}, (body or {}).get("screening") or {}, (body or {}).get("record") or {}
+
+    def hits_now():
+        return H.call(cp_url, "GET", f"/api/counterparties/{cp1['id']}/screening")[1] or []
+
+    def new_open(before):
+        seen = {x.get("id") for x in before}
+        return [h for h in hits_now() if h.get("id") not in seen and h.get("disposition") == "OPEN"]
+
+    stub.set("screenalpha", mode="match", version=4)
+    h0 = hits_now()
+    s, b, sc, r_match = screen()
+    check("(F2) answer 1, a match: lands, one OPEN hit", s == 200 and b.get("outcome") == "LANDED"
+          and sc.get("result") == "POTENTIAL_MATCH" and len(new_open(h0)) == 1, f"{s} {msg(b)[:300]}")
+    stub.set("screenalpha", mode="ok")
+    h1 = hits_now()
+    s, b, sc, r_clear = screen()
+    check("(F2) answer 2, no match: lands and is CURRENT (the match SUPERSEDED), no hit",
+          s == 200 and b.get("outcome") == "LANDED" and sc.get("result") == "NO_MATCH" and r_clear.get("recordState") == "CURRENT"
+          and not new_open(h1), f"{s} {msg(b)[:300]}")
+    stub.set("screenalpha", mode="match")
+    h2 = hits_now()
+    s, b, sc, r_again = screen()
+    check("(F2) answer 3, the SAME match as answer 1: a new screening result — it lands, CURRENT, and its hit opens",
+          s == 200 and b.get("outcome") == "LANDED" and sc.get("duplicate") is False and sc.get("result") == "POTENTIAL_MATCH"
+          and r_again.get("recordState") == "CURRENT" and r_again.get("id") not in (r_match.get("id"), r_clear.get("id"))
+          and len(new_open(h2)) == 1 and (b.get("screeningIngestion") or {}).get("accepted") is True,
+          f"{s} {msg(b)[:400]}")
+    check("...keyed on the transition it makes (its result key @ the record it supersedes), under 200 characters",
+          str(r_again.get("idempotencyKey") or "").endswith(f"@{r_clear.get('id')}")
+          and str(r_again.get("idempotencyKey")).startswith(str(r_match.get("idempotencyKey")) + "@")
+          and len(r_again.get("idempotencyKey")) <= 200, f"{r_again.get('idempotencyKey')} {r_match.get('idempotencyKey')}")
+    s, f = H.call(cp_url, "GET", f"{XD}/facts?counterpartyRef={H.q(cp1['reference'])}&domain=SCREENING_RT")
+    check("...the screening of record now reads the match (POTENTIAL_MATCH), not the superseded clear answer",
+          s == 200 and ((f.get("record") or {}).get("summary") or {}).get("result") == "POTENTIAL_MATCH"
+          and (f.get("record") or {}).get("id") == r_again.get("id"), f"{s} {msg(f)[:300]}")
+    h3 = hits_now()
+    s, b, sc, r_dup = screen()
+    check("...an IDENTICAL re-ask is still a DUPLICATE: no new hit, the CURRENT record quoted",
+          s == 200 and sc.get("duplicate") is True and b.get("outcome") == "DUPLICATE" and r_dup.get("id") == r_again.get("id")
+          and r_dup.get("recordState") == "CURRENT" and len(hits_now()) == len(h3), f"{s} {msg(b)[:300]}")
+
+    long_ref = "CASE-" + "7" * 190   # a persistent vendor case id: 'XDATA/<domain>/<provider>/' + it is over 200
+    stub.set("screenalpha", mode="ok", reference=long_ref)
+    s, b, sc, r_long = screen()
+    k_long = str(r_long.get("idempotencyKey") or "")
+    check("(F1) a clean answer under a 195-character vendor reference lands; its key fits (the reference hashed)",
+          s == 200 and b.get("outcome") == "LANDED" and sc.get("result") == "NO_MATCH" and len(k_long) <= 200
+          and "/sha256:" in k_long and "#" in k_long and long_ref not in k_long, f"{s} {k_long} {msg(b)[:200]}")
+    check("...the raw reference stays on the record (as before)", r_long.get("providerReference") == long_ref[:120],
+          str(r_long.get("providerReference"))[:80])
+    stub.set("screenalpha", mode="match")
+    h4 = hits_now()
+    s, b, sc, r_long2 = screen()
+    check("(F1) a NEW match under the SAME long reference lands (not a replay) and its hit opens",
+          s == 200 and b.get("outcome") == "LANDED" and sc.get("result") == "POTENTIAL_MATCH" and sc.get("duplicate") is False
+          and len(new_open(h4)) == 1 and r_long2.get("idempotencyKey") != k_long
+          and len(r_long2.get("idempotencyKey") or "") <= 200, f"{s} {msg(b)[:300]}")
+    s, b, sc, _ = screen()
+    check("...and the identical re-ask under it is a DUPLICATE", s == 200 and sc.get("duplicate") is True, f"{s} {msg(b)[:200]}")
+    stub.set("screenalpha", mode="ok", reference="")
 
     print("\n-- 6. the domain registry unreadable: nothing is sent --")
     n = len(stub.hits())

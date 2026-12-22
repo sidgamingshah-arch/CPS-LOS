@@ -13,8 +13,10 @@ Gateway-driven against the integrated stack (HELIX_GATEWAY, default http://local
   4. AUTO_DECISIONS: override / appeal sources are NOT_STATED (never zero), each row names its pack and pins;
   5. the Power BI principal (declared SERVICE, REPORT_READER_SERVICE) reads rows and is refused on every write
      (403 READ_ONLY_PRINCIPAL) on several services;
-  6. REPORT_SCHEDULE: the validator refuses a bad payload (400), maker != checker (403), and the sweep is
-     idempotent per period (a second run-now sends nothing; one run row, one notice); run-now is a person's act;
+  6. REPORT_SCHEDULE: the validator refuses a bad payload (400), including a recipient role that does not hold
+     report-run (its holders could never open the saved report the notice points to), which never reaches the
+     maker-checker queue; maker != checker (403), and the sweep is idempotent per period (a second run-now sends
+     nothing; one run row, one notice); run-now is a person's act;
   7. the portfolio dashboard: DPD buckets, average yield, top-N ECL and defaulters in one currency with a basis;
   8. figures of record are byte-identical before and after every read, run and schedule.
 """
@@ -237,21 +239,37 @@ def run(_provider):
     print("== 7. REPORT_SCHEDULE ==")
     rkey = "rbi-large-exposures"
     st, bad = call("POST", "/config/api/masters/REPORT_SCHEDULE", {"recordKey": f"rep-bad-{SUF}", "jurisdiction": None,
-                   "payload": {"reportKey": rkey, "cadence": "HOURLY", "recipientRoles": ["CRO"]}}, actor="config.admin")
+                   "payload": {"reportKey": rkey, "cadence": "HOURLY", "recipientRoles": ["CREDIT_HEAD"]}}, actor="config.admin")
     check("a cadence outside DAILY / WEEKLY / MONTHLY is 400", st == 400, bad)
     st, bad = call("POST", "/config/api/masters/REPORT_SCHEDULE", {"recordKey": f"rep-bad2-{SUF}", "jurisdiction": None,
-                   "payload": {"reportKey": "no-such-report", "cadence": "DAILY", "recipientRoles": ["CRO"]}}, actor="config.admin")
+                   "payload": {"reportKey": "no-such-report", "cadence": "DAILY", "recipientRoles": ["CREDIT_HEAD"]}}, actor="config.admin")
     check("a schedule naming no active REPORT_DEFINITION is 400", st == 400, bad)
     st, bad = call("POST", "/config/api/masters/REPORT_SCHEDULE", {"recordKey": f"rep-bad3-{SUF}", "jurisdiction": None,
-                   "payload": {"reportKey": rkey, "cadence": "DAILY", "recipientRoles": ["CRO"], "rows": [1]}}, actor="config.admin")
+                   "payload": {"reportKey": rkey, "cadence": "DAILY", "recipientRoles": ["CREDIT_HEAD"], "rows": [1]}}, actor="config.admin")
     check("an unknown payload key is 400", st == 400, bad)
     st, bad = call("POST", "/config/api/masters/REPORT_SCHEDULE", {"recordKey": f"rep-bad4-{SUF}", "jurisdiction": None,
                    "payload": {"reportKey": rkey, "cadence": "DAILY", "recipientRoles": []}}, actor="config.admin")
     check("a schedule with no recipient role is 400", st == 400, bad)
+    # Every recipient role must hold report-run: the notice tells its readers to open the saved report, and
+    # GET /portfolio/api/reports/{key}/run refuses anyone without it. PORTFOLIO reads datasets bank-wide but does not run
+    # saved reports (the seeded ACTION_ROLE/report-run mirrors the ProtectedAction enum).
+    bad5 = f"rep-bad5-{SUF}"
+    st, bad = call("POST", "/config/api/masters/REPORT_SCHEDULE", {"recordKey": bad5, "jurisdiction": None,
+                   "payload": {"reportKey": rkey, "cadence": "DAILY", "recipientRoles": ["CREDIT_HEAD", "PORTFOLIO"]}},
+                   actor="config.admin")
+    check("a recipient role without report-run (PORTFOLIO) is 400, naming the role and the action",
+          st == 400 and "recipient role PORTFOLIO cannot run saved reports (report-run)" in msg(bad),
+          (st, msg(bad)[:300]))
+    st, pend = call("GET", "/config/api/masters/queue/pending", actor="config.admin")
+    st_h, hist = call("GET", f"/config/api/masters/REPORT_SCHEDULE/{q(bad5)}/history", actor="config.admin")
+    check("the refused schedule never reaches the maker-checker queue (no pending row, no version)",
+          st == 200 and isinstance(pend, list) and not any(r.get("recordKey") == bad5 for r in pend)
+          and st_h == 200 and hist == [], (st, st_h, hist))
 
     skey = f"rep-sched-{SUF}"
     rec = must(*call("POST", "/config/api/masters/REPORT_SCHEDULE", {"recordKey": skey, "jurisdiction": None, "payload": {
-        "reportKey": rkey, "cadence": "DAILY", "recipientRoles": ["CRO", "CREDIT_HEAD"], "title": "Daily large exposures"}},
+        "reportKey": rkey, "cadence": "DAILY", "recipientRoles": ["CREDIT_COMMITTEE", "CREDIT_HEAD"],
+        "title": "Daily large exposures"}},
         actor="config.admin"), "submit REPORT_SCHEDULE")
     st, b = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.admin")
     check("the maker cannot approve their own schedule (403)", st == 403, b)
@@ -273,7 +291,7 @@ def run(_provider):
     st, runs = call("GET", f"/portfolio/api/reports/schedule-runs?schedule={q(skey)}", actor="cro")
     check("exactly one run row for the period, SENT, with its notice",
           st == 200 and isinstance(runs, list) and len(runs) == 1 and runs[0].get("status") == "SENT"
-          and runs[0].get("noticeId") and runs[0].get("recipientRoles") == "CRO,CREDIT_HEAD", runs)
+          and runs[0].get("noticeId") and runs[0].get("recipientRoles") == "CREDIT_COMMITTEE,CREDIT_HEAD", runs)
     st, notes = call("GET", f"/portfolio/api/notifications/lifecycle-notices?subjectRef={q(skey)}", actor="cro")
     notes = notes if isinstance(notes, list) else (notes or {}).get("rows") or (notes or {}).get("notices") or []
     check("exactly one lifecycle notice for the schedule and period", len(notes) == 1, notes)
@@ -290,7 +308,7 @@ def run(_provider):
     cur = next((x for x in (recs or []) if x.get("recordKey") == skey and x.get("status") == "ACTIVE"), None)
     if cur:
         r = call("POST", "/config/api/masters/REPORT_SCHEDULE", {"recordKey": skey, "jurisdiction": None, "payload": {
-            "reportKey": rkey, "cadence": "DAILY", "recipientRoles": ["CRO"], "active": False}}, actor="config.admin")
+            "reportKey": rkey, "cadence": "DAILY", "recipientRoles": ["CREDIT_HEAD"], "active": False}}, actor="config.admin")
         if r[0] in (200, 201) and isinstance(r[1], dict):
             call("POST", f"/config/api/masters/records/{r[1]['id']}/approve", actor="config.checker")
     r3 = must(*call("POST", "/portfolio/api/sweeps/report-schedule-sweep/run-now", actor="credit.ops"), "run-now 3")

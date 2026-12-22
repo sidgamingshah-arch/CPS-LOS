@@ -28,6 +28,11 @@ import java.util.Map;
  *   <li>A fact that is missing is {@code INPUTS_MISSING} (409, nothing saved), never 0: no mapping for the factor, no
  *       record landed, a stated NO_RECORD, a record that is not FRESH under its refresh policy, or a value that is not a
  *       number. The message names each one.</li>
+ *   <li>A bureau record the hub landed on an identifier ENTERED WITH THE REQUEST (its {@code subjectIdentifierType} set,
+ *       e.g. a CPR a person typed) is not a fact of the counterparty: the rating is refused 409
+ *       {@code BUREAU_SUBJECT_NOT_COUNTERPARTY} naming the domain and the masked identifier (never the clear value);
+ *       the remedy is to fetch it on the counterparty's registered identifier. A record asked on the master's own
+ *       identifiers (no subject type) is read as before.</li>
  *   <li>Both reads are strict: config-service or counterparty-service unreachable is a 502 and nothing is rated.</li>
  *   <li>The values a rating used are PINNED on it ({@code scoreBreakdown.bureauInputs}): record id, provider, licence,
  *       evidence hash, fetched-at, provider reference, the mapping's version and the value. A later bureau record never
@@ -69,6 +74,7 @@ public class BureauScorecardInputs {
         Map<String, Double> values = new LinkedHashMap<>();
         List<Map<String, Object>> pinned = new ArrayList<>();
         List<String> missing = new ArrayList<>();
+        List<String> notTheCounterparty = new ArrayList<>();
         Map<String, Map<String, Object>> factsByDomain = new LinkedHashMap<>();
         for (String factor : factors) {
             MasterRecordDto m = mapping(factor, jurisdiction);
@@ -94,6 +100,15 @@ public class BureauScorecardInputs {
                 continue;
             }
             Map<?, ?> rec = facts.get("record") instanceof Map<?, ?> r ? r : Map.of();
+            Object subjectType = rec.get("subjectIdentifierType");
+            if (subjectType != null && !String.valueOf(subjectType).isBlank()) {
+                // landed on a request-entered identifier: whoever it names, it is not shown to be the counterparty
+                Object label = rec.get("subjectIdentifierLabel") != null ? rec.get("subjectIdentifierLabel") : subjectType;
+                notTheCounterparty.add("the bureau record for " + domain + " (factor " + factor + ") was fetched on a "
+                        + "request-entered " + label + " (" + (rec.get("subjectMasked") == null ? "masked"
+                        : rec.get("subjectMasked")) + "), not on the counterparty's own identifier");
+                continue;
+            }
             if ("NO_RECORD".equals(rec.get("resultStatus"))) {
                 missing.add(factor + ": the provider stated it holds no record for " + counterpartyRef + " (" + domain + ")");
                 continue;
@@ -129,6 +144,13 @@ public class BureauScorecardInputs {
             pin.put("mappingJurisdiction", m.jurisdiction());
             pin.put("mappingVersion", m.version());
             pinned.add(pin);
+        }
+        if (!notTheCounterparty.isEmpty()) {
+            throw ApiException.conflict("BUREAU_SUBJECT_NOT_COUNTERPARTY: " + String.join("; ", notTheCounterparty)
+                    + "; fetch it on the counterparty's registered identifier"
+                    + (missing.isEmpty() ? "" : ". Also missing — " + String.join("; ", missing))
+                    + ". A bureau record not asked on the counterparty's own identifier is never its scorecard input;"
+                    + " nothing was rated");
         }
         if (!missing.isEmpty()) {
             throw ApiException.conflict("INPUTS_MISSING: the scorecard reads " + factors.size() + " bureau fact(s) of record"

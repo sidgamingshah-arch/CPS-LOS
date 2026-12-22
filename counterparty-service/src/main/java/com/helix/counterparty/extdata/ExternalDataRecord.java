@@ -77,6 +77,18 @@ public class ExternalDataRecord {
     @Column(length = 120)
     private String fetchedBy;
 
+    /**
+     * Theme U (F4): the identifier type(s) the provider was asked ON when they were ENTERED WITH THE REQUEST (a
+     * {@code REQUEST}-sourced identifier, e.g. a Bahrain CPR), else null (the counterparty master's identifiers).
+     * Column {@code subject_identifier_type} (counterparty V109.180).
+     */
+    @Column(length = 120)
+    private String subjectIdentifierType;
+
+    /** The request-entered value(s), MASKED (e.g. {@code ******789}); the clear value is never stored. */
+    @Column(length = 120)
+    private String subjectMasked;
+
     @Column(length = 64)
     private String evidenceSha256;
 

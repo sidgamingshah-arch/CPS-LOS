@@ -125,6 +125,16 @@ t("no retired stage hub is a tab or a registry key (a #/stage-… link only redi
 t("Credit Intel, the portal and NotFound are in no workbench (OUTSIDE_WORKBENCHES)",
   ["copilot", "portal", "notfound"].every((k) => !homes.has(k) && W.OUTSIDE_WORKBENCHES.has(k)));
 t("no workbench is empty", W.WORKBENCHES.every((w) => w.tabs.length > 0));
+{
+  // One name, one screen: the label is the page title, the browser tab, the crumb, the palette row and the tab.
+  const byLabel = new Map();
+  for (const s of REG) byLabel.set(s.label, [...(byLabel.get(s.label) ?? []), s.key]);
+  const dup = [...byLabel].filter(([, k]) => k.length > 1).map(([l, k]) => `${l}: ${k.join(" / ")}`);
+  t("every registry label names one screen (no two screens share a page title / tab name)", dup.length === 0, dup.join("; "));
+  t("Theme M's dashboard is the Asset Quality Dashboard, apart from the Overview's Portfolio Dashboard (both wb-portfolio tabs)",
+    META.portfoliodashboard?.label === "Asset Quality Dashboard" && META.dashboard?.label === "Portfolio Dashboard"
+    && eq(["dashboard", "portfoliodashboard"].map((k) => W.workbenchOf(k)?.key), ["wb-portfolio", "wb-portfolio"]));
+}
 
 /* ================================================================== 3. helpers */
 console.log("== 3. helpers ==");
@@ -179,6 +189,33 @@ t("four role-scoped readers: a workbench is listed iff one of its tabs opens; ev
 t("see-all (demo.user): all sixteen listed with every tab",
   W.workbenchesByTier(demo).flatMap((g) => g.items).length === 16 && W.WORKBENCHES.every((w) => W.workbenchTabs(w, demo).length === w.tabs.length));
 t("without canOpen workbenchesByTier lists all sixteen by tier", W.workbenchesByTier().flatMap((g) => g.items).length === 16 && W.workbenchesByTier().length === 5);
+{
+  // The Asset Quality Dashboard's only read (portfolio GET /api/portfolio/dashboard) needs
+  // ProtectedAction.REPORT_DATASET_BANKWIDE: it opens for exactly the role-scoped roles that hold it as shipped, so no
+  // persona meets a tab that can only answer 403. The roles are read from the server's own catalogue.
+  let pa = null;
+  try { pa = fs.readFileSync(path.resolve(HERE, "..", "..", "helix-common/src/main/java/com/helix/common/rbac/ProtectedAction.java"), "utf8"); } catch { /* absent */ }
+  const decl = pa ? /REPORT_DATASET_BANKWIDE\(\s*"report-dataset-bankwide",\s*Set\.of\(([^)]*)\)/.exec(pa)?.[1] ?? "" : "";
+  const bankwide = [...decl.matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]);
+  t("ProtectedAction.REPORT_DATASET_BANKWIDE's roles were read from the server's catalogue",
+    bankwide.length >= 5 && bankwide.includes("PORTFOLIO") && bankwide.includes("COMPLIANCE"), bankwide.join(", "));
+  const scoped = Object.keys(RS.FALLBACK).filter((r) => !RS.FALLBACK[r].seeAll && !RS.SEE_ALL_ROLES.has(r)).sort();
+  const opens = scoped.filter((r) => canOpenFor(`probe.${r.toLowerCase()}`, [r])("portfoliodashboard"));
+  t("Asset Quality Dashboard: opens for exactly the role-scoped roles holding REPORT_DATASET_BANKWIDE",
+    bankwide.length > 0 && eq(opens, scoped.filter((r) => bankwide.includes(r))), `opens ${opens.join(", ")} · holders ${scoped.filter((r) => bankwide.includes(r)).join(", ")}`);
+  t("...not for CAD / loan / treasury ops, the LIE or collections (none holds the action)",
+    ["CAD_OPS", "LOAN_OPS", "TREASURY_OPS", "LIE", "COLLECTIONS_OPS", "COLLECTIONS_HEAD"].every((r) => !bankwide.includes(r) && !canOpenFor("x", [r])("portfoliodashboard"))
+    && !treasury("portfoliodashboard"));
+  t("...no role-scoped entry's GROUP grants it (an item only), so a group widening cannot reopen it",
+    scoped.every((r) => !(RS.FALLBACK[r].groups ?? []).includes(META.portfoliodashboard.scopeGroup)));
+  t("...a multi-role identity reaches it through any held role that holds the action (collections head + credit officer)",
+    canOpenFor("collections.head", ["COLLECTIONS_HEAD", "COLLECTIONS_OPS", "CREDIT_OFFICER"])("portfoliodashboard"));
+  t("...portfolio and compliance keep it; see-all (demo.user, the CRO) sees it as every screen",
+    portfolio("portfoliodashboard") && compliance("portfoliodashboard") && demo("portfoliodashboard") && canOpenFor("cro", ["CRO"])("portfoliodashboard"));
+  t("...Portfolio Analytics & MIS for treasury ops: every tab but the Asset Quality Dashboard",
+    eq(keys(W.workbenchTabs("wb-portfolio", treasury)), W.workbenchMeta("wb-portfolio").tabs.map((x) => x.key).filter((k) => k !== "portfoliodashboard")),
+    keys(W.workbenchTabs("wb-portfolio", treasury)).join(", "));
+}
 const aiOff = canOpenFor("demo.user", [], { aiOff: ["companyintel"] });
 t("a tab the reader cannot open is ABSENT (filtered out), never returned disabled",
   !keys(W.workbenchTabs("wb-counterparty", aiOff)).includes("companyintel") && W.workbenchTabs("wb-counterparty", aiOff).every((x) => !("disabled" in x)));

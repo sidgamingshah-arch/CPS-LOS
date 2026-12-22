@@ -16,9 +16,9 @@ Branch `claude/bdb-w2-c-reporting`, cut from `e38f9ee`. Migration block 170–17
 | Audit read by type | helix-common `AuditController` `GET /api/audit/by-type` | One type's own latest events (≤ 1000) with its total, so the compliance dataset can say when it saw only part of them. Additive. |
 | Portfolio dashboard API | portfolio `PortfolioDashboardService`, `GET /api/portfolio/dashboard` | DPD buckets from the governed PROVISIONING pack's IRAC / SMA classes; related-party exposure (READ / NOT_STATED); EAD-weighted average yield as priced; top-N ECL; top defaulters plus the whole stage-3 count. All money is stated through `BookMoney` (one currency with its basis). Bank-wide only. |
 | Excel + Print / PDF on every DataTable | frontend `table-export.ts`, `ui.tsx` DataTable | A hand-written `.xlsx` (stored ZIP; inline strings, never a formula or macro; a notes sheet) and a print page (every value escaped, nonce CSP as the first head element). Both use exactly the CSV's values: visible columns, `term()` headers, PII masked as on screen, the on-screen filter and sort. New optional props `exportTitle` / `exportNotes`. |
-| Portfolio Dashboard screen | frontend `pages/PortfolioDashboard.tsx` (+ screens / loaders / workbench `wb-portfolio` / case-stages) | PageHeader, BookBasisLine, `BookAmount` ("Not stated"), Top-N select, page-level Export Excel (one sheet per section plus notes) and Print / PDF. |
+| Asset Quality Dashboard screen (`portfoliodashboard`) | frontend `pages/PortfolioDashboard.tsx` (+ screens / loaders / workbench `wb-portfolio` / case-stages / role-scope) | PageHeader, BookBasisLine, `BookAmount` ("Not stated"), Top-N select, page-level Export Excel (one sheet per section plus notes) and Print / PDF, every export label through `term()`. Named apart from the Overview's existing Portfolio Dashboard (`dashboard`), which shares the `wb-portfolio` workbench. Opens only for the roles holding `report-dataset-bankwide` (a role-scope FALLBACK item; see §6 decision 5). |
 | Ad-hoc Reports notes | frontend `pages/ReportBuilder.tsx` | Shows scope, each money measure's currency basis and the warnings; a null measure or total reads "Not stated"; these notes go into the exports. |
-| Print helper fix | frontend `api.ts` `printing.openHtmlWindow` | Pre-existing defect: opening with `noopener` made `window.open` return null, so every print toasted "Enable pop-ups" and revoked the URL at once. It now opens without that feature and sets `opener = null` by hand. |
+| Print helper fix | frontend `api.ts` `printing.openHtmlWindow` | Pre-existing defect: opening with `noopener` made `window.open` return null, which was read as "pop-ups blocked", so every print toasted "Enable pop-ups" and revoked the URL at once. The blob still opens with `noopener,noreferrer` (a tab opened WITH an opener starts with a copy of the opener's sessionStorage, which holds the bearer — SEC-05), the null return is no longer read as a refusal, and the URL is revoked after 60 s. Only an open that throws is reported. |
 | Tests | `scripts/e2e_reporting_exports.py` (registered in `run_regression.py`), `frontend/e2e/reporting_exports.mjs`, `frontend/scripts/table-export-selftest.mjs` (`npm run export:selftest`) | See §4. |
 
 ## 2. Commits
@@ -27,7 +27,7 @@ Branch `claude/bdb-w2-c-reporting`, cut from `e38f9ee`. Migration block 170–17
 |---|---|
 | `54fa2f9` | Theme M backend: scoped report datasets, Power BI read-only principal, scheduled sends, portfolio dashboard |
 | `edf9e1c` | Theme M: e2e_reporting_exports suite, dataset row ids, PORTFOLIO role on report scopes |
-| `2dbb48c` | Theme M frontend: Excel / print exports on DataTable, Portfolio Dashboard screen, report notes |
+| `2dbb48c` | Theme M frontend: Excel / print exports on DataTable, Portfolio Dashboard screen (since renamed Asset Quality Dashboard), report notes |
 | `8ce8282` | Theme M docs: Power BI read-only principal, report schedule locks, HTTP client inventory |
 | `292df53` | Theme M review fixes (audit window per type, all-null money sum, dashboard transactions, scoped run counts, stage-3 total) |
 | `329cc59` + this commit | handoff |
@@ -84,7 +84,7 @@ A Workflow ran two lenses over `e38f9ee..HEAD`: backend (Java, migrations, the A
 2. **Currency guard scope.** The guard covers only the new datasets. The legacy `EXPOSURE_BOOK` / sibling datasets still sum across currencies, as before this lane.
 3. **Notice content.** Scheduled-send notices carry no rows and no counts. A recipient opens the report under their own scope.
 4. **No schedule seeded.** Only the template and route are seeded; a bank authors its own `REPORT_SCHEDULE`.
-5. **Dashboard scope.** The dashboard is bank-wide only (`report-dataset-bankwide`); an RM gets a 403, not an own-book dashboard.
+5. **Dashboard scope.** The dashboard is bank-wide only (`report-dataset-bankwide`); an RM gets a 403, not an own-book dashboard. In the navigation the screen is an ITEM of exactly the role-scope FALLBACK roles holding that action (RM_HEAD, CREDIT_OPS, CREDIT_OFFICER, CREDIT_COMMITTEE, COMPLIANCE, PORTFOLIO), and its scope group is one no role-scoped entry holds, so CAD / loan / treasury ops, the LIE and collections no longer meet a tab that can only answer 403 (`npm run workbench:selftest` reads the roles from `ProtectedAction.java`). A see-all identity still sees it, by role-scope's default-permissive rule: the demo user and the CRO hold the action, the policy officer (POLICY_APPROVER only, an unmapped role) does not.
 6. **Compliance events in code.** The compliance event list is declared in code as the dataset's definition (no new master).
 7. **DPD buckets.** Buckets use the governed PROVISIONING pack's IRAC / SMA classes rather than fixed day bands.
 8. **Defaulters.** A defaulter means ECL `STAGE_3`.
@@ -102,6 +102,8 @@ A Workflow ran two lenses over `e38f9ee..HEAD`: backend (Java, migrations, the A
 3. **Own-book dashboard for RMs.** Should RMs get an own-book dashboard, or stay at 403?
 4. **Yield as a percentage.** Should yield be shown as a percentage? The pricing service's rate unit is not declared at the source.
 5. **Override and appeal register.** Where will the auto-decision overrides and appeals register live? Once it exists, `AUTO_DECISIONS` should read it instead of `NOT_STATED`.
+6. **Who keeps the Asset Quality Dashboard tab.** The tab follows `report-dataset-bankwide` as shipped (§6 decision 5), so besides portfolio and compliance the credit officer, credit committee, credit ops and RM head identities gain it. Keep it for all of them, or limit it to portfolio and compliance (which would also mean narrowing the action on the server, so the tab and the read stay in step)?
+7. **Role-scope entries for the unmapped governance roles.** POLICY_APPROVER, MODEL_RISK and CREDIT_ADMIN have no role-scope FALLBACK entry, so an identity holding only those roles is "all roles unmapped" and sees every screen. POLICY_APPROVER and MODEL_RISK do not hold `report-dataset-bankwide`, so the policy officer and the model-risk officer still meet an Asset Quality Dashboard tab that answers 403 (CREDIT_ADMIN holds the action and is unaffected). Should those roles get FALLBACK entries? That would close the 403 tab but narrow their whole navigation, so it was not done in this lane.
 
 ## 8. Proposed CLAUDE.md text (not applied — CLAUDE.md is not edited by a lane)
 

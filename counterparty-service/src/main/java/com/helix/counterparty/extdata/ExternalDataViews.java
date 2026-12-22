@@ -205,7 +205,7 @@ public class ExternalDataViews {
 
     public Map<String, Object> record(Long id) {
         ExternalDataRecord r = records.findById(id).orElseThrow(() -> ApiException.notFound("No external data record " + id));
-        return hub.recordView(r, refreshOf(r.getProviderCode(), r.getRefreshDays()), null);
+        return hub.recordView(r, capped(domainSpecs(), r.getDomain(), refreshOf(r.getProviderCode(), r.getRefreshDays())), null);
     }
 
     /** Refresh monitoring: every CURRENT record (both services) with its freshness against the refresh policy. */
@@ -219,10 +219,11 @@ public class ExternalDataViews {
             registryNote = "the registry could not be read, so each record is judged by the refresh policy it landed under: "
                     + e.getMessage();
         }
+        Map<String, ExternalDataDomains.Spec> specs = domainSpecs();
         List<Map<String, Object>> rows = new ArrayList<>();
         int stale = 0;
         for (ExternalDataRecord r : records.findByRecordStateOrderByIdDesc(ExternalDataHub.CURRENT)) {
-            Integer days = refresh.getOrDefault(r.getProviderCode(), r.getRefreshDays());
+            Integer days = capped(specs, r.getDomain(), refresh.getOrDefault(r.getProviderCode(), r.getRefreshDays()));
             ExternalData.Freshness f = ExternalData.freshness(r.getFetchedAt(), days, asOf);
             if ("STALE".equals(f.status())) stale++;
             rows.add(ExternalData.Fields.compact("service", "counterparty-service", "recordId", r.getId(),
@@ -299,6 +300,18 @@ public class ExternalDataViews {
             m.put("domain", d.code());
             m.put("label", d.label());
             m.put("owner", d.owner().name());
+            // F5: the identifiers a person ENTERS with the request (e.g. a Bahrain CPR), so the panel can ask for them —
+            // key and label only, never the pattern. Absent for a domain that takes none (the eight D3 domains).
+            List<Map<String, Object>> entered = new ArrayList<>();
+            for (ExternalDataDomains.IdentifierType t : d.identifierTypes()) {
+                if ("REQUEST".equals(t.source())) entered.add(ExternalData.Fields.compact("key", t.key(), "label", t.label()));
+            }
+            if (!entered.isEmpty()) {
+                m.put("requestIdentifiers", entered);
+                // true when the domain's every identifier is request-entered: without one nothing can be asked
+                m.put("requestIdentifierRequired", d.identifiers().stream().allMatch(k -> d.identifierType(k) != null
+                        && "REQUEST".equals(d.identifierType(k).source())));
+            }
             if (d.owner() == ExternalData.Owner.ORIGINATION) {
                 Map<String, Object> od = origDomains.get(d.code());
                 if (od != null) {
@@ -345,12 +358,34 @@ public class ExternalDataViews {
     public List<Map<String, Object>> history(Long id, String domain) {
         Counterparty cp = counterparties.findById(id).orElseThrow(() -> ApiException.notFound("No counterparty " + id));
         String d = domain == null || domain.isBlank() ? null : domain.trim().toUpperCase(java.util.Locale.ROOT);
+        Map<String, ExternalDataDomains.Spec> specs = domainSpecs();
         List<Map<String, Object>> out = new ArrayList<>();
         for (ExternalDataRecord r : records.findByCounterpartyRefOrderByIdDesc(cp.getReference())) {
             if (d != null && !d.equals(r.getDomain())) continue;
-            out.add(hub.recordView(r, r.getRefreshDays(), null));
+            out.add(hub.recordView(r, capped(specs, r.getDomain(), r.getRefreshDays()), null));
         }
         return out;
+    }
+
+    /**
+     * F3: the governed domains, read FAIL-SOFT for a read-only view (as the panel reads them): an outage leaves every
+     * record judged by its provider's refresh policy alone.
+     */
+    private Map<String, ExternalDataDomains.Spec> domainSpecs() {
+        try {
+            return registry.domainsByCode();
+        } catch (ApiException e) {
+            return Map.of();
+        }
+    }
+
+    /**
+     * F3: a provider's refresh policy capped by its domain's {@code freshness.maxRefreshDays}, as the served-from-record
+     * and facts-of-record reads cap it. A domain no longer governed (or unreadable) keeps the provider's value.
+     */
+    private static Integer capped(Map<String, ExternalDataDomains.Spec> specs, String domain, Integer providerDays) {
+        ExternalDataDomains.Spec spec = domain == null ? null : specs.get(domain);
+        return spec == null ? providerDays : spec.effectiveRefreshDays(providerDays);
     }
 
     private Map<String, Integer> refreshPolicies() {

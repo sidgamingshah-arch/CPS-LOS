@@ -10,6 +10,10 @@
  *
  * Fetching costs a governed quota and sends the counterparty's identifiers out of the bank, so it is a named person's
  * act (external-data-fetch). Nothing here writes the counterparty master or any figure of record.
+ *
+ * A domain that takes an identifier ENTERED WITH THE REQUEST (Theme U, e.g. a Bahrain CPR) asks for it in the fetch
+ * dialog. The hub records it masked (its last 3 characters), never in clear, and a record fetched on one is not a
+ * scorecard input of the counterparty; the row shows the masked subject it was asked on.
  */
 import { externalData, fmt } from "../api";
 import { useApp } from "../app-context";
@@ -24,6 +28,22 @@ function short(sha?: string | null) {
   return sha ? `${sha.slice(0, 12)}…` : "—";
 }
 
+type RequestIdentifier = { key: string; label: string };
+
+/** The identifiers a domain takes WITH THE REQUEST (key + governed label; the panel read never carries a pattern). */
+function requestIds(d: any): RequestIdentifier[] {
+  return Array.isArray(d?.requestIdentifiers) ? d.requestIdentifiers : [];
+}
+
+/** "Bahrain CPR (personal number) ******345": the masked subject a record was asked on, or null (the master's own). */
+function maskedSubject(d: any): string | null {
+  const r = d?.record;
+  if (!r?.subjectMasked) return null;
+  const labels = String(r.subjectIdentifierType ?? "").split(",").map((k) => k.trim()).filter(Boolean)
+    .map((k) => requestIds(d).find((t) => t.key === k)?.label ?? k);
+  return `${labels.join(", ")} ${r.subjectMasked}`;
+}
+
 export default function ExternalDataPanel({ cpId, cpRef }: { cpId: number; cpRef: string }) {
   const { actor, roles } = useApp();
   const panel = useAsync<any>(() => externalData.counterparty(cpId), [cpId]);
@@ -35,14 +55,26 @@ export default function ExternalDataPanel({ cpId, cpRef }: { cpId: number; cpRef
     if (d.owner === "ORIGINATION") {
       return externalData.fetchFinancial(cpRef, d.domain, { force, consentHandle: String(input?.consentHandle ?? "").trim() || undefined }, actor);
     }
-    return externalData.fetch(cpId, d.domain, { force }, actor);
+    // Theme U: the request-entered identifiers, sent only when typed (a D3 domain's body is unchanged)
+    const identifiers: Record<string, string> = {};
+    for (const t of requestIds(d)) {
+      const v = String(input?.[t.key] ?? "").trim();
+      if (v) identifiers[t.key] = v;
+    }
+    return externalData.fetch(cpId, d.domain, Object.keys(identifiers).length > 0 ? { force, identifiers } : { force }, actor);
   }, {
     confirm: {
       title: `${force ? "Refresh" : "Fetch"} ${d.label}`,
       confirmLabel: force ? "Refresh" : "Fetch",
       body: "The governed provider order is tried in turn. A metered call costs the provider's unit cost against its quota; "
         + "the provider's answer is kept as evidence and moves no figure of record.",
-      fields: d.domain === "AA" ? [{ name: "consentHandle", label: "Customer consent handle", required: true }] : [],
+      fields: d.domain === "AA" ? [{ name: "consentHandle", label: "Customer consent handle", required: true }]
+        : requestIds(d).map((t) => ({
+          name: t.key, label: t.label, required: d.requestIdentifierRequired === true,
+          hint: (d.requestIdentifierRequired === true ? "" : "Optional: without it the counterparty master's identifier is used. ")
+            + "Entered for this request only: sent to the provider and recorded masked, never in clear. A record "
+            + "fetched on it is not a scorecard input of the counterparty.",
+        })),
     },
     success: (r: any) => `${d.label}: ${String(r?.outcome ?? "").replace(/_/g, " ").toLowerCase()}`
       + (r?.state === "NOT_STATED" && r?.reason ? ` — ${r.reason}` : ""),
@@ -71,9 +103,16 @@ export default function ExternalDataPanel({ cpId, cpRef }: { cpId: number; cpRef
       : <span className="muted">—</span> },
     { key: "why", header: "Notes", sortable: false, render: (d) => d.state === "NOT_STATED"
       ? <span className="small">{d.reason}{d.lastAttempt ? ` · last attempt ${String(d.lastAttempt.outcome).replace(/_/g, " ").toLowerCase()} (${d.lastAttempt.providerCode ?? "—"})` : ""}</span>
-      : (d.record?.warnings ?? []).length > 0
-        ? <span className="stack">{(d.record.warnings as string[]).map((w, i) => <span key={i} className="small">⚠ {w}</span>)}</span>
-        : <span className="muted small">no warning</span> },
+      : maskedSubject(d)
+        ? <span className="stack">
+          <KeyValue items={[["Asked on", `${maskedSubject(d)} (entered with the request)`]]} />
+          {(d.record?.warnings ?? []).length > 0
+            ? (d.record.warnings as string[]).map((w, i) => <span key={i} className="small">⚠ {w}</span>)
+            : <span className="muted small">no warning</span>}
+        </span>
+        : (d.record?.warnings ?? []).length > 0
+          ? <span className="stack">{(d.record.warnings as string[]).map((w, i) => <span key={i} className="small">⚠ {w}</span>)}</span>
+          : <span className="muted small">no warning</span> },
     { key: "act", header: "", sortable: false, filterable: false, csv: false, render: (d) => (
       <GateButton size="sm" kind={d.record ? "ghost" : ""} allowed={mayFetch} reason={reason} busy={busy}
         consequence="a governed provider call (metered); the answer lands as advisory external data"
@@ -95,6 +134,7 @@ export default function ExternalDataPanel({ cpId, cpRef }: { cpId: number; cpRef
             <div className="stack">
               <KeyValue items={[
                 ["Provider reference", d.record.providerReference ?? "—"],
+                ...(maskedSubject(d) ? [["Asked on", `${maskedSubject(d)} (entered with the request; masked)`] as [string, string]] : []),
                 ["As of (provider)", d.record.asOf ? fmt.date(d.record.asOf) : "Not stated"],
                 ["Result", <StatusChip key="r" status={d.record.resultStatus} />],
                 ["Evidence", <span key="e" className="mono small">sha256 {d.record.evidenceSha256} · stored document #{d.record.evidenceStoredDocumentId} ({d.record.evidenceService})</span>],

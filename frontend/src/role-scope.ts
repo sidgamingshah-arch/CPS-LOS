@@ -98,6 +98,12 @@ export type RoleWorkspaceMap = Record<string, RoleScope>;
  * existing portfolio dashboard (kept as the PORTFOLIO / see-all landing).
  */
 export const FALLBACK: RoleWorkspaceMap = {
+  // The Asset Quality Dashboard (portfoliodashboard, Theme M) reads only GET /portfolio/api/portfolio/dashboard, which
+  // needs ProtectedAction.REPORT_DATASET_BANKWIDE. Its scope group is one no role-scoped entry holds, so it is an ITEM
+  // of exactly the entries below whose role holds that action as shipped (RM_HEAD, CREDIT_OPS, CREDIT_OFFICER,
+  // CREDIT_COMMITTEE, COMPLIANCE, PORTFOLIO; the CRO sees everything). A role without it (CAD / loan / treasury ops,
+  // the LIE, collections) never meets a tab that can only answer 403. The workbench selftest reads the action's roles
+  // from ProtectedAction.java and fails when this grant and the server's set drift apart.
   // Proposal Commentary is drafted by the relationship side too, so the RM keeps it as an item (it left the
   // always-in-scope Overview set: a portfolio or compliance identity no longer meets a lone "Proposal Commentary").
   // The Workflow Tracker is an item for both: the deal's owning RM is the only person who may withdraw its workflow
@@ -105,28 +111,28 @@ export const FALLBACK: RoleWorkspaceMap = {
   // Facility Assessment (Theme B1-B3) is an item for the RM too: a read of the assessed limits against what the RM
   // proposed (the analyst runs it; a credit officer confirms it).
   RM:               { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "assessment"], landing: "home" },
-  RM_HEAD:          { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker"], landing: "home" },
+  RM_HEAD:          { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "portfoliodashboard"], landing: "home" },
   ANALYST:          { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
   // Disbursement & CPs (owner default, reversible — docs/CASE-NAV-PLAN.md §14 Q2): CREDIT_OPS holds
   // DISBURSEMENT_REQUEST (ProtectedAction.java:18), so the drawdown request screen is in its scope.
-  CREDIT_OPS:       { groups: [GROUP_ORIGINATE, GROUP_ASSESS], items: ["disbursement"], landing: "home" },
+  CREDIT_OPS:       { groups: [GROUP_ORIGINATE, GROUP_ASSESS], items: ["disbursement", "portfoliodashboard"], landing: "home" },
   // The spread's checker: Confirm spread is a maker-checker gate whose maker is the analyst (or the
   // adopter of a FinExtract batch), so the credit officer who confirms it needs the grid itself.
   // Disbursement & CPs (same owner default): CREDIT_OFFICER holds DISBURSEMENT_AUTHORIZE (ProtectedAction.java:21).
   // Deal Pipeline (owner default, reversible — docs/NAV-REDESIGN.md §2.2): the list is how a case worker FINDS a
   // case; it is a read, and originating stays refused to these roles (ProtectedAction.ORIGINATE; + New deal hidden).
-  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement", "deals"], landing: "home" },
-  CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: ["deals"], landing: "home" },
+  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement", "deals", "portfoliodashboard"], landing: "home" },
+  CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: ["deals", "portfoliodashboard"], landing: "home" },
   // Compliance is a control function (2nd/3rd line): oversight of governance + audit, NOT origination.
   // The backend also blocks a COMPLIANCE actor from originating (ProtectedAction.ORIGINATE).
   // Counterparties (owner default, reversible — docs/NAV-REDESIGN.md §2.2): screening dispositions and the CDD / KYC
   // sign-off are compliance's own acts (creator ≠ signer is enforced server-side), so the screen they live on is in scope.
-  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications", "counterparties", "dataprotection"], landing: "home" },
+  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications", "counterparties", "dataprotection", "portfoliodashboard"], landing: "home" },
   // G3: the data-protection officer runs the purposes / consents / retention / data-subject register, and reads the trail.
   DATA_PROTECTION_OFFICER: { groups: [], items: ["dataprotection", "audit", "counterparties"], landing: "home" },
   // Ops roles own limit setup / disbursement / drawing power → the Limits section; monitoring roles
   // own the Portfolio & Monitoring section. Roles that do both get both (the split is structural).
-  PORTFOLIO:        { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], landing: "dashboard" },
+  PORTFOLIO:        { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], items: ["portfoliodashboard"], landing: "dashboard" },
   CAD_OPS:          { groups: [GROUP_ASSESS, GROUP_LIMITS, GROUP_PORTFOLIO], items: ["deals"], landing: "home" },
   LOAN_OPS:         { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], landing: "home" },
   TREASURY_OPS:     { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], landing: "home" },

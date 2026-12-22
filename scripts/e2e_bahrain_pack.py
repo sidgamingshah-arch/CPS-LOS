@@ -16,7 +16,11 @@ scripts/external_data_stub.py on an OS-assigned port standing in for a Bahrain c
   4. bureau facts of record as scorecard inputs: a BUREAU factor maps (SCORECARD_BUREAU_INPUT) onto a bureau fact; with
      no fact landed the rate is 409 INPUTS_MISSING (never 0); a NO_RECORD answer is also missing; once landed through
      the hub the rating pins the fact (value, record, provider, evidence hash); a later bureau answer never moves an
-     existing rating — only a NEW rate reads it;
+     existing rating — only a NEW rate reads it; a bureau record fetched on a CPR typed with the request is recorded
+     MASKED (record, call, audit — the clear CPR nowhere), a different CPR is always a fresh call that lands as the
+     new CURRENT record even under the SAME provider reference (an identical re-ask stays a DUPLICATE), such a record
+     is never served from the record and never a scorecard input (409 BUREAU_SUBJECT_NOT_COUNTERPARTY), and a plain
+     fetch on the counterparty's own identifier is a fresh call whose record then rates;
   5. the figures of record of an IN-RBI and an AE-CBUAE deal, and their active packs, are byte-identical throughout.
 Cleanup restores the BH scorecard to the seeded payload (a signed new version), re-routes the bureau domain to its
 unapproved stub and un-approves the suite's provider. Re-runnable: on a stack where the BH packs are already signed,
@@ -121,6 +125,11 @@ def price_through(ref):
     must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer"), f"confirm rating {ref}")
     must(*call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops"), f"capital {ref}")
     must(*call("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user"), f"pricing {ref}")
+
+
+def clear_absent(value, clear):
+    """True when the clear identifier appears nowhere in a response / record / trail (its JSON text)."""
+    return clear not in json.dumps(value, default=str)
 
 
 def rating_of(ref):
@@ -254,7 +263,7 @@ def run(stub, state):
     prov = {"providerName": "Bahrain bureau (contract stub)", "domain": "BH_CREDIT_BUREAU",
             "baseUrl": f"{stub.base}/bhcb", "host": "127.0.0.1", "path": "/v1/bh_credit_bureau",
             "licenceReference": f"LIC-E2E-BHCB-{SUF}", "coverage": "Bahrain companies (test)",
-            "quota": {"calls": 100, "period": "MONTH"}, "unitCost": 2.0, "currency": "BHD", "refreshDays": 30,
+            "quota": {"calls": 1000, "period": "MONTH"}, "unitCost": 2.0, "currency": "BHD", "refreshDays": 30,
             "approved": True, "timeoutMs": 3000, "contractVersion": "1"}
     state["provider"] = prov
     must(*master("EXTERNAL_DATA_PROVIDER", "BHCB_E2E", prov), "bureau provider")
@@ -288,12 +297,23 @@ def run(stub, state):
     st, b = call("POST", f"/risk/api/risk/{ref_b}/rate", actor="analyst.user")
     check("no bureau fact landed: the rate is 409 INPUTS_MISSING naming the factor (never a 0), nothing called",
           st == 409 and "INPUTS_MISSING" in msg(b) and "BUREAU_SCORE" in msg(b) and len(stub.hits()) == n, f"{st} {msg(b)[:300]}")
+    # the bureau is asked on the counterparty's OWN registered identifier (its CR number on the master): only such a
+    # record is a fact of the counterparty (a CPR typed with the request is not — the end of this section)
     xd = f"/counterparty/api/external-data/counterparties/{cp_b['id']}/BH_CREDIT_BUREAU/fetch"
-    st, f1 = call("POST", xd, {"identifiers": {"cpr": "870512345"}}, actor="analyst.user")
+    st, f1 = call("POST", xd, {}, actor="analyst.user")
     rec1 = (f1 or {}).get("record") or {}
     check("the bureau answer lands through the hub (FACTS: score 701, evidence stored)",
           st == 200 and f1.get("outcome") == "LANDED" and (rec1.get("summary") or {}).get("score") == 701
           and rec1.get("evidenceSha256"), f"{st} {msg(f1)[:300]}")
+    sent = ((stub.hits("bhcb") or [{}])[-1].get("body") or {}).get("subject") or {}
+    check("...asked on the counterparty master's CR number, with no request-entered identifier (no masked subject)",
+          sent.get("crNumber") == cp_b.get("registrationNo") and "cpr" not in sent
+          and "subjectIdentifierType" not in rec1 and "subjectMasked" not in rec1, json.dumps(sent))
+    n = len(stub.hits("bhcb"))
+    st, again = call("POST", xd, {}, actor="analyst.user")
+    check("...a re-request on the counterparty's own identifier, inside the refresh window, is served from the record",
+          st == 200 and again.get("outcome") == "SERVED_FROM_RECORD" and len(stub.hits("bhcb")) == n,
+          f"{st} {(again or {}).get('outcome')}")
     st, b = call("POST", f"/risk/api/risk/{ref_b}/rate", actor="analyst.user")
     pin = ((b or {}).get("scoreBreakdown") or {}).get("bureauInputs") or {}
     pf = (pin.get("facts") or [{}])[0]
@@ -307,7 +327,7 @@ def run(stub, state):
           qs.get("bureauFactors") == ["BUREAU_SCORE"] and "bureau facts of record" in (qs.get("note") or ""), msg(qs)[:300])
     rb1 = canon(rating_of(ref_b))
     stub.set("bhcb", mode="adverse", version=2)
-    st, f2 = call("POST", xd, {"identifiers": {"cpr": "870512345"}, "force": True}, actor="analyst.user")
+    st, f2 = call("POST", xd, {"force": True}, actor="analyst.user")
     check("a later bureau answer lands (score 512)", st == 200 and ((f2.get("record") or {}).get("summary") or {}).get("score") == 512,
           f"{st} {msg(f2)[:300]}")
     check("...the existing rating does NOT move (byte-identical)", canon(rating_of(ref_b)) == rb1, "")
@@ -318,11 +338,96 @@ def run(stub, state):
     cp_c = make_party("BhNoRec", BH, "BH", "BHD", f"{(int(SUF[-5:]) + 13) % 99999 + 1}-3")
     ref_c = make_app(cp_c, BH, "BHD", 600_000, bh_periods())
     stub.set("bhcb", mode="no_record", version=1)
-    call("POST", f"/counterparty/api/external-data/counterparties/{cp_c['id']}/BH_CREDIT_BUREAU/fetch",
-         {"identifiers": {"cpr": "870599999"}}, actor="analyst.user")
+    call("POST", f"/counterparty/api/external-data/counterparties/{cp_c['id']}/BH_CREDIT_BUREAU/fetch", {},
+         actor="analyst.user")
     st, b = call("POST", f"/risk/api/risk/{ref_c}/rate", actor="analyst.user")
     check("a NO_RECORD bureau answer is a stated absence, not a score: the rate is 409 INPUTS_MISSING",
           st == 409 and "INPUTS_MISSING" in msg(b), f"{st} {msg(b)[:300]}")
+
+    # ---- a CPR typed with the request (REQUEST-sourced identifier): recorded MASKED, never served from a stored
+    # record, and never a scorecard input of the counterparty (the owner has not decided whose CPR may be used).
+    # The bureau answers every ask on this party under ONE provider reference — CPR A, CPR B and the CR number alike —
+    # as a real bureau may: the hub must tell the subjects apart itself, never by the reference.
+    one_ref = f"BHCB-CASE-{SUF}"
+    stub.set("bhcb", mode="ok", version=1, reference=one_ref)
+    cpr_a, cpr_b = "870512345", "870599876"
+    cp_d = make_party("BhCprPerson", BH, "BH", "BHD", f"{(int(SUF[-5:]) + 19) % 99999 + 1}-4")
+    ref_d = make_app(cp_d, BH, "BHD", 700_000, bh_periods())
+    xd_d = f"/counterparty/api/external-data/counterparties/{cp_d['id']}/BH_CREDIT_BUREAU/fetch"
+    st, fa = call("POST", xd_d, {"identifiers": {"cpr": cpr_a}}, actor="analyst.user")
+    rec_a = (fa or {}).get("record") or {}
+    sent = ((stub.hits("bhcb") or [{}])[-1].get("body") or {}).get("subject") or {}
+    check("a bureau fetch on a request-entered CPR lands, the record naming its subject MASKED (******345)",
+          st == 200 and fa.get("outcome") == "LANDED" and rec_a.get("subjectIdentifierType") == "cpr"
+          and rec_a.get("subjectMasked") == "******345" and rec_a.get("subjectSource") == "REQUEST"
+          and sent.get("cpr") == cpr_a and rec_a.get("providerReference") == one_ref, f"{st} {msg(fa)[:300]}")
+    check("...the clear CPR appears nowhere in the hub's answer", clear_absent(fa, cpr_a), "")
+    _, cl = call("GET", f"/counterparty/api/external-data/calls?counterpartyRef={q(cp_d['reference'])}", actor=None)
+    call_a = next((c for c in cl or [] if c.get("recordId") == rec_a.get("id")), {})
+    check("...its call-log row names the same masked subject, and no call row holds the clear CPR",
+          call_a.get("subjectIdentifierType") == "cpr" and call_a.get("subjectMasked") == "******345"
+          and clear_absent(cl, cpr_a), json.dumps(call_a)[:300])
+    st, rv = call("GET", f"/counterparty/api/external-data/records/{rec_a.get('id')}", actor=None)
+    check("...the stored record reads the masked subject and not the clear CPR",
+          st == 200 and rv.get("subjectMasked") == "******345" and clear_absent(rv, cpr_a), f"{st} {msg(rv)[:200]}")
+    evs = K.audit("counterparty", "Counterparty", cp_d["reference"])
+    fetched = [e for e in evs if e.get("eventType") == "EXTERNAL_DATA_FETCHED"]
+    det = (fetched[0].get("detail") or {}) if fetched else {}
+    check("...the EXTERNAL_DATA_FETCHED audit detail carries the masked subject; no audit event holds the clear CPR",
+          det.get("subjectIdentifierType") == "cpr" and det.get("subjectMasked") == "******345" and clear_absent(evs, cpr_a),
+          json.dumps(det)[:300])
+    n = len(stub.hits("bhcb"))
+    st, fb = call("POST", xd_d, {"identifiers": {"cpr": cpr_b}}, actor="analyst.user")
+    rec_b = (fb or {}).get("record") or {}
+    check("a re-request with a DIFFERENT CPR, inside the refresh window, is a FRESH governed call — never served from"
+          " the earlier person's record", st == 200 and fb.get("outcome") != "SERVED_FROM_RECORD"
+          and len(stub.hits("bhcb")) == n + 1, f"{st} {(fb or {}).get('outcome')} {len(stub.hits('bhcb')) - n}")
+    check("...answered under the SAME provider reference, it LANDS as the new CURRENT record, masked ******876 — never a"
+          " DUPLICATE quoting the earlier person's record",
+          fb.get("outcome") == "LANDED" and rec_b.get("subjectMasked") == "******876" and rec_b.get("providerReference") == one_ref
+          and rec_b.get("id") != rec_a.get("id") and rec_b.get("recordState") == "CURRENT" and clear_absent(fb, cpr_b),
+          f"{(fb or {}).get('outcome')} {rec_b.get('id')} {rec_b.get('subjectMasked')} {rec_b.get('providerReference')}")
+    n = len(stub.hits("bhcb"))
+    st, fb2 = call("POST", xd_d, {"identifiers": {"cpr": cpr_b}}, actor="analyst.user")
+    check("...an identical re-ask with the same CPR is a fresh call and a DUPLICATE of that CURRENT record (nothing new"
+          " lands)", st == 200 and fb2.get("outcome") == "DUPLICATE" and len(stub.hits("bhcb")) == n + 1
+          and ((fb2.get("record") or {}).get("id")) == rec_b.get("id") and clear_absent(fb2, cpr_b),
+          f"{st} {(fb2 or {}).get('outcome')} {((fb2 or {}).get('record') or {}).get('id')}")
+    st, fc = call("GET", f"/counterparty/api/external-data/facts?counterpartyRef={q(cp_d['reference'])}"
+                         "&domain=BH_CREDIT_BUREAU", actor=None)
+    check("...the facts of record state the masked subject and its governed label",
+          st == 200 and ((fc or {}).get("record") or {}).get("subjectMasked") == "******876"
+          and ((fc or {}).get("record") or {}).get("id") == rec_b.get("id")
+          and "CPR" in str(((fc or {}).get("record") or {}).get("subjectIdentifierLabel")) and clear_absent(fc, cpr_b),
+          f"{st} {msg(fc)[:300]}")
+    st, b = call("POST", f"/risk/api/risk/{ref_d}/rate", actor="analyst.user")
+    check("a bureau record landed on a request-entered CPR is NOT a scorecard input of the counterparty: the rate is 409"
+          " BUREAU_SUBJECT_NOT_COUNTERPARTY naming the domain and the masked CPR (never the clear value)",
+          st == 409 and "BUREAU_SUBJECT_NOT_COUNTERPARTY" in msg(b) and "BH_CREDIT_BUREAU" in msg(b)
+          and "******876" in msg(b) and clear_absent(b, cpr_b) and not rating_of(ref_d), f"{st} {msg(b)[:400]}")
+    # the remedy the refusal names: a PLAIN fetch (no force) on the counterparty's registered identifier
+    n = len(stub.hits("bhcb"))
+    st, fr = call("POST", xd_d, {}, actor="analyst.user")
+    rec_r = (fr or {}).get("record") or {}
+    sent = ((stub.hits("bhcb") or [{}])[-1].get("body") or {}).get("subject") or {}
+    check("...the remedy, a plain fetch on the counterparty's registered identifier, is a FRESH call (a record asked on a"
+          " request-entered CPR is never served in its place) and lands, under the same reference, with no subject",
+          st == 200 and fr.get("outcome") == "LANDED" and len(stub.hits("bhcb")) == n + 1 and "cpr" not in sent
+          and sent.get("crNumber") == cp_d.get("registrationNo") and "subjectMasked" not in rec_r
+          and "subjectIdentifierType" not in rec_r and rec_r.get("providerReference") == one_ref
+          and rec_r.get("id") not in (rec_a.get("id"), rec_b.get("id")) and rec_r.get("recordState") == "CURRENT",
+          f"{st} {(fr or {}).get('outcome')} {len(stub.hits('bhcb')) - n} {json.dumps(sent)[:200]}")
+    st2, b = call("POST", f"/risk/api/risk/{ref_d}/rate", actor="analyst.user")
+    pin_d = ((((b or {}).get("scoreBreakdown") or {}).get("bureauInputs") or {}).get("facts") or [{}])[0]
+    check("...and the deal then rates on it: the pinned bureau fact is that record",
+          st2 == 200 and pin_d.get("recordId") == rec_r.get("id"), f"{st2} {msg(b)[:300]}")
+    n = len(stub.hits("bhcb"))
+    st, again = call("POST", xd_d, {}, actor="analyst.user")
+    check("...a further fetch on the counterparty's own identifier, inside the refresh window, is served from that"
+          " record (no call)", st == 200 and (again or {}).get("outcome") == "SERVED_FROM_RECORD"
+          and ((again or {}).get("record") or {}).get("id") == rec_r.get("id") and len(stub.hits("bhcb")) == n,
+          f"{st} {(again or {}).get('outcome')}")
+    stub.set("bhcb", reference="")
     check("the deal rated before the BUREAU factor existed is unchanged (its rating never re-reads)",
           canon(rating_of(ref)) == r_before, "")
 
