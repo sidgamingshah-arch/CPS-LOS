@@ -3,7 +3,8 @@
  * Automated Decision Monitoring on screen (BDB H.5), against a running Vite (:5173) and stack (:8080).
  *
  *  1. cro opens the screen: one page header carrying the det lane, the DETERMINISTIC · POLICY badge, NO AI badge, no
- *     raw JSON, and the Kill switch / QA queue / Monitoring / Drift cards; every rate cell reads "… of …" or Not stated.
+ *     raw JSON, and the Kill switch / QA queue / Monitoring / Drift cards; every rate cell reads "… of …" or Not stated;
+ *     the override / appeal rates render the server's statement, and the deals a control referred are stated apart.
  *  2. credit.officer opens it (an item of the CREDIT_OFFICER scope): the suspend gates are disabled with their reason.
  *  3. cro suspends every lane through the dialog (a reason is required); the server records ALL suspended by cro and the
  *     screen says Suspended. cro requests the resumption; cro's own Approve… is disabled naming the rule.
@@ -70,7 +71,22 @@ try {
   const rates = await page.locator("#monitoring td").allInnerTexts();
   const pct = rates.filter((t) => /%/.test(t));
   check("every percentage states its numerator and denominator", pct.every((t) => / of \d+/.test(t)), pct.slice(0, 5));
-  check("an absent override / appeal rate reads Not stated", /Override rate[\s\S]*Not stated/.test(facts.text), facts.text.slice(0, 400));
+  // The override / appeal rates (BDB H.4 reversals over the period's automated declines) render the server's own
+  // statement: "n of d" when stated, "Not stated — <reason>" only with no automated decline to reverse.
+  const read = (await gw("GET", "/decision/api/auto-decision/monitoring")).data ?? {};
+  const kv = await page.evaluate(() => Object.fromEntries(Array.from(document.querySelectorAll("#monitoring .kv .k"))
+    .map((k) => [k.textContent?.trim() ?? "", k.nextElementSibling?.textContent?.trim() ?? ""])));
+  for (const [label, key] of [["Override rate", "overrides"], ["Appeal rate", "appeals"]]) {
+    const x = read[key] ?? {}, cell = String(kv[label] ?? "");
+    const ok = x.status === "NOT_STATED" ? cell.startsWith("Not stated") && !!x.reason && cell.includes(x.reason)
+      : x.status === "STATED" && cell.includes(`${x.numerator} of ${x.denominator}`);
+    check(`${label} renders the server's rate (${x.status} ${x.numerator ?? ""} of ${x.denominator ?? ""})`, ok, { cell, x });
+  }
+  check("no claim that the override / appeal records are not integrated", !/not integrated/i.test(facts.text), facts.text.slice(0, 400));
+  const reg = read.referredByRegister ?? {}, regCell = String(kv["Referred by a control (not counted in the rates)"] ?? "");
+  check("the deals a control referred are stated apart, in words",
+    reg.count === 0 ? regCell === "None" : regCell.startsWith(String(reg.count)) && !/SUSPENDED|REASON_CODE/.test(regCell),
+    { regCell, reg });
   await c1.close();
 
   console.log("== 2. credit.officer: reaches the screen, cannot pull the switch ==");

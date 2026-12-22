@@ -22,12 +22,15 @@ final class ThemeMDatasets {
 
     static final String UNSPECIFIED = "(unknown)";
     static final String NOT_STATED = "NOT_STATED";
+    static final String NOT_APPLICABLE = "NOT_APPLICABLE";
 
     /**
      * The compliance-rule events: an owner's audit event that records a governance rule acting on a case (an
      * exposure-norm escalation, a CAD deviation, an eligibility override, a screening disposition, a quota override,
-     * a fail-closed RBAC refusal, a withheld model answer, a refused egress). Declared here as the dataset's
-     * definition, read through each owner's {@code GET /api/audit/by-type?eventType=} (that type's own events and their total).
+     * a fail-closed RBAC refusal, a withheld model answer, a refused egress; and the automated decision lane's controls
+     * — an override or appeal of an automated decline and its routing, the release of a held applicant notice, the kill
+     * switch pulled / resumed, a QA flag and a drift alert, BDB H.4 / H.5). Declared here as the dataset's definition,
+     * read through each owner's {@code GET /api/audit/by-type?eventType=} (that type's own events and their total).
      */
     static final Map<String, List<String>> COMPLIANCE_EVENTS = complianceEvents();
 
@@ -37,7 +40,14 @@ final class ThemeMDatasets {
     private static Map<String, List<String>> complianceEvents() {
         Map<String, List<String>> m = new LinkedHashMap<>();
         m.put("decision", List.of("EXPOSURE_NORM_ESCALATED", "CAD_DEVIATION_RAISED", "CAD_DEVIATION_APPROVED",
-                "CAD_DEVIATION_REJECTED", "RBAC_POSTURE_DENY", "AI_SAFETY_FLAGGED", "LLM_EGRESS_REFUSED"));
+                "CAD_DEVIATION_REJECTED", "RBAC_POSTURE_DENY", "AI_SAFETY_FLAGGED", "LLM_EGRESS_REFUSED",
+                // BDB H.4: a person's reversal of an automated decline, and the held applicant notice
+                "AUTO_DECISION_OVERRIDE_REQUESTED", "AUTO_DECISION_OVERRIDE_ROUTED", "AUTO_DECISION_OVERRIDDEN",
+                "AUTO_DECISION_APPEALED", "REFERRED_ON_APPEAL", "AUTO_DECISION_REVERSAL_ROUTE_FAILED",
+                "APPLICANT_NOTICE_RELEASED",
+                // BDB H.5: the kill switch, the QA flag and the drift alert
+                "AUTO_DECISION_KILL_SWITCH_PULLED", "AUTO_DECISION_RESUME_REQUESTED", "AUTO_DECISION_RESUMED",
+                "AUTO_DECISION_RESUME_REJECTED", "AUTO_DECISION_QA_FLAGGED", "AUTO_DECISION_DRIFT_ALERT"));
         m.put("origination", List.of("ELIGIBILITY_OVERRIDDEN", "RBAC_POSTURE_DENY", "AI_SAFETY_FLAGGED",
                 "LLM_EGRESS_REFUSED", "OCR_EGRESS_REFUSED"));
         m.put("counterparty", List.of("SCREENING_DISPOSITIONED", "EXTERNAL_DATA_QUOTA_OVERRIDE_GRANTED",
@@ -266,7 +276,13 @@ final class ThemeMDatasets {
                         FieldSpec.dim("decidedBy", FieldSpec.Type.STRING),
                         FieldSpec.dim("decidedMonth", FieldSpec.Type.STRING),
                         FieldSpec.dim("currency", FieldSpec.Type.STRING),
-                        FieldSpec.money("amount", "currency")),
+                        FieldSpec.money("amount", "currency"),
+                        // BDB H.4: an override / appeal is a NEW row naming the automated decline it supersedes; the
+                        // superseded decline is flagged (no longer binding), so a count can leave it out.
+                        FieldSpec.dim("decisionId", FieldSpec.Type.STRING),
+                        FieldSpec.dim("supersedesDecisionId", FieldSpec.Type.STRING),
+                        FieldSpec.dim("autoReversalId", FieldSpec.Type.STRING),
+                        FieldSpec.dim("superseded", FieldSpec.Type.STRING)),
                 ctx -> {
                     List<Map<String, Object>> out = new ArrayList<>();
                     for (Map<String, Object> d : src.list("DECISIONS", "decision", "/api/report-sources/decisions")) {
@@ -290,6 +306,11 @@ final class ThemeMDatasets {
                         r.put("decidedMonth", month(d.get("decidedAt")));
                         r.put("currency", text(d.get("currency")));
                         r.put("amount", number(d.get("amount")));
+                        r.put("decisionId", text(d.get("id")));
+                        r.put("supersedesDecisionId", d.get("supersedesDecisionId") == null ? "none"
+                                : text(d.get("supersedesDecisionId")));
+                        r.put("autoReversalId", d.get("autoReversalId") == null ? "none" : text(d.get("autoReversalId")));
+                        r.put("superseded", yesNo(d.get("superseded")));
                         out.add(r);
                     }
                     return out;
@@ -368,13 +389,20 @@ final class ThemeMDatasets {
                         FieldSpec.dim("pins", FieldSpec.Type.STRING),
                         FieldSpec.dim("pinsNotStated", FieldSpec.Type.STRING),
                         FieldSpec.dim("decisionRecorded", FieldSpec.Type.STRING),
+                        FieldSpec.dim("decisionId", FieldSpec.Type.STRING),
+                        // BDB H.4, per row by its automated decision: NOT_APPLICABLE when the row recorded none (a
+                        // REFER, a SHADOW), "none", or the statuses of the reversals recorded, oldest first.
                         FieldSpec.dim("overrides", FieldSpec.Type.STRING),
                         FieldSpec.dim("appeals", FieldSpec.Type.STRING),
+                        FieldSpec.metric("overrideCount", FieldSpec.Type.INT),
+                        FieldSpec.metric("appealCount", FieldSpec.Type.INT),
+                        FieldSpec.dim("overrideRoutedDecisionId", FieldSpec.Type.STRING),
+                        FieldSpec.dim("appealRoutedDecisionId", FieldSpec.Type.STRING),
+                        FieldSpec.dim("overrideRequestedDay", FieldSpec.Type.STRING),
+                        FieldSpec.dim("appealRequestedDay", FieldSpec.Type.STRING),
                         FieldSpec.dim("month", FieldSpec.Type.STRING)),
                 ctx -> {
                     Map<String, Object> body = src.object("AUTO_DECISIONS", "decision", "/api/report-sources/auto-decisions");
-                    String overrides = statedOrNot(body.get("overrides"));
-                    String appeals = statedOrNot(body.get("appeals"));
                     List<Map<String, Object>> out = new ArrayList<>();
                     Object rows = body.get("rows");
                     if (rows instanceof List<?> list) {
@@ -405,8 +433,10 @@ final class ThemeMDatasets {
                             r.put("pins", pinned.isEmpty() ? NOT_STATED : String.join(", ", pinned));
                             r.put("pinsNotStated", notStated.isEmpty() ? "none" : String.join(", ", notStated));
                             r.put("decisionRecorded", a.get("decisionId") == null ? "NO" : "YES");
-                            r.put("overrides", overrides);
-                            r.put("appeals", appeals);
+                            r.put("decisionId", a.get("decisionId") == null ? "none" : text(a.get("decisionId")));
+                            boolean reversible = Boolean.TRUE.equals(a.get("reversible"));
+                            reversals(r, "override", reversible, a.get("overrides"));
+                            reversals(r, "appeal", reversible, a.get("appeals"));
                             r.put("month", month(a.get("createdAt")));
                             out.add(r);
                         }
@@ -436,10 +466,41 @@ final class ThemeMDatasets {
         return r;
     }
 
-    private static String statedOrNot(Object o) {
-        if (o instanceof Map<?, ?> m && NOT_STATED.equals(m.get("status"))) return NOT_STATED;
-        if (o instanceof List<?> l) return l.isEmpty() ? "none" : l.size() + " recorded";
-        return o == null ? NOT_STATED : String.valueOf(o);
+    /**
+     * BDB H.4: one kind of reversal of the row's automated decision, quoted from the owner's rows. {@code <kind>s} is
+     * NOT_APPLICABLE (the row recorded no automated decision), "none", or the statuses oldest first; the count is every
+     * reversal recorded except ROUTE_FAILED (its route was refused, so the decline stands), null when not applicable;
+     * the routed decision and request day are the latest counted reversal's.
+     */
+    private static void reversals(Map<String, Object> r, String kind, boolean reversible, Object rows) {
+        String plural = kind + "s";
+        if (!reversible) {
+            r.put(plural, NOT_APPLICABLE);
+            r.put(kind + "Count", null);
+            r.put(kind + "RoutedDecisionId", NOT_APPLICABLE);
+            r.put(kind + "RequestedDay", NOT_APPLICABLE);
+            return;
+        }
+        List<String> statuses = new ArrayList<>();
+        int counted = 0;
+        Map<?, ?> latest = null;
+        if (rows instanceof List<?> l) {
+            for (Object o : l) {
+                if (!(o instanceof Map<?, ?> m)) continue;
+                String st = text(m.get("status"));
+                statuses.add(st);
+                if (!"ROUTE_FAILED".equals(st)) {
+                    counted++;
+                    latest = m;
+                }
+            }
+        }
+        r.put(plural, statuses.isEmpty() ? "none" : String.join(", ", statuses));
+        r.put(kind + "Count", counted);
+        r.put(kind + "RoutedDecisionId", latest == null || latest.get("routedDecisionId") == null ? "none"
+                : text(latest.get("routedDecisionId")));
+        String at = latest == null || latest.get("requestedAt") == null ? null : String.valueOf(latest.get("requestedAt"));
+        r.put(kind + "RequestedDay", at == null || at.length() < 10 ? "none" : at.substring(0, 10));
     }
 
     static String text(Object v) {

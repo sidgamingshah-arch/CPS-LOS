@@ -8,7 +8,10 @@
  *    buttons only show the reason before the click.
  *  - QA queue: sampled automated decisions waiting for a credit officer's confirm / flag (with a reason). The deal
  *    link opens the Deal Workspace.
- *  - Monitoring: every rate states its numerator and denominator; no denominator reads Not stated, never 0.
+ *  - Monitoring: every rate states its numerator and denominator; no denominator reads Not stated, never 0. A deal a
+ *    control referred (the kill switch, a retired or unreadable decline reason code) is not the policy's outcome: the
+ *    server leaves it out of the rates and counts it apart. Override and appeal rates count the people's reversals of
+ *    automated declines (BDB H.4) over the automated declines of the period.
  */
 import { useMemo, useState } from "react";
 import { autoDecisionMonitor, type AutoDecisionRate } from "../api";
@@ -31,6 +34,38 @@ function RateText({ r }: { r?: AutoDecisionRate | null }) {
   return <span title={r.basis}>{(r.value * 100).toFixed(1)} % · {r.numerator} of {r.denominator}</span>;
 }
 
+/** The controls whose referrals the server counts apart from the policy's own outcomes. */
+const REGISTER_TEXT: Record<string, string> = {
+  SUSPENDED: "kill switch on (or unreadable)",
+  REASON_CODE_INACTIVE: "decline reason code retired",
+  REASON_CODES_UNREADABLE: "decline reason codes unreadable",
+};
+
+/** Referrals a control produced, in plain words: "3 · kill switch on (or unreadable) 3", or None. */
+function RegisterText({ b }: { b?: { count?: number; byRegister?: Record<string, number>; basis?: string } | null }) {
+  if (!b || b.count == null) return <span className="muted">Not stated</span>;
+  if (b.count === 0) return <span className="muted" title={b.basis}>None</span>;
+  const parts = Object.entries(b.byRegister ?? {}).filter(([, n]) => n > 0)
+    .map(([k, n]) => `${REGISTER_TEXT[k] ?? k.toLowerCase().replace(/_/g, " ")} ${n}`);
+  return <span title={b.basis}>{b.count}{parts.length ? ` · ${parts.join(", ")}` : ""}</span>;
+}
+
+const REVERSAL_STATUS_TEXT: Record<string, string> = {
+  OPEN: "open", ROUTED: "with people", DECIDED: "decided", ROUTE_FAILED: "route refused (not counted)",
+};
+
+/** An override / appeal rate: the rate (or Not stated with the reason) and the reversals by status. */
+function ReversalText({ r }: { r?: (AutoDecisionRate & { byStatus?: Record<string, number> }) | null }) {
+  const parts = Object.entries(r?.byStatus ?? {}).filter(([, n]) => n > 0)
+    .map(([k, n]) => `${n} ${REVERSAL_STATUS_TEXT[k] ?? k.toLowerCase().replace(/_/g, " ")}`);
+  return (
+    <span>
+      {r?.status === "NOT_STATED" ? <span className="muted">Not stated — {r.reason ?? "not reported"}</span> : <RateText r={r} />}
+      {parts.length > 0 && <span className="muted"> · {parts.join(", ")}</span>}
+    </span>
+  );
+}
+
 function scopeText(r: any): string {
   if (r?.scope === "ALL") return "Every automated lane";
   if (r?.scope === "PACK") return `Policy ${r.packCode}`;
@@ -44,7 +79,8 @@ function shown<T>(cols: Col<T>[]): Col<T>[] {
 
 type OutcomeRow = {
   key: string; scheme: string; period?: string; volume: number; autoDeclines: number; refers: number;
-  declineRate?: AutoDecisionRate; referRate?: AutoDecisionRate; qaFlagRate?: AutoDecisionRate;
+  byControl?: number; declineRate?: AutoDecisionRate; referRate?: AutoDecisionRate; qaFlagRate?: AutoDecisionRate;
+  overrideRate?: AutoDecisionRate; appealRate?: AutoDecisionRate;
 };
 
 export default function AutoDecisionMonitoring() {
@@ -220,10 +256,12 @@ export default function AutoDecisionMonitoring() {
     const out: OutcomeRow[] = [];
     for (const s of schemes) {
       out.push({ key: `${s.scheme}`, scheme: String(s.scheme), period: "All", volume: s.volume, autoDeclines: s.autoDeclines,
-        refers: s.refers, declineRate: s.declineRate, referRate: s.referRate, qaFlagRate: s.qa?.flagRate });
+        refers: s.refers, byControl: s.referredByRegister?.count, declineRate: s.declineRate, referRate: s.referRate,
+        qaFlagRate: s.qa?.flagRate, overrideRate: s.overrides, appealRate: s.appeals });
       for (const p of s.periods ?? []) {
         out.push({ key: `${s.scheme}|${p.period}`, scheme: String(s.scheme), period: String(p.period), volume: p.volume,
-          autoDeclines: p.autoDeclines, refers: p.refers, declineRate: p.declineRate, referRate: p.referRate });
+          autoDeclines: p.autoDeclines, refers: p.refers, byControl: p.referredByRegister?.count, declineRate: p.declineRate,
+          referRate: p.referRate, overrideRate: p.overrides, appealRate: p.appeals });
       }
     }
     return out;
@@ -234,8 +272,11 @@ export default function AutoDecisionMonitoring() {
     { key: "volume", header: "Evaluations", value: (r) => r.volume },
     { key: "autoDeclines", header: "Automated declines", value: (r) => r.autoDeclines },
     { key: "refers", header: "Referred to people", value: (r) => r.refers },
+    { key: "byControl", header: "Referred by a control", value: (r) => (r.byControl == null ? "Not stated" : r.byControl) },
     { key: "declineRate", header: "Decline rate", render: (r) => <RateText r={r.declineRate} />, value: (r) => r.declineRate?.value ?? "" },
     { key: "referRate", header: "Refer rate", render: (r) => <RateText r={r.referRate} />, value: (r) => r.referRate?.value ?? "" },
+    { key: "overrideRate", header: "Override rate", render: (r) => <RateText r={r.overrideRate} />, value: (r) => r.overrideRate?.value ?? "" },
+    { key: "appealRate", header: "Appeal rate", render: (r) => <RateText r={r.appealRate} />, value: (r) => r.appealRate?.value ?? "" },
     { key: "qaFlagRate", header: "QA flag rate", render: (r) => (r.period === "All" ? <RateText r={r.qaFlagRate} /> : <span className="muted">—</span>),
       value: (r) => r.qaFlagRate?.value ?? "" },
   ];
@@ -248,7 +289,9 @@ export default function AutoDecisionMonitoring() {
       render: (r) => (r.metrics?.length
         ? <span className="stack gap-4">{r.metrics.map((m: any) => (
             <span key={m.metric}><StatusChip status={m.status} /> {m.metric}: {m.value == null ? "Not stated" : `${(m.value * 100).toFixed(1)} %`}
-              {" "}({m.numerator} of {m.denominator}){m.thresholdText ? ` · ${m.thresholdText}` : ""}</span>))}</span>
+              {" "}({m.numerator} of {m.denominator}){m.thresholdText ? ` · ${m.thresholdText}` : ""}</span>))}
+            {r.referredByRegister?.count > 0 && (
+              <span className="muted">{r.referredByRegister.count} referred by a control in the window, not judged</span>)}</span>
         : <span className="muted">{r.reason ?? "—"}</span>),
       value: (r) => (r.metrics ?? []).map((m: any) => `${m.metric}:${m.status}`).join(" ") },
   ];
@@ -269,7 +312,6 @@ export default function AutoDecisionMonitoring() {
     ? <span className="muted">Not stated — {b?.reason ?? "not reported"}</span>
     : <span><RateText r={b.rate} /> <span className="muted">· {b.observed} observed of {b.approvals} approvals
         {b.notBooked ? `, ${b.notBooked} not booked` : ""}{b.readingAfterWindow ? `, ${b.readingAfterWindow} read after the window` : ""}</span></span>);
-  const notStated = (x: any) => (x?.status === "NOT_STATED" ? <span className="muted">Not stated — {x.reason}</span> : <RateText r={x} />);
 
   return (
     <div className="stack">
@@ -330,12 +372,13 @@ export default function AutoDecisionMonitoring() {
             <div className="stack">
               <KeyValue items={[
                 ["Evaluations", String(totals?.volume ?? 0)],
+                ["Referred by a control (not counted in the rates)", <RegisterText b={mon.data?.referredByRegister ?? totals?.referredByRegister} />],
                 ["Decline rate", <RateText r={totals?.declineRate} />],
                 ["Refer rate", <RateText r={totals?.referRate} />],
                 ["QA sampled", <RateText r={qa?.sampledShare} />],
                 ["QA flag rate", <RateText r={qa?.flagRate} />],
-                ["Override rate", notStated(mon.data?.overrides)],
-                ["Appeal rate", notStated(mon.data?.appeals)],
+                ["Override rate", <ReversalText r={mon.data?.overrides} />],
+                ["Appeal rate", <ReversalText r={mon.data?.appeals} />],
                 [`Early delinquency, automated (${ed?.definition ?? ""})`, delinquency(ed?.automated)],
                 ["Early delinquency, decided by people", delinquency(ed?.human)],
               ]} />

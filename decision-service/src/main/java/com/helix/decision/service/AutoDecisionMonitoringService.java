@@ -8,12 +8,14 @@ import com.helix.common.web.UpstreamErrors;
 import com.helix.decision.entity.AutoDecision;
 import com.helix.decision.entity.AutoDecisionDriftAlert;
 import com.helix.decision.entity.AutoDecisionQaReview;
+import com.helix.decision.entity.AutoDecisionReversal;
 import com.helix.decision.entity.AutoDecisionShadow;
 import com.helix.decision.entity.CreditDecision;
 import com.helix.decision.repo.AutoDecisionDriftAlertRepository;
 import com.helix.decision.repo.AutoDecisionMonitoringReads;
 import com.helix.decision.repo.AutoDecisionQaReviewRepository;
 import com.helix.decision.repo.AutoDecisionReads;
+import com.helix.decision.repo.AutoDecisionReversalRepository;
 import com.helix.decision.repo.AutoDecisionShadowReads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,9 +44,14 @@ import java.util.TreeSet;
 
 /**
  * BDB H.5 — automated-decision monitoring and drift. A pure, deterministic READ over the rows of record:
- * {@code auto_decisions} (every evaluation the policy made), {@code auto_decision_shadows}, the QA reviews, the credit
- * decisions and portfolio-service's exposures. Every rate states its numerator and denominator; a rate whose
- * denominator is zero, or whose source cannot be read, is NOT_STATED with the reason — never 0.
+ * {@code auto_decisions} (every evaluation the policy made), {@code auto_decision_shadows}, the QA reviews, the
+ * {@code auto_decision_reversals} (BDB H.4 overrides and appeals), the credit decisions and portfolio-service's
+ * exposures. Every rate states its numerator and denominator; a rate whose denominator is zero, or whose source cannot
+ * be read, is NOT_STATED with the reason — never 0.
+ *
+ * <p>A REFER a governed register produced at routing (the kill switch, including one that could not be read; a retired
+ * or unreadable DECLINE_REASON — the test {@link AutoDecisionService#replay} uses) is not the policy's behaviour: it is
+ * left out of the volume, the decline / refer rates and drift, and stated apart as {@code referredByRegister}.</p>
  *
  * <p>Drift ({@link #assessDrift}): for each pack + scheme the policy has evaluated, the pack's {@code driftThresholds}
  * (a scheme's own over the pack's) are compared with the last {@code windowDays}: the decline rate against
@@ -67,6 +74,7 @@ public class AutoDecisionMonitoringService {
     private final AutoDecisionReads evaluations;
     private final AutoDecisionShadowReads shadows;
     private final AutoDecisionQaReviewRepository reviews;
+    private final AutoDecisionReversalRepository reversals;
     private final AutoDecisionMonitoringReads decisions;
     private final AutoDecisionDriftAlertRepository alerts;
     private final AuditService audit;
@@ -79,7 +87,8 @@ public class AutoDecisionMonitoringService {
     private com.helix.common.db.KeyedLock keyedLock;
 
     public AutoDecisionMonitoringService(AutoDecisionReads evaluations, AutoDecisionShadowReads shadows,
-                                         AutoDecisionQaReviewRepository reviews, AutoDecisionMonitoringReads decisions,
+                                         AutoDecisionQaReviewRepository reviews, AutoDecisionReversalRepository reversals,
+                                         AutoDecisionMonitoringReads decisions,
                                          AutoDecisionDriftAlertRepository alerts, AuditService audit,
                                          ObjectProvider<LifecycleNoticeService> notices, PlatformTransactionManager txm,
                                          @Value("${helix.config-service.base-url}") String configUrl,
@@ -87,6 +96,7 @@ public class AutoDecisionMonitoringService {
         this.evaluations = evaluations;
         this.shadows = shadows;
         this.reviews = reviews;
+        this.reversals = reversals;
         this.decisions = decisions;
         this.alerts = alerts;
         this.audit = audit;
@@ -114,6 +124,7 @@ public class AutoDecisionMonitoringService {
         List<AutoDecisionShadow> shadowRows = tx.execute(s -> shadows.findAllByOrderByIdAsc());
         List<AutoDecisionQaReview> qa = tx.execute(s -> reviews.findAllByOrderByIdAsc());
         List<CreditDecision> decided = tx.execute(s -> decisions.findByStatusOrderByIdAsc("DECIDED"));
+        Map<Long, List<AutoDecisionReversal>> reversed = byDecision(tx.execute(s -> reversals.findAllByOrderByIdAsc()));
 
         List<AutoDecision> inEvals = new ArrayList<>();
         for (AutoDecision a : evals) {
@@ -144,12 +155,12 @@ public class AutoDecisionMonitoringService {
         }
         List<Map<String, Object>> schemes = new ArrayList<>();
         for (Map.Entry<String, List<AutoDecision>> e : byScheme.entrySet()) {
-            Map<String, Object> row = outcomeBlock(e.getValue());
+            Map<String, Object> row = outcomeBlock(e.getValue(), reversed);
             row.put("scheme", e.getKey());
             row.put("packCodes", new TreeSet<>(e.getValue().stream().map(AutoDecision::getPackCode).toList()));
             List<Map<String, Object>> periods = new ArrayList<>();
             for (Map.Entry<String, List<AutoDecision>> p : bySchemePeriod.get(e.getKey()).entrySet()) {
-                Map<String, Object> pr = outcomeBlock(p.getValue());
+                Map<String, Object> pr = outcomeBlock(p.getValue(), reversed);
                 pr.put("period", p.getKey());
                 periods.add(pr);
             }
@@ -163,43 +174,152 @@ public class AutoDecisionMonitoringService {
         out.put("to", to);
         out.put("scheme", sc);
         out.put("provenance", "DETERMINISTIC · POLICY");
-        out.put("basis", "auto_decisions rows (one per evaluation the policy made at routing), by created time (UTC);"
-                + " QA reviews by the decision's decided time; periods are UTC calendar months");
-        out.put("totals", outcomeBlock(inEvals));
+        out.put("basis", "auto_decisions rows (one per evaluation the policy made at routing), by created time (UTC),"
+                + " less the referrals a control produced (the kill switch, a retired or unreadable decline reason code),"
+                + " which are counted apart; QA reviews by the decision's decided time; overrides and appeals in the"
+                + " period of the automated decline they reverse; periods are UTC calendar months");
+        Map<String, Object> totals = outcomeBlock(inEvals, reversed);
+        out.put("totals", totals);
         out.put("schemes", schemes);
         out.put("shadow", shadowBlock(inShadows));
         out.put("qa", qaBlock(inQa));
-        out.put("overrides", notStated("no override record exists on this build: the override of an automated decision"
-                + " (BDB H.4) is built in another lane and is not integrated here, so an override rate has no rows to count"));
-        out.put("appeals", notStated("no appeal record exists on this build: the appeal of an automated decline (BDB H.4)"
-                + " is built in another lane and is not integrated here, so an appeal rate has no rows to count"));
+        out.put("referredByRegister", totals.get("referredByRegister"));
+        out.put("overrides", totals.get("overrides"));
+        out.put("appeals", totals.get("appeals"));
         out.put("earlyDelinquency", earlyDelinquency(inEvals, decided, start, end));
         out.put("drift", assessDrift(Instant.now(), sc));
         out.put("alerts", recentAlerts(sc));
         return out;
     }
 
+    /**
+     * The governed register whose state at routing produced this REFER — {@code SUSPENDED} (the kill switch, or a switch
+     * that could not be read), {@code REASON_CODE_INACTIVE}, {@code REASON_CODES_UNREADABLE} — else null (the policy's own
+     * outcome). The same test {@link AutoDecisionService#replay} uses for "byRegister": a REFER carrying one of the
+     * register prefixes.
+     */
+    static String registerOf(AutoDecision a) {
+        return registerOf(a.getOutcome(), a.getReferReasons());
+    }
+
+    /**
+     * The same test for a SHADOW record: in SHADOW mode the suspension and the DECLINE_REASON check run before the
+     * would-be outcome is recorded, so a deal routed while the switch is pulled records a would-be REFER the register
+     * produced, not the policy.
+     */
+    static String registerOf(AutoDecisionShadow s) {
+        return registerOf(s.getWouldBeOutcome(), s.getReferReasons());
+    }
+
+    /** The one register test over (outcome, refer reasons): a REFER carrying a register prefix, else null. */
+    static String registerOf(String outcome, List<String> referReasons) {
+        if (!"REFER".equals(outcome) || referReasons == null) return null;
+        if (referReasons.stream().anyMatch(x -> x != null && x.startsWith(AutoDecisionService.SUSPENDED))) return "SUSPENDED";
+        if (referReasons.stream().anyMatch(x -> x != null && x.startsWith(AutoDecisionService.REASON_CODE_INACTIVE))) return "REASON_CODE_INACTIVE";
+        if (referReasons.stream().anyMatch(x -> x != null && x.startsWith(AutoDecisionService.REASON_CODES_UNREADABLE))) return "REASON_CODES_UNREADABLE";
+        return null;
+    }
+
+    /** The REFERs a register produced, counted apart (every register named, 0 when none). */
+    static Map<String, Object> registerBlock(List<AutoDecision> rows) {
+        return registerBlock(rows.stream().map(AutoDecisionMonitoringService::registerOf).toList(),
+                "REFER evaluations a governed register produced at routing — the kill switch (SUSPENDED, a"
+                + " switch that could not be read included) or a retired / unreadable DECLINE_REASON — not the policy's"
+                + " own outcome, so they are left out of the volume and the decline / refer rates (the replay's test)");
+    }
+
+    /** The register counts of a list of rows' registers (null = the policy's own outcome, not counted). */
+    static Map<String, Object> registerBlock(List<String> registers, String basis) {
+        Map<String, Integer> by = new LinkedHashMap<>();
+        by.put("SUSPENDED", 0);
+        by.put("REASON_CODE_INACTIVE", 0);
+        by.put("REASON_CODES_UNREADABLE", 0);
+        int n = 0;
+        for (String reg : registers) {
+            if (reg == null) continue;
+            by.merge(reg, 1, Integer::sum);
+            n++;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("count", n);
+        m.put("byRegister", by);
+        m.put("basis", basis);
+        return m;
+    }
+
     /** Volume and the approve / decline / refer rates of a set of evaluations, each with numerator + denominator. */
-    static Map<String, Object> outcomeBlock(List<AutoDecision> rows) {
-        int n = rows.size();
-        int declines = 0, approves = 0, refers = 0;
-        for (AutoDecision a : rows) {
+    static Map<String, Object> outcomeBlock(List<AutoDecision> rows, Map<Long, List<AutoDecisionReversal>> reversed) {
+        List<AutoDecision> policy = new ArrayList<>();
+        for (AutoDecision a : rows) if (registerOf(a) == null) policy.add(a);
+        int n = policy.size();
+        int approves = 0, refers = 0;
+        List<AutoDecision> declined = new ArrayList<>();
+        for (AutoDecision a : policy) {
             switch (String.valueOf(a.getOutcome())) {
-                case "AUTO_DECLINE" -> declines++;
+                case "AUTO_DECLINE" -> declined.add(a);
                 case "AUTO_APPROVE" -> approves++;
                 default -> refers++;
             }
         }
+        int declines = declined.size();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("volume", n);
         m.put("autoDeclines", declines);
         m.put("autoApproves", approves);
         m.put("refers", refers);
-        m.put("declineRate", rate(declines, n, "AUTO_DECLINE evaluations / evaluations"));
+        m.put("declineRate", rate(declines, n, "AUTO_DECLINE evaluations / evaluations (REFERs a register produced"
+                + " are not counted)"));
         m.put("approveRate", rate(approves, n, "AUTO_APPROVE evaluations / evaluations (automated approvals are not"
                 + " enabled: APPROVE_AND_DECLINE is refused)"));
-        m.put("referRate", rate(refers, n, "REFER evaluations / evaluations"));
+        m.put("referRate", rate(refers, n, "REFER evaluations / evaluations (REFERs a register produced are not"
+                + " counted)"));
+        m.put("referredByRegister", registerBlock(rows));
+        m.put("overrides", reversalRate(AutoDecisionReversalService.OVERRIDE, declined, reversed));
+        m.put("appeals", reversalRate(AutoDecisionReversalService.APPEAL, declined, reversed));
         return m;
+    }
+
+    /**
+     * The OVERRIDE (or APPEAL) rate of a set of automated declines: the declines with a reversal of that kind recorded,
+     * over the AUTO_DECLINE evaluations. A reversal counts in the period of the decline it reverses, whenever it was
+     * recorded. Every reversal recorded counts (OPEN, ROUTED, DECIDED) except ROUTE_FAILED: its route was refused, so
+     * the automated decline stands. {@code byStatus} counts every reversal of the kind, ROUTE_FAILED included.
+     */
+    static Map<String, Object> reversalRate(String kind, List<AutoDecision> declines,
+                                            Map<Long, List<AutoDecisionReversal>> reversed) {
+        Map<String, Integer> byStatus = new LinkedHashMap<>();
+        for (String st : List.of("OPEN", "ROUTED", "DECIDED", "ROUTE_FAILED")) byStatus.put(st, 0);
+        Set<Long> seen = new HashSet<>();
+        int num = 0;
+        for (AutoDecision a : declines) {
+            if (a.getDecisionId() == null || !seen.add(a.getDecisionId())) continue;
+            boolean counted = false;
+            for (AutoDecisionReversal r : reversed.getOrDefault(a.getDecisionId(), List.of())) {
+                if (!kind.equals(r.getKind())) continue;
+                byStatus.merge(String.valueOf(r.getStatus()), 1, Integer::sum);
+                if (!"ROUTE_FAILED".equals(r.getStatus())) counted = true;
+            }
+            if (counted) num++;
+        }
+        String noun = AutoDecisionReversalService.OVERRIDE.equals(kind) ? "override" : "appeal";
+        Map<String, Object> m = rate(num, declines.size(), "automated declines with an " + kind + " recorded / AUTO_DECLINE"
+                + " evaluations (auto_decision_reversals by the decline they reverse, counted in that decline's period;"
+                + " every " + noun + " recorded counts — OPEN, ROUTED or DECIDED — except ROUTE_FAILED, whose route was"
+                + " refused so the automated decline stands)");
+        if (declines.isEmpty()) {
+            m.put("reason", "no automated decline in the period, so there is nothing an " + noun + " could reverse");
+        }
+        m.put("byStatus", byStatus);
+        return m;
+    }
+
+    /** The reversals grouped by the automated decision they reverse, oldest first. */
+    static Map<Long, List<AutoDecisionReversal>> byDecision(List<AutoDecisionReversal> rows) {
+        Map<Long, List<AutoDecisionReversal>> out = new HashMap<>();
+        for (AutoDecisionReversal r : rows == null ? List.<AutoDecisionReversal>of() : rows) {
+            if (r.getDecisionId() != null) out.computeIfAbsent(r.getDecisionId(), x -> new ArrayList<>()).add(r);
+        }
+        return out;
     }
 
     static Map<String, Object> qaBlock(List<AutoDecisionQaReview> rows) {
@@ -226,15 +346,25 @@ public class AutoDecisionMonitoringService {
     }
 
     static Map<String, Object> shadowBlock(List<AutoDecisionShadow> rows) {
-        int n = rows.size();
+        List<AutoDecisionShadow> policy = new ArrayList<>();
+        for (AutoDecisionShadow s : rows) if (registerOf(s) == null) policy.add(s);
+        int n = policy.size();
         Map<String, Integer> by = new TreeMap<>();
-        for (AutoDecisionShadow s : rows) by.merge(String.valueOf(s.getWouldBeOutcome()), 1, Integer::sum);
+        for (AutoDecisionShadow s : policy) by.merge(String.valueOf(s.getWouldBeOutcome()), 1, Integer::sum);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("volume", n);
         m.put("wouldBe", by);
-        m.put("wouldDeclineRate", rate(by.getOrDefault("AUTO_DECLINE", 0), n, "would-be AUTO_DECLINE / SHADOW records"));
-        m.put("wouldApproveRate", rate(by.getOrDefault("AUTO_APPROVE", 0), n, "would-be AUTO_APPROVE / SHADOW records"));
-        m.put("basis", "SHADOW records: what the policy would have decided beside the human route; it decided nothing");
+        m.put("wouldDeclineRate", rate(by.getOrDefault("AUTO_DECLINE", 0), n, "would-be AUTO_DECLINE / SHADOW records"
+                + " (would-be REFERs a register produced are not counted)"));
+        m.put("wouldApproveRate", rate(by.getOrDefault("AUTO_APPROVE", 0), n, "would-be AUTO_APPROVE / SHADOW records"
+                + " (would-be REFERs a register produced are not counted)"));
+        m.put("referredByRegister", registerBlock(rows.stream().map(AutoDecisionMonitoringService::registerOf).toList(),
+                "SHADOW records whose would-be REFER a governed register produced at routing — the kill switch"
+                + " (SUSPENDED, a switch that could not be read included) or a retired / unreadable DECLINE_REASON —"
+                + " not the policy's own outcome, so they are left out of the volume and the would-be rates"));
+        m.put("basis", "SHADOW records: what the policy would have decided beside the human route; it decided nothing;"
+                + " the would-be REFERs a control produced (the kill switch, a retired or unreadable decline reason"
+                + " code) are counted apart");
         return m;
     }
 
@@ -398,13 +528,21 @@ public class AutoDecisionMonitoringService {
         Integer minVolume = th.get("minVolume") instanceof Number mv ? mv.intValue() : null;
         Integer minQa = th.get("minQaReviews") instanceof Number mq ? mq.intValue() : null;
         List<AutoDecision> win = new ArrayList<>();
+        List<AutoDecision> byRegister = new ArrayList<>();
         for (AutoDecision a : evals) {
             // Only the evaluations of THIS pack version are judged against its thresholds (a new version starts afresh).
             if (!packCode.equals(a.getPackCode()) || !scheme.equals(a.getSchemeCode())
                     || a.getPackVersion() == null || a.getPackVersion() != version) continue;
             if (a.getCreatedAt() == null || a.getCreatedAt().isBefore(windowStart) || a.getCreatedAt().isAfter(asOf)) continue;
+            // A REFER the kill switch or the DECLINE_REASON register produced is not the policy's behaviour: judging the
+            // lane on deals it was barred from deciding would raise "pull the kill switch" while the switch is pulled.
+            if (registerOf(a) != null) {
+                byRegister.add(a);
+                continue;
+            }
             win.add(a);
         }
+        row.put("referredByRegister", registerBlock(byRegister));
         int n = win.size();
         int declines = (int) win.stream().filter(a -> "AUTO_DECLINE".equals(a.getOutcome())).count();
         int refers = (int) win.stream().filter(a -> "REFER".equals(a.getOutcome())).count();

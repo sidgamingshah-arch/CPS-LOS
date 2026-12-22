@@ -3,10 +3,12 @@ package com.helix.decision.api;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.report.ReportSourceGate;
 import com.helix.decision.entity.AutoDecision;
+import com.helix.decision.entity.AutoDecisionReversal;
 import com.helix.decision.entity.AutoDecisionShadow;
 import com.helix.decision.entity.CreditDecision;
 import com.helix.decision.entity.MerItem;
 import com.helix.decision.repo.AutoDecisionRepository;
+import com.helix.decision.repo.AutoDecisionReversalRepository;
 import com.helix.decision.repo.AutoDecisionShadowRepository;
 import com.helix.decision.repo.CreditDecisionRepository;
 import com.helix.decision.repo.MerItemRepository;
@@ -19,9 +21,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Theme M / H.8: the book-wide, READ-ONLY rows portfolio-service's report builder builds its DECISIONS, MER and
@@ -29,29 +34,35 @@ import java.util.Map;
  * nothing is written. Gated by {@link ReportSourceGate} (REPORT_DATASET_BANKWIDE): portfolio-service calls as its
  * declared reader and narrows the rows to the human reader's scope itself.
  *
- * <p>Overrides and appeals of an automated decision are NOT read here: no such rows exist on this build, so the
- * AUTO_DECISIONS answer states {@code overrides} / {@code appeals} as NOT_STATED with the reason.</p>
+ * <p>BDB H.4: each automated-decision EVALUATION row states the OVERRIDE and APPEAL reversals recorded against its
+ * decision ({@code auto_decision_reversals}, keyed by the decision id: status, routed decision, requested time); a row
+ * with no automated decision (a REFER, a SHADOW) has nothing to reverse ({@code reversible} false). The DECISIONS rows
+ * carry {@code supersedesDecisionId} / {@code autoReversalId} and flag an AUTOMATED decline a later row supersedes, the
+ * same rule origination's status of record applies, so a report can leave out a decline that is no longer binding.</p>
  */
 @RestController
 @RequestMapping("/api/report-sources")
 public class ReportSourceController {
 
-    static final String NO_OVERRIDE_SOURCE =
-            "no automated-decision override or appeal record is held on this build (Theme H.4)";
+    static final String REVERSAL_BASIS = "auto_decision_reversals recorded against the automated decision (BDB H.4),"
+            + " oldest first; a ROUTE_FAILED reversal's route was refused, so the automated decline stands";
 
     private final CreditDecisionRepository decisions;
     private final MerItemRepository mer;
     private final AutoDecisionRepository autoDecisions;
     private final AutoDecisionShadowRepository shadows;
+    private final AutoDecisionReversalRepository reversals;
     private final ActorDirectory directory;
 
     public ReportSourceController(CreditDecisionRepository decisions, MerItemRepository mer,
                                   AutoDecisionRepository autoDecisions, AutoDecisionShadowRepository shadows,
+                                  AutoDecisionReversalRepository reversals,
                                   @Autowired(required = false) ActorDirectory directory) {
         this.decisions = decisions;
         this.mer = mer;
         this.autoDecisions = autoDecisions;
         this.shadows = shadows;
+        this.reversals = reversals;
         this.directory = directory;
     }
 
@@ -59,8 +70,13 @@ public class ReportSourceController {
     @Transactional(readOnly = true)
     public List<Map<String, Object>> decisions(@RequestHeader(value = "X-Actor", required = false) String actor) {
         ReportSourceGate.require(directory, actor);
+        List<CreditDecision> all = decisions.findAll(Sort.by("id"));
+        // An AUTOMATED decline a row names in supersedesDecisionId (an H.4 override / appeal routed to people) is no
+        // longer binding — the same rule origination's StatusOfRecord applies; it is flagged, never removed.
+        Set<Long> named = new HashSet<>();
+        for (CreditDecision d : all) if (d.getSupersedesDecisionId() != null) named.add(d.getSupersedesDecisionId());
         List<Map<String, Object>> out = new ArrayList<>();
-        for (CreditDecision d : decisions.findAll(Sort.by("id"))) {
+        for (CreditDecision d : all) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", d.getId());
             m.put("applicationReference", d.getApplicationReference());
@@ -82,6 +98,10 @@ public class ReportSourceController {
             m.put("decidedBy", d.getDecidedBy());
             m.put("decidedAt", d.getDecidedAt() == null ? null : d.getDecidedAt().toString());
             m.put("createdAt", d.getCreatedAt() == null ? null : d.getCreatedAt().toString());
+            m.put("supersedesDecisionId", d.getSupersedesDecisionId());
+            m.put("autoReversalId", d.getAutoReversalId());
+            m.put("superseded", named.contains(d.getId()) && "AUTOMATED".equals(d.getDecisionMode())
+                    && "DECLINE".equals(d.getOutcome()));
             out.add(m);
         }
         return out;
@@ -114,6 +134,15 @@ public class ReportSourceController {
     @Transactional(readOnly = true)
     public Map<String, Object> autoDecisions(@RequestHeader(value = "X-Actor", required = false) String actor) {
         ReportSourceGate.require(directory, actor);
+        Map<Long, List<AutoDecisionReversal>> reversed = new HashMap<>();
+        Map<String, Map<String, Integer>> totals = new LinkedHashMap<>();
+        totals.put("OVERRIDE", statusCounts());
+        totals.put("APPEAL", statusCounts());
+        for (AutoDecisionReversal r : reversals.findAll(Sort.by("id"))) {
+            if (r.getDecisionId() != null) reversed.computeIfAbsent(r.getDecisionId(), x -> new ArrayList<>()).add(r);
+            totals.computeIfAbsent(String.valueOf(r.getKind()), x -> statusCounts())
+                    .merge(String.valueOf(r.getStatus()), 1, Integer::sum);
+        }
         List<Map<String, Object>> rows = new ArrayList<>();
         for (AutoDecision a : autoDecisions.findAll(Sort.by("id"))) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -131,6 +160,12 @@ public class ReportSourceController {
             m.put("pins", a.getPins() == null ? Map.of() : a.getPins());
             m.put("decisionId", a.getDecisionId());
             m.put("createdAt", a.getCreatedAt() == null ? null : a.getCreatedAt().toString());
+            // Only an evaluation that recorded an automated decision can be overridden or appealed (H.4).
+            boolean reversible = a.getDecisionId() != null;
+            List<AutoDecisionReversal> mine = reversible ? reversed.getOrDefault(a.getDecisionId(), List.of()) : List.of();
+            m.put("reversible", reversible);
+            m.put("overrides", reversalRows(mine, "OVERRIDE"));
+            m.put("appeals", reversalRows(mine, "APPEAL"));
             rows.add(m);
         }
         for (AutoDecisionShadow s : shadows.findAll(Sort.by("id"))) {
@@ -149,13 +184,48 @@ public class ReportSourceController {
             m.put("pins", s.getPins() == null ? Map.of() : s.getPins());
             m.put("decisionId", s.getRoutedDecisionId());
             m.put("createdAt", s.getCreatedAt() == null ? null : s.getCreatedAt().toString());
+            // A SHADOW decided nothing (its decisionId is the human route's): there is no automated decision to reverse.
+            m.put("reversible", false);
+            m.put("overrides", List.of());
+            m.put("appeals", List.of());
             rows.add(m);
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("rows", rows);
-        out.put("overrides", Map.of("status", "NOT_STATED", "reason", NO_OVERRIDE_SOURCE));
-        out.put("appeals", Map.of("status", "NOT_STATED", "reason", NO_OVERRIDE_SOURCE));
+        out.put("overrides", reversalTotals(totals.get("OVERRIDE")));
+        out.put("appeals", reversalTotals(totals.get("APPEAL")));
         out.put("provenance", "DETERMINISTIC");
         return out;
+    }
+
+    private static List<Map<String, Object>> reversalRows(List<AutoDecisionReversal> rows, String kind) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (AutoDecisionReversal r : rows) {
+            if (!kind.equals(r.getKind())) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.getId());
+            m.put("status", r.getStatus());
+            m.put("routedDecisionId", r.getRoutedDecisionId());
+            m.put("requestedBy", r.getRequestedBy());
+            m.put("requestedAt", r.getCreatedAt() == null ? null : r.getCreatedAt().toString());
+            m.put("closedAt", r.getClosedAt() == null ? null : r.getClosedAt().toString());
+            out.add(m);
+        }
+        return out;
+    }
+
+    private static Map<String, Integer> statusCounts() {
+        Map<String, Integer> m = new LinkedHashMap<>();
+        for (String st : List.of("OPEN", "ROUTED", "DECIDED", "ROUTE_FAILED")) m.put(st, 0);
+        return m;
+    }
+
+    private static Map<String, Object> reversalTotals(Map<String, Integer> byStatus) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("status", "STATED");
+        m.put("recorded", byStatus.values().stream().mapToInt(Integer::intValue).sum());
+        m.put("byStatus", byStatus);
+        m.put("basis", REVERSAL_BASIS);
+        return m;
     }
 }

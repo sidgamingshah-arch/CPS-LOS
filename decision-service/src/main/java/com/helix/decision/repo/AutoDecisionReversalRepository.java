@@ -10,4 +10,7 @@ public interface AutoDecisionReversalRepository extends JpaRepository<AutoDecisi
     List<AutoDecisionReversal> findByApplicationReferenceOrderByIdDesc(String applicationReference);
 
     List<AutoDecisionReversal> findByDecisionIdOrderByIdDesc(Long decisionId);
+
+    /** Every reversal, oldest first: the monitoring read and the report source group them by the decision reversed. */
+    List<AutoDecisionReversal> findAllByOrderByIdAsc();
 }

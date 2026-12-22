@@ -435,8 +435,12 @@ record.
 - **Datasets (Theme M + H.8).** `PIPELINE`, `TASKS_SLA`, `USERS_SLA`, `COLLATERAL_VALIDITY`, `MER`, `DECISIONS`,
   `COMPLIANCE_RULE_EVENTS`, `AUTO_DECISIONS`, plus the earlier `EXPOSURE_BOOK` and siblings. Each reads its OWNER's
   API (origination, workflow, decision, counterparty, the services' audit trails) — never another service's tables —
-  and an owner that cannot be read is a 502 naming it, never zero rows. `AUTO_DECISIONS` states overrides and appeals
-  as `NOT_STATED` (no source records them yet), never 0.
+  and an owner that cannot be read is a 502 naming it, never zero rows. Each `AUTO_DECISIONS` row states its automated
+  decision's H.4 overrides and appeals: `NOT_APPLICABLE` when the row recorded no automated decision (a REFER, a
+  SHADOW), `none`, or the reversals' statuses oldest first; `overrideCount` / `appealCount` leave out `ROUTE_FAILED`
+  (its route was refused, so the decline stands) and are null when not applicable, never 0. `DECISIONS` carries
+  `supersedesDecisionId` / `autoReversalId` and `superseded` (`YES` for an AUTOMATED decline a later row names, the rule
+  origination's status of record applies), so a BI decline count can leave out a decline that is no longer binding.
 - **Money.** A money field names its currency field. A report that sums money across two currencies returns null
   ("Not stated") with `currencies: {field: MIXED}` and a warning; put the currency in the dimensions to get one total
   per currency (`PER_ROW`). The BI tool must not add two currencies either.

@@ -19,7 +19,11 @@ Asserts, through the gateway on the integrated stack:
     need a reason (400), a person (403), the QA role (403), not a signer of the pack (403), an OPEN review (409); the
     review closes the WorkItem; a flag counts against the scheme;
   * the monitoring read reconciles with the evaluation rows, every rate states its numerator and denominator, no
-    denominator is NOT_STATED, override / appeal rates are NOT_STATED (H.4 is another lane), the window filter holds;
+    denominator is NOT_STATED; a REFER the kill switch produced (suspended or unreadable) is left out of the volume
+    and the rates and counted apart as referredByRegister; the override / appeal rates are the H.4 reversals over the
+    AUTO_DECLINE evaluations (an appeal this suite records as the RM of record is counted), NOT_STATED only with no
+    automated decline in the window; the window filter holds; in SHADOW mode a would-be REFER the kill switch produced
+    is left out of the shadow volume and the would-be rates and counted apart as the shadow's referredByRegister;
   * drift: the sweep, run now by a person (a service principal 403), raises one alert per breached metric with an
     audit event and a lifecycle notice; a second run raises nothing new;
   * the decision of record, the rating, pricing, capital and the application status are byte-identical across the
@@ -48,6 +52,13 @@ MRM_SIGNER = "modelrisk.carol"
 AI_AGENT = "ai.h5agent"
 QA_POOL = "auto-decision-qa.queue"
 CTRL = "/decision/api/auto-decision/control"
+# Refer-reason prefixes a governed register writes at routing (AutoDecisionService): not the policy's own outcome.
+REGISTER_PREFIXES = ("SUSPENDED:", "REASON_CODE_INACTIVE:", "REASON_CODES_UNREADABLE:")
+
+
+def by_register(e, outcome_key="outcome"):
+    """The replay's test: a REFER whose refer reasons carry a register prefix (a SHADOW row: outcome_key wouldBeOutcome)."""
+    return e.get(outcome_key) == "REFER" and any(str(x).startswith(REGISTER_PREFIXES) for x in (e.get("referReasons") or []))
 
 
 def score(decision_id):
@@ -81,6 +92,9 @@ def draft(payload, actor=AUTHOR, code=CODE):
 def activate(payload, label, code=CODE):
     d = must(*draft(payload, code=code), f"draft {label}")
     must(*call("POST", f"/config/api/rulepacks/{d['id']}/signoff?control=policy", actor=POLICY_SIGNER), f"policy sign {label}")
+    if payload.get("mode") not in ("OFF", "SHADOW"):
+        # H.6: a version that decides cases needs the model-risk signer's impact-preview acknowledgement first.
+        must(*call("POST", f"/config/api/rulepacks/{d['id']}/preview-ack", actor=MRM_SIGNER), f"preview-ack {label}")
     return must(*call("POST", f"/config/api/rulepacks/{d['id']}/signoff?control=model-risk", actor=MRM_SIGNER),
                 f"mrm sign {label}")
 
@@ -112,6 +126,10 @@ def route(ref, label):
 
 def evaluations(ref):
     return must(*call("GET", f"/decision/api/decisions/{ref}/auto-decisions"), f"auto-decisions {ref}")["evaluations"]
+
+
+def shadows(ref):
+    return must(*call("GET", f"/decision/api/decisions/{ref}/auto-decisions"), f"auto-decisions {ref}")["shadows"]
 
 
 def qa_rows(ref):
@@ -462,16 +480,39 @@ def body(original, pulled):
         check(f"{ref}: still ONE QA row after the sweep (idempotent)", len(rows) == 1 and rows[0]["sampled"] is want, rows)
 
     print("== 10b. the monitoring read reconciles with the rows ==")
+    # BDB H.4: the RM of record appeals ONE automated decline (the resumed deal's); the appeal rate must count it.
+    st, appealed = call("POST", f"/decision/api/decisions/{ref_d}/auto/appeal",
+                        {"reason": "H.5 e2e: the borrower's audited accounts were restated after the decline"},
+                        actor="rm.user")
+    appeal_ok = st == 200
+    check("the RM of record appeals the resumed deal's automated decline (200)", appeal_ok, (st, msg(appealed)[:300]))
     refs = [ref_a, ref_b, ref_c, ref_d, ref_e, ref_f, ref_g] + [r for r, _, _ in seen]
-    ev = [e for r in refs for e in evaluations(r)]
+    ev_all = [e for r in refs for e in evaluations(r)]
+    reg = [e for e in ev_all if by_register(e)]
+    ev = [e for e in ev_all if not by_register(e)]
+    check("the suspended / unreadable routes wrote register REFERs (5: scheme, pending, ALL, rejected, unreadable)",
+          len(reg) == 5, [(e.get("applicationReference"), e.get("referReasons")) for e in reg])
     n, nd = len(ev), sum(1 for e in ev if e["outcome"] == "AUTO_DECLINE")
     nr = sum(1 for e in ev if e["outcome"] == "REFER")
     mon = must(*call("GET", f"/decision/api/auto-decision/monitoring?scheme={SCHEME}"), "monitoring")
     check("provenance is DETERMINISTIC · POLICY", mon.get("provenance") == "DETERMINISTIC · POLICY", mon.get("provenance"))
     rows = [s for s in mon.get("schemes") or [] if s.get("scheme") == SCHEME]
     s = rows[0] if rows else {}
-    check(f"scheme volume {n}, declines {nd}, refers {nr} match the evaluation rows",
+    check(f"scheme volume {n}, declines {nd}, refers {nr} match the evaluation rows the policy decided"
+          " (register REFERs left out)",
           s.get("volume") == n and s.get("autoDeclines") == nd and s.get("refers") == nr, {k: s.get(k) for k in ("volume", "autoDeclines", "refers")})
+    rb = s.get("referredByRegister") or {}
+    check(f"the {len(reg)} REFERs the kill switch produced are counted apart, all SUSPENDED, with a basis",
+          rb.get("count") == len(reg) and (rb.get("byRegister") or {}).get("SUSPENDED") == len(reg)
+          and (rb.get("byRegister") or {}).get("REASON_CODE_INACTIVE") == 0 and rb.get("basis"), rb)
+    check("the totals and the top level state the same register count",
+          ((mon.get("totals") or {}).get("referredByRegister") or {}).get("count") == len(reg)
+          and (mon.get("referredByRegister") or {}).get("count") == len(reg), mon.get("referredByRegister"))
+    per = s.get("periods") or []
+    check("the periods add up to the scheme (volume and register REFERs)",
+          sum(p.get("volume") or 0 for p in per) == n
+          and sum((p.get("referredByRegister") or {}).get("count") or 0 for p in per) == len(reg),
+          [(p.get("period"), p.get("volume"), (p.get("referredByRegister") or {}).get("count")) for p in per])
     dr = s.get("declineRate") or {}
     check("the decline rate states its numerator and denominator", dr.get("numerator") == nd and dr.get("denominator") == n
           and dr.get("status") == "STATED" and abs(dr.get("value") - nd / n) < 1e-12, dr)
@@ -484,9 +525,22 @@ def body(original, pulled):
     fr = qa.get("flagRate") or {}
     check("the QA flag rate is 2 of 3 completed reviews", fr.get("numerator") == 2 and fr.get("denominator") == 3
           and fr.get("status") == "STATED", fr)
-    for k in ("overrides", "appeals"):
-        check(f"{k} rate is NOT_STATED with a reason (H.4 is another lane)",
-              (mon.get(k) or {}).get("status") == "NOT_STATED" and (mon.get(k) or {}).get("reason"), mon.get(k))
+    ov, ap = s.get("overrides") or {}, s.get("appeals") or {}
+    check(f"the override rate is STATED over the {nd} AUTO_DECLINE evaluations: none overridden",
+          ov.get("status") == "STATED" and ov.get("numerator") == 0 and ov.get("denominator") == nd
+          and ov.get("value") == 0 and ov.get("basis") and "ROUTE_FAILED" in str(ov.get("basis")), ov)
+    want = 1 if appeal_ok else 0
+    check(f"the appeal rate counts the suite's appeal: {want} of {nd} AUTO_DECLINE evaluations",
+          ap.get("status") == "STATED" and ap.get("numerator") == want and ap.get("denominator") == nd
+          and abs((ap.get("value") or 0) - want / nd) < 1e-12, ap)
+    check("the appeal rate's status breakdown names the appeal (ROUTED, with people)",
+          not appeal_ok or ((ap.get("byStatus") or {}).get("ROUTED") == 1 and (ap.get("byStatus") or {}).get("ROUTE_FAILED") == 0),
+          ap.get("byStatus"))
+    check("the top-level override / appeal rates are the totals' (one scheme filtered)",
+          mon.get("overrides") == (mon.get("totals") or {}).get("overrides")
+          and mon.get("appeals") == (mon.get("totals") or {}).get("appeals") == ap, {k: mon.get(k) for k in ("overrides", "appeals")})
+    check("no claim that override / appeal records are not integrated",
+          "not integrated" not in str(mon.get("overrides")) + str(mon.get("appeals")), mon.get("overrides"))
     edq = (mon.get("earlyDelinquency") or {}).get("automated") or {}
     check("early delinquency of automated approvals is NOT_STATED (no automated approval exists)",
           edq.get("status") == "NOT_STATED" and edq.get("reason"), edq)
@@ -496,6 +550,11 @@ def body(original, pulled):
     check("a window with no evaluation: volume 0 and the rates NOT_STATED (no denominator), never 0",
           tot.get("volume") == 0 and (tot.get("declineRate") or {}).get("status") == "NOT_STATED"
           and (tot.get("declineRate") or {}).get("value") is None, tot)
+    for k in ("overrides", "appeals"):
+        x = later.get(k) or {}
+        check(f"a window with no automated decline: the {k[:-1]} rate is NOT_STATED (0 AUTO_DECLINE evaluations), with a reason",
+              x.get("status") == "NOT_STATED" and x.get("value") is None and x.get("denominator") == 0
+              and "automated decline" in str(x.get("reason")), x)
     st, b = call("GET", "/decision/api/auto-decision/monitoring?from=2026-13-40")
     check("a malformed date is 400", st == 400, (st, msg(b)[:200]))
     st, b = call("GET", f"/decision/api/auto-decision/monitoring?from={tomorrow}&to=2026-01-01")
@@ -529,6 +588,45 @@ def body(original, pulled):
     check("one AUTO_DECISION_DRIFT notice per alert", len(nts) == len(keys1), nts)
     check("the baseline's figures and decision of record are byte-identical after monitoring and drift",
           H.figures_of_record(ref_a) == figures_a)
+
+    print("== 10d. SHADOW: a would-be REFER the kill switch produced is counted apart, not as the policy's ==")
+    activate(policy(mode="SHADOW"), "shadow")
+    ref_h = deal("H5Shadow")
+    is_human_route("SHADOW", route(ref_h, "SHADOW"))
+    sh_h = shadows(ref_h)
+    check("SHADOW: one would-be AUTO_DECLINE recorded beside the human route",
+          len(sh_h) == 1 and sh_h[0].get("wouldBeOutcome") == "AUTO_DECLINE", sh_h)
+    sp = must(*call("POST", f"{CTRL}/suspend", {"scope": "PACK", "packCode": CODE,
+                                               "reason": "H.5 e2e: the shadow pack is under review"}, actor="cro"),
+              "suspend the pack")
+    pulled.append(sp["recordKey"])
+    ref_i = deal("H5ShadowSusp")
+    is_human_route("SHADOW, pack suspended", route(ref_i, "SHADOW, pack suspended"))
+    sh_i = shadows(ref_i)
+    check("SHADOW, pack suspended: the would-be outcome is a REFER the switch produced (SUSPENDED:)",
+          len(sh_i) == 1 and by_register(sh_i[0], "wouldBeOutcome"), sh_i)
+    rq4 = must(*call("POST", f"{CTRL}/resume-requests", {"recordKey": sp["recordKey"],
+                                                        "reason": "H.5 e2e: the shadow review is done"}, actor="cro"),
+               "request resume pack")
+    must(*call("POST", f"{CTRL}/resume-requests/{rq4['id']}/approve", {"comment": "H.5 e2e: resumed"},
+               actor="credit.head"), "approve resume pack")
+    sh_all = sh_h + sh_i
+    sh_pol = [x for x in sh_all if not by_register(x, "wouldBeOutcome")]
+    want_by = {}
+    for x in sh_pol:
+        want_by[x["wouldBeOutcome"]] = want_by.get(x["wouldBeOutcome"], 0) + 1
+    nwd = want_by.get("AUTO_DECLINE", 0)
+    mon3 = must(*call("GET", f"/decision/api/auto-decision/monitoring?scheme={SCHEME}"), "monitoring shadow")
+    sb = mon3.get("shadow") or {}
+    check(f"the shadow volume is the {len(sh_pol)} record(s) the policy decided (the switch's would-be REFER left out)",
+          sb.get("volume") == len(sh_pol) and sb.get("wouldBe") == want_by, {k: sb.get(k) for k in ("volume", "wouldBe")})
+    wd = sb.get("wouldDeclineRate") or {}
+    check(f"the would-decline rate is {nwd} of {len(sh_pol)}, the switch's REFER not in its denominator",
+          wd.get("status") == "STATED" and wd.get("numerator") == nwd and wd.get("denominator") == len(sh_pol), wd)
+    srb = sb.get("referredByRegister") or {}
+    check("the switch's would-be REFER is counted apart as SUSPENDED, with a basis",
+          srb.get("count") == len(sh_all) - len(sh_pol) == 1 and (srb.get("byRegister") or {}).get("SUSPENDED") == 1
+          and srb.get("basis"), srb)
 
 
 def main():
