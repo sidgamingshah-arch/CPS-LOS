@@ -402,7 +402,9 @@ public class IndividualService {
             if (changed.isEmpty()) {
                 throw ApiException.badRequest("the correction changes nothing");
             }
-            boolean identityMoved = !Objects.equals(p.getIdentityFingerprint(), id.fingerprint());
+            // both sides under the CURRENT formula: a stored fingerprint written by an earlier formula would read as moved
+            // on every correction (review d-r2-5)
+            boolean identityMoved = !Objects.equals(currentFingerprint(p), id.fingerprint());
             apply(p, id, index);
             p.setUpdatedBy(who);
             p.setUpdatedAt(Instant.now());
@@ -546,7 +548,9 @@ public class IndividualService {
         m.put("createdAt", r.getCreatedAt() == null ? null : r.getCreatedAt().toString());
         m.put("endedBy", r.getEndedBy());
         m.put("endedAt", r.getEndedAt() == null ? null : r.getEndedAt().toString());
-        m.put("endReason", r.getEndReason());
+        // a reason exists only for a role that ended: an erasure anonymises the column on every row of the person, and an
+        // active role's '[ANONYMISED]' would read as a reason recorded and erased (review d-r2-4)
+        m.put("endReason", r.getEndedAt() == null ? null : r.getEndReason());
         return m;
     }
 
