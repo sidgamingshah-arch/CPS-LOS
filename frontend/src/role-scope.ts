@@ -113,7 +113,11 @@ export const FALLBACK: RoleWorkspaceMap = {
   // Quick decision (BDB H.7): both hold auto-decision-quote, an indicative read of the automated-decision policy.
   // Channel Intake (Theme I): the register is read under channel-intake-review (RM, RM_HEAD, CREDIT_OPS,
   // CREDIT_OFFICER, CREDIT_HEAD, COMPLIANCE) and its one gate is an originating role's, so it is an item of exactly
-  // those entries; the analyst (originate, no channel-intake-review) would meet only a 403.
+  // those entries; the analyst (originate, no channel-intake-review) would meet only a 403. A see-all identity (the
+  // CRO, an ADMIN, an identity whose roles are all unmapped such as the policy officer) still reaches it by invariant 1
+  // above, as it reaches every other action-gated screen (Quick decision, Data protection, Branding, API usage): the
+  // register then renders ONE refusal notice naming the review role, never an empty table (review a-r2-13 kept this
+  // rather than add a per-screen exception to the see-all escape; channel_intake_ui.mjs §6 asserts the notice).
   RM:               { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "assessment", "autodecisionquote", "channelintake"], landing: "home" },
   RM_HEAD:          { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "portfoliodashboard", "autodecisionquote", "channelintake"], landing: "home" },
   ANALYST:          { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
