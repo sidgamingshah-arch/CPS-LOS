@@ -38,7 +38,8 @@ Setup, in order:
     (403), the verdict names the convener (voidedRound.reconveneOnlyBy), decision refuses 403 naming them;
   - an opinion the engine recorded on the stage's next entry (the race's end state: an engine vote plus its
     projection on the earlier round) counts in the round convened on that entry, and a dissent recorded so stands
-    (REJECTED, convene and route 409 SHARIA_REJECTED); an engine vote without the projection never counts.
+    (REJECTED, convene and route 409 SHARIA_REJECTED); an engine vote without the projection never counts;
+  - with the workflow engine down, a verdict states the failed READ, never "the action was NOT recorded".
 [T2] profit-rate pricing:
   - a malformed `islamic` block is 400 at draft and 409 at sign-off;
   - before the block exists an Islamic deal is 409 ISLAMIC_PRICING_NOT_CONFIGURED; a conventional deal's
@@ -268,6 +269,17 @@ def engine_vote(ref, actor, outcome):
     ids = [a.get("id") for a in (gv or {}).get("recordedApprovals") or [] if isinstance(a, dict)
            and str(a.get("approver", "")).lower() == actor.lower()] if st == 200 else []
     return st, (ids[-1] if ids else None)
+
+
+def stop_service(name):
+    """Stop one service of the private stack (the suite's last section: nothing after it needs the service)."""
+    for svc, p in STACK.procs:
+        if svc == name:
+            p.terminate()
+            try:
+                p.wait(timeout=20)
+            except Exception:
+                p.kill()
 
 
 def figures(ref):
@@ -902,6 +914,19 @@ def run():
         check("[T2] a deal mixing Islamic and conventional facilities: pricing 409 ISLAMIC_DEAL_MIXED, routing 409 too",
               st == 409 and "ISLAMIC_DEAL_MIXED" in msg(b) and st2 == 409 and "ISLAMIC_DEAL_MIXED" in msg(b2),
               f"{st} {msg(b)[:200]} / {st2} {msg(b2)[:200]}")
+
+        print("\n-- [T1] the workflow engine down (the last section): a failed read is stated as a read --")
+        stop_service("workflow")
+        st, b = g("GET", f"/decision/api/sharia/{main_ref}", actor="credit.ops")
+        vm = verdict(man_ref)
+        check("[T1] with the workflow engine down, a convened deal's verdict is 502 naming the failed READ, never 'the "
+              "action was NOT recorded' (an act's read-back quotes it), and an unconvened deal states its stage unread "
+              "with the same read failure",
+              st == 502 and "could not read the approval gate" in msg(b) and "NOT recorded" not in msg(b)
+              and vm.get("status") == "NOT_CONVENED" and vm.get("stageInFlow") is None
+              and "could not read the approval gate" in str(vm.get("stageInFlowReason"))
+              and "NOT recorded" not in str(vm.get("stageInFlowReason")),
+              f"{st} {msg(b)[:300]}; {msg(vm)[:400]}")
     finally:
         STACK.stop()
 

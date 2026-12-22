@@ -141,7 +141,7 @@ public class ApprovalGateClient {
     }
 
     public GateView gate(String reference, String stageKey) {
-        return call(() -> workflow.get()
+        return read(() -> workflow.get()
                 .uri("/api/workflow/instances/{r}/approval-gates/{k}", reference, stageKey)
                 .retrieve().body(GateView.class),
                 "read the approval gate on " + stageKey + " for " + reference);
@@ -155,7 +155,7 @@ public class ApprovalGateClient {
      * here: an unreadable history is a 502, never an empty list.
      */
     public List<ApprovalDto> history(String reference, String stageKey) {
-        ApprovalDto[] rows = call(() -> workflow.get()
+        ApprovalDto[] rows = read(() -> workflow.get()
                 .uri("/api/workflow/instances/{r}/approval-gates/{k}/history", reference, stageKey)
                 .retrieve().body(ApprovalDto[].class),
                 "read the approval history of " + stageKey + " for " + reference);
@@ -190,6 +190,19 @@ public class ApprovalGateClient {
      * broken engine, which is a 502 — never a silent success.
      */
     private <T> T call(java.util.function.Supplier<T> op, String what) {
+        return call(op, what, true);
+    }
+
+    /**
+     * {@link #call} for a READ ({@link #gate}, {@link #history}): the same propagation, without the write paths'
+     * "the action was NOT recorded" clause. A read records nothing, and a caller that quotes its failure after an act
+     * the engine DID record (a read-back) must not be told the act was not recorded.
+     */
+    private <T> T read(java.util.function.Supplier<T> op, String what) {
+        return call(op, what, false);
+    }
+
+    private <T> T call(java.util.function.Supplier<T> op, String what, boolean write) {
         try {
             return op.get();
         } catch (HttpStatusCodeException e) {
@@ -202,15 +215,16 @@ public class ApprovalGateClient {
             }
             log.warn("workflow engine error while trying to {} ({})", what, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "Workflow engine failed to " + what + " (" + e.getStatusCode() + ") — the committee's"
-                    + " state lives in the engine, so the action was NOT recorded");
+                    "Workflow engine failed to " + what + " (" + e.getStatusCode() + ")"
+                    + (write ? " — the committee's state lives in the engine, so the action was NOT recorded" : ""));
         } catch (ApiException e) {
             throw e;
         } catch (Exception e) {
             log.warn("workflow engine unreachable while trying to {} ({})", what, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "Workflow engine unreachable — could not " + what + "; the committee's state lives"
-                    + " in the engine, so the action was NOT recorded (" + UpstreamErrors.reason("workflow-service", e) + ")");
+                    "Workflow engine unreachable — could not " + what
+                    + (write ? "; the committee's state lives in the engine, so the action was NOT recorded" : "")
+                    + " (" + UpstreamErrors.reason("workflow-service", e) + ")");
         }
     }
 
