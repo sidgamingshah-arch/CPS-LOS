@@ -136,7 +136,9 @@ def run(_provider):
     version = d["version"]
     check("the candidate is inactive", d.get("active") is False, d)
     st, b = draft(dict(policy(), mode="APPROVE_AND_DECLINE"))
-    check("APPROVE_AND_DECLINE is still refused at draft (400)", st == 400 and "APPROVE_AND_DECLINE" in msg(b), (st, msg(b)[:200]))
+    # BDB week 3: 400 unless the approval rules hold (this payload states no approveCaps / full evidence / AUTO_APPROVE QA).
+    check("APPROVE_AND_DECLINE without the approval rules is refused at draft (400)",
+          st == 400 and "APPROVE_AND_DECLINE" in msg(b), (st, msg(b)[:200]))
 
     print("== 3. preview refusals ==")
     st, b = preview(CODE, version, actor=None)
