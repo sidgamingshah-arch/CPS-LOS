@@ -1,7 +1,6 @@
 package com.helix.counterparty.individual;
 
 import com.helix.common.dms.DocumentReadGuard;
-import com.helix.common.web.ApiException;
 import org.springframework.stereotype.Component;
 
 /**
@@ -9,7 +8,8 @@ import org.springframework.stereotype.Component;
  * passport's biographic page: the clear national ID, the name, the date of birth, a photograph). It is read by the same
  * people as the register's own reads of that person's date of birth: a named PERSON (X-Actor 400; a SERVICE or AI
  * principal, an API client included, 403) holding {@code individual-maintain} or {@code individual-idv-verify} (403
- * otherwise). Every other subject type's documents are unchanged.
+ * otherwise). An RBAC directory outage is never read as "holds neither": it is the fail-closed posture's own refusal, or
+ * 503 naming the directory (review d-r2-2). Every other subject type's documents are unchanged.
  */
 @Component
 public class IndividualDocumentGuard implements DocumentReadGuard {
@@ -31,10 +31,6 @@ public class IndividualDocumentGuard implements DocumentReadGuard {
     @Override
     public void requireReader(String subjectType, String actor, String act) {
         String what = act + " (a person's identity document)";
-        String who = register.requirePerson(actor, what);
-        if (!register.mayReadDateOfBirth(who)) {
-            throw ApiException.forbiddenAutonomy("'" + who + "' holds neither individual-maintain nor individual-idv-verify: "
-                    + what + " is for the people who maintain or verify the individuals register");
-        }
+        register.requireIdentityDocumentReader(register.requirePerson(actor, what), what);
     }
 }

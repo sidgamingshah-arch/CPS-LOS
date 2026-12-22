@@ -136,12 +136,41 @@ public class IndividualService {
         }
         String who = actor.strip();
         PrincipalKind byName = PrincipalKind.byName(who);
+        // Under the fail-closed posture a directory outage throws the posture's own refusal here (principalKind).
         PrincipalKind kind = byName != null ? byName : directory.principalKind(who);
-        if (kind == null || !kind.isHuman()) {
+        if (kind == null) {
+            // only a directory outage under the fail-open posture leaves the kind unread: say so, never a role verdict
+            throw directoryUnavailable(who, act);
+        }
+        if (!kind.isHuman()) {
             throw ApiException.forbiddenAutonomy(("'%s' resolves as a %s principal: %s is a named person's act, whatever "
-                    + "roles it holds").formatted(who, kind == null ? "unresolved" : kind, act));
+                    + "roles it holds").formatted(who, kind, act));
         }
         return who;
+    }
+
+    private static ApiException directoryUnavailable(String who, String act) {
+        return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "RBAC_DIRECTORY_UNAVAILABLE: the ACTOR_ROLE directory "
+                + "could not be read, so who '" + who + "' is and which roles they hold is not known; " + act
+                + " is refused until it can be read");
+    }
+
+    /**
+     * The identity-document reader rule (Theme P, {@link IndividualDocumentGuard}): the person holds individual-maintain
+     * or individual-idv-verify, read STRICTLY (review d-r2-2). {@link #mayReadDateOfBirth} only decides whether a read
+     * SHOWS the date of birth and reads an outage as "no"; here an outage is never a role verdict: under the fail-closed
+     * posture the directory's own refusal is thrown ({@code forbiddenPosture}), with no roles readable (the fail-open
+     * posture) it is 503 naming the directory. 403 only when the directory answered and the person holds neither role.
+     */
+    void requireIdentityDocumentReader(String who, String act) {
+        Set<String> held = directory.rolesFor(who);
+        if (held == null) throw directoryUnavailable(who, act);
+        Set<String> allowed = new HashSet<>(directory.allowedRolesFor(ProtectedAction.INDIVIDUAL_MAINTAIN));
+        allowed.addAll(directory.allowedRolesFor(ProtectedAction.INDIVIDUAL_IDV_VERIFY));
+        if (held.stream().noneMatch(allowed::contains)) {
+            throw ApiException.forbiddenAutonomy("'" + who + "' holds neither individual-maintain nor individual-idv-verify: "
+                    + act + " is for the people who maintain or verify the individuals register");
+        }
     }
 
     /** True when the reader holds individual-maintain or individual-idv-verify (they see the date of birth). */
