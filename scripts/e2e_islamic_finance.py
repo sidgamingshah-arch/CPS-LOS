@@ -38,9 +38,17 @@ Setup, in order:
     (403), the verdict names the convener (voidedRound.reconveneOnlyBy), decision refuses 403 naming them;
   - a STALE round is not re-convened while it stands; a send-back to before the stage voids it, round 2 is convened
     by another person on the re-accepted price, and only round 2's votes count (APPROVED, routes on round 2);
-  - an opinion the engine recorded on the stage's next entry (the race's end state: an engine vote plus its
-    projection on the earlier round) counts in the round convened on that entry, and a dissent recorded so stands
-    (REJECTED, convene and route 409 SHARIA_REJECTED); an engine vote without the projection never counts;
+  - the race, on the REAL opinion path (decision's test-only pause, enabled on this private boot only, holds an
+    opinion after its checks and before its engine write while a send-back re-enters the stage): the opinion is 200
+    with recorded.roundVoidedWhileGiven and its note, its SHARIA_OPINION_RECORDED audit names both entry stamps; the
+    approval counts in the round convened on that entry on the same pins, a dissent so recorded stands (REJECTED,
+    standingDissents, convene and route 409 SHARIA_REJECTED) and an engine-only dissent there never counts;
+  - an approval given on one round's pins never counts toward a round on other pins: after a re-price + re-accept the
+    entry holding it takes no round (convene 409 SHARIA_ENTRY_HOLDS_OTHER_PINS) until a send-back to before the stage
+    opens a fresh one, where the scholar gives it afresh and the deal routes on the new price; landing after round 2
+    was convened on the new price, it is listed OTHER_PINS, so one more approval leaves round 2 at 1 of 2;
+  - a voided round on a stage the workflow closed again on its current entry states it (stageClosed, the reason) and
+    convening there is 409;
   - with the workflow engine down, a verdict states the failed READ, never "the action was NOT recorded".
 [T2] profit-rate pricing:
   - a malformed `islamic` block is 400 at draft and 409 at sign-off;
@@ -57,6 +65,7 @@ import json
 import os
 import sqlite3
 import sys
+import threading
 import time
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -246,22 +255,53 @@ def send_back(ref, to_stage):
              {"toStageKey": to_stage, "note": "e2e_islamic_finance: rework"}, actor="credit.officer")
 
 
-def inject_projection(ref, round_no, voter, outcome, engine_id):
-    """Test-only: the END STATE of the race an opinion can meet — it passed the IN_REVIEW check on round `round_no`,
-    a send-back re-entered the stage before its engine write, so the engine holds the vote on the NEW entry while the
-    projection is stored on round `round_no`. The vote is cast on the engine directly first (its id is `engine_id`);
-    this writes the projection opinion() writes, with every NOT NULL column filled. Nothing else is touched."""
-    db = sqlite3.connect(os.path.join(STACK.data_dir, "decision.db"), timeout=30)
-    try:
-        rid = db.execute("SELECT id FROM sharia_reviews WHERE application_reference = ? AND round_no = ?",
-                         (ref, round_no)).fetchone()[0]
-        db.execute("INSERT INTO sharia_opinions (review_id, application_reference, voter, outcome, engine_outcome,"
-                   " rationale, conditions, engine_approval_id) VALUES (?, ?, ?, ?, ?, ?, '[]', ?)",
-                   (rid, ref, voter, outcome, "APPROVE" if outcome == "APPROVE" else "DECLINE",
-                    f"e2e: given on round {round_no}, recorded by the workflow on the stage's next entry", engine_id))
-        db.commit()
-    finally:
-        db.close()
+PAUSE = "/api/sharia/_test/opinion-pause"
+
+
+def opine_held(ref, actor, outcome="APPROVE", rationale="The contract structure is permissible."):
+    """Start a REAL opinion() that decision's test-only pause (helix.sharia.opinion-test-pause-enabled, set on this
+    private boot only) holds after every check and before its engine write. Returns once it is held."""
+    st, b = H.call(STACK.url("decision"), "POST", f"{PAUSE}?reference={ref}", actor="config.admin")
+    must(st, b, f"arm the opinion pause on {ref}")
+    box = {}
+    t = threading.Thread(target=lambda: box.update(res=opine(ref, actor, outcome, rationale)), daemon=True)
+    t.start()
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        st, b = H.call(STACK.url("decision"), "GET", f"{PAUSE}?reference={ref}", actor=None)
+        if st == 200 and (b or {}).get("holding") is True:
+            return t, box
+        if not t.is_alive():
+            raise RuntimeError(f"the opinion of {actor} on {ref} returned before it was held: {box.get('res')}")
+        time.sleep(0.2)
+    raise RuntimeError(f"the opinion of {actor} on {ref} was not held within 30 s")
+
+
+def release_held(ref, t, box):
+    """Let the held opinion go on to its engine write; its (status, body)."""
+    must(*H.call(STACK.url("decision"), "POST", f"{PAUSE}/release?reference={ref}", actor="config.admin"),
+         f"release the opinion pause on {ref}")
+    t.join(timeout=90)
+    return box.get("res") or (0, {"error": "the held opinion did not return"})
+
+
+def opinion_event(ref, voter):
+    """The latest SHARIA_OPINION_RECORDED audit event of `voter` on `ref` (decision-service's trail)."""
+    for e in H.audit(STACK, "decision", "ShariaReview", ref):
+        if e.get("eventType") == "SHARIA_OPINION_RECORDED" and str(e.get("actor", "")).lower() == voter.lower():
+            return e
+    return {}
+
+
+def pricing_id(ref):
+    return (risk_summary(ref).get("pricing") or {}).get("id")
+
+
+def sharia_basis(d):
+    basis = (d or {}).get("routingBasis") or {}
+    if isinstance(basis, str):
+        basis = json.loads(basis)
+    return basis.get("sharia") or {}
 
 
 def engine_vote(ref, actor, outcome):
@@ -483,8 +523,10 @@ def t2_pricing_pack(pr):
 
 def run():
     global STACK
+    # decision's test-only opinion pause exists on this private boot only (default false; nothing shipped sets it)
     STACK = H.Stack(["config", "counterparty", "origination", "risk", "decision", "workflow", "limit", "gateway"],
-                    {}, "islamic").start()
+                    {}, "islamic", per_service_env={"decision": {"HELIX_SHARIA_OPINION_TEST_PAUSE_ENABLED": "true"}}
+                    ).start()
     try:
         setup()
         t1_masters()
@@ -843,55 +885,167 @@ def run():
               st_a == 200 and st_b == 200 and v.get("status") == "APPROVED" and v.get("roundNo") == 2
               and st == 200 and sh.get("roundNo") == 2 and sorted(sh.get("approvers") or []) == sorted(SCHOLARS[:2]),
               f"{st_a} {msg(b_a)[:200]}; {st_b} {msg(b_b)[:200]}; {v.get('status')}; route {st} {msg(d)[:400]}")
-        print("\n-- [T1] an opinion recorded by the workflow on the stage's next entry counts there; a dissent stands --")
+        print("\n-- [T1] the race on the real opinion path: a send-back re-enters the stage while an opinion is recorded --")
         race_ref = make_app(make_party("MurabahaRace"), "MURABAHA", 2_000_000, tenor=12)
         rate_and_capital(race_ref)
         price_accept(race_ref)
         must(*convene(race_ref), "convene race deal")
         must(*opine(race_ref, SCHOLARS[0]), "race deal: round 1, first approval")
+        # SCHOLARS[2]'s opinion passes every check on round 1 (IN_REVIEW, 1 of 2) and is held before its engine write;
+        # meanwhile round 1 is approved and the workflow is sent back to the stage, which enters it again.
+        t, box = opine_held(race_ref, SCHOLARS[2])
         must(*opine(race_ref, SCHOLARS[1]), "race deal: round 1, second approval")
         st_sb, b_sb = send_back(race_ref, "SHARIA_REVIEW")
-        # The race: SCHOLARS[2]'s opinion passed the IN_REVIEW check on round 1, the send-back re-entered the stage,
-        # and the engine recorded the vote on the new entry. Its engine write, then (below) its projection on round 1.
-        st_v, eid = engine_vote(race_ref, SCHOLARS[2], "APPROVE")
+        st_x, b_x = release_held(race_ref, t, box)
+        rec = (b_x or {}).get("recorded") or {}
+        ev = opinion_event(race_ref, SCHOLARS[2])
+        det = ev.get("detail") or {}
+        v = verdict(race_ref)
+        vr = v.get("voidedRound") or {}
+        check("[T1] the race on the real path: an approval that passed round 1's check while a send-back re-entered the "
+              "stage is 200, recorded by the workflow on the new entry (recorded.roundVoidedWhileGiven, the note: it "
+              "counts only on that entry and those pins), its SHARIA_OPINION_RECORDED audit names both entry stamps, "
+              "round 1 reads voided and the approval is held on the new entry on the same pins",
+              st_sb == 200 and st_x == 200 and rec.get("roundVoidedWhileGiven") is True and rec.get("roundNo") == 1
+              and rec.get("voter") == SCHOLARS[2] and "counts only in a round convened on that same entry" in str(rec.get("note"))
+              and det.get("roundVoidedWhileGiven") is True and det.get("roundEntryStamp") is not None
+              and det.get("roundEntryStamp") == vr.get("entryStamp") and det.get("engineEntryStamp") == vr.get("liveEntryStamp")
+              and det.get("engineEntryStamp") != det.get("roundEntryStamp") and rec.get("engineEntryStamp") == vr.get("liveEntryStamp")
+              and "voided as it was given" in str(ev.get("summary"))
+              and v.get("status") == "NOT_CONVENED" and vr.get("roundNo") == 1
+              and [(h.get("voter"), h.get("samePins")) for h in vr.get("heldOnEntry") or []] == [(SCHOLARS[2], True)]
+              and "counts in the round convened on that entry" in str(v.get("reason")),
+              f"send-back {st_sb} {msg(b_sb)[:200]}; opinion {st_x} {msg(rec)[:400]}; audit {msg(ev)[:400]}; {msg(v)[:600]}")
         st_c, b_c = convene(race_ref)
-        v_before = verdict(race_ref)
-        inject_projection(race_ref, 1, SCHOLARS[2], "APPROVE", eid)
         v = verdict(race_ref)
-        st_x, b_x = opine(race_ref, SCHOLARS[2])
-        check("[T1] an approval recorded by the workflow on the re-entered stage while its round 1 projection was "
-              "written counts in round 2, convened on that entry (without the projection it is listed, not counted); "
-              "the scholar does not give it again",
-              st_sb == 200 and st_v == 200 and eid is not None and st_c == 200 and v_before.get("roundNo") == 2
-              and v_before.get("approvals") == 0
-              and [u.get("voter") for u in v_before.get("uncountedEngineVotes") or []] == [SCHOLARS[2]]
-              and v.get("status") == "IN_REVIEW" and v.get("roundNo") == 2 and v.get("approvals") == 1
-              and v.get("approvers") == [SCHOLARS[2]] and not v.get("uncountedEngineVotes")
-              and st_x in (403, 409),
-              f"send-back {st_sb} {msg(b_sb)[:200]}; engine vote {st_v} #{eid}; convene {st_c} {msg(b_c)[:200]}; "
-              f"before {msg(v_before)[:300]}; after {msg(v)[:400]}; again {st_x} {msg(b_x)[:200]}")
-        st_a, b_a = opine(race_ref, SCHOLARS[0])
-        v = verdict(race_ref)
-        check("[T1] ...and it makes the quorum with a second opinion in round 2: APPROVED on round 2",
-              st_a == 200 and v.get("status") == "APPROVED" and v.get("roundNo") == 2
-              and sorted(v.get("approvers") or []) == sorted([SCHOLARS[0], SCHOLARS[2]]),
-              f"{st_a} {msg(b_a)[:200]}; {msg(v)[:400]}")
+        st_again, b_again = opine(race_ref, SCHOLARS[2])
+        check("[T1] ...it counts in round 2, convened on that entry on the same pins (1 of 2, nothing uncounted); the "
+              "scholar does not give it again",
+              st_c == 200 and v.get("status") == "IN_REVIEW" and v.get("roundNo") == 2 and v.get("approvals") == 1
+              and v.get("approvers") == [SCHOLARS[2]] and not v.get("uncountedEngineVotes") and st_again in (403, 409),
+              f"convene {st_c} {msg(b_c)[:200]}; {msg(v)[:400]}; again {st_again} {msg(b_again)[:200]}")
+        # The dissent race, on a round the real race can reach: round 2 IN_REVIEW (1 of 2) when the dissent is checked;
+        # round 2 is then approved and the stage entered again before its engine write.
+        t, box = opine_held(race_ref, SCHOLARS[1], outcome="REJECT", rationale="The promise to purchase is binding as drafted.")
+        must(*opine(race_ref, SCHOLARS[0]), "race deal: round 2, second approval")
+        v_appr = verdict(race_ref)
         st_sb, b_sb = send_back(race_ref, "SHARIA_REVIEW")
-        st_v, eid = engine_vote(race_ref, SCHOLARS[1], "DECLINE")
-        v_before = verdict(race_ref)
-        inject_projection(race_ref, 2, SCHOLARS[1], "REJECT", eid)
+        st_v, eid = engine_vote(race_ref, SCHOLARS[3], "DECLINE")
+        v_engine_only = verdict(race_ref)
+        st_x, b_x = release_held(race_ref, t, box)
+        rec = (b_x or {}).get("recorded") or {}
+        det = (opinion_event(race_ref, SCHOLARS[1]).get("detail") or {})
         v = verdict(race_ref)
         st_c, b_c = convene(race_ref)
         st_r, b_r = route(race_ref)
-        check("[T1] a dissent recorded by the workflow on the stage's next entry stands: without its projection the "
-              "voided round reads NOT_CONVENED (an engine vote alone never counts); with it, REJECTED (standingDissents), "
-              "convening round 3 409 SHARIA_REJECTED, routing 409 SHARIA_REJECTED",
-              st_sb == 200 and st_v == 200 and eid is not None and v_before.get("status") == "NOT_CONVENED"
+        check("[T1] a dissent that passed round 2's check (1 of 2) while round 2 was approved and the stage re-entered is "
+              "200 on the new entry (recorded.roundVoidedWhileGiven, the dissent-stands note, both entry stamps "
+              "audited) and stands: REJECTED with standingDissents [the dissenter] only — an engine-only dissent on that "
+              "entry never counts (the voided round read NOT_CONVENED with it) — convening round 3 and routing 409 "
+              "SHARIA_REJECTED",
+              v_appr.get("status") == "APPROVED" and st_sb == 200 and st_v == 200 and eid is not None
+              and v_engine_only.get("status") == "NOT_CONVENED" and st_x == 200
+              and rec.get("roundVoidedWhileGiven") is True and "The dissent stands all the same" in str(rec.get("note"))
+              and det.get("roundVoidedWhileGiven") is True and det.get("engineEntryStamp") != det.get("roundEntryStamp")
               and v.get("status") == "REJECTED" and v.get("roundVoided") is True and v.get("dissents") == 1
-              and [x.get("voter") for x in v.get("standingDissents") or []] == [SCHOLARS[1]]
+              and [(x.get("voter"), x.get("rationale")) for x in v.get("standingDissents") or []]
+              == [(SCHOLARS[1], "The promise to purchase is binding as drafted.")]
               and st_c == 409 and "SHARIA_REJECTED" in msg(b_c) and st_r == 409 and "SHARIA_REJECTED" in msg(b_r),
-              f"send-back {st_sb} {msg(b_sb)[:200]}; engine vote {st_v} #{eid}; before {v_before.get('status')}; "
-              f"{msg(v)[:500]}; convene {st_c} {msg(b_c)[:200]}; route {st_r} {msg(b_r)[:200]}")
+              f"approved {v_appr.get('status')}; send-back {st_sb} {msg(b_sb)[:200]}; engine vote {st_v} #{eid}; "
+              f"engine-only {v_engine_only.get('status')}; opinion {st_x} {msg(rec)[:300]}; {msg(v)[:500]}; "
+              f"convene {st_c} {msg(b_c)[:200]}; route {st_r} {msg(b_r)[:200]}")
+
+        print("\n-- [T1] an approval given on one round's pins never counts toward a round on other pins --")
+        pa_ref = make_app(make_party("MurabahaPinsA"), "MURABAHA", 2_000_000, tenor=12)
+        rate_and_capital(pa_ref)
+        price_accept(pa_ref)
+        must(*convene(pa_ref), "convene pins deal A")
+        must(*opine(pa_ref, SCHOLARS[0]), "pins deal A: round 1, first approval")
+        p1 = pricing_id(pa_ref)
+        t, box = opine_held(pa_ref, SCHOLARS[2])
+        must(*opine(pa_ref, SCHOLARS[1]), "pins deal A: round 1, second approval")
+        must(*send_back(pa_ref, "SHARIA_REVIEW"), "pins deal A: send back to the stage")
+        st_x, b_x = release_held(pa_ref, t, box)
+        price_accept(pa_ref)  # the RM re-prices and the price is re-accepted (not workflow-gated)
+        p2 = pricing_id(pa_ref)
+        v = verdict(pa_ref)
+        vr = v.get("voidedRound") or {}
+        st_c, b_c = convene(pa_ref)
+        v_after = verdict(pa_ref)
+        check("[T1] the race, then a re-price and re-accept: the approval held on the stage's entry was given on round "
+              "1's price, so the verdict names it (heldOnEntry samePins false, the reason) and convening round 2 there "
+              "on the new price is 409 SHARIA_ENTRY_HOLDS_OTHER_PINS naming the send-back to before the stage; nothing "
+              "convened",
+              st_x == 200 and p1 is not None and p2 is not None and p2 != p1 and v.get("status") == "NOT_CONVENED"
+              and [(h.get("voter"), h.get("samePins")) for h in vr.get("heldOnEntry") or []] == [(SCHOLARS[2], False)]
+              and f"#{p1}, not #{p2}" in str((vr.get("heldOnEntry") or [{}])[0].get("reason"))
+              and "send-back of the workflow to before the SHARIA_REVIEW stage" in str(v.get("reason"))
+              and st_c == 409 and "SHARIA_ENTRY_HOLDS_OTHER_PINS" in msg(b_c) and SCHOLARS[2] in msg(b_c)
+              and "before the SHARIA_REVIEW stage" in msg(b_c) and "Nothing was convened" in msg(b_c)
+              and (v_after.get("voidedRound") or {}).get("roundNo") == 1,
+              f"opinion {st_x} {msg(b_x)[:200]}; #{p1} -> #{p2}; {msg(v)[:600]}; convene {st_c} {msg(b_c)[:300]}")
+        st_sb, b_sb = send_back(pa_ref, "CREDIT_PROPOSAL")
+        st_c, b_c = convene(pa_ref, actor="credit.ops")
+        st_a, b_a = opine(pa_ref, SCHOLARS[2])
+        st_b, b_b = opine(pa_ref, SCHOLARS[0])
+        v = verdict(pa_ref)
+        st_r, d = route(pa_ref)
+        sh = sharia_basis(d)
+        check("[T1] ...a send-back to before the stage opens a fresh entry: round 2 is convened there on the new price, "
+              "the scholar whose approval was held on round 1's price gives it afresh, and two approvals route on round "
+              "2 and the new price",
+              st_sb == 200 and st_c == 200 and st_a == 200 and st_b == 200 and v.get("status") == "APPROVED"
+              and v.get("roundNo") == 2 and v.get("pricingId") == p2
+              and sorted(v.get("approvers") or []) == sorted([SCHOLARS[0], SCHOLARS[2]])
+              and st_r == 200 and sh.get("roundNo") == 2 and sh.get("pricingId") == p2,
+              f"send-back {st_sb} {msg(b_sb)[:200]}; convene {st_c} {msg(b_c)[:200]}; {st_a} {msg(b_a)[:200]}; "
+              f"{st_b} {msg(b_b)[:200]}; {msg(v)[:400]}; route {st_r} {msg(d)[:300]}")
+
+        pb_ref = make_app(make_party("MurabahaPinsB"), "MURABAHA", 2_000_000, tenor=12)
+        rate_and_capital(pb_ref)
+        price_accept(pb_ref)
+        must(*convene(pb_ref), "convene pins deal B")
+        must(*opine(pb_ref, SCHOLARS[0]), "pins deal B: round 1, first approval")
+        p1 = pricing_id(pb_ref)
+        t, box = opine_held(pb_ref, SCHOLARS[2])
+        must(*opine(pb_ref, SCHOLARS[1]), "pins deal B: round 1, second approval")
+        must(*send_back(pb_ref, "SHARIA_REVIEW"), "pins deal B: send back to the stage")
+        price_accept(pb_ref)
+        p2 = pricing_id(pb_ref)
+        st_c, b_c = convene(pb_ref)  # the held approval has not landed yet, so the round opens on the new price
+        st_x, b_x = release_held(pb_ref, t, box)
+        v1 = verdict(pb_ref)
+        unc = v1.get("uncountedEngineVotes") or []
+        st_a, b_a = opine(pb_ref, SCHOLARS[0])
+        v2 = verdict(pb_ref)
+        st_r, b_r = route(pb_ref)
+        st_again, b_again = opine(pb_ref, SCHOLARS[2])
+        check("[T1] the race landing after round 2 was convened on the new price: the approval given on round 1's price "
+              "is listed as not counted (OTHER_PINS, the reason naming both prices and the send-back), so one more "
+              "approval leaves round 2 at 1 of 2 and routing 409 SHARIA_APPROVAL_REQUIRED",
+              p2 != p1 and st_c == 200 and st_x == 200 and ((b_x or {}).get("recorded") or {}).get("roundVoidedWhileGiven") is True
+              and v1.get("roundNo") == 2 and v1.get("pricingId") == p2 and v1.get("approvals") == 0
+              and [(u.get("voter"), u.get("basis"), u.get("givenInRound")) for u in unc] == [(SCHOLARS[2], "OTHER_PINS", 1)]
+              and f"#{p1}, not #{p2}" in str(unc[0].get("reason")) and "send-back of the workflow to before the stage"
+              in str(unc[0].get("reason"))
+              and st_a == 200 and v2.get("status") == "IN_REVIEW" and v2.get("approvals") == 1
+              and v2.get("approvers") == [SCHOLARS[0]] and st_r == 409 and "SHARIA_APPROVAL_REQUIRED" in msg(b_r)
+              and st_again in (403, 409),
+              f"#{p1} -> #{p2}; convene {st_c} {msg(b_c)[:200]}; opinion {st_x} {msg(b_x)[:200]}; {msg(v1)[:500]}; "
+              f"{st_a} {msg(b_a)[:200]}; {msg(v2)[:300]}; route {st_r} {msg(b_r)[:200]}; again {st_again}")
+        # The stage closed again on its current entry: votes cast on the engine meet its quorum after the void.
+        st_sb, b_sb = send_back(pb_ref, "SHARIA_REVIEW")
+        direct = [engine_vote(pb_ref, who, "APPROVE")[0] for who in (SCHOLARS[1], SCHOLARS[3])]
+        v = verdict(pb_ref)
+        vr = v.get("voidedRound") or {}
+        st_c, b_c = convene(pb_ref)
+        check("[T1] a voided round on a stage the workflow closed again on its current entry: stageClosed, the reason "
+              "names the send-back that re-opens it (never 'convened again' as if open), and convening there is 409",
+              st_sb == 200 and direct == [200, 200] and v.get("status") == "NOT_CONVENED" and vr.get("roundNo") == 2
+              and vr.get("stageClosed") is True and vr.get("liveStageStatus") == "COMPLETE"
+              and "opens no new round there" in str(v.get("reason")) and vr.get("reconveneOnlyBy") is None
+              and st_c == 409 and "closed stage" in msg(b_c),
+              f"send-back {st_sb} {msg(b_sb)[:200]}; direct {direct}; {msg(v)[:500]}; convene {st_c} {msg(b_c)[:300]}")
 
         v_main = verdict(main_ref)
         check("[T1] the verdict states the RM of record (for the screen's reason before the click)",

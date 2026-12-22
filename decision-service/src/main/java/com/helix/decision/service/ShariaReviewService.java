@@ -89,6 +89,10 @@ public class ShariaReviewService {
     @Autowired(required = false)
     private FacilityTypeResolver facilityTypes;
 
+    /** TEST-ONLY, absent unless {@code helix.sharia.opinion-test-pause-enabled=true}: see {@link ShariaOpinionTestPause}. */
+    @Autowired(required = false)
+    private ShariaOpinionTestPause testPause;
+
     public ShariaReviewService(UpstreamClient upstream, ApprovalGateClient gates, ActorDirectory roles,
                                PersonGate persons, AuditService audit, KeyedLock keyedLock, ClusterLock clusterLock,
                                TransactionTemplate tx, ShariaReviewRepository reviews,
@@ -902,6 +906,10 @@ public class ShariaReviewService {
             }
         }
         String engineOutcome = "APPROVE".equals(o) ? "APPROVE" : "DECLINE";
+        // TEST-ONLY: absent unless helix.sharia.opinion-test-pause-enabled is true (no bean otherwise). Holds an armed
+        // deal's opinion here, after every check and before the engine write, so a suite can re-enter the stage in
+        // between and prove the projection rule on the real path.
+        if (testPause != null) testPause.holdIfArmed(reference);
         ApprovalGateClient.GateView g = gates.recordApproval(reference, STAGE_KEY, engineOutcome, "SHARIA_BOARD",
                 rationale.strip(), conds, who);
         Long engineId = null;
