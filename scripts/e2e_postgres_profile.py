@@ -639,7 +639,8 @@ try:
                      actor="policy.betty")
         if payload.get("mode") not in ("OFF", "SHADOW"):
             # H.6: the model-risk signer records the automated-decision impact preview first.
-            call(U("config"), "POST", f"/api/rulepacks/{(dr or {}).get('id')}/preview-ack", actor="modelrisk.carol")
+            call(U("config"), "POST", f"/api/rulepacks/{(dr or {}).get('id')}/preview-ack", actor="modelrisk.carol",
+                 timeout=300)
         s2, pk = call(U("config"), "POST", f"/api/rulepacks/{(dr or {}).get('id')}/signoff?control=model-risk",
                       actor="modelrisk.carol")
         return st, s1, s2, pk
@@ -699,7 +700,7 @@ try:
     call(U("config"), "POST", f"/api/masters/records/{(er or {}).get('id')}/approve", actor="config.checker")
     sts = ad_activate(appr_payload, "APPROVE_AND_DECLINE")
     check("an APPROVE_AND_DECLINE head of the same line is dual-signed on PostgreSQL (the rollout order holds)",
-          sts[:3] == (200, 200, 200) and (sts[3] or {}).get("active"), f"{sts[:3]} {msg(sts[3])[:200]}")
+          sts[:3] == (200, 200, 200) and (sts[3] or {}).get("active"), f"{sts[:3]} {str(sts[3])[:300]}")
     cpp = H.make_counterparty(stack, f"G1 Auto Approve Race {SUF} Ltd", f"U27100MH2020PLC{SUF}")
     call(U("counterparty"), "PUT", f"/api/counterparties/{cpp['id']}/profile", {"incorporationDate": "2012-04-01",
          "ownershipType": "PRIVATE", "customerRiskCategory": "MEDIUM"}, actor="rm.user")

@@ -5,4 +5,4 @@ CREATE TABLE auto_decision_quotes (id integer, reference varchar(40), quoted_by 
     pack_code varchar(120), pack_version integer, pack_mode varchar(30), fingerprint varchar(64) not null,
     subject_ref varchar(60), inputs clob, pins clob, result clob, created_at timestamp, primary key (id));
 CREATE UNIQUE INDEX ux_auto_quote_reference on auto_decision_quotes (reference);
-CREATE INDEX idx_auto_quote_quoted_by on auto_decision_quotes (quoted_by);
+CREATE INDEX idx_auto_quote_quoted_by on auto_decision_quotes (quoted_by, created_at);

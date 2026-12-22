@@ -19,4 +19,4 @@ CREATE TABLE auto_decision_quotes (
     PRIMARY KEY (id)
 );
 CREATE UNIQUE INDEX ux_auto_quote_reference ON auto_decision_quotes (reference NULLS FIRST);
-CREATE INDEX idx_auto_quote_quoted_by ON auto_decision_quotes (quoted_by NULLS FIRST);
+CREATE INDEX idx_auto_quote_quoted_by ON auto_decision_quotes (quoted_by NULLS FIRST, created_at NULLS FIRST);
