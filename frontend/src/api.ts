@@ -8,7 +8,10 @@ const GATEWAY: string =
 
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-import { SESSION_REFUSED_EVENT, logout as sessionLogout, sessionToken, setSessionToken } from "./session";
+import {
+  SESSION_REFUSED_EVENT, STEP_UP_PATH, isStepUpRequired, logout as sessionLogout, sessionToken, setSessionToken,
+  stepUp as sessionStepUp, type StepUpOutcome,
+} from "./session";
 
 // The bearer is THIS tab's (session.ts, SEC-05): memory + sessionStorage, never the shared, long-lived store.
 export function setAuthToken(token: string | null) { setSessionToken(token); }
@@ -19,11 +22,13 @@ const currentToken = () => sessionToken();
 //    expired session;
 //  - /auth/me + /security/whoami are the boot token-validation probes — their 401 is
 //    handled explicitly by App's boot check (clear session + render Login, no reload),
-//    which keeps the flow single-owner and loop-free.
+//    which keeps the flow single-owner and loop-free;
+//  - the step-up POST (Theme R) answers a wrong password with 401 too: the step-up dialog shows it, the session stays.
 const AUTH_EXEMPT_PATHS = [
   "/config/api/auth/login",
   "/config/api/auth/me",
   "/config/api/security/whoami",
+  STEP_UP_PATH,
 ];
 const isAuthExempt = (path: string) => AUTH_EXEMPT_PATHS.some((p) => path.startsWith(p));
 
@@ -135,13 +140,50 @@ async function readJson<T>(res: Response, onFail?: () => void): Promise<T> {
   return parsed.data as T;
 }
 
-async function call<T>(path: string, method: Method, body?: unknown, actor = ""): Promise<T> {
-  const authToken = currentToken();
+/* ---- step-up (Theme R) ----
+   When the governed LOGIN_POLICY lists an act for a recent re-authentication, the service refuses it 403
+   `STEP_UP_REQUIRED: …`. The shell's step-up dialog (StepUpDialog.tsx, registered here while it is mounted) asks for
+   the password again; on success session.ts has swapped this tab's token for the re-authenticated one and the refused
+   request is sent again ONCE with it. Cancelled, failed or with no dialog mounted, the original refusal is the
+   caller's, unchanged (useAction shows it as before). Only call() / postForm() take part — never the anonymous portal
+   calls, never the auth endpoints themselves. Concurrent refusals share one dialog. */
+export type StepUpHandler = (refusal: string) => Promise<boolean>;
+let stepUpHandler: StepUpHandler | null = null;
+let stepUpPending: Promise<boolean> | null = null;
+/** The last completed step-up: a request refused under `from` while it ran is retried with `to` without asking again. */
+let lastStepUp: { from: string; to: string } | null = null;
+
+/** The step-up dialog registers itself (mounted once by the shell); the returned function unregisters it. */
+export function registerStepUpHandler(h: StepUpHandler): () => void {
+  stepUpHandler = h;
+  return () => { if (stepUpHandler === h) stepUpHandler = null; };
+}
+
+/** True when `e` is a step-up refusal of `path` and this tab now holds a re-authenticated token to retry with. */
+async function steppedUp(path: string, e: any, sentToken: string | null): Promise<boolean> {
+  if (e?.status !== 403 || !isStepUpRequired(e?.message) || isAuthExempt(path) || !sentToken) return false;
+  if (lastStepUp && lastStepUp.from === sentToken && currentToken() === lastStepUp.to) return true;
+  if (!stepUpPending) {
+    const h = stepUpHandler;
+    if (!h) return false;
+    // A dialog that fails is a step-up not given: the caller keeps its refusal.
+    const p = (async () => { try { return await h(String(e.message)); } catch { return false; } })();
+    stepUpPending = p;
+    void p.then(() => { if (stepUpPending === p) stepUpPending = null; });
+  }
+  const ok = await stepUpPending;
+  const now = currentToken();
+  if (!ok || !now || now === sentToken) return false;
+  lastStepUp = { from: sentToken, to: now };
+  return true;
+}
+
+async function callOnce<T>(path: string, method: Method, body: unknown, actor: string, authToken: string | null): Promise<T> {
   const hadToken = !!authToken;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   // No identity → send NO X-Actor (never fabricate a default principal); a real login sets it.
   if (actor) headers["X-Actor"] = actor;
-  { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
+  if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, {
     method,
     headers,
@@ -150,16 +192,35 @@ async function call<T>(path: string, method: Method, body?: unknown, actor = "")
   return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path, authToken); });
 }
 
+async function call<T>(path: string, method: Method, body?: unknown, actor = ""): Promise<T> {
+  const sent = currentToken();
+  try {
+    return await callOnce<T>(path, method, body, actor, sent);
+  } catch (e) {
+    if (!(await steppedUp(path, e, sent))) throw e;
+    // ONCE, with the re-authenticated token: a second refusal is the caller's to show.
+    return callOnce<T>(path, method, body, actor, currentToken());
+  }
+}
+
 // Multipart POST for real file uploads. Deliberately does NOT set Content-Type — the browser sets
 // the multipart boundary itself. Forwards X-Actor + the bearer token exactly like call().
-async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T> {
-  const authToken = currentToken();
+async function postFormOnce<T>(path: string, form: FormData, actor: string, authToken: string | null): Promise<T> {
   const hadToken = !!authToken;
   const headers: Record<string, string> = {};
   if (actor) headers["X-Actor"] = actor;
-  { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
+  if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, { method: "POST", headers, body: form });
   return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path, authToken); });
+}
+async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T> {
+  const sent = currentToken();
+  try {
+    return await postFormOnce<T>(path, form, actor, sent);
+  } catch (e) {
+    if (!(await steppedUp(path, e, sent))) throw e;
+    return postFormOnce<T>(path, form, actor, currentToken());
+  }
 }
 
 // ANONYMOUS calls for the external counterparty portal (critic correction 3). The one-time token
@@ -192,6 +253,12 @@ export const auth = {
   mode: () => call<{ mode: string; enforced: boolean; securityMode?: string }>("/auth/mode", "GET"),
   /** Sign THIS tab out at the gateway (POST /auth/logout with the bearer) and forget its session, whatever the answer. */
   logout: () => sessionLogout(GATEWAY),
+  /**
+   * Theme R step-up: the password again for this tab's session (POST /config/api/auth/step-up with the bearer). On
+   * success this tab holds the re-authenticated token (session.ts); a refusal is the server's own sentence.
+   */
+  stepUp: (password: string): Promise<StepUpOutcome> =>
+    sessionStepUp(GATEWAY, password, fetch, (status, statusText, text) => errorMessageFrom(status, statusText, text)),
 };
 
 // ---- SSO / real authentication (helix.security.mode: none | oidc | ldap) ----

@@ -11,6 +11,9 @@
  * table views, dock state) and the per-actor maps keyed by the actor's name (navigation mode, recent deals) — another
  * actor never reads them, and one tab's logout never touches another tab's data.
  *
+ * A step-up (Theme R: an act the governed LOGIN_POLICY lists needs a recent re-authentication) swaps the token in place
+ * for the SAME person (`stepUp` → `swapSessionToken`): the password goes in that one request body and is never kept.
+ *
  * Cross-tab: nothing here listens to the `storage` event, deliberately. `sessionStorage` raises no event in another
  * tab, and a logout in one tab revokes only that tab's token (each tab signed in for itself). A tab whose token the
  * gateway refuses finds out on its next request (the sign-in-again dialog), never by another tab's broadcast.
@@ -106,6 +109,101 @@ export function setSessionIdentity(actor: string, roles: string[]): void {
 export function clearSession(): void {
   memToken = null;
   for (const k of SESSION_KEYS) sessionDel(k);
+}
+
+/**
+ * Replace this tab's token with `fresh` — only while the tab still holds `expected` (the token that was re-authenticated).
+ * A sign-in in between wins: its token is kept and nothing is swapped. The swap goes where every token goes (memory +
+ * this tab's sessionStorage, never localStorage); the identity (actor + roles) is the same person's and stays.
+ */
+export function swapSessionToken(expected: string, fresh: string): boolean {
+  if (!expected || !fresh || sessionToken() !== expected) return false;
+  setSessionToken(fresh);
+  return true;
+}
+
+/* ---------------------------------------------------------------- step-up (Theme R) */
+
+/**
+ * The refusal a service answers (403) when the governed LOGIN_POLICY lists the act for a recent re-authentication
+ * (helix-common StepUpGuard): `STEP_UP_REQUIRED: <action> is a sensitive act that needs …`.
+ */
+export const STEP_UP_REQUIRED = "STEP_UP_REQUIRED";
+/** config-service's re-authentication (the password again → a new token carrying the re-authentication time). */
+export const STEP_UP_PATH = "/config/api/auth/step-up";
+/** How long the re-authentication may take before the tab gives up on it (the act is then not retried). */
+export const STEP_UP_TIMEOUT_MS = 15000;
+
+/** True for a step-up refusal: the message starts with STEP_UP_REQUIRED. */
+export function isStepUpRequired(message: unknown): boolean {
+  return typeof message === "string" && message.trimStart().startsWith(STEP_UP_REQUIRED);
+}
+
+/**
+ * The reason a person reads: the server's sentence without its code and without the endpoint it names for API callers
+ * ("Re-enter your password (POST …) or re-authenticate at the identity provider, then retry." — the dialog says that
+ * in its own words).
+ */
+export function stepUpReason(message: string): string {
+  let m = String(message ?? "").trim();
+  if (m.startsWith(STEP_UP_REQUIRED)) m = m.slice(STEP_UP_REQUIRED.length).replace(/^[\s:–—-]+/, "");
+  const cut = m.search(/\s*Re-enter your password\b/);
+  if (cut >= 0) m = m.slice(0, cut);
+  m = m.trim();
+  return m || "This act needs you to confirm your sign-in again.";
+}
+
+export type StepUpOutcome = { ok: true; status: number } | { ok: false; status: number; message: string };
+
+/** The human sentence of a failed answer when the caller gives no reader of its own (the selftest). */
+function plainFailure(status: number, statusText: string, text: string): string {
+  try {
+    const m = JSON.parse(text)?.message;
+    if (typeof m === "string" && m.trim()) return m.trim();
+  } catch { /* not JSON */ }
+  return `The password could not be confirmed (HTTP ${status}${statusText ? ` ${statusText}` : ""}).`;
+}
+
+/**
+ * Re-authenticate THIS tab's session: `POST /config/api/auth/step-up` with this tab's bearer and the password. On 200
+ * the answered token replaces this tab's (swapSessionToken — memory + sessionStorage, never localStorage; the server
+ * signs the old one out). The password is the request body only: nothing here keeps, stores or logs it. Bounded by
+ * STEP_UP_TIMEOUT_MS. A refusal is the server's own sentence (`messageOf`), never its body.
+ */
+export async function stepUp(
+  gateway: string, password: string, fetchImpl: typeof fetch = fetch,
+  messageOf: (status: number, statusText: string, text: string) => string = plainFailure,
+): Promise<StepUpOutcome> {
+  const token = sessionToken();
+  if (!token) return { ok: false, status: 0, message: "This tab is not signed in: sign in again, then retry the act." };
+  const actor = sessionIdentity().actor;
+  let res: Response;
+  let text = "";
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), STEP_UP_TIMEOUT_MS) : null;
+  try {
+    res = await fetchImpl(`${gateway}${STEP_UP_PATH}`, {
+      method: "POST", credentials: "omit", signal: ctl?.signal,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      // ui-contract-allow no-raw-json: the request body, never a read view
+      body: JSON.stringify({ password }),
+    });
+    try { text = await res.text(); } catch { text = ""; }
+  } catch {
+    return { ok: false, status: 0, message: "The server could not be reached to confirm your password. Try again." };
+  } finally { if (timer) clearTimeout(timer); }
+  if (!res.ok) return { ok: false, status: res.status, message: messageOf(res.status, res.statusText, text) };
+  let body: any = null;
+  try { body = JSON.parse(text); } catch { body = null; }
+  const fresh = typeof body?.token === "string" ? body.token : "";
+  if (!fresh) return { ok: false, status: res.status, message: "The server confirmed the password but sent no new sign-in, so the act was not retried." };
+  if (actor && typeof body?.actor === "string" && body.actor !== actor) {
+    return { ok: false, status: res.status, message: "The re-authentication answered for a different person, so this tab's sign-in was left as it was." };
+  }
+  if (!swapSessionToken(token, fresh)) {
+    return { ok: false, status: res.status, message: "This tab signed in again while the password was being checked: retry the act." };
+  }
+  return { ok: true, status: res.status };
 }
 
 /* ---------------------------------------------------------------- a refused session */

@@ -50,7 +50,9 @@ function PeopleTab() {
   const report = useAsync<any>(() => accessSecurity.report(Number(days), actor), [days, actor]);
   const d = report.data;
   const sources = (d?.sources ?? []) as any[];
-  const unread = sources.filter((s) => !s.read);
+  // A source's outcome is its `state` (READ / NOT_STATED); `read` only names what was read (always set), so it never
+  // says whether the trail was read.
+  const unread = sources.filter((s) => s.state !== "READ");
   return (
     <>
       <Card title="Who holds which roles, and what they did"
