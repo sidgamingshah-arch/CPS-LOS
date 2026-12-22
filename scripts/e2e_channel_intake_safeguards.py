@@ -14,6 +14,10 @@ Asserts:
     meets its required type with no person verifying it (complete, no verification split, the basis states the owner's
     rule; a verification does not move it); a document the integrity gate quarantines never meets a type (missing, the
     channel asked for it); the channel is never asked to resend what was accepted;
+  * a document's live state (a-r4-4): the bank's verdict read keeps each document's intake-time verdict (what the
+    channel was told) and adds its live integrity state from the same read the verdict counts — a statement received
+    clean and then REJECTED by a person on a tamper finding reads verdict RECEIVED, liveVerdict NOT_ACCEPTED with the
+    reason, the verdict no longer complete, and the channel's receipt lists its documents exactly as it was told;
   * the jurisdiction (a-correctness-7): "in-rbi" lands as the policy's IN-RBI on the application and the prospect;
   * an identifier match outside the policy's jurisdictions (a-channelsecurity-3) is a 200 with a new prospect, the
     match left byte-identical, recorded MATCH_NOT_LINKED on the register, the channel's answer shaped like a clean one;
@@ -51,6 +55,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e_channel_intake as CI  # noqa: E402
+import e2e_document_integrity as DI  # noqa: E402  (pure-Python PDF builder)
 
 RUN = CI.RUN
 JUR, OUT_JUR = "IN-RBI", "AE-CBUAE"
@@ -236,6 +241,55 @@ def run(tok):
           qd["channelView"]["status"] == "INFORMATION_REQUIRED"
           and qd["channelView"]["documentsRequired"] == ["FINANCIAL_STATEMENT"]
           and [d.get("status") for d in qd["channelView"]["documents"]] == ["NOT_ACCEPTED"], qd["channelView"])
+    qdocs = vq.get("documents") or []
+    check("…the bank's verdict states the quarantine both as recorded at intake and live (NOT_ACCEPTED, with the reason)",
+          len(qdocs) == 1 and qdocs[0].get("verdict") == "NOT_ACCEPTED" and qdocs[0].get("liveVerdict") == "NOT_ACCEPTED"
+          and "DOCUMENT_QUARANTINED" in str(qdocs[0].get("liveRefusal")), qdocs)
+
+    print("== 3b. a document's live state beside what the channel was told (a-r4-4) ==")
+    # Review fix a-r4-4: the verdict read keeps each document's intake-time verdict (what the channel was told) and adds
+    # its LIVE state, from the very integrity read the documents verdict counts. Driven here in the one direction the
+    # shared stack can produce: a statement received clean (a PDF with an incremental-update revision: an advisory
+    # finding, served) that a person then REJECTS on that finding. (The other direction — a NOT_SCANNED quarantine a
+    # person ACCEPTS — needs a scanner that cannot run; the shared stack runs the built-in check, which always runs, and
+    # an EICAR match can only be rejected. e2e_document_integrity drives that disposition on its private stack.)
+    ipdf = DI.incremental_pdf()[0]
+    live_ext = ref("LIVE")
+    st, ld = CI.deliver(CI.envelope("ONLINE", live_ext, CI.customer(f"Revised Looms {RUN} Pvt Ltd"), docs=[
+        {"fileName": "financial_statements_fy2025.pdf", "declaredType": "FINANCIAL_STATEMENT",
+         "contentType": "application/pdf", "contentBase64": CI.b64(ipdf)}]), token=tok)
+    ld = must(st, ld, "a delivery whose financial statement carries an incremental-update revision")
+    lapp = ld["channelView"]["applicationRef"]
+    told = ld["channelView"]["documents"]
+    v0 = verdict(lapp)
+    d0 = (v0.get("documents") or [{}])[0]
+    check("received clean: the channel was told RECEIVED, the verdict is complete, live and recorded both RECEIVED",
+          ld["channelView"]["status"] == "RECEIVED" and [d.get("status") for d in told] == ["RECEIVED"]
+          and v0.get("complete") is True and len(v0.get("documents") or []) == 1
+          and d0.get("verdict") == "RECEIVED" and d0.get("liveVerdict") == "RECEIVED" and d0.get("liveRefusal") is None,
+          f"{ld['channelView']} | {v0}")
+    sid = d0.get("storedDocId")
+    st, rep = call("GET", f"/origination/api/documents/{sid}/integrity", actor=REVIEWER)
+    finding = next((f for f in ((rep or {}).get("findings") or []) if f.get("code") == "PDF_INCREMENTAL_UPDATE"), None)
+    check("…the integrity check found the incremental update (an advisory finding; the document is still served)",
+          st == 200 and finding is not None and finding.get("id") is not None, f"{st} {rep}")
+    if finding is not None and finding.get("id") is not None:
+        st, b = call("POST", f"/origination/api/documents/integrity/findings/{finding['id']}/disposition",
+                     {"decision": "REJECT_DOCUMENT", "reason": "e2e: figures re-typed in a later revision; ask again"},
+                     actor="credit.ops")
+        check("a person rejects the document on that finding (200, REJECTED)",
+              st == 200 and (b or {}).get("status") == "REJECTED", f"{st} {b}")
+        v1 = verdict(lapp)
+        d1 = (v1.get("documents") or [{}])[0]
+        check("…the verdict keeps what the channel was told (RECEIVED) and states the live NOT_ACCEPTED with the reason",
+              len(v1.get("documents") or []) == 1 and d1.get("verdict") == "RECEIVED"
+              and d1.get("liveVerdict") == "NOT_ACCEPTED" and "DOCUMENT_REJECTED" in str(d1.get("liveRefusal")), d1)
+        check("…and the live state agrees with the documents verdict it sits in (FINANCIAL_STATEMENT missing again)",
+              v1.get("complete") is False and v1.get("missing") == ["FINANCIAL_STATEMENT"], v1)
+        st, rc = call("GET", f"/origination/api/intake/ONLINE/{q(live_ext)}", token=tok)
+        check("…while the channel's receipt still lists its documents exactly as it was told (no live field, no reason)",
+              st == 200 and rc.get("documents") == told
+              and all(set(d) == {"documentId", "declaredType", "status"} for d in rc.get("documents") or []), f"{st} {rc}")
 
     print("== 4. the jurisdiction lands in the policy's spelling ==")
     st, a = CI.deliver(CI.envelope("ONLINE", ref("JUR"), CI.customer(f"Lower Case {RUN} Pvt Ltd", jurisdiction="in-rbi")),

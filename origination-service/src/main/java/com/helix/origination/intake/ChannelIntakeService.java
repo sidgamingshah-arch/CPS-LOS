@@ -256,7 +256,7 @@ public class ChannelIntakeService {
         for (IntakeDocument d : in.documents() == null ? List.<IntakeDocument>of() : in.documents()) {
             Document doc = origination.uploadDocumentFromIntake(app.getReference(), d.fileName().strip(),
                     d.contentType(), p.bytes().get(i++), d.declaredType(), principal);
-            boolean refused = doc.getStoredDocId() != null && documentStore.notServedBecause(doc.getStoredDocId()) != null;
+            boolean refused = refusalOf(doc.getStoredDocId()) != null;
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("documentId", doc.getId());
             m.put("storedDocId", doc.getStoredDocId());
@@ -368,7 +368,10 @@ public class ChannelIntakeService {
         return channelView(row, app, policy);
     }
 
-    /** The bank's documents verdict for one application (a person holding channel-intake-review). */
+    /**
+     * The bank's documents verdict for one application (a person holding channel-intake-review). Each document states
+     * the verdict recorded at intake (what the channel was told) and its live state now ({@link #withLiveVerdict}).
+     */
     public Map<String, Object> verdict(String reference, String actor) {
         requireBankPersonOrVerdictReader(actor);
         ChannelIntake row = tx.execute(s -> intakes.findFirstByApplicationRef(reference).orElse(null));
@@ -378,13 +381,14 @@ public class ChannelIntakeService {
             throw ApiException.notFound("Application " + reference + " did not come through a channel's intake");
         }
         ChannelIntakePolicy policy = policy(row.getChannel());
-        Map<String, Object> out = documentsVerdict(app, policy);
+        Map<Long, String> refusals = new LinkedHashMap<>();
+        Map<String, Object> out = documentsVerdict(app, policy, refusals);
         out.put("applicationRef", reference);
         out.put("channel", row.getChannel());
         out.put("externalRef", row.getExternalRef());
         out.put("intakeId", row.getId());
         out.put("receivedAt", row.getReceivedAt() == null ? null : row.getReceivedAt().toString());
-        out.put("documents", row.getDocuments());
+        out.put("documents", withLiveVerdict(row.getDocuments(), refusals));
         out.put("decisionLatencyBudgetMs", policy.decisionLatencyBudgetMs());
         out.put("instantDecision", policy.instantDecision());
         out.put("principals", policy.principals());
@@ -605,11 +609,24 @@ public class ChannelIntakeService {
      * is shown, and it never blocks.
      */
     public Map<String, Object> documentsVerdict(LoanApplication app, ChannelIntakePolicy policy) {
+        return documentsVerdict(app, policy, new LinkedHashMap<>());
+    }
+
+    /**
+     * {@link #documentsVerdict(LoanApplication, ChannelIntakePolicy)}, also handing back in {@code refusals} what the
+     * integrity gate answered for each held document (document id → its refusal, null when it is served): the very read
+     * this verdict counted, so a document's live state shown beside the verdict can never disagree with it (review fix
+     * a-r4-4).
+     */
+    private Map<String, Object> documentsVerdict(LoanApplication app, ChannelIntakePolicy policy,
+                                                 Map<Long, String> refusals) {
         List<Document> held = tx.execute(s -> documents.findByApplicationId(app.getId()));
         Set<String> accepted = new LinkedHashSet<>();
         List<Long> needsReview = new ArrayList<>();
         for (Document d : held == null ? List.<Document>of() : held) {
-            if (d.getStoredDocId() != null && documentStore.notServedBecause(d.getStoredDocId()) != null) continue;
+            String refusal = refusalOf(d.getStoredDocId());
+            refusals.put(d.getId(), refusal);
+            if (refusal != null) continue;
             if (d.getClassifiedType() == null) continue;
             accepted.add(d.getClassifiedType());
             if (d.isNeedsReview()) needsReview.add(d.getId());
@@ -626,6 +643,36 @@ public class ChannelIntakeService {
                 + " a channel document counts without a person; each required type is met by a document of that type of"
                 + " record (as classified on receipt, or as a bank person corrected it) that the integrity gate does not"
                 + " refuse. complete: no required type is missing. needsReview is shown to the bank and never blocks");
+        return out;
+    }
+
+    /**
+     * Why the integrity gate refuses to serve a stored document (quarantined or rejected), or null when it is served —
+     * the ONE test behind the verdict recorded at intake, the documents verdict and a document's live state.
+     */
+    private String refusalOf(Long storedDocId) {
+        return storedDocId == null ? null : documentStore.notServedBecause(storedDocId);
+    }
+
+    /**
+     * The intake's documents for the bank's verdict read (review fix a-r4-4). Each keeps {@code verdict}, what origination
+     * recorded at intake and the channel was told (its receipt and status reads still answer that, byte-identical), and
+     * gains {@code liveVerdict}: RECEIVED or NOT_ACCEPTED as the integrity gate answers NOW, from the same read the
+     * documents verdict counted ({@code refusals}), with {@code liveRefusal} the gate's reason when it refuses. A person's
+     * disposition moves it (a NOT_SCANNED quarantine ACCEPTED is served again; a document REJECTED on review is not). A
+     * document the application no longer holds has no live state (null: Not stated). Copies: the stored row is untouched.
+     */
+    private static List<Map<String, Object>> withLiveVerdict(List<Map<String, Object>> stored, Map<Long, String> refusals) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> d : stored == null ? List.<Map<String, Object>>of() : stored) {
+            Map<String, Object> m = new LinkedHashMap<>(d);
+            Long id = d.get("documentId") instanceof Number n ? n.longValue() : null;
+            boolean held = id != null && refusals.containsKey(id);
+            String refusal = held ? refusals.get(id) : null;
+            m.put("liveVerdict", !held ? null : refusal == null ? DOC_RECEIVED : DOC_NOT_ACCEPTED);
+            m.put("liveRefusal", refusal);
+            out.add(m);
+        }
         return out;
     }
 

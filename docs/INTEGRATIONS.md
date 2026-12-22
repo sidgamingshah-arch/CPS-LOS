@@ -461,8 +461,11 @@ negative-list, screening, KYC, eligibility, rating or RM fact. The bank's docume
 2026-12-22: a channel document counts without a person) states `missing` (the required types no document of that type
 of record — as classified on receipt, or as a bank person corrected it — is held for that the integrity gate does not
 refuse: what the channel is asked to send) and `complete` (H.7 `DOCUMENTS_COMPLETE`), true exactly when nothing is
-missing; `needsReview` lists the documents the classifier flagged, for the bank only, and never blocks. Suites:
-`e2e_channel_intake`, `e2e_channel_intake_safeguards`.
+missing; `needsReview` lists the documents the classifier flagged, for the bank only, and never blocks. Each of its
+`documents` keeps `verdict`, the RECEIVED / NOT_ACCEPTED recorded at intake (what the channel was told; its receipt
+still answers that), and states `liveVerdict` (with `liveRefusal`, the integrity gate's reason) from the same
+integrity read the verdict counts, so a person's later disposition (a released quarantine, a rejection on review) shows
+there and on the Received-via card, never a second rule. Suites: `e2e_channel_intake`, `e2e_channel_intake_safeguards`.
 
 **The instant decision (H.7).** `POST /decision/api/channel-decisions/{ref}` (the channel's principal; body empty or
 `{requestRef}`, a steering key such as `outcome` 400). OFF (`instantDecision` false) is 409

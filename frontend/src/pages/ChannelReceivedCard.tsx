@@ -27,13 +27,45 @@ const DOCUMENT_TYPES = ["FINANCIAL_STATEMENT", "MOA_AOA", "FACILITY_DOC", "SECUR
   "VEHICLE_RC", "BOND_CERT", "PG_DEED", "OTHER"];
 
 /**
- * A document the integrity check refused (quarantined or rejected) is NOT_ACCEPTED: it never meets a required type,
+ * A document the integrity check refuses (quarantined or rejected) is NOT_ACCEPTED: it never meets a required type,
  * whatever type it is given, so "Correct type" is blocked on it with the reason shown before the click (review fix
- * a-r3-9; the server endpoint is unchanged).
+ * a-r3-9; the server endpoint is unchanged). Review fix a-r4-4: the gate and the Accepted chip key on the document's
+ * LIVE state (`liveVerdict`, origination's integrity read now — the same read its documents verdict counts), never on
+ * `verdict`, the state recorded at intake and told to the channel: a person's disposition can release a quarantine or
+ * reject a received document since.
  */
 const NOT_ACCEPTED = "NOT_ACCEPTED";
 const REFUSED_DOCUMENT_REASON =
   "A document the integrity check refused never meets a required type; ask the channel to send it again.";
+const LIVE_NOT_STATED_REASON =
+  "Whether the integrity check serves this document now is not stated, so its type is not corrected here.";
+
+/** The document's state now, as origination's integrity read answers it (null when not stated). */
+const liveVerdict = (d: any): string | null => (typeof d?.liveVerdict === "string" && d.liveVerdict ? d.liveVerdict : null);
+
+/**
+ * The Accepted cell: the live state's chip (its reason, when refused, on hover), and — when it differs from what the
+ * channel was told at intake — that recorded state beside it, in words.
+ */
+function AcceptedNow({ d }: { d: any }) {
+  const live = liveVerdict(d);
+  const told = typeof d?.verdict === "string" ? d.verdict : null;
+  return (
+    <div>
+      {live
+        ? <StatusChip status={live} title={d.liveRefusal ? plainText(d.liveRefusal) : undefined} />
+        : <span className="muted">{term("Not stated")}</span>}
+      {live && told && told !== live && (
+        <div className="small mt-4" data-told-channel={told}>
+          {term("The channel was told")} <StatusChip status={told} />{" "}
+          {live === NOT_ACCEPTED
+            ? "at intake. A person's integrity disposition since means the check now refuses it."
+            : "at intake. A person's integrity disposition since means the check now serves it."}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** The projection a request recorded as shown to the channel (`channelView`): its status, documents and facts. */
 const shownView = (r: any): any => (r?.channelView && typeof r.channelView === "object" && !Array.isArray(r.channelView)
@@ -167,12 +199,15 @@ export function ChannelReceivedCard({ reference, sourceChannel, sourceExternalRe
                   ? `${humanize(d.classifiedType)} — corrected by ${d.correctedBy}: ${d.correctionReason}`
                   : humanize(d.classifiedType),
                 value: (d: any) => d.classifiedType ?? "" },
-              { key: "status", header: "Accepted", render: (d: any) => <StatusChip status={d.verdict} />, value: (d: any) => d.verdict ?? "" },
+              { key: "status", header: "Accepted", render: (d: any) => <AcceptedNow d={d} />,
+                value: (d: any) => liveVerdict(d) ?? "" },
               { key: "act", header: "", sortable: false, csv: false,
                 render: (d: any) => {
-                  const refused = String(d.verdict ?? "").toUpperCase() === NOT_ACCEPTED;
+                  const live = liveVerdict(d);
+                  const refused = live === NOT_ACCEPTED;
                   return (
-                    <GateButton size="sm" allowed={!refused} reason={refused ? REFUSED_DOCUMENT_REASON : null}
+                    <GateButton size="sm" allowed={!!live && !refused}
+                      reason={!live ? LIVE_NOT_STATED_REASON : refused ? REFUSED_DOCUMENT_REASON : null}
                       consequence="This changes the type the documents required are checked against."
                       nextOwner="No one: the correction takes effect at once and stays on the trail."
                       onClick={() => correct(d)}>Correct type</GateButton>);
