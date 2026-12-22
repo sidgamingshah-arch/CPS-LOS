@@ -236,6 +236,47 @@ def translations_section():
     check("a well-formed new namespace is accepted (a text equal to its key is kept as is)", st == 200, (st, msg(b)[:300]))
     if st == 200 and isinstance(b, dict):
         call("POST", f"/config/api/masters/records/{b['id']}/reject", {"reason": "test record"}, actor=CHECKER)
+    self_approval_refused("UI_TRANSLATION", f"ar:t{SUF}", ok)
+
+    # One text, one translation per language, is a check-then-act across records (G1): pairs of PENDING records that
+    # translate the same text, approved at the same moment, must leave exactly ONE of each pair active.
+    pairs = []
+    for n in range(3):
+        text = f"Race text {SUF} {n}"
+        ids = []
+        for side in ("a", "b"):
+            ns = f"race{n}{side}{SUF}"
+            st, b = submit("UI_TRANSLATION", f"ar:{ns}", {"language": "ar", "namespace": ns, "entries": {text: "نص السباق"},
+                                                            "illustrative": True})
+            ids.append(b.get("id") if st == 200 and isinstance(b, dict) else None)
+        pairs.append((text, ids))
+    check("three pairs of pending records translating one text each are accepted for approval",
+          all(None not in ids for _, ids in pairs), pairs)
+    answers = {}
+    gate = threading.Barrier(6)
+
+    def approve(rid):
+        gate.wait()
+        answers[rid] = call("POST", f"/config/api/masters/records/{rid}/approve", actor=CHECKER)
+
+    racers = [threading.Thread(target=approve, args=(rid,)) for _, ids in pairs for rid in ids if rid is not None]
+    if len(racers) == 6:
+        for t in racers:
+            t.start()
+        for t in racers:
+            t.join()
+    held = {text: [r["recordKey"] for r in active("UI_TRANSLATION") if (r.get("payload") or {}).get("active") is not False
+                   and text in ((r.get("payload") or {}).get("entries") or {})] for text, _ in pairs}
+    outcome = [sorted(answers.get(rid, (0, None))[0] for rid in ids) for _, ids in pairs]
+    refusals = [msg(b) for st, b in answers.values() if st != 200]
+    check("...approved at the same moment, each pair leaves ONE active translation; the other is refused 400 naming"
+          " the record that holds the text", all(o == [200, 400] for o in outcome) and all(len(v) == 1 for v in held.values())
+          and len(refusals) == 3 and all("is already translated by record" in m for m in refusals),
+          {"statuses": outcome, "active": held, "refusals": [m[:160] for m in refusals]})
+    for text, keys in held.items():   # retire the probes (a retirement is a record like any other)
+        for k in keys:
+            author("UI_TRANSLATION", k, {"language": "ar", "namespace": k.split(":", 1)[1], "entries": {text: "نص السباق"},
+                                         "illustrative": True, "active": False})
 
 
 # ---------------------------------------------------------------- 3. applicant wording

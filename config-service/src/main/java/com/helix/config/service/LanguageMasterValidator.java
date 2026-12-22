@@ -38,6 +38,9 @@ import java.util.regex.Pattern;
  *       ({@link LifecycleNoticeService#APPLICANT_VARS} plus {@code channel}); the text in the language's script.</li>
  * </ul>
  *
+ * <p>The cross-record rules (one active default; one translation per source text) are check-then-act:
+ * {@link MasterDataService#approve} runs {@link #validate} again under its lock (G1).</p>
+ *
  * <p>No model writes or suggests any of these texts: a translation is authored by a person under maker-checker.</p>
  */
 @Component
