@@ -68,12 +68,13 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (153 construction sites, 127 names)
+## Clients (155 construction sites, 129 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
 | Client | Module | File | Transport | Connect | Read |
 |---|---|---|---|---|---|
+| `config.access-report` | config-service | `com/helix/config/security/AccessReportService.java` | JDK | 2 s — client default [code] | 5 s — client default [code] |
 | `config.autoscoring` | config-service | `com/helix/config/client/AutoscoringClient.java` | JDK | 3 s — client default [code] | 15 s — client default [code] |
 | `config.limit-fx` | config-service | `com/helix/config/client/LimitFxClient.java` | JDK | 3 s — client default [code] | 10 s — client default [code] |
 | `config.risk-preview` | config-service | `com/helix/config/client/RiskPreviewClient.java` | JDK | 3 s — client default [code] | 20 s — client default [code] |
@@ -156,6 +157,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `common.privacy-config-masters` | helix-common | `com/helix/common/privacy/ConfigMasters.java` | JDK | 2 s — client default [code] | 8 s — client default [code] |
 | `common.s3-document-store` | helix-common | `com/helix/common/dms/S3DocumentStore.java` | URL_CONNECTION | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 60 s — client default [code] |
 | `common.sms-transport` | helix-common | `com/helix/common/notify/SmsTransport.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `common.step-up-policy` | helix-common | `com/helix/common/security/StepUpGuard.java` | JDK | 2 s — client default [code] | 3 s — client default [code] |
 | `common.task-client` | helix-common | `com/helix/common/workflow/TaskClient.java` | URL_CONNECTION | 3 s — `helix.workflow-service.connect-timeout-ms` (default) [milliseconds] | 10 s — `helix.workflow-service.read-timeout-ms` (default) [milliseconds] |
 | `common.validity-rules` | helix-common | `com/helix/common/dms/integrity/ValidityRules.java` | URL_CONNECTION | 2 s — client default [code] | 3 s — client default [code] |
 | `common.workflow-client` | helix-common | `com/helix/common/workflow/WorkflowClient.java` | JDK | 3 s — `helix.workflow-service.connect-timeout-ms` (default) [milliseconds] | 10 s — `helix.workflow-service.read-timeout-ms` (default) [milliseconds] |

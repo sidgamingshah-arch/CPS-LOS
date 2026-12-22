@@ -1,0 +1,151 @@
+name: Security
+
+# Theme R security checks, in their own workflow so the existing CI jobs are untouched.
+#   sast              Semgrep (pinned version) over the Java and TypeScript sources; fails on ERROR-severity rules.
+#   dependency-audit  every Maven runtime dependency and every shipped npm package against OSV
+#                     (scripts/dependency_audit.py); fails on HIGH / CRITICAL; `npm audit --omit=dev` as a second opinion.
+#   zap-baseline      the OWASP ZAP baseline (passive) scan of the booted stack — the gateway's open endpoints and the
+#                     built UI — with the image pinned by digest; fails on a High alert (scripts/zap_report_gate.py).
+# Every report is uploaded as an artifact. Every action is pinned by commit SHA, the ZAP image by digest
+# (scripts/check_pinned_supply_chain.py).
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Semgrep (pinned)
+        run: python3 -m pip install --user 'semgrep==1.187.0'
+      - name: Semgrep scan (fails on ERROR severity)
+        run: |
+          ~/.local/bin/semgrep scan --metrics=off \
+            --config p/java --config p/typescript --config p/secrets \
+            --exclude node_modules --exclude 'target' --exclude 'docs' \
+            --severity ERROR --error \
+            --sarif --output semgrep.sarif
+      - name: Semgrep (all severities, reported only)
+        if: always()
+        run: |
+          ~/.local/bin/semgrep scan --metrics=off \
+            --config p/java --config p/typescript --config p/secrets \
+            --exclude node_modules --exclude 'target' --exclude 'docs' \
+            --json --output semgrep-all.json || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: semgrep
+          path: |
+            semgrep.sarif
+            semgrep-all.json
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Audit self-test (CVSS scoring, parsing)
+        run: python3 scripts/dependency_audit.py --offline-selftest
+      - name: Resolve the Maven runtime dependency list
+        run: |
+          chmod +x ./mvnw
+          ./mvnw -B -q -DskipTests package dependency:list -DoutputFile=target/deps.txt -DappendOutput=false -DincludeScope=runtime
+      - name: OSV audit — Maven runtime + shipped npm packages (fails on HIGH)
+        run: |
+          python3 scripts/dependency_audit.py --maven-list */target/deps.txt \
+            --npm-lock frontend/package-lock.json --report dependency-audit.json
+      - name: npm audit (shipped packages, high and above)
+        if: always()
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm audit --omit=dev --audit-level=high
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: dependency-audit
+          path: dependency-audit.json
+
+  zap-baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Gate self-test
+        run: python3 scripts/zap_report_gate.py --selftest
+      - name: Build the services
+        run: |
+          chmod +x ./mvnw
+          ./mvnw -B -q -DskipTests package
+      - name: Boot the stack (SQLite, PERMISSIVE as shipped; built-in modules skipped)
+        env:
+          HELIX_SKIP_MODULES: '1'
+        run: bash scripts/run-all.sh
+      - name: Build and serve the UI
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          nohup npx vite preview --port 4173 --strictPort --host 127.0.0.1 > ../vite-preview.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:4173/ && exit 0; sleep 1; done
+          exit 1
+      - name: ZAP baseline — gateway and UI (passive; the gate decides)
+        run: |
+          mkdir -p zap && chmod 777 zap
+          for target in http://127.0.0.1:8080/v3/api-docs http://127.0.0.1:4173/; do
+            name=$(echo "$target" | sed -E 's#https?://##; s#[^A-Za-z0-9]+#-#g; s#-+$##')
+            docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" \
+              ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab \
+              zap-baseline.py -t "$target" -J "zap-$name.json" -r "zap-$name.html" -I -m 3 || true
+          done
+          ls -la zap
+      - name: Fail on a High alert
+        run: python3 scripts/zap_report_gate.py zap/*.json
+      - name: Stop the stack
+        if: always()
+        run: bash scripts/stop-all.sh || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: zap-baseline
+          path: zap/
