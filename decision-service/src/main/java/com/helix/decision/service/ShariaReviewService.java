@@ -450,6 +450,15 @@ public class ShariaReviewService {
             vr.put("entryStamp", round.getEntryStamp());
             vr.put("liveEntryStamp", liveStamp);
             vr.put("liveStageStatus", live == null ? null : live.stageStatus());
+            // Who may convene the next round. On a stage the workflow has entered again (IN_PROGRESS / BLOCKED) the
+            // engine lets only the principal who convened its gate last re-arm it; on a PENDING stage (sent back to
+            // before it) any holder of WORKFLOW_ADVANCE may. Stated so the screen can say so before the click.
+            String engineConvener = live == null ? null : live.lastConvener();
+            boolean reentered = liveStamp != null && live.armed()
+                    && ("IN_PROGRESS".equals(live.stageStatus()) || "BLOCKED".equals(live.stageStatus()));
+            String onlyBy = reentered && engineConvener != null && !engineConvener.isBlank() ? engineConvener : null;
+            vr.put("engineConvener", engineConvener);
+            vr.put("reconveneOnlyBy", onlyBy);
             vr.put("opinions", votes);
             vr.put("uncountedEngineVotes", uncounted);
             v.put("voidedRound", vr);
@@ -465,7 +474,11 @@ public class ShariaReviewService {
                     + (liveStamp == null ? "the workflow was sent back before the stage"
                                          : "the stage was entered again since, by a send-back or a re-entry")
                     + "), so its " + votes.size() + " opinion(s) do not count. The board is convened again (round "
-                    + (round.getRoundNo() + 1) + ") on the price of record and the facilities as they then stand.");
+                    + (round.getRoundNo() + 1) + ") on the price of record and the facilities as they then stand"
+                    + (onlyBy == null ? "." : ", and on the re-entered stage only by '" + onlyBy + "', who convened "
+                       + "the workflow's " + STAGE_KEY + " gate last: the workflow lets no one else re-arm it there. A "
+                       + "send-back to before the stage leaves it PENDING, where any holder of WORKFLOW_ADVANCE may "
+                       + "convene."));
         } else if (!moved.isEmpty()) {
             v.put("status", STALE);
             v.put("refusal", "SHARIA_REVIEW_STALE");
@@ -599,6 +612,17 @@ public class ShariaReviewService {
                     throw ApiException.conflict("SHARIA_REJECTED: the Sharia board of " + reference + " rejected the "
                             + "structure in round " + latest.getRoundNo() + ". The workflow has since voided the round, "
                             + "but a dissent stands, so the board is not convened again; the RM may withdraw the deal");
+                }
+                // The engine's rule, stated by decision before any write (the engine re-checks it): on a stage the
+                // workflow entered again only the principal who convened its gate last may re-arm it.
+                String onlyBy = now.get("voidedRound") instanceof Map<?, ?> vr
+                        && vr.get("reconveneOnlyBy") instanceof String s ? s : null;
+                if (onlyBy != null && !onlyBy.equalsIgnoreCase(who)) {
+                    throw ApiException.forbiddenAutonomy("'" + who + "' cannot convene round " + (latest.getRoundNo() + 1)
+                            + " of the Sharia board of " + reference + ": the workflow entered its " + STAGE_KEY
+                            + " stage again, and there only '" + onlyBy + "', who convened its gate last, may re-arm "
+                            + "it. A send-back to before the stage leaves it PENDING, where any holder of "
+                            + "WORKFLOW_ADVANCE may convene; nothing was convened");
                 }
             }
             Long latestId = latest == null ? null : latest.getId();

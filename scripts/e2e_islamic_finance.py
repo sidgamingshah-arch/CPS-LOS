@@ -34,6 +34,8 @@ Setup, in order:
   - a send-back voids the round: it reads NOT_CONVENED with voidedRound, routing stays 409, an opinion is 409
     SHARIA_ROUND_VOIDED before the engine write, and convening again opens round 2, which routes once approved; a
     dissent stands across a send-back (REJECTED, convene 409 SHARIA_REJECTED);
+  - on a stage the workflow re-entered only its last convener may convene round 2: the engine refuses anyone else
+    (403), the verdict names the convener (voidedRound.reconveneOnlyBy), decision refuses 403 naming them;
   - an opinion the engine recorded on the stage's next entry (the race's end state: an engine vote plus its
     projection on the earlier round) counts in the round convened on that entry, and a dissent recorded so stands
     (REJECTED, convene and route 409 SHARIA_REJECTED); an engine vote without the projection never counts.
@@ -752,6 +754,23 @@ def run():
         check("[T1] ...an opinion on the voided round is 409 SHARIA_ROUND_VOIDED before the engine write",
               st == 409 and "SHARIA_ROUND_VOIDED" in msg(b) and st_g == 200
               and not (gate or {}).get("recordedApprovals"), f"{st} {msg(b)[:300]}; engine round {msg(gate)[:300]}")
+        st_e, b_e = g("POST", gates, {"stageKey": "SHARIA_REVIEW", "quorum": 2, "excludedActor": "credit.ops",
+                                      "note": "e2e: another convener on the re-entered stage"}, actor="credit.ops")
+        st, b = convene(dir_ref, actor="credit.ops")
+        v = verdict(dir_ref)
+        vr = v.get("voidedRound") or {}
+        st_g, gate = g("GET", f"{gates}/SHARIA_REVIEW", actor="credit.ops")
+        check("[T1] ...on the re-entered stage only the workflow's last convener may convene round 2: the engine "
+              "refuses another WORKFLOW_ADVANCE holder (403), the verdict names the convener before the click "
+              "(voidedRound.reconveneOnlyBy, the reason), and decision refuses the convening 403 naming them, nothing "
+              "convened",
+              st_e == 403 and "only its convener" in msg(b_e) and (gate or {}).get("lastConvener") == CONVENER
+              and vr.get("liveStageStatus") == "IN_PROGRESS" and vr.get("engineConvener") == CONVENER
+              and vr.get("reconveneOnlyBy") == CONVENER and f"only by '{CONVENER}'" in str(v.get("reason"))
+              and st == 403 and CONVENER in msg(b) and "nothing was convened" in msg(b)
+              and v.get("status") == "NOT_CONVENED" and vr.get("roundNo") == 1,
+              f"engine {st_e} {msg(b_e)[:200]}; gate lastConvener {(gate or {}).get('lastConvener')}; convene {st} "
+              f"{msg(b)[:300]}; {msg(v)[:500]}")
         st, b = convene(dir_ref)
         v = verdict(dir_ref)
         st2, b2 = convene(dir_ref)

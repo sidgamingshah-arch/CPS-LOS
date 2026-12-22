@@ -74,14 +74,18 @@ public class ApprovalGateClient {
                               String castAt) {
     }
 
-    /** The engine's view of one gate. {@code armed} distinguishes "no gate" from "quorum 0". */
+    /**
+     * The engine's view of one gate. {@code armed} distinguishes "no gate" from "quorum 0". {@code lastConvener}
+     * (Theme T) is who convened a declared-action stage's gate last: on an entered stage the engine lets only that
+     * principal change an empty round's terms. Null on every other stage.
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record GateView(String applicationReference, String stageKey, String stageStatus,
                            String instanceStatus, boolean armed, int quorum, int approvals,
                            int dissents, boolean satisfied, String excludedActor, Long entryStamp,
                            String slaDueAt, boolean slaBreached, String blockedReason,
                            List<ApprovalDto> recordedApprovals, String approvalAction,
-                           Integer approvalMinQuorum) {
+                           Integer approvalMinQuorum, String lastConvener) {
 
         public List<ApprovalDto> approvalsOrEmpty() {
             return recordedApprovals == null ? List.of() : recordedApprovals;

@@ -4,7 +4,8 @@
  * The verdict is decision-service's own (GET /decision/api/sharia/{ref}), the very one routing reads: the card renders
  * it and never re-derives the rule. The buttons show why the signed-in person may not act BEFORE the click (the
  * convener does not vote, one vote per scholar, a closed, stale or voided round takes no vote, a board member holds
- * SHARIA_BOARD, the RM of record does not vote, the deal's lifecycle carries the stage); the server re-checks every rule.
+ * SHARIA_BOARD, the RM of record does not vote, the deal's lifecycle carries the stage, on a stage the workflow entered
+ * again only its last convener convenes); the server re-checks every rule.
  */
 import { sharia, type ShariaOpinion, type ShariaVerdict } from "../api";
 import { useApp } from "../app-context";
@@ -43,6 +44,10 @@ export function conveneBlock(v: ShariaVerdict | null | undefined, actor: string)
   if (v.currentPricing === "NOT_STATED") return v.currentPricingReason || "The price of record could not be read";
   if (v.currentPricingId == null || !v.currentAcceptedBy) {
     return "The price of record must be accepted by a named person before the board is convened";
+  }
+  const onlyBy = v.voidedRound?.reconveneOnlyBy;
+  if (onlyBy && !sameActor(actor, onlyBy)) {
+    return `Only ${onlyBy} may convene the next round on the re-entered SHARIA_REVIEW stage — the workflow lets only the person who convened its gate last re-arm it; a send-back to before the stage lets any holder of WORKFLOW_ADVANCE convene`;
   }
   return null;
 }

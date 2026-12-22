@@ -1199,7 +1199,11 @@ export type ShariaVerdict = {
   /** Votes found on the workflow gate with no opinion recorded through decision-service: listed, never counted. */
   uncountedEngineVotes?: Array<{ voter: string; outcome: string; castAt?: string | null; reason?: string | null }>;
   /** A round the workflow voided (a send-back to or before the stage): stated, never counted; the board convenes again. */
-  voidedRound?: { roundNo?: number | null; convenedBy?: string | null; opinions?: ShariaOpinion[] } | null;
+  voidedRound?: {
+    roundNo?: number | null; convenedBy?: string | null; opinions?: ShariaOpinion[]; liveStageStatus?: string | null;
+    /** The workflow's last convener of the stage's gate; on a re-entered stage only `reconveneOnlyBy` may convene. */
+    engineConvener?: string | null; reconveneOnlyBy?: string | null;
+  } | null;
   roundVoided?: boolean; engineStageStatus?: string | null;
   /** Whether the deal's lifecycle carries the declared Sharia board stage (null: it could not be read). */
   stageInFlow?: boolean | null; stageInFlowReason?: string | null;

@@ -9,7 +9,8 @@
  *      BEFORE any click (the convener does not vote, one opinion per scholar, a non-member does not vote, the RM of
  *      record does not vote, a closed / stale / voided round or the engine's completed round takes no vote, the board
  *      is convened only after the price is accepted, on a lifecycle carrying the stage, and never over a dissent; an
- *      unread price is stated, never read as "not accepted"), the opinions table. ShariaBoardCardBody (the card for a
+ *      unread price is stated, never read as "not accepted"; on a stage the workflow entered again only its last
+ *      convener convenes), the opinions table. ShariaBoardCardBody (the card for a
  *      verdict already read): the HUMAN GATE badge, and nothing at all for a conventional deal (NOT_APPLICABLE).
  *   P. IslamicContractPanel: the DETERMINISTIC badge, the one rate under "Recommended profit rate" (never a second
  *      rate), the Murabaha schedule in BHD at 3 decimals, a Musharaka's ratio "Not stated" (never 0), nothing for a
@@ -122,6 +123,17 @@ try {
       !/already been convened|price of record must be accepted|carries no SHARIA_REVIEW/.test(voided) && /Convene the Sharia board/.test(voided), voided);
     R.check("...and a vote is blocked before the click: the round was voided, the board is convened again first",
       /Round 1 was voided by the workflow — the board is convened again/.test(voidedScholar), voidedScholar);
+    const reentered = { ...base, status: "NOT_CONVENED", refusal: "SHARIA_APPROVAL_REQUIRED", roundVoided: true,
+      voidedRound: { roundNo: 1, convenedBy: "sharia.convener", liveStageStatus: "IN_PROGRESS", engineConvener: "sharia.convener",
+        reconveneOnlyBy: "sharia.convener", opinions: [] } };
+    const reOther = view(reentered, "credit.ops", ["CREDIT_OPS"]);
+    const reSame = view(reentered, "sharia.convener", ["CREDIT_OPS", "SHARIA_BOARD"]);
+    all.push(reOther, reSame);
+    R.check("a round voided on a stage the workflow entered again: convene is blocked before the click for anyone but the workflow's last convener, named",
+      /Only sharia\.convener may convene the next round on the re-entered SHARIA_REVIEW stage/.test(reOther)
+      && /send-back to before the stage lets any holder of WORKFLOW_ADVANCE convene/.test(reOther), reOther);
+    R.check("...and that convener sees no blocking reason on Convene",
+      !/Only sharia\.convener may convene/.test(reSame) && /Convene the Sharia board/.test(reSame), reSame);
     const notInFlow = view({ ...base, status: "NOT_CONVENED", refusal: "SHARIA_APPROVAL_REQUIRED", stageInFlow: false }, "credit.ops", ["CREDIT_OPS"]);
     all.push(notInFlow);
     R.check("a lifecycle without the SHARIA_REVIEW stage: convene is blocked before the click with the reason",
@@ -195,4 +207,4 @@ try {
 } finally {
   await vite.close();
 }
-process.exit(R.done(35) ? 0 : 1);
+process.exit(R.done(38) ? 0 : 1);
