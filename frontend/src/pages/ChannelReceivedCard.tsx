@@ -9,21 +9,31 @@ import { channelIntake, decision } from "../api";
 import { useApp } from "../app-context";
 import { Card, DataTable, KeyValue, Notice, StatusChip, humanize, plainText, useAsync } from "../ui";
 import { useCodes } from "../code-values";
+import { mayReviewChannelIntake } from "../role-scope";
 import { term } from "../nomenclature";
 import { AutoDecisionProvenance } from "./EligibilityCard";
 
+/** A recorded refusal in words (the row stores the code the channel was answered with). */
+const refusalText = (code: string) => code === "CHANNEL_INSTANT_DECISION_OFF"
+  ? "Instant decision was off for this channel" : plainText(humanize(code));
+
 const when = (v: unknown) => (v ? String(v).replace("T", " ").replace(/\.\d+Z$/, "Z") : "");
 
-export function ChannelReceivedCard({ reference, sourceChannel }: { reference: string; sourceChannel?: string | null }) {
-  const { actor } = useApp();
+export function ChannelReceivedCard({ reference, sourceChannel, sourceExternalRef }: {
+  reference: string; sourceChannel?: string | null; sourceExternalRef?: string | null;
+}) {
+  const { actor, roles } = useApp();
+  // Only an application the channel's intake delivered (it alone writes sourceExternalRef; a person's New-deal form may
+  // name a channel but never a ref), and only for a reader holding channel-intake-review (the reads are person-only).
+  const show = !!sourceChannel && !!sourceExternalRef && mayReviewChannelIntake(roles ?? []);
   const channels = useCodes("CHANNEL");
-  const verdict = useAsync<any>(() => (sourceChannel ? channelIntake.verdict(reference, actor) : Promise.resolve(null)),
-    [reference, sourceChannel, actor]);
-  const record = useAsync<any>(() => (sourceChannel ? channelIntake.record(reference, actor) : Promise.resolve(null)),
-    [reference, sourceChannel, actor]);
-  const history = useAsync<any[]>(() => (sourceChannel ? decision.history(reference) : Promise.resolve([])),
-    [reference, sourceChannel]);
-  if (!sourceChannel || sourceChannel === "BRANCH") return null;
+  const verdict = useAsync<any>(() => (show ? channelIntake.verdict(reference, actor) : Promise.resolve(null)),
+    [reference, show, actor]);
+  const record = useAsync<any>(() => (show ? channelIntake.record(reference, actor) : Promise.resolve(null)),
+    [reference, show, actor]);
+  const history = useAsync<any[]>(() => (show ? decision.history(reference) : Promise.resolve([])),
+    [reference, show]);
+  if (!show || !sourceChannel) return null;
   const label = channels.find((x) => x.code === sourceChannel)?.label || humanize(sourceChannel);
   const v = verdict.data;
   const docs = (v?.documents ?? []) as any[];
@@ -69,7 +79,7 @@ export function ChannelReceivedCard({ reference, sourceChannel }: { reference: s
             { key: "why", header: "Why", sortable: false,
               render: (r: any) => {
                 const items = [...((r.missingItems ?? []) as string[]).map(humanize), ...((r.referReasons ?? []) as string[]).map((x) => plainText(x))];
-                return items.length ? items.join("; ") : (r.refusal ? plainText(r.refusal) : <span className="muted">None</span>);
+                return items.length ? items.join("; ") : (r.refusal ? refusalText(r.refusal) : <span className="muted">None</span>);
               },
               value: (r: any) => [...(r.missingItems ?? []), ...(r.referReasons ?? [])].join("; ") },
             { key: "latencyMs", header: "Latency", align: "right", nowrap: true,

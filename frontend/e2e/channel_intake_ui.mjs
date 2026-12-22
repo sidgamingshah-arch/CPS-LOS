@@ -51,6 +51,9 @@ try {
   const search2 = page.locator(".content .dt-search-input").first();
   if (await search2.count()) { await search2.fill(""); await page.waitForTimeout(400); }
   const filtered = await page.locator(".content").innerText();
+  const chRows = await page.locator(".content table tbody tr").allInnerTexts();
+  check("every row the channel:ONLINE filter shows reads Online", chRows.length >= 1 && chRows.every((r) => /Online/.test(r)),
+    JSON.stringify(chRows.slice(0, 5)));
   check("the channel:ONLINE filter narrows the list (notice + no legacy rows)",
     /Showing deals received via/i.test(filtered) && filtered.includes(fx.applicationRef) && !/Not stated/.test(
       await page.locator(".content table tbody").first().innerText().catch(() => "")), filtered.slice(0, 400));
@@ -94,7 +97,10 @@ try {
   const card = page.locator(".card", { hasText: "Received via" }).first();
   const ct = await card.innerText().catch(() => "");
   check("the Received via card names the channel and its reference", /Received via Online/i.test(ct) && ct.includes(fx.externalRef), ct.slice(0, 400));
-  check("it lists the documents with their acceptance", /RECEIVED|Received/.test(ct) && /Financial statement/i.test(ct), ct.slice(0, 400));
+  const docRows = await card.locator("table").first().locator("tbody tr").allInnerTexts().catch(() => []);
+  check("it lists the documents with their acceptance (a #id row, its declared type, RECEIVED)",
+    docRows.length >= 1 && docRows.every((r) => /#\d+/.test(r) && /Financial statement/i.test(r) && /RECEIVED/i.test(r)),
+    JSON.stringify(docRows));
   check("it lists the channel's decision request with latency against budget and what the channel was shown",
     / ms of 5000 ms/.test(ct) && /channel was shown/i.test(ct), ct.slice(0, 600));
   check("no raw JSON on the card", !RAW_JSON.test(ct));

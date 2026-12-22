@@ -307,7 +307,7 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
       <section id="ws-lifecycle" className="ws-anchor">
         <LifecycleCard reference={reference} counterpartyRef={a.counterpartyRef} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction}
           framed={framed} modulesFocused={focusName === "modules"} />
-        <ChannelReceivedCard reference={reference} sourceChannel={a.sourceChannel} />
+        <ChannelReceivedCard reference={reference} sourceChannel={a.sourceChannel} sourceExternalRef={a.sourceExternalRef} />
       </section>
 
       <nav className="ws-jumpbar" aria-label="Deal sections">

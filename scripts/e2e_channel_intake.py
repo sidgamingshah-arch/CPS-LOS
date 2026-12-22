@@ -263,6 +263,7 @@ def main():
         if seeded_fp is not None:
             try:
                 put_master("FIELD_POLICY", "COUNTERPARTY_ONBOARDING", seeded_fp, "e2e: restore")
+                time.sleep(TTL)   # the restored policy is in force before the next suite
             except SystemExit:
                 pass
         for cid in (ONLINE_ID, PARTNER_ID):
@@ -549,7 +550,8 @@ def run(tok_on, tok_pa):
           and app_ref in [a["reference"] for a in on], f"{st}")
     st, ns = call("GET", "/origination/api/applications?sourceChannel=NOT_STATED", actor=RM)
     check("?sourceChannel=NOT_STATED lists the rows that state no channel",
-          st == 200 and all(a.get("sourceChannel") is None for a in ns), f"{st}")
+          st == 200 and all(a.get("sourceChannel") is None for a in ns)
+          and uapp["reference"] in [a["reference"] for a in ns], f"{st}")
     st, ds = call("GET", "/portfolio/api/reports/datasets/PIPELINE/rows?limit=5000", actor="credit.head")
     rows = (ds or {}).get("rows") if isinstance(ds, dict) else ds
     rows = rows if isinstance(rows, list) else []
@@ -557,13 +559,17 @@ def run(tok_on, tok_pa):
     legacy = [r for r in rows if r.get("sourceChannel") == "Not stated"]
     check("the PIPELINE dataset has the sourceChannel dimension (ONLINE on the intake's row)",
           mine and mine[0].get("sourceChannel") == "ONLINE", f"{st} {str(ds)[:300]}")
-    check("…and a row with no channel reads Not stated", len(legacy) >= 1 or not ns, f"{len(legacy)}")
+    check("…and a row with no channel reads Not stated (the person's create on the channel prospect)",
+          any(r.get("applicationReference") == uapp["reference"] for r in legacy), f"{len(legacy)}")
 
     print("== 12. obligor SoD: adoption is the maker ==")
     cpid = cp["id"]
     st, b = call("POST", f"/counterparty/api/initiation/prospects/{cpid}/approve", actor=APPROVER)
     check("approving a channel prospect before adoption is 403 naming adoption", st == 403 and "adopt" in msg(b).lower(),
           f"{st} {msg(b)}")
+    st, b = call("POST", f"/counterparty/api/counterparties/{cpid}/kyc/verify", actor="compliance.officer")
+    check("the CDD sign-off of a channel prospect before adoption is 403 naming adoption",
+          st == 403 and "adopt" in msg(b).lower(), f"{st} {msg(b)}")
     st, b = call("POST", f"/counterparty/api/initiation/intake/{cpid}/adopt", {"reason": "checked"}, actor="system.bot")
     check("adoption by a non-person is 403", st == 403, f"{st} {msg(b)}")
     st, b = call("POST", f"/counterparty/api/initiation/intake/{cpid}/adopt", {"reason": "  "}, actor=ADOPTER)
@@ -581,6 +587,9 @@ def run(tok_on, tok_pa):
     check("a second adoption is 409", st == 409, f"{st} {msg(b)}")
     st, b = call("POST", f"/counterparty/api/initiation/prospects/{cpid}/approve", actor=ADOPTER)
     check("the adopter's own approval is 403", st == 403, f"{st} {msg(b)}")
+    st, b = call("POST", f"/counterparty/api/counterparties/{cpid}/kyc/verify", actor=ADOPTER)
+    check("the adopter's own CDD sign-off is 403 (the adopter is the maker)",
+          st == 403 and ADOPTER in msg(b), f"{st} {msg(b)}")
     call("POST", f"/counterparty/api/counterparties/{cpid}/kyc/verify", actor="compliance.officer")
     st, b = call("POST", f"/counterparty/api/initiation/prospects/{cpid}/approve", actor=APPROVER)
     check("a second person's approval is 200 (an OBLIGOR, ACTIVE)",

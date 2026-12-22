@@ -193,6 +193,12 @@ public class ChannelIntakeService {
                 throw new ApiException(HttpStatus.BAD_GATEWAY, "The application could not be received just now; nothing"
                         + " was applied — deliver it again later");
             }
+            // Review fix: the application is opened in the RESOLVED counterparty's jurisdiction, so that jurisdiction is
+            // checked against the policy too — a channel never opens a deal outside the jurisdictions it is admitted to.
+            if (cp.jurisdiction() != null && !policy.inScope(cp.jurisdiction())) {
+                throw ApiException.conflict("OUT_OF_SCOPE: this channel does not take applications for that jurisdiction;"
+                        + " nothing was applied");
+            }
             ChannelIntake row;
             try {
                 row = tx.execute(s -> write(channel, principal, p, sha, guardKey, cp));
@@ -572,6 +578,10 @@ public class ChannelIntakeService {
             String m = r.getMessage() == null ? "" : r.getMessage();
             if (m.contains("INTAKE_COUNTERPARTY_AMBIGUOUS")) {
                 return ApiException.conflict("INTAKE_COUNTERPARTY_AMBIGUOUS: the application cannot be received"
+                        + " automatically; nothing was applied — the bank will contact the customer");
+            }
+            if (m.contains("INTAKE_COUNTERPARTY_CLOSED")) {
+                return ApiException.conflict("INTAKE_COUNTERPARTY_CLOSED: the application cannot be received"
                         + " automatically; nothing was applied — the bank will contact the customer");
             }
             return ApiException.conflict("INTAKE_NOT_RECEIVED: the application could not be received just now; nothing"

@@ -124,12 +124,22 @@ public class ChannelIntakeService {
         if (blank(c.segment())) throw ApiException.badRequest("customer.segment is required");
         String customerRef = blank(c.customerExternalRef()) ? null : text(c.customerExternalRef(), "customerExternalRef", 120);
         String lockKey = channel + "/" + (customerRef != null ? "cust:" + customerRef : "intake:" + intakeRef);
-        String guardKey = "CP/" + lockKey;
+        // The guard is per INTAKE (review fix): a later intake for the same customer resolves afresh (its negative check
+        // runs again and its match kind is its own), never replaying the first intake's answer.
+        String guardKey = "CP/" + channel + "/intake:" + intakeRef;
+        // Every identifier the dedup matches on is locked too, in one sorted lockAll (review fix, G1): two intakes for
+        // the same company under different refs or channels serialise, and the second sees the first's prospect.
+        java.util.TreeSet<String> lockKeys = new java.util.TreeSet<>();
+        lockKeys.add("ref:" + lockKey);
+        for (String[] id : new String[][]{{"pan", c.pan()}, {"reg", c.registrationNo()}, {"gstin", c.gstin()},
+                {"lei", c.lei()}, {"cin", c.cin()}}) {
+            if (!blank(id[1])) lockKeys.add("id:" + id[0] + ":" + id[1].strip().toUpperCase(Locale.ROOT));
+        }
         CreateProspectRequest prospect = new CreateProspectRequest(c.legalName().strip(), c.legalForm(), c.registrationNo(),
                 c.pan(), c.gstin(), c.lei(), c.cin(), c.jurisdiction().strip(), c.segment().strip(), c.sector(), null, null,
                 null, null, c.country(), null, false, false, false, false);
         return tx.execute(s -> {
-            keyedLock.lock(CP_LOCK, lockKey);                     // first statement of the transaction
+            keyedLock.lockAll(CP_LOCK, lockKeys);                 // first statement of the transaction
             IngestionRecord prior = guard.priorIngestion(SourceSystem.APPLICATION_INTAKE, guardKey).orElse(null);
             if (prior != null) {
                 Counterparty cp = repository.findByReference(prior.getCanonicalRef()).orElse(null);
@@ -144,6 +154,13 @@ public class ChannelIntakeService {
             List<String> possible = new ArrayList<>();
             if (customerRef != null) {
                 matched = repository.findBySourceChannelAndSourceExternalRef(channel, customerRef).orElse(null);
+            }
+            if (matched != null && ("DROPPED".equals(matched.getLifecycleStatus())
+                    || "DISCARDED".equals(matched.getLifecycleStatus()))) {
+                // Review fix: never attach a new application to a dead prospect; the unique (channel, ref) index means a
+                // new one cannot be created either, so a bank user resolves it. Neutral words for the channel.
+                throw ApiException.conflict("INTAKE_COUNTERPARTY_CLOSED: the customer reference names a record the bank"
+                        + " has closed; nothing was created — a bank user resolves it");
             }
             if (matched != null) {
                 kind = MATCH_CHANNEL_REF;

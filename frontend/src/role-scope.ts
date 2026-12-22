@@ -418,6 +418,16 @@ export function quickAccessKeys(actor: string, roles: string[]): string[] {
  * The sidebar's "+ New deal" is shown to their holders only — a hint that mirrors the server, which decides.
  */
 export const ORIGINATE_ROLES: ReadonlySet<string> = new Set(["RM", "RM_HEAD", "ANALYST", "CREDIT_OPS"]);
+/**
+ * helix-common ProtectedAction.CHANNEL_INTAKE_REVIEW's roles (Theme I): the bank's person-only channel-intake reads
+ * (register, documents verdict, channel decision readiness / record). The server decides; this only keeps a screen from
+ * firing reads that can only answer 403.
+ */
+const CHANNEL_INTAKE_REVIEW_ROLES = new Set(["RM", "RM_HEAD", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "COMPLIANCE"]);
+export function mayReviewChannelIntake(roles: string[]): boolean {
+  return (roles ?? []).some((r) => CHANNEL_INTAKE_REVIEW_ROLES.has(String(r).toUpperCase()));
+}
+
 export function mayOriginate(roles: string[]): boolean {
   return (roles ?? []).some((r) => ORIGINATE_ROLES.has(String(r).toUpperCase()));
 }

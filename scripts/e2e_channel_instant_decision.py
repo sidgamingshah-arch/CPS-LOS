@@ -428,7 +428,7 @@ def sections(tok_on, tok_pa, route_rec, suspended):
     print("== 12. AUTO_APPROVE (lane b's harness) ==")
     try:
         import _auto_decision_harness as ADH  # noqa: F401
-        check("AUTO_APPROVE section: lane b's harness is present but not wired on this branch (integrator)", True)
+        print("  SKIP  AUTO_APPROVE: lane b's harness is present but this section is not wired to it yet (integrator)")
     except Exception as e:  # noqa: BLE001
         print(f"  SKIP  AUTO_APPROVE: lane b's _auto_decision_harness is not on this branch ({type(e).__name__})")
 
