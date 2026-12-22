@@ -108,7 +108,7 @@ export default function AutoDecisionQuote() {
   ];
   const evCols: Col<any>[] = [
     { key: "item", header: "Evidence item" },
-    { key: "status", header: "Status", render: () => <StatusChip status="TO_BE_EVIDENCED" label="To be evidenced" tone="warn" /> },
+    { key: "status", header: "Status", render: (x) => <StatusChip status={String(x.status ?? "TO_BE_EVIDENCED")} label={x.status && x.status !== "TO_BE_EVIDENCED" ? undefined : "To be evidenced"} tone="warn" /> },
   ];
   const mineCols: Col<any>[] = [
     { key: "reference", header: "Quote", render: (x) => <span className="ref">{x.reference}</span> },
@@ -137,8 +137,10 @@ export default function AutoDecisionQuote() {
           <Field label="Scheme" required
             hint={!form.jurisdiction ? "Choose a jurisdiction first" : ctx.error ? undefined : !pack ? "No dual-signed policy is in force: every quote refers to people" : undefined}
             error={ctx.error ? `The policy in force cannot be read — ${ctx.error}` : undefined}>
-            <Select value={form.scheme} onChange={(v) => set("scheme", v)} placeholder="Choose…" autoSingle={false}
-              options={schemes.map((s) => ({ code: String(s.code), label: `${s.code}${s.label ? ` · ${s.label}` : ""}${s.suspended ? " (suspended)" : ""}` }))} />
+            {form.jurisdiction && !ctx.loading && !ctx.error && schemes.length === 0
+              ? <input value={form.scheme} onChange={(e) => set("scheme", e.target.value)} placeholder="Scheme code" />
+              : <Select value={form.scheme} onChange={(v) => set("scheme", v)} placeholder="Choose…" autoSingle={false}
+                  options={schemes.map((s) => ({ code: String(s.code), label: `${s.code}${s.label ? ` · ${s.label}` : ""}${s.suspended ? " (suspended)" : ""}` }))} />}
           </Field>
           <Field label="Segment" required>
             <Select value={form.segment} onChange={(v) => set("segment", v)} placeholder="Choose…" autoSingle={false} options={opts(segments)} />

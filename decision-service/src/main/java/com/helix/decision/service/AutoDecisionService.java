@@ -232,6 +232,10 @@ public class AutoDecisionService {
             return Step.REFER;
         }
         if (approveMode && r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_APPROVE) {
+            // Idempotent per facts + pack: a repeat of the route that made THIS automated approval (a retry, a double
+            // submit) is answered with it, before the standing-decision check would send it to people.
+            CreditDecision same = sameApproval(f.reference(), pack, rowKey(r, mode, "AUTO_APPROVE"));
+            if (same != null) return new Step(same, null);
             // BDB week 3: the lane's own checks before an approval — the decision of record, eligibility exactly
             // ELIGIBLE, the DoA tier the case routes to now (run dry) within maxAuthority. Each one's input is pinned.
             Map<String, Object> scheme = scheme(payload, r.schemeCode());
@@ -252,6 +256,19 @@ public class AutoDecisionService {
                     ? List.of("APPROVAL_NOT_AUTOMATED: the approval conditions hold, but automated approvals are not "
                     + "enabled — a person decides") : List.of();
             refer(f.reference(), pack, mode, r, pins, extra);
+            return Step.REFER;
+        }
+        // BDB week 3 (owner decision 5, H.4's takenOver extended): the lane never decides over a standing approval of
+        // record — a person's or its own. A re-route of such a deal goes to people.
+        CreditDecision standing = standingApproval(f.reference());
+        if (standing != null) {
+            Map<String, Object> gates = new LinkedHashMap<>();
+            gates.put("standingDecisionId", standing.getId());
+            pins.put("approvalGates", gates);
+            refer(f.reference(), pack, mode, referredByRegister(r, STANDING_DECISION + " the decision of record #"
+                    + standing.getId() + " is a binding " + standing.getOutcome() + " (decided by "
+                    + standing.getDecidedBy() + ") — the automated lane does not decline over an approval; a person"
+                    + " decides"), pins, List.of());
             return Step.REFER;
         }
         // write() answers null (nothing decided) for a superseded decision it would otherwise repeat: REFER.
@@ -1025,6 +1042,10 @@ public class AutoDecisionService {
         if (maxAuthority == null || !Authorities.isKnown(String.valueOf(maxAuthority))) {
             return APPROVAL_AUTHORITY + " the scheme's approveCaps.maxAuthority is not a known authority — a person decides";
         }
+        if (Authorities.isCommitteeClass(String.valueOf(maxAuthority))) {
+            return APPROVAL_AUTHORITY + " the scheme's approveCaps.maxAuthority " + maxAuthority + " is committee-class —"
+                    + " an automated approval is never in committee authority; a person decides";
+        }
         if (required == null || !Authorities.isKnown(required)) {
             return APPROVAL_AUTHORITY + " the DoA tier " + required + " is not a known authority — a person decides";
         }
@@ -1041,6 +1062,22 @@ public class AutoDecisionService {
                     + maxAuthority + " — a person decides";
         }
         return null;
+    }
+
+    /**
+     * The automated approval this same pack version already made on these same facts (its evaluation row's key), when
+     * it is still the binding decision of record; null otherwise.
+     */
+    private CreditDecision sameApproval(String reference, Map<String, Object> pack, String key) {
+        String code = String.valueOf(pack.get("code"));
+        int version = ((Number) pack.get("version")).intValue();
+        return tx.execute(st -> {
+            AutoDecision prior = autoDecisions.findFirstByApplicationReferenceAndPackCodeAndPackVersionAndFingerprint(
+                    reference, code, version, key).orElse(null);
+            if (prior == null || prior.getDecisionId() == null) return null;
+            CreditDecision standing = standingApproval(reference);
+            return standing != null && standing.getId().equals(prior.getDecisionId()) ? standing : null;
+        });
     }
 
     /**

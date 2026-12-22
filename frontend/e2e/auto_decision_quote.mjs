@@ -70,7 +70,7 @@ if (scheme) {
   await page.waitForSelector(".card:has-text('Indicative quote ADQ-')", { timeout: 20000 });
   const card = await page.locator(".card:has-text('Indicative quote ADQ-')").first().innerText();
   ok("the outcome is shown with Indicative — not a decision", /Indicative outcome/.test(card) && /Indicative — not a decision/.test(card)
-    && /(INDICATIVE|REFER|Indicative approve|Indicative decline|Refer)/i.test(card), card.slice(0, 500));
+    && /(INDICATIVE_APPROVE|INDICATIVE_DECLINE|\bREFER\b|Indicative approve|Indicative decline|Refer to people)/.test(card), card.slice(0, 500));
   ok("the rule table and the evidence table are shown (evidence To be evidenced, never a tick)",
     /\bRULE\b/i.test(card) && /\bRESULT\b/i.test(card) && /EVIDENCE ITEM/i.test(card) && /To be evidenced/i.test(card), card.slice(0, 600));
   await shot(page, "02-quote", ".card:has-text('Indicative quote ADQ-')");

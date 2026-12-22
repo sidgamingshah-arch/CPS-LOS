@@ -518,11 +518,18 @@ public class AutoDecisionReversalService {
     public Map<String, Object> readiness(String reference, String rawActor) {
         Map<String, Object> out = new LinkedHashMap<>();
         String actor = rawActor == null ? null : rawActor.strip();
-        CreditDecision latest = decisions.history(reference).stream().findFirst().orElse(null);
+        List<CreditDecision> hist = decisions.history(reference);
+        CreditDecision latest = hist.stream().findFirst().orElse(null);
         CreditDecision auto = latest != null && isAutomatedDecision(latest) ? latest : null;
+        // BDB week 3: the latest automated decision on the deal even once people superseded it, so the screen keeps
+        // the review card that matches what the lane decided (an approval's, not a decline's).
+        CreditDecision lastAuto = hist.stream().filter(AutoDecisionReversalService::isAutomatedDecision).findFirst()
+                .orElse(null);
         out.put("applicationReference", reference);
         out.put("automatedDecisionId", auto == null ? null : auto.getId());
         out.put("automatedOutcome", auto == null ? null : auto.getOutcome());
+        out.put("lastAutomatedDecisionId", lastAuto == null ? null : lastAuto.getId());
+        out.put("lastAutomatedOutcome", lastAuto == null ? null : lastAuto.getOutcome());
         if (auto == null) {
             String why = "the decision of record is not an automated decision";
             out.put("override", gate(false, why));
@@ -573,8 +580,12 @@ public class AutoDecisionReversalService {
             throw ApiException.badRequest("OVERRIDE_OUTCOME_NOT_SUPPORTED: an automated approval is overridden to "
                     + HumanText.sorted(APPROVAL_OVERRIDE_OUTCOMES) + " (got '" + outcome + "'); nothing was recorded");
         }
-        List<com.helix.decision.entity.CadCase> cases = cadCases == null ? List.of()
-                : tx.execute(s -> cadCases.findByApplicationRefOrderByIdAsc(reference));
+        if (cadCases == null) {   // fail closed: without the CAD register, "not yet in CAD" cannot be shown
+            throw ApiException.conflict("AUTO_APPROVAL_CAD_UNKNOWN: whether " + reference + " is in CAD cannot be read"
+                    + " here, so the automated approval #" + auto.getId() + " is not overridden. Nothing was recorded");
+        }
+        List<com.helix.decision.entity.CadCase> cases =
+                tx.execute(s -> cadCases.findByApplicationRefOrderByIdAsc(reference));
         if (cases != null && !cases.isEmpty()) {
             throw ApiException.conflict("AUTO_APPROVAL_IN_CAD: the automated approval #" + auto.getId() + " of "
                     + reference + " is already in CAD (case #" + cases.get(0).getId() + "); it is no longer overridden"

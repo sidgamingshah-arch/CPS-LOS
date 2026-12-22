@@ -34,6 +34,7 @@ from _knowledge_harness import call, check, must, msg, SUF, q, canon  # noqa: E4
 import _auto_decision_harness as A  # noqa: E402
 
 SA, SC, SK, SU, SE, SD = A.SCHEME, A.SCHEME + "C", A.SCHEME + "K", A.SCHEME + "U", A.SCHEME + "E", A.SCHEME + "D"
+SM = A.SCHEME + "M"
 AMOUNT = 20_000_000
 CTRL = "/decision/api/auto-decision/control"
 DECIDERS = ["credit.officer", "cro", "credit.head"]
@@ -50,6 +51,8 @@ def schemes():
     return [A.scheme(SA), A.scheme(SC, conditions=CONDITIONS, driftThresholds=DRIFT),
             A.scheme(SK, caps={"maxAmount": 100_000_000, "maxTenorMonths": 12, "maxPd": 1.0, "maxAuthority": "CRO"}),
             A.scheme(SU, caps={"maxAmount": 100_000_000, "maxTenorMonths": 120, "maxPd": 1.0, "maxAuthority": "RM"}),
+            A.scheme(SM, caps={"maxAmount": 100_000_000, "maxTenorMonths": 120, "maxPd": 1.0,
+                               "maxAuthority": "CREDIT_COMMITTEE"}),
             A.scheme(SE), A.scheme(SD, approve=False, decline_pd=0.0)]
 
 
@@ -143,14 +146,14 @@ def run(_provider):
     try:
         validator_section()
         rollout_section()
-        for s in (SA, SC, SK, SU, SD):
+        for s in (SA, SC, SK, SU, SM, SD):
             elig.append(A.with_eligibility_policy(s))
         elig.append(A.with_eligibility_policy(SE, rules=[
             {"id": "MAX_TENOR", "label": "Tenor within 12 months", "severity": "SOFT", "fact": "tenorMonths",
              "op": "LTE", "value": 12}]))
         deals = {t: A.make_ready_deal(f"W3B{t}", scheme=s, amount=AMOUNT) for t, s in (
             ("A", SA), ("B", SA), ("C", SC), ("K", SK), ("U", SU), ("E", SE), ("D", SD), ("O", SA), ("R", SA),
-            ("Z", SA))}
+            ("Z", SA), ("M", SM))}
         prefer_channel(deals["R"])
         time.sleep(11)   # the notice reader's master cache sees the applicant preference
         pack = A.activate_policy("APPROVE_AND_DECLINE", pack_payload())
@@ -161,7 +164,7 @@ def run(_provider):
         approve_section(deals["A"], pack)
         conditional_section(deals["C"])
         checks_section(deals, pack)
-        standing_section(deals["B"])
+        pack = standing_section(deals["B"])
         override_section(deals["O"])
         release_section(deals["R"])
         cad_section(deals["A"])
@@ -340,6 +343,13 @@ def checks_section(deals, pack):
           and any(str(x).startswith("APPROVAL_AUTHORITY:") for x in rp.get("laneChecksAtTheTime") or [])
           and rp.get("approvalGatesAtTheTime"), rp)
 
+    d = route(deals["M"])
+    row = refer_row(deals["M"], "APPROVAL_AUTHORITY:")
+    gate = (row.get("pins") or {}).get("approvalGates") or {}
+    check("a committee-class maxAuthority (CREDIT_COMMITTEE): REFER APPROVAL_AUTHORITY, routed to people",
+          d.get("decisionMode") != "AUTOMATED" and row and gate.get("maxAuthority") == "CREDIT_COMMITTEE"
+          and any("committee-class" in str(x) for x in row.get("referReasons") or []), (row, d.get("status")))
+
     ref = deals["E"]
     a = must(*call("POST", f"/origination/api/applications/{ref}/eligibility/evaluate", actor=A.RM), "evaluate E")
     check("E non-vacuity: a SOFT exception to override", a.get("outcome") == "ELIGIBLE_WITH_EXCEPTIONS", a)
@@ -360,22 +370,35 @@ def checks_section(deals, pack):
 
 
 def standing_section(ref):
-    print("== 6. a re-route over an automated approval goes to people (STANDING_DECISION) ==")
+    print("== 6. a retry answers the same approval; a decline over an approval goes to people (STANDING_DECISION) ==")
     first = route(ref)
     check("B is auto-approved", first.get("decisionMode") == "AUTOMATED" and first.get("outcome") == "APPROVE", first)
     wait_status(ref, "APPROVED")
+    n_before = len(history(ref))
+    st, again = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
+    check("the same route again (same facts, same pack) answers the SAME automated approval, nothing new written",
+          st == 200 and (again or {}).get("id") == first["id"] and len(history(ref)) == n_before, (st, msg(again)[:200]))
+    check("...and no STANDING_DECISION REFER for a retry", not refer_row(ref, "STANDING_DECISION:"))
+    declining = [A.scheme(SA, decline_pd=0.0) if x.get("code") == SA else x for x in schemes()]
+    A.activate_policy("APPROVE_AND_DECLINE", A.policy("APPROVE_AND_DECLINE", schemes=declining, qaSampleRate=1.0))
+    figs = A.figures(ref)
     st, again = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
     row = refer_row(ref, "STANDING_DECISION:")
-    check("the re-route is a human route, not a second automated decision",
+    check("a decline rule that now holds over a standing automated approval: a human route, never an AUTO_DECLINE",
           st == 200 and (again or {}).get("decisionMode") != "AUTOMATED" and (again or {}).get("id") != first["id"],
           (st, msg(again)[:200]))
     check("REFER STANDING_DECISION storing the standing decision's id",
           row and ((row.get("pins") or {}).get("approvalGates") or {}).get("standingDecisionId") == first["id"], row)
     rp = replay(row["id"]) if row else {}
-    check("replay reproduces the AUTO_APPROVE and states the standing-decision check",
-          rp.get("reproduced") is True and rp.get("replayedOutcome") == "AUTO_APPROVE", rp)
+    check("replay reproduces the pack's AUTO_DECLINE",
+          rp.get("reproduced") is True and rp.get("replayedOutcome") == "AUTO_DECLINE", rp)
     autos = [h for h in history(ref) if h.get("decisionMode") == "AUTOMATED"]
-    check("exactly one automated decision on the deal", len(autos) == 1, [(h.get("id"), h.get("outcome")) for h in autos])
+    check("exactly one automated decision on the deal, still the approval",
+          len(autos) == 1 and autos[0].get("outcome") == "APPROVE", [(h.get("id"), h.get("outcome")) for h in autos])
+    check("rating, pricing, capital and spread are byte-identical", A.figures(ref) == figs)
+    newer = A.activate_policy("APPROVE_AND_DECLINE", pack_payload())
+    check("the approving version is active again", newer.get("active"), newer)
+    return newer
 
 
 def override_section(ref):

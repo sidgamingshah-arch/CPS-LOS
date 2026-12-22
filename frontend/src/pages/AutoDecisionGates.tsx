@@ -74,7 +74,7 @@ export function AutoDecisionReversalCard({ reference, onChange }: { reference: s
   const releases = hist.data?.noticeReleases ?? [];
   if (gates.loading && !g) return null;
   if (g && g.automatedDecisionId == null && rows.length === 0 && releases.length === 0) return null;
-  if (g && isApproval(g.automatedOutcome)) {
+  if (g && isApproval(g.automatedOutcome ?? g.lastAutomatedOutcome)) {
     return <AutoApprovalReviewCard reference={reference} gates={gates} hist={hist} onChange={onChange} />;
   }
   const reload = () => { gates.reload(); hist.reload(); onChange?.(); };
@@ -166,8 +166,10 @@ function AutoApprovalReviewCard({ reference, gates, hist, onChange }: {
   const g = gates.data!;
   const history = useAsync<any[]>(() => decision.history(reference), [reference]);
   const qa = useAsync<any[]>(() => autoDecisionMonitor.qa(), [reference]);
-  const d = (history.data ?? []).find((x: any) => x.id === g.automatedDecisionId) ?? null;
-  const qaRow = (qa.data ?? []).find((x: any) => x.decisionId === g.automatedDecisionId) ?? null;
+  const autoId = g.automatedDecisionId ?? g.lastAutomatedDecisionId ?? null;
+  const superseded = g.automatedDecisionId == null && autoId != null;
+  const d = (history.data ?? []).find((x: any) => x.id === autoId) ?? null;
+  const qaRow = (qa.data ?? []).find((x: any) => x.decisionId === autoId) ?? null;
   const rows = hist.data?.reversals ?? [];
   const releases = hist.data?.noticeReleases ?? [];
   const reload = () => { gates.reload(); hist.reload(); history.reload(); onChange?.(); };
@@ -194,6 +196,7 @@ function AutoApprovalReviewCard({ reference, gates, hist, onChange }: {
       {gates.error && <Notice kind="warn">Who may act cannot be read: {gates.error}</Notice>}
       {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined}
         rule="AUTHORITY ≥ ROUTED TIER · NOT THE RM · NOT A POLICY SIGNER · BEFORE CAD" />}
+      {superseded && <Notice kind="info">The automated approval #{autoId} is superseded by a later decision of people; it stays on record.</Notice>}
       {history.error ? <Notice kind="warn">The decision cannot be read: {history.error}</Notice> : d && (
         <div className="stack">
           <span><DeterministicBadge label={`DETERMINISTIC · POLICY ${code} v${version}`} /></span>

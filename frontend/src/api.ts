@@ -4546,7 +4546,7 @@ export const reportingM = {
 
 // ---- BDB H.4 / H.6: override, appeal and applicant-notice release of an AUTOMATED decline; the impact preview.
 export interface AutoGate { allowed: boolean; reason: string | null }
-export interface AutoGates { applicationReference: string; automatedDecisionId: number | null; automatedOutcome?: string | null; override: AutoGate; appeal: AutoGate; release: AutoGate }
+export interface AutoGates { applicationReference: string; automatedDecisionId: number | null; automatedOutcome?: string | null; lastAutomatedDecisionId?: number | null; lastAutomatedOutcome?: string | null; override: AutoGate; appeal: AutoGate; release: AutoGate }
 export const autoDecisionReversal = {
   gates: (ref: string, actor: string) =>
     call<AutoGates>(`/decision/api/decisions/${ref}/auto/gates?actor=${encodeURIComponent(actor)}`, "GET", undefined, actor),
