@@ -371,6 +371,82 @@ unapproved stub provider): `SCREENING_RT` (global), `BH_CR_REGISTRY`, `BH_CREDIT
   record id, provider, licence, provider reference, fetched-at, evidence sha256, mapping version). Only a NEW `POST /rate`
   reads; an existing rating never moves (`e2e_bahrain_pack`). Suites: `e2e_data_sources_config`, `e2e_bahrain_pack`.
 
+### 2e. A sales channel's application → origination / counterparty / decision (Theme I + H.7, W3 lane a)
+
+A bank's online journey, a partner or an API consumer delivers a loan application through ONE canonical connector.
+The channel never becomes a person: it cannot adopt, approve, route or decide anything, and nothing it sends sets an
+RM of record.
+
+**Channel vocabulary.** `CODE_VALUE/CHANNEL`: `BRANCH` (default — a person's New-deal form), `ONLINE`, `PARTNER`, `API`.
+`loan_applications.source_channel` / `source_external_ref` and `counterparties.source_channel` / `source_external_ref`
+carry it (nullable; legacy rows read **Not stated**). The New-deal form may name an ACTIVE channel code (400
+otherwise) and never an external ref — only the intake writes one. `GET /origination/api/applications?sourceChannel=`
+filters (`NOT_STATED` = the null rows); the PIPELINE report dataset has a `sourceChannel` dimension.
+
+**Who a channel is.** A registered API client (`API_CLIENT` master, maker-checker, Theme R), acting as
+`apiclient.<clientId>` with its own bearer from `POST /auth/token` (client credentials). The gateway refuses an
+`apiclient.*` X-Actor without its token in every posture. A `system.*` name is never a channel principal (any token-less
+caller can claim one on PERMISSIVE). The channel's policy names its principals.
+
+**The policy.** `CHANNEL_INTAKE_POLICY/<CHANNEL>` (maker-checker; `ChannelIntakePolicy.validate` at submit, approval
+and every read — strict, 502 on an outage). Closed keys: `intakeEnabled`, `instantDecision`, `principals[]`
+(`apiclient.<id>` only), `jurisdictions[]`, `requiredDocuments[]` (document types), `decisionLatencyBudgetMs`
+(100–60000), `maxDocuments`, `maxDocumentBytes`, `illustrative`. ONLINE / PARTNER / API ship OFF with no principals,
+budget 5000 ms, caps 5 documents × 5 MiB (25 MiB of bytes is ≈ 33.4 MiB of base64, under the gateway's 50 MiB request
+limit). BRANCH has no policy.
+
+**Scopes a channel client may hold** (none is internal-only):
+
+| Scope | What it reaches |
+|---|---|
+| `POST /origination/api/intake/applications` | deliver an application (the envelope below) |
+| `GET /origination/api/intake/*/*` | the channel's receipt for `{channel}/{externalRef}` (another channel's ref is the same 404 as an unknown one) |
+| `GET\|POST /decision/api/channel-decisions/*` | ask for / read the instant decision (H.7, below) |
+
+**Internal-only additions** (`ApiClientScopes.INTERNAL_ONLY`; no API client can hold them): `* /counterparty/api/initiation/intake/**`
+(the SERVICE-only resolution door, writers `helix.counterparty.intake.writers` = `system.origination-service`, and the
+bank's adoption), `GET /origination/api/intake` (the bank's register), `GET /origination/api/applications/*/intake`
+(the documents verdict — deliberately not under the receipt scope), `GET /origination/api/applications/*/channel-duplicates`,
+`GET /decision/api/channel-decisions/*/readiness` and `…/record`. The bank's reads are person-only behind
+`channel-intake-review` (RM, RM_HEAD, CREDIT_OPS, CREDIT_OFFICER, CREDIT_HEAD, COMPLIANCE); the verdict also admits
+`helix.origination.intake.verdict-readers` (shipped `system.decision-service`).
+
+**The envelope.** `{source: "APPLICATION_INTAKE", vendor: <CHANNEL>, idempotencyKey: <the channel's application ref>,
+payloadVersion: "helix.intake/1", payload: Canonical.ApplicationIntake}` — a closed record (customer, facility type,
+amount, currency, tenor, purpose, collateral, scheme, documents as `{fileName, declaredType, contentType,
+contentBase64}`); an unknown key at any level is 400. Refusals in order, before anything is written: no X-Actor 400; a
+person / AI principal 403; policy unreadable 502; none 409 `CHANNEL_INTAKE_NOT_CONFIGURED`; principal not on it 403;
+off 409 `CHANNEL_INTAKE_DISABLED`; jurisdiction outside it 409 `OUT_OF_SCOPE`; then the payload, the code lists and
+FIELD_POLICY `ORIGINATION_APPLICATION` + `COUNTERPARTY_ONBOARDING` (400 naming the field).
+
+**What happens.** Idempotent on (channel, external ref): guard key `INTAKE/<CHANNEL>/<ref>`, a unique index, and a
+`ClusterLock` held across the counterparty call (16 names per channel; no transaction spans the HTTP call). A replay
+answers the first intake (`duplicate: true`); a replay whose payload differs says `payloadDiffers` and applies nothing.
+counterparty-service resolves the customer: the same (channel, customer ref), else exactly one identifier match (two or
+more 409 `INTAKE_COUNTERPARTY_AMBIGUOUS`), else a NEW PROSPECT with no RM of record. A name-only match never links; it
+is a possible duplicate, notified as `CHANNEL_DUPLICATE` to the RM of record of the matched counterparty (RM_HEAD when
+it has none). Each document goes through the DMS (`storeAsService`, so E1 scans it); a quarantined one is
+`NOT_ACCEPTED`. A channel prospect becomes an obligor only after a bank person ADOPTS it (`POST
+/counterparty/api/initiation/intake/{id}/adopt`, a person holding originate, with a reason; the adopter is the maker, so
+a different person approves). The application's RM arrives only through the ownership handshake (CLAIM / ASSIGN /
+REASSIGN). The channel sees statuses only — RECEIVED, or INFORMATION_REQUIRED with `documentsRequired` — never a
+negative-list, screening, KYC, eligibility, rating or RM fact. Suite: `e2e_channel_intake`.
+
+**The instant decision (H.7).** `POST /decision/api/channel-decisions/{ref}` (the channel's principal; body empty or
+`{requestRef}`, a steering key such as `outcome` 400). OFF (`instantDecision` false) is 409
+`CHANNEL_INSTANT_DECISION_OFF`. A decision of record is answered as `replayed`. Not ready (counterparty approved, an
+RM of record, documents complete, spread confirmed, rating present and confirmed, price accepted, no decision, not
+withdrawn) is REFER, routing nothing. Ready, it runs ONLY the automated lane (`DecisionService.routeAutomatedOnly`,
+under the credit-route lock): AUTO_DECLINE (or a lane-b AUTO_APPROVE) is the decision of record, delivered through the
+lifecycle outbox; anything else is REFER and routing is left to the RM of record exactly as today. The channel sees
+RECEIVED / INFORMATION_REQUIRED / IN_REVIEW / APPROVED / DECLINED / WITHDRAWN only; an automated outcome is shown only
+once `AutomatedDeclineNoticeGate` would send the applicant notice (held by default: IN_REVIEW until a named person
+releases it), a decline with the DECLINE_REASON `customerText`; facts are `LifecycleNoticeService.APPLICANT_VARS`
+only. Every answer states `latencyMs`, `budgetMs` (the policy's) and `withinBudget`; over budget is audited
+`CHANNEL_DECISION_OVER_BUDGET` and changes no outcome. Every request — OFF included — is a `channel_decisions` row
+(refs, codes and the channel's view; no personal data). Bank reads: `GET …/{ref}/readiness` (each item MET / NOT_MET /
+NOT_STATED with its source) and `GET …/{ref}/record`. Suite: `e2e_channel_instant_decision`.
+
 ### Wired adapter: Auto-scoring PD calibration → config-service
 
 Auto-scoring (`modules/autoscoring`, :8093) is the bank's own rating-model workbench: it AUTHORS and
