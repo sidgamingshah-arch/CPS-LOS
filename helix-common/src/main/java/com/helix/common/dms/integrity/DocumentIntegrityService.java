@@ -27,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -292,10 +293,7 @@ public class DocumentIntegrityService {
     /** The reports of a subject's documents (newest first), each with its findings. */
     @Transactional(readOnly = true)
     public List<Map<String, Object>> views(String subjectType, String subjectRef) {
-        List<DocumentIntegrityReport> rs = subjectType == null || subjectType.isBlank()
-                ? reports.findBySubjectRefOrderByIdDesc(subjectRef)
-                : reports.findBySubjectTypeAndSubjectRefOrderByIdDesc(subjectType, subjectRef);
-        return withFindings(rs);
+        return withFindings(reportsOf(subjectType, subjectRef));
     }
 
     /** The reports of the given stored documents (any order), each with its findings. */
@@ -303,6 +301,28 @@ public class DocumentIntegrityService {
     public List<Map<String, Object>> viewsFor(Collection<Long> storedDocumentIds) {
         if (storedDocumentIds == null || storedDocumentIds.isEmpty()) return List.of();
         return withFindings(reports.findByStoredDocumentIdIn(storedDocumentIds));
+    }
+
+    /**
+     * The stored document an integrity finding belongs to, or null when there is no such finding (a disposition then
+     * answers 404 for it). For the read guard a disposition passes before it acts (review d-r2-1).
+     */
+    @Transactional(readOnly = true)
+    public Long storedDocumentOfFinding(Long findingId) {
+        return findingId == null ? null : findings.findById(findingId).map(DocumentIntegrityFinding::getStoredDocumentId)
+                .orElse(null);
+    }
+
+    /** The distinct subject types of a subject's reports (so a read guard can decide them before the gap report runs). */
+    @Transactional(readOnly = true)
+    public List<String> subjectTypes(String subjectType, String subjectRef) {
+        return reportsOf(subjectType, subjectRef).stream().map(DocumentIntegrityReport::getSubjectType).distinct().toList();
+    }
+
+    private List<DocumentIntegrityReport> reportsOf(String subjectType, String subjectRef) {
+        return subjectType == null || subjectType.isBlank()
+                ? reports.findBySubjectRefOrderByIdDesc(subjectRef)
+                : reports.findBySubjectTypeAndSubjectRefOrderByIdDesc(subjectType, subjectRef);
     }
 
     private List<Map<String, Object>> withFindings(List<DocumentIntegrityReport> rs) {
@@ -537,14 +557,28 @@ public class DocumentIntegrityService {
      */
     @Transactional(readOnly = true)
     public Map<String, Object> gaps(String subjectType, String subjectRef, LocalDate asOf) {
+        return gaps(subjectType, subjectRef, asOf, t -> true);
+    }
+
+    /**
+     * {@link #gaps(String, String, LocalDate)} for a reader who may not read every subject type (a guarded subject's
+     * documents, review d-r2-1): a document whose subject type {@code readable} refuses is left out, and the answer
+     * states how many were (only when any was, so an unguarded answer is unchanged). {@code readable} must not read
+     * the RBAC directory (decide it before: {@code DocumentReadGuards.readableAmong}).
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> gaps(String subjectType, String subjectRef, LocalDate asOf, Predicate<String> readable) {
         LocalDate on = asOf == null ? today() : asOf;
-        List<DocumentIntegrityReport> rs = subjectType == null || subjectType.isBlank()
-                ? reports.findBySubjectRefOrderByIdDesc(subjectRef)
-                : reports.findBySubjectTypeAndSubjectRefOrderByIdDesc(subjectType, subjectRef);
+        List<DocumentIntegrityReport> rs = reportsOf(subjectType, subjectRef);
         List<Map<String, Object>> rowsOut = new ArrayList<>();
         int gapsCount = 0;
+        int withheld = 0;
         for (DocumentIntegrityReport r : rs) {
             if (r.getValidity() == null || r.getValidity().get("kind") == null) continue;
+            if (!readable.test(r.getSubjectType())) {
+                withheld++;
+                continue;
+            }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("storedDocumentId", r.getStoredDocumentId());
             row.put("filename", r.getFilename());
@@ -579,6 +613,11 @@ public class DocumentIntegrityService {
         out.put("rules", validity == null ? List.of() : rulesView());
         out.put("documents", rowsOut);
         out.put("gaps", gapsCount);
+        if (withheld > 0) {
+            out.put("withheldDocuments", withheld);
+            out.put("withheldNote", withheld + " document(s) of a guarded subject type (a person's identity documents) "
+                    + "are not shown to this reader; their gaps are not counted here");
+        }
         return out;
     }
 

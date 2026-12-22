@@ -57,6 +57,10 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
         // Theme P: the individuals register. A person may be acted on only when NO counterparty they are linked to (by
         // any role, active or ended) is live; the subject is the person's reference. The encrypted identity columns are
         // shown decrypted on an export (the masked national ID, never the clear one, the index or the fingerprint).
+        // A person's rows are matched for an access export by THEIR reference only: a COUNTERPARTY_REF would export the
+        // identity of every co-guarantor, UBO and key person ever linked to that counterparty to one requester. A
+        // SUBJECT legal hold on any counterparty the person is or was linked to holds their rows too (relatedRefs), since
+        // that relationship decides their retention.
         String noLiveLink = "NOT EXISTS (SELECT 1 FROM individual_roles r JOIN counterparties c ON c.id = r.counterparty_id"
                 + " WHERE r.individual_id = %s AND (c.lifecycle_status IS NULL OR c.lifecycle_status NOT IN ('CLOSED',"
                 + " 'DROPPED', 'DISCARDED')))";
@@ -77,7 +81,6 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
         indAnon.put("identity_fingerprint", null);
         Map<String, String> indMatch = new LinkedHashMap<>();
         indMatch.put("INDIVIDUAL_REF", "reference = ?");
-        indMatch.put("COUNTERPARTY_REF", "id IN (SELECT r.individual_id FROM individual_roles r WHERE r.counterparty_ref = ?)");
         Category individuals = new Category(DataProtectionSeeds.INDIVIDUALS,
                 "Individuals: business owners, guarantors and key persons", "individuals", "id", null,
                 List.of("reference", "full_name", "id_type", "issuing_country", "national_id_masked", "nationality",
@@ -86,7 +89,8 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
                         "individuals.id", "individuals.id"), noLiveLink.formatted("individuals.id"), "reference",
                 indMatch, false,
                 "The people linked to counterparties as UBOs, guarantors or key persons (name, national ID, nationality, "
-                        + "date of birth, ID expiry — encrypted at rest); the reference and roles stay");
+                        + "date of birth, ID expiry — encrypted at rest); the reference and roles stay",
+                "SELECT r.individual_id AS dp_id, r.counterparty_ref AS dp_ref FROM individual_roles r");
 
         Map<String, String> idvAnon = new LinkedHashMap<>();
         idvAnon.put("facts", "{}");
@@ -95,7 +99,6 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
         idvAnon.put("identity_fingerprint", null);
         Map<String, String> idvMatch = new LinkedHashMap<>();
         idvMatch.put("INDIVIDUAL_REF", "individual_ref = ?");
-        idvMatch.put("COUNTERPARTY_REF", "individual_id IN (SELECT r.individual_id FROM individual_roles r WHERE r.counterparty_ref = ?)");
         Category idv = new Category(DataProtectionSeeds.INDIVIDUAL_IDV_CHECKS,
                 "Identity verification (ID&V) checks of individuals", "individual_idv_checks", "id", null,
                 List.of("individual_ref", "method", "status", "document_kind", "domain", "subject_masked", "match_result",
@@ -105,7 +108,28 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
                         "individual_idv_checks.individual_id"), noLiveLink.formatted("individual_idv_checks.individual_id"),
                 "individual_ref", idvMatch, false,
                 "Each person's manual and online ID&V checks (the registry's stated facts, the masked subject); the "
-                        + "status, method and evidence hashes stay");
-        return List.of(ids, ubo, individuals, idv);
+                        + "status, method and evidence hashes stay",
+                "SELECT k.id AS dp_id, r.counterparty_ref AS dp_ref FROM individual_idv_checks k"
+                        + " JOIN individual_roles r ON r.individual_id = k.individual_id");
+
+        // A person's roles: the only personal content is why a role ended (free text, encrypted at rest). The role, its
+        // counterparty and its dates stay (the link is a record of record); the subject and eligibility are the person's.
+        Map<String, String> roleAnon = new LinkedHashMap<>();
+        roleAnon.put("end_reason", "[ANONYMISED]");
+        Map<String, String> roleMatch = new LinkedHashMap<>();
+        roleMatch.put("INDIVIDUAL_REF", "individual_ref = ?");
+        Category roles = new Category(DataProtectionSeeds.INDIVIDUAL_ROLES,
+                "Roles of individuals on counterparties", "individual_roles", "id", null,
+                List.of("individual_ref", "counterparty_ref", "role", "designation", "application_ref", "created_at",
+                        "ended_at", "end_reason"),
+                roleAnon, lastRelationship.formatted("coalesce(r2.ended_at, r2.created_at)",
+                        "individual_roles r2 WHERE r2.id = individual_roles.id", "individual_roles.individual_id",
+                        "individual_roles.individual_id"), noLiveLink.formatted("individual_roles.individual_id"),
+                "individual_ref", roleMatch, false,
+                "Each person's UBO / guarantor / key-person roles on counterparties (the reason a role ended, encrypted "
+                        + "at rest); the role, its counterparty and its dates stay",
+                "SELECT r.id AS dp_id, r2.counterparty_ref AS dp_ref FROM individual_roles r"
+                        + " JOIN individual_roles r2 ON r2.individual_id = r.individual_id");
+        return List.of(ids, ubo, individuals, idv, roles);
     }
 }

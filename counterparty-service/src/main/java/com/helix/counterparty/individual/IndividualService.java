@@ -3,6 +3,7 @@ package com.helix.counterparty.individual;
 import com.helix.common.actor.PrincipalKind;
 import com.helix.common.audit.AuditService;
 import com.helix.common.db.KeyedLock;
+import com.helix.common.dms.DocumentStoreService;
 import com.helix.common.individual.IndividualIdentityPolicySchema;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
@@ -38,6 +39,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -84,6 +86,7 @@ public class IndividualService {
     private final ActorDirectory directory;
     private final AuditService audit;
     private final KeyedLock keyedLock;
+    private final DocumentStoreService dms;
     private final TransactionTemplate tx;
     private final Set<String> factsCallers;
 
@@ -91,7 +94,7 @@ public class IndividualService {
                              IndividualIdvCheckRepository checks, CounterpartyRepository counterparties,
                              UboNodeRepository uboNodes, ConfigMasterClient config, DealClient deals,
                              ActorDirectory directory, AuditService audit, KeyedLock keyedLock,
-                             PlatformTransactionManager txm,
+                             DocumentStoreService dms, PlatformTransactionManager txm,
                              @Value("${helix.counterparty.individuals.facts-callers:system.origination-service}")
                              String factsCallers) {
         this.people = people;
@@ -104,6 +107,7 @@ public class IndividualService {
         this.directory = directory;
         this.audit = audit;
         this.keyedLock = keyedLock;
+        this.dms = dms;
         this.tx = new TransactionTemplate(txm);
         Set<String> c = new LinkedHashSet<>();
         for (String s : (factsCallers == null ? "" : factsCallers).split(",")) if (!s.isBlank()) c.add(s.strip());
@@ -132,12 +136,41 @@ public class IndividualService {
         }
         String who = actor.strip();
         PrincipalKind byName = PrincipalKind.byName(who);
+        // Under the fail-closed posture a directory outage throws the posture's own refusal here (principalKind).
         PrincipalKind kind = byName != null ? byName : directory.principalKind(who);
-        if (kind == null || !kind.isHuman()) {
+        if (kind == null) {
+            // only a directory outage under the fail-open posture leaves the kind unread: say so, never a role verdict
+            throw directoryUnavailable(who, act);
+        }
+        if (!kind.isHuman()) {
             throw ApiException.forbiddenAutonomy(("'%s' resolves as a %s principal: %s is a named person's act, whatever "
-                    + "roles it holds").formatted(who, kind == null ? "unresolved" : kind, act));
+                    + "roles it holds").formatted(who, kind, act));
         }
         return who;
+    }
+
+    private static ApiException directoryUnavailable(String who, String act) {
+        return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "RBAC_DIRECTORY_UNAVAILABLE: the ACTOR_ROLE directory "
+                + "could not be read, so who '" + who + "' is and which roles they hold is not known; " + act
+                + " is refused until it can be read");
+    }
+
+    /**
+     * The identity-document reader rule (Theme P, {@link IndividualDocumentGuard}): the person holds individual-maintain
+     * or individual-idv-verify, read STRICTLY (review d-r2-2). {@link #mayReadDateOfBirth} only decides whether a read
+     * SHOWS the date of birth and reads an outage as "no"; here an outage is never a role verdict: under the fail-closed
+     * posture the directory's own refusal is thrown ({@code forbiddenPosture}), with no roles readable (the fail-open
+     * posture) it is 503 naming the directory. 403 only when the directory answered and the person holds neither role.
+     */
+    void requireIdentityDocumentReader(String who, String act) {
+        Set<String> held = directory.rolesFor(who);
+        if (held == null) throw directoryUnavailable(who, act);
+        Set<String> allowed = new HashSet<>(directory.allowedRolesFor(ProtectedAction.INDIVIDUAL_MAINTAIN));
+        allowed.addAll(directory.allowedRolesFor(ProtectedAction.INDIVIDUAL_IDV_VERIFY));
+        if (held.stream().noneMatch(allowed::contains)) {
+            throw ApiException.forbiddenAutonomy("'" + who + "' holds neither individual-maintain nor individual-idv-verify: "
+                    + act + " is for the people who maintain or verify the individuals register");
+        }
     }
 
     /** True when the reader holds individual-maintain or individual-idv-verify (they see the date of birth). */
@@ -184,19 +217,29 @@ public class IndividualService {
         }
 
         String fingerprint() {
-            return fingerprintOf(type.code(), country, nationalId, dateOfBirth == null ? null : dateOfBirth.toString(), fullName);
+            return fingerprintOf(type.code(), country, nationalId, dateOfBirth == null ? null : dateOfBirth.toString(), fullName,
+                    nationality, idExpiry == null ? null : idExpiry.toString());
         }
     }
 
-    static String fingerprintOf(String idType, String country, String nationalId, String dob, String name) {
+    /**
+     * The keyed fingerprint a check pins: the identity it was taken on (ID type, country, number, date of birth, name)
+     * AND every other stored field a person fact is derived from (nationality; the ID expiry behind {@code idExpired} /
+     * {@code idValidAtMaturity}). Correcting any of them makes the check STALE, so one maintainer cannot move a fact a
+     * VERIFIED check stands behind without a second person verifying again (review d-governance-1).
+     */
+    static String fingerprintOf(String idType, String country, String nationalId, String dob, String name,
+                                String nationality, String idExpiry) {
         String n = name == null ? "" : name.strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
-        return FINGERPRINT.index(idType + "|" + country + "|" + nationalId + "|" + (dob == null ? "" : dob) + "|" + n);
+        return FINGERPRINT.index(idType + "|" + country + "|" + nationalId + "|" + (dob == null ? "" : dob) + "|" + n
+                + "|" + (nationality == null ? "" : nationality) + "|" + (idExpiry == null ? "" : idExpiry));
     }
 
     /** The fingerprint of the person's identity fields as stored now (null once anonymised). */
     static String currentFingerprint(Individual p) {
         if (p.getIdIndex() == null) return null;
-        return fingerprintOf(p.getIdType(), p.getIssuingCountry(), p.getNationalId(), p.getDateOfBirth(), p.getFullName());
+        return fingerprintOf(p.getIdType(), p.getIssuingCountry(), p.getNationalId(), p.getDateOfBirth(), p.getFullName(),
+                p.getNationality(), p.getIdExpiry());
     }
 
     private Identity identity(PersonRequest r, IndividualIdentityPolicySchema.Policy policy, Individual base) {
@@ -359,7 +402,9 @@ public class IndividualService {
             if (changed.isEmpty()) {
                 throw ApiException.badRequest("the correction changes nothing");
             }
-            boolean identityMoved = !Objects.equals(p.getIdentityFingerprint(), id.fingerprint());
+            // both sides under the CURRENT formula: a stored fingerprint written by an earlier formula would read as moved
+            // on every correction (review d-r2-5)
+            boolean identityMoved = !Objects.equals(currentFingerprint(p), id.fingerprint());
             apply(p, id, index);
             p.setUpdatedBy(who);
             p.setUpdatedAt(Instant.now());
@@ -413,15 +458,19 @@ public class IndividualService {
         m.put("idExpiry", parseStored(p.getIdExpiry()) == null ? null : p.getIdExpiry());
         m.put("dateOfBirthStated", parseStored(p.getDateOfBirth()) != null);
         m.put("anonymised", p.getIdIndex() == null);
-        m.put("idv", idvState(p, checks.findByIndividualIdOrderByIdDesc(p.getId())));
+        m.put("idv", idvState(p, checks.findByIndividualIdOrderByIdDesc(p.getId()), dms::notServedBecause));
         return m;
     }
 
     /**
-     * The person's derived ID&amp;V state: VERIFIED · PENDING · REJECTED · NO_MATCH · EXPIRED · STALE (the identity was
-     * corrected since the check) · NONE. A NOT_PERFORMED attempt never moves it.
+     * The person's derived ID&amp;V state: VERIFIED · PENDING · REJECTED · NO_MATCH · EXPIRED · STALE · NONE. STALE: what
+     * the check stands on moved since it was taken — the identity was corrected, the person was anonymised, or (a
+     * manual check, pending or verified) its document is no longer served (QUARANTINED / REJECTED on integrity
+     * review); {@code stateReason} says which. A NOT_PERFORMED attempt never moves it. {@code documentRefusal} is the
+     * DMS's {@code notServedBecause}.
      */
-    static Map<String, Object> idvState(Individual p, List<IndividualIdvCheck> newestFirst) {
+    static Map<String, Object> idvState(Individual p, List<IndividualIdvCheck> newestFirst,
+                                        Function<Long, String> documentRefusal) {
         Map<String, Object> m = new LinkedHashMap<>();
         IndividualIdvCheck latest = null;
         for (IndividualIdvCheck c : newestFirst) {
@@ -431,9 +480,22 @@ public class IndividualService {
             }
         }
         String state;
+        String reason = null;
+        String current = currentFingerprint(p);
+        String refused;
         if (latest == null) state = "NONE";
-        else if (!Objects.equals(latest.getIdentityFingerprint(), currentFingerprint(p))) state = "STALE";
-        else state = switch (latest.getStatus()) {
+        else if (current == null) {
+            // anonymised: no identity stands any more, so no check of it does (never null == null "unchanged")
+            state = "STALE";
+            reason = "the person has been anonymised; the identity check " + latest.getId() + " was taken on no longer stands";
+        } else if (!Objects.equals(latest.getIdentityFingerprint(), current)) {
+            state = "STALE";
+            reason = "the identity was corrected after check " + latest.getId() + " was taken";
+        } else if ((refused = refusedDocument(latest, documentRefusal)) != null) {
+            state = "STALE";
+            reason = "the document check " + latest.getId() + " was taken on is no longer served ("
+                    + refused.split(":", 2)[0] + "); record a new check on another document";
+        } else state = switch (latest.getStatus()) {
             case IndividualIdvCheck.PENDING_REVIEW -> "PENDING";
             case IndividualIdvCheck.VERIFIED -> latest.getValidUntil() != null
                     && latest.getValidUntil().isBefore(LocalDate.now(ZoneOffset.UTC)) ? "EXPIRED" : "VERIFIED";
@@ -442,11 +504,24 @@ public class IndividualService {
             default -> "NONE";
         };
         m.put("state", state);
+        if (reason != null) m.put("stateReason", reason);
         m.put("checkId", latest == null ? null : latest.getId());
         m.put("method", latest == null ? null : latest.getMethod());
         m.put("validUntil", latest == null || latest.getValidUntil() == null ? null : latest.getValidUntil().toString());
         m.put("basis", "DETERMINISTIC");
         return m;
+    }
+
+    /**
+     * Why the document a PENDING / VERIFIED manual check was taken on is no longer served (QUARANTINED / REJECTED), or
+     * null: a verification never stands on a document the platform has since refused (review d-governance-2).
+     */
+    static String refusedDocument(IndividualIdvCheck c, Function<Long, String> documentRefusal) {
+        if (documentRefusal == null || !IndividualIdvCheck.MANUAL.equals(c.getMethod()) || c.getDocumentId() == null) return null;
+        if (!IndividualIdvCheck.PENDING_REVIEW.equals(c.getStatus()) && !IndividualIdvCheck.VERIFIED.equals(c.getStatus())) {
+            return null;
+        }
+        return documentRefusal.apply(c.getDocumentId());
     }
 
     /** A role, with the UBO share read LIVE from the counterparty's current graph (Not stated when the node is gone). */
@@ -473,7 +548,9 @@ public class IndividualService {
         m.put("createdAt", r.getCreatedAt() == null ? null : r.getCreatedAt().toString());
         m.put("endedBy", r.getEndedBy());
         m.put("endedAt", r.getEndedAt() == null ? null : r.getEndedAt().toString());
-        m.put("endReason", r.getEndReason());
+        // a reason exists only for a role that ended: an erasure anonymises the column on every row of the person, and an
+        // active role's '[ANONYMISED]' would read as a reason recorded and erased (review d-r2-4)
+        m.put("endReason", r.getEndedAt() == null ? null : r.getEndReason());
         return m;
     }
 
@@ -632,8 +709,10 @@ public class IndividualService {
             IndividualRole out = roles.save(r);
             audit.human(who, "INDIVIDUAL_ROLE_ENDED", "Individual", r.getIndividualRef(),
                     r.getIndividualRef() + "'s " + r.getRole() + " role on " + r.getCounterpartyRef() + " ended",
+                    // the reason is kept on the role (encrypted at rest, read by a person, anonymised by G3); the
+                    // trail — readable more widely and never erased — records only that one was given (d-privacy-6)
                     detail("roleId", r.getId(), "counterpartyRef", r.getCounterpartyRef(), "role", r.getRole(),
-                            "reason", reason));
+                            "reasonGiven", true));
             return out;
         });
         return tx.execute(s -> roleView(saved, null));
@@ -681,7 +760,7 @@ public class IndividualService {
                 Individual p = cache.computeIfAbsent(r.getIndividualId(), id -> people.findById(id).orElse(null));
                 if (p == null || p.getIdIndex() == null) continue;
                 Map<String, Object> state = idv.computeIfAbsent(p.getId(),
-                        id -> idvState(p, checks.findByIndividualIdOrderByIdDesc(id)));
+                        id -> idvState(p, checks.findByIndividualIdOrderByIdDesc(id), dms::notServedBecause));
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("individualRef", p.getReference());
                 row.put("role", r.getRole());

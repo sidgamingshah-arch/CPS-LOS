@@ -136,7 +136,102 @@ Nothing in the brief's build list was cut. Left for week 4 / the integrator:
   `FIELD_POLICY` for the person form; ID-expiry reminder sweeps; lane a's intake creating persons; person erasure
   through the hub.
 
-## 8. Open questions for the owner (answer-changing only)
+## 8. Review rounds (integrator)
+
+After this hand-off the integrator reviewed the lane and had the confirmed findings fixed in three rounds: on
+`w3fx-d1` (backend, `e2e_individuals_privacy`, docs) and `w3fx-d2` (the People panel, the Data protection screen,
+`e2e_individuals`, the browser suites), with `w3fx-d2` merged into `w3fx-d1` at `aa0ada0`. No fixer started the
+stack, so no live suite has run on any round's code yet; the list to run is at the end of this section.
+
+### Round 1
+
+Fixer d1: `0fb463e`, `74380ee`, `3be0ed0`, `7cd2750`, `f45aa2d`, `982e743`, `77fce4f` (the new suite
+`e2e_individuals_privacy`, registered directly after `e2e_individuals`). Fixer d2: `0a427d1`, `26edea0`, `289f33b`,
+`980b813`, `b36681d`, `9f019af`. Each fixer reported every finding FIXED. The round-1 report holds no verifier verdicts;
+the six defects the round-1 verifiers raised are round 2.
+
+| Finding | Status | What was done |
+|---|---|---|
+| d-privacy-1 | FIXED | A hub ERASURE may name `INDIVIDUAL_REF`, `COUNTERPARTY_REF` or both (`ERASURE_SUBJECT_KINDS`); the assessment, plan, execution and completion run over every subject named. A person under the KYC obligation is REFUSED_OBLIGATION (basis and end date) and FULFILLED is 409 `ERASURE_REFUSED_IN_PART`. This supersedes §6's note that the hub's ERASURE is keyed by COUNTERPARTY_REF and §7's week-4 item "person erasure through the hub". |
+| d-privacy-2 | FIXED | `PersonalDataCatalog.Category` gains `relatedRefsSql`; the three individual categories name the counterparties the person is linked to, so a SUBJECT hold on one of them holds the person (preview, erasure verdict, the executor's re-check of every row). A hold on an unlinked counterparty does not. |
+| d-privacy-3 | FIXED | New helix-common `DocumentReadGuard`; counterparty `IndividualDocumentGuard` lets only a named person holding `individual-maintain` or `individual-idv-verify` read an `Individual` document (download, watermarked copy, meta, verify, protected export). A listing naming the subject type is refused; other listings leave those documents out. |
+| d-privacy-4 | FIXED, departing from the brief | The `COUNTERPARTY_REF` matchers were removed from `INDIVIDUALS` and `INDIVIDUAL_IDV_CHECKS`: an ACCESS export by counterparty carries none of its linked people, and a person is exported only under their own `INDIVIDUAL_REF` (§9, question 8). |
+| d-privacy-6 | FIXED | `individual_roles` is declared as `INDIVIDUAL_ROLES` (end reason anonymised; retention rule 3650 days on the KYC basis, obligation 1825; purposes; the BH-CBB data-protection pack). The verify / reject reason and the role-end reason leave the trail (`reasonGiven: true`) and stay on their encrypted rows. The correction reason stays on the trail (§9, question 6). |
+| d-governance-1 | FIXED | The identity fingerprint takes in nationality and ID expiry, so correcting either behind a VERIFIED check makes it STALE and the facts door states no `idvVerified`. |
+| d-governance-2 | FIXED | Verifying a MANUAL check whose document is no longer served is 409 `INDIVIDUAL_IDV_DOCUMENT_NOT_SERVED` (reject stays open); a PENDING or VERIFIED manual check whose document is later rejected or quarantined reads STALE. |
+| d-correctness-1 | FIXED | The ID&V card is keyed by the person and clears a recorded file, so nothing carries from one person's card to another's and a file is not recorded twice. |
+| d-correctness-2 | FIXED | A check of an anonymised person is 409 `INDIVIDUAL_ANONYMISED` and reads STALE; `identityUnchanged` is false when the fingerprint is null. |
+| d-correctness-3 | FIXED, not asserted live | `ConfigMasterClient.codeValuesStrict`: a missing code list is a 404 naming `CODE_VALUE/<domain>`; any other failure is still 502. |
+| d-correctness-4 | FIXED | `EligibilityEvaluator` lists a SOFT person rule failed by several people once in `softExceptions`. |
+| d-conformance-1 | FIXED | `e2e_individuals` §6 first submits the eKYC provider connected but unapproved, so only the approval check stands between the call and the stub (409 with the gate's own sentence, zero stub hits). |
+| d-conformance-2 | FIXED | The at-rest check requires the match index to be lower-case hex and to differ from a plain SHA-256 of the ID and of `CPR\|BH\|<id>`. |
+| d-conformance-3 | FIXED | "Run online check" needs `individual-maintain` AND `external-data-fetch`, and names the missing one before the click; `individuals_ui` §5 takes the expectation from the server's RBAC catalogue. |
+| d-conformance-4 | FIXED | A failed integrity read shows "Integrity report unavailable" with its reason, never NOT_CHECKED. |
+| d-conformance-5 | FIXED | `individuals_ui` finds the ID&V card itself and asserts its deterministic and human badges, no AI badge, and that its State chip equals the history read. |
+
+### Round 2
+
+The six defects the round-1 verifiers raised. Fixer d1: `4a61017`, `2ba5b42`, `79945e7`, `daebf18`. Fixer d2:
+`754c4a0`, `3f930a9`, `b270818`. Every item FIXED by its fixer and RESOLVED by its verifier.
+
+| Finding | Status | What was done |
+|---|---|---|
+| d-r2-1 | FIXED, RESOLVED | The integrity reads of an `Individual` document follow its read guard, through one helix-common `DocumentReadGuards` that `DocumentController` and `DocumentIntegrityController` both use: `/{id}/integrity` and a finding's disposition (before it acts) are refused to anyone the guard does not admit; `?subjectType=Individual` and its gap report are 403; `?ids=`, `?subjectRef=` and the gap report by subjectRef leave those documents out, the gap report stating `withheldDocuments`. The guard is decided before the report's transaction opens. |
+| d-r2-2 | FIXED, RESOLVED | A directory outage is never read as "holds neither role": `IndividualService.requireIdentityDocumentReader` lets the fail-closed posture's refusal through and answers 503 `RBAC_DIRECTORY_UNAVAILABLE` under fail-open; `DocumentReadGuard.mayRead` rethrows a posture refusal or a 5xx, so a listing holding guarded documents is refused rather than silently filtered. `e2e_individuals_privacy` §8b. |
+| d-r2-3 | FIXED, RESOLVED | The Data protection request dialog has an "Individual reference" field sent as `INDIVIDUAL_REF`, and an erasure names the counterparty reference or the individual reference (or both), the hub's rule. This closes round 1's note that a person-only erasure could be started only through the API. `stackfree_individuals.mjs` §D, `individuals_ui` §6. |
+| d-r2-4 | FIXED, RESOLVED | A role read states `endReason` only for a role that ended, so an active role of an anonymised person never reads `[ANONYMISED]` (the DPO export still shows the stored column). |
+| d-r2-5 | FIXED, RESOLVED | `INDIVIDUAL_CORRECTED`'s `identityFingerprintMoved` compares the stored and the corrected fields under the same (current) formula. |
+| d-r2-6 | FIXED, RESOLVED | The ID&V file picker is mounted afresh after a recorded check, so choosing the same file again is a change the browser reports. `stackfree_individuals.mjs` §P. |
+
+The verifiers' follow-ups became round 3 (the gap-report check that could not fail, a stale comment, the stack-free
+suite's wiring). The d-r2-2 verifier also noted that §8b's `/meta` assertion passes on the pre-fix code too (a
+regression guard, not proof of the fix), and the d-r2-3 verifier suggested, beyond the finding, showing a request's
+identifiers in its detail view; that was not done.
+
+### Round 3
+
+| Item | Status | What was done |
+|---|---|---|
+| d-r3-1 | FIXED | `e2e_individuals_privacy` §8a stores a life policy for the person (an INSURANCE_POLICY by filename and text, its expiry date on the line with the clear CPR). A verifier's and a maintainer's gap report must list it (a FAIL when it lists nothing); credit.officer's must list none, state `withheldDocuments` equal to that count, and carry neither the CPR nor the filename. Before, neither of the person's ID cards was a governed validity kind, so every reader's report listed nothing and the check could not fail. `22c1090`. |
+| d-r3-2 | FIXED | The `DocumentController.list()` comment says what the code does: a listing naming a guarded subject type is refused, and a listing holding a guarded document is refused whole when the reader's roles cannot be read. Comment only. `d101041`. |
+| d-r3-3 | FIXED | `npm run e2e:stackfree:individuals` in `frontend/`; `docs/INDIVIDUALS.md` lists the suite. CI runs no stack-free suite (static checks, self-tests and the build only), so CI is unchanged. `b292144`. |
+| d-r3-4 | FIXED | The `e2e_individuals_privacy` entry in `run_regression.py` (still directly after `e2e_individuals`) states the round-2 and round-3 checks and the outage dependency. `748e53c`. |
+| d-r3-5 | FIXED | This section and §9 questions 6 to 8. The lane's hand-off commit `0a01c67` was merged into `w3fx-d1` (`82edf9e`) so this edits the lane's own file. |
+
+Checked in round 3 without the stack: `py_compile` of both scripts; helix-common built; `ValidityCheck` run on the new
+document's text (INSURANCE_POLICY, the quoted line carries the CPR; the two ID cards read no kind);
+`npm run e2e:stackfree:individuals` 17 passed, 0 failed.
+
+### What a reader must know
+
+- **Fail-open posture.** Under the opt-in fail-open RBAC posture every register gate (each calls `requirePerson`
+  first) answers 503 `RBAC_DIRECTORY_UNAVAILABLE` where it answered a 403 "unresolved principal". Fail-closed, the
+  default, is unchanged.
+- **Integrity dispositions.** Dispositioning an integrity finding on an `Individual` document needs a person holding
+  `individual-maintain` or `individual-idv-verify`. COMPLIANCE holds both; the suites' disposer is `compliance.officer`.
+- **The gap report** gains `withheldDocuments` and `withheldNote` only when something was withheld (documents of a
+  governed validity kind only), so an unguarded answer is byte-identical.
+- **`e2e_individuals_privacy` changes shared-stack state.** It switches counterparty-service's test-only ACTOR_ROLE
+  outage on and off (off again in a `finally` and in cleanup), so it needs `run-all.sh`'s
+  `HELIX_RBAC_SIMULATE_OUTAGE_ENABLED=true` (the default; without it the switch is absent and that check fails) and the
+  fail-closed posture (under fail-open the outage case prints a NOTE and is skipped). It also shortens the three
+  individual retention rules to 0 days, places legal holds, activates the eligibility policy `LANE_D_PRIV_<suffix>`
+  (IN-RBI) and registers the API client `e2e-indpriv-<suffix>`, and restores, releases, deactivates and revokes each on
+  exit. It must run alone, as `run_regression.py` runs suites. The documents it stores stay (the DMS has no delete).
+- **A restart is needed** once round 1 is deployed: the new `INDIVIDUAL_ROLES` retention rule is a new key, which
+  MasterSeeder delivers only at boot, and `e2e_individuals_privacy` needs it. The purposes seed is absent-only, so a
+  running installation adds the categories to its purposes by maker-checker (INDIVIDUALS.md §6).
+- **Not asserted live:** d-correctness-3 (it needs the `PERSON_TYPE` list retired on the shared stack, which every
+  screen reads); d-r2-5 (the difference shows only for a person registered under the earlier fingerprint formula, who
+  cannot be created on a fresh stack); the fail-open 503 path (the suite runs under fail-closed; a case could sit beside
+  `e2e_governance_posture`'s governed fail-open flip).
+- **Live suites to run** on the merged build (after a clean build and a restart): `e2e_individuals_privacy`,
+  `e2e_individuals`, `e2e_data_protection`, `e2e_document_integrity`, `e2e_eligibility`, `e2e_client_credentials`,
+  `e2e_bahrain_pack`, `e2e_security_extras`, `e2e_connector_hub`, `e2e_data_sources_config`, `e2e_governance_posture`,
+  `e2e_lifecycle_rekyc`, `e2e_smoke`; `frontend/e2e/individuals_ui.mjs`, `ui_contract_sweep.mjs`, `ui_chains.mjs`,
+  `browser_smoke.mjs`.
+
+## 9. Open questions for the owner (answer-changing only)
 
 1. May a registry MATCH verify a person on its own (a maker-checker policy change), or must a person always decide?
 2. Is "at least one person in the role" (`minPersons` default 1) the right default, or should an absent role pass?
@@ -146,7 +241,29 @@ Nothing in the brief's build list was cut. Left for week 4 / the integrator:
    placeable on a person rather than only a counterparty?
 5. AADHAAR: may it be stored at all, and if so under what masking?
 
-## 9. Proposed CLAUDE.md text
+Added by the integrator's review rounds (§8):
+
+6. **The correction reason stays in clear on the audit trail** (d-privacy-6). The verify / reject reason and the
+   role-end reason now live only on their encrypted rows, and the trail records that a reason was given. A correction's
+   reason has no other home, so `INDIVIDUAL_CORRECTED` still carries it. Should it move to an encrypted correction log
+   declared in the data-protection catalog?
+7. **The hub's eKYC evidence is not under the identity-document read guard.** The hub stores every provider answer as
+   DMS evidence under subject type `ExternalData` and the counterparty's reference, whatever the domain. A read guard
+   decides by subject type, and guarding `ExternalData` with the register's roles would refuse the hub's own readers
+   every company-registry and bureau answer. The shipped stub's BH_EKYC answer is only the match result, the card status
+   and the expiry. A real eKYC provider that echoes the name, date of birth or national ID needs a per-domain read rule
+   on the hub (who reads which domain's evidence) before it is enabled. Who decides that rule, and should it be in place
+   before any such provider is approved?
+8. **Please confirm the departure from the brief on matching** (d-privacy-4). The brief said a person's rows are
+   "matched by INDIVIDUAL_REF or COUNTERPARTY_REF". Round 1 removed the `COUNTERPARTY_REF` matchers from `INDIVIDUALS`
+   and `INDIVIDUAL_IDV_CHECKS` (`INDIVIDUAL_ROLES` matches `INDIVIDUAL_REF` only), so an ACCESS export by counterparty
+   carries none of its linked people and a person's data is exported only under their own `INDIVIDUAL_REF`. The reason:
+   a counterparty reference would hand one requester the identity of every co-guarantor, UBO and key person ever linked
+   to that counterparty. The matchers do not decide an erasure: the hub assesses, plans and executes over each
+   subject reference the request names, so a person's rows are erased only when it names their `INDIVIDUAL_REF`.
+   Recorded in `docs/INDIVIDUALS.md` §5.
+
+## 10. Proposed CLAUDE.md text
 
 > - **An individual is one encrypted record per identity, read only by people, and its facts leave only derived**
 >   (Theme P, counterparty `individual/`, V109.240). Name, ID, nationality, date of birth and expiry are encrypted
@@ -169,4 +286,4 @@ Nothing in the brief's build list was cut. Left for week 4 / the integrator:
 - ASSUMPTIONS: the shared stack's seeded actors (`compliance.officer`, `credit.ops`, `rm.user`, `analyst.user`,
   `credit.officer`) hold the roles `MasterSeeder` gives them; the eKYC provider is the contract stub only.
 - UNVERIFIED ITEMS: the PostgreSQL twin migration has been checked for parity but not applied to a live PostgreSQL cluster; no real eKYC provider was reachable (the contract stub stands in).
-- OPEN QUESTIONS: §8.
+- OPEN QUESTIONS: §9.

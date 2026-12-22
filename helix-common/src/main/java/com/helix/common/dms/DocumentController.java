@@ -36,17 +36,24 @@ import java.util.List;
  *
  * Every operation carries {@code X-Actor} into the append-only audit trail
  * ({@code DOCUMENT_STORED} / {@code DOCUMENT_RETRIEVED}).
+ *
+ * <p>A subject type a service guards ({@link DocumentReadGuard}; Theme P: {@code Individual} identity documents in
+ * counterparty-service) is served — bytes, watermarked or protected copy, metadata, verification — only to a reader
+ * the guard admits; a listing naming that subject type is refused to anyone else, and any other listing leaves those
+ * documents out ({@link DocumentReadGuards}, which the integrity reads beside these apply too).</p>
  */
 @RestController
 @RequestMapping("/api/documents")
 public class DocumentController {
 
     private final DocumentStoreService documents;
+    private final DocumentReadGuards guards;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ProtectedExportService protectedExports;
 
-    public DocumentController(DocumentStoreService documents) {
+    public DocumentController(DocumentStoreService documents, DocumentReadGuards guards) {
         this.documents = documents;
+        this.guards = guards;
     }
 
     /** Base64-JSON upload request. {@code contentBase64} is the raw file bytes, base64-encoded. */
@@ -89,8 +96,9 @@ public class DocumentController {
 
     @GetMapping("/{id}")
     public ResponseEntity<Resource> download(@PathVariable Long id,
-                                             @RequestHeader(value = "X-Actor", defaultValue = "system") String actor) {
-        DocumentStoreService.Download dl = documents.retrieve(id, actor);
+                                             @RequestHeader(value = "X-Actor", required = false) String actor) {
+        guard(id, actor, "downloading a stored document");
+        DocumentStoreService.Download dl = documents.retrieve(id, actor == null || actor.isEmpty() ? "system" : actor);
         StoredDocument doc = dl.document();
         MediaType type;
         try {
@@ -118,6 +126,7 @@ public class DocumentController {
         if (actor == null || actor.isBlank()) {
             throw ApiException.badRequest("X-Actor is required: a watermarked copy names the person it was issued to");
         }
+        guard(id, actor, "taking a watermarked copy of a stored document");
         DocumentStoreService.Download dl = documents.watermarkedCopy(id, actor.strip());
         StoredDocument doc = dl.document();
         String name = doc.getFilename().toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")
@@ -135,7 +144,8 @@ public class DocumentController {
     }
 
     @GetMapping("/{id}/meta")
-    public StoredDocument meta(@PathVariable Long id) {
+    public StoredDocument meta(@PathVariable Long id, @RequestHeader(value = "X-Actor", required = false) String actor) {
+        guard(id, actor, "reading a stored document's metadata");
         return documents.metadata(id);
     }
 
@@ -145,14 +155,23 @@ public class DocumentController {
      * is what lets an examiner prove an immutable artifact still holds the bytes that were written.
      */
     @GetMapping("/{id}/verify")
-    public DocumentStoreService.Verification verify(@PathVariable Long id) {
+    public DocumentStoreService.Verification verify(@PathVariable Long id,
+                                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
+        guard(id, actor, "verifying a stored document");
         return documents.verify(id);
     }
 
     @GetMapping
     public List<StoredDocument> list(@RequestParam(required = false) String subjectRef,
-                                     @RequestParam(required = false) String subjectType) {
-        return documents.list(subjectType, subjectRef);
+                                     @RequestParam(required = false) String subjectType,
+                                     @RequestHeader(value = "X-Actor", required = false) String actor) {
+        guards.requireSubjectType(subjectType, actor, "listing stored documents");
+        // A listing that names a guarded subject type is refused unless every guard of it admits the reader
+        // (requireSubjectType: the guard's own 400 / 403, or the RBAC posture's refusal / a 5xx). Any other listing
+        // leaves out the guarded documents this reader may not read, except that when the reader's roles cannot be
+        // read for a guarded document it holds (an RBAC posture refusal or a 5xx), the whole listing is refused with
+        // that reason (DocumentReadGuard.mayRead rethrows it). A listing holding no guarded document reads no directory.
+        return guards.readable(documents.list(subjectType, subjectRef), StoredDocument::getSubjectType, actor);
     }
 
     /**
@@ -163,6 +182,7 @@ public class DocumentController {
     @PostMapping("/{id}/protected-export")
     public ResponseEntity<ProtectedExportService.Prepared> protectedExport(@PathVariable Long id,
             @RequestHeader(value = "X-Actor", required = false) String actor) {
+        guard(id, actor, "taking a password-protected export of a stored document");
         ProtectedExportService.Prepared p = protectedExports().prepare(id, actor);
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .header("Pragma", "no-cache").body(p);
@@ -182,6 +202,14 @@ public class DocumentController {
                 .header("X-Protection", "PASSWORD_AES_256")
                 .contentLength(f.content().length)
                 .body(new ByteArrayResource(f.content()));
+    }
+
+    /**
+     * Every guard of the document's subject type admits the reader, or the refusal is thrown. A document that does not
+     * exist passes here: the read that follows answers for it exactly as it did before (404, or its own earlier gate).
+     */
+    private void guard(Long id, String actor, String act) {
+        guards.requireDocument(id, actor, act);
     }
 
     private ProtectedExportService protectedExports() {
