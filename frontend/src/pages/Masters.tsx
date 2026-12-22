@@ -49,6 +49,7 @@ const TYPES: MasterType[] = [
   { key: "NEGATIVE_LIST", label: "Negative list", family: "Initiation, KYC & Screening" },
   { key: "RISK_FLAG", label: "Risk flags (screening)", family: "Initiation, KYC & Screening" },
   { key: "VALIDATION_PARAMETER", label: "Identifier validation rules", family: "Initiation, KYC & Screening" },
+  { key: "INDIVIDUAL_IDENTITY_POLICY", label: "Individuals: identity documents and ID&V", family: "Initiation, KYC & Screening" },
   { key: "RELEND_POLICY", label: "Relending to a closed counterparty", family: "Initiation, KYC & Screening" },
   { key: "SEGMENT_RECLASS_POLICY", label: "Segment reclassification policy", family: "Initiation, KYC & Screening" },
   { key: "BORROWER_PROFILE_POLICY", label: "Borrower profile policy", family: "Initiation, KYC & Screening" },

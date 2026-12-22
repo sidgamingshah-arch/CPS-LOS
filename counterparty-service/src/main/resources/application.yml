@@ -67,6 +67,11 @@ management:
 helix:
   config-service:
     base-url: ${CONFIG_SERVICE_URL:http://localhost:8081}
+  # Theme P: the SERVICE principals that may read people's DERIVED eligibility facts (GET /api/individuals/
+  # eligibility-facts). Checked by name AND principal kind SERVICE, never through ACTION_ROLE.
+  counterparty:
+    individuals:
+      facts-callers: ${HELIX_COUNTERPARTY_INDIVIDUALS_FACTS_CALLERS:system.origination-service}
   # READ-ONLY: the deal book behind a segment reclassification's impact assessment (R10-F).
   # A segment change re-resolves the scoring model and the financial template, so the platform has
   # to know which deals it would invalidate before allowing it. counterparty-service never WRITES

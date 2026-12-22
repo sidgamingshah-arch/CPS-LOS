@@ -12,6 +12,7 @@
 import { counterparty, decision, origination, type EligibilityRead } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
+import { isUnmasked, maskValue, piiRuleFor, usePiiPolicy } from "../pii";
 import {
   Card, DataTable, DeterministicBadge, GateButton, KeyValue, Notice, StatusChip, useAction, useAsync, type Col,
 } from "../ui";
@@ -47,6 +48,7 @@ export function EligibilityCard({ reference, deal }: { reference: string; deal: 
   const cp = useAsync<any>(() => (deal?.counterpartyId != null ? counterparty.get(Number(deal.counterpartyId)) : Promise.resolve(null)),
     [deal?.counterpartyId]);
   const act = useAction();
+  const pii = usePiiPolicy(actor);
   const v = q.data?.verdict ?? null;
   const latest = (q.data?.history ?? []).find((h: any) => h.outcome !== "SOFT_EXCEPTIONS_OVERRIDDEN") ?? null;
   const owner: string | null = cp.data?.rmId ?? null;
@@ -78,7 +80,20 @@ export function EligibilityCard({ reference, deal }: { reference: string; deal: 
           ["Override", v.overrideId != null ? `Overridden (assessment #${v.overrideId})` : <span className="muted">None</span>],
         ]} />
       )}
-      {v && v.rules.length > 0 && <DataTable id="eligibility-rules" minimal rows={v.rules as RuleRow[]} columns={ruleCols} rowKey={(r) => r.id} />}
+      {v && v.rules.length > 0 && <DataTable id="eligibility-rules" minimal rows={v.rules as RuleRow[]}
+        columns={(v.rules as any[]).some((r) => r.subject)
+          // a per-person rule (Theme P) names its person by reference and role only — never a name, ID or date of birth
+          ? [ruleCols[0], { key: "subject", header: "Person", render: (r: any) => !r.subject ? <span className="muted">The deal</span>
+            : r.subject.individualRef
+              ? <span className="stack"><span className="ref">{r.subject.individualRef}</span><span className="muted small">{String(r.subject.role ?? "").replace(/_/g, " ")}</span></span>
+              : <span className="stack"><span className="muted">{String(r.subject.role ?? "").replace(/_/g, " ")}</span><span className="small">{r.detail}</span></span> } as Col<RuleRow>,
+            ...ruleCols.slice(1).map((c) => c.key !== "actual" ? c : { ...c, render: (r: any) => {
+              // a person's fact under the PII masking policy (e.g. nationality) is masked as the People list masks it
+              const rule = r.subject && r.actual != null ? piiRuleFor(pii.policy, r.fact) : null;
+              return rule && !isUnmasked(pii.policy, roles) ? maskValue(r.actual, rule) : c.render ? c.render(r) : String(r.actual ?? "");
+            } } as Col<RuleRow>)]
+          : ruleCols}
+        rowKey={(r: any) => r.subject?.individualRef ? `${r.id}|${r.subject.individualRef}` : r.id} />}
       <div className="row">
         <GateButton allowed={!evaluateBlock} reason={evaluateBlock} busy={act.busy} kind="ghost"
           consequence="a new append-only assessment under the active policy; nothing on the deal changes"

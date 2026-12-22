@@ -237,7 +237,61 @@ public class EligibilityService {
         if (types.isEmpty() && in.facilityType() != null) types.add(in.facilityType());
         DealSelector.Facts deal = DealSelector.Facts.of(in.jurisdiction(), in.segment(), types, in.scheme(),
                 in.sector(), in.requestedAmount(), in.currency());
-        return EligibilityEvaluator.evaluate(recs, deal, facts(in));
+        // Theme P: the people's DERIVED facts are read only when a jurisdiction-matching active record has a person
+        // rule; otherwise the deal-only evaluation runs exactly as before (same inputs, fingerprint and verdict).
+        boolean personRules = recs.stream().anyMatch(r -> r.payload() != null
+                && !Boolean.FALSE.equals(r.payload().get("active")) && EligibilityPolicySchema.hasPersonRules(r.payload()));
+        if (!personRules) return EligibilityEvaluator.evaluate(recs, deal, facts(in));
+        return EligibilityEvaluator.evaluate(recs, deal, facts(in), persons(in));
+    }
+
+    /** The principal origination reads the person facts as: counterparty-service's facts door admits it by name + kind. */
+    static final String FACTS_CALLER = "system.origination-service";
+
+    /**
+     * Theme P: the deal's linked people as counterparty-service DERIVES them (no name, number or date of birth), as of
+     * today (UTC) with the application's tenor. Strict: an outage, a refusal or an empty answer is 502 naming
+     * counterparty-service — the verdict is never evaluated without the people it names.
+     */
+    @SuppressWarnings("unchecked")
+    List<EligibilityEvaluator.Person> persons(CreditInputs in) {
+        Map<String, Object> body;
+        try {
+            body = counterpartyService.get().uri(u -> u.path("/api/individuals/eligibility-facts")
+                            .queryParam("counterpartyId", in.counterpartyId())
+                            .queryParam("applicationRef", in.applicationReference())
+                            .queryParam("asOf", java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString())
+                            .queryParam("tenorMonths", in.tenorMonths()).build())
+                    .header("X-Actor", FACTS_CALLER)
+                    .retrieve().body(Map.class);
+        } catch (RuntimeException e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, UpstreamErrors.reason("counterparty-service", e)
+                    + " — the people linked to the counterparty cannot be read, so the eligibility policy's person rules"
+                    + " cannot be evaluated");
+        }
+        if (body == null || !(body.get("persons") instanceof List<?> rows)) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "counterparty-service answered the people of counterparty #"
+                    + in.counterpartyId() + " with no list — the eligibility policy's person rules cannot be evaluated");
+        }
+        Map<String, List<String>> roles = new LinkedHashMap<>();
+        Map<String, Map<String, Object>> facts = new LinkedHashMap<>();
+        for (Object o : rows) {
+            if (!(o instanceof Map<?, ?> row) || row.get("individualRef") == null) continue;
+            String ref = String.valueOf(row.get("individualRef"));
+            List<String> rs = roles.computeIfAbsent(ref, k -> new ArrayList<>());
+            if (row.get("role") != null && !rs.contains(String.valueOf(row.get("role")))) rs.add(String.valueOf(row.get("role")));
+            Map<String, Object> f = facts.computeIfAbsent(ref, k -> new LinkedHashMap<>());
+            if (row.get("facts") instanceof Map<?, ?> fm) {
+                for (Map.Entry<?, ?> e : fm.entrySet()) {
+                    if (e.getValue() != null) f.putIfAbsent(String.valueOf(e.getKey()), e.getValue());
+                }
+            }
+        }
+        List<EligibilityEvaluator.Person> out = new ArrayList<>();
+        for (Map.Entry<String, List<String>> e : roles.entrySet()) {
+            out.add(new EligibilityEvaluator.Person(e.getKey(), List.copyOf(e.getValue()), facts.get(e.getKey())));
+        }
+        return out;
     }
 
     static Map<String, Object> facts(CreditInputs in) {

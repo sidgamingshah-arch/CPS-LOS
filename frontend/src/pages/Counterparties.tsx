@@ -13,6 +13,7 @@ import { useCodes } from "../code-values";
 import { sameActor, sodReason } from "../authz";
 import CounterpartyExternalRatings from "./CounterpartyExternalRatings";
 import ExternalDataPanel from "./ExternalDataPanel";
+import IndividualsPanel from "./IndividualsPanel";
 import CounterpartyLifecycle from "./CounterpartyLifecycle";
 import { isRmRole, sizeLabel, useOnboardingJurisdictions, useRmDirectory } from "./onboarding-shared";
 import { GapReportCard, IntegrityCell, useIntegrity } from "./doc-integrity";
@@ -1179,7 +1180,7 @@ function DocumentsSection({ reference }: { reference: string }) {
 /** Focus `tab:<x>` values (contract §2.6) → the tab key. */
 const TAB_FOCUS: Record<string, string> = {
   kyc: "kyc", cdd: "kyc", profile: "profile", borrower: "profile", suggestions: "suggestions",
-  screening: "screening", ubo: "ubo", "external-ratings": "external-ratings", lifecycle: "lifecycle",
+  screening: "screening", ubo: "ubo", people: "people", "external-ratings": "external-ratings", lifecycle: "lifecycle",
   fetch: "fetch", documents: "documents", "external-data": "external-data",
 };
 
@@ -1756,6 +1757,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                   { key: "suggestions", label: "Suggestions" },
                   { key: "screening", label: `Screening${hitCount ? ` · ${hitCount}` : ""}` },
                   { key: "ubo", label: "UBO graph" },
+                  { key: "people", label: "People" },
                   { key: "external-ratings", label: "External ratings" },
                   { key: "lifecycle", label: "Lifecycle" },
                   { key: "fetch", label: "Data fetch" },
@@ -2275,6 +2277,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
 
               {tab === "suggestions" && <ProfileSuggestions reference={c.reference} onAccept={applySuggestion} />}
               {tab === "external-ratings" && <CounterpartyExternalRatings cpRef={c.reference} />}
+              {tab === "people" && <IndividualsPanel cpId={id} />}
               {tab === "lifecycle" && <CounterpartyLifecycle id={id} c={c} onChange={reloadCore} />}
               {tab === "fetch" && <AutoFetch id={id} />}
               {tab === "documents" && <DocumentsSection reference={c.reference} />}

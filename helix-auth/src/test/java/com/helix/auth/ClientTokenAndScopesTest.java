@@ -162,7 +162,11 @@ class ClientTokenAndScopesTest {
                 {"POST", "/decision/api/decisions/lifecycle/outbox/sweep"},
                 {"POST", "/decision/api/decisions/HLX-1/lifecycle/withdrawn"},
                 {"POST", "/origination/api/applications/HLX-1/lifecycle"},
-                {"GET", "/origination/api/applications/HLX-1/lifecycle"}};
+                {"GET", "/origination/api/applications/HLX-1/lifecycle"},
+                // Theme P: the person register and its SERVICE-only eligibility-facts door
+                {"GET", "/counterparty/api/individuals/IND-ABCD2345"},
+                {"GET", "/counterparty/api/individuals/eligibility-facts"},
+                {"POST", "/counterparty/api/individuals"}};
         for (String[] r : closed) {
             assertNotNull(ApiClientScopes.internalFor(r[0], r[1]), r[0] + " " + r[1]);
             if (!r[1].contains("/_")) {
@@ -176,7 +180,9 @@ class ClientTokenAndScopesTest {
                 "POST /decision/api/collections/**", "POST /decision/api/collections/*/*/open",
                 "POST /limits/api/limits/*/child", "POST|PUT /limits/api/limits/root",
                 // build/* also matches */child and */extend in the grammar; only a literal build ref is grantable
-                "POST /limits/api/limits/build/*")) {
+                "POST /limits/api/limits/build/*",
+                // Theme P: no client reaches the person register
+                "GET /counterparty/api/individuals/**")) {
             assertNotNull(ApiClientScopes.internalOverlap(ApiClientScopes.parse(wide)), wide);
         }
         // the write doors name their method, so the GET scopes over their parents stay grantable

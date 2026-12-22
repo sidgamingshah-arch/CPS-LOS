@@ -62,6 +62,8 @@ public class MasterController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.DecisioningMasterValidator decisioning;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.IndividualIdentityPolicyValidator individualIdentity;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.ReportScheduleValidator reportSchedules;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.LanguageMasterValidator language;
@@ -137,6 +139,8 @@ public class MasterController {
         if (branding != null) branding.validate(masterType, recordKey, payload);
         // Theme K / H: the reason-code lists, ELIGIBILITY_POLICY criteria and AUTO_DECISION_SUSPENSION records.
         if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
+        // Theme P: INDIVIDUAL_IDENTITY_POLICY (ID types, document kinds, validity, online checks against their domains).
+        if (individualIdentity != null) individualIdentity.validate(masterType, recordKey, payload);
         // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
         if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
         // Theme O: LANGUAGE (one active default, ltr / rtl, a script), UI_TRANSLATION and the <EVENT>_APPLICANT_<LANG> templates.

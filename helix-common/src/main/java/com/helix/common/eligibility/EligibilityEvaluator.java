@@ -34,9 +34,19 @@ public final class EligibilityEvaluator {
     public record PolicyRecord(String recordKey, Integer version, Map<String, Object> payload) {
     }
 
-    /** One rule's result. */
+    /**
+     * One rule's result. {@code subject} is set only on a PERSON rule's result: {@code {individualRef, role}} — the
+     * person by reference, never a name, number or date of birth (null for a rule about the deal; a person rule's
+     * shortfall row, which is about the role rather than one person, carries {@code {individualRef: null, role}}).
+     */
     public record RuleResult(String id, String label, String severity, String fact, String status,
-                             Object actual, String detail, String reasonCode) {
+                             Object actual, String detail, String reasonCode, Map<String, Object> subject) {
+
+        public RuleResult(String id, String label, String severity, String fact, String status,
+                          Object actual, String detail, String reasonCode) {
+            this(id, label, severity, fact, status, actual, detail, reasonCode, null);
+        }
+
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", id);
@@ -47,6 +57,7 @@ public final class EligibilityEvaluator {
             m.put("actual", actual);
             m.put("detail", detail);
             if (reasonCode != null) m.put("reasonCode", reasonCode);
+            if (subject != null) m.put("subject", new LinkedHashMap<>(subject));
             return m;
         }
     }
@@ -78,7 +89,31 @@ public final class EligibilityEvaluator {
     private EligibilityEvaluator() {
     }
 
+    /**
+     * Theme P: one person linked to the deal's counterparty, as counterparty-service derives them — the reference, the
+     * active roles (UBO / GUARANTOR / KEY_PERSON) and the DERIVED facts ({@link EligibilityPolicySchema#PERSON_FACTS};
+     * an unstated fact is absent, never 0 or false).
+     */
+    public record Person(String individualRef, List<String> roles, Map<String, Object> facts) {
+    }
+
+    /**
+     * The deal-only evaluation (H.1, unchanged): a PERSON rule is NOT_EVALUATED ("persons not supplied"), never
+     * passed — so a HARD person rule reads INCOMPLETE on this path.
+     */
     public static Assessment evaluate(List<PolicyRecord> records, DealSelector.Facts deal, Map<String, Object> facts) {
+        return evaluate(records, deal, facts, null);
+    }
+
+    /**
+     * As {@link #evaluate(List, DealSelector.Facts, Map)}, with the deal's linked people (Theme P). Each person in a
+     * person rule's role is one result carrying {@code subject}; fewer people than the rule's {@code minPersons}
+     * (absent = 1) adds a NOT_EVALUATED result naming the shortfall. The inputs gain {@code person.<ref>.<fact>} keys
+     * only for the facts the SELECTED policy's person rules read, so a policy with no person rule has the same
+     * results, inputs, fingerprint and outcome whatever people are supplied.
+     */
+    public static Assessment evaluate(List<PolicyRecord> records, DealSelector.Facts deal, Map<String, Object> facts,
+                                      List<Person> persons) {
         Map<String, Object> inputs = new TreeMap<>();
         if (facts != null) facts.forEach((k, v) -> { if (v != null) inputs.put(k, v); });
         List<PolicyRecord> ordered = new ArrayList<>(records == null ? List.of() : records);
@@ -100,20 +135,74 @@ public final class EligibilityEvaluator {
                 continue;
             }
             List<RuleResult> results = new ArrayList<>();
+            Map<String, Object> personInputs = new TreeMap<>();
             for (Object o : (List<?>) p.get("rules")) {
                 Map<?, ?> r = (Map<?, ?>) o;
-                PolicyCondition.Outcome oc = PolicyCondition.evaluate(r, inputs);
                 String rc = r.get("reasonCode") == null || String.valueOf(r.get("reasonCode")).isBlank()
                         ? null : String.valueOf(r.get("reasonCode")).trim().toUpperCase(Locale.ROOT);
-                results.add(new RuleResult(String.valueOf(r.get("id")), String.valueOf(r.get("label")),
-                        String.valueOf(r.get("severity")).trim().toUpperCase(Locale.ROOT),
-                        String.valueOf(r.get("fact")).trim(), oc.status().name(), oc.actual(), oc.detail(), rc));
+                String id = String.valueOf(r.get("id"));
+                String label = String.valueOf(r.get("label"));
+                String sev = String.valueOf(r.get("severity")).trim().toUpperCase(Locale.ROOT);
+                String fact = String.valueOf(r.get("fact")).trim();
+                if (EligibilityPolicySchema.isPersonRule(r)) {
+                    personResults(r, id, label, sev, fact, rc, persons, results, personInputs);
+                    continue;
+                }
+                PolicyCondition.Outcome oc = PolicyCondition.evaluate(r, inputs);
+                results.add(new RuleResult(id, label, sev, fact, oc.status().name(), oc.actual(), oc.detail(), rc));
             }
+            inputs.putAll(personInputs);
             Outcome outcome = outcomeOf(results);
             return new Assessment(rec.recordKey(), rec.version(), outcome, results, inputs,
                     fingerprint(rec, inputs), skipped);
         }
         return new Assessment(null, null, Outcome.NO_POLICY, List.of(), inputs, fingerprint(null, inputs), skipped);
+    }
+
+    /** A person rule's results: one per person in its role (by reference order), plus any shortfall. */
+    private static void personResults(Map<?, ?> r, String id, String label, String sev, String fact, String rc,
+                                      List<Person> persons, List<RuleResult> results, Map<String, Object> personInputs) {
+        String applies = EligibilityPolicySchema.appliesOf(r);
+        if (persons == null) {
+            results.add(new RuleResult(id, label, sev, fact, PolicyCondition.Status.NOT_EVALUATED.name(), null,
+                    "persons not supplied", rc));
+            return;
+        }
+        Map<String, Person> inRole = new TreeMap<>();
+        for (Person person : persons) {
+            if (person == null || person.individualRef() == null) continue;
+            boolean holds = "ANY_PERSON".equals(applies)
+                    || (person.roles() != null && person.roles().contains(applies));
+            if (holds) inRole.putIfAbsent(person.individualRef(), person);
+        }
+        int min = EligibilityPolicySchema.minPersonsOf(r);
+        String who = "ANY_PERSON".equals(applies) ? "linked person" : applies;
+        // WHO holds the role is an input too: linking or ending a person whose fact is absent changes the results, so it
+        // must change the fingerprint, or an override recorded against another set of people would stay current
+        // (review F2). Only a policy with person rules gains the key.
+        personInputs.put("persons." + applies, String.join(",", inRole.keySet()));
+        Map<String, Object> roleOnly = new LinkedHashMap<>();
+        roleOnly.put("individualRef", null);
+        roleOnly.put("role", applies);
+        for (Person person : inRole.values()) {
+            Map<String, Object> pf = person.facts() == null ? Map.of() : person.facts();
+            PolicyCondition.Outcome oc = PolicyCondition.evaluate(r, pf);
+            Object v = pf.get(fact);
+            if (v != null) personInputs.put("person." + person.individualRef() + "." + fact, v);
+            Map<String, Object> subject = new LinkedHashMap<>();
+            subject.put("individualRef", person.individualRef());
+            subject.put("role", applies);
+            results.add(new RuleResult(id, label, sev, fact, oc.status().name(), oc.actual(), oc.detail(), rc, subject));
+        }
+        if (inRole.size() < min) {
+            String detail = inRole.isEmpty() ? "no " + who + " is linked"
+                    : inRole.size() + " " + who + "(s) linked; the rule needs at least " + min;
+            results.add(new RuleResult(id, label, sev, fact, PolicyCondition.Status.NOT_EVALUATED.name(), null, detail, rc,
+                    roleOnly));
+        } else if (inRole.isEmpty()) {
+            results.add(new RuleResult(id, label, sev, fact, PolicyCondition.Status.PASS.name(), null,
+                    "no " + who + " is linked, and the rule requires none (minPersons 0)", rc, roleOnly));
+        }
     }
 
     static Outcome outcomeOf(List<RuleResult> results) {

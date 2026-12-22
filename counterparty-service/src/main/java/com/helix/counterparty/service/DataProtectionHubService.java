@@ -57,7 +57,7 @@ public class DataProtectionHubService {
 
     public static final Set<String> REQUEST_TYPES = Set.of("ACCESS", "CORRECTION", "ERASURE");
     public static final Set<String> OUTCOMES = Set.of("FULFILLED", "PARTIALLY_FULFILLED", "REFUSED");
-    public static final List<String> IDENTIFIER_KINDS = List.of("COUNTERPARTY_REF", "PAN", "NAME", "EMAIL", "APPLICATION_REF");
+    public static final List<String> IDENTIFIER_KINDS = List.of("COUNTERPARTY_REF", "PAN", "NAME", "EMAIL", "APPLICATION_REF", "INDIVIDUAL_REF");
 
     private final DataProtectionService local;
     private final DataProtectionPeers peers;

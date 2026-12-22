@@ -129,6 +129,26 @@ public class EncryptedStringConverter implements AttributeConverter<String, Stri
         return v != null && "true".equalsIgnoreCase(v.trim());
     }
 
+    /**
+     * A 32-byte key DERIVED from the at-rest field key for ONE named purpose (Theme P: the individuals register's
+     * keyed match index and identity fingerprint): HMAC-SHA256 over {@code "helix.derived-key/1|" + purpose} under
+     * {@link #KEY_ENV}'s key. Each purpose gets its own key, so a value derived for one can never be compared with or
+     * replayed against another, and the field key itself is never used for anything but AES-GCM. Deterministic for a
+     * given field key: rotating {@link #KEY_ENV} changes every derived value (a re-index is part of a key rotation).
+     */
+    public static byte[] derivedKey(String purpose) {
+        if (purpose == null || purpose.isBlank()) {
+            throw new IllegalArgumentException("a derived-key purpose must not be blank");
+        }
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(KEY.getEncoded(), "HmacSHA256"));
+            return mac.doFinal(("helix.derived-key/1|" + purpose).getBytes(StandardCharsets.UTF_8));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException("Key derivation failed", e);
+        }
+    }
+
     @Override
     public String convertToDatabaseColumn(String attribute) {
         return encrypt(attribute);

@@ -1,0 +1,272 @@
+package com.helix.common.individual;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
+
+/**
+ * The {@code INDIVIDUAL_IDENTITY_POLICY} master (Theme P): ONE record, key {@code DEFAULT}, maker-checker like every
+ * master. It says which identity documents the individuals register accepts, how each number is normalised, checked
+ * and masked, which documents a manual ID&amp;V check may rest on, how long a verification stays valid, and which ID
+ * types have an online check through the external-data hub. One schema, run by config-service at submit and approval
+ * (400) and by counterparty-service on every read (an invalid record is not governed: nothing is registered on it).
+ *
+ * <pre>{
+ *   "label": "Individuals: identity documents and ID&amp;V",
+ *   "idTypes": [ { "code": "CPR", "label": "Bahrain CPR", "pattern": "^[0-9]{9}$", "normalisation": "UPPER_ALNUM",
+ *                  "keepLast": 3, "issuingCountry": "BH" } ],
+ *   "documentKinds": [ { "code": "ID_CARD", "label": "Identity card (front and back)" } ],
+ *   "validForDays": 365,
+ *   "onlineChecks": [ { "idType": "CPR", "domain": "BH_EKYC", "identifierKey": "cpr", "matchFact": "matchResult",
+ *                       "matchValues": ["MATCH"], "expiryFact": "cardExpiresOn" } ],
+ *   "onlineMatchNeedsReview": true,
+ *   "illustrative": true
+ * }</pre>
+ *
+ * <p>{@code onlineMatchNeedsReview} must be {@code true}: a registry match is recorded PENDING_REVIEW and a second
+ * person verifies it. Letting a match verify on its own is an owner decision this release does not take.</p>
+ */
+public final class IndividualIdentityPolicySchema {
+
+    public static final String TYPE = "INDIVIDUAL_IDENTITY_POLICY";
+    public static final String RECORD_KEY = "DEFAULT";
+
+    /** How a number is normalised before it is checked, indexed and masked (closed). */
+    public static final Set<String> NORMALISATIONS = Set.of("UPPER_ALNUM", "UPPER_TRIM");
+
+    private static final Pattern CODE = Pattern.compile("[A-Z][A-Z0-9_]{1,40}");
+    private static final Pattern COUNTRY = Pattern.compile("[A-Z]{2}");
+    private static final Pattern KEY = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,60}");
+
+    private IndividualIdentityPolicySchema() {
+    }
+
+    /** One accepted identity document type. {@code issuingCountry} null = any ISO 3166 alpha-2 country. */
+    public record IdType(String code, String label, Pattern pattern, String normalisation, int keepLast,
+                         String issuingCountry) {
+
+        /** The number as it is checked, indexed and masked: any spacing or case gives the same value. */
+        public String normalise(String raw) {
+            if (raw == null) return null;
+            String s = raw.strip().toUpperCase(Locale.ROOT);
+            return "UPPER_ALNUM".equals(normalisation) ? s.replaceAll("[^A-Z0-9]", "") : s.replaceAll("\\s+", "");
+        }
+
+        /** True when the normalised number has this type's shape. */
+        public boolean wellFormed(String normalised) {
+            return normalised != null && !normalised.isEmpty() && pattern.matcher(normalised).matches();
+        }
+
+        /** The normalised number with all but its last {@code keepLast} characters masked (a short one masked whole). */
+        public String mask(String normalised) {
+            if (normalised == null) return null;
+            int n = normalised.length();
+            int keep = n - keepLast >= 4 ? keepLast : 0;
+            return "*".repeat(n - keep) + normalised.substring(n - keep);
+        }
+    }
+
+    /** An online check of one ID type through a governed FACTS domain of the external-data hub. */
+    public record OnlineCheck(String idType, String domain, String identifierKey, String matchFact,
+                              List<String> matchValues, String expiryFact) {
+    }
+
+    /** A document a manual ID&amp;V check may rest on. */
+    public record DocumentKind(String code, String label) {
+    }
+
+    /** A parsed, valid policy. */
+    public record Policy(Integer version, Map<String, IdType> idTypes, Map<String, DocumentKind> documentKinds,
+                         int validForDays, Map<String, OnlineCheck> onlineChecks, boolean onlineMatchNeedsReview) {
+
+        public OnlineCheck onlineCheckFor(String idType) {
+            return idType == null ? null : onlineChecks.get(idType.toUpperCase(Locale.ROOT));
+        }
+    }
+
+    /** Problems of one payload (empty = valid). */
+    public static List<String> problems(String recordKey, Map<String, Object> payload) {
+        List<String> out = new ArrayList<>();
+        if (recordKey != null && !RECORD_KEY.equals(recordKey)) out.add("the record key is " + RECORD_KEY);
+        if (payload == null) {
+            out.add("payload is required");
+            return out;
+        }
+        if (str(payload.get("label")).isEmpty()) out.add("label is required");
+        Set<String> types = new HashSet<>();
+        if (!(payload.get("idTypes") instanceof List<?> ids) || ids.isEmpty()) {
+            out.add("idTypes must be a non-empty list");
+        } else {
+            for (int i = 0; i < ids.size(); i++) {
+                String path = "idTypes[" + i + "]";
+                if (!(ids.get(i) instanceof Map<?, ?> t)) {
+                    out.add(path + " must be an object");
+                    continue;
+                }
+                String code = str(t.get("code"));
+                if (!CODE.matcher(code).matches()) out.add(path + ".code is an upper-case code");
+                else if (!types.add(code)) out.add(path + ".code '" + code + "' is listed twice");
+                if (str(t.get("label")).isEmpty()) out.add(path + ".label is required");
+                String pat = str(t.get("pattern"));
+                if (pat.isEmpty()) out.add(path + ".pattern is required (the shape a number must have)");
+                else {
+                    try {
+                        Pattern.compile(pat);
+                    } catch (PatternSyntaxException e) {
+                        out.add(path + ".pattern does not compile");
+                    }
+                }
+                if (!NORMALISATIONS.contains(str(t.get("normalisation")))) {
+                    out.add(path + ".normalisation must be one of " + String.join(", ", new java.util.TreeSet<>(NORMALISATIONS)));
+                }
+                Object kl = t.get("keepLast");
+                if (!(kl instanceof Number n) || n.doubleValue() != Math.rint(n.doubleValue()) || n.intValue() < 0 || n.intValue() > 6) {
+                    out.add(path + ".keepLast is a whole number from 0 to 6");
+                }
+                Object ic = t.get("issuingCountry");
+                if (ic != null && !str(ic).isEmpty() && !COUNTRY.matcher(str(ic)).matches()) {
+                    out.add(path + ".issuingCountry is an ISO 3166 alpha-2 code (two capital letters) or absent");
+                }
+            }
+        }
+        if (!(payload.get("documentKinds") instanceof List<?> kinds) || kinds.isEmpty()) {
+            out.add("documentKinds must be a non-empty list");
+        } else {
+            Set<String> seen = new HashSet<>();
+            for (int i = 0; i < kinds.size(); i++) {
+                String path = "documentKinds[" + i + "]";
+                if (!(kinds.get(i) instanceof Map<?, ?> k)) {
+                    out.add(path + " must be an object");
+                    continue;
+                }
+                String code = str(k.get("code"));
+                if (!CODE.matcher(code).matches()) out.add(path + ".code is an upper-case code");
+                else if (!seen.add(code)) out.add(path + ".code '" + code + "' is listed twice");
+                if (str(k.get("label")).isEmpty()) out.add(path + ".label is required");
+            }
+        }
+        Object vfd = payload.get("validForDays");
+        if (!(vfd instanceof Number n) || n.doubleValue() != Math.rint(n.doubleValue()) || n.intValue() < 1 || n.intValue() > 3650) {
+            out.add("validForDays is a whole number of days from 1 to 3650");
+        }
+        Object checks = payload.get("onlineChecks");
+        if (checks != null) {
+            if (!(checks instanceof List<?> cl)) out.add("onlineChecks must be a list");
+            else {
+                Set<String> mapped = new HashSet<>();
+                for (int i = 0; i < cl.size(); i++) {
+                    String path = "onlineChecks[" + i + "]";
+                    if (!(cl.get(i) instanceof Map<?, ?> c)) {
+                        out.add(path + " must be an object");
+                        continue;
+                    }
+                    String t = str(c.get("idType"));
+                    if (!types.contains(t)) out.add(path + ".idType '" + t + "' is not one of the idTypes");
+                    else if (!mapped.add(t)) out.add(path + ".idType '" + t + "' has two online checks");
+                    if (!CODE.matcher(str(c.get("domain"))).matches()) out.add(path + ".domain is an EXTERNAL_DATA_DOMAIN code");
+                    if (!KEY.matcher(str(c.get("identifierKey"))).matches()) out.add(path + ".identifierKey is the domain's identifier key");
+                    if (!KEY.matcher(str(c.get("matchFact"))).matches()) out.add(path + ".matchFact is a fact key of the domain");
+                    if (!(c.get("matchValues") instanceof Collection<?> mv) || mv.isEmpty()
+                            || mv.stream().anyMatch(v -> str(v).isEmpty())) {
+                        out.add(path + ".matchValues must list the fact values that mean a match");
+                    }
+                    Object ef = c.get("expiryFact");
+                    if (ef != null && !str(ef).isEmpty() && !KEY.matcher(str(ef)).matches()) {
+                        out.add(path + ".expiryFact is a fact key of the domain or absent");
+                    }
+                }
+            }
+        }
+        if (!Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview"))) {
+            out.add("onlineMatchNeedsReview must be true: a registry match is recorded for a second person's review "
+                    + "(a match verifying on its own is an owner decision not taken in this release)");
+        }
+        return out;
+    }
+
+    /** The online mappings of a payload as parsed records (for the domain cross-check); empty when absent. */
+    public static List<OnlineCheck> onlineChecks(Map<String, Object> payload) {
+        List<OnlineCheck> out = new ArrayList<>();
+        if (payload == null || !(payload.get("onlineChecks") instanceof List<?> cl)) return out;
+        for (Object o : cl) {
+            if (!(o instanceof Map<?, ?> c)) continue;
+            List<String> mv = new ArrayList<>();
+            if (c.get("matchValues") instanceof Collection<?> vs) for (Object v : vs) mv.add(str(v));
+            String ef = str(c.get("expiryFact"));
+            out.add(new OnlineCheck(str(c.get("idType")), str(c.get("domain")), str(c.get("identifierKey")),
+                    str(c.get("matchFact")), List.copyOf(mv), ef.isEmpty() ? null : ef));
+        }
+        return out;
+    }
+
+    /** Parses a payload {@link #problems} found valid. */
+    public static Policy parse(Integer version, Map<String, Object> payload) {
+        Map<String, IdType> ids = new LinkedHashMap<>();
+        for (Object o : (List<?>) payload.get("idTypes")) {
+            Map<?, ?> t = (Map<?, ?>) o;
+            String ic = str(t.get("issuingCountry"));
+            ids.put(str(t.get("code")), new IdType(str(t.get("code")), str(t.get("label")), Pattern.compile(str(t.get("pattern"))),
+                    str(t.get("normalisation")), ((Number) t.get("keepLast")).intValue(), ic.isEmpty() ? null : ic));
+        }
+        Map<String, DocumentKind> kinds = new LinkedHashMap<>();
+        for (Object o : (List<?>) payload.get("documentKinds")) {
+            Map<?, ?> k = (Map<?, ?>) o;
+            kinds.put(str(k.get("code")), new DocumentKind(str(k.get("code")), str(k.get("label"))));
+        }
+        Map<String, OnlineCheck> checks = new LinkedHashMap<>();
+        for (OnlineCheck c : onlineChecks(payload)) checks.put(c.idType(), c);
+        return new Policy(version, ids, kinds, ((Number) payload.get("validForDays")).intValue(), checks,
+                Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview")));
+    }
+
+    /** The shipped ILLUSTRATIVE policy (config-service's IndividualsSeeder). */
+    public static Map<String, Object> seed() {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("label", "Individuals: identity documents and ID&V (illustrative)");
+        List<Object> ids = new ArrayList<>();
+        ids.add(idType("CPR", "Bahrain CPR (personal number)", "^[0-9]{9}$", 3, "BH"));
+        ids.add(idType("PASSPORT", "Passport", "^[A-Z0-9]{6,9}$", 3, null));
+        ids.add(idType("EMIRATES_ID", "Emirates ID", "^784[0-9]{12}$", 4, "AE"));
+        ids.add(idType("PAN", "Permanent Account Number (India)", "^[A-Z]{5}[0-9]{4}[A-Z]$", 4, "IN"));
+        p.put("idTypes", ids);
+        List<Object> kinds = new ArrayList<>();
+        kinds.add(map("code", "ID_CARD", "label", "Identity card (front and back)"));
+        kinds.add(map("code", "PASSPORT_BIO_PAGE", "label", "Passport biographic page"));
+        kinds.add(map("code", "TAX_ID_CARD", "label", "Tax identity card"));
+        p.put("documentKinds", kinds);
+        p.put("validForDays", 365);
+        List<Object> checks = new ArrayList<>();
+        checks.add(map("idType", "CPR", "domain", "BH_EKYC", "identifierKey", "cpr", "matchFact", "matchResult",
+                "matchValues", new ArrayList<>(List.of("MATCH")), "expiryFact", "cardExpiresOn"));
+        p.put("onlineChecks", checks);
+        p.put("onlineMatchNeedsReview", true);
+        p.put("illustrative", true);
+        p.put("note", "Shipped ILLUSTRATIVE (Theme P). The bank supplies its accepted ID types, their patterns and its "
+                + "eKYC provider; AADHAAR is not listed (the law limits storing it, an owner question).");
+        return p;
+    }
+
+    private static Map<String, Object> idType(String code, String label, String pattern, int keepLast, String country) {
+        Map<String, Object> m = map("code", code, "label", label, "pattern", pattern, "normalisation", "UPPER_ALNUM",
+                "keepLast", keepLast);
+        if (country != null) m.put("issuingCountry", country);
+        return m;
+    }
+
+    private static Map<String, Object> map(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
+        return m;
+    }
+
+    private static String str(Object o) {
+        return o == null ? "" : String.valueOf(o).trim();
+    }
+}
