@@ -569,9 +569,10 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
     fields: [
       { name: "intakeEnabled", label: "Accept applications from this channel", type: "checkbox" },
       { name: "instantDecision", label: "Answer an instant decision (automated lane only)", type: "checkbox" },
-      { name: "principals", label: "Channel clients (apiclient.<id>)", type: "tags", required: true,
-        hint: "registered API clients only — never a person, system.* or engine.* name" },
-      { name: "jurisdictions", label: "Jurisdictions", type: "tags", required: true },
+      { name: "principals", label: "Channel clients (apiclient.<id>)", type: "tags",
+        hint: "registered API clients only — never a person, system.* or engine.* name; empty admits no channel client" },
+      { name: "jurisdictions", label: "Jurisdictions", type: "tags",
+        hint: "the jurisdictions an intake may name; empty admits no jurisdiction" },
       { name: "requiredDocuments", label: "Required documents (document types)", type: "tags" },
       { name: "decisionLatencyBudgetMs", label: "Decision latency budget (ms)", type: "number", required: true,
         hint: "100 to 60000; an answer over budget is recorded and changes no outcome" },

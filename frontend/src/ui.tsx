@@ -175,7 +175,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "FRESH", "STATED", "FOUND", "LANDED", "CONSISTENT", "GOVERNED",
     // cross-lingual (E3): a block already in the target language; data protection (G3): consent on record, a sweep or
     // erasure executed, a request fulfilled, a row that may be erased
-    "SAME_LANGUAGE", "GIVEN", "EXECUTED", "FULFILLED", "ERASABLE", "ERASURE_EXECUTED"],
+    "SAME_LANGUAGE", "GIVEN", "EXECUTED", "FULFILLED", "ERASABLE", "ERASURE_EXECUTED",
+    // Theme I / H.7: an automated approval under a dual-signed policy
+    "AUTO_APPROVE"],
   warn: ["PENDING", "PENDING_APPROVAL", "PENDING_L1", "PENDING_L2", "PENDING_CONFIRMATION", "SUBMITTED", "REVIEWED",
     "PROPOSED", "IN_REVIEW", "AWAITING", "OPEN", "DUE", "DUE_SOON", "ESCALATED", "RE_KYC_DUE", "STAGE_2",
     "CONDITIONAL_APPROVE", "REFER", "DEFERRED", "WAIVED", "EXCEPTION_GRANTED", "PARTIAL", "PARTIALLY_SEARCHED",
@@ -197,7 +199,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "UNVERIFIED", "NOT_TRANSLATED", "PREVIEWED", "ERASURE_PROPOSED", "PARTIALLY_FULFILLED", "REFUSED_OBLIGATION",
     "REFUSED_LEGAL_HOLD", "REFUSED_PURPOSE_ACTIVE", "BLOCKED_BY_HOLD", "NOT_YET_DUE",
     // Theme J: an SLA clock past its governed about-to-breach share; a notice the applicant could not be sent
-    "ABOUT_TO_BREACH", "NOT_ROUTED"],
+    "ABOUT_TO_BREACH", "NOT_ROUTED",
+    // Theme I / H.7: a channel prospect no person has adopted as its maker yet; a channel asked for documents
+    "AWAITING_ADOPTION", "INFORMATION_REQUIRED"],
   bad: ["REJECTED", "DECLINED", "DECLINE", "FAILED", "FAIL", "BREACH", "BREACHED", "OVERDUE", "EXPIRED", "BLOCKED",
     "FROZEN", "SHORTFALL", "BELOW_HURDLE", "CONFLICTED", "WRITTEN_OFF", "NPA", "STAGE_3", "SEVERE", "CRITICAL", "LOSS",
     "EXIT", "REMOVED", "INSECURE", "NOT_ELIGIBLE", "DOES_NOT_RECONCILE", "UNREACHABLE",
@@ -208,7 +212,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "UNAVAILABLE", "EGRESS_REFUSED", "QUOTA_EXHAUSTED", "EXHAUSTED", "EVIDENCE_QUARANTINED", "INVALID_RESPONSE",
     "SOURCE_UNAVAILABLE", "REJECTED_BY_PROVIDER",
     // E3: a translation the AI-safety screen withheld; G3: a request refused
-    "WITHHELD", "REFUSED"],
+    "WITHHELD", "REFUSED",
+    // Theme I / H.7: a channel's document the integrity gate refused; an automated decline under a dual-signed policy
+    "NOT_ACCEPTED", "AUTO_DECLINE"],
   info: ["DRAFT", "NEW", "RUNNING", "DRAFTING", "READY", "PRICED", "RECORDED", "IN_PROGRESS", "SCHEDULED", "SUGGESTED",
     "EXTRACTED", "PREVIEW", "UNLOCKED", "MEDIUM", "MINOR", "INFO", "INTAKE", "SPREADING", "RATING", "CAPITAL",
     "PRICING", "RESTRUCTURED", "ACKNOWLEDGED", "SOLO", "CHECKLIST", "PLANNED",
@@ -221,7 +227,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // external data (D3): a stated absence, a replayed provider record, a record served without a call
     "NO_RECORD", "DUPLICATE", "SERVED_FROM_RECORD", "RETRIEVED",
     // E3: a machine translation (advisory, to be verified); G3: a request being worked, a sweep executing
-    "TRANSLATED", "EXECUTING"],
+    "TRANSLATED", "EXECUTING",
+    // H.7: a channel's repeat request answered with the decision of record
+    "REPLAYED"],
   neutral: ["WITHDRAWN", "SUPERSEDED", "CANCELLED", "CLOSED", "ARCHIVED", "SKIPPED", "NOT_APPLICABLE", "NOT_CONFIGURED",
     "NOT_IMPORTED", "UNCHANGED", "DISMISSED", "OPTIONAL", "DISABLED", "UNKNOWN", "NONE", "DEFAULT", "LOW", "REVERSED",
     // case navigator (contract §5): nothing recorded yet / a read failed / a release posture, never a failure
