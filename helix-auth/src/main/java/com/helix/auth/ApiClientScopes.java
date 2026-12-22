@@ -62,6 +62,9 @@ public final class ApiClientScopes {
             "* /config/api/access-report/**",
             "* /*/api/governance/**",
             "* /*/api/data-protection/**",
+            // Theme P: the person register — personal data, person-only reads and writes, the SERVICE-only facts door
+            "* /counterparty/api/individuals",
+            "* /counterparty/api/individuals/**",
             "* /*/api/sweeps/**",
             "* /*/api/tasks/mirror/**",
             // a person's work queue (an unassigned mirror task closes by dedupe key for any SERVICE principal)

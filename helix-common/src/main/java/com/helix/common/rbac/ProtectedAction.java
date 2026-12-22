@@ -181,6 +181,16 @@ public enum ProtectedAction {
      */
     ELIGIBILITY_OVERRIDE("eligibility-override", Set.of("CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD")),
     /**
+     * Register or correct a person in the individuals register, link / end their role on a counterparty, and record a
+     * manual ID&amp;V document check (Theme P, counterparty-service {@code /api/individuals}). A named person only.
+     */
+    INDIVIDUAL_MAINTAIN("individual-maintain", Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "COMPLIANCE")),
+    /**
+     * Verify or reject a person's ID&amp;V check (Theme P): a named person who neither recorded nor requested the check,
+     * on the person's latest PENDING_REVIEW check while the identity it pinned is unchanged.
+     */
+    INDIVIDUAL_IDV_VERIFY("individual-idv-verify", Set.of("COMPLIANCE", "CREDIT_OPS")),
+    /**
      * Send the deal to the bank's own rating system of record (roadmap D1, risk-service
      * {@code POST /api/risk/{ref}/external-rating/request}): the outbound request is built from CPS's records of
      * the deal through the governed field map, never re-keyed. HARD gate behind a person-only check; the request
