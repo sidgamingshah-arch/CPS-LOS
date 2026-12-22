@@ -1,0 +1,44 @@
+{
+  "contract": "helix.jurisdiction-pack.data-protection/1",
+  "jurisdiction": "BH-CBB",
+  "illustrative": true,
+  "note": "Theme U. ILLUSTRATIVE retention periods and processing purposes for a bank in Bahrain, under the Personal Data Protection Law (Law No. 30 of 2018) and the CBB Rulebook's record-keeping rules. These are NOT legal advice and are NOT active: a bank's legal / compliance function reviews them and submits each record through Master Data (maker-checker); a second person approves it. RETENTION_RULE and PROCESSING_PURPOSE are bank-wide records keyed by data category / purpose, so submitting one REPLACES the shipped record of that key. Every obligation basis below is an illustrative reading the bank must confirm.",
+  "records": [
+    {"masterType": "PROCESSING_PURPOSE", "recordKey": "CREDIT_APPRAISAL", "payload": {
+      "label": "Credit appraisal and sanction",
+      "description": "Assessing a borrower's request: identity, ownership, financials and documents read to appraise, rate, price and decide the credit (PDPL: processing with the data subject's consent, illustrative)",
+      "dataCategories": ["COUNTERPARTY_IDENTIFIERS", "BENEFICIAL_OWNERS", "DEAL_DOCUMENTS", "DOCUMENT_TRANSLATIONS"],
+      "lawfulBasis": "CONSENT", "consentRequired": true, "illustrative": true, "active": true}},
+    {"masterType": "PROCESSING_PURPOSE", "recordKey": "KYC_AML", "payload": {
+      "label": "KYC / AML due diligence",
+      "description": "Customer due diligence, beneficial-ownership identification and screening a CBB licensee is required to perform (CBB Rulebook Financial Crime module; Decree Law No. 4 of 2001, illustrative reading)",
+      "dataCategories": ["COUNTERPARTY_IDENTIFIERS", "BENEFICIAL_OWNERS"],
+      "lawfulBasis": "LEGAL_OBLIGATION", "consentRequired": false, "illustrative": true, "active": true}},
+    {"masterType": "RETENTION_RULE", "recordKey": "COUNTERPARTY_IDENTIFIERS", "payload": {
+      "dataCategory": "COUNTERPARTY_IDENTIFIERS", "label": "Counterparty identifiers (CR number, CPR, ...)",
+      "retainForDays": 3650,
+      "clockStartsAt": "the relationship ends (the counterparty is CLOSED, DROPPED or DISCARDED; its last activity date)",
+      "action": "ANONYMISE",
+      "obligation": {"basis": "CBB Rulebook Financial Crime module: customer identification records kept for at least five years after the relationship ends (illustrative reading)", "minimumRetentionDays": 1825},
+      "illustrative": true, "active": true}},
+    {"masterType": "RETENTION_RULE", "recordKey": "BENEFICIAL_OWNERS", "payload": {
+      "dataCategory": "BENEFICIAL_OWNERS", "label": "Beneficial owners who are persons",
+      "retainForDays": 3650,
+      "clockStartsAt": "the relationship ends (the counterparty's last activity date)",
+      "action": "ANONYMISE",
+      "obligation": {"basis": "CBB Rulebook Financial Crime module: beneficial-ownership records kept for at least five years after the relationship ends (illustrative reading)", "minimumRetentionDays": 1825},
+      "illustrative": true, "active": true}},
+    {"masterType": "RETENTION_RULE", "recordKey": "DEAL_DOCUMENTS", "payload": {
+      "dataCategory": "DEAL_DOCUMENTS", "label": "Deal documents and their extracted text",
+      "retainForDays": 3650,
+      "clockStartsAt": "the document is uploaded, for an application that is DECLINED or WITHDRAWN",
+      "action": "ARCHIVE",
+      "obligation": {"basis": "The bank's credit-file record-keeping policy for a CBB licensee (illustrative): credit files kept for ten years", "minimumRetentionDays": 3650},
+      "illustrative": true, "active": true}},
+    {"masterType": "RETENTION_RULE", "recordKey": "DOCUMENT_TRANSLATIONS", "payload": {
+      "dataCategory": "DOCUMENT_TRANSLATIONS", "label": "Machine translations of deal documents (Arabic / English)",
+      "retainForDays": 365,
+      "clockStartsAt": "the translation is made, for an application that is DECLINED or WITHDRAWN",
+      "action": "ANONYMISE", "illustrative": true, "active": true}}
+  ]
+}
