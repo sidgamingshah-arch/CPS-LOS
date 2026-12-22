@@ -214,10 +214,14 @@ export function printHtml(t: ExportTable, stampedAt: string, nonce: string = pri
   return printHtmlSections(t.title, [t], stampedAt, nonce, []);
 }
 
-function sectionHtml(t: ExportTable, heading: boolean): string {
+function sectionHtml(t: ExportTable, heading: boolean, rtl = false): string {
   const head = t.headers.map((h) => `<th>${htmlText(h)}</th>`).join("");
+  // Theme O: under a right-to-left page a figure is isolated left to right (`<bdi dir="ltr">`, as `ltrFigure` does on
+  // screen, so "-1234.5" never prints as "1234.5-") and a text cell takes its own direction (`dir="auto"`, as the
+  // screen's cells do). The default-language markup is unchanged.
   const body = t.rows.map((r) => `<tr>${r.map((v) => (typeof v === "number"
-    ? `<td class="num">${htmlText(v)}</td>` : `<td>${htmlText(v)}</td>`)).join("")}</tr>`).join("\n");
+    ? (rtl ? `<td class="num"><bdi dir="ltr">${htmlText(v)}</bdi></td>` : `<td class="num">${htmlText(v)}</td>`)
+    : (rtl ? `<td dir="auto">${htmlText(v)}</td>` : `<td>${htmlText(v)}</td>`))).join("")}</tr>`).join("\n");
   const notes = (t.notes ?? []).length ? `<ul class="notes">${(t.notes ?? []).map((n) => `<li>${htmlText(n)}</li>`).join("")}</ul>` : "";
   return `${heading ? `<h2>${htmlText(t.title)}</h2>` : ""}
 ${notes}
@@ -232,7 +236,8 @@ export function printHtmlSections(title: string, sections: ExportTable[], stampe
                                   nonce: string = printNonce(), notes: string[] = []): string {
   const many = sections.length > 1;
   const top = notes.length ? `<ul class="notes">${notes.map((n) => `<li>${htmlText(n)}</li>`).join("")}</ul>` : "";
-  // Theme O: only under a right-to-left UI language — `<html lang dir>` and start-aligned cells; else byte-identical.
+  // Theme O: only under a right-to-left UI language — `<html lang dir>`, start-aligned cells and isolated figures
+  // (sectionHtml); else byte-identical.
   const rtl = sections.find((t) => t.rtl)?.rtl;
   const htmlOpen = rtl ? `<html lang="${htmlText(rtl.lang)}" dir="rtl">` : `<html lang="en">`;
   const rtlCss = rtl ? "th,td{text-align:start}td.num{text-align:end}" : "";
@@ -247,7 +252,7 @@ ${htmlOpen}<head><meta http-equiv="Content-Security-Policy" content="default-src
 <div class="page">
 <h1>${htmlText(title)}</h1>
 ${top}
-${sections.map((t) => sectionHtml(t, many)).join("\n")}
+${sections.map((t) => sectionHtml(t, many, !!rtl)).join("\n")}
 <div class="foot">Rendered ${htmlText(stampedAt)} &middot; the values shown on screen (masked where policy masks them); nothing recomputed.</div>
 </div>
 <script nonce="${nonce}">document.getElementById("helix-print").addEventListener("click",function(){window.print();});setTimeout(function(){try{window.print();}catch(e){}},350);</script>
