@@ -157,9 +157,15 @@ public class ApiClientService {
 
     // ---- secret issue ---------------------------------------------------------------------------------------
 
+    /** The ACTIVE registration, or null (the master engine answers 404 by throwing; here absence is a state). */
+    private MasterRecord activeOrNull(String clientId) {
+        if (clientId == null || !CLIENT_ID.matcher(clientId).matches()) return null;
+        return masters.findActive(TYPE, clientId).orElse(null);
+    }
+
     /** The ACTIVE registration, or 404 / 409. */
     private MasterRecord registration(String clientId) {
-        MasterRecord r = masters.active(TYPE, clientId);
+        MasterRecord r = activeOrNull(clientId);
         if (r == null) {
             throw ApiException.notFound("No ACTIVE API client '" + clientId + "': register it in the API_CLIENT master "
                     + "(two access administrators) first");
@@ -230,7 +236,7 @@ public class ApiClientService {
         String a = authority.requirePerson(actor, "revoke an API client");
         if (reason == null || reason.isBlank()) throw ApiException.badRequest("A reason is required to revoke an API client");
         keyedLock.lock("api-client", clientId);
-        MasterRecord reg = masters.active(TYPE, clientId);
+        MasterRecord reg = activeOrNull(clientId);
         String owner = reg == null || reg.getPayload() == null ? null : String.valueOf(reg.getPayload().get("owner"));
         if (!authority.holds(a, ProtectedAction.API_CLIENT_REVOKE) && !ActorIdentity.same(owner, a)) {
             throw ApiException.forbiddenAutonomy("'" + a + "' may not revoke API client '" + clientId + "': it needs "
@@ -279,7 +285,7 @@ public class ApiClientService {
                 return refuse();
             }
             keyedLock.lock("api-client", id);
-            MasterRecord reg = masters.active(TYPE, id);
+            MasterRecord reg = activeOrNull(id);
             ApiClientCredential c = credentials.findByClientId(id).orElse(null);
             boolean secretOk = PasswordHasher.verify(clientSecret == null ? "" : clientSecret,
                     c == null || c.getSecretHash() == null ? PasswordHasher.hash("x") : c.getSecretHash());
@@ -339,7 +345,7 @@ public class ApiClientService {
         List<Map<String, Object>> out = new ArrayList<>();
         Instant now = Instant.now();
         for (ApiClientCredential c : credentials.findAll()) {
-            MasterRecord reg = masters.active(TYPE, c.getClientId());
+            MasterRecord reg = activeOrNull(c.getClientId());
             Instant exp = reg == null ? null : expiry(reg);
             long notBefore;
             if (c.getRevokedAt() != null || reg == null || exp == null || !exp.isAfter(now)) notBefore = Long.MAX_VALUE;

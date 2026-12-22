@@ -130,6 +130,12 @@ public class AccessReportService {
         }
         principals.addAll(loginByActor.keySet());
         principals.addAll(actsByPersonService.keySet());
+        // Registered API clients are principals too (a service kind that can never sign in), even with no act yet.
+        java.util.Set<String> clients = new TreeSet<>();
+        for (MasterRecord r : masters.listActive("API_CLIENT")) {
+            clients.add(com.helix.common.actor.PrincipalKind.API_CLIENT_PREFIX + r.getRecordKey());
+        }
+        principals.addAll(clients);
 
         List<Map<String, Object>> rows = new ArrayList<>();
         int locked = 0;
@@ -143,6 +149,7 @@ public class AccessReportService {
             m.put("roles", new ArrayList<>(directory.rolesFor(p)));
             m.put("principalKind", kindOf(p));
             m.put("inDirectory", rr != null);
+            m.put("apiClient", clients.contains(p) || com.helix.common.actor.PrincipalKind.isApiClient(p));
             m.put("roleRecordVersion", rr == null ? null : rr.getVersion());
             m.put("canSignIn", u != null && u.isActive());
             m.put("username", u == null ? null : u.getUsername());

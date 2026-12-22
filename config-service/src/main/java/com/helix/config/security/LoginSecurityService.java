@@ -73,7 +73,8 @@ public class LoginSecurityService {
 
     /** The policy in force: the ACTIVE LOGIN_POLICY/DEFAULT record, else the built-in values. */
     public LoginPolicy policy() {
-        MasterRecord r = masters.active(LoginPolicy.TYPE, LoginPolicy.KEY);
+        // no ACTIVE record (retired / never seeded): the shipped, conservative policy
+        MasterRecord r = masters.findActive(LoginPolicy.TYPE, LoginPolicy.KEY).orElse(null);
         if (r == null || r.getPayload() == null) return LoginPolicy.builtIn();
         if (!LoginPolicy.problems(LoginPolicy.KEY, r.getPayload()).isEmpty()) return LoginPolicy.builtIn();
         return LoginPolicy.from(LoginPolicy.KEY, r.getPayload(), "MASTER " + LoginPolicy.TYPE + "/" + LoginPolicy.KEY

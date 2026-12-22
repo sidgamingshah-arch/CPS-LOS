@@ -309,6 +309,17 @@ public class MasterDataService {
     }
 
     /**
+     * {@link #active} without the 404: empty when no record is ACTIVE. For callers inside their own transaction, where
+     * a thrown 404 from this read-only one would mark theirs rollback-only (Theme R).
+     */
+    @Transactional(readOnly = true)
+    public java.util.Optional<MasterRecord> findActive(String masterType, String recordKey) {
+        String type = masterType.toUpperCase();
+        return repo.findFirstByMasterTypeAndRecordKeyAndJurisdictionIsNullAndStatusOrderByVersionDesc(type, recordKey, ACTIVE)
+                .or(() -> repo.findFirstByMasterTypeAndRecordKeyAndStatusOrderByVersionDesc(type, recordKey, ACTIVE));
+    }
+
+    /**
      * Resolve the active record for a key, jurisdiction-agnostic. Prefers the
      * null-jurisdiction default; if absent, falls back to any active record for the
      * key. Used by callers that don't carry a jurisdiction (e.g. ACTOR_ROLE).
