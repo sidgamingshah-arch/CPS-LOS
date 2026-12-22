@@ -345,7 +345,16 @@ bureau / AML source is a **domain record + a provider record + a routing record*
 | `jurisdictions[]` | optional scope (e.g. `["BH-CBB"]`); another jurisdiction's counterparty is 409 `EXTERNAL_DATA_DOMAIN_OUT_OF_SCOPE` |
 
 Every D3 rule holds for a configured domain: an approved provider, an approved host on the DATA channel, evidence
-stored before parsing, idempotent landing (`XDATA/<domain>/<provider>/<ref>`), NOT_STATED vs NO_RECORD. An unknown
+stored before parsing, idempotent landing (`XDATA/<domain>/<provider>/<ref>`), NOT_STATED vs NO_RECORD.
+
+**An identifier entered with the request is not the counterparty's** (week-2 review, counterparty V109.180). When a
+domain asks on a `source: REQUEST` identifier (a CPR a person typed), the call and the record keep the identifier type
+and the value masked to its last characters (`subject_identifier_type`, `subject_masked`; the clear value is never
+stored). Such a record is never served from record to a later request; two requests on different entered subjects are
+not one duplicate; and risk-service refuses it as a scorecard input (409 `BUREAU_SUBJECT_NOT_COUNTERPARTY`, naming the
+domain and the masked identifier) — fetch it on the counterparty's registered identifier instead. A record asked on the
+master's own identifiers leaves both columns NULL and reads as before. A screening answer's landing key longer than the
+connector's column is hashed, never truncated, and a repeat of a superseded answer lands under the CURRENT record's key. An unknown
 domain is 400 `EXTERNAL_DATA_DOMAIN_UNKNOWN`; the registry unreadable is 502. Shipped (illustrative, each with an
 unapproved stub provider): `SCREENING_RT` (global), `BH_CR_REGISTRY`, `BH_CREDIT_BUREAU`, `BH_EKYC` (BH-CBB).
 

@@ -37,12 +37,19 @@ Existing suites were edited additively in two places:
 
 ## 3. Migrations
 
-None. Nothing new is stored in a new table or column:
+One, added by the week-2 review fixes (finding F4): counterparty `V109.180__u_external_data_subject.sql` and its
+PostgreSQL twin of the same version and description. It adds two nullable columns, `subject_identifier_type` and
+`subject_masked`, to both `external_data_calls` and `external_data_records`. They record the subject a provider was
+asked on when the identifier was ENTERED WITH THE REQUEST (a REQUEST-sourced `identifierTypes` entry, such as a Bahrain
+CPR): the type, and the value masked to its last characters. The clear value is never stored. Every existing row, and
+every call on the counterparty master's own identifiers, keeps both columns NULL, so no row changes.
+
+Everything else the lane built needs no new table or column:
 - Domains, mappings and providers are master records.
 - Packs are rule-pack rows.
 - The bureau pin is in the rating's existing `scoreBreakdown` JSON.
 
-The 180 block is unused, and `check_migration_parity.py` passes.
+`check_migration_parity.py` passes.
 
 ## 4. Verification
 
