@@ -410,7 +410,10 @@ def run(tok_on, tok_pa):
     check("the register is 200 for a person holding channel-intake-review",
           st == 200 and any(r.get("applicationRef") == app_ref for r in reg), f"{st}")
     st, b = call("GET", f"/origination/api/applications/{q(app_ref)}/intake", actor=REVIEWER)
-    check("the documents verdict is 200 for that person", st == 200 and b.get("complete") is True, f"{st} {b}")
+    # Review fix a-governance-2: a delivered document meets a required type only once a bank person verified it.
+    check("the documents verdict is 200 for that person (nothing missing; the financial statement awaits a person's"
+          " verification, so not complete)", st == 200 and b.get("complete") is False and b.get("missing") == []
+          and b.get("awaitingVerification") == ["FINANCIAL_STATEMENT"], f"{st} {b}")
     st, b = call("GET", "/origination/api/intake", actor=CC.OWNER)
     check("a person recognised only outside first-line / credit / compliance is refused the register (403)",
           st == 403, f"{st} {msg(b)}")

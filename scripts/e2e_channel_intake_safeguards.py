@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""
+Theme I — the channel intake's review safeguards (W3 lane a fixes, a1). Needs the shared stack (gateway :8080,
+PERMISSIVE as run-all.sh ships it); HELIX_GATEWAY_URL points it at another gateway (a PostgreSQL-profile stack).
+Reuses e2e_channel_intake's fixtures: a run-unique ONLINE API client on the ONLINE CHANNEL_INTAKE_POLICY; at exit the
+shipped ONLINE policy is restored and the client revoked.
+
+Asserts:
+  * the policy schema (a-correctness-4, a-channelsecurity-5): a null decisionLatencyBudgetMs / maxDocuments /
+    maxDocumentBytes, a null or blank jurisdiction, and a null, blank or mis-shaped scheme are 400 at submit;
+  * the scheme (a-channelsecurity-5): a scheme the policy does not list is 400 with nothing written and the answer does
+    not list the allowed ones; a listed one (any case) lands upper-cased; with no schemes[] a channel sets none;
+  * the documents verdict (a-governance-2): a delivered document leaves nothing missing but the verdict is NOT complete
+    (awaitingVerification) until a bank person verifies it; a SERVICE or an AI_AGENT verifier never meets it; a later
+    re-verification by a service un-meets it; the basis states the rule; the channel is never asked to resend;
+  * the jurisdiction (a-correctness-7): "in-rbi" lands as the policy's IN-RBI on the application and the prospect;
+  * an identifier match outside the policy's jurisdictions (a-channelsecurity-3) is a 200 with a new prospect, the
+    match left byte-identical, recorded MATCH_NOT_LINKED on the register, the channel's answer shaped like a clean one;
+    one in-scope plus one out-of-scope match links neither and is not AMBIGUOUS;
+  * a customer ref the bank DROPPED (a-governance-4) is a 200 with a new prospect, recorded RECORD_CLOSED internally,
+    no closed / dropped words to the channel, the dropped prospect unchanged;
+  * the door's customer digest (a-correctness-1), called as origination's service principal: the same intake ref with
+    another customer is 409 INTAKE_PAYLOAD_DIFFERS (nothing created), the same customer in another case replays, a door
+    call without the policy's jurisdictions is 400, out of them 409; then the intake of that ref with the other customer
+    is a neutral 409 with nothing written, and with the first customer a 200 on the door's prospect;
+  * 16 distinct deliveries in parallel (a-correctness-2) are all 200 — no 5xx, no INTAKE_BUSY — with 16 applications;
+    on the shared SQLite stack this is a smoke check (one writer); it bites on the PostgreSQL profile (pool 10);
+  * every application received has its workflow instance (a-correctness-6: materialised after the commit).
+
+Not asserted here (no fault switch on the shared stack): the negative list read failing at the door (a-correctness-3,
+502 with nothing resolved), and a write that fails after the workflow call (a-correctness-6's orphan).
+"""
+import json
+import os
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _knowledge_harness as H  # noqa: E402
+import e2e_channel_intake as CI  # noqa: E402
+
+RUN = CI.RUN
+JUR, OUT_JUR = "IN-RBI", "AE-CBUAE"
+SCHEME_OK = f"CHS{RUN[-5:]}"
+RM, REVIEWER, MAKER = "rm.user", "credit.officer", "master.maker"
+AI_AGENT = f"ai.chi.{RUN}"
+DOOR = "system.origination-service"
+TIPPING = ["scope", "closed", "dropped", "not_linked", "notlinked", "match", "jurisdiction", "ae-cbuae"]
+PASS = FAIL = 0
+
+
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  PASS  {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL  {name}  {str(detail)[:500]}")
+
+
+def must(st, b, label, status=200):
+    global FAIL
+    if st != status:
+        FAIL += 1
+        print(f"  ERROR {label}: HTTP {st} {str(b)[:600]}")
+        raise SystemExit(1)
+    return b
+
+
+call, msg, q = CI.call, CI.msg, CI.q
+
+# A PAN unique to this run: five letters (two fixed by the tag, three from the run), four digits, one letter.
+_L = "".join(chr(65 + int(d)) for d in RUN[-7:-4])
+
+
+def pan(tag):
+    return f"{tag}{_L}{RUN[-4:]}Z"
+
+
+def policy(schemes=(SCHEME_OK,)):
+    p = CI.policy([CI.ONLINE_P])
+    if schemes is not None:
+        p["schemes"] = list(schemes)
+    return p
+
+
+SEQ = [0]
+
+
+def ref(tag):
+    SEQ[0] += 1
+    return f"CHS-{RUN}-{tag}-{SEQ[0]}"
+
+
+def register_row(app_ref):
+    st, reg = call("GET", "/origination/api/intake", actor=REVIEWER)
+    return next((r for r in (reg if isinstance(reg, list) else []) if r.get("applicationRef") == app_ref), {})
+
+
+def verdict(app_ref):
+    return must(*call("GET", f"/origination/api/applications/{q(app_ref)}/intake", actor=REVIEWER), "verdict")
+
+
+def make_cp(name, jur, country, **ids):
+    body = {"legalName": name, "legalForm": "PRIVATE_LTD", "jurisdiction": jur, "segment": "SME", "sector": "TEXTILES",
+            "country": country, "listedEntity": False, "regulatedFi": False, "pep": False, "adverseMedia": False,
+            "highRiskJurisdiction": False, "complexOwnership": False, "rmId": RM}
+    body.update(ids)
+    return must(*call("POST", "/counterparty/api/counterparties", body, actor=RM), f"counterparty {name}")
+
+
+def snapshot(cp_ref):
+    cp = dict(CI.cp_by_ref(cp_ref) or {})
+    for k in ("updatedAt", "lastActivityAt"):
+        cp.pop(k, None)
+    return cp
+
+
+def door(intake_ref, cust, jurisdictions=(JUR,), actor=DOOR):
+    body = {"channel": "ONLINE", "intakeRef": intake_ref, "channelPrincipal": CI.ONLINE_P, "customer": cust}
+    if jurisdictions is not None:
+        body["jurisdictions"] = list(jurisdictions)
+    return call("POST", "/counterparty/api/initiation/intake/resolve", body, actor=actor)
+
+
+def main():
+    seeded = (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload")
+    H.seed_actor(AI_AGENT, "W3 lane a AI agent (verifier probe)", ["AI_AGENT"])
+    H.invalidate_rbac()
+    try:
+        tok = CI.client(CI.ONLINE_ID)
+        CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", policy(), "e2e channel intake safeguards")
+        time.sleep(1)
+        run(tok)
+    finally:
+        print("== 99. restore ==")
+        if seeded is not None:
+            try:
+                CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", seeded, "e2e: restore the shipped policy")
+            except SystemExit:
+                pass
+        CI.revoke(CI.ONLINE_ID)
+        check("the shipped ONLINE policy is back",
+              seeded is None or (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload") == seeded)
+
+
+def run(tok):
+    print("== 1. the policy schema refuses nulls, blanks and bad schemes at submit ==")
+    base = policy()
+    for bad, why in (({**base, "decisionLatencyBudgetMs": None}, "a null decisionLatencyBudgetMs"),
+                     ({**base, "maxDocuments": None}, "a null maxDocuments"),
+                     ({**base, "maxDocumentBytes": None}, "a null maxDocumentBytes"),
+                     ({**base, "jurisdictions": [None]}, "a null jurisdiction"),
+                     ({**base, "jurisdictions": ["  "]}, "a blank jurisdiction"),
+                     ({**base, "schemes": [None]}, "a null scheme"),
+                     ({**base, "schemes": [" "]}, "a blank scheme"),
+                     ({**base, "schemes": ["has space"]}, "a scheme that is not 2-80 letters, digits, '_' or '-'"),
+                     ({**base, "schemes": ["X"]}, "a one-character scheme")):
+        st, b = call("POST", "/config/api/masters/CHANNEL_INTAKE_POLICY", {"recordKey": "ONLINE", "payload": bad},
+                     actor=MAKER)
+        check(f"the policy refuses {why} (400)", st == 400, f"{st} {msg(b)}")
+
+    print("== 2. a channel sets only a scheme its policy lists ==")
+    before = CI.counts()
+    st, b = CI.deliver(CI.envelope("ONLINE", ref("SX"), CI.customer(f"Scheme Probe {RUN} Pvt Ltd"),
+                                   scheme="NOTLISTED"), token=tok)
+    check("a scheme the policy does not list is 400 naming the bank as the one that assigns it",
+          st == 400 and "the bank assigns the scheme" in msg(b), f"{st} {msg(b)}")
+    check("…the answer does not list the schemes the channel may set", SCHEME_OK not in json.dumps(b), msg(b))
+    check("…and nothing was written (applications, counterparties, intakes, documents)", CI.counts() == before,
+          f"{before} -> {CI.counts()}")
+    st, a = CI.deliver(CI.envelope("ONLINE", ref("SOK"), CI.customer(f"Scheme Listed {RUN} Pvt Ltd"),
+                                   scheme=SCHEME_OK.lower()), token=tok)
+    a = must(st, a, "a listed scheme")
+    check("a listed scheme (sent in lower case) lands upper-cased on the application",
+          (CI.app_of(a["channelView"]["applicationRef"]) or {}).get("scheme") == SCHEME_OK, a)
+    st, a = CI.deliver(CI.envelope("ONLINE", ref("SNONE"), CI.customer(f"Scheme None {RUN} Pvt Ltd")), token=tok)
+    a = must(st, a, "no scheme")
+    check("no scheme at all is admitted (the bank tags it)",
+          (CI.app_of(a["channelView"]["applicationRef"]) or {}).get("scheme") is None, a)
+    CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", policy(schemes=None), "e2e: no schemes[]")
+    time.sleep(1)
+    before = CI.counts()
+    st, b = CI.deliver(CI.envelope("ONLINE", ref("SABS"), CI.customer(f"Scheme Absent {RUN} Pvt Ltd"),
+                                   scheme=SCHEME_OK), token=tok)
+    check("with no schemes[] on the policy the channel may set none (400, nothing written)",
+          st == 400 and "the bank assigns the scheme" in msg(b) and CI.counts() == before, f"{st} {msg(b)}")
+    CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", policy(), "e2e: schemes[] back")
+    time.sleep(1)
+
+    print("== 3. a required document is met only once a bank person verified it ==")
+    st, a = CI.deliver(CI.envelope("ONLINE", ref("DOC"), CI.customer(f"Verified Looms {RUN} Pvt Ltd")), token=tok)
+    a = must(st, a, "a delivery with its financial statement")
+    app_ref = a["channelView"]["applicationRef"]
+    check("the channel sees RECEIVED with nothing required (it is never asked to resend what it sent)",
+          a["channelView"]["status"] == "RECEIVED" and a["channelView"]["documentsRequired"] == [], a["channelView"])
+    v = verdict(app_ref)
+    check("the verdict: nothing missing, the financial statement awaiting verification, NOT complete",
+          v.get("missing") == [] and v.get("awaitingVerification") == ["FINANCIAL_STATEMENT"]
+          and v.get("complete") is False and v.get("verifiedTypes") == [], v)
+    check("…and its basis states the rule (a bank person; a channel-declared or model-classified type never meets it)",
+          "bank person verified" in str(v.get("basis")) and "never meets it" in str(v.get("basis")), v.get("basis"))
+    docs = must(*call("GET", f"/origination/api/applications/{q(app_ref)}/documents", actor=RM), "documents")
+    fin = next((d for d in docs if d.get("classifiedType") == "FINANCIAL_STATEMENT"), None)
+    check("the delivered statement is held, classified FINANCIAL_STATEMENT", fin is not None, docs)
+    if fin is None:
+        return
+    for who, label in (("system.batch", "a SERVICE principal"), (AI_AGENT, "an AI_AGENT principal")):
+        must(*call("POST", f"/origination/api/applications/documents/{fin['id']}/verify", actor=who), f"verify as {who}")
+        v = verdict(app_ref)
+        check(f"verified by {label}: still not complete (awaiting a person)",
+              v.get("complete") is False and v.get("awaitingVerification") == ["FINANCIAL_STATEMENT"], v)
+    must(*call("POST", f"/origination/api/applications/documents/{fin['id']}/verify", actor=REVIEWER), "verify as person")
+    v = verdict(app_ref)
+    check("verified by a bank person: complete, nothing awaiting",
+          v.get("complete") is True and v.get("awaitingVerification") == [] and v.get("missing") == []
+          and v.get("verifiedTypes") == ["FINANCIAL_STATEMENT"], v)
+    must(*call("POST", f"/origination/api/applications/documents/{fin['id']}/verify", actor="system.batch"),
+         "re-verify as a service")
+    v = verdict(app_ref)
+    check("re-verified by a service, the verifier of record is no person: not complete again",
+          v.get("complete") is False and v.get("awaitingVerification") == ["FINANCIAL_STATEMENT"], v)
+    st, r = call("GET", f"/origination/api/intake/ONLINE/{q(a['channelView']['externalRef'])}", token=tok)
+    check("the channel's receipt is unchanged by any of it (RECEIVED, nothing required)",
+          st == 200 and r.get("status") == "RECEIVED" and r.get("documentsRequired") == [], f"{st} {r}")
+
+    print("== 4. the jurisdiction lands in the policy's spelling ==")
+    st, a = CI.deliver(CI.envelope("ONLINE", ref("JUR"), CI.customer(f"Lower Case {RUN} Pvt Ltd", jurisdiction="in-rbi")),
+                       token=tok)
+    a = must(st, a, "a lower-case jurisdiction")
+    app = CI.app_of(a["channelView"]["applicationRef"]) or {}
+    cp = CI.cp_by_ref(app.get("counterpartyRef")) or {}
+    check("the application and the prospect carry IN-RBI, never the channel's 'in-rbi'",
+          app.get("jurisdiction") == JUR and cp.get("jurisdiction") == JUR, f"{app.get('jurisdiction')} {cp.get('jurisdiction')}")
+
+    print("== 5. a match outside the policy's jurisdictions is not linked, and the channel cannot tell ==")
+    st, clean = CI.deliver(CI.envelope("ONLINE", ref("CLEAN"), CI.customer(f"Plain Weaves {RUN} Pvt Ltd")), token=tok)
+    clean = must(st, clean, "a clean delivery")
+    out_cp = make_cp(f"Gulf Spinners {RUN} LLC", OUT_JUR, "AE", pan=pan("ZQ"))
+    out_snap = snapshot(out_cp["reference"])
+    st, m = CI.deliver(CI.envelope("ONLINE", ref("OOS"), CI.customer(f"Another Name {RUN} Pvt Ltd", pan=pan("ZQ"))),
+                       token=tok)
+    check("an identifier match held outside the policy's jurisdictions is a 200 (no 409)", st == 200, f"{st} {msg(m)}")
+    if st == 200:
+        mapp = CI.app_of(m["channelView"]["applicationRef"]) or {}
+        row = register_row(mapp.get("reference"))
+        check("…a new prospect: the match is not linked", mapp.get("counterpartyRef") != out_cp["reference"]
+              and row.get("matchKind") == "NEW_PROSPECT", row)
+        check("…recorded MATCH_NOT_LINKED (MATCH_OUT_OF_SCOPE) on the register for bank users",
+              any("MATCH_NOT_LINKED" in w and out_cp["reference"] in w and "MATCH_OUT_OF_SCOPE" in w
+                  for w in row.get("warnings") or []), row.get("warnings"))
+        check("…the answer has exactly the keys of a clean delivery's",
+              sorted(m) == sorted(clean) and sorted(m["channelView"]) == sorted(clean["channelView"])
+              and m["result"].get("warnings") == clean["result"].get("warnings"), f"{m} | {clean}")
+        words = [w for w in TIPPING if w in json.dumps(m).lower()]
+        check("…and no word about scope, closure, a match or where the bank holds the customer", not words, words)
+        check("…the out-of-scope record is byte-identical", snapshot(out_cp["reference"]) == out_snap)
+    in_cp = make_cp(f"Home Spinners {RUN} Ltd", JUR, "IN", pan=pan("ZR"))
+    out2 = make_cp(f"Gulf Twin {RUN} LLC", OUT_JUR, "AE", cin=f"U17100MH2011PTC{RUN[-6:]}")
+    before = CI.counts()
+    st, m2 = CI.deliver(CI.envelope("ONLINE", ref("MIX"), CI.customer(f"Mixed Match {RUN} Pvt Ltd", pan=pan("ZR"),
+                                                                       cin=f"U17100MH2011PTC{RUN[-6:]}")), token=tok)
+    check("one in-scope and one out-of-scope identifier match is a 200, not AMBIGUOUS", st == 200, f"{st} {msg(m2)}")
+    if st == 200:
+        mapp = CI.app_of(m2["channelView"]["applicationRef"]) or {}
+        row = register_row(mapp.get("reference"))
+        check("…neither is linked: a new prospect, one application and one counterparty more",
+              mapp.get("counterpartyRef") not in (in_cp["reference"], out2["reference"])
+              and CI.counts()[0] == before[0] + 1 and CI.counts()[1] == before[1] + 1, f"{row} {before} {CI.counts()}")
+        warns = " | ".join(row.get("warnings") or [])
+        check("…both are recorded (ALSO_MATCHES_OUT_OF_SCOPE, MATCH_OUT_OF_SCOPE)",
+              f"{in_cp['reference']} ALSO_MATCHES_OUT_OF_SCOPE" in warns and f"{out2['reference']} MATCH_OUT_OF_SCOPE" in warns,
+              warns)
+
+    print("== 6. a customer the bank dropped is not linked, and the channel cannot tell ==")
+    cref = f"CHS-CUST-{RUN}"
+    st, d1 = CI.deliver(CI.envelope("ONLINE", ref("DROP1"), CI.customer(f"Dropped Dyes {RUN} Pvt Ltd",
+                                                                         customerExternalRef=cref)), token=tok)
+    d1 = must(st, d1, "the first delivery for the customer ref")
+    p1 = CI.cp_by_ref((CI.app_of(d1["channelView"]["applicationRef"]) or {}).get("counterpartyRef")) or {}
+    must(*call("POST", f"/counterparty/api/initiation/prospects/{p1.get('id')}/decision",
+               {"proceed": False, "reason": "e2e: lead dropped"}, actor=RM), "drop the prospect")
+    p1_snap = snapshot(p1["reference"])
+    check("the prospect is DROPPED", p1_snap.get("lifecycleStatus") == "DROPPED", p1_snap)
+    st, d2 = CI.deliver(CI.envelope("ONLINE", ref("DROP2"), CI.customer(f"Dropped Dyes {RUN} Pvt Ltd",
+                                                                         customerExternalRef=cref)), token=tok)
+    check("a later delivery for the dropped customer ref is a 200 (no closed-record refusal)", st == 200,
+          f"{st} {msg(d2)}")
+    if st == 200:
+        app2 = CI.app_of(d2["channelView"]["applicationRef"]) or {}
+        p2 = CI.cp_by_ref(app2.get("counterpartyRef")) or {}
+        row = register_row(app2.get("reference"))
+        check("…a new prospect, not the dropped one", p2.get("reference") not in (None, p1["reference"]), p2)
+        check("…recorded MATCH_NOT_LINKED (RECORD_CLOSED) on the register for bank users",
+              any("MATCH_NOT_LINKED" in w and p1["reference"] in w and "RECORD_CLOSED" in w
+                  for w in row.get("warnings") or []), row.get("warnings"))
+        check("…the answer has exactly the keys of a clean delivery's, with no closure word",
+              sorted(d2["channelView"]) == sorted(clean["channelView"])
+              and not [w for w in TIPPING if w in json.dumps(d2).lower()], d2)
+        check("…the dropped prospect is unchanged", snapshot(p1["reference"]) == p1_snap)
+
+    print("== 7. the door keeps the customer it resolved for an intake ref ==")
+    dref = ref("DOOR")
+    cust_a = CI.customer(f"Door Alpha {RUN} Pvt Ltd")
+    cust_b = CI.customer(f"Door Bravo {RUN} Pvt Ltd")
+    st, b = door(dref, cust_a, actor=RM)
+    check("a person on the door is 403 (origination's service principal only)", st == 403, f"{st} {msg(b)}")
+    st, b = door(dref, cust_a, jurisdictions=None)
+    check("a door call without the policy's jurisdictions is 400", st == 400, f"{st} {msg(b)}")
+    st, b = door(dref, CI.customer(f"Door Gulf {RUN} LLC", jurisdiction=OUT_JUR))
+    check("a customer outside the jurisdictions sent is 409 OUT_OF_SCOPE", st == 409 and "OUT_OF_SCOPE" in msg(b),
+          f"{st} {msg(b)}")
+    r1 = must(*door(dref, cust_a), "the door resolves customer A")
+    check("customer A resolves to a new prospect", r1.get("created") is True and r1.get("matchKind") == "NEW_PROSPECT", r1)
+    before = CI.counts()
+    st, b = door(dref, cust_b)
+    check("the same intake ref with customer B is 409 INTAKE_PAYLOAD_DIFFERS, nothing created",
+          st == 409 and "INTAKE_PAYLOAD_DIFFERS" in msg(b) and CI.counts() == before, f"{st} {msg(b)}")
+    st, r2 = door(dref, {**cust_a, "jurisdiction": "in-rbi"})
+    check("customer A again (jurisdiction in another case) replays the same prospect",
+          st == 200 and r2.get("replayed") is True and r2.get("counterpartyRef") == r1.get("counterpartyRef"), f"{st} {r2}")
+    st, b = CI.deliver(CI.envelope("ONLINE", dref, cust_b), token=tok)
+    check("the intake of that ref with customer B is 409 INTAKE_PAYLOAD_DIFFERS, nothing written",
+          st == 409 and "INTAKE_PAYLOAD_DIFFERS" in msg(b) and CI.counts() == before, f"{st} {msg(b)}")
+    check("…and the refusal names no counterparty and no customer",
+          r1.get("counterpartyRef") not in json.dumps(b) and "Door Alpha" not in json.dumps(b), msg(b))
+    st, a = CI.deliver(CI.envelope("ONLINE", dref, cust_a), token=tok)
+    a = must(st, a, "the intake of that ref with customer A")
+    check("with customer A it is received on the door's prospect",
+          a["duplicate"] is False and (CI.app_of(a["channelView"]["applicationRef"]) or {}).get("counterpartyRef")
+          == r1.get("counterpartyRef"), a)
+
+    print("== 8. sixteen distinct deliveries in parallel ==")
+    before = CI.counts()
+    out, lock = [], threading.Lock()
+    envs = [CI.envelope("ONLINE", ref(f"PAR{i:02d}"), CI.customer(f"Parallel Yarns {RUN} No {i} Pvt Ltd"))
+            for i in range(16)]
+
+    def go(env):
+        try:
+            r = CI.deliver(env, token=tok)
+        except Exception as e:  # noqa: BLE001 - a client-side timeout is a failure to report, not a crash
+            r = (None, f"{type(e).__name__}: {e}")
+        with lock:
+            out.append(r)
+
+    ts = [threading.Thread(target=go, args=(e,)) for e in envs]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    statuses = sorted(str(s) for s, _ in out)
+    refs = {b["channelView"]["applicationRef"] for s, b in out if s == 200}
+    check("all sixteen are 200 (no 5xx, no INTAKE_BUSY)", statuses == ["200"] * 16,
+          [(s, msg(b)[:120]) for s, b in out if s != 200])
+    after = CI.counts()
+    check("…sixteen distinct applications and sixteen prospects",
+          len(refs) == 16 and after[0] == before[0] + 16 and after[1] == before[1] + 16, f"{before} -> {after}")
+
+    print("== 9. every received application has its workflow instance (materialised after the commit) ==")
+    probe = sorted(refs)[:4] + [app_ref]
+    missing = []
+    for r in probe:
+        st, wf = call("GET", f"/workflow/api/workflow/instances/{q(r)}", actor=RM)
+        inst = (wf or {}).get("instance") if isinstance(wf, dict) else None
+        if st != 200 or not isinstance(inst, dict) or inst.get("applicationReference") != r:
+            missing.append((r, st))
+    check("the workflow holds an instance for each probed intake application", not missing, missing)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        pass
+    print(f"\n{PASS} passed, {FAIL} failed")
+    sys.exit(1 if FAIL else 0)

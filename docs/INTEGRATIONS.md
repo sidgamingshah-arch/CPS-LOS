@@ -436,7 +436,12 @@ as `CHANNEL_DUPLICATE` to the RM of record of the matched counterparty (RM_HEAD 
 /counterparty/api/initiation/intake/{id}/adopt`, a person holding originate, with a reason; the adopter is the maker, so
 a different person approves). The application's RM arrives only through the ownership handshake (CLAIM / ASSIGN /
 REASSIGN). The channel sees statuses only — RECEIVED, or INFORMATION_REQUIRED with `documentsRequired` — never a
-negative-list, screening, KYC, eligibility, rating or RM fact. Suite: `e2e_channel_intake`.
+negative-list, screening, KYC, eligibility, rating or RM fact. The bank's documents verdict states `missing` (the
+required types no document is held for: what the channel is asked to send) and `complete` (H.7 `DOCUMENTS_COMPLETE`):
+a required type is met only by a document a bank PERSON verified (`verifiedBy` a HUMAN principal, not awaiting review,
+not refused by the integrity gate) — a channel-declared, keyword- or model-classified type never meets it, and until a
+person verifies it the type is `awaitingVerification` while the channel still sees RECEIVED. Suites:
+`e2e_channel_intake`, `e2e_channel_intake_safeguards`.
 
 **The instant decision (H.7).** `POST /decision/api/channel-decisions/{ref}` (the channel's principal; body empty or
 `{requestRef}`, a steering key such as `outcome` 400). OFF (`instantDecision` false) is 409

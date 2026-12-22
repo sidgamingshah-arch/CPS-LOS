@@ -5,8 +5,9 @@ HELIX_DECISION_CHANNEL_TEST_BUDGET_OVERRIDE_ENABLED=true for the over-budget pro
 
 Setup: two run-unique API clients (ONLINE, PARTNER) on their policies; a dual-signed DECLINE_ONLY AUTO_DECISION_POLICY
 (preview-ack recorded) with two SME schemes — one whose decline rule fires on every rated deal, one whose rule never
-fires. A deal is made ready as a person would: adopted, approved by a second person, owned through a CLAIM an RM head
-accepts, spread confirmed, rated and confirmed, priced and the price accepted. At exit the pack is OFF again, every
+fires (both on the channel policies' schemes[]). A deal is made ready as a person would: its documents verified by a
+bank person, adopted, approved by a second person, owned through a CLAIM an RM head accepts, spread confirmed, rated and
+confirmed, priced and the price accepted. At exit the pack is OFF again, every
 master is back, the kill switch is lifted and the clients are revoked.
 
 Asserts:
@@ -102,6 +103,12 @@ def activate(payload, label):
                 f"mrm {label}")
 
 
+def channel_policy(principals, instant):
+    """The channel policy with the two schemes on its schemes[] (review fix a-channelsecurity-5: a channel sets only a
+    scheme its policy lists)."""
+    return {**CI.policy(principals, instant=instant), "schemes": [SCHEME_D, SCHEME_R]}
+
+
 # ------------------------------------------------------------------ deals
 
 SEQ = [0]
@@ -120,6 +127,9 @@ def intake(tok, scheme, docs=None, channel="ONLINE"):
 
 
 def make_ready(ref, cp_ref, accept_price=True):
+    # Review fix a-governance-2: DOCUMENTS_COMPLETE needs the delivered documents verified by a bank person.
+    for d in must(*call("GET", f"/origination/api/applications/{ref}/documents", actor=RM), "documents"):
+        must(*call("POST", f"/origination/api/applications/documents/{d['id']}/verify", actor=REVIEWER), "verify document")
     cp = CI.cp_by_ref(cp_ref)
     must(*call("POST", f"/counterparty/api/initiation/intake/{cp['id']}/adopt", {"reason": "e2e: intake pack reviewed"},
                actor=RM), "adopt")
@@ -205,8 +215,8 @@ def main():
     try:
         tok_on = CI.client(CI.ONLINE_ID)
         tok_pa = CI.client(CI.PARTNER_ID)
-        CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", CI.policy([CI.ONLINE_P], instant=False))
-        CI.put_master("CHANNEL_INTAKE_POLICY", "PARTNER", CI.policy([CI.PARTNER_P], instant=True))
+        CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", channel_policy([CI.ONLINE_P], False))
+        CI.put_master("CHANNEL_INTAKE_POLICY", "PARTNER", channel_policy([CI.PARTNER_P], True))
         activate(auto_policy(), "DECLINE_ONLY")
         sections(tok_on, tok_pa, route_rec, suspended)
     finally:
@@ -248,7 +258,7 @@ def sections(tok_on, tok_pa, route_rec, suspended):
     check("instant decision OFF is 409 CHANNEL_INSTANT_DECISION_OFF", st == 409
           and "CHANNEL_INSTANT_DECISION_OFF" in msg(b), f"{st} {msg(b)}")
     check("…and nothing was routed", history(ref_off) == [] and auto_rows(ref_off)["evaluations"] == [])
-    CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", CI.policy([CI.ONLINE_P], instant=True))
+    CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", channel_policy([CI.ONLINE_P], True))
 
     print("== 2. not ready ==")
     ref_nr, _ = intake(tok_on, SCHEME_D, docs=[])
