@@ -30,7 +30,7 @@ Branch `claude/bdb-w2-c-reporting`, cut from `e38f9ee`. Migration block 170–17
 | `2dbb48c` | Theme M frontend: Excel / print exports on DataTable, Portfolio Dashboard screen, report notes |
 | `8ce8282` | Theme M docs: Power BI read-only principal, report schedule locks, HTTP client inventory |
 | `292df53` | Theme M review fixes (audit window per type, all-null money sum, dashboard transactions, scoped run counts, stage-3 total) |
-| (this file) | handoff |
+| `329cc59` + this commit | handoff |
 
 ## 3. Migrations (both lines)
 
@@ -42,7 +42,28 @@ Branch `claude/bdb-w2-c-reporting`, cut from `e38f9ee`. Migration block 170–17
 
 ## 4. Verification
 
-VERIFICATION_PLACEHOLDER
+All checks ran on `292df53`, which includes every review fix. The handoff commits change only this file.
+
+| Step | Command | Result |
+|---|---|---|
+| Build | `mvn -DskipTests -Dmaven.compiler.release=21 clean package` | EXIT 0 (helix-common changed, so `clean` was used) |
+| Stack | fresh `HELIX_DATA_DIR`, `bash scripts/run-all.sh` | all services, the three modules and the gateway UP |
+| Full regression | `python3 scripts/run_regression.py` | **195 suites, 14,841 assertions passed, 0 failed**, Overall PASS, 42.9 min (`regression-reports/20261222T031254.md`) |
+| New API suite | `e2e_reporting_exports` (inside the regression) | 76 passed, 0 failed |
+| Frontend type-check / build | `npm ci` (run earlier in this session; `node_modules` unchanged since), `npx tsc --noEmit -p .`, `npx vite build` | clean; built (the usual chunk-size warning only) |
+| UI contract lint | `node scripts/ui-contract-lint.mjs --strict` | 0 violations in 190 files |
+| Selftests | `npm run {case,work,nomenclature,workbench,lint,screens,session,export}:selftest` | 268 / 110 / 14 / 130 / 194 / 18 / 36 / 27 passed, 0 failed (`export` is new; the case and workbench counts were updated for the new screen) |
+| Browser smoke | `node e2e/browser_smoke.mjs` (Vite dev on :5173) | 84 passed, 0 failed; 0 page errors, 0 console errors |
+| UI contract sweep | `node e2e/ui_contract_sweep.mjs` | 2,790 assertions, 0 failed (includes M1 sidebar-baseline with the new `portfoliodashboard` delta) |
+| New browser suite | `node e2e/reporting_exports.mjs` (stack-free) and `--stack` (live) | 14 / 14 and 9 / 9 passed |
+| Static guards | `check_migration_parity.py`, `check_http_client_timeouts.py`, `gen_http_client_inventory.py --check`, `check_pinned_supply_chain.py`, `airgap_check.py` | all OK (airgap 18 checks, 0 failed) |
+
+**Not run, and why.**
+- `build_sbom.py --online`: no prompt and no dependency changed (the xlsx writer is hand-written, with no new package).
+- `e2e_postgres_profile.py`: it is part of the regression list and passed there. No separate PostgreSQL drill was run beyond it.
+- `ui_chains.mjs`: not in the brief's list and not run.
+
+**Flake observed.** A first full run was lost to a container restart after 166 suites. In that run `e2e_coedit` was 15 passed / 1 failed, on the pre-review-fix build. In the complete re-run it passed 16 / 16 on a fresh stack. It touches nothing this lane changed. It was not re-run on `e38f9ee`, because the complete run had no failure to compare.
 
 ## 5. Independent review
 
