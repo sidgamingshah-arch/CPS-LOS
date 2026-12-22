@@ -25,10 +25,17 @@ Proves:
      gateway's next revocation refresh);
   7. revocation: a reason is required, a non-owner RM is 403; after it the client's token is 401 at the gateway,
      a new token is refused and a new secret is 409;
+ 7b. step-up on revocation: with LOGIN_POLICY listing api-client-revoke, the owner's revoke and an access
+     administrator's revoke are each 403 STEP_UP_REQUIRED (nothing revoked) until the person re-authenticates; the
+     policy is restored to the payload it had;
   8. expiry: a client registered to expire in ~40 s gets a token no longer than that, and after the expiry both the
      token and a new token request are refused;
   9. the rate tier: a RESTRICTED client is throttled (429 RATE_LIMITED) well before a person's default;
- 10. PERMISSIVE is unchanged for the UI: a token-less request with a person's X-Actor still passes.
+ 10. PERMISSIVE is unchanged for the UI: a token-less request with a person's X-Actor still passes;
+ 11. an owner change (a new registration version naming another person, maker-checker) retires the previous owner's
+     secret and every token minted under it (invalid_client, reason OWNER_CHANGED on the log; 401 at the gateway);
+     the registry says AWAITING_SECRET; changing the owner back never revives the first secret; only the owner in
+     force receives a fresh secret, which works once the gateway has refreshed.
 """
 import base64
 import json
@@ -42,6 +49,8 @@ from datetime import datetime, timedelta, timezone
 
 GW = os.environ.get("HELIX_GATEWAY_URL", "http://localhost:8080").rstrip("/")
 ADMIN, CHECKER, OWNER, RM = "config.admin", "config.checker", "treasury.ops", "rm.user"
+NEW_OWNER = "finance.ops"   # a second named person (TREASURY_OPS) the owner-change section hands a client to
+PASSWORD = "Helix@2026"     # the seeded demo sign-in password (UserSeeder)
 RUN = str(int(time.time()))[-6:]
 PASS, FAIL = 0, 0
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -151,6 +160,36 @@ def wait_refused(tok, path, label, seconds=40):
             return st, b
         time.sleep(1)
     return st, None
+
+
+def login_policy_record():
+    st, rec, _ = call("GET", "/config/api/masters/LOGIN_POLICY/DEFAULT")
+    return must(st, rec, "LOGIN_POLICY/DEFAULT")
+
+
+def put_login_policy(payload, maker=ADMIN, checker=CHECKER):
+    st, rec, _ = call("POST", "/config/api/masters/LOGIN_POLICY", {"recordKey": "DEFAULT", "payload": payload}, actor=maker)
+    rec = must(st, rec, "propose LOGIN_POLICY")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=checker)[:2], "approve LOGIN_POLICY")
+
+
+def wait_login_policy(pred, label, seconds=40):
+    end = time.time() + seconds
+    p = None
+    while time.time() < end:
+        st, p, _ = call("GET", "/config/api/auth/policy")
+        if st == 200 and pred(p):
+            return p
+        time.sleep(1)
+    print(f"  ERROR {label}: policy never became as expected: {p}")
+    sys.exit(1)
+
+
+def person_login(user):
+    st, b, _ = call("POST", "/config/api/auth/login", {"username": user, "password": PASSWORD})
+    tok = must(st, b, f"login {user}")["token"]
+    SECRETS.append(tok)
+    return tok
 
 
 def main():
@@ -322,6 +361,88 @@ def main():
     row = next((c for c in lst.get("clients", []) if c.get("clientId") == A), {})
     check("the registry shows it REVOKED with the reason", row.get("state") == "REVOKED" and "retired" in str(row.get("revokeReason")), row)
 
+    print("== 7b. step-up on revocation, when the policy lists api-client-revoke ==")
+    S = f"e2e-cc-{RUN}-s"
+    register(S, ["GET /counterparty/api/counterparties"])
+    st, b, _ = issue(S)
+    must(st, b, "issue S")
+    prior = login_policy_record().get("payload") or {}
+    step_on = {**prior, "stepUp": {**(prior.get("stepUp") or {}), "enabled": True, "actions": ["api-client-revoke"],
+                                   "maxAgeSeconds": 300}}
+    put_login_policy(step_on)
+    try:
+        wait_login_policy(lambda p: p["stepUp"]["enabled"] and "api-client-revoke" in p["stepUp"]["actions"], "step-up on")
+        st, b, _ = call("POST", f"/config/api/api-clients/{S}/revoke", {"reason": "e2e: step-up probe"}, actor=OWNER)
+        check("the OWNER's revoke without a recent re-authentication is 403 STEP_UP_REQUIRED",
+              st == 403 and "STEP_UP_REQUIRED" in msg(b), (st, msg(b)))
+        st, b, _ = call("POST", f"/config/api/api-clients/{S}/revoke", {"reason": "e2e: step-up probe"}, actor=ADMIN)
+        check("an access administrator's revoke (the role path) without one is 403 STEP_UP_REQUIRED too",
+              st == 403 and "STEP_UP_REQUIRED" in msg(b), (st, msg(b)))
+        st, lst, _ = call("GET", "/config/api/api-clients", actor=ADMIN)
+        row = next((c for c in (lst or {}).get("clients", []) if c.get("clientId") == S), {})
+        check("... and nothing was revoked", row.get("state") == "ACTIVE" and not row.get("revokedAt"), row)
+        otok = person_login(OWNER)
+        st, b, _ = call("POST", "/config/api/auth/step-up", {"password": PASSWORD}, token=otok)
+        stepped = must(st, b, "owner step-up")["token"]
+        SECRETS.append(stepped)
+        st, b, _ = call("POST", f"/config/api/api-clients/{S}/revoke", {"reason": "e2e: step-up shown"}, token=stepped)
+        check("the owner's revoke with a stepped-up session succeeds", st == 200 and (b or {}).get("state") == "REVOKED",
+              (st, msg(b)))
+    finally:
+        put_login_policy(prior)
+        wait_login_policy(lambda p: p["stepUp"]["enabled"] == bool((prior.get("stepUp") or {}).get("enabled"))
+                          and p["stepUp"]["actions"] == list((prior.get("stepUp") or {}).get("actions") or []),
+                          "policy restored")
+        print("  (LOGIN_POLICY restored to the payload it had)")
+
+    print("== 11. an owner change retires the previous owner's secret ==")
+    O = f"e2e-cc-{RUN}-o"
+    O_SCOPE = ["GET /counterparty/api/counterparties"]
+    register(O, O_SCOPE)
+    st, b, _ = issue(O)
+    secret_o = must(st, b, "issue O")["clientSecret"]
+    st, b, _ = token(O, secret_o)
+    tok_o = must(st, b, "token O")["access_token"]
+    st, _, _ = call("GET", "/counterparty/api/counterparties", token=tok_o)
+    check("the first owner's token works before the change", st == 200, st)
+    time.sleep(1.1)
+    register(O, O_SCOPE, owner=NEW_OWNER)   # v2 names another person (maker-checker); nobody issues a secret yet
+    st, b, _ = token(O, secret_o)
+    check("the previous owner's secret mints nothing after the change (invalid_client, the same words)",
+          st == 401 and (b or {}).get("error") == "invalid_client" and (b or {}).get("error_description") == words, (st, b))
+    st, _ = wait_refused(tok_o, "/counterparty/api/counterparties", "previous owner's token")
+    check("a token minted under the previous owner's secret is 401 at the gateway", st == 401, st)
+    st, lst, _ = call("GET", "/config/api/api-clients", actor=ADMIN)
+    row = next((c for c in (lst or {}).get("clients", []) if c.get("clientId") == O), {})
+    check("the registry names the new owner and says AWAITING_SECRET",
+          row.get("owner") == NEW_OWNER and row.get("state") == "AWAITING_SECRET", row)
+    st, b, _ = issue(O, actor=OWNER)
+    check("the previous owner can no longer receive a secret (403)", st == 403, (st, msg(b)))
+    time.sleep(1.1)
+    register(O, O_SCOPE, owner=OWNER)       # v3 names the first owner again; the secret they hold was never re-issued
+    st, b, _ = token(O, secret_o)
+    check("changing the owner back never revives the first owner's secret (invalid_client)",
+          st == 401 and (b or {}).get("error") == "invalid_client", (st, b))
+    st, ev, _ = call("GET", "/config/api/auth/login-events?clientId=" + O + "&limit=50", actor=ADMIN)
+    owner_changed = [e for e in (ev or []) if e.get("eventType") == "CLIENT_TOKEN_REFUSED" and e.get("reason") == "OWNER_CHANGED"]
+    check("both refusals are on the sign-in log with reason OWNER_CHANGED", len(owner_changed) >= 2,
+          [(e.get("eventType"), e.get("reason")) for e in (ev or [])][:6])
+    time.sleep(1.1)
+    register(O, O_SCOPE, owner=NEW_OWNER)   # v4: the new owner again, who now issues a fresh secret
+    st, b, _ = issue(O, actor=NEW_OWNER)
+    secret_o2 = must(st, b, "issue O by the new owner")["clientSecret"]
+    st, b, _ = token(O, secret_o2)
+    tok_o2 = must(st, b, "token O (new owner)")["access_token"]
+    end_at, st = time.time() + 40, None
+    while time.time() < end_at:   # the gateway barred every token of O until its next refresh after the fresh issue
+        st, _, _ = call("GET", "/counterparty/api/counterparties", token=tok_o2)
+        if st == 200:
+            break
+        time.sleep(1)
+    check("the new owner's fresh secret mints a token the gateway admits (after its refresh)", st == 200, st)
+    st, b, _ = token(O, secret_o)
+    check("... and the previous owner's secret stays refused", st == 401, (st, b))
+
     print("== 8. expiry ==")
     E = f"e2e-cc-{RUN}-e"
     exp_at = datetime.now(timezone.utc) + timedelta(seconds=40)
@@ -358,8 +479,8 @@ def main():
           crow is not None and crow.get("principalKind") == "SERVICE" and crow.get("canSignIn") is False, crow)
 
     # tidy: revoke the throttle / expiry clients so the registry is left closed
-    for cid in (R,):
-        call("POST", f"/config/api/api-clients/{cid}/revoke", {"reason": "e2e tidy"}, actor=OWNER)
+    for cid, owner in ((R, OWNER), (O, NEW_OWNER)):
+        call("POST", f"/config/api/api-clients/{cid}/revoke", {"reason": "e2e tidy"}, actor=owner)
 
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

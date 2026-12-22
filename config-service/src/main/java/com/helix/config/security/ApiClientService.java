@@ -9,6 +9,7 @@ import com.helix.common.auth.PasswordHasher;
 import com.helix.common.db.KeyedLock;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.security.LoginPolicy;
+import com.helix.common.security.StepUpGuard;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
 import com.helix.config.entity.ApiClientCredential;
@@ -70,6 +71,8 @@ public class ApiClientService {
     private final String secret;
     private final String issuer;
     private final String audience;
+    /** A PBKDF2 hash of nothing anyone holds, computed once: what a secret is checked against when no secret exists. */
+    private volatile String dummyHash;
 
     public ApiClientService(MasterDataService masters, ApiClientCredentialRepository credentials,
                             LoginSecurityService login, AccessAdminAuthority authority, KeyedLock keyedLock,
@@ -242,6 +245,10 @@ public class ApiClientService {
             throw ApiException.forbiddenAutonomy("'" + a + "' may not revoke API client '" + clientId + "': it needs "
                     + HumanText.sorted(ProtectedAction.API_CLIENT_REVOKE.allowedRoles()) + " or the client's owner");
         }
+        // Theme R step-up: a LOGIN_POLICY listing api-client-revoke is enforced on BOTH paths, the role holder's and
+        // the owner's (authority.holds resolves the role only, so it never asks for a step-up itself). 403
+        // STEP_UP_REQUIRED unless a recent re-authentication is shown; nothing is written (review e-security #1).
+        StepUpGuard.enforce(authority.stepUpPolicy(), ProtectedAction.API_CLIENT_REVOKE);
         ApiClientCredential c = credentials.findByClientId(clientId).orElse(null);
         if (c == null && reg == null) throw ApiException.notFound("No API client '" + clientId + "'");
         if (c == null) {
@@ -287,8 +294,11 @@ public class ApiClientService {
             keyedLock.lock("api-client", id);
             MasterRecord reg = activeOrNull(id);
             ApiClientCredential c = credentials.findByClientId(id).orElse(null);
+            // Exactly ONE PBKDF2 verify on every path: with no credential (or no secret) the secret is checked against
+            // a dummy hash computed once, so the time taken never tells a caller whether the client id exists or has a
+            // secret (review e-security #3; LoginSecurityService does the same for an unknown username).
             boolean secretOk = PasswordHasher.verify(clientSecret == null ? "" : clientSecret,
-                    c == null || c.getSecretHash() == null ? PasswordHasher.hash("x") : c.getSecretHash());
+                    c == null || c.getSecretHash() == null ? dummyHash() : c.getSecretHash());
             String why = null;
             if (reg == null && c != null && c.getSecretHash() != null && c.getRevokedAt() == null) {
                 // retired (or never re-approved): the secret dies with the registration, so a later re-registration
@@ -300,6 +310,10 @@ public class ApiClientService {
             else if (c == null || c.getSecretHash() == null) why = "NO_SECRET_ISSUED";
             else if (c.getRevokedAt() != null) why = "REVOKED";
             else if (!secretOk) why = "BAD_SECRET";
+            // Only the named owner holds the secret: once an approved registration version names another owner, the
+            // secret the previous owner received mints nothing more (and barred() refuses every token minted under
+            // it). The new owner issues a fresh one (review e-security #2; conservative owner default).
+            else if (ownerChanged(reg, c)) why = "OWNER_CHANGED";
             Instant expires = reg == null ? null : expiry(reg);
             Instant now = Instant.now();
             if (why == null && (expires == null || !expires.isAfter(now))) why = "EXPIRED";
@@ -344,7 +358,9 @@ public class ApiClientService {
 
     /**
      * Every client whose tokens the gateway must refuse when minted BEFORE {@code notBeforeMillis}: a revoked, expired
-     * or retired client ({@code Long.MAX_VALUE}, every token), and a rotated secret (the issue time of the current one).
+     * or retired client ({@code Long.MAX_VALUE}, every token), a client whose secret was issued to someone who is no
+     * longer its named owner ({@code Long.MAX_VALUE} until the new owner issues a fresh secret), and a rotated secret
+     * (the issue time of the current one).
      */
     @Transactional(readOnly = true)
     public List<Map<String, Object>> barred() {
@@ -355,6 +371,7 @@ public class ApiClientService {
             Instant exp = reg == null ? null : expiry(reg);
             long notBefore;
             if (c.getRevokedAt() != null || reg == null || exp == null || !exp.isAfter(now)) notBefore = Long.MAX_VALUE;
+            else if (ownerChanged(reg, c)) notBefore = Long.MAX_VALUE;   // the previous owner's secret and its tokens
             else if (c.getSecretIssuedAt() != null) {
                 // a token minted before the current secret, OR before the registration version now in force was
                 // approved (narrowed scopes / tier, a moved expiry), carries terms that no longer hold: refuse it
@@ -396,7 +413,7 @@ public class ApiClientService {
         if (c != null && c.getRevokedAt() != null) state = "REVOKED";
         else if (reg == null) state = "NOT_REGISTERED";
         else if (exp == null || !exp.isAfter(Instant.now())) state = "EXPIRED";
-        else if (c == null || c.getSecretHash() == null) state = "AWAITING_SECRET";
+        else if (c == null || c.getSecretHash() == null || ownerChanged(reg, c)) state = "AWAITING_SECRET";
         else state = "ACTIVE";
         m.put("clientId", clientId);
         m.put("principal", PrincipalKind.API_CLIENT_PREFIX + clientId);
@@ -415,6 +432,44 @@ public class ApiClientService {
         m.put("revokedBy", c == null ? null : c.getRevokedBy());
         m.put("revokeReason", c == null ? null : c.getRevokeReason());
         return m;
+    }
+
+    /** The registration's named owner, or null. */
+    private static String ownerOf(MasterRecord reg) {
+        Object o = reg == null || reg.getPayload() == null ? null : reg.getPayload().get("owner");
+        return o == null ? null : String.valueOf(o);
+    }
+
+    /**
+     * True when the client's current secret is held by someone who is not, or has not been at every point since it was
+     * issued, the client's named owner: the ACTIVE registration names another owner, or any registration version
+     * approved after the secret's issue did (so an owner change and back never revives the first owner's secret).
+     * False with no secret. Only the named owner holds the secret (Theme R custody rule; review e-security #2).
+     */
+    private boolean ownerChanged(MasterRecord reg, ApiClientCredential c) {
+        if (reg == null || c == null || c.getSecretHash() == null) return false;
+        String issuer = c.getSecretIssuedBy();
+        if (!ActorIdentity.same(ownerOf(reg), issuer)) return true;
+        Instant issued = c.getSecretIssuedAt();
+        if (issued == null) return true;   // a secret with no recorded issue cannot be shown to be the owner's
+        for (MasterRecord v : masters.history(TYPE, reg.getRecordKey())) {
+            boolean approved = "ACTIVE".equals(v.getStatus()) || "INACTIVE".equals(v.getStatus());
+            if (!approved || v.getCheckerAt() == null || !v.getCheckerAt().isAfter(issued)) continue;
+            if (!java.util.Objects.equals(v.getJurisdiction(), reg.getJurisdiction())) continue;
+            if (!ActorIdentity.same(ownerOf(v), issuer)) return true;
+        }
+        return false;
+    }
+
+    private String dummyHash() {
+        String h = dummyHash;
+        if (h == null) {
+            byte[] raw = new byte[32];
+            RANDOM.nextBytes(raw);
+            h = PasswordHasher.hash("hcs_" + Base64.getUrlEncoder().withoutPadding().encodeToString(raw));
+            dummyHash = h;
+        }
+        return h;
     }
 
     private static Instant expiry(MasterRecord reg) {

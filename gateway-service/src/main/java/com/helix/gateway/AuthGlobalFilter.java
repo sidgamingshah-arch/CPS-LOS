@@ -79,7 +79,10 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     private static final java.util.regex.Pattern SAFE_RAW_PATH = PORTAL_RAW_PATH;
     /** Theme R: the header carrying a verified person token's step-up time (epoch ms) to the services. */
     public static final String STEP_UP_HEADER = "X-Helix-Step-Up-At";
-    /** The caller origin the gateway reports on its own calls to config-service; never accepted from a caller. */
+    /**
+     * The caller origin the gateway reports to the services — on every routed request ({@link #filter}) and on its
+     * own calls to config-service (client token, logout); never accepted from a caller.
+     */
     public static final String CLIENT_ADDRESS_HEADER = "X-Helix-Client-Address";
     public static final String CLIENT_AGENT_HEADER = "X-Helix-Client-Agent";
     /** Theme R: the exchange attribute naming an API client's rate tier ({@link RateLimitFilter}). */
@@ -158,16 +161,22 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange incoming, GatewayFilterChain chain) {
         // Theme R: the step-up time a service reads is set ONLY here, from a verified token; a client's is dropped.
-        // Headers only the gateway itself may set: the step-up time and the caller origin it reports on its own
-        // calls to config-service (a caller's value would forge the sign-in audit's source address / agent).
-        org.springframework.http.HttpHeaders in = incoming.getRequest().getHeaders();
-        ServerWebExchange exchange = in.containsKey(STEP_UP_HEADER) || in.containsKey(CLIENT_ADDRESS_HEADER)
-                || in.containsKey(CLIENT_AGENT_HEADER)
-                ? incoming.mutate().request(r -> r.headers(h -> {
-                    h.remove(STEP_UP_HEADER);
-                    h.remove(CLIENT_ADDRESS_HEADER);
-                    h.remove(CLIENT_AGENT_HEADER);
-                })).build() : incoming;
+        // Headers only the gateway itself may set: the step-up time and the caller origin (a caller's value would
+        // forge the sign-in audit's source address / agent and dodge the per-address throttle). The origin is then
+        // set on EVERY forwarded request, the open login included (it returns before any token handling): the
+        // address of the connection this gateway accepted (exactly as POST /auth/token reports it) and the caller's
+        // own User-Agent. Without it config-service sees only this gateway's hop — one throttle bucket for every
+        // caller, or a loopback hop that is never throttled (review e-security #0, 2026-12-22).
+        ServerHttpRequest original = incoming.getRequest();
+        String callerAddress = GatewayTokenController.address(original);
+        String callerAgent = original.getHeaders().getFirst(org.springframework.http.HttpHeaders.USER_AGENT);
+        ServerWebExchange exchange = incoming.mutate().request(r -> r.headers(h -> {
+            h.remove(STEP_UP_HEADER);
+            h.remove(CLIENT_ADDRESS_HEADER);
+            h.remove(CLIENT_AGENT_HEADER);
+            h.set(CLIENT_ADDRESS_HEADER, callerAddress);
+            h.set(CLIENT_AGENT_HEADER, callerAgent == null ? "" : callerAgent);
+        })).build();
         ServerHttpRequest req = exchange.getRequest();
         // Review SEC-07: config-service's signed-out list is the gateway's own SERVICE-only dependency. The route
         // block matches the literal path only; a doubled slash (/config/api//auth/revocations) or a ;param
