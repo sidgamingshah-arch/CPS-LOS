@@ -42,8 +42,12 @@ CONDITIONS = [{"code": "STD_INSURANCE", "title": "Insurance of the financed asse
               {"code": "STD_FINANCIALS", "title": "Audited financials within 180 days of year end", "mandatory": True}]
 
 
+# The approve rate's drift on scheme C: one approval in a window that expects none (a deliberate breach).
+DRIFT = {"windowDays": 30, "minVolume": 1, "expectedApproveRate": 0.0, "maxApproveRateDeviation": 0.1}
+
+
 def schemes():
-    return [A.scheme(SA), A.scheme(SC, conditions=CONDITIONS),
+    return [A.scheme(SA), A.scheme(SC, conditions=CONDITIONS, driftThresholds=DRIFT),
             A.scheme(SK, caps={"maxAmount": 100_000_000, "maxTenorMonths": 12, "maxPd": 1.0, "maxAuthority": "CRO"}),
             A.scheme(SU, caps={"maxAmount": 100_000_000, "maxTenorMonths": 120, "maxPd": 1.0, "maxAuthority": "RM"}),
             A.scheme(SE), A.scheme(SD, approve=False, decline_pd=0.0)]
@@ -162,6 +166,7 @@ def run(_provider):
         release_section(deals["R"])
         cad_section(deals["A"])
         kill_switch_section(deals["Z"], pulled)
+        monitoring_section(deals, pack)
     finally:
         print("== restore ==")
         for key in pulled:
@@ -474,6 +479,48 @@ def kill_switch_section(ref, pulled):
     rp = replay(row["id"]) if row else {}
     check("replay reproduces the pack's AUTO_APPROVE behind the suspension",
           rp.get("reproduced") is True and rp.get("suspendedAtTheTime") is True, rp)
+
+
+def monitoring_section(deals, pack):
+    print("== 11. monitoring, drift and the AUTO_DECISIONS dataset cover approvals ==")
+    mon = must(*call("GET", f"/decision/api/auto-decision/monitoring?scheme={SA}"), "monitoring A")
+    t = mon.get("totals") or {}
+    autos = [e for ref in (deals["A"], deals["B"], deals["O"], deals["R"], deals["Z"]) for e in evaluations(ref)]
+    n_appr = sum(1 for e in autos if e.get("outcome") == "AUTO_APPROVE")
+    ar = t.get("approveRate") or {}
+    check("the approve rate states its numerator and denominator (the scheme's AUTO_APPROVE rows / its evaluations)",
+          ar.get("status") == "STATED" and ar.get("numerator") == n_appr and ar.get("denominator") == t.get("volume")
+          and "not enabled" not in str(ar.get("basis")), ar)
+    ao = mon.get("approvalOverrides") or {}
+    check("overrides of automated approvals are counted apart: 1 of the scheme's approvals",
+          ao.get("numerator") == 1 and ao.get("denominator") == n_appr and "approval" in str(ao.get("basis")), ao)
+    ov = mon.get("overrides") or {}
+    check("overrides of declines stay a separate rate (no automated decline on this scheme: NOT_STATED)",
+          ov.get("status") == "NOT_STATED" and ov.get("denominator") == 0, ov)
+    ac = (mon.get("approvalChecks") or {}).get("byCheck") or {}
+    check("the lane's approval checks are broken out (one STANDING_DECISION on the scheme)",
+          ac.get("STANDING_DECISION") == 1, mon.get("approvalChecks"))
+    qa = ((mon.get("qaByOutcome") or {}).get("AUTO_APPROVE") or {})
+    check("QA per outcome: the approvals were considered and sampled (rate 1.0)",
+          qa.get("considered", 0) >= 1 and qa.get("sampled") == qa.get("considered")
+          and (qa.get("sampledShare") or {}).get("status") == "STATED", mon.get("qaByOutcome"))
+    ed = (mon.get("earlyDelinquency") or {}).get("automated") or {}
+    check("early delinquency of automated approvals is a stated cohort now that approvals exist",
+          ed.get("cohort") == "automated approvals" and ed.get("approvals", 0) >= n_appr - 1, ed)
+    monc = must(*call("GET", f"/decision/api/auto-decision/monitoring?scheme={SC}"), "monitoring C")
+    rows = [x for x in monc.get("drift") or [] if x.get("packCode") == A.CODE and x.get("scheme") == SC]
+    m = next((x for x in (rows[0].get("metrics") if rows else []) if x.get("metric") == "approveRate"), {})
+    check("drift on the approve rate: 1 of 1 against an expected 0 ± 10% is BREACHED",
+          m.get("status") == "BREACHED" and m.get("numerator") == 1 and m.get("denominator") == 1, rows)
+    st, b = call("GET", "/portfolio/api/reports/datasets/AUTO_DECISIONS/rows", actor="cro")
+    drows = (b or {}).get("rows") if isinstance(b, dict) else None
+    drows = drows if isinstance(drows, list) else []
+    mine = [r for r in drows if r.get("applicationReference") in deals.values()]
+    check("the AUTO_DECISIONS dataset holds an AUTO_APPROVE row",
+          st == 200 and any(r.get("outcome") == "AUTO_APPROVE" for r in mine), (st, len(drows)))
+    ovr = [r for r in mine if r.get("applicationReference") == deals["O"] and r.get("outcome") == "AUTO_APPROVE"]
+    check("...and the approval override on it", ovr and str(ovr[0].get("overrides")) not in ("none", "NOT_APPLICABLE"),
+          ovr)
 
 
 if __name__ == "__main__":
