@@ -1,0 +1,278 @@
+# BDB fast build, week 3, lane e: brief
+
+Read `docs/handoff/w3-brief-common.md` first; its rules bind this lane.
+
+**Lane e: Theme T Islamic finance (thin slice: one Murabaha deal end to end) and Theme S AWS / performance (thin slice: HA notes for the built-in modules, a PostgreSQL load suite with latency gates, lint-checked AWS reference templates). Built in a fixed priority order with cut lines.**
+Branch `claude/bdb-w3-e-islamic-aws`. Migration block `250`–`259`. Handoff `docs/handoff/w3-lane-e.md`.
+
+Scope: plan Themes T and S (`docs/RFP-ROADMAP-PLAN.md`), week-3 thin slices only. The plan puts the full depth of T and of S (AWS reference + load suite) in week 4. Build on:
+- the facility vocabulary: `FacilityTypeRegistry` (`SHIPPED_PAYLOAD` is both the seed and the built-in fallback; it resolves in-process inside config-service), helix-common `FacilityTypeResolver` (LITERAL_THEN_CANONICAL; cached, fail-soft), and the `FACILITY_MASTER` / `CP_MASTER` / `CODE_VALUE FACILITY_TYPE` seeds in `MasterSeeder`;
+- pricing: `PricingEngine`, `RiskService.price` (the additive `PricingResult.detail` JSON, length 16000), `PricingAcceptanceService` (D-L2), and `FtpService` (an unknown type falls back to the CONTRACTUAL tenor);
+- capital: `CapitalEngine` (CCF default 1.0, funded);
+- workflow:
+  - the `WORKFLOW_DEFINITION` stage `when` (helix-common `DealSelector`, `StageWhen.filter`, validated by `ConfigService.stageWhenProblems` at draft 400 and sign-off 409);
+  - the engine's multi-actor approval gates (`WorkflowEngine.openApprovalGate` / `recordApproval` / `approvalGateOpen`, `DirectoryPin.GATED`; `recordApproval` today requires `ProtectedAction.COMMITTEE_VOTE`);
+- routing and votes: decision `ApprovalGateClient` (fail-loud; `openGate(ref, stageKey, quorum, excludedActor, note, actor)`, `recordApproval`, `gate`). The committee pattern: the engine's round is the vote of record, and `DecisionService` projects each accepted vote locally after `gates.recordApproval`. Also `DecisionService.readRoute` (it runs before the automated lane in `routeUnlocked`, and also serves `evaluateReversalRoute`);
+- `PersonGate`, `KeyedLock` / `ClusterLock`, and `FacilityAmendmentService` (`propose` / `proposeInternal`);
+- the content-file pattern of `config/jurisdiction-packs/BH-CBB/data-protection.json`;
+- Theme S: `_pg_harness.PgCluster`, `_ai_safety_harness.Stack`, `e2e_postgres_profile.py`, `airgap_check.py` (`--env-file`, `--internal-hosts`), `check_pinned_supply_chain.py`, the module networks in `docker-compose.yml`, the gateway's Theme L limits, and `docs/DEPLOYMENT-HA-DR.md` §4 / §8.
+
+**Priority and cut lines.** Build the tiers in this order.
+- Each tier ends regression-green and committed before the next one starts.
+- The handoff names the last tier reached.
+- A cut item lands only as a written follow-up in the handoff: its scope, anchors and acceptance assertions. Never as a stub endpoint, an empty class, a script with no checks, or a `.tf` file the lint does not cover.
+
+1. **T1 (must): the Sharia gate.**
+   - The facility vocabulary, `IslamicContract` and `IslamicFacilityMasterValidator`.
+   - The Sharia-board stage: the config validator twin, the workflow engine's declared action + `V1.250`, and `ProtectedAction.SHARIA_BOARD_VOTE`.
+   - Decision `/api/sharia` + `V99.8.250`.
+   - The routing gate and the amendment refusal.
+   - Their `e2e_islamic_finance` sections and the `ShariaBoardCard`.
+   - The workflow-engine change belongs INSIDE T1. Without the declared action, `recordApproval` accepts only `COMMITTEE_VOTE` holders, so a Sharia scholar could vote only by holding a credit-committee role. That is exactly the separation the gate exists for, and the engine's round is the vote of record that decision projects.
+2. **T2 (must): profit-rate pricing.** `IslamicPricingSchema`, `detail.islamic`, the content file's PRICING block, the Pricing Lab panel, and their e2e sections.
+3. **S1 (should): HA notes.** `DEPLOYMENT-HA-DR.md` §4 rows and the §8 per-module table, plus `docs/DEPLOYMENT-AWS.md`. Write `DEPLOYMENT-AWS.md` whatever S3 reaches: it carries the AWS invariants below as acceptance criteria.
+4. **S2 (should): the load suite.** `perf_load_suite.py`, `config/perf/targets.json`, `--selftest` in CI, and one measured run.
+5. **S3 (cut first): the AWS Terraform and `check_deploy_templates.py`, which land together or not at all.**
+   - A partial cut keeps `deploy/aws/services.json` with the lint's catalogue checks against `run-all.sh` and compose.
+   - The Terraform modules then become the written follow-up.
+
+**Shared files: lane e's anchors.**
+- Other lanes have their own anchors. Never move, reflow or re-punctuate a neighbour's lines. Each hunk sits at least one unchanged line away from another lane's.
+- **`DecisionService.java`**:
+  - one line in `readRoute`, directly before the `// BDB H.1: origination's eligibility verdict` comment (after `dealFacts` is computed): `shariaGate(reference, risk, exposure, dealFacts);`;
+  - the private `shariaGate(...)` method goes after `pending()` and directly before `parseOutcome(...)`. Its optional `@Autowired(required = false) ShariaReviewService` field sits in the same hunk, not in the field block. Lane a's method goes after `parseOutcome`, so `parseOutcome`'s unchanged lines keep the two hunks apart;
+  - never touch `routeUnlocked`, `RouteFacts`, `resolveRoute` or `RouteReads` (lane b), or the channel route (lane a);
+  - `ShariaReviewService` must not depend on `DecisionService` (no circular bean).
+- **`MasterController.java`**: the optional `IslamicFacilityMasterValidator` field directly after the `aiMeasurement` final field (the head of the optional block), and its call directly after `cpConfig.validate(masterType, recordKey, payload);`. Lane a is after the security line, lane c directly before it, and lane d after the decisioning call. There is no `AssessmentMethodSchema` call in `gate()`: that one lives in `ConfigService`.
+- **`ConfigService.java`**:
+  - the PRICING draft check directly after the `WORKFLOW_DEFINITION` draft block, before `return doCreateDraft(...)`;
+  - the stage `approval` checks inside `stageWhenProblems`' loop. Both WORKFLOW_DEFINITION blocks keep calling it unchanged;
+  - the PRICING sign-off check directly after the WORKFLOW_DEFINITION sign-off block, before `boolean activating`. Lane b's rollout-order check goes after the preview-ack checks.
+- **`ProtectedAction.java`**: append after `TOKENISED_EXPORT` (its `;` becomes `,`). Lanes b and d insert mid-enum.
+- **`MasterSeeder.java`**: lane e owns it this week. Lanes a and d add their own `@Order`'d seeder classes. Lane e's edits:
+  - the FACILITY_MASTER rows directly after the `LC` / `BG` alias rows (before the FACILITY_TYPE_REGISTRY block);
+  - the CP_MASTER rows directly after `BILL_DISCOUNTING`'s;
+  - a correction to the CODE_VALUE FACILITY_TYPE comment. It says the dropdown offers "exactly the CANONICAL vocabulary", and three canonical types are now deliberately not offered.
+- **`scripts/run_regression.py`**: insert `e2e_islamic_finance` directly after `e2e_data_sources_config`. `e2e_lifecycle_rekyc` stays LAST.
+- **`.github/workflows/ci.yml`**: there is no static-guard job (the jobs are `supply-chain`, `backend`, `frontend`). Add ONE new job `deploy-perf-static` directly after `supply-chain` and before `backend`:
+  - the same SHA-pinned `actions/checkout@11d5960a…`, `persist-credentials: false`, a 5-minute timeout, stdlib Python only, no setup-java;
+  - steps only for scripts that landed;
+  - `check_pinned_supply_chain.py` must pass on it.
+- **Frontend**:
+  - `api.ts`: a `sharia` namespace directly after the `optimiser` namespace (before `exports`), never at EOF. `call` is module-private, so the namespace stays in `api.ts`. The profit-rate panel reads `detail.islamic` from the existing `risk` pricing read;
+  - `pages/DealWorkspace.tsx`: the import directly after the `./ExposureNorms` import, and a new `<section id="ws-sharia">` directly after the `ws-pricing` section;
+  - `pages/PricingLab.tsx`: one import + one mount;
+  - the components live in their own files (`pages/ShariaBoardCard.tsx`, `pages/IslamicContractPanel.tsx`);
+  - no new screen, so `screens.ts`, `screen-loaders.ts`, `workbenches.ts`, `case-stages.ts`, `CODE_DOMAINS`, `Masters.tsx` and `config-forms.tsx` are untouched and the pinned nav counts do not move.
+- **Docs**:
+  - `DEPLOYMENT-HA-DR.md` §4: the invariant row directly after `routes and decides never interleave`, and the gate-table row directly after `concession (pricing exception) L1 / L2`;
+  - §8: the per-module table REPLACES the one "built-in modules" bullet, and the caches bullet gains its week-4 path;
+  - `docs/JURISDICTION-PACK-BH-CBB.md`: a row directly after the `WORKFLOW_DEFINITION` row.
+- **Generated files**:
+  - lane e adds no HTTP client (the Sharia service reuses `ApprovalGateClient` and the upstream clients). If one is added, run `gen_http_client_inventory.py` locally only to verify;
+  - lane e changes no prompt and no dependency, so `sbom/` is untouched;
+  - the integrator regenerates every generated file after the merge.
+- **Do NOT edit**:
+  - `AutoDecisionService` / `AutoDecisionPolicyValidator` internals (lane b);
+  - the channel paths (lane a);
+  - `_ai_safety_harness.py` and `e2e_postgres_profile.py` (lanes a and b have sections there).
+
+Migrations: workflow `V1.250` and decision `V99.8.250`, each with its PostgreSQL twin. config `V2.25x` and risk `V109.25x` are reserved but should not be needed: masters and packs are payload, and `detail.islamic` fits the existing `detail` column.
+
+**Theme T: Islamic finance.**
+
+- **[T1] Facility types (vocabulary, not a code branch).**
+  - Add `MURABAHA`, `IJARA` and `MUSHARAKA`:
+    - as canonical types in `FacilityTypeRegistry.SHIPPED_PAYLOAD`;
+    - as `FACILITY_MASTER` rows with illustrative triples: MURABAHA `FUND_BASED / NON_REVOLVING / SHORT_TERM`; IJARA and MUSHARAKA `FUND_BASED / NON_REVOLVING / LONG_TERM`;
+    - each with an illustrative, non-empty `CP_MASTER` template, so `e2e_facility_vocabulary`'s "every canonical type has a classification and a CP template" stays green.
+  - Add a helix-common closed vocabulary `IslamicContract` (MURABAHA = SALE, IJARA = LEASE, MUSHARAKA = PARTNERSHIP).
+    - Its `of(facilityType)` resolves through `FacilityTypeResolver`: the cached, fail-soft read that `FtpService`, `CapitalEngine` and `ConditionPrecedentService` already use (literal-only on a cold outage, never a refusal). A conventional deal therefore gains no strict read and no new failure mode.
+    - Week 3 ships no Islamic alias, so the three literal names classify even with a cold resolver.
+    - Open question: once week 4 adds bank aliases, must the routing gate classify strictly?
+  - Add an `IslamicFacilityMasterValidator`, wired by ONE call in `MasterController.gate()` (anchor above).
+    - It refuses a `FACILITY_MASTER` record whose key resolves, in-process through `FacilityTypeRegistry`, to an Islamic contract, when its classification is anything but `FUND_BASED`.
+    - The refusal is 400 at submit, and the same 400 when `gate()` re-runs on the checker's approve, so nothing becomes ACTIVE. The master gate answers 400 on both paths; there is no 409 there.
+  - Conservative default: the types are NOT added to the global `CODE_VALUE FACILITY_TYPE` dropdown.
+    - CODE_VALUE is one global record, so adding them would offer them in IN-RBI too.
+    - A bank enables them through a maker-checker edit of CODE_VALUE.
+    - A canonical type that is not offered is a note in `e2e_facility_vocabulary`, not a failure.
+    - Record this as an open question.
+  - Capital is unchanged: CCF 1.0 funded and the standard exposure class. Record the CBB / IFSB risk weights as an open question, Musharaka especially.
+  - FTP has no behavioural key for these types, so it uses the contractual tenor and states that in its detail.
+  - Existing deployments: the new master rows reach them (each is a new record key), but the stored `FACILITY_TYPE_REGISTRY/DEFAULT` record does not change, because seeding is absent-only. Its reconciliation shows "FACILITY_MASTER classifies MURABAHA, which is not in the canonical vocabulary" as an observation, not an issue. The handoff names the maker-checker remedy.
+- **[T1] Sharia-board approval, a configurable workflow stage.**
+  - The stage: `{key: SHARIA_REVIEW, humanGate: true, when: {facilityTypes: [MURABAHA, IJARA, MUSHARAKA]}, approval: {action: SHARIA_BOARD_VOTE, minQuorum: 2}}`, placed after CREDIT_PROPOSAL and before APPROVAL.
+  - The config validator twin extends `stageWhenProblems` in place. It runs at draft (400) and sign-off (409) and checks that:
+    - `approval.action` is from a closed list (`COMMITTEE_VOTE`, `SHARIA_BOARD_VOTE`);
+    - `minQuorum` is at least 2 for `SHARIA_BOARD_VOTE`;
+    - the stage is not APPROVAL, is a humanGate, and is in no parallel group.
+  - The engine (workflow `V1.250` + twin: `approval_action` and `approval_min_quorum` on `workflow_stage_states`) materialises the block. For a stage with a declared action:
+    - `openApprovalGate` refuses a quorum below `minQuorum` (409);
+    - `recordApproval` checks the DECLARED action instead of `COMMITTEE_VOTE`. A credit-committee member cannot vote on the Sharia board, and a Sharia scholar cannot vote on the credit committee;
+    - `DirectoryPin.GATED` gains `SHARIA_BOARD_VOTE`.
+  - A stage without the block is byte-identical. The existing `approvalGateOpen` already stops a convened round from being advanced past without quorum.
+  - New `ProtectedAction.SHARIA_BOARD_VOTE("sharia-board-vote", Set.of("SHARIA_BOARD"))`, appended at the end of the enum.
+  - The shipped seed gives no one `SHARIA_BOARD`: a board member is a named person the bank adds through ACTOR_ROLE maker-checker. The handoff says so and names the remedy.
+- **[T1] decision-service `/api/sharia`.** Decision `V99.8.250` + twin: `sharia_reviews` (one row per round, unique on reference + round, on both lines) and `sharia_opinions` (the projection of the engine's accepted votes, as committee votes are projected).
+  - `GET /decision/api/sharia/{ref}` is the one verdict, shared with routing: NOT_APPLICABLE / NOT_CONVENED / IN_REVIEW / APPROVED / REJECTED / STALE. It carries the quorum, the votes, rationales and conditions, the pinned pricing id and the structure fingerprint. The UI renders it and never re-derives the rule.
+  - `POST /decision/api/sharia/{ref}/convene`:
+    - X-Actor is required (400); the convener must be a person (403 `forbiddenAutonomy`) holding WORKFLOW_ADVANCE (the engine checks it);
+    - it requires an Islamic deal, a price of record ACCEPTED under D-L2, and a `SHARIA_REVIEW` stage in the deal's flow (409 `SHARIA_STAGE_NOT_IN_FLOW` otherwise);
+    - it pins the accepted pricing id plus a fingerprint of the facilities (id, type, amount, currency, tenor), then calls `ApprovalGateClient.openGate(ref, SHARIA_REVIEW, minQuorum, excludedActor = the convener, note, convener)`. The engine then refuses the convener's vote, as it refuses a committee's router;
+    - it runs under `ClusterLock` `decision.sharia-convene`, because it calls other services between its read and its write. The round insert takes `KeyedLock("sharia-review", ref)` as its first statement, backed by the unique index.
+  - `POST /decision/api/sharia/{ref}/opinions {outcome: APPROVE|REJECT, rationale, conditions[]}`:
+    - the voter is a person and holds `SHARIA_BOARD_VOTE`. They are never the RM of record (read live and strictly, 502 on an outage) and never the convener (403);
+    - a rationale is required (400);
+    - the vote is recorded on the engine first (fail-loud), then projected under `KeyedLock("sharia-opinion", ref)`;
+    - REJECT is recorded as `DECLINE` in the engine's `Enums.DecisionOutcome`;
+    - stamped `audit.human`.
+  - **Routing gate.**
+    - It is the one `readRoute` line (anchor above). `readRoute` runs before the automated lane and also serves `evaluateReversalRoute`, so the gate stops every route without touching `routeUnlocked`, `RouteFacts` or `resolveRoute`: automated (including lane b's APPROVE_AND_DECLINE), human, and an H.4 override / appeal.
+    - `shariaGate` classifies on `dealFacts.facilityTypes()`. With no Islamic type it returns at once: nothing read, nothing added, routing byte-identical.
+    - An Islamic deal is compared against the accepted pricing (`risk.pricing().id()` / `acceptedBy`) and against the fingerprint of the envelope routing already read. The refusals:
+      - 409 `SHARIA_APPROVAL_REQUIRED` until the round is APPROVED;
+      - 409 `SHARIA_REJECTED` on any dissent;
+      - 409 `SHARIA_REVIEW_STALE` when the accepted pricing id or the fingerprint moved;
+      - 409 `ISLAMIC_DEAL_MIXED`;
+      - 502 when the engine's round cannot be read.
+    - On success it adds `sharia` to `exposure.basis()`, so the decision row carries an additive `routingBasis.sharia`.
+    - The stage's own status is never the gate: a manual advance of `SHARIA_REVIEW` does not satisfy routing.
+    - Lane a's channel path reaches this gate through the existing route and reports the 409 as its REFER. Lane e adds nothing to the channel path.
+    - Conservative default: NO route of any kind, automated or human, decline or approval, until the board approves. Record this as an open question: may a decline route without the Sharia review? (A REJECTED Islamic deal is left to its RM to withdraw.)
+  - The existing `DealStructure.islamic` "Islamic window" flag does not trigger the gate. The verdict quotes it as a note only, because `e2e_smoke` sets `DUAL_OBLIGOR islamic=true` on a conventional deal. Record this as an open question.
+  - `FacilityAmendmentService` refuses, in the path `propose` and `proposeInternal` share, any proposal touching an Islamic facility with 409 `SHARIA_REREVIEW_REQUIRED`. Re-review is week 4.
+  - Out of scope (week 4), named in the handoff: the commodity-broker adapter, Islamic document templates and T&C, conditions carried into CAD, case-view and next-action integration, a lifecycle notice for convening, Sharia-specific capital, and bank-named products and aliases.
+- **[T2] Profit-rate pricing (deterministic).**
+  - An optional `islamic` block on the `PRICING` pack: `rateLabel: PROFIT_RATE` and one method per contract:
+    - MURABAHA `DEFERRED_SALE_ANNUITY {paymentFrequencyMonths}`;
+    - IJARA `LEASE_RENTAL_ANNUITY {rentalFrequencyMonths, residualValueShare}`;
+    - MUSHARAKA `EXPECTED_PROFIT_RATE`.
+  - One helix-common schema, `IslamicPricingSchema`, runs at draft (400) and sign-off (409) in `ConfigService` (anchors above), and again in the engine.
+  - `RiskService.price` makes one call, after the engine's figures and before the save, into a new risk `IslamicPricingService`:
+    - no Islamic facility leaves everything byte-identical: no read, no key added;
+    - a deal mixing Islamic and conventional facilities is 409 `ISLAMIC_DEAL_MIXED`;
+    - a pack with no method for the contract is 409 `ISLAMIC_PRICING_NOT_CONFIGURED`. A config outage that falls back to `DefaultRulePacks` lands here too, and is never guessed;
+    - otherwise it writes an additive `detail.islamic` block: contract, nature, method, pack code and version, `profitRate` (= `recommendedRate`, the one figure of record, never a second rate), and the inputs and workings per facility.
+  - The per-facility figures:
+    - Murabaha: cost price = facility amount; installment = annuity at `profitRate × f/12` over `tenor/f` periods, rounded half-up to the currency's minor units (`java.util.Currency`, so BHD has 3); total profit = n × installment − cost; deferred sale price = cost + profit.
+    - Ijara: the periodic rental by the same annuity, with the residual value as a balloon.
+    - Musharaka: the profit-sharing ratio is **Not stated**. Record its source as an open question.
+    - A tenor that is not a whole number of periods, or a missing amount or tenor, is NOT_STATED with the reason, never 0.
+  - `recommendedRate`, `raroc`, `breakdown`, capital and the D-L2 accept are untouched. The optimiser and concessions run unchanged on the profit rate; record that as an open question.
+  - The shipped packs are NOT changed. No signed pack moves, and the BH-CBB unsigned seeds are left as they are, so `e2e_bahrain_pack` is not affected.
+  - The Islamic content ships as an illustrative, NOT-loaded content file, `config/jurisdiction-packs/BH-CBB/islamic-finance.json` (contract `helix.jurisdiction-pack.islamic-finance/1`).
+    - T1 delivers it with the `SHARIA_REVIEW` stage; T2 adds the `islamic` PRICING block.
+    - A bank submits both as new pack drafts for the two signers.
+  - Add a row to `docs/JURISDICTION-PACK-BH-CBB.md` (anchor above).
+- **UI.**
+  - [T2] `IslamicContractPanel` in Pricing Lab, from `detail.islamic`:
+    - it carries a `DeterministicBadge` and `term("Recommended profit rate")`;
+    - it shows the installment / rental schedule figures in the facility currency, and Musharaka's ratio as **Not stated**;
+    - it never draws a second rate.
+  - [T1] `ShariaBoardCard` in Deal Workspace:
+    - the verdict as a `StatusChip`;
+    - the convene and opinion buttons as `GateButton`s that show the SoD reason before the click;
+    - a `DataTable` of opinions, a `HumanBadge`, and `useConfirm` for REJECT.
+  - Client functions go in `frontend/src/api.ts` (anchor above).
+  - Run `ui-contract-lint --strict` on every touched file.
+- **e2e.**
+  - `scripts/e2e_islamic_finance.py` runs on a private `_ai_safety_harness.Stack` (config, counterparty, origination, risk, decision, workflow, limit, gateway) on OS-assigned ports.
+  - Setup, in order:
+    - it signs the BH-CBB packs as `e2e_bahrain_pack` does;
+    - it drafts and signs new WORKFLOW_DEFINITION (T1) and PRICING (T2) versions built from the content file;
+    - it creates its Sharia-board members through ACTOR_ROLE maker-checker (`config.admin` submits, `config.checker` approves): two `SHARIA_BOARD` scholars for the approval, a third for the dissent, and one scholar holding `SHARIA_BOARD` only;
+    - it calls `POST /<svc>/api/governance/rbac/cache/invalidate` on the private decision and workflow services;
+    - only then does it create the deals. The shipped seed holds no `SHARIA_BOARD`, and the suite says so.
+  - Each assertion group carries its tier, so the suite lands with the tier it proves. Register it in `run_regression.py` (anchor above).
+  - T1 assertions:
+    - the masters and the validator: a NON_FUND_BASED MURABAHA is refused 400 at submit, and again 400 at the checker's approve of a pending record; the reconciliation is clean;
+    - a `minQuorum` of 1 and an unknown `approval.action` are refused at draft (400) and at sign-off (409);
+    - `SHARIA_REVIEW` is materialised for the Murabaha deal and absent for a conventional one;
+    - convening before acceptance is 409;
+    - a refused vote (403): by the RM of record, by the convener, by a committee-only member (the seeded `cro`), and by a SYSTEM principal;
+    - the `SHARIA_BOARD`-only scholar's vote on the deal's credit-committee round is 403. The Murabaha is sized into a committee tier of the BH-CBB matrix for this;
+    - one vote leaves routing at 409 `SHARIA_APPROVAL_REQUIRED`; a dissent gives `SHARIA_REJECTED`;
+    - a re-price and re-accept after approval gives `SHARIA_REVIEW_STALE`;
+    - a manual advance of the stage does not satisfy routing;
+    - two approvals let the route go through with `routingBasis.sharia`;
+    - a conventional deal's routing is byte-identical, with no `sharia` key;
+    - an amendment touching the Murabaha facility is 409;
+    - the rating, pricing and capital rows are byte-identical before and after every Sharia act.
+  - T2 assertions:
+    - a malformed `islamic` block is refused at draft (400) and sign-off (409);
+    - a conventional deal's `recommendedRate`, `raroc`, `breakdown` and capital are byte-identical across the PRICING version that adds `islamic`, and it carries no `detail.islamic`;
+    - a BHD Murabaha has `profitRate == recommendedRate`, with the installment, profit and sale price recomputed independently in the suite at 3 decimals;
+    - an Ijara rental is recomputed independently, and Musharaka's ratio is NOT_STATED;
+    - mixed and unconfigured deals are 409.
+  - `frontend/e2e/stackfree_islamic_finance.mjs` (on `stackfree_common.mjs`) renders the panel and the card from fake verdicts: every state, the SoD reasons, Not stated, and no raw JSON.
+  - These stay green: `e2e_facility_vocabulary`, `e2e_facility_alias_resolution`, `e2e_cp_config`, `e2e_config_dimensions`, `e2e_workflow_engine`, `e2e_amendment`, `e2e_pricing_proposal_acts`, `e2e_bahrain_pack`, `e2e_auto_decisioning` and `e2e_smoke`.
+
+**Theme S: AWS and performance.**
+
+- **[S1] HA notes.**
+  - New `docs/DEPLOYMENT-AWS.md`. It holds the AWS invariants listed under S3 as acceptance criteria, whether or not S3 lands.
+  - `docs/DEPLOYMENT-HA-DR.md` §8: a per-module table (FinExtract, AI CAM and its ten services, Auto-scoring) replaces the "built-in modules" bullet. For each module it states:
+    - its state and instance count;
+    - its recovery: EFS backup / restore, with RTO / RPO **Not stated** until measured;
+    - the owning service's behaviour while it is down:
+      - FinExtract down: the labelled Doc Intelligence fallback;
+      - Auto-scoring down: BUILT_IN answers, and the PD calibration import is 502 naming the hand-authored path;
+      - AI CAM down: 502, with nothing invented.
+  - The same section's per-instance caches bullet gains the week-4 path.
+  - §4 (anchors above):
+    - an invariant row: "one Sharia review round per (reference, round); convening calls workflow between its read and its write". `ClusterLock` `decision.sharia-convene`, plus `KeyedLock` `sharia-review` and the unique index on both lines;
+    - a gate-table row: Sharia opinion, `ShariaReviewService`, `sharia-opinion`;
+    - Proved: `e2e_islamic_finance` on SQLite (the index refusing a duplicate). The PostgreSQL concurrency proof in `e2e_postgres_profile` is a week-4 follow-up, because lane e does not edit that file this week.
+- **[S2] Load suite** `scripts/perf_load_suite.py`. Python standard library only, so a no-binary environment can run it (record k6 / Gatling as an open question).
+  - Targets live in `config/perf/targets.json` (contract `helix.perf.targets/1`):
+    - the classes INTERACTIVE_READ 2 s, TRANSACTION_WRITE 3 s and HEAVY_COMPUTE 5 s;
+    - the gated percentiles p90 and p95;
+    - nominal and peak concurrency, duration and warm-up;
+    - an endpoint-to-class map. The shipped mapping is a default:
+      - reads: `GET /decision/api/case/{ref}`, `GET /risk/api/risk/{ref}`, `GET /origination/api/applications/{ref}`;
+      - writes: `POST /origination/api/applications`, `POST /origination/api/applications/{ref}/facilities`;
+      - compute: `POST /risk/api/risk/{ref}/rate`, `POST /risk/api/risk/{ref}/capital`, `POST /risk/api/risk/{ref}/pricing`.
+    - Record the BRD mapping as an open question.
+  - The boot:
+    - a private PostgreSQL 16 (`_pg_harness`), plus a `PerfStack(H.Stack)` subclass with a private gateway, all on OS-assigned ports (never 8080–8093, 8101–8110 or 5173);
+    - `HELIX_DB=postgres` and the URL are passed through `Stack`'s env argument, because `Stack` strips the caller's `HELIX_*` variables;
+    - `PerfStack` overrides `_spawn` with its own JVM flags (`-Xms1g -Xmx1g`, default tiered compilation) and records them in the report. The shared `Stack` hard-codes `-Xmx384m -XX:TieredStopAtLevel=1`, which would make the figures meaningless. `_ai_safety_harness.py` is not edited, so every other suite's boot is byte-identical;
+    - the private gateway runs the shipped Theme L limits unchanged (capacity 5000, refill 1000/s per principal and route), and virtual users rotate over distinct principals;
+    - it builds the fixtures untimed, then measures through the gateway.
+  - Gates:
+    - p90 and p95 within the class bound at BOTH nominal and peak load;
+    - zero 5xx and zero unexpected statuses. A 429 / 413 is unexpected, and is reported with the limit in force, never raised to pass;
+    - correctness under load: the figures re-read afterwards are byte-identical to the pre-run snapshot;
+    - the peak-over-nominal degradation is REPORTED, not gated. Record a bound as an open question.
+  - Exit 0 is pass, 1 is a gate failure, and 2 means NOT RUN (no PostgreSQL binaries).
+  - It writes `regression-reports/perf-<ts>/` (JSON + Markdown) naming the host, CPU count, JVM, JVM flags and PostgreSQL version, labelled "a reference measurement on this host, not a production capacity claim".
+  - It is NOT in `run_regression.py` SUITES. Its `--selftest` runs in the CI job `deploy-perf-static` with no stack: percentile maths, gate evaluation, targets-file validation, and the reserved-port refusal.
+- **[S3] AWS reference** `deploy/aws/`. Record ECS vs EKS / Helm as an open question.
+  - Terraform for ECS Fargate:
+    - provider versions pinned exactly, images by a digest variable;
+    - the region a required variable with no default, and no cross-region replication (record residency as an open question);
+    - a `deploy/aws/services.json` catalogue read with `jsondecode` / `for_each`.
+  - Its contents:
+    - a VPC with private subnets in at least 2 AZs, no NAT or internet gateway, and VPC endpoints (S3 gateway, ECR, logs, Secrets Manager, KMS);
+    - RDS PostgreSQL 16 Multi-AZ: encrypted, deletion protection, 35-day backups, not public, a parameter group with `rds.force_ssl=1`, and the C-collation `helix` database as a documented step;
+    - the S3 DMS bucket (`HELIX_DMS_STORE=s3`): versioned, SSE-KMS, all four public-access blocks, a TLS-only and VPC-endpoint bucket policy, no expiration rule;
+    - an ALB, internal by default (record this as an open question): HTTPS only with TLS 1.2+, `drop_invalid_header_fields`, and an `idle_timeout` at least the gateway's longest route (900 s);
+    - WAF v2: managed rule groups with `SizeRestrictions_BODY` set to count (the gateway's 413 is the limit of record), a rate rule, and logging;
+    - security groups that mirror the compose module trust: FinExtract ← origination + gateway; AI CAM ← decision + gateway; Auto-scoring ← risk + config + gateway;
+    - the Java services at 2+ tasks;
+    - each built-in module at exactly 1 task on EFS, with deployment max 100 % / min 0 %, so two writers never share one SQLite file;
+    - secrets only in `secrets`; gateway `HELIX_AUTH_MODE=ENFORCED`; every `*_SERVICE_URL` set to a Service Connect name; Prometheus never exposed; no test-only flags.
+  - `S3DocumentStore` signs with static keys and has no task-role support, so the reference stores the keys in Secrets Manager. Name this gap in the docs, and record task-role credentials as an open question for week 4.
+- **[S3] Lint** `scripts/check_deploy_templates.py`. Standard library only, added to the CI job `deploy-perf-static`. Its checks:
+  - the catalogue against `run-all.sh` SERVICES and ports, and against the compose services, URLs and module networks;
+  - each invariant above, on brace-matched `.tf` blocks;
+  - exact version pins and digests;
+  - no secret-shaped names under `environment`;
+  - the rendered task environment passes `airgap_check.py --env-file … --internal-hosts …` (the S3, RDS and Service Connect hosts, declared internal by the VPC endpoints);
+  - `--selftest` plants each failure in a temporary copy and asserts it is caught.
+  - `terraform validate` is not runnable here (no binary). Record CI with a pinned Terraform as an open question.
+- **e2e.**
+  - The two `--selftest` modes run in CI, each only once its tier has landed.
+  - The lane runs `scripts/perf_load_suite.py` once on its own host and commits the report under the handoff. Gate failures are reported honestly, not tuned away; exit 2 (NOT RUN) is reported as such.
+  - These stay green: `e2e_gateway_module_trust`, `airgap_check`, `check_pinned_supply_chain` (including on the new CI job) and `check_migration_parity`.

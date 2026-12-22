@@ -1,0 +1,246 @@
+# BDB fast build, week 3, lane d: brief
+
+Read `docs/handoff/w3-brief-common.md` first; its rules bind this lane.
+
+**Lane d: Theme P individuals (business owners, guarantors, key persons), a thin slice that is real end to end.**
+Branch `claude/bdb-w3-d-individuals`. Migration block `240`–`249`: counterparty-service `V109.240__p_individuals.sql` and its PostgreSQL twin with the same version and description (the service's floor is `V109.180` on both lines). No other service needs a migration: masters are rows, and the eligibility inputs are already JSON. Handoff `docs/handoff/w3-lane-d.md`. helix-common and helix-auth both change, so build with `mvn -DskipTests clean package`.
+
+Scope: plan Theme P and H.1. The one path that must work end to end: register a person → link them to a counterparty → verify them (manually, and online) → per-person eligibility on a deal → routing. Build on:
+- counterparty-service's UBO graph (`UboService`, `ubo_nodes`, `GET /counterparty/api/counterparties/{id}/ubo/graph`);
+- the Theme U hub (`ExternalDataHub.fetch` with a REQUEST-sourced identifier, the seeded `BH_EKYC` domain and its unapproved `STUB_BH_EKYC` provider, the call log `ExternalDataCallRepository.findFirstByCallUid`);
+- G3 (`PersonalDataCatalog` / `CounterpartyPersonalData`, `DataProtectionSeeds`, `DataProtectionService`, `PiiMaskingPolicy`);
+- the DMS and E1 (`DocumentStoreService.notServedBecause`), and `EncryptedStringConverter`;
+- H.1 (`EligibilityPolicySchema`, `EligibilityEvaluator`, `PolicyCondition`, origination `EligibilityService`);
+- the existing `CODE_VALUE/PERSON_TYPE` list and helix-auth `ApiClientScopes.INTERNAL_ONLY`.
+
+- **Person register** (counterparty-service, a new `individual/` package; tables `individuals`, `individual_roles`, `individual_idv_checks`).
+  - **Endpoints.** `POST /counterparty/api/individuals {fullName, idType, issuingCountry, nationalId, nationality, dateOfBirth, idExpiry}`, `GET …/individuals/{ref}`, and `PUT …/{ref}` for a correction.
+  - **Reads are a person's.** `GET …/individuals/{ref}`, `GET /counterparty/api/counterparties/{id}/individuals` and the ID&V history need X-Actor (400) and a PERSON (403 for a SERVICE or AI kind). So an API client holding the grantable `GET /counterparty/api/counterparties/**` reads no person.
+    - No list carries a date of birth.
+    - The single read carries `dateOfBirth` only for a holder of `individual-maintain` or `individual-idv-verify`, who need it for the correction form and the document check. Anyone else gets `dateOfBirthStated: true|false`.
+  - **References.** `IND-<8>` from a new `References.forIndividual()`, added directly after `forDataSubjectRequest()`. A unique index on `individuals.reference` goes on both lines (G1: a random reference names one record).
+    - Add `"IND"` to `PromptNormaliser.PREFIXES` in its alphabetical place on the EXISTING second line (`"IM", "IND", "IPN"`). Do not re-wrap the list: lane b adds `"ADQ"` on the first line.
+  - **Gates.** X-Actor is required (400). The actor must be a PERSON (403 `forbiddenAutonomy` for a SERVICE or AI kind).
+    - A new HARD ProtectedAction `INDIVIDUAL_MAINTAIN` (`individual-maintain`: RM, RM_HEAD, ANALYST, CREDIT_OPS, COMPLIANCE).
+    - It goes, with `INDIVIDUAL_IDV_VERIFY` below, directly after `ELIGIBILITY_OVERRIDE(...)` in `ProtectedAction`. Each new line ends `),` and no neighbour's comma or the `TOKENISED_EXPORT` semicolon changes (lane b and lane e use other anchors).
+  - **Encryption at rest.** `EncryptedStringConverter` encrypts the name, national ID, nationality, date of birth and ID expiry. None of these ever appears in a query predicate, index, ordering or join.
+  - **Stored beside them:**
+    - `national_id_masked`, using the type's `keepLast`.
+    - A keyed, deterministic match index: HMAC-SHA256 under a key DERIVED from `HELIX_FIELD_KEY` for this one purpose. Add one derive method on the converter, or a helix-common `BlindIndex`. Never a plain hash. Never `Tokeniser`: it has no key on the dev stack, so every registration would be refused.
+  - **The clear national ID** is never returned by any API, written to the trail or logged. It leaves the service only as the eKYC request's identifier.
+    - It is never a KeyedLock key. A `BUSY` 409 and the lock-order WARN both print the key verbatim (`KeyedLock.acquire`).
+  - **One person per identity.**
+    - `KeyedLock.lock(IDENTITY, "<idType>|<issuingCountry>|<matchIndex>")` is the first statement of the transaction. The key is the match index, never the value.
+    - Plus a unique index on `(id_type, issuing_country, id_index)` on both lines.
+    - A second registration of the same identity (any spacing or case) is 409 `INDIVIDUAL_ALREADY_REGISTERED`, naming the existing reference. A guarantor of two companies is therefore ONE record linked twice.
+    - The three namespaces (`individual-identity`, `individual-role`, `individual-idv`) are constants declared with `KeyedLock.register`, so `GET /counterparty/api/schema/database` lists them from boot.
+  - **`INDIVIDUAL_IDENTITY_POLICY` master** (new; record `DEFAULT`; maker-checker).
+    - It holds the ID types (code, label, pattern, normalisation, `keepLast`, issuing country), the manual document kinds, `validForDays`, the online mappings and `onlineMatchNeedsReview`.
+    - One schema in helix-common (`IndividualIdentityPolicySchema`), run at submit (400), at approval and on every read.
+    - A config `IndividualIdentityPolicyValidator` also checks each online mapping against its `EXTERNAL_DATA_DOMAIN` record: the domain is FACTS, declares the identifier as source REQUEST, and declares the match fact.
+      - Its `@Autowired(required = false)` field goes directly after the `decisioning` field in `MasterController`.
+      - Its call goes directly after `if (decisioning != null) decisioning.validate(...)` in `gate()`, with a one-line comment.
+      - Nothing else in `MasterController` changes. Lane a takes the line after `security`, lane c the line before it, lane e the `AssessmentMethodSchema` call.
+    - Read strictly: an outage is 502 and nothing is written.
+    - Seeded ILLUSTRATIVE by lane d's OWN seeder, a new `config-service/.../seed/IndividualsSeeder.java`.
+      - `@Order(29)`, after MasterSeeder's 20. It is absent-only on type + key, following the `DecisioningSeeder` pattern, and audits the delivery into a populated store.
+      - Never `MasterSeeder.java`: lane e owns it this week.
+    - Seed content: CPR (`^[0-9]{9}$`, BH), PASSPORT, EMIRATES_ID and PAN; `validForDays` 365; CPR → `BH_EKYC` (`identifierKey cpr`, `matchFact matchResult`, `matchValues [MATCH]`, `expiryFact cardExpiresOn`); `onlineMatchNeedsReview: true`.
+  - **Validation.** A mis-shaped ID is 400, and the message never echoes the value.
+  - **Conservative defaults:**
+    - AADHAAR is not seeded, because the law limits storing it (owner question).
+    - Nationality and issuing country are checked only by shape (ISO 3166 alpha-2). The COUNTRY code list is a 16-value dropdown that lacks BH, so gating on it would refuse real nationalities.
+    - Lane d does NOT add BH to COUNTRY. COUNTRY is ONE `CODE_VALUE/COUNTRY` record, and `seedIfAbsent` never amends an existing record's payload, so a separate seeder would change nothing on the shared stack or any running bank. The handoff lists it for the integrator: one value in MasterSeeder's fresh-install list (lane e's file), plus a maker-checker COUNTRY version where the list is already installed.
+
+- **Roles.** Endpoints: `POST /counterparty/api/counterparties/{id}/individuals {individualRef, role, designation?, uboNodeKey?, applicationRef?}`, `POST …/individuals/roles/{roleId}/end {reason}` and `GET …/individuals`.
+  - **Vocabulary.** The roles are closed in code: `UBO | GUARANTOR | KEY_PERSON`.
+  - **UBO:**
+    - It names a PERSON node of the counterparty's CURRENT UBO graph (409 otherwise).
+    - Its share is read live from `ubo_nodes.effectiveOwnership`. When a later resolve dropped the node, the share is Not stated, never 0.
+    - This lane never writes the graph.
+  - **KEY_PERSON** needs a designation that is an active code of the EXISTING `PERSON_TYPE` list: DIRECTOR, PARTNER, TRUSTEE, KARTA, PROMOTER, AUTHORISED_SIGNATORY, KEY_MANAGEMENT, BENEFICIAL_OWNER. This is the same list the profile's key-persons table uses.
+    - The list is read strictly through counterparty-service's config client: an outage is 502 and nothing is written; an unknown or inactive code is 400.
+    - `BENEFICIAL_OWNER` is 400 for a KEY_PERSON: beneficial ownership is the UBO role, read from the graph.
+    - No `KEY_PERSON_DESIGNATION` list and no new `PERSON_TYPE` value this week. A later value is a maker-checker version of `CODE_VALUE/PERSON_TYPE`, not a seeder. The UI uses the existing `PERSON_TYPE` entry in `CODE_DOMAINS`.
+  - **GUARANTOR:**
+    - It may name the one application it guarantees, checked through `DealClient.forCounterparty`; when that book is unavailable it is 502.
+    - With no application named, it covers all of the counterparty's deals.
+  - **One active role** per (person, counterparty, role, application). `KeyedLock("individual-role", …)` plus a partial unique index `WHERE ended_at IS NULL` (the `uq_ownership_one_pending` pattern) on both lines.
+  - **Ending a role** stamps who, when and why. It never deletes.
+  - **Not absorbed this week** (owner question for week 4): the profile's free-text `keyPersons` / `shareholding` lists, and origination's `DealParticipant` GUARANTOR rows.
+
+- **ID&V** (per person, append-only `individual_idv_checks`). Each row pins a keyed identity fingerprint, taken at check time, of the ID type, country, ID number, date of birth and name.
+  - **Manual.** `POST /counterparty/api/individuals/{ref}/idv/manual {documentId, documentKind}`, gated by `individual-maintain`.
+    - The document must be in counterparty-service's own DMS, stored for subject `Individual` / this person's reference (409 otherwise).
+    - `notServedBecause(id)` must be null: a QUARANTINED or REJECTED document is 409, and nothing is recorded.
+    - The new row is PENDING_REVIEW.
+  - **Online.** `POST …/{ref}/idv/online {counterpartyId, providerCode?}`.
+    - The person's ID type must have an online mapping (409 `INDIVIDUAL_IDV_NO_ONLINE_CHECK`), and the person must hold an active role on that counterparty (409).
+    - Take the match index and identity fingerprint, then call `ExternalDataHub.fetch(counterpartyId, domain, FetchRequest(…, identifiers {<identifierKey>: <decrypted value>}), actor)` in-process, OUTSIDE any transaction.
+    - Every hub rule stands: `external-data-fetch`, approved provider, approved host, quota, evidence stored in the DMS before parsing, the domain's jurisdictions (BH_EKYC is BH-CBB only), and the masked subject. A REQUEST identifier is never served from a stored record.
+    - **A hub refusal or outage** is passed through (409 / 502) and audited `INDIVIDUAL_IDV_NOT_PERFORMED`. No row is written and the person's state is unchanged.
+    - **Attribute the answer to THIS call, never to the masked tail.** The hub treats an answer as a replay of the CURRENT record when the provider reference, the response hash and the masked subject (its last three characters) all match, and a provider's reference need not depend on the CPR: the contract stub's is built from the counterparty's registration number or reference. An answer counts only when all of these hold:
+      - **The hub's outcome is `LANDED`**, meaning a record created by this call. A `DUPLICATE`, or any served record, is 409 `INDIVIDUAL_IDV_UNATTRIBUTABLE`, audited `INDIVIDUAL_IDV_NOT_PERFORMED`, and no row is written.
+      - **The call row matches.** The call-log row `findFirstByCallUid(record.callUid)` was made by this actor, on this counterparty and domain, with `recordId` equal to the returned record's id.
+      - **The masked subject is only a consistency check.** The row's `subjectMasked` must equal the hub's own mask of this person's ID, but that is never sufficient alone. Make `ExternalDataHub.mask` public; that is the one edit to the hub.
+      - **Nothing moved during the call.** Under `KeyedLock("individual-idv", ref)` in the write transaction, the person's re-read match index and fingerprint must equal those taken before the call. Otherwise it is 409 `INDIVIDUAL_IDV_STALE` and nothing is recorded.
+      - The hub keeps no identifier hash and is not changed to keep one.
+    - **A stated, attributed answer** appends a row pinning the hub's record id, call uid, evidence sha256, masked subject and the declared facts. Pin the record id: the hub keeps ONE current record per (counterparty, domain), so the next person's check supersedes it.
+      - `matchFact` in `matchValues` → PENDING_REVIEW (owner question: a maker-checker policy change could let a match verify on its own).
+      - A non-match, or NO_RECORD → NO_MATCH, a stated result.
+      - NOT_STATED → NOT_PERFORMED.
+    - A registry expiry that differs from the captured one is flagged `expiryMismatch`. It is never written onto the person.
+  - **Verify / reject.** `POST …/idv/{checkId}/verify|reject {reason}`, under a new HARD ProtectedAction `INDIVIDUAL_IDV_VERIFY` (`individual-idv-verify`: COMPLIANCE, CREDIT_OPS).
+    - Person-only, and never the recorder or the requester (403 `forbiddenAutonomy`).
+    - Only the person's LATEST PENDING_REVIEW row (409 otherwise), and only while the identity fingerprint is unchanged (409 `INDIVIDUAL_IDV_STALE`).
+    - `KeyedLock("individual-idv", ref)` comes first.
+    - VERIFIED sets `validUntil = min(verifiedAt + validForDays, captured ID expiry)`.
+  - **Derived state on every read:** VERIFIED · PENDING · REJECTED · NO_MATCH · EXPIRED · STALE (the identity fields were corrected since) · NONE. A NOT_PERFORMED attempt never changes it. These gates are over deterministic output, so they are not added to `AiHumanGates`.
+
+- **Per-person eligibility through H.1.**
+  - **Schema** (`EligibilityPolicySchema`, run by the existing `DecisioningMasterValidator`; no config change):
+    - Rules gain an optional `applies` (`SUBJECT`, the default | `UBO` | `GUARANTOR` | `KEY_PERSON` | `ANY_PERSON`) and `minPersons` (an integer ≥ 0).
+    - A person rule names a fact from a closed `PERSON_FACTS`: `ageYears`, `ageAtMaturityYears`, `idExpired`, `idValidAtMaturity`, `nationality`, `idvVerified`, `sharePct`, `designation`.
+    - A SUBJECT rule naming a person fact, or the reverse, is 400.
+  - **Evaluator** (`EligibilityEvaluator`):
+    - It gains an overload that takes the persons. Each person in the role is one rule result carrying `subject {individualRef, role}`, and the outcome uses the same `outcomeOf`.
+    - The inputs gain `person.<ref>.<fact>` keys ONLY for facts that the SELECTED policy's person rules name. A policy without person rules therefore keeps the same results, inputs, fingerprint and verdict, byte for byte.
+    - The 3-argument `evaluate` keeps its behaviour, and through it a person rule is NOT_EVALUATED ("persons not supplied"), never passed. Lane b's quote calls it.
+  - **Facts are DERIVED by counterparty-service.** The raw values never leave it.
+    - **Endpoint (SERVICE-only).** `GET /counterparty/api/individuals/eligibility-facts?counterpartyId=&applicationRef=&asOf=&tenorMonths=`.
+      - The caller must be principal kind SERVICE AND appear in `helix.counterparty.individuals.facts-callers` (default `system.origination-service`). This is checked the way origination's lifecycle door checks its callers, never through `ActorDirectory.require`, so no ACTION_ROLE can widen it.
+      - No X-Actor is 400. A person, an AI agent, another service or an API client is 403, naming the door's callers.
+    - **Path.** It sits OUTSIDE `/api/counterparties/**` on purpose. An internal door under that prefix would make the scope validator refuse the pinned grantable `GET /counterparty/api/counterparties/**`, which `ClientTokenAndScopesTest` asserts and `e2e_client_credentials` registers (READ_SCOPE, §6b).
+    - **`ApiClientScopes.INTERNAL_ONLY`** gains `"* /counterparty/api/individuals"` and `"* /counterparty/api/individuals/**"` (the person register: personal data, person-only reads and writes, the SERVICE-only facts door).
+      - They are inserted directly after `"* /*/api/data-protection/**",` with a one-line comment.
+      - `ClientTokenAndScopesTest` adds `GET /counterparty/api/individuals/**` to its refused list. `GET /counterparty/api/counterparties/**` stays in its grantable list.
+    - **What it returns** per active role: the reference, role and designation; ages in whole years; the two ID booleans; nationality; `idvVerified`; and the UBO share. It returns no name, ID number or date of birth.
+    - Whole years and booleans keep the fingerprint stable from day to day, so an override is not made stale by the calendar.
+  - **`idvVerified`:**
+    - It is true only for a current VERIFIED check, and false for REJECTED / NO_MATCH.
+    - It is ABSENT for NONE / PENDING / STALE / EXPIRED. Missing evidence is NOT_EVALUATED: a HARD rule then reads INCOMPLETE, routing is blocked and the automated lane REFERs (H.0 rule 4). It is never a decline.
+    - Likewise, an unstated date of birth, or `tenorMonths` ≤ 0, is NOT_EVALUATED, never 0 or false.
+  - **Conservative default:** an absent `minPersons` means 1. A person rule with no linked person in its role is NOT_EVALUATED ("no GUARANTOR is linked"), never a silent pass. Owner question.
+  - **Origination** (`EligibilityService.assess`):
+    - It reads the facts only when a jurisdiction-matching active record has a person rule.
+    - It uses its EXISTING `origination.eligibility.counterparty` client, sending `X-Actor: system.origination-service` on this read only (the RM-of-record read is unchanged). The read is strict: an outage is 502 naming counterparty-service.
+    - The facts are read as of the evaluation date (UTC), with the application's tenor.
+  - **No new HTTP client, and no decision-service change.** Routing and `AutoDecisionService` already read the verdict. Do NOT edit `AutoDecisionService` or `AutoDecisionPolicyValidator` (lane b owns them).
+
+- **G3.** Declare `INDIVIDUALS` (table `individuals`) and `INDIVIDUAL_IDV_CHECKS` (table `individual_idv_checks`) in `CounterpartyPersonalData`, with every new personal column.
+  - **Export** columns: reference, name, ID type, issuing country, `national_id_masked`, nationality, date of birth and ID expiry. Never `national_id`, the match index or the fingerprint, so the export shows the masked ID and never the clear one.
+  - **ANONYMISE:**
+    - replaces the encrypted columns with `[ANONYMISED]` and the facts with `{}`;
+    - sets the match index and the fingerprint to NULL (the unique index admits NULLs), so the person can never be matched again.
+  - **Eligibility for a retention act:** only when no linked counterparty is live. The subject is the person's reference, matched by INDIVIDUAL_REF or COUNTERPARTY_REF. Rows are never deletable.
+  - **Retention rules.** Add ILLUSTRATIVE rules for both categories, with the KYC obligation, to `DataProtectionSeeds.retentionRules()`. They are new keys, so MasterSeeder's existing loop delivers them on restart with no edit to `MasterSeeder.java`. Today a category with no rule is ERASABLE, so the rules must exist.
+  - **Purposes and content.** Add both categories to the KYC_AML and CREDIT_APPRAISAL purposes in `DataProtectionSeeds.purposes()`, and to `config/jurisdiction-packs/BH-CBB/data-protection.json` (which must still pass `e2e_bahrain_pack`'s G3 gate).
+    - The purposes already exist, and seeding is absent-only, so the purpose change reaches fresh installs only.
+    - The suite does not depend on it. The handoff says that a running bank adds the categories to its purposes by maker-checker.
+  - **PII_MASKING_POLICY.** Add three identifier kinds to helix-common `PiiMaskingPolicy.defaults()` and, identically, to `frontend/src/pii.ts` `BUILT_IN_PII_POLICY`:
+    - `CPR` (fields `cpr`, `cprNumber`; `^[0-9]{9}$`; keepLast 3);
+    - `DATE_OF_BIRTH` (field `dateOfBirth`; keepLast 0);
+    - `NATIONALITY` (field `nationality`; `^[A-Z]{2}$`; keepLast 0).
+    - The People list keys its columns `nationality` / `dateOfBirth`, so DataTable masks them for a reader without an unmasked role.
+    - The seed is absent-only: the new kinds reach fresh installs and the BUILT_IN_DEFAULT fallback. A running bank adds them by maker-checker (handoff).
+  - **Left outside the catalog, as today** (open question):
+    - the person facts pinned in origination's append-only `eligibility_assessments`;
+    - ID document images in the DMS;
+    - the BH_EKYC answers on the hub's own records and call log (the match result, the card expiry and the masked subject).
+
+- **Docs.**
+  - Write `docs/INDIVIDUALS.md`: what is stored, encrypted and matched; who may read and do what; the SERVICE-only facts door; the policy master; what a bank must supply (its ID types, patterns and eKYC provider, and BH in COUNTRY).
+  - Add three invariant rows to `docs/DEPLOYMENT-HA-DR.md` §4, directly after the "one CURRENT external-data record per (counterparty, domain)" row: one person per identity, one active role, and the ID&V decide.
+  - There is no new outbound path, so `airgap_check.py` stays unchanged.
+  - There is no new HTTP client and no prompt: run `gen_http_client_inventory.py --check` locally and expect no diff. `docs/HTTP-CLIENT-INVENTORY.md` and `sbom/` are regenerated by the integrator after the merge, never hand-edited here.
+
+- **UI.**
+  - **People tab** on Counterparties, in a new `pages/IndividualsPanel.tsx`. The edit to `Counterparties.tsx` follows the `ExternalDataPanel` pattern, with these anchors:
+    - the import goes directly after `import ExternalDataPanel …`;
+    - the tab definition `{ key: "people", label: "People" }` goes directly after `{ key: "ubo", label: "UBO graph" }`;
+    - the render line goes directly after the `external-ratings` render line;
+    - `people: "people"` goes after `ubo: "ubo",` on its existing `TAB_FOCUS` line.
+    - **Table.** A DataTable of linked people: reference, name, role / designation, nationality, ID type, the server-masked ID, ID expiry, the UBO share (DeterministicBadge, or Not stated), and the ID&V StatusChip.
+    - **Forms.** Register and Link-existing forms are built with `Field` / `term()`. The designation is a `PERSON_TYPE` CodeSelect. A 409 duplicate offers Link.
+    - **End role** goes through useConfirm with a reason.
+  - **ID&V history:**
+    - *Record manual check* uploads through `documents.storeForSubject("Individual", ref, …)` and shows the document's integrity state.
+    - *Run online check* is shown only when the policy maps the person's ID type, and it quotes the hub's refusal text.
+    - *Verify* / *Reject* are GateButtons that show the SoD reason before the click.
+  - **Provenance:** DETERMINISTIC (the registry answer) plus the HUMAN gate. No AI badge, no raw JSON.
+  - **EligibilityCard.** Edit only the `EligibilityCard` function's `eligibility-rules` table: a Person column only when a rule result carries `subject`, and `rowKey` = rule id + subject reference. Never edit `AutoDecisionProvenance` / `AutoDecisionLog` (lane b), and never edit `DealWorkspace.tsx`.
+  - **Registries:**
+    - `api.ts`: an `individuals` namespace directly after the `externalData` namespace, never at the end of the file.
+    - `Masters.tsx`: one `INDIVIDUAL_IDENTITY_POLICY` row in the "Initiation, KYC & Screening" block, directly after `VALIDATION_PARAMETER`.
+    - No `config-forms.tsx` entry: the generic editor infers the form and keeps Advanced · raw JSON, and lane c owns that file's layout.
+    - No change to `screens.ts`, `screen-loaders.ts`, `case-stages.ts` or `CODE_DOMAINS` (no new screen; `PERSON_TYPE` is already listed).
+
+- **e2e.** `e2e_individuals.py` runs on the shared stack through the gateway, with `scripts/external_data_stub.py` on an OS-assigned port.
+  - It is registered in `run_regression.py` directly after the `e2e_bahrain_pack` entry, never appended: `e2e_lifecycle_rekyc` stays last.
+  - Its browser companion is `frontend/e2e/individuals_ui.mjs`, and `ClientTokenAndScopesTest` must pass (`mvn -pl helix-auth test`).
+  - Together they assert:
+  - **Register:**
+    - 400 with no X-Actor; 403 for a SERVICE or AI principal, and for a role without `individual-maintain`;
+    - 400 for a mis-shaped ID, with the value not echoed.
+  - **Reads:**
+    - a SERVICE principal is 403 on `GET /counterparty/api/counterparties/{id}/individuals`;
+    - a credit officer (neither action) gets no `dateOfBirth`; the RM gets it;
+    - no list carries it.
+  - **No clear national ID anywhere:**
+    - not in any response, any audit event (`/counterparty/api/audit/subject?type=Individual&id=<ref>`), the hub call log or the hub record;
+    - at rest, the column is not the clear value (read from the live counterparty.db; SKIPPED, and said, on a private stack).
+  - **Dedup:** 409 naming the existing reference. Twenty parallel registrations of one identity give one success and 19 × 409. `GET /counterparty/api/schema/database` lists the three KeyedLock namespaces.
+  - **Roles:**
+    - a UBO must name a node in the graph, and its share is quoted verbatim from the graph read;
+    - a KEY_PERSON with an unknown `PERSON_TYPE` code, or with `BENEFICIAL_OWNER`, is 400;
+    - one person is linked to both a BH-CBB and an IN-RBI counterparty;
+    - a duplicate active link is 409, and an ended role is kept.
+  - **Manual ID&V:**
+    - the recorder verifying is 403, and a non-person is 403; another person's verify gives VERIFIED;
+    - an EICAR document is 409 with nothing recorded, and a document of another subject is 409;
+    - correcting the date of birth makes the check STALE, and verifying it is then 409.
+  - **Online ID&V** on the BH-CBB counterparty, with `STUB_BH_EKYC` approved maker-checker:
+    - while the provider is unapproved: 409, zero stub hits, `INDIVIDUAL_IDV_NOT_PERFORMED` audited, state unchanged;
+    - on MATCH: PENDING_REVIEW pinning the record, call and evidence; the requester's verify is 403 and another person's gives VERIFIED;
+    - **attribution:** two people on one counterparty whose CPRs end in the same three digits, with the stub pinned to ONE fixed providerReference. Each check pins its own record id and call uid. The first person's row and state are unchanged by the second check, and the first record is SUPERSEDED but still pinned;
+    - stub `adverse` gives NO_MATCH; stub `down` gives 502 and leaves the earlier state unchanged (an outage never verifies);
+    - the same check through the IN-RBI counterparty is 409, out of scope;
+    - the provider is re-unapproved and the stub reference cleared on exit.
+  - **Facts door:**
+    - no X-Actor 400; `rm.user`, an AI agent and `system.decision-service` 403;
+    - `system.origination-service` 200, with no name, ID or date-of-birth key;
+    - an `API_CLIENT` submission whose scopes include `GET /counterparty/api/individuals/**` is 400.
+  - **Eligibility** on an IN-RBI deal under a scheme-scoped policy with person rules (maker-checker; deactivated on exit):
+    - an unknown person fact, or an unknown `applies`, is 400;
+    - with no guarantor linked the verdict is INCOMPLETE; with an unverified guarantor it is INCOMPLETE, routing is 409 `ELIGIBILITY_NOT_MET`, and nothing is written;
+    - a guarantor too old at maturity is NOT_ELIGIBLE with the rule's decline code; once verified and within age, the deal routes;
+    - results name people by reference only: no name, ID number or date of birth in the assessment;
+    - the fingerprint is the same on re-evaluation;
+    - a policy WITHOUT person rules gives the same fingerprint and verdict before and after people are linked.
+  - **G3:**
+    - the inventory lists both categories, the export shows the masked ID, and erasing a person linked to a live counterparty is REFUSED;
+    - in the browser, an RM sees nationality masked and a COMPLIANCE reader sees it in full. This runs under a PII_MASKING_POLICY version naming the new kinds: the suite proposes it maker-checker when the active one lacks them, and restores the previous payload on exit.
+  - **Figures of record:** the counterparty master, the UBO graph and the deal's rating / pricing / capital are byte-identical across every person act.
+  - **Existing suites stay green:** `e2e_eligibility`, `e2e_auto_decisioning`, `e2e_data_protection`, `e2e_data_sources_config`, `e2e_bahrain_pack`, `e2e_client_credentials` and `e2e_llm_cassette`.
+
+- **Shared files: lane d's anchors** (each insertion is at least one unchanged line from another lane's):
+  - `MasterController.java`: the field after `decisioning`, and the gate call after the `decisioning` call.
+  - `ProtectedAction.java`: after `ELIGIBILITY_OVERRIDE`.
+  - `PromptNormaliser.java`: `"IND"` in place on line 2.
+  - `References.java`: after `forDataSubjectRequest()`.
+  - `ApiClientScopes.java`: after `"* /*/api/data-protection/**",`.
+  - `run_regression.py`: after `e2e_bahrain_pack`.
+  - `DEPLOYMENT-HA-DR.md` §4: after the external-data CURRENT row.
+  - `api.ts`: after `externalData`. `Masters.tsx`: after `VALIDATION_PARAMETER`.
+  - `Counterparties.tsx`: the four lines above. `EligibilityCard.tsx`: the rule table only.
+  - Untouched: `MasterSeeder.java`, `DealWorkspace.tsx`, `screens.ts`, `screen-loaders.ts`, `case-stages.ts`, `config-forms.tsx`, `e2e_postgres_profile.py`, `docs/UI-CONTRACT.md`, and the generated files.
+
+- **Not this week** (week 4):
+  - per-person screening;
+  - a person's exposure across counterparties;
+  - absorbing the profile's key persons and shareholding;
+  - gating the counterparty's KYC sign-off on its people's ID&V (a CDD_TIERS field);
+  - FIELD_POLICY for the person form;
+  - ID-expiry reminder sweeps;
+  - lane a's intake creating persons;
+  - DSR matching by national ID (through the match index).
