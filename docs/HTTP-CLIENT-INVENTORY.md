@@ -68,7 +68,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (159 construction sites, 133 names)
+## Clients (161 construction sites, 135 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -208,6 +208,8 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `risk.autoscoring` | risk-service | `com/helix/risk/client/AutoscoringClient.java` | JDK | 3 s — client default [code] | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] |
 | `risk.autoscoring-health` | risk-service | `com/helix/risk/client/AutoscoringClient.java` | JDK | 3 s — client default [code] | 3 s — client default [code] |
 | `risk.autoscoring-map` | risk-service | `com/helix/risk/client/AutoscoringMapClient.java` | URL_CONNECTION | 2 s — client default [code] | 5 s — client default [code] |
+| `risk.bureau-facts` | risk-service | `com/helix/risk/service/BureauScorecardInputs.java` | JDK | 2 s — client default [code] | 5 s — client default [code] |
+| `risk.bureau-input-mapping` | risk-service | `com/helix/risk/service/BureauScorecardInputs.java` | JDK | 2 s — client default [code] | 5 s — client default [code] |
 | `risk.config` | risk-service | `com/helix/risk/client/ConfigClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `risk.config` | risk-service | `com/helix/risk/client/ModelDefinitionClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `risk.config` | risk-service | `com/helix/risk/client/ProjectionScenarioSetClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |

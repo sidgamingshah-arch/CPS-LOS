@@ -325,6 +325,43 @@ domain STATED / NOT_STATED, both services), `/counterparties/{id}/history`; orig
 `/origination/api/external-data/counterparties/{ref}`, `/freshness`, `/records/{id}`. Screens: **Data connectors**
 (Administration) and the counterparty's **External data** tab.
 
+#### 2d-U. Domains as configuration (Theme U)
+
+The hub's domain list is the maker-checker `EXTERNAL_DATA_DOMAIN` master (config-service; record key = the domain
+code; one payload gate, helix-common `ExternalDataDomains`, at submit and approval and again on every read). The
+eight D3 domains above are seeded as records byte-identical to the former code list (label, source system, owner,
+identifiers, path, served from the record, landing connector = their own code). A new country registry / eKYC /
+bureau / AML source is a **domain record + a provider record + a routing record**, no code:
+
+| Payload key | Meaning |
+|---|---|
+| `label`, `sourceSystem`, `owner` | as for the D3 domains; `owner` is `COUNTERPARTY` for a configured domain |
+| `landingConnector` | a D3 code (only for that same domain), `FACTS` (the governed fact mapping below) or `SCREENING` (lands through the existing screening connector; source `SANCTIONS_SCREENING`) |
+| `identifiers` | any ONE of these subject keys is enough to ask (never `cpsReference`) |
+| `identifierTypes[]` | `{key, label, pattern, source: COUNTERPARTY (with field) \| REQUEST}` — a value without the governed shape is never sent (400 for an entered value, 409 for the master's; the value is not echoed) |
+| `facts[]` (FACTS) | `{key, path, type NUMBER\|TEXT\|DATE\|BOOLEAN, required, label}` — a required fact missing makes the answer unusable (NOT_STATED); an optional one is absent with a warning, never 0 |
+| `evidence` | exactly the D3 rule `{store: DMS, retain: EXACT_BYTES, scan: true}`; no record may weaken it |
+| `freshness` | `{servedFromRecord, maxRefreshDays?}` — a cap on the provider's `refreshDays`; `SCREENING` is never served from a stored record |
+| `jurisdictions[]` | optional scope (e.g. `["BH-CBB"]`); another jurisdiction's counterparty is 409 `EXTERNAL_DATA_DOMAIN_OUT_OF_SCOPE` |
+
+Every D3 rule holds for a configured domain: an approved provider, an approved host on the DATA channel, evidence
+stored before parsing, idempotent landing (`XDATA/<domain>/<provider>/<ref>`), NOT_STATED vs NO_RECORD. An unknown
+domain is 400 `EXTERNAL_DATA_DOMAIN_UNKNOWN`; the registry unreadable is 502. Shipped (illustrative, each with an
+unapproved stub provider): `SCREENING_RT` (global), `BH_CR_REGISTRY`, `BH_CREDIT_BUREAU`, `BH_EKYC` (BH-CBB).
+
+- **Real-time screening** — `POST /counterparty/api/external-data/counterparties/{id}/screening/realtime
+  {domain?, providerCode?, applicationRef?, identifiers?}` (a person holding the fetch role): the answer (`data.screenedName`,
+  `data.matches[] {list, name, score, risk?, fields?}`) is ingested through the EXISTING screening connector (hits OPEN for a
+  named person, `SCREENING_INGESTED`, idempotent). A refusal or an unusable / unavailable answer is `NOT_PERFORMED`, `clear:
+  false`, audited `SCREENING_REALTIME_NOT_PERFORMED` — never a clean result.
+- **Facts of record** — `GET /counterparty/api/external-data/facts?counterpartyRef=&domain=` (the current record, or NOT_STATED).
+- **Bureau scorecard inputs** — a SCORECARD factor with `source: BUREAU` is read by risk-service through the
+  `SCORECARD_BUREAU_INPUT` master (key = the factor key; `{domain, fact}`: an ACTIVE counterparty-owned CREDIT_BUREAU domain,
+  a NUMBER fact). A fact not STATED, NO_RECORD, not FRESH or not a number is 409 `INPUTS_MISSING` naming it (never 0);
+  an outage is 502 `BUREAU_INPUTS_UNAVAILABLE`. The rating pins what it read in `scoreBreakdown.bureauInputs` (value,
+  record id, provider, licence, provider reference, fetched-at, evidence sha256, mapping version). Only a NEW `POST /rate`
+  reads; an existing rating never moves (`e2e_bahrain_pack`). Suites: `e2e_data_sources_config`, `e2e_bahrain_pack`.
+
 ### Wired adapter: Auto-scoring PD calibration → config-service
 
 Auto-scoring (`modules/autoscoring`, :8093) is the bank's own rating-model workbench: it AUTHORS and

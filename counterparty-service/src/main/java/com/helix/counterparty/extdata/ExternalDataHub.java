@@ -7,7 +7,8 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.dms.DocumentStoreService;
 import com.helix.common.dms.StoredDocument;
 import com.helix.common.ingest.ExternalData;
-import com.helix.common.ingest.ExternalData.Domain;
+import com.helix.common.ingest.ExternalDataDomains;
+import com.helix.common.ingest.ExternalDataDomains.Spec;
 import com.helix.common.ingest.ExternalData.Landing;
 import com.helix.common.ingest.Ingestion;
 import com.helix.common.ingest.IngestionGuard;
@@ -106,6 +107,14 @@ public class ExternalDataHub {
     private final TransactionTemplate tx;
     private final ObjectMapper json = new ObjectMapper();
 
+    /** Theme U: a SCREENING domain's hits land through the EXISTING screening connector. */
+    private com.helix.counterparty.service.ScreeningIngestionService screening;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setScreening(com.helix.counterparty.service.ScreeningIngestionService screening) {
+        this.screening = screening;
+    }
+
     public ExternalDataHub(ExternalDataRegistry registry, ExternalDataHttp http, ExternalDataCallRepository calls,
                            ExternalDataRecordRepository records, ExternalDataQuotaOverrideRepository overrides,
                            CounterpartyRepository counterparties, IngestionGuard guard, DocumentStoreService dms,
@@ -127,7 +136,7 @@ public class ExternalDataHub {
 
     /** What a person asks for. Every field optional. */
     public record FetchRequest(String providerCode, Boolean force, String applicationRef, String consentHandle,
-                               String gstin) {
+                               String gstin, Map<String, String> identifiers) {
     }
 
     /** origination-service's retrieve request for a domain it keeps (GSTN, AA). */
@@ -141,20 +150,21 @@ public class ExternalDataHub {
     public Map<String, Object> fetch(Long counterpartyId, String domainRaw, FetchRequest req, String actor) {
         String who = requirePerson(actor, "fetching external data");
         directory.require(who, ProtectedAction.EXTERNAL_DATA_FETCH);
-        Domain domain = domain(domainRaw);
+        Spec domain = domain(domainRaw);
         if (domain.owner() != ExternalData.Owner.COUNTERPARTY) {
             throw ApiException.badRequest("EXTERNAL_DATA_OWNED_ELSEWHERE: " + domain.label() + " lands in origination-service"
                     + " beside the spread — fetch it with POST /origination/api/external-data/counterparties/{ref}/"
-                    + domain.name() + "/fetch");
+                    + domain.code() + "/fetch");
         }
         Counterparty cp = counterparties.findById(counterpartyId)
                 .orElseThrow(() -> ApiException.notFound("No counterparty " + counterpartyId));
-        FetchRequest r = req == null ? new FetchRequest(null, null, null, null, null) : req;
-        if (!Boolean.TRUE.equals(r.force()) && r.providerCode() == null) {
+        inScope(domain, cp);
+        FetchRequest r = req == null ? new FetchRequest(null, null, null, null, null, null) : req;
+        if (domain.servedFromRecord() && !Boolean.TRUE.equals(r.force()) && r.providerCode() == null) {
             Map<String, Object> served = servedFromRecord(cp, domain);
             if (served != null) return served;
         }
-        return run(cp, domain, r.providerCode(), r.applicationRef(), r.consentHandle(), r.gstin(), who,
+        return run(cp, domain, r.providerCode(), r.applicationRef(), r.consentHandle(), r.gstin(), r.identifiers(), who,
                 "counterparty-service", true);
     }
 
@@ -165,22 +175,109 @@ public class ExternalDataHub {
         if (req == null || req.counterpartyRef() == null || req.counterpartyRef().isBlank()) {
             throw ApiException.badRequest("counterpartyRef is required");
         }
-        Domain domain = domain(req.domain());
+        Spec domain = domain(req.domain());
         if (domain.owner() != ExternalData.Owner.ORIGINATION) {
             throw ApiException.badRequest("EXTERNAL_DATA_OWNED_ELSEWHERE: " + domain.label() + " lands in counterparty-service;"
-                    + " fetch it with POST /counterparty/api/external-data/counterparties/{id}/" + domain.name() + "/fetch");
+                    + " fetch it with POST /counterparty/api/external-data/counterparties/{id}/" + domain.code() + "/fetch");
         }
         Counterparty cp = counterparties.findByReference(req.counterpartyRef().trim())
                 .orElseThrow(() -> ApiException.notFound("No counterparty " + req.counterpartyRef()));
-        return run(cp, domain, req.providerCode(), req.applicationRef(), req.consentHandle(), req.gstin(), who,
+        inScope(domain, cp);
+        return run(cp, domain, req.providerCode(), req.applicationRef(), req.consentHandle(), req.gstin(), null, who,
                 callerService == null || callerService.isBlank() ? "origination-service" : callerService, false);
+    }
+
+    /**
+     * Theme U — a REAL-TIME screening request: the request goes out through the hub's rules (approved provider,
+     * approved host, quota, evidence stored and scanned before it is read) to a governed SCREENING domain, never served
+     * from a stored record; the answer's hits land through the EXISTING screening connector as OPEN hits a named person
+     * disposes. Idempotent (the same provider answer is a DUPLICATE: no second set of hits). A refusal, an outage or an
+     * unusable answer is a STATED failure — {@code screening.state NOT_PERFORMED}, audited — never a clean result.
+     */
+    public Map<String, Object> realtimeScreening(Long counterpartyId, String domainRaw, String providerCode,
+                                                 String applicationRef, Map<String, String> identifiers, String actor) {
+        String who = requirePerson(actor, "requesting real-time screening");
+        directory.require(who, ProtectedAction.EXTERNAL_DATA_FETCH);
+        Spec d = domain(domainRaw == null || domainRaw.isBlank() ? "SCREENING_RT" : domainRaw);
+        if (!d.isScreening()) {
+            throw ApiException.badRequest("EXTERNAL_DATA_NOT_SCREENING: " + d.label() + " does not land through the screening"
+                    + " connector; real-time screening asks a domain whose landingConnector is SCREENING");
+        }
+        Counterparty cp = counterparties.findById(counterpartyId)
+                .orElseThrow(() -> ApiException.notFound("No counterparty " + counterpartyId));
+        Map<String, Object> out;
+        try {
+            out = fetch(counterpartyId, d.code(), new FetchRequest(providerCode, true, applicationRef, null, null, identifiers), who);
+        } catch (ApiException e) {
+            if (e.getStatus() == HttpStatus.CONFLICT || e.getStatus() == HttpStatus.BAD_GATEWAY) {
+                screeningNotPerformed(cp, d, who, e.getMessage());
+            }
+            throw e;
+        }
+        Map<String, Object> sc = new LinkedHashMap<>();
+        if ("STATED".equals(out.get("state"))) {
+            Object rec = out.get("record");
+            Object summary = rec instanceof Map<?, ?> rm ? rm.get("summary") : null;
+            sc.put("state", "SCREENED");
+            sc.put("result", summary instanceof Map<?, ?> sm ? sm.get("result") : null);
+            sc.put("matches", summary instanceof Map<?, ?> sm ? sm.get("matches") : null);
+            sc.put("duplicate", "DUPLICATE".equals(out.get("outcome")));
+            sc.put("note", "hits land OPEN through the screening connector; a named person disposes of each");
+        } else {
+            String reason = String.valueOf(out.get("reason"));
+            screeningNotPerformed(cp, d, who, reason);
+            sc.put("state", "NOT_PERFORMED");
+            sc.put("clear", false);
+            sc.put("reason", reason);
+            sc.put("note", "no screening result was obtained: this is not a clean result");
+        }
+        out.put("screening", sc);
+        return out;
+    }
+
+    private void screeningNotPerformed(Counterparty cp, Spec d, String who, String reason) {
+        tx.executeWithoutResult(s -> audit.engine("SCREENING_REALTIME_NOT_PERFORMED", "Counterparty", cp.getReference(),
+                "Real-time screening (" + d.label() + ") was NOT performed — not a clean result: " + cut(reason, 600),
+                ExternalData.Fields.compact("domain", d.code(), "requestedBy", who, "reason", cut(reason, 600))));
+    }
+
+    /**
+     * The CURRENT landed record of a domain for a counterparty, as a fact of record for a deterministic consumer (Theme U:
+     * risk-service's BUREAU scorecard inputs). Read-only. The domain is read strictly (502 on an outage, 400 not
+     * governed); a counterparty that is not held is a 404; no record is {@code NOT_STATED}, never an empty value.
+     */
+    public Map<String, Object> factsOfRecord(String counterpartyRef, String domainRaw) {
+        if (counterpartyRef == null || counterpartyRef.isBlank()) throw ApiException.badRequest("counterpartyRef is required");
+        Spec d = domain(domainRaw);
+        if (d.owner() != ExternalData.Owner.COUNTERPARTY) {
+            throw ApiException.badRequest("EXTERNAL_DATA_OWNED_ELSEWHERE: " + d.label() + " is kept by origination-service");
+        }
+        Counterparty cp = counterparties.findByReference(counterpartyRef.trim())
+                .orElseThrow(() -> ApiException.notFound("No counterparty " + counterpartyRef));
+        ExternalDataRecord cur = records.findByCounterpartyRefAndDomainAndRecordStateOrderByIdDesc(cp.getReference(),
+                d.code(), CURRENT).stream().findFirst().orElse(null);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("counterpartyRef", cp.getReference());
+        out.put("domain", d.code());
+        out.put("domainLabel", d.label());
+        out.put("sourceSystem", d.source().name());
+        out.put("domainVersion", d.version());
+        if (cur == null) {
+            out.put("state", "NOT_STATED");
+            out.put("reason", "no " + d.label() + " has landed for " + cp.getReference());
+            return out;
+        }
+        out.put("state", "STATED");
+        out.put("record", recordView(cur, d.effectiveRefreshDays(currentRefreshDays(cur)), null, d.label()));
+        return out;
     }
 
     // ============================================================================================ the chain
 
-    private Map<String, Object> run(Counterparty cp, Domain domain, String providerCode, String applicationRef,
-                                    String consentHandle, String gstin, String who, String caller, boolean land) {
-        Map<String, Object> subject = subject(cp, consentHandle, gstin);
+    private Map<String, Object> run(Counterparty cp, Spec domain, String providerCode, String applicationRef,
+                                    String consentHandle, String gstin, Map<String, String> identifiers, String who,
+                                    String caller, boolean land) {
+        Map<String, Object> subject = subject(cp, consentHandle, gstin, domain, identifiers);
         List<String> missing = new ArrayList<>();
         boolean hasOne = false;
         for (String id : domain.identifiers()) {
@@ -190,7 +287,9 @@ public class ExternalDataHub {
         if (!hasOne) {
             throw ApiException.conflict("EXTERNAL_DATA_SUBJECT_INCOMPLETE: " + domain.label() + " needs one of "
                     + HumanText.list(domain.identifiers()) + " for " + cp.getReference()
-                    + (domain == Domain.AA ? " (the customer's Account Aggregator consent handle)" : " on the counterparty master")
+                    + ("AA".equals(domain.connector()) ? " (the customer's Account Aggregator consent handle)"
+                    : domain.identifierTypes().stream().anyMatch(t -> "REQUEST".equals(t.source()))
+                    ? " (on the counterparty master, or entered with the request)" : " on the counterparty master")
                     + "; nothing was sent");
         }
         List<ExternalDataRegistry.Provider> all = registry.providers();
@@ -201,7 +300,7 @@ public class ExternalDataHub {
         if (explicit) {
             order = List.of(providerCode.trim());
         } else {
-            order = registry.routing().get(domain);
+            order = registry.routing().get(domain.code());
             if (order == null || order.isEmpty()) {
                 throw ApiException.conflict("EXTERNAL_DATA_ROUTING_NOT_GOVERNED: no " + ExternalData.ROUTING_MASTER
                         + " record states the order " + domain.label() + " providers are tried in; nothing was sent");
@@ -225,8 +324,8 @@ public class ExternalDataHub {
                 attempts.add(a.view());
                 continue;
             }
-            if (p.domain() != domain) {
-                refuse(a, "NOT_LISTED", "provider " + code + " serves " + p.domain().label() + ", not " + domain.label());
+            if (!domain.code().equals(p.domain())) {
+                refuse(a, "NOT_LISTED", "provider " + code + " serves " + p.domainLabel() + ", not " + domain.label());
                 lastRefusalCode = "EXTERNAL_DATA_PROVIDER_NOT_LISTED";
                 attempts.add(a.view());
                 continue;
@@ -250,7 +349,7 @@ public class ExternalDataHub {
                 attempts.add(a.view());
                 continue;
             }
-            String endpoint = p.endpoint();
+            String endpoint = p.endpoint(domain);
             String urlHost = hostOf(endpoint);
             if (urlHost == null || p.host() == null || !urlHost.equals(p.host())) {
                 refuse(a, "NOT_APPROVED", "provider " + code + "'s endpoint host '" + urlHost + "' differs from its approved host '"
@@ -266,7 +365,7 @@ public class ExternalDataHub {
                 tx.executeWithoutResult(s -> audit.engine("DATA_EGRESS_REFUSED", "AiSafety", String.valueOf(d.host()),
                         "External data call to '" + d.host() + "' refused: not on the governed DATA egress allow-list",
                         ExternalData.Fields.compact("channel", "DATA", "host", d.host(), "providerCode", code,
-                                "domain", domain.name(), "counterpartyRef", cp.getReference(), "requestedBy", who,
+                                "domain", domain.code(), "counterpartyRef", cp.getReference(), "requestedBy", who,
                                 "reason", d.reason())));
                 lastRefusalCode = "EXTERNAL_DATA_EGRESS_REFUSED";
                 attempts.add(a.view());
@@ -307,7 +406,7 @@ public class ExternalDataHub {
         String reason = "every provider in the governed order was unavailable: "
                 + attempts.stream().map(x -> x.get("providerCode") + " " + x.get("outcome")).collect(Collectors.joining(", "));
         tx.executeWithoutResult(s -> audit.engine("EXTERNAL_DATA_SOURCE_UNAVAILABLE", "Counterparty", cp.getReference(),
-                domain.label() + " NOT STATED: " + reason, ExternalData.Fields.compact("domain", domain.name(),
+                domain.label() + " NOT STATED: " + reason, ExternalData.Fields.compact("domain", domain.code(),
                         "chainUid", chain, "requestedBy", who, "attempts", attempts.size())));
         return notStated(chain, cp, domain, "SOURCE_UNAVAILABLE", reason, attempts);
     }
@@ -366,7 +465,7 @@ public class ExternalDataHub {
      * The provider call of a reserved attempt, OUTSIDE any transaction; the reserved row is then updated with the
      * outcome. Returns {@link #CONTINUE_CHAIN} when the next provider in the governed order should be tried.
      */
-    private Map<String, Object> callReserved(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Domain domain,
+    private Map<String, Object> callReserved(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Spec domain,
                                              String code, String endpoint, String requestId, byte[] body, boolean land,
                                              int n, String chain, List<Map<String, Object>> attempts) {
         long t0 = System.nanoTime();
@@ -408,7 +507,7 @@ public class ExternalDataHub {
         }
         Map<String, Object> raw;
         Landing landing;
-        ExternalData.DomainConnector connector = land ? CounterpartyDomainConnectors.forDomain(domain) : null;
+        GovernedConnectors.LandingConnector connector = land ? GovernedConnectors.forSpec(domain) : null;
         try {
             raw = json.readValue(ans.body(), MAP);
             if (connector != null) {
@@ -418,11 +517,11 @@ public class ExternalDataHub {
                 // origination-service lands it; the same shared connector runs here first, so an answer it could
                 // not use falls back to the next provider instead of being handed over
                 landing = null;
-                com.helix.common.ingest.FinancialDataConnectors.forDomain(domain).map(raw, Ingestion.Provenance.of(
+                com.helix.common.ingest.FinancialDataConnectors.forDomain(domain.builtIn()).map(raw, Ingestion.Provenance.of(
                         domain.source(), code, String.valueOf(raw.get("providerReference")), p.contractVersion()));
             }
         } catch (ExternalData.InvalidResponse e) {
-            invalid(a, "provider " + code + " answered a response the " + domain.name() + " connector cannot use: "
+            invalid(a, "provider " + code + " answered a response the " + domain.code() + " connector cannot use: "
                     + e.getMessage());
             attempts.add(a.view());
             return CONTINUE_CHAIN;
@@ -446,9 +545,9 @@ public class ExternalDataHub {
      * Keep the provider's exact answer as evidence in the DMS (E1 scans and checks it in the same transaction). Returns
      * why it is quarantined (the attempt is then recorded EVIDENCE_QUARANTINED and nothing of it is read), else null.
      */
-    private String storeEvidence(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Domain domain, byte[] bytes) {
+    private String storeEvidence(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Spec domain, byte[] bytes) {
         StoredDocument ev = dms.store("ExternalData", cp.getReference(),
-                "external-data-" + domain.name().toLowerCase(Locale.ROOT) + "-" + p.code().toLowerCase(Locale.ROOT) + "-"
+                "external-data-" + domain.code().toLowerCase(Locale.ROOT) + "-" + p.code().toLowerCase(Locale.ROOT) + "-"
                         + a.row.getCallUid().substring(0, 8) + ".json", "application/json", bytes, a.row.getRequestedBy());
         a.row.setEvidenceStoredDocId(ev.getId());
         String quarantined = dms.notServedBecause(ev.getId());
@@ -458,19 +557,29 @@ public class ExternalDataHub {
                 + "check (" + quarantined + "); nothing of it was read or lands", 1000));
         save(a);
         audit.engine("EXTERNAL_DATA_EVIDENCE_QUARANTINED", "Counterparty", cp.getReference(), a.row.getMessage(),
-                ExternalData.Fields.compact("domain", domain.name(), "providerCode", p.code(),
+                ExternalData.Fields.compact("domain", domain.code(), "providerCode", p.code(),
                         "evidenceStoredDocumentId", ev.getId(), "callUid", a.row.getCallUid()));
         return quarantined;
     }
 
     /** Land (counterparty domains) or hand the answer over (origination domains); the evidence is already stored. */
-    private Map<String, Object> landOrHandOver(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Domain domain,
+    private Map<String, Object> landOrHandOver(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Spec domain,
                                                Map<String, Object> raw, Landing landing, boolean land, boolean fallback) {
         String providerRef = raw.get("providerReference") == null ? null : String.valueOf(raw.get("providerReference"));
-        String key = ExternalData.idempotencyKey(domain, p.code(), providerRef, a.row.getResponseSha256());
+        // A screening answer is a point-in-time result: a provider that keeps one case reference across screenings must
+        // not have a NEW answer (a new match) read as a replay of the old one, so its key also carries the answer's
+        // content hash. Every other domain keeps the D3 key exactly (a re-delivery under one reference restates nothing).
+        // The hash is over the parsed RESULT (the screened name and its matches, canonical JSON), not the raw bytes: a
+        // re-asked identical result (whose envelope echoes a new request id) is still the same answer.
+        String keyRef = providerRef;
+        if (domain.isScreening() && providerRef != null && !providerRef.isBlank()) {
+            String h = resultHash(landing.data());
+            keyRef = providerRef.trim() + "#" + h.substring(0, 16);
+        }
+        String key = ExternalData.idempotencyKey(domain.code(), p.code(), keyRef, a.row.getResponseSha256());
         a.row.setIdempotencyKey(key);
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("domain", domain.name());
+        out.put("domain", domain.code());
         out.put("domainLabel", domain.label());
         out.put("counterpartyRef", cp.getReference());
         out.put("providerCode", p.code());
@@ -481,7 +590,7 @@ public class ExternalDataHub {
         if (fallback) {
             audit.engine("EXTERNAL_DATA_FALLBACK_USED", "Counterparty", cp.getReference(),
                     domain.label() + " answered by " + p.code() + " after the governed order's earlier provider(s) failed",
-                    ExternalData.Fields.compact("domain", domain.name(), "providerCode", p.code(), "chainUid", a.row.getChainUid(),
+                    ExternalData.Fields.compact("domain", domain.code(), "providerCode", p.code(), "chainUid", a.row.getChainUid(),
                             "attemptNo", a.row.getAttemptNo()));
         }
         if (!land) {
@@ -491,7 +600,7 @@ public class ExternalDataHub {
             save(a);
             audit.human(a.row.getRequestedBy(), "EXTERNAL_DATA_FETCHED", "Counterparty", cp.getReference(),
                     domain.label() + " fetched from " + p.code() + " for " + a.row.getCallerService() + " to land",
-                    ExternalData.Fields.compact("domain", domain.name(), "providerCode", p.code(),
+                    ExternalData.Fields.compact("domain", domain.code(), "providerCode", p.code(),
                             "licenceReference", p.licenceReference(), "evidenceSha256", a.row.getResponseSha256(),
                             "callUid", a.row.getCallUid(), "landedIn", "ORIGINATION", "metered", true));
             out.put("outcome", "RETRIEVED");
@@ -504,7 +613,7 @@ public class ExternalDataHub {
         }
         // G1: one CURRENT record per (counterparty, domain) — supersede-then-insert below — serialised on PostgreSQL
         // as the single SQLite connection serialised it (this runs inside one transaction). No-op on SQLite.
-        keyedLock.lock("external-data-current", cp.getReference() + "|" + domain.name());
+        keyedLock.lock("external-data-current", cp.getReference() + "|" + domain.code());
         Optional<IngestionRecord> prior = guard.priorIngestion(domain.source(), key);
         if (prior.isPresent()) {
             ExternalDataRecord existing = records.findByIdempotencyKey(key).stream().findFirst().orElse(null);
@@ -516,18 +625,18 @@ public class ExternalDataHub {
             save(a);
             out.put("outcome", "DUPLICATE");
             out.put("ingestion", Ingestion.Result.duplicate(domain.source(), key, prior.get().getCanonicalRef()));
-            out.put("record", existing == null ? null : recordView(existing, p.refreshDays(), null));
+            out.put("record", existing == null ? null : recordView(existing, p.refreshDays(), null, domain.label()));
             return out;
         }
         for (ExternalDataRecord cur : records.findByCounterpartyRefAndDomainAndRecordStateOrderByIdDesc(cp.getReference(),
-                domain.name(), CURRENT)) {
+                domain.code(), CURRENT)) {
             cur.setRecordState(SUPERSEDED);
             records.save(cur);
         }
         ExternalDataRecord rec = new ExternalDataRecord();
         rec.setCounterpartyId(cp.getId());
         rec.setCounterpartyRef(cp.getReference());
-        rec.setDomain(domain.name());
+        rec.setDomain(domain.code());
         rec.setProviderCode(p.code());
         rec.setProviderName(p.name());
         rec.setLicenceReference(p.licenceReference());
@@ -549,14 +658,22 @@ public class ExternalDataHub {
         rec.setWarnings(warnings);
         ExternalDataRecord saved = records.save(rec);
         for (ExternalDataRecord prev : records.findByCounterpartyRefAndDomainAndRecordStateOrderByIdDesc(cp.getReference(),
-                domain.name(), SUPERSEDED)) {
+                domain.code(), SUPERSEDED)) {
             if (prev.getSupersededById() == null) {
                 prev.setSupersededById(saved.getId());
                 records.save(prev);
             }
         }
-        guard.record(domain.source(), key, "ExternalDataRecord/" + saved.getId(),
-                cut(domain.label() + " for " + cp.getReference() + " from " + p.code(), 500));
+        Ingestion.Result screened = null;
+        if (domain.isScreening()) {
+            // Theme U: the hits land through the EXISTING screening connector (OPEN hits a named person disposes); it
+            // records the ingestion guard row for this same (SANCTIONS_SCREENING, key), so a replay is a DUPLICATE here.
+            screened = screening.ingest(cp.getId(), new Ingestion.Envelope<>(com.helix.common.ingest.SourceSystem.SANCTIONS_SCREENING,
+                    p.code(), key, p.contractVersion(), rawScreening(landing)), a.row.getRequestedBy());
+        } else {
+            guard.record(domain.source(), key, "ExternalDataRecord/" + saved.getId(),
+                    cut(domain.label() + " for " + cp.getReference() + " from " + p.code(), 500));
+        }
         a.row.setOutcome(ExternalData.NO_RECORD.equals(landing.status()) ? "NO_RECORD" : "OK");
         a.row.setLandedIn("COUNTERPARTY");
         a.row.setRecordId(saved.getId());
@@ -565,7 +682,7 @@ public class ExternalDataHub {
         audit.human(a.row.getRequestedBy(), "EXTERNAL_DATA_FETCHED", "Counterparty", cp.getReference(),
                 domain.label() + " fetched from " + p.code() + " (" + landing.status() + "), licence "
                         + p.licenceReference(),
-                ExternalData.Fields.compact("domain", domain.name(), "providerCode", p.code(),
+                ExternalData.Fields.compact("domain", domain.code(), "providerCode", p.code(),
                         "licenceReference", p.licenceReference(), "evidenceSha256", a.row.getResponseSha256(),
                         "evidenceStoredDocumentId", a.row.getEvidenceStoredDocId(), "recordId", saved.getId(),
                         "callUid", a.row.getCallUid(), "idempotencyKey", key, "warnings", warnings.size(),
@@ -573,14 +690,32 @@ public class ExternalDataHub {
         out.put("outcome", "LANDED");
         out.put("ingestion", Ingestion.Result.accepted(domain.source(), key, "ExternalDataRecord/" + saved.getId(),
                 domain.label() + " landed", warnings));
-        out.put("record", recordView(saved, p.refreshDays(), null));
+        out.put("record", recordView(saved, p.refreshDays(), null, domain.label()));
+        if (screened != null) out.put("screeningIngestion", screened);
         return out;
     }
 
+    /** A SCREENING landing as the existing screening connector's raw payload (the vendor-shaped names). */
+    @SuppressWarnings("unchecked")
+    private static com.helix.counterparty.dto.IngestDtos.RawScreeningPayload rawScreening(Landing landing) {
+        List<com.helix.counterparty.dto.IngestDtos.RawScreeningPayload.RawMatch> out = new ArrayList<>();
+        Object ms = landing.data().get("matches");
+        if (ms instanceof List<?> l) {
+            for (Object o : l) {
+                Map<String, Object> m = (Map<String, Object>) o;
+                out.add(new com.helix.counterparty.dto.IngestDtos.RawScreeningPayload.RawMatch(
+                        String.valueOf(m.get("list")), String.valueOf(m.get("name")),
+                        ((Number) m.get("score")).doubleValue(), m.get("risk") == null ? null : String.valueOf(m.get("risk")),
+                        (List<String>) m.get("fields")));
+            }
+        }
+        return new com.helix.counterparty.dto.IngestDtos.RawScreeningPayload(String.valueOf(landing.data().get("screenedName")), out);
+    }
+
     /** CPS master facts the provider states differently — flagged, never applied. */
-    private static List<String> masterDifferences(Domain domain, Landing landing, Counterparty cp) {
+    private static List<String> masterDifferences(Spec domain, Landing landing, Counterparty cp) {
         List<String> out = new ArrayList<>();
-        if (domain == Domain.MCA && ExternalData.FOUND.equals(landing.status())) {
+        if ("MCA".equals(domain.connector()) && ExternalData.FOUND.equals(landing.status())) {
             Object name = landing.summary().get("legalName");
             if (name != null && cp.getLegalName() != null && !norm(String.valueOf(name)).equals(norm(cp.getLegalName()))) {
                 out.add("MCA states the legal name '" + name + "'; the counterparty master holds '" + cp.getLegalName()
@@ -601,7 +736,7 @@ public class ExternalDataHub {
     private final class Attempt {
         final ExternalDataCall row = new ExternalDataCall();
 
-        Attempt(String chain, int n, Counterparty cp, Domain domain, String applicationRef, String who, String caller,
+        Attempt(String chain, int n, Counterparty cp, Spec domain, String applicationRef, String who, String caller,
                 ExternalDataRegistry.Provider p, String code) {
             row.setCallUid(UUID.randomUUID().toString());
             row.setChainUid(chain);
@@ -609,7 +744,7 @@ public class ExternalDataHub {
             row.setCounterpartyId(cp.getId());
             row.setCounterpartyRef(cp.getReference());
             row.setApplicationRef(applicationRef == null || applicationRef.isBlank() ? null : cut(applicationRef.trim(), 60));
-            row.setDomain(domain.name());
+            row.setDomain(domain.code());
             row.setProviderCode(code);
             row.setProviderHost(p == null ? null : p.host());
             row.setLicenceReference(p == null ? null : cut(p.licenceReference(), 200));
@@ -666,11 +801,11 @@ public class ExternalDataHub {
         }
     }
 
-    private Map<String, Object> notStated(String chain, Counterparty cp, Domain domain, String outcome, String reason,
+    private Map<String, Object> notStated(String chain, Counterparty cp, Spec domain, String outcome, String reason,
                                           List<Map<String, Object>> attempts) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("chainUid", chain);
-        out.put("domain", domain.name());
+        out.put("domain", domain.code());
         out.put("domainLabel", domain.label());
         out.put("counterpartyRef", cp.getReference());
         out.put("outcome", outcome);
@@ -680,22 +815,22 @@ public class ExternalDataHub {
         return out;
     }
 
-    private Map<String, Object> servedFromRecord(Counterparty cp, Domain domain) {
+    private Map<String, Object> servedFromRecord(Counterparty cp, Spec domain) {
         ExternalDataRecord cur = records.findByCounterpartyRefAndDomainAndRecordStateOrderByIdDesc(cp.getReference(),
-                domain.name(), CURRENT).stream().findFirst().orElse(null);
+                domain.code(), CURRENT).stream().findFirst().orElse(null);
         if (cur == null) return null;
-        Integer refresh = currentRefreshDays(cur);
+        Integer refresh = domain.effectiveRefreshDays(currentRefreshDays(cur));
         ExternalData.Freshness f = ExternalData.freshness(cur.getFetchedAt(), refresh, null);
         if (!"FRESH".equals(f.status())) return null;
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("domain", domain.name());
+        out.put("domain", domain.code());
         out.put("domainLabel", domain.label());
         out.put("counterpartyRef", cp.getReference());
         out.put("outcome", "SERVED_FROM_RECORD");
         out.put("state", "STATED");
         out.put("reason", "the current record is within its refresh policy (" + refresh + " days); no provider was called"
                 + " — ask with force to refresh it");
-        out.put("record", recordView(cur, refresh, null));
+        out.put("record", recordView(cur, refresh, null, domain.label()));
         out.put("attempts", List.of());
         return out;
     }
@@ -758,12 +893,17 @@ public class ExternalDataHub {
     // ============================================================================================ views
 
     public Map<String, Object> recordView(ExternalDataRecord r, Integer refreshDays, LocalDate asOf) {
+        return recordView(r, refreshDays, asOf, labelOf(r.getDomain()));
+    }
+
+    /** As above with the label already in hand — the landing path uses this, so it never reads the registry inside
+     *  its write transaction. */
+    private Map<String, Object> recordView(ExternalDataRecord r, Integer refreshDays, LocalDate asOf, String label) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", r.getId());
         m.put("counterpartyRef", r.getCounterpartyRef());
         m.put("domain", r.getDomain());
-        Domain d = Domain.parse(r.getDomain());
-        m.put("domainLabel", d == null ? r.getDomain() : d.label());
+        m.put("domainLabel", label);
         m.put("providerCode", r.getProviderCode());
         m.put("providerName", r.getProviderName());
         m.put("licenceReference", r.getLicenceReference());
@@ -835,7 +975,8 @@ public class ExternalDataHub {
 
     // ============================================================================================ helpers
 
-    private Map<String, Object> subject(Counterparty cp, String consentHandle, String gstin) {
+    private Map<String, Object> subject(Counterparty cp, String consentHandle, String gstin, Spec domain,
+                                        Map<String, String> given) {
         Map<String, Object> s = new LinkedHashMap<>();
         s.put("cpsReference", cp.getReference());
         s.put("legalName", blankToNull(cp.getLegalName()));
@@ -845,14 +986,62 @@ public class ExternalDataHub {
         s.put("gstin", blankToNull(gstin) != null ? gstin.trim().toUpperCase(Locale.ROOT) : blankToNull(cp.getGstin()));
         s.put("consentHandle", blankToNull(consentHandle));
         s.put("country", blankToNull(cp.getCountry()));
+        // Theme U: the domain's declared identifier types (a CPR, a CR number, …). The eight D3 domains declare none,
+        // so their subject — and the request bytes — are exactly as before.
+        if (given != null) {
+            for (String k : given.keySet()) {
+                if (domain.identifierType(k) == null || !"REQUEST".equals(domain.identifierType(k).source())) {
+                    throw ApiException.badRequest("EXTERNAL_DATA_IDENTIFIER_UNKNOWN: identifiers." + k + " is not an identifier "
+                            + domain.label() + " takes with the request");
+                }
+            }
+        }
+        for (ExternalDataDomains.IdentifierType t : domain.identifierTypes()) {
+            String v = "COUNTERPARTY".equals(t.source()) ? blankToNull(counterpartyField(cp, t.field()))
+                    : given == null ? null : blankToNull(given.get(t.key()));
+            if (v == null) continue;
+            if (!t.matches(v)) {
+                if ("REQUEST".equals(t.source())) {
+                    throw ApiException.badRequest("EXTERNAL_DATA_IDENTIFIER_INVALID: the " + t.label() + " entered does not "
+                            + "have the governed shape of a " + t.label() + "; nothing was sent");
+                }
+                throw ApiException.conflict("EXTERNAL_DATA_IDENTIFIER_INVALID: the counterparty master's " + t.field()
+                        + " does not have the governed shape of a " + t.label() + " for " + cp.getReference()
+                        + "; nothing was sent");
+            }
+            s.put(t.key(), v);
+        }
         return s;
     }
 
-    private byte[] requestBody(String requestId, Domain domain, ExternalDataRegistry.Provider p, Map<String, Object> subject) {
+    private static String counterpartyField(Counterparty cp, String field) {
+        return switch (field == null ? "" : field) {
+            case "registrationNo" -> cp.getRegistrationNo();
+            case "cin" -> cp.getCin();
+            case "pan" -> cp.getPan();
+            case "gstin" -> cp.getGstin();
+            case "lei" -> cp.getLei();
+            case "legalName" -> cp.getLegalName();
+            case "country" -> cp.getCountry();
+            case "externalId" -> cp.getExternalId();
+            default -> null;
+        };
+    }
+
+    /** A jurisdiction-scoped domain serves only counterparties of its jurisdictions (409, nothing sent). */
+    private static void inScope(Spec domain, Counterparty cp) {
+        if (!domain.serves(cp.getJurisdiction())) {
+            throw ApiException.conflict("EXTERNAL_DATA_DOMAIN_OUT_OF_SCOPE: " + domain.label() + " is governed for "
+                    + HumanText.list(domain.jurisdictions()) + ", and " + cp.getReference() + " is booked under "
+                    + (cp.getJurisdiction() == null ? "no jurisdiction" : cp.getJurisdiction()) + "; nothing was sent");
+        }
+    }
+
+    private byte[] requestBody(String requestId, Spec domain, ExternalDataRegistry.Provider p, Map<String, Object> subject) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("contract", ExternalData.REQUEST_CONTRACT);
         body.put("requestId", requestId);
-        body.put("domain", domain.name());
+        body.put("domain", domain.code());
         body.put("providerCode", p.code());
         body.put("licenceReference", p.licenceReference());
         body.put("requestedAt", Instant.now().toString());
@@ -881,12 +1070,35 @@ public class ExternalDataHub {
         return who;
     }
 
-    private static Domain domain(String raw) {
-        Domain d = Domain.parse(raw);
+    /**
+     * The governed domain named by {@code raw} (Theme U: the {@code EXTERNAL_DATA_DOMAIN} master, read strictly — a 502
+     * when config-service cannot serve it, nothing sent). Not governed (unknown, retired or failing its payload gate) is
+     * a 400.
+     */
+    Spec domain(String raw) {
+        String code = raw == null ? "" : raw.trim().toUpperCase(Locale.ROOT);
+        Map<String, Spec> specs = registry.domainsByCode();
+        Spec d = specs.get(code);
         if (d == null) {
-            throw ApiException.badRequest("domain must be one of " + HumanText.list(List.of(Domain.values())));
+            throw ApiException.badRequest("EXTERNAL_DATA_DOMAIN_UNKNOWN: '" + (raw == null ? "" : cut(raw.trim(), 60))
+                    + "' is not an active " + ExternalData.DOMAIN_MASTER + " record; domain must be one of "
+                    + HumanText.list(new ArrayList<>(specs.keySet())));
         }
         return d;
+    }
+
+    /** A record's domain label: the built-in's (no config read), else the governed record's, else the code itself. */
+    private String labelOf(String code) {
+        if (code == null) return null;
+        ExternalData.Domain builtIn = ExternalData.Domain.parse(code);
+        if (builtIn != null) return builtIn.label();
+        try {
+            Spec s = registry.domainsByCode().get(code);
+            if (s != null) return s.label();
+        } catch (ApiException e) {
+            log.debug("domain master unreadable for the label of {}", code);
+        }
+        return code;
     }
 
     private static String reasonOf(ExternalDataHttp.Answer ans) {
@@ -900,6 +1112,16 @@ public class ExternalDataHub {
             return h == null ? null : LlmEgressPolicy.normalise(h);
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /** sha256 of a parsed result as canonical JSON (keys sorted), for a content-keyed screening answer. */
+    private String resultHash(Map<String, Object> data) {
+        try {
+            ObjectMapper canon = json.copy().configure(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
+            return sha256(canon.writeValueAsBytes(data == null ? Map.of() : data));
+        } catch (Exception e) {
+            throw new IllegalStateException("could not hash the screening result", e);
         }
     }
 

@@ -102,7 +102,9 @@ def fill_min_profile(cp_id, actor):
 
 print("== 1. Abstraction layer ==")
 st, js = call("GET", "/config/api/jurisdictions")
-check("two jurisdictions seeded", st == 200 and len(js) == 2, f"{st}")
+# Theme U adds BH-CBB as an illustrative, UNSIGNED pack (e2e_bahrain_pack); the two go-live regimes stay.
+check("two jurisdictions seeded", st == 200 and {"IN-RBI", "AE-CBUAE"} <= {j.get("code") for j in js}
+      and not ({j.get("code") for j in js} - {"IN-RBI", "AE-CBUAE", "BH-CBB"}), f"{st}")
 st, pack = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=CAPITAL_SA")
 check("RBI capital pack dual-signed", st == 200 and pack["fullySignedOff"], f"{st}")
 

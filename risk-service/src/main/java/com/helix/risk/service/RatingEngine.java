@@ -56,11 +56,26 @@ public class RatingEngine {
 
     public Computation rate(CreditInputsDto in, RulePackDto pdPack, RulePackDto lgdPack,
                             RulePackDto scorecardPack) {
+        return rate(in, pdPack, lgdPack, scorecardPack, Map.of());
+    }
+
+    /**
+     * Theme U: the keys of the BUREAU-sourced factors of the scorecard that WILL score the deal (the pack, or the
+     * built-in constants when the pack is unusable — which declare none). Empty for every shipped scorecard.
+     */
+    public List<String> bureauFactorKeys(RulePackDto scorecardPack, String jurisdiction) {
+        return resolveScorecard(scorecardPack, jurisdiction).factors().stream()
+                .filter(d -> BureauScorecardInputs.SOURCE.equalsIgnoreCase(d.source())).map(FactorDef::key).toList();
+    }
+
+    /** As {@link #rate(CreditInputsDto, RulePackDto, RulePackDto, RulePackDto)}, with the BUREAU factors' facts of record. */
+    public Computation rate(CreditInputsDto in, RulePackDto pdPack, RulePackDto lgdPack,
+                            RulePackDto scorecardPack, Map<String, Double> bureauValues) {
         Scorecard card = resolveScorecard(scorecardPack, in.jurisdiction());
 
         List<Factor> factors = card.factors().stream()
                 .map(d -> {
-                    double value = factorValue(in, d);
+                    double value = factorValue(in, d, bureauValues);
                     return new Factor(d.key(), value, band(value, d.worst(), d.best(), d.inverse()), d.weight());
                 })
                 .toList();
@@ -98,6 +113,14 @@ public class RatingEngine {
         quantSource.put("financialsUsed", in.latestFinancials() == null ? Map.of() : in.latestFinancials());
         quantSource.put("note", "Factor values are ratios derived from the confirmed financial spread; "
                 + "the scorecard is deterministic and reproducible (no AI in the figure path).");
+        if (bureauValues != null && !bureauValues.isEmpty()) {
+            // Theme U: some factor values are bureau facts of record, not spread ratios — say so (absent otherwise,
+            // so a rating with no BUREAU factor is byte-identical to before).
+            quantSource.put("bureauFactors", new java.util.ArrayList<>(new java.util.TreeSet<>(bureauValues.keySet())));
+            quantSource.put("note", "Factor values are ratios derived from the confirmed financial spread, except the "
+                    + "BUREAU factors, which are bureau facts of record (see bureauInputs); the scorecard is deterministic "
+                    + "and reproducible (no AI in the figure path).");
+        }
         breakdown.put("quantitativeSource", quantSource);
 
         return new Computation(round(score), grade, pd, lgd, ead, breakdown);
@@ -173,7 +196,16 @@ public class RatingEngine {
     }
 
     /** RATIO factors read the spread's ratio map; TREND factors read the trend map (e.g. REVENUE_GROWTH). */
-    private double factorValue(CreditInputsDto in, FactorDef def) {
+    private double factorValue(CreditInputsDto in, FactorDef def, Map<String, Double> bureauValues) {
+        if (BureauScorecardInputs.SOURCE.equalsIgnoreCase(def.source())) {
+            // Theme U: a bureau fact of record, resolved and pinned by the caller. Absent is never 0.
+            Double v = bureauValues == null ? null : bureauValues.get(def.key());
+            if (v == null) {
+                throw com.helix.common.web.ApiException.conflict("INPUTS_MISSING: the scorecard factor " + def.key()
+                        + " reads a bureau fact of record and none was supplied; a missing input is never scored as 0");
+            }
+            return v;
+        }
         if ("TREND".equalsIgnoreCase(def.source())) {
             return in.trends() == null ? 0.0 : in.trends().getOrDefault(def.key(), 0.0);
         }

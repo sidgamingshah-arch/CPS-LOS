@@ -1,6 +1,7 @@
 package com.helix.config.service;
 
 import com.helix.common.ingest.ExternalData;
+import com.helix.common.ingest.ExternalDataDomains;
 import com.helix.common.web.ApiException;
 import com.helix.config.entity.MasterRecord;
 import org.springframework.stereotype.Component;
@@ -22,7 +23,12 @@ import java.util.regex.Pattern;
  * thresholds (E2). Refused 400, naming the record, at maker submit and again at approval:
  *
  * <ul>
- *   <li>{@code EXTERNAL_DATA_PROVIDER} (record key = provider code): a domain the hub does not serve; no provider
+ *   <li>{@code EXTERNAL_DATA_DOMAIN} (Theme U; record key = domain code): the shared gate
+ *       {@link ExternalDataDomains#validate} — label, source system, owner, landing connector (a D3 domain's own, FACTS
+ *       or SCREENING), identifiers and declared identifier types, the evidence rule (never weakened), freshness, the
+ *       FACTS mapping and the jurisdictions it serves.</li>
+ *   <li>{@code EXTERNAL_DATA_PROVIDER} (record key = provider code): a domain that is not an ACTIVE
+ *       {@code EXTERNAL_DATA_DOMAIN} record; no provider
  *       name; {@code approved} not stated as true / false; no quota (calls per DAY or MONTH), unit cost with its
  *       currency, or refresh policy in days; a base URL with a scheme other than http / https, a credential, a query
  *       or a fragment; a {@code host} that is not ONE exact lower-case name, or that differs from the base URL's host
@@ -39,6 +45,9 @@ public class ExternalDataMasterValidator {
 
     public static final String PROVIDER = ExternalData.PROVIDER_MASTER;
     public static final String ROUTING = ExternalData.ROUTING_MASTER;
+    public static final String DOMAIN = ExternalData.DOMAIN_MASTER;
+    /** Theme U: a BUREAU scorecard factor's mapping onto a bureau fact of record (risk-service reads it). */
+    public static final String BUREAU_INPUT = "SCORECARD_BUREAU_INPUT";
     public static final String REPORT_POLICY = "REPORT_INTEL_POLICY";
 
     private static final Pattern CODE = Pattern.compile("^[A-Z0-9_]{2,40}$");
@@ -56,7 +65,9 @@ public class ExternalDataMasterValidator {
     public void validate(String masterType, String recordKey, Map<String, Object> payload) {
         if (masterType == null) return;
         Map<String, Object> p = payload == null ? Map.of() : payload;
-        if (PROVIDER.equalsIgnoreCase(masterType)) provider(recordKey, p);
+        if (DOMAIN.equalsIgnoreCase(masterType)) domainRecord(recordKey, p);
+        else if (BUREAU_INPUT.equalsIgnoreCase(masterType)) bureauInput(recordKey, p);
+        else if (PROVIDER.equalsIgnoreCase(masterType)) provider(recordKey, p);
         else if (ROUTING.equalsIgnoreCase(masterType)) routing(recordKey, p);
         else if (REPORT_POLICY.equalsIgnoreCase(masterType)) reportPolicy(recordKey, p);
     }
@@ -67,8 +78,10 @@ public class ExternalDataMasterValidator {
         if (key == null || !CODE.matcher(key).matches()) {
             throw bad(PROVIDER, key, "the record key is the provider code: 2-40 upper-case letters, digits or _");
         }
-        if (ExternalData.Domain.parse(p.get("domain")) == null) {
-            throw bad(PROVIDER, key, "payload.domain must be one of " + List.of(ExternalData.Domain.values()));
+        String domain = p.get("domain") == null ? "" : String.valueOf(p.get("domain")).trim();
+        if (!governedDomains().contains(domain)) {
+            throw bad(PROVIDER, key, "payload.domain must be one of " + governedDomains()
+                    + " (an ACTIVE " + DOMAIN + " record)");
         }
         if (blank(p.get("providerName"))) throw bad(PROVIDER, key, "payload.providerName is required");
         if (!(p.get("approved") instanceof Boolean approved)) {
@@ -163,9 +176,9 @@ public class ExternalDataMasterValidator {
     // ---------------------------------------------------------------- EXTERNAL_DATA_ROUTING
 
     private void routing(String key, Map<String, Object> p) {
-        ExternalData.Domain domain = ExternalData.Domain.parse(key);
-        if (domain == null || !domain.name().equals(key)) {
-            throw bad(ROUTING, key, "the record key is the domain: one of " + List.of(ExternalData.Domain.values()));
+        String domain = key == null ? "" : key;
+        if (!governedDomains().contains(domain)) {
+            throw bad(ROUTING, key, "the record key is the domain: one of " + governedDomains());
         }
         if (!(p.get("order") instanceof Collection<?> order) || order.isEmpty()) {
             throw bad(ROUTING, key, "payload.order is required — the provider codes in the order they are tried");
@@ -181,10 +194,70 @@ public class ExternalDataMasterValidator {
                 throw bad(ROUTING, key, "provider '" + code + "' is not an active " + PROVIDER + " record");
             }
             Object d = rec.getPayload() == null ? null : rec.getPayload().get("domain");
-            if (ExternalData.Domain.parse(d) != domain) {
+            if (d == null || !domain.equals(String.valueOf(d).trim())) {
                 throw bad(ROUTING, key, "provider '" + code + "' serves " + d + ", not " + domain);
             }
         }
+    }
+
+    // ---------------------------------------------------------------- EXTERNAL_DATA_DOMAIN (Theme U)
+
+    private static void domainRecord(String key, Map<String, Object> p) {
+        String why = ExternalDataDomains.validate(key, p);
+        if (why != null) throw bad(DOMAIN, key, why);
+    }
+
+    /**
+     * {@code SCORECARD_BUREAU_INPUT} (record key = the SCORECARD factor key, optionally jurisdiction-scoped on the record):
+     * {@code {domain, fact, label?, illustrative?}} — the domain an ACTIVE, counterparty-owned {@code CREDIT_BUREAU}
+     * domain; the fact a summary key of its landed record (for a FACTS domain, a declared NUMBER fact).
+     */
+    private void bureauInput(String key, Map<String, Object> p) {
+        if (key == null || !Pattern.compile("^[A-Z][A-Z0-9_]{1,39}$").matcher(key).matches()) {
+            throw bad(BUREAU_INPUT, key, "the record key is the scorecard factor key (upper case, digits, _)");
+        }
+        String domain = blank(p.get("domain")) ? null : String.valueOf(p.get("domain")).trim();
+        if (domain == null) throw bad(BUREAU_INPUT, key, "payload.domain is required (a CREDIT_BUREAU " + DOMAIN + " record)");
+        MasterRecord rec;
+        try {
+            rec = masters.active(DOMAIN, domain);
+        } catch (ApiException e) {
+            throw bad(BUREAU_INPUT, key, "payload.domain '" + domain + "' is not an active " + DOMAIN + " record");
+        }
+        ExternalDataDomains.Spec spec;
+        try {
+            spec = ExternalDataDomains.parse(domain, rec.getPayload(), 0, null, null);
+        } catch (IllegalArgumentException e) {
+            throw bad(BUREAU_INPUT, key, "payload.domain '" + domain + "' fails its own payload gate: " + e.getMessage());
+        }
+        if (spec.source() != com.helix.common.ingest.SourceSystem.CREDIT_BUREAU
+                || spec.owner() != ExternalData.Owner.COUNTERPARTY) {
+            throw bad(BUREAU_INPUT, key, "payload.domain '" + domain + "' is " + spec.source() + " data: a BUREAU scorecard"
+                    + " input reads a CREDIT_BUREAU domain the counterparty hub lands");
+        }
+        String fact = blank(p.get("fact")) ? null : String.valueOf(p.get("fact")).trim();
+        if (fact == null || !Pattern.compile("^[A-Za-z][A-Za-z0-9_]{0,39}$").matcher(fact).matches()) {
+            throw bad(BUREAU_INPUT, key, "payload.fact is required: the landed record's summary key to read (e.g. score)");
+        }
+        if (ExternalDataDomains.FACTS.equals(spec.connector())) {
+            ExternalDataDomains.Fact f = spec.facts().stream().filter(x -> x.key().equals(fact)).findFirst().orElse(null);
+            if (f == null) throw bad(BUREAU_INPUT, key, "payload.fact '" + fact + "' is not a fact the " + domain + " domain declares");
+            if (!"NUMBER".equals(f.type())) {
+                throw bad(BUREAU_INPUT, key, "payload.fact '" + fact + "' is " + f.type() + ": a scorecard factor reads a NUMBER");
+            }
+        }
+    }
+
+    /** The ACTIVE EXTERNAL_DATA_DOMAIN record keys, in key order (a domain the hub serves). */
+    private List<String> governedDomains() {
+        List<String> out = new java.util.ArrayList<>();
+        for (MasterRecord r : masters.listActive(DOMAIN)) {
+            if (r.getRecordKey() != null && ExternalDataDomains.validate(r.getRecordKey(), r.getPayload()) == null) {
+                out.add(r.getRecordKey());
+            }
+        }
+        java.util.Collections.sort(out);
+        return out;
     }
 
     // ---------------------------------------------------------------- REPORT_INTEL_POLICY
