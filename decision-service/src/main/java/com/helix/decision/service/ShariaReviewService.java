@@ -341,8 +341,11 @@ public class ShariaReviewService {
         v.put("engineStageStatus", live == null ? null : live.stageStatus());
         // A projection is matched to the engine vote it was recorded as (its engineApprovalId), in whichever round of
         // the deal it is stored: an opinion given on round N whose engine write landed on the stage's NEXT entry (a
-        // send-back re-entered it in between) is stored on round N, and counts where the engine holds it. A projection
-        // without an engine id matches by voter, within its own round only.
+        // send-back re-entered it in between) is stored on round N, and counts where the engine holds it — an
+        // approval only in a round pinned to the price and facilities round N reviewed. A projection without an
+        // engine id matches by voter, within its own round only.
+        Map<Long, ShariaReview> roundsById = new java.util.HashMap<>();
+        for (ShariaReview r : reviews.findByApplicationReferenceOrderByRoundNoAsc(reference)) roundsById.put(r.getId(), r);
         Map<Long, ShariaOpinion> byEngineId = new java.util.HashMap<>();
         Map<String, ShariaOpinion> byVoter = new java.util.HashMap<>();
         int projectedHere = 0;
@@ -372,8 +375,30 @@ public class ShariaReviewService {
                 u.put("voter", a.approver());
                 u.put("outcome", said);
                 u.put("castAt", a.castAt());
+                u.put("basis", "ENGINE_ONLY");
                 u.put("reason", "Recorded on the workflow gate without a Sharia board opinion through decision-service, "
                         + "so it is not counted.");
+                uncounted.add(u);
+                continue;
+            }
+            // An approval given on another round counts here only when that round's pins are this round's: one given
+            // while reviewing another price of record or other facilities never approves the deal as this round pins
+            // it. (A dissent stands wherever it is held, so it is counted whatever it was given on.)
+            ShariaReview givenOn = Objects.equals(p.getReviewId(), round.getId()) ? round : roundsById.get(p.getReviewId());
+            List<String> otherPins = pinsMoved(givenOn, round.getPricingId(), round.getStructureFingerprint());
+            if (a.approving() && !otherPins.isEmpty()) {
+                Map<String, Object> u = new LinkedHashMap<>();
+                u.put("voter", a.approver());
+                u.put("outcome", said);
+                u.put("castAt", a.castAt());
+                u.put("basis", "OTHER_PINS");
+                u.put("givenInRound", givenOn == null ? null : givenOn.getRoundNo());
+                u.put("reason", "Given through decision-service on round " + (givenOn == null ? "?" : givenOn.getRoundNo())
+                        + " of the Sharia board, on other pins than round " + round.getRoundNo() + "'s ("
+                        + String.join("; ", otherPins) + "), so the approval does not count in round "
+                        + round.getRoundNo() + ". The workflow takes no second vote from '" + a.approver() + "' on this "
+                        + "entry of the " + STAGE_KEY + " stage: a send-back of the workflow to before the stage opens a "
+                        + "fresh entry, on which the board is convened again and the scholar gives the opinion afresh.");
                 uncounted.add(u);
                 continue;
             }
@@ -456,9 +481,49 @@ public class ShariaReviewService {
             String engineConvener = live == null ? null : live.lastConvener();
             boolean reentered = liveStamp != null && live.armed()
                     && ("IN_PROGRESS".equals(live.stageStatus()) || "BLOCKED".equals(live.stageStatus()));
+            // A stage the workflow closed again on its current entry (votes cast on the engine met its quorum, or a
+            // manual advance) opens no gate there: the engine refuses to convene a closed stage.
+            boolean stageClosed = live != null
+                    && ("COMPLETE".equals(live.stageStatus()) || "SKIPPED".equals(live.stageStatus()));
             String onlyBy = reentered && engineConvener != null && !engineConvener.isBlank() ? engineConvener : null;
+            // The approvals the engine already holds on the stage's CURRENT entry, given through opinion() on an
+            // earlier round (a send-back re-entered the stage while they were recorded). The next round, convened on
+            // that entry, counts each only on the pins it was given on; and the engine takes no second vote from the
+            // scholar there, so convening on moved pins is refused (convene) until a send-back opens a fresh entry.
+            List<Map<String, Object>> held = new ArrayList<>();
+            if (liveStamp != null) {
+                for (ApprovalGateClient.ApprovalDto a : all) {
+                    if (!a.approving() || a.id() == null || a.entryStamp() != liveStamp) continue;
+                    ShariaOpinion p = byEngineId.get(a.id());
+                    if (p == null || !"APPROVE".equals(p.getOutcome()) || !sameVoter(p, a)) continue;
+                    ShariaReview givenOn = roundsById.get(p.getReviewId());
+                    List<String> otherPins = pinsMoved(givenOn, currentPricingId, currentFingerprint);
+                    Map<String, Object> h = new LinkedHashMap<>();
+                    h.put("voter", a.approver());
+                    h.put("outcome", "APPROVE");
+                    h.put("castAt", a.castAt());
+                    h.put("givenInRound", givenOn == null ? null : givenOn.getRoundNo());
+                    h.put("samePins", otherPins.isEmpty());
+                    h.put("reason", otherPins.isEmpty()
+                            ? "Given through decision-service on round " + givenOn.getRoundNo() + " while the workflow "
+                              + "entered the stage again; it counts in the round convened on this entry while the price "
+                              + "of record and the facilities stand as round " + givenOn.getRoundNo() + " reviewed them, "
+                              + "and is not given again."
+                            : "Given through decision-service on round " + (givenOn == null ? "?" : givenOn.getRoundNo())
+                              + ", on other pins than the deal's as it stands (" + String.join("; ", otherPins) + "): a "
+                              + "round convened on this entry would not count it, and the workflow takes no second vote "
+                              + "from '" + a.approver() + "' here.");
+                    held.add(h);
+                }
+            }
+            List<String> heldStale = held.stream().filter(h -> !Boolean.TRUE.equals(h.get("samePins")))
+                    .map(h -> String.valueOf(h.get("voter"))).toList();
+            List<String> heldCounting = held.stream().filter(h -> Boolean.TRUE.equals(h.get("samePins")))
+                    .map(h -> String.valueOf(h.get("voter"))).toList();
             vr.put("engineConvener", engineConvener);
             vr.put("reconveneOnlyBy", onlyBy);
+            vr.put("stageClosed", stageClosed);
+            vr.put("heldOnEntry", held);
             vr.put("opinions", votes);
             vr.put("uncountedEngineVotes", uncounted);
             v.put("voidedRound", vr);
@@ -469,16 +534,35 @@ public class ShariaReviewService {
             v.put("uncountedEngineVotes", List.of());
             v.put("status", NOT_CONVENED);
             v.put("refusal", "SHARIA_APPROVAL_REQUIRED");
+            String next = "round " + (round.getRoundNo() + 1) + ") on the price of record and the facilities as they "
+                    + "then stand";
+            String way;
+            if (stageClosed) {
+                way = " The workflow's " + STAGE_KEY + " stage is " + live.stageStatus() + " on its current entry and "
+                        + "opens no new round there: a send-back of the workflow to or before the stage re-opens it, and "
+                        + "the board is then convened again (" + next + ".";
+            } else if (!heldStale.isEmpty()) {
+                way = " The workflow holds on the stage's current entry the approval of " + String.join(", ", heldStale)
+                        + ", given on an earlier round on other pins than the deal's as it stands; a round convened "
+                        + "there would not count it, and the workflow takes no second vote from them there. A send-back "
+                        + "of the workflow to before the " + STAGE_KEY + " stage opens a fresh entry, and the board is "
+                        + "then convened again (" + next + ".";
+            } else {
+                way = " The board is convened again (" + next
+                        + (onlyBy == null ? "." : ", and on the re-entered stage only by '" + onlyBy + "', who convened "
+                           + "the workflow's " + STAGE_KEY + " gate last: the workflow lets no one else re-arm it there. "
+                           + "A send-back to before the stage leaves it PENDING, where any holder of WORKFLOW_ADVANCE "
+                           + "may convene.")
+                        + (heldCounting.isEmpty() ? "" : " The workflow holds on the stage's current entry the "
+                           + "approval of " + String.join(", ", heldCounting) + ", given through decision-service while "
+                           + "the stage was entered again, on the price of record and the facilities as they stand: it "
+                           + "counts in the round convened on that entry while they stand, and is not given again.");
+            }
             v.put("reason", "Round " + round.getRoundNo() + " of the Sharia board was voided by the workflow: the "
                     + STAGE_KEY + " round it was convened on is no longer the stage's round ("
                     + (liveStamp == null ? "the workflow was sent back before the stage"
                                          : "the stage was entered again since, by a send-back or a re-entry")
-                    + "), so its " + votes.size() + " opinion(s) do not count. The board is convened again (round "
-                    + (round.getRoundNo() + 1) + ") on the price of record and the facilities as they then stand"
-                    + (onlyBy == null ? "." : ", and on the re-entered stage only by '" + onlyBy + "', who convened "
-                       + "the workflow's " + STAGE_KEY + " gate last: the workflow lets no one else re-arm it there. A "
-                       + "send-back to before the stage leaves it PENDING, where any holder of WORKFLOW_ADVANCE may "
-                       + "convene."));
+                    + "), so its " + votes.size() + " opinion(s) do not count." + way);
         } else if (!moved.isEmpty()) {
             v.put("status", STALE);
             v.put("refusal", "SHARIA_REVIEW_STALE");
@@ -521,6 +605,23 @@ public class ShariaReviewService {
         return p.getVoter() != null && p.getVoter().equalsIgnoreCase(a.approver());
     }
 
+    /**
+     * How the pins of the round an opinion was given on differ from the given pins (a price of record id and a facility
+     * fingerprint); empty when they are the same. A round that cannot be read differs (fail closed).
+     */
+    private static List<String> pinsMoved(ShariaReview givenOn, Long pricingId, String fingerprint) {
+        if (givenOn == null) return List.of("the round it was given on could not be read");
+        List<String> out = new ArrayList<>();
+        if (!Objects.equals(givenOn.getPricingId(), pricingId)) {
+            out.add("it reviewed price of record #" + givenOn.getPricingId()
+                    + (pricingId == null ? ", and none is accepted now" : ", not #" + pricingId));
+        }
+        if (!Objects.equals(givenOn.getStructureFingerprint(), fingerprint)) {
+            out.add("the facilities or their sublimits (id, type, amount, currency, tenor) changed in between");
+        }
+        return out;
+    }
+
     /** Whether the engine's stage is the declared Sharia board stage: vote action SHARIA_BOARD_VOTE, quorum ≥ 2. */
     private static boolean stageInFlow(ApprovalGateClient.GateView stage) {
         return stage != null && ProtectedAction.SHARIA_BOARD_VOTE.name().equals(stage.approvalAction())
@@ -545,7 +646,10 @@ public class ShariaReviewService {
      * facility fingerprint, then opens the engine's gate with the convener excluded from voting. One STANDING round per
      * deal in week 3: the next round opens only once the workflow voided the latest (a send-back to or before the
      * stage), and never over a dissent. A STALE round (the price or the facilities moved) is re-reviewed the same way:
-     * the send-back voids it, and the next round pins the price and the facilities as they then stand.
+     * the send-back voids it, and the next round pins the price and the facilities as they then stand. No round is
+     * pinned on an entry of the stage that already holds an approval given on other pins (409
+     * SHARIA_ENTRY_HOLDS_OTHER_PINS): it would never count there, and the engine takes no second vote from its scholar
+     * on that entry.
      */
     public Map<String, Object> convene(String reference, String note, String actor) {
         if (actor == null || actor.isBlank()) {
@@ -615,6 +719,26 @@ public class ShariaReviewService {
                     throw ApiException.conflict("SHARIA_REJECTED: the Sharia board of " + reference + " rejected the "
                             + "structure in round " + latest.getRoundNo() + ". The workflow has since voided the round, "
                             + "but a dissent stands, so the board is not convened again; the RM may withdraw the deal");
+                }
+                // An approval the engine holds on the stage's current entry, given on other pins, would never count in a
+                // round convened there, and the engine takes no second vote from that scholar on the entry: so no round
+                // is pinned there on moved pins. A send-back to before the stage opens a fresh entry.
+                List<String> heldStale = new ArrayList<>();
+                if (now.get("voidedRound") instanceof Map<?, ?> vr0 && vr0.get("heldOnEntry") instanceof List<?> hs) {
+                    for (Object h : hs) {
+                        if (h instanceof Map<?, ?> hm && !Boolean.TRUE.equals(hm.get("samePins"))) {
+                            heldStale.add("'" + hm.get("voter") + "' (round " + hm.get("givenInRound") + ")");
+                        }
+                    }
+                }
+                if (!heldStale.isEmpty()) {
+                    throw ApiException.conflict("SHARIA_ENTRY_HOLDS_OTHER_PINS: the workflow holds, on the current entry "
+                            + "of the " + STAGE_KEY + " stage of " + reference + ", the approval of "
+                            + String.join(", ", heldStale) + " given on other pins than the price of record #"
+                            + pricing.id() + " and the facilities as they stand. A round convened there would not count "
+                            + "it, and the workflow takes no second vote from that scholar there: a send-back of the "
+                            + "workflow to before the " + STAGE_KEY + " stage opens a fresh entry, on which the board is "
+                            + "convened. Nothing was convened");
                 }
                 // The engine's rule, stated by decision before any write (the engine re-checks it): on a stage the
                 // workflow entered again only the principal who convened its gate last may re-arm it.
@@ -842,8 +966,11 @@ public class ShariaReviewService {
                     + "new entry and round " + round.getRoundNo() + " is voided. "
                     + ("REJECT".equals(o)
                        ? "The dissent stands all the same: the review reads REJECTED."
-                       : "The approval counts in the round the board is convened on next, on that entry; it is not "
-                         + "given again."));
+                       : "The approval counts only in a round convened on that same entry of the stage, and only "
+                         + "while that round is pinned to the price of record and the facilities round "
+                         + round.getRoundNo() + " reviewed; it is not given again there. A round on moved pins is not "
+                         + "convened on that entry, and a further send-back of the workflow leaves the approval "
+                         + "uncounted: the scholar then gives the opinion afresh in the round convened on the new entry."));
         }
         Map<String, Object> out = verdictAfterAct(reference, "The opinion", recorded);
         if (landedElsewhere) out.putIfAbsent("recorded", recorded);
