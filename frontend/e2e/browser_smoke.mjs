@@ -179,12 +179,26 @@ try {
     await shot("feat-create-modal");
     const jur = await page.evaluate(() => {
       const s = Array.from(document.querySelectorAll("select")).find((x) => Array.from(x.options).some((o) => /IN-RBI/i.test(o.value || o.text)));
-      return s ? { value: s.value, options: Array.from(s.options).map((o) => o.value || o.text) } : null;
+      return s ? { value: s.value, options: Array.from(s.options).map((o) => o.value || o.text), codes: Array.from(s.options).map((o) => o.value).filter(Boolean) } : null;
     });
     ok("create modal: jurisdiction dropdown present", !!jur, jur ? JSON.stringify(jur) : "not found");
     if (jur) {
       ok("RBI-only: CBUAE hidden from onboarding", !jur.options.some((o) => /CBUAE/i.test(o)));
-      ok("auto-single: lone option auto-selected (IN-RBI)", /IN-RBI/i.test(jur.value) && jur.options.length === 1, `value=${jur.value} n=${jur.options.length}`);
+      // The onboarding list is every ACTIVE jurisdiction profile except CBUAE (onboarding-shared.tsx), read
+      // from config — so a seeded profile such as BH-CBB (Theme U) is offered beside IN-RBI. Auto-single
+      // holds only when config leaves exactly one; with several, nothing is chosen for the user.
+      const want = await page.evaluate(async (GW) => {
+        const js = await fetch(`${GW}/config/api/jurisdictions`).then((x) => x.json());
+        return (Array.isArray(js) ? js : []).filter((j) => j && j.code && j.active !== false && j.code !== "AE-CBUAE").map((j) => j.code).sort();
+      }, GW);
+      const shown = jur.codes.slice().sort();   // option values; the "— choose —" placeholder has none
+      ok("onboarding jurisdictions: exactly the active profiles less CBUAE", JSON.stringify(shown) === JSON.stringify(want),
+        `shown=${JSON.stringify(shown)} config=${JSON.stringify(want)}`);
+      if (want.length === 1) {
+        ok(`auto-single: lone option auto-selected (${want[0]})`, jur.value === want[0], `value=${jur.value} n=${jur.options.length}`);
+      } else {
+        ok(`auto-single: ${want.length} options, none pre-selected`, !jur.value, `value=${jur.value} n=${jur.options.length}`);
+      }
     }
     await page.keyboard.press("Escape").catch(() => {});
   } catch (e) { ok("create-modal flow", false, (e.message || String(e)).slice(0, 160)); }

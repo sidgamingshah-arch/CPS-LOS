@@ -43,6 +43,10 @@ try {
   }
   check("one page header titled User Access & Activity", v.h1.length === 1 && v.h1[0] === "User Access & Activity", JSON.stringify(v.h1));
   await page.waitForSelector('[data-access-report] table tbody tr', { timeout: 20000 });
+  // On a stack that has run the regression the directory holds hundreds of principals, so the administrator can be
+  // past the table's first page: narrow the table to them through its own search box.
+  const search = page.locator("[data-access-report] .dt-search-input").first();
+  if (await search.count()) { await search.fill(ADMIN); await page.waitForTimeout(400); }
   const people = await page.locator("[data-access-report]").innerText();
   check("the administrator is listed with their role", people.includes(ADMIN) && /Access Admin/i.test(people), people.slice(0, 300));
   check("account status chips render", (await page.locator("[data-access-report] .chip, [data-access-report] [class*=status]").count()) > 0);
