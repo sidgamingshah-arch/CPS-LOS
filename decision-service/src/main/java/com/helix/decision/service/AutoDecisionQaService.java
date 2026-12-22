@@ -94,6 +94,16 @@ public class AutoDecisionQaService {
      * Considers one automated decision (outside any transaction): its pinned pack is read strictly; an unreadable pack
      * leaves it unconsidered — the sweep retries — never sampled at a guessed rate. Never throws.
      */
+    /**
+     * BDB week 3: the QA outcome of an automated decision — AUTO_DECLINE, or AUTO_APPROVE for APPROVE and
+     * CONDITIONAL_APPROVE alike (the old {@code "AUTO_" + outcome} gave AUTO_CONDITIONAL_APPROVE, never sampled).
+     */
+    static String qaOutcome(String decisionOutcome) {
+        String o = String.valueOf(decisionOutcome).toUpperCase(Locale.ROOT);
+        if ("APPROVE".equals(o) || "CONDITIONAL_APPROVE".equals(o)) return "AUTO_APPROVE";
+        return "AUTO_" + o;
+    }
+
     public AutoDecisionQaReview consider(CreditDecision d) {
         if (d == null || d.getId() == null || !AutoDecisionService.MODE_AUTOMATED.equals(d.getDecisionMode())
                 || d.getDecidedByPolicy() == null || d.getPolicyPackVersion() == null) return null;
@@ -112,7 +122,7 @@ public class AutoDecisionQaService {
                         + " states no qaSampleRate between 0 and 1");
             }
             List<String> outcomes = AutoDecisionPolicyValidator.qaOutcomes(payload);
-            String outcome = "AUTO_" + String.valueOf(d.getOutcome()).toUpperCase(Locale.ROOT);
+            String outcome = qaOutcome(d.getOutcome());
             AutoDecision eval = tx.execute(s -> evaluations.findFirstByDecisionId(d.getId()).orElse(null));
             double score = AutoDecisionQaSampler.score(d.getId());
             boolean inSet = outcomes.contains(outcome);

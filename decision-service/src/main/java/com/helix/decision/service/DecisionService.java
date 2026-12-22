@@ -280,6 +280,40 @@ public class DecisionService {
     }
 
     /**
+     * BDB week 3: the DoA tier an automated approval is checked against — the ordinary router, run dry on what the
+     * route read, on a COPY of the routing basis ({@link #resolveRoute} records eligibility / scoped level / norms on
+     * the basis it is handed, and the route's own basis must stay as it was). Asked for lazily by the automated lane,
+     * only for an APPROVE_AND_DECLINE pack whose evaluation says AUTO_APPROVE, so no other route runs it. A refusal
+     * (ELIGIBILITY_NOT_MET …) is answered as {@code refused}, never thrown: the lane REFERs it to people.
+     */
+    private Map<String, Object> dryApprovalTier(String reference, RouteReads reads) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        try {
+            RoutedExposure e = reads.exposure();
+            RoutedExposure copy = new RoutedExposure(e.amount(), e.dealExposure(), e.otherLiveExposure(),
+                    e.matrixCurrency(), new LinkedHashMap<>(e.basis()), e.siblingState(), e.envelope(), e.pipeline());
+            RouteResolution r = resolveRoute(reference, new RouteReads(reads.priorRow(), reads.prior(),
+                    reads.reversing(), reads.inputs(), reads.risk(), reads.spreadVersions(), reads.deviations(),
+                    reads.doaPack(), copy, reads.normsSection(), reads.dealFacts(), reads.eligibility()));
+            out.put("requiredAuthority", r.routing().requiredAuthority());
+            out.put("committee", r.routing().committee());
+            out.put("ruleApplied", r.routing().ruleApplied());
+            out.put("normLifted", r.norms().lifted());
+            out.put("normsBreached", r.norms().breached() == null ? List.of() : r.norms().breached());
+            out.put("doaPackCode", reads.doaPack().code());
+            out.put("doaPackVersion", reads.doaPack().version());
+            out.put("routedExposure", e.amount());
+            out.put("matrixCurrency", e.matrixCurrency());
+            out.put("dryRun", true);
+        } catch (RuntimeException ex) {
+            out.clear();
+            out.put("refused", String.valueOf(ex.getMessage()));
+            out.put("dryRun", true);
+        }
+        return out;
+    }
+
+    /**
      * What a route READ before it decides anything: every read and every refusal of {@link #routeUnlocked} up to the
      * automated lane, in the order they always ran. Forming it writes nothing anywhere.
      */
@@ -326,8 +360,8 @@ public class DecisionService {
         AutoDecisionService.Step auto = autoDecision == null || reversing ? AutoDecisionService.Step.REFER
                 : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
                         exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations,
-                        reads.normsSection(), reads.eligibility(), exposure.basis(), reads.spreadVersions()), actor,
-                        takenOver);
+                        reads.normsSection(), reads.eligibility(), exposure.basis(), reads.spreadVersions(),
+                        () -> dryApprovalTier(reference, reads)), actor, takenOver);
         if (auto.decided() != null) return auto.decided();
         RouteResolution resolved = resolveRoute(reference, reads);
         DoaRouter.Routing routing = resolved.routing();
