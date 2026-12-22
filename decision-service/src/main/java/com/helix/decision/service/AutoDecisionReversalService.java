@@ -156,8 +156,13 @@ public class AutoDecisionReversalService {
         String reason = requireReason(req == null ? null : req.reason(), "an override");
         String outcome = req.outcome() == null ? "" : req.outcome().strip().toUpperCase(Locale.ROOT);
         if (!OVERRIDE_OUTCOMES.contains(outcome)) {
-            throw ApiException.badRequest("OVERRIDE_OUTCOME_NOT_SUPPORTED: an automated decline is overridden to "
-                    + HumanText.sorted(OVERRIDE_OUTCOMES) + " (got '" + (req.outcome() == null ? "" : req.outcome())
+            // Review b-r2-1: worded for the automated decision of record (an approval's outcomes are narrower), read
+            // only to word this refusal — the override itself reads it again under the route lock.
+            List<CreditDecision> hist = decisions.history(reference);
+            boolean approval = !hist.isEmpty() && isAutomatedApproval(hist.get(0));
+            throw ApiException.badRequest("OVERRIDE_OUTCOME_NOT_SUPPORTED: an automated " + (approval ? "approval"
+                    : "decline") + " is overridden to " + HumanText.sorted(approval ? APPROVAL_OVERRIDE_OUTCOMES
+                    : OVERRIDE_OUTCOMES) + " (got '" + (req.outcome() == null ? "" : req.outcome())
                     + "'); nothing was recorded");
         }
         String reasonCode = req.reasonCode() == null || req.reasonCode().isBlank() ? null : req.reasonCode().strip();
@@ -307,7 +312,7 @@ public class AutoDecisionReversalService {
     public Map<String, Object> releaseNotice(String reference, String rawReason, String rawActor) {
         String actor = requireActor(rawActor);
         String reason = requireReason(rawReason, "a release of the applicant's notice");
-        requirePerson(actor, "the release of an automated decline's applicant notice");
+        requirePerson(actor, "the release of an automated decision's applicant notice");
         // The route lock: an override / appeal supersedes the decline under it, so "not superseded" is read and acted
         // on with no supersession in flight (check-then-act).
         try (ClusterLock.Held held = decisions.acquireRouteLock(reference)) {
@@ -473,8 +478,11 @@ public class AutoDecisionReversalService {
             m.put("noticeId", r.getNoticeId());
             m.put("outcome", r.getOutcome());
             m.put("releasedAt", r.getReleasedAt());
+            CreditDecision released = tx.execute(s -> creditDecisions.findById(r.getDecisionId()).orElse(null));
+            String outcome = released == null ? null : released.getOutcome();
             NoticeState st = noticeState(r, declineNotice(reference, r.getDecisionId()),
-                    noticeGate.underReview(reference, r.getDecisionId()));
+                    noticeGate.underReview(reference, r.getDecisionId(), outcome),
+                    AutomatedDeclineNoticeGate.noun(outcome));
             m.put("noticeState", st.state());
             m.put("noticeStateReason", st.reason());
             out.add(m);
@@ -501,12 +509,12 @@ public class AutoDecisionReversalService {
      *   <li>{@code NOT_STATED} — this service records no lifecycle notices.</li>
      * </ul>
      */
-    static NoticeState noticeState(ApplicantNoticeRelease r, DeclineNotice dn, String review) {
+    static NoticeState noticeState(ApplicantNoticeRelease r, DeclineNotice dn, String review, String noun) {
         if (dn != null && !dn.configured()) {
             return new NoticeState("NOT_STATED", "This service records no lifecycle notices, so the notice's state is not"
                     + " stated.");
         }
-        Settled st = settled(dn);
+        Settled st = settled(dn, noun);
         LifecycleNotice n = dn == null ? null : dn.notice();
         if (st != null && st.outcome() != null) {
             String o = st.outcome();
@@ -526,10 +534,10 @@ public class AutoDecisionReversalService {
                     : new NoticeState("HELD", "The notice's applicant legs are held; a second release is not taken.");
         }
         return new NoticeState("AWAITING_DELIVERY", n == null
-                ? "Not sent yet: no decline notice is recorded yet; its delivery sends the applicant legs under this"
-                        + " release."
-                : "Not sent yet: the decline notice has not been delivered (" + n.getAttempts() + " attempt(s) so far);"
-                        + " its delivery sends the applicant legs under this release.");
+                ? "Not sent yet: no " + noun + " notice is recorded yet; its delivery sends the applicant legs under"
+                        + " this release."
+                : "Not sent yet: the " + noun + " notice has not been delivered (" + n.getAttempts() + " attempt(s) so"
+                        + " far); its delivery sends the applicant legs under this release.");
     }
 
     /**
@@ -1231,17 +1239,17 @@ public class AutoDecisionReversalService {
      * release and sends the legs), its delivery already settled the applicant leg (sent it, or had none to send), or it
      * FAILED. A pure function of the notice row.
      */
-    static Settled settled(DeclineNotice dn) {
+    static Settled settled(DeclineNotice dn, String noun) {
         LifecycleNotice n = dn == null ? null : dn.notice();
         if (n == null) {
             return new Settled(dn != null && !dn.configured()
                     ? "this service records no lifecycle notices, so there is no applicant notice to send"
-                    : "no decline notice is recorded yet: its delivery sends the applicant legs under that release",
+                    : "no " + noun + " notice is recorded yet: its delivery sends the applicant legs under that release",
                     null);
         }
         if (LifecycleNoticeService.PENDING.equals(n.getStatus())) {
-            return new Settled("the decline notice has not been delivered yet: its delivery sends the applicant legs"
-                    + " under that release", null);
+            return new Settled("the " + noun + " notice has not been delivered yet: its delivery sends the applicant"
+                    + " legs under that release", null);
         }
         String ao = n.getApplicantOutcome();
         if (LifecycleNoticeService.ENQUEUED.equals(n.getStatus())) {
@@ -1253,12 +1261,12 @@ public class AutoDecisionReversalService {
             String outcome = said.startsWith("RELEASED by") ? "RELEASED: " + said
                     : legsSent ? "RELEASED: " + said + " (sent when the notice was delivered under this release)"
                     : "NOT_HELD: " + said;
-            return new Settled("the decline notice was delivered under that release (applicant leg: " + said + ")",
-                    outcome);
+            return new Settled("the " + noun + " notice was delivered under that release (applicant leg: " + said
+                    + ")", outcome);
         }
         String err = n.getLastError() == null || n.getLastError().isBlank() ? "" : " (" + n.getLastError().strip() + ")";
-        return new Settled("the decline notice is " + n.getStatus() + " after " + n.getAttempts() + " attempt(s)" + err
-                + ", so no release can send it", "NOTICE_" + n.getStatus() + ": the decline notice ended "
+        return new Settled("the " + noun + " notice is " + n.getStatus() + " after " + n.getAttempts() + " attempt(s)"
+                + err + ", so no release can send it", "NOTICE_" + n.getStatus() + ": the " + noun + " notice ended "
                 + n.getStatus() + " after " + n.getAttempts() + " attempt(s)" + err + "; nothing reached the applicant");
     }
 
@@ -1272,7 +1280,7 @@ public class AutoDecisionReversalService {
                 + " was already released by " + earlier.getReleasedBy();
         if (!retryable(earlier.getOutcome())) throw ApiException.conflict(already);
         DeclineNotice dn = declineNotice(reference, auto.getId());
-        Settled st = settled(dn);
+        Settled st = settled(dn, noun(auto));
         if (st == null) return;
         if (st.outcome() != null) {
             Long noticeId = dn.notice() == null ? null : dn.notice().getId();
@@ -1325,7 +1333,7 @@ public class AutoDecisionReversalService {
         }
         if (prior != null) {
             // The release's own rule, read-only: a second release only while the notice's legs are still HELD.
-            Settled st = settled(declineNotice(reference, id));
+            Settled st = settled(declineNotice(reference, id), noun(auto));
             if (st != null) throw ApiException.conflict("Already released by " + prior.getReleasedBy() + ", and " + st.why());
         }
         requirePerson(actor, "the release of an applicant notice");

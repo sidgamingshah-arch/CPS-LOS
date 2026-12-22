@@ -185,7 +185,7 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
             if ("OPEN".equals(r.getStatus()) || "ROUTED".equals(r.getStatus())) {
                 return "the " + r.getKind().toLowerCase(Locale.ROOT) + " #" + r.getId() + " of automated decision #"
                         + decisionId + " is " + r.getStatus().toLowerCase(Locale.ROOT) + ", so the applicant's notice"
-                        + " waits while people review the decline";
+                        + " waits while people review the " + noun(outcome);
             }
         }
         return null;
