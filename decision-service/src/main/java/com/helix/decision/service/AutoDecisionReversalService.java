@@ -2,6 +2,7 @@ package com.helix.decision.service;
 
 import com.helix.common.actor.PrincipalKind;
 import com.helix.common.audit.AuditService;
+import com.helix.common.db.ClusterLock;
 import com.helix.common.autodecision.AutoDecisionPolicyValidator;
 import com.helix.common.http.HelixRestClients;
 import com.helix.common.model.Enums.DecisionOutcome;
@@ -128,6 +129,12 @@ public class AutoDecisionReversalService {
             throw ApiException.badRequest("REASON_CODE_NOT_APPLICABLE: a reasonCode is a DECLINE_REASON and is named only"
                     + " on an override to DECLINE (this override is " + outcome + "); nothing was recorded");
         }
+        boolean hasConditions = (req.conditions() != null && req.conditions().stream().anyMatch(c -> c != null && !c.isBlank()))
+                || (req.conditionsPrecedent() != null && !req.conditionsPrecedent().isEmpty());
+        if ("CONDITIONAL_APPROVE".equals(outcome) && !hasConditions) {
+            throw ApiException.badRequest("CONDITIONS_REQUIRED: an override to CONDITIONAL_APPROVE states at least one"
+                    + " condition (conditions or conditionsPrecedent); nothing was recorded");
+        }
         requirePerson(actor, "an override of an automated decision");
         try (var held = decisions.acquireRouteLock(reference)) {
             CreditDecision auto = automatedDeclineOfRecord(reference, "overridden");
@@ -251,6 +258,14 @@ public class AutoDecisionReversalService {
         String actor = requireActor(rawActor);
         String reason = requireReason(rawReason, "a release of the applicant's notice");
         requirePerson(actor, "the release of an automated decline's applicant notice");
+        // The route lock: an override / appeal supersedes the decline under it, so "not superseded" is read and acted
+        // on with no supersession in flight (check-then-act).
+        try (ClusterLock.Held held = decisions.acquireRouteLock(reference)) {
+            return releaseLocked(reference, reason, actor);
+        }
+    }
+
+    private Map<String, Object> releaseLocked(String reference, String reason, String actor) {
         List<CreditDecision> history = decisions.history(reference);
         CreditDecision auto = null;
         for (CreditDecision d : history) {
@@ -271,27 +286,40 @@ public class AutoDecisionReversalService {
                         + " notice is not released to the applicant. Nothing was recorded");
             }
         }
+        List<AutoDecisionReversal> inFlight = tx.execute(s -> reversals.findByDecisionIdOrderByIdDesc(a.getId()));
+        for (AutoDecisionReversal r : inFlight == null ? List.<AutoDecisionReversal>of() : inFlight) {
+            if ("OPEN".equals(r.getStatus())) {
+                throw ApiException.conflict("REVERSAL_IN_PROGRESS: the " + r.getKind().toLowerCase(Locale.ROOT) + " #"
+                        + r.getId() + " of automated decline #" + a.getId() + " is being routed; the applicant's notice"
+                        + " is not released while the decline may be superseded. Nothing was recorded");
+            }
+        }
         Pinned pinned = pinnedPack(a);
         refuseSigner(actor, a, pinned, null, "release of the applicant's notice");
         ApplicantNoticeRelease saved = tx.execute(s -> {
-            if (releases.findByDecisionId(a.getId()).isPresent()) {
+            ApplicantNoticeRelease prior = releases.findByDecisionId(a.getId()).orElse(null);
+            boolean retry = prior != null && retryable(prior.getOutcome());
+            if (prior != null && !retry) {
                 throw ApiException.conflict("ALREADY_RELEASED: the applicant's notice of automated decision #" + a.getId()
-                        + " was already released by " + releases.findByDecisionId(a.getId()).get().getReleasedBy());
+                        + " was already released by " + prior.getReleasedBy());
             }
-            ApplicantNoticeRelease r = new ApplicantNoticeRelease();
+            ApplicantNoticeRelease r = retry ? prior : new ApplicantNoticeRelease();
             r.setApplicationReference(reference);
             r.setDecisionId(a.getId());
             r.setReleasedBy(actor);
             r.setReason(reason);
             r.setReleasedAt(Instant.now());
+            r.setOutcome(null);
             ApplicantNoticeRelease row = releases.save(r);
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("decisionId", a.getId());
             d.put("decidedBy", a.getDecidedBy());
             d.put("reasonCodes", a.getReasonCodes());
             d.put("releaseId", row.getId());
+            if (retry) d.put("retryOf", prior.getOutcome() == null ? "an unfinished release" : prior.getOutcome());
             audit.human(actor, "APPLICANT_NOTICE_RELEASED", "Application", reference,
-                    "Applicant notice of automated decline #%d released by %s: %s".formatted(a.getId(), actor, reason), d);
+                    "Applicant notice of automated decline #%d released by %s%s: %s".formatted(a.getId(), actor,
+                            retry ? " (retry)" : "", reason), d);
             return row;
         });
         // After the commit, outside any transaction: send the HELD legs of the decline notice, if it is held.
@@ -311,15 +339,27 @@ public class AutoDecisionReversalService {
             sent.put("reason", ns == null ? "lifecycle notices are not configured" : "no decline notice is recorded yet;"
                     + " its delivery sends the applicant legs (the release is recorded)");
         } else {
-            sent.putAll(ns.releaseApplicant(notice.getId(), actor));
+            try {
+                sent.putAll(ns.releaseApplicant(notice.getId(), actor));
+            } catch (RuntimeException e) {
+                String why = UpstreamErrors.reason("the notice service", e);
+                tx.executeWithoutResult(s -> {
+                    ApplicantNoticeRelease r = releases.findById(saved.getId()).orElseThrow();
+                    r.setOutcome(trimTo("FAILED: " + why, 400));
+                    releases.save(r);
+                });
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "The release of automated decline #" + a.getId()
+                        + "'s applicant notice is recorded, but the notice could not be sent (" + why + "). The legs stay"
+                        + " held; release it again to retry");
+            }
         }
         Long noticeId = notice == null ? null : notice.getId();
-        String outcome = String.valueOf(sent.get("outcome")) + (sent.get("applicantOutcome") == null ? ""
-                : ": " + sent.get("applicantOutcome"));
+        String outcome = String.valueOf(sent.get("outcome")) + (sent.get("reason") != null ? ": " + sent.get("reason")
+                : sent.get("applicantOutcome") == null ? "" : ": " + sent.get("applicantOutcome"));
         ApplicantNoticeRelease after = tx.execute(s -> {
             ApplicantNoticeRelease r = releases.findById(saved.getId()).orElseThrow();
             r.setNoticeId(noticeId);
-            r.setOutcome(outcome.length() > 400 ? outcome.substring(0, 400) : outcome);
+            r.setOutcome(trimTo(outcome, 400));
             return releases.save(r);
         });
         Map<String, Object> out = new LinkedHashMap<>();
@@ -601,7 +641,11 @@ public class AutoDecisionReversalService {
                 audit.system("system.decision-service", "AUTO_DECISION_REVERSAL_ROUTE_FAILED", "Application", reference,
                         "The " + rev.getKind().toLowerCase(Locale.ROOT) + " #" + r.getId() + " was recorded but its"
                                 + " route was refused: " + r.getFailureReason(), d);
+                // The reversal's evidence may already have reopened the lifecycle: the automated decline still stands,
+                // so the workflow is told (its own re-fetch checks ROUTE_FAILED) and returns to DECLINED.
+                outbox.enqueueReversalFailed(r.getId(), reference);
             });
+            notifier.onReversalFailed(rev.getId(), reference);
             throw e;
         }
         queue.onRouted(routed, actor);
@@ -733,6 +777,9 @@ public class AutoDecisionReversalService {
             throw ApiException.forbiddenAutonomy("You are the RM of record: appeal instead of overriding");
         }
         refuseOpen(auto, OVERRIDE);
+        // The override's main rule: authority at least the tier the case routes to NOW (a dry run, nothing written).
+        DecisionService.RouteEvaluation ev = dryRun(reference, actor, auto);
+        decisions.qualifyingAuthority(actor, ev.requiredAuthority());
     }
 
     private void appealPrecheck(String reference, CreditDecision auto, String actor) {
@@ -749,6 +796,15 @@ public class AutoDecisionReversalService {
             throw ApiException.conflict("The appeal window (" + pinned.window("appealWindowDays") + " days) has ended");
         }
         refuseSigner(actor, auto, pinned, upstream.creditInputs(reference).jurisdiction(), "appeal");
+    }
+
+    /** A release whose send did not complete (failed, or nothing could be sent yet) may be released again. */
+    static boolean retryable(String outcome) {
+        return outcome == null || outcome.startsWith("FAILED") || outcome.startsWith("NOT_SENT");
+    }
+
+    private static String trimTo(String s, int n) {
+        return s == null ? null : s.length() > n ? s.substring(0, n) : s;
     }
 
     private void releasePrecheck(String reference, String actor) {
@@ -769,7 +825,9 @@ public class AutoDecisionReversalService {
         }
         Long id = auto.getId();
         ApplicantNoticeRelease prior = tx.execute(s -> releases.findByDecisionId(id).orElse(null));
-        if (prior != null) throw ApiException.conflict("Already released by " + prior.getReleasedBy());
+        if (prior != null && !retryable(prior.getOutcome())) {
+            throw ApiException.conflict("Already released by " + prior.getReleasedBy());
+        }
         requirePerson(actor, "the release of an applicant notice");
         refuseSigner(actor, auto, pinnedPack(auto), null, "release of the applicant's notice");
     }

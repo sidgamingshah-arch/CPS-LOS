@@ -157,50 +157,51 @@ def run(_provider):
     st, act = call("GET", f"/config/api/rulepacks?jurisdiction={JUR}&type=AUTO_DECISION_POLICY")
     check("no pack was activated by the preview", (act or {}).get("version") == (active0 or {}).get("version"), act)
 
-    print("== 5. preview-ack gates the model-risk sign-off ==")
-    pid = d["id"]
-    st, r = call("GET", f"/config/api/rulepacks/{pid}/readiness", actor=MRM_SIGNER)
-    check("readiness: previewRequired for a DECLINE_ONLY draft", st == 200 and r.get("previewRequired") is True, r)
-    must(*call("POST", f"/config/api/rulepacks/{pid}/signoff?control=policy", actor=POLICY_SIGNER), "policy sign")
-    st, b = call("POST", f"/config/api/rulepacks/{pid}/signoff?control=model-risk", actor=MRM_SIGNER)
-    check("model-risk sign-off without the preview recorded is 409 naming the preview", st == 409
-          and "preview" in msg(b).lower(), (st, msg(b)[:300]))
-    for label, actor in [("the author", AUTHOR), ("the policy signer", POLICY_SIGNER), ("a service principal", "system.auto-decision")]:
-        st, b = call("POST", f"/config/api/rulepacks/{pid}/preview-ack", actor=actor)
-        check(f"preview-ack by {label} is 403", st == 403, (st, msg(b)[:200]))
-    must(*call("POST", f"/config/api/rulepacks/{pid}/preview-ack", actor=MRM_OTHER), "ack by another model-risk reviewer")
-    st, b = call("POST", f"/config/api/rulepacks/{pid}/signoff?control=model-risk", actor=MRM_SIGNER)
-    check("another reviewer's acknowledgement does not let THIS signer sign (409)", st == 409, (st, msg(b)[:200]))
-    st, ack = call("POST", f"/config/api/rulepacks/{pid}/preview-ack", actor=MRM_SIGNER)
-    check("the signer records the preview: previewAckBy + sha256", st == 200 and ack.get("previewAckBy") == MRM_SIGNER
-          and len(str(ack.get("previewSha256") or "")) == 64, (st, msg(ack)[:200]))
-    trail = H.audit("config", "RulePack", str(pid))
-    check("RULEPACK_PREVIEW_ACKNOWLEDGED names decision-service as the source", any(
-        e.get("eventType") == "RULEPACK_PREVIEW_ACKNOWLEDGED" and (e.get("detail") or {}).get("source") == "decision-service"
-        for e in trail))
-    st, signed = call("POST", f"/config/api/rulepacks/{pid}/signoff?control=model-risk", actor=MRM_SIGNER)
-    check("now the model-risk sign-off activates the pack", st == 200 and signed.get("active"), (st, msg(signed)[:200]))
-    check("activation moved no figure of the previewed deals", all(H.figures_of_record(r) == before[r] for r in refs.values()))
+    try:
+        print("== 5. preview-ack gates the model-risk sign-off ==")
+        pid = d["id"]
+        st, r = call("GET", f"/config/api/rulepacks/{pid}/readiness", actor=MRM_SIGNER)
+        check("readiness: previewRequired for a DECLINE_ONLY draft", st == 200 and r.get("previewRequired") is True, r)
+        must(*call("POST", f"/config/api/rulepacks/{pid}/signoff?control=policy", actor=POLICY_SIGNER), "policy sign")
+        st, b = call("POST", f"/config/api/rulepacks/{pid}/signoff?control=model-risk", actor=MRM_SIGNER)
+        check("model-risk sign-off without the preview recorded is 409 naming the preview", st == 409
+              and "preview" in msg(b).lower(), (st, msg(b)[:300]))
+        for label, actor in [("the author", AUTHOR), ("the policy signer", POLICY_SIGNER), ("a service principal", "system.auto-decision")]:
+            st, b = call("POST", f"/config/api/rulepacks/{pid}/preview-ack", actor=actor)
+            check(f"preview-ack by {label} is 403", st == 403, (st, msg(b)[:200]))
+        must(*call("POST", f"/config/api/rulepacks/{pid}/preview-ack", actor=MRM_OTHER), "ack by another model-risk reviewer")
+        st, b = call("POST", f"/config/api/rulepacks/{pid}/signoff?control=model-risk", actor=MRM_SIGNER)
+        check("another reviewer's acknowledgement does not let THIS signer sign (409)", st == 409, (st, msg(b)[:200]))
+        st, ack = call("POST", f"/config/api/rulepacks/{pid}/preview-ack", actor=MRM_SIGNER)
+        check("the signer records the preview: previewAckBy + sha256", st == 200 and ack.get("previewAckBy") == MRM_SIGNER
+              and len(str(ack.get("previewSha256") or "")) == 64, (st, msg(ack)[:200]))
+        trail = H.audit("config", "RulePack", str(pid))
+        check("RULEPACK_PREVIEW_ACKNOWLEDGED names decision-service as the source", any(
+            e.get("eventType") == "RULEPACK_PREVIEW_ACKNOWLEDGED" and (e.get("detail") or {}).get("source") == "decision-service"
+            for e in trail))
+        st, signed = call("POST", f"/config/api/rulepacks/{pid}/signoff?control=model-risk", actor=MRM_SIGNER)
+        check("now the model-risk sign-off activates the pack", st == 200 and signed.get("active"), (st, msg(signed)[:200]))
+        check("activation moved no figure of the previewed deals", all(H.figures_of_record(r) == before[r] for r in refs.values()))
 
-    print("== 6. SHADOW / OFF need no preview ==")
-    sh = must(*draft(policy(mode="SHADOW")), "SHADOW draft")
-    st, r = call("GET", f"/config/api/rulepacks/{sh['id']}/readiness", actor=MRM_SIGNER)
-    check("readiness: no preview required for SHADOW", st == 200 and r.get("previewRequired") is False, r)
-    st, b = call("POST", f"/config/api/rulepacks/{sh['id']}/preview-ack", actor=MRM_SIGNER)
-    check("a preview-ack on a SHADOW draft is 409 (it decides nothing)", st == 409, (st, msg(b)[:200]))
-    sp = must(*preview(CODE, sh["version"]), "SHADOW preview")
-    check("a SHADOW candidate can still be previewed; it acts on nothing", sp.get("decidesAnything") is False
-          and all(c.get("actedOnInMode") == "REFER" for c in sp.get("cases") or []), sp.get("modeNote"))
-    must(*call("POST", f"/config/api/rulepacks/{sh['id']}/signoff?control=policy", actor=POLICY_SIGNER), "SHADOW policy")
-    st, b = call("POST", f"/config/api/rulepacks/{sh['id']}/signoff?control=model-risk", actor=MRM_SIGNER)
-    check("a SHADOW draft activates without a preview", st == 200, (st, msg(b)[:200]))
-
-    print("== 7. restore OFF ==")
-    off = must(*draft(policy(mode="OFF")), "OFF draft")
-    must(*call("POST", f"/config/api/rulepacks/{off['id']}/signoff?control=policy", actor=POLICY_SIGNER), "OFF policy")
-    st, o = call("POST", f"/config/api/rulepacks/{off['id']}/signoff?control=model-risk", actor=MRM_SIGNER)
-    check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", st == 200 and o.get("active")
-          and o["payload"]["mode"] == "OFF", (st, msg(o)[:200]))
+        print("== 6. SHADOW / OFF need no preview ==")
+        sh = must(*draft(policy(mode="SHADOW")), "SHADOW draft")
+        st, r = call("GET", f"/config/api/rulepacks/{sh['id']}/readiness", actor=MRM_SIGNER)
+        check("readiness: no preview required for SHADOW", st == 200 and r.get("previewRequired") is False, r)
+        st, b = call("POST", f"/config/api/rulepacks/{sh['id']}/preview-ack", actor=MRM_SIGNER)
+        check("a preview-ack on a SHADOW draft is 409 (it decides nothing)", st == 409, (st, msg(b)[:200]))
+        sp = must(*preview(CODE, sh["version"]), "SHADOW preview")
+        check("a SHADOW candidate can still be previewed; it acts on nothing", sp.get("decidesAnything") is False
+              and all(c.get("actedOnInMode") == "REFER" for c in sp.get("cases") or []), sp.get("modeNote"))
+        must(*call("POST", f"/config/api/rulepacks/{sh['id']}/signoff?control=policy", actor=POLICY_SIGNER), "SHADOW policy")
+        st, b = call("POST", f"/config/api/rulepacks/{sh['id']}/signoff?control=model-risk", actor=MRM_SIGNER)
+        check("a SHADOW draft activates without a preview", st == 200, (st, msg(b)[:200]))
+    finally:
+        print("== 7. restore OFF ==")
+        off = must(*draft(policy(mode="OFF")), "OFF draft")
+        must(*call("POST", f"/config/api/rulepacks/{off['id']}/signoff?control=policy", actor=POLICY_SIGNER), "OFF policy")
+        st, o = call("POST", f"/config/api/rulepacks/{off['id']}/signoff?control=model-risk", actor=MRM_SIGNER)
+        check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", st == 200 and o.get("active")
+              and o["payload"]["mode"] == "OFF", (st, msg(o)[:200]))
 
 
 if __name__ == "__main__":

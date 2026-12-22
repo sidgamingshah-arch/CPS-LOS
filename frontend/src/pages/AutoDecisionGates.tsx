@@ -74,6 +74,7 @@ export function AutoDecisionReversalCard({ reference, onChange }: { reference: s
             onClick={() => act.run((i) => autoDecisionReversal.override(reference, {
               outcome: String(i?.outcome ?? ""), reason: String(i?.reason ?? "").trim(),
               reasonCode: String(i?.reasonCode ?? "").trim() || null,
+              conditions: String(i?.conditions ?? "").split("\n").map((c) => c.trim()).filter(Boolean),
             }, actor), {
               confirm: {
                 title: "Override the automated decline", confirmLabel: "Override",
@@ -81,6 +82,9 @@ export function AutoDecisionReversalCard({ reference, onChange }: { reference: s
                   { name: "outcome", label: "Your decision", kind: "select", required: true, options: OVERRIDE_OUTCOMES },
                   { name: "reason", label: "Why the automated outcome is overridden (at least 10 characters)", kind: "textarea", required: true, validate: minReason },
                   { name: "reasonCode", label: "Decline reason code (a decline only)", hint: "A DECLINE_REASON code; leave empty for an approval" },
+                  { name: "conditions", label: "Conditions (approve with conditions only; one per line)", kind: "textarea",
+                    validate: (v, all) => (all.outcome === "CONDITIONAL_APPROVE" && !String(v ?? "").trim()
+                      ? "Approve with conditions needs at least one condition" : null) },
                 ],
               },
               success: "Override recorded and routed", onDone: reload,

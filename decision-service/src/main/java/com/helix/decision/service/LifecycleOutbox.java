@@ -219,6 +219,12 @@ public class LifecycleOutbox {
         enqueue(applicationRef, null, null, "AUTO_DECISION_REVERSED", "reversal:" + reversalId);
     }
 
+    /** A reversal's route was refused after its evidence was written: workflow evidence only (the decline stands). */
+    public void enqueueReversalFailed(Long reversalId, String applicationRef) {
+        if (reversalId == null || applicationRef == null || applicationRef.isBlank()) return;
+        enqueue(applicationRef, null, null, "AUTO_DECISION_REVERSAL_FAILED", "reversal:" + reversalId);
+    }
+
     /** A CAD completion / limit release committed: workflow evidence only (the status graph has no CAD state). */
     public void enqueueCad(Long caseId, String applicationRef, String act) {
         if (caseId == null || applicationRef == null || applicationRef.isBlank()) return;

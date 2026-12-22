@@ -91,7 +91,7 @@ const disabled = (page, label) => page.locator(`${CARD} button:has-text("${label
   const page = await openCard("credit.officer");
   const txt = await page.locator(CARD).innerText();
   ok("credit.officer: Override… is open", !(await disabled(page, "Override")), txt);
-  ok("credit.officer: Appeal… is blocked with the RM-of-record reason", (await disabled(page, "Appeal")) && /RM of record/i.test(txt), txt);
+  ok("credit.officer: Appeal… is blocked with the RM-of-record reason", (await disabled(page, "Appeal")) && /Appeal… — [^\n]*RM of record/i.test(txt), txt);
   ok("the card carries no AI badge", !/AI · |AI-DRAFTED|AI ADVISORY/.test(txt), txt);
   await shot(page, "01-officer-card", CARD);
   await page.click(`${CARD} button:has-text("Override")`);
@@ -121,7 +121,7 @@ const disabled = (page, label) => page.locator(`${CARD} button:has-text("${label
   const page = await openCard("rm.user");
   const txt = await page.locator(CARD).innerText();
   ok("rm.user: Appeal… is open", !(await disabled(page, "Appeal")), txt);
-  ok("rm.user: Override… is blocked naming the RM rule", (await disabled(page, "Override")) && /RM/.test(txt), txt);
+  ok("rm.user: Override… is blocked naming the RM rule", (await disabled(page, "Override")) && /Override… — [^\n]*RM of record/i.test(txt), txt);
   await shot(page, "04-rm-card", CARD);
   await page.close();
 }

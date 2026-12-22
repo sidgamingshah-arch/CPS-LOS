@@ -4426,7 +4426,7 @@ export const autoDecisionReversal = {
   gates: (ref: string, actor: string) =>
     call<AutoGates>(`/decision/api/decisions/${ref}/auto/gates?actor=${encodeURIComponent(actor)}`, "GET", undefined, actor),
   reversals: (ref: string) => call<{ reversals: any[]; noticeReleases: any[] }>(`/decision/api/decisions/${ref}/auto/reversals`, "GET"),
-  override: (ref: string, body: { outcome: string; reason: string; reasonCode?: string | null }, actor: string) =>
+  override: (ref: string, body: { outcome: string; reason: string; reasonCode?: string | null; conditions?: string[] }, actor: string) =>
     call<any>(`/decision/api/decisions/${ref}/auto/override`, "POST", body, actor),
   appeal: (ref: string, reason: string, actor: string) =>
     call<any>(`/decision/api/decisions/${ref}/auto/appeal`, "POST", { reason }, actor),

@@ -135,6 +135,12 @@ public class LifecycleNotifier {
         return emit(applicationRef, null, null, "AUTO_DECISION_REVERSED", "reversal:" + reversalId);
     }
 
+    /** After a reversal's route was refused: the workflow returns to DECLINED (its re-fetch checks ROUTE_FAILED). */
+    public String onReversalFailed(Long reversalId, String applicationRef) {
+        if (reversalId == null || applicationRef == null || applicationRef.isBlank()) return null;
+        return emit(applicationRef, null, null, "AUTO_DECISION_REVERSAL_FAILED", "reversal:" + reversalId);
+    }
+
     /**
      * After a CAD completion ({@code CAD_COMPLETED}) or limit release ({@code CAD_LIMIT_RELEASED}) committed:
      * workflow evidence only — the status graph has no documentation state.

@@ -494,6 +494,16 @@ public class LifecycleNoticeService {
             return out;
         }
         Plan plan = resolve(row, true);
+        // Nothing to send now (no applicant channel resolves, or the customer-facing template cannot be read): the
+        // legs stay HELD and the caller is told NOT_SENT, so the release can be retried — never recorded as sent.
+        String applicantTemplate = row.getEventType() + "_APPLICANT";
+        if (plan.applicantLegs().isEmpty() || !applicantTemplateHeld(applicantTemplate, row.getJurisdiction())) {
+            out.put("outcome", "NOT_SENT");
+            out.put("reason", plan.applicantLegs().isEmpty()
+                    ? "no applicant channel resolves now (" + plan.applicantOutcome() + ")"
+                    : "no active " + applicantTemplate + " template could be read");
+            return out;
+        }
         LifecycleNotice done = tx.execute(s -> {
             if (keyedLock != null) keyedLock.lock("lifecycle-notice.row", id);
             LifecycleNotice cur = rows.findById(id).orElse(null);

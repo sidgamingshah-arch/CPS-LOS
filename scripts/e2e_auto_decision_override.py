@@ -37,7 +37,7 @@ JUR = "IN-RBI"
 SCHEME = f"OV{SUF}"
 CODE = f"w2a_override_{SUF}"
 AUTHOR = "policy.author.w2a"
-POLICY_SIGNER = "policy.betty"
+POLICY_SIGNER = "policy.signer.w2a"   # a policy approver who ALSO holds credit authority (CRO)
 MRM_SIGNER = "modelrisk.carol"
 RM = "rm.user"
 NOBODY = "analyst.w2a"          # a person with no credit authority
@@ -184,24 +184,29 @@ def backdate(decision_id, days):
 def run(_provider):
     H.seed_actor(AUTHOR, "W2 lane A policy author", ["CREDIT_POLICY_AUTHOR"])
     H.seed_actor(NOBODY, "W2 lane A analyst", ["ANALYST"])
+    H.seed_actor(POLICY_SIGNER, "W2 lane A policy signer with credit authority", ["POLICY_APPROVER", "CRO"])
     H.invalidate_rbac()
-    pack = activate(policy(), "DECLINE_ONLY")
-    check("a DECLINE_ONLY pack with override 30 / appeal 15 days is active", pack.get("active"), pack)
+    try:
+        pack = activate(policy(), "DECLINE_ONLY")
+        check("a DECLINE_ONLY pack with override 30 / appeal 15 days is active", pack.get("active"), pack)
+        sections()
+    finally:
+        print("== 9. restore OFF ==")
+        off = activate(policy(mode="OFF"), "restore OFF")
+        check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", off.get("active") and off["payload"]["mode"] == "OFF", off)
+
+
+def sections():
     st, customer = call("GET", "/config/api/masters/DECLINE_REASON/DR_PD_ABOVE_APPETITE")
     customer_text = ((customer or {}).get("payload") or {}).get("customerText") if st == 200 else None
     check("the DECLINE_REASON carries a governed customerText", bool(customer_text), (st, customer))
     for tag in ("OvA", "OvB", "OvC", "OvD"):
         counterparty(tag)
     time.sleep(11)   # the notice reader's master cache (10 s) sees the applicant preferences just approved
-    try:
-        override_section(customer_text)
-        appeal_section()
-        release_section(customer_text)
-        window_section()
-    finally:
-        print("== 9. restore OFF ==")
-        off = activate(policy(mode="OFF"), "restore OFF")
-        check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", off.get("active") and off["payload"]["mode"] == "OFF", off)
+    override_section(customer_text)
+    appeal_section()
+    release_section(customer_text)
+    window_section()
 
 
 def override_section(customer_text):
@@ -230,12 +235,19 @@ def override_section(customer_text):
         ("a reason code on an approval", dict(body, reasonCode="DR_CREDIT_POLICY"), decider, 400),
         ("a service principal", body, "system.auto-decision", 403),
         ("the RM of record", body, RM, 403),
-        ("a signer of the policy", body, MRM_SIGNER, 403),
+        ("a model-risk signer of the policy", body, MRM_SIGNER, 403),
+        ("a conditional approval with no condition", dict(body, outcome="CONDITIONAL_APPROVE"), decider, 400),
         ("a person without the routed authority", body, NOBODY, 403),
     ]
     for label, b, actor, want in cases:
         st, r = call("POST", f"/decision/api/decisions/{ref}/auto/override", b, actor=actor)
         check(f"override by {label} is {want}", st == want, (st, msg(r)[:240]))
+    st, r = call("POST", f"/decision/api/decisions/{ref}/auto/override", body, actor=POLICY_SIGNER)
+    check("override by the policy signer — who holds CRO authority — is 403 for being a signer (never-a-signer rule)",
+          st == 403 and "sign" in msg(r).lower(), (st, msg(r)[:240]))
+    g_no = gates(ref, NOBODY)
+    check("the gates read refuses a person below the routed authority (the dry-run DoA is checked)",
+          not g_no["override"]["allowed"], g_no)
     check("the refusals wrote nothing (history and reversals unchanged)",
           H.canon(history(ref)) == H.canon(before_hist) and H.canon(reversals(ref)) == before_rev)
     g_rm = gates(ref, RM)
@@ -308,6 +320,8 @@ def appeal_section():
     check("the deal is routed to people (PENDING_APPROVAL) superseding the automated row, which is kept",
           hist[0].get("status") == "PENDING_APPROVAL" and hist[0].get("supersedesDecisionId") == auto["id"]
           and any(h.get("id") == auto["id"] and h.get("decisionMode") == "AUTOMATED" for h in hist), hist[:2])
+    check("while people review the appeal, the application is PENDING_APPROVAL (the superseded decline is not binding)",
+          wait_status(ref, "PENDING_APPROVAL") == "PENDING_APPROVAL")
     check("REFERRED_ON_APPEAL is on the trail, by the RM", any(
         e.get("eventType") == "REFERRED_ON_APPEAL" and e.get("actor") == RM for e in H.audit("decision", "Application", ref)))
     st, r = call("POST", f"/decision/api/decisions/{ref}/auto/appeal", reason, actor=RM)
