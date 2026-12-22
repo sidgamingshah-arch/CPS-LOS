@@ -465,8 +465,13 @@ lifecycle outbox; anything else is REFER and routing is left to the RM of record
 RECEIVED / INFORMATION_REQUIRED / IN_REVIEW / APPROVED / DECLINED / WITHDRAWN only; an automated outcome is shown only
 once `AutomatedDeclineNoticeGate` would send the applicant notice (held by default: IN_REVIEW until a named person
 releases it), a decline with the DECLINE_REASON `customerText`; an automated APPROVAL is held the same way (owner
-decision 2026-12-22): IN_REVIEW while superseded or under review and until a release of its notice is recorded; facts are `LifecycleNoticeService.APPLICANT_VARS`
-only. Every answer states `latencyMs`, `budgetMs` (the policy's) and `withinBudget`; over budget is audited
+decision 2026-12-22, `ChannelDecisionService.automatedApprovalHold`): IN_REVIEW while superseded or under review, and
+otherwise exactly while lane b's `AutomatedDeclineNoticeGate` holds the approval's applicant notice — until a named
+person releases it (`…/auto/release-notice`, which accepts an automated approval) where the route flag
+`holdApplicantWhenAutomated` is absent or true; where the route says false the notice is not held and the channel reads
+APPROVED once it is decided, never IN_REVIEW waiting for a release nothing requires. A decided notice that does not
+state the automated decision falls back to the gate's verdict on the decision row (held until a release). Facts are
+`LifecycleNoticeService.APPLICANT_VARS` only. Every answer states `latencyMs`, `budgetMs` (the policy's) and `withinBudget`; over budget is audited
 `CHANNEL_DECISION_OVER_BUDGET` and changes no outcome. Every request — OFF included — is a `channel_decisions` row
 (refs, codes and the channel's view; no personal data). Bank reads: `GET …/{ref}/readiness` (each item MET / NOT_MET /
 NOT_STATED with its source) and `GET …/{ref}/record`. Suite: `e2e_channel_instant_decision`.
