@@ -145,14 +145,15 @@ def main():
         run(tok)
     finally:
         print("== 99. restore ==")
+        # Review fix a-r3-7 (the same pattern as the other channel suites): each step robust to any exception.
         if seeded is not None:
-            try:
-                CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", seeded, "e2e: restore the shipped policy")
-            except SystemExit:
-                pass
-        CI.revoke(CI.ONLINE_ID)
-        check("the shipped ONLINE policy is back",
-              seeded is None or (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload") == seeded)
+            CI.restore_step("the shipped ONLINE policy is restored",
+                            lambda: CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", seeded,
+                                                  "e2e: restore the shipped policy"))
+        CI.restore_step(f"the API client {CI.ONLINE_ID} is revoked", lambda: CI.revoke(CI.ONLINE_ID))
+        CI.restore_step("the shipped ONLINE policy is back (read)", lambda: check(
+            "the shipped ONLINE policy is back",
+            seeded is None or (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload") == seeded))
 
 
 def run(tok):

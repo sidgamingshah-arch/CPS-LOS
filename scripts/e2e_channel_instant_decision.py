@@ -155,19 +155,23 @@ def lift_switches(keys, label="W3 lane a e2e cleanup"):
     restore): approve the PENDING resumption when one is open — a second request is 409 AUTO_DECISION_RESUME_PENDING —
     else file one; the approver is never its maker. Then check none is still suspended, and keep in `keys` only those."""
     for key in list(keys):
-        st, state = call("GET", CTRL, actor="cro")
-        if st == 200 and isinstance(state, dict) and key not in (state.get("suspendedScopes") or []):
-            continue
-        pend = [r for r in ((state or {}).get("pendingResumptions") or [] if isinstance(state, dict) else [])
-                if r.get("recordKey") == key]
-        if pend:
-            rid, maker = pend[0].get("id"), pend[0].get("maker")
-        else:
-            st, rq = call("POST", f"{CTRL}/resume-requests", {"recordKey": key, "reason": label}, actor="cro")
-            rid, maker = (rq.get("id") if st == 200 and isinstance(rq, dict) else None), "cro"
-        if rid:
-            call("POST", f"{CTRL}/resume-requests/{rid}/approve", {"comment": label},
-                 actor="credit.head" if maker != "credit.head" else "cro")
+        def lift(key=key):
+            st, state = call("GET", CTRL, actor="cro")
+            if st == 200 and isinstance(state, dict) and key not in (state.get("suspendedScopes") or []):
+                return
+            pend = [r for r in ((state or {}).get("pendingResumptions") or [] if isinstance(state, dict) else [])
+                    if r.get("recordKey") == key]
+            if pend:
+                rid, maker = pend[0].get("id"), pend[0].get("maker")
+            else:
+                st, rq = call("POST", f"{CTRL}/resume-requests", {"recordKey": key, "reason": label}, actor="cro")
+                rid, maker = (rq.get("id") if st == 200 and isinstance(rq, dict) else None), "cro"
+            if rid:
+                call("POST", f"{CTRL}/resume-requests/{rid}/approve", {"comment": label},
+                     actor="credit.head" if maker != "credit.head" else "cro")
+
+        # Review fix a-r3-7: one switch's transport error never leaves the next one suspended.
+        CI.restore_step(f"the kill switch {key} is lifted", lift)
     st, state = call("GET", CTRL, actor="cro")
     left = [k for k in keys if k in ((state or {}).get("suspendedScopes") or [])] \
         if st == 200 and isinstance(state, dict) else list(keys)
@@ -365,45 +369,56 @@ def main():
         activate(auto_policy(), "DECLINE_ONLY")
         sections(tok_on, tok_pa, routes, suspended, elig, prefs)
     finally:
+        # Review fix a-r3-7: every restore step runs through CI.restore_step — robust to ANY exception (must()'s
+        # SystemExit has counted its FAIL; a URLError / timeout / KeyError is a FAIL there), so a transport error in one
+        # never skips the later restores, their snapshot checks or the client revocation, and the exit stays non-zero.
         print("== 99. restore ==")
-        lift_switches(suspended)
-        try:
+        step = CI.restore_step
+        step("the kill switches this suite pulled are lifted", lambda: lift_switches(suspended))
+
+        def off_again():
             off = activate(auto_policy("OFF"), "restore OFF")
             check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", (off.get("payload") or {}).get("mode") == "OFF"
                   and off.get("active") is True, off)
-        except SystemExit:
-            pass   # must() has counted the FAIL
-        except Exception as e:  # noqa: BLE001 - a transport error: still a FAIL, and the other restores still run
-            check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", False, repr(e))
+
+        step("the jurisdiction's AUTO_DECISION_POLICY is OFF again", off_again)
         for key in elig:
-            ADH.retire_eligibility(key)
-            st, rec = call("GET", f"/config/api/masters/ELIGIBILITY_POLICY/{q(key)}?jurisdiction={JUR}", actor=RM)
-            check(f"the scheme's ELIGIBILITY_POLICY {key} is retired (its record in force says active false)",
-                  st == 200 and isinstance(rec, dict) and (rec.get("payload") or {}).get("active") is False,
-                  f"{st} {rec}")
-        retire_preferences(prefs)
+            step(f"the scheme's ELIGIBILITY_POLICY {key} is retired (retire)",
+                 lambda key=key: ADH.retire_eligibility(key))
+
+            def elig_gone(key=key):
+                st, rec = call("GET", f"/config/api/masters/ELIGIBILITY_POLICY/{q(key)}?jurisdiction={JUR}", actor=RM)
+                check(f"the scheme's ELIGIBILITY_POLICY {key} is retired (its record in force says active false)",
+                      st == 200 and isinstance(rec, dict) and (rec.get("payload") or {}).get("active") is False,
+                      f"{st} {rec}")
+
+            step(f"the scheme's ELIGIBILITY_POLICY {key} is retired (read)", elig_gone)
+        step("the run's APPLICANT_CHANNEL_PREFERENCE records are retired", lambda: retire_preferences(prefs))
         for k, p in seeded.items():
-            if p is not None and (CI.active("CHANNEL_INTAKE_POLICY", k) or {}).get("payload") != p:
-                try:
-                    CI.put_master("CHANNEL_INTAKE_POLICY", k, p, "e2e: restore")
-                except SystemExit:
-                    pass
-            check(f"the shipped CHANNEL_INTAKE_POLICY {k} is back (its payload equals the snapshot)",
-                  (CI.active("CHANNEL_INTAKE_POLICY", k) or {}).get("payload") == p,
-                  (CI.active("CHANNEL_INTAKE_POLICY", k) or {}).get("payload"))
+            def policy_back(k=k, p=p):
+                if p is not None and (CI.active("CHANNEL_INTAKE_POLICY", k) or {}).get("payload") != p:
+                    step(f"the shipped CHANNEL_INTAKE_POLICY {k} is restored",
+                         lambda: CI.put_master("CHANNEL_INTAKE_POLICY", k, p, "e2e: restore"))
+                check(f"the shipped CHANNEL_INTAKE_POLICY {k} is back (its payload equals the snapshot)",
+                      (CI.active("CHANNEL_INTAKE_POLICY", k) or {}).get("payload") == p,
+                      (CI.active("CHANNEL_INTAKE_POLICY", k) or {}).get("payload"))
+
+            step(f"the shipped CHANNEL_INTAKE_POLICY {k} is back", policy_back)
         for k, rec in routes.items():
             if not rec:
                 continue
-            if (CI.active("NOTIFICATION_ROUTE", k) or {}).get("payload") != rec.get("payload"):
-                try:
-                    CI.put_master("NOTIFICATION_ROUTE", k, rec["payload"], "e2e: restore")
-                except SystemExit:
-                    pass
-            check(f"NOTIFICATION_ROUTE/{k} is back (its payload equals the snapshot)",
-                  (CI.active("NOTIFICATION_ROUTE", k) or {}).get("payload") == rec.get("payload"),
-                  (CI.active("NOTIFICATION_ROUTE", k) or {}).get("payload"))
+
+            def route_back(k=k, rec=rec):
+                if (CI.active("NOTIFICATION_ROUTE", k) or {}).get("payload") != rec.get("payload"):
+                    step(f"NOTIFICATION_ROUTE/{k} is restored",
+                         lambda: CI.put_master("NOTIFICATION_ROUTE", k, rec["payload"], "e2e: restore"))
+                check(f"NOTIFICATION_ROUTE/{k} is back (its payload equals the snapshot)",
+                      (CI.active("NOTIFICATION_ROUTE", k) or {}).get("payload") == rec.get("payload"),
+                      (CI.active("NOTIFICATION_ROUTE", k) or {}).get("payload"))
+
+            step(f"NOTIFICATION_ROUTE/{k} is back", route_back)
         for cid in (CI.ONLINE_ID, CI.PARTNER_ID):
-            CI.revoke(cid)
+            step(f"the API client {cid} is revoked", lambda cid=cid: CI.revoke(cid))
 
 
 def lifecycle_notice(ref, event, seconds=30):
@@ -438,18 +453,23 @@ def prefer_email(cp_ref, prefs):
 
 
 def retire_preferences(prefs):
+    """Each key's retirement and its read are their own restore step (review fix a-r3-7): one key's transport error never
+    leaves the next key's preference in force."""
     for key, payload in prefs:
-        try:
+        def retire(key=key, payload=payload):
             rec = must(*call("POST", "/config/api/masters/APPLICANT_CHANNEL_PREFERENCE",
                              {"recordKey": key, "jurisdiction": None, "payload": dict(payload, active=False)},
                              actor="config.admin"), f"retire preference {key}")
             must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
                  f"approve retirement {key}")
-        except SystemExit:
-            pass
-        check(f"the run's APPLICANT_CHANNEL_PREFERENCE {key} is retired (its record in force says active false)",
-              (CI.active("APPLICANT_CHANNEL_PREFERENCE", key) or {}).get("payload", {}).get("active") is False,
-              CI.active("APPLICANT_CHANNEL_PREFERENCE", key))
+
+        def retired(key=key):
+            check(f"the run's APPLICANT_CHANNEL_PREFERENCE {key} is retired (its record in force says active false)",
+                  (CI.active("APPLICANT_CHANNEL_PREFERENCE", key) or {}).get("payload", {}).get("active") is False,
+                  CI.active("APPLICANT_CHANNEL_PREFERENCE", key))
+
+        CI.restore_step(f"the run's APPLICANT_CHANNEL_PREFERENCE {key} is retired (retire)", retire)
+        CI.restore_step(f"the run's APPLICANT_CHANNEL_PREFERENCE {key} is retired (read)", retired)
 
 
 def same_amount(a, b):

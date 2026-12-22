@@ -124,26 +124,32 @@ def main():
         sections(tok, suspended)
     finally:
         print("== 99. restore ==")
+        # Review fix a-r3-7: every restore step runs through CI.restore_step, robust to ANY exception (a transport error
+        # is a FAIL there, must()'s SystemExit has counted its own), so the later restores, their checks and the client
+        # revocation always run and the exit stays non-zero.
+        step = CI.restore_step
         # Review fix a-testhonesty-8: a resumption left PENDING by a failed approve is approved, never filed a second
         # time (409), and the control state is read back.
-        ID.lift_switches(suspended, "W3 lane a safeguards e2e cleanup")
-        try:
+        step("the kill switches this suite pulled are lifted",
+             lambda: ID.lift_switches(suspended, "W3 lane a safeguards e2e cleanup"))
+
+        def off_again():
             off = ID.activate(ID.auto_policy("OFF"), "restore OFF")
             check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", (off.get("payload") or {}).get("mode") == "OFF"
                   and off.get("active") is True, off)
-        except SystemExit:
-            pass   # must() has counted the FAIL
-        except Exception as e:  # noqa: BLE001 - a transport error: still a FAIL, and the other restores still run
-            check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", False, repr(e))
-        if seeded is not None and (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload") != seeded:
-            try:
-                CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", seeded, "e2e: restore")
-            except SystemExit:
-                pass
-        check("the shipped CHANNEL_INTAKE_POLICY ONLINE is back (its payload equals the snapshot)",
-              (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload") == seeded,
-              (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload"))
-        CI.revoke(CI.ONLINE_ID)
+
+        step("the jurisdiction's AUTO_DECISION_POLICY is OFF again", off_again)
+
+        def policy_back():
+            if seeded is not None and (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload") != seeded:
+                step("the shipped CHANNEL_INTAKE_POLICY ONLINE is restored",
+                     lambda: CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", seeded, "e2e: restore"))
+            check("the shipped CHANNEL_INTAKE_POLICY ONLINE is back (its payload equals the snapshot)",
+                  (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload") == seeded,
+                  (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload"))
+
+        step("the shipped CHANNEL_INTAKE_POLICY ONLINE is back", policy_back)
+        step(f"the API client {CI.ONLINE_ID} is revoked", lambda: CI.revoke(CI.ONLINE_ID))
 
 
 def resume(key, suspended):

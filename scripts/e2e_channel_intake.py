@@ -347,22 +347,37 @@ def watch_entry(key, value):
     WATCH_KEYS.append((key, value))
 
 
+def restore_step(label, fn):
+    """Review fix a-r3-7: ONE restore step, run whatever failed before it and robust to ANY exception. A refusal through
+    must() raises SystemExit, which has already counted its FAIL; anything else (a URLError, a socket timeout, a KeyError
+    in a helper) is a FAIL here. Either way every later restore, its snapshot check and the client revocation still run,
+    and the suite still exits non-zero (finish sums this module's FAIL)."""
+    try:
+        fn()
+    except SystemExit:
+        pass
+    except Exception as e:  # noqa: BLE001 - a transport error in a restore: a FAIL, and the next restore still runs
+        check(label, False, repr(e))
+
+
 def retire_watch_entries():
     """Review fix a-testhonesty-12: the run's watch entries are not left in force. The master engine has no retire act
     and the negative check reads every ACTIVE record whatever its payload says, so the retirement is a new approved
     version whose value can match no customer's name (never blank: a blank value is a substring of every name)."""
     for key, value in WATCH_KEYS:
-        try:
-            put_master("NEGATIVE_LIST", key, {"type": "ENTITY", "value": f"zz-retired-e2e-{key}-qx", "active": False,
-                                              "reason": "e2e: the run's watch entry is retired"},
-                       "e2e: retire the run's watch entry")
-        except SystemExit:
-            pass
-        st, recs = call("GET", "/config/api/masters/NEGATIVE_LIST", actor=RM)
-        live = [r for r in (recs if st == 200 and isinstance(recs, list) else [])
-                if str(((r.get("payload") or {}).get("value"))).lower() == value.lower()]
-        check(f"the run's watch entry {key} is no longer in force (no ACTIVE NEGATIVE_LIST record carries its name)",
-              st == 200 and isinstance(recs, list) and not live, f"{st} {live}")
+        restore_step(f"the run's watch entry {key} is retired",
+                     lambda key=key: put_master("NEGATIVE_LIST", key, {
+                         "type": "ENTITY", "value": f"zz-retired-e2e-{key}-qx", "active": False,
+                         "reason": "e2e: the run's watch entry is retired"}, "e2e: retire the run's watch entry"))
+
+        def gone(key=key, value=value):
+            st, recs = call("GET", "/config/api/masters/NEGATIVE_LIST", actor=RM)
+            live = [r for r in (recs if st == 200 and isinstance(recs, list) else [])
+                    if str(((r.get("payload") or {}).get("value"))).lower() == value.lower()]
+            check(f"the run's watch entry {key} is no longer in force (no ACTIVE NEGATIVE_LIST record carries its name)",
+                  st == 200 and isinstance(recs, list) and not live, f"{st} {live}")
+
+        restore_step(f"the run's watch entry {key} is no longer in force (read)", gone)
 
 
 def audit(svc, type_, sid):
@@ -463,29 +478,31 @@ def main():
         time.sleep(1)
         run(tok_on, tok_pa)
     finally:
-        # Each restore step is attempted whatever failed before it; a refused step has already counted its FAIL (must).
+        # Each restore step is attempted whatever failed before it (review fix a-r3-7: restore_step, robust to any
+        # exception); a refused step has already counted its FAIL (must).
         print("== 99. restore ==")
         for k, p in seeded.items():
             if p is not None:
-                try:
-                    put_master("CHANNEL_INTAKE_POLICY", k, p, "e2e: restore the shipped policy")
-                except SystemExit:
-                    pass
-        fp_now = (active("FIELD_POLICY", "COUNTERPARTY_ONBOARDING") or {}).get("payload")
-        if seeded_fp is not None and fp_now != seeded_fp:
-            try:
+                restore_step(f"the shipped CHANNEL_INTAKE_POLICY {k} is restored",
+                             lambda k=k, p=p: put_master("CHANNEL_INTAKE_POLICY", k, p, "e2e: restore the shipped policy"))
+
+        def restore_fp():
+            fp_now = (active("FIELD_POLICY", "COUNTERPARTY_ONBOARDING") or {}).get("payload")
+            if seeded_fp is not None and fp_now != seeded_fp:
                 put_master("FIELD_POLICY", "COUNTERPARTY_ONBOARDING", seeded_fp, "e2e: restore")
                 time.sleep(TTL)   # the restored policy is in force before the next suite
-            except SystemExit:
-                pass
-        retire_watch_entries()
+
+        restore_step("the shipped FIELD_POLICY COUNTERPARTY_ONBOARDING is restored", restore_fp)
+        restore_step("the run's watch entries are retired", retire_watch_entries)
         for cid in (ONLINE_ID, PARTNER_ID):
-            revoke(cid)
-        check("the shipped ONLINE / PARTNER policies are back",
-              all((active("CHANNEL_INTAKE_POLICY", k) or {}).get("payload") == p for k, p in seeded.items()))
-        check("the shipped FIELD_POLICY COUNTERPARTY_ONBOARDING is back",
-              seeded_fp is not None
-              and (active("FIELD_POLICY", "COUNTERPARTY_ONBOARDING") or {}).get("payload") == seeded_fp, seeded_fp)
+            restore_step(f"the API client {cid} is revoked", lambda cid=cid: revoke(cid))
+        restore_step("the shipped ONLINE / PARTNER policies are back (read)", lambda: check(
+            "the shipped ONLINE / PARTNER policies are back",
+            all((active("CHANNEL_INTAKE_POLICY", k) or {}).get("payload") == p for k, p in seeded.items())))
+        restore_step("the shipped FIELD_POLICY COUNTERPARTY_ONBOARDING is back (read)", lambda: check(
+            "the shipped FIELD_POLICY COUNTERPARTY_ONBOARDING is back",
+            seeded_fp is not None
+            and (active("FIELD_POLICY", "COUNTERPARTY_ONBOARDING") or {}).get("payload") == seeded_fp, seeded_fp))
 
 
 def run(tok_on, tok_pa):
