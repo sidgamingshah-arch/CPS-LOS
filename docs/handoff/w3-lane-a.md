@@ -18,8 +18,12 @@ base `5d5377f`. Delta for the integrator: **+1 screen (`channelintake`), +1 work
   - FIELD_POLICY is enforced on both forms.
 - **The customer:** counterparty `POST /api/initiation/intake/resolve` (SERVICE-only) resolves it to:
   - the same (channel, customer ref);
-  - else exactly one identifier match (two or more are 409);
+  - else exactly one identifier match held in the policy's jurisdictions (two or more in scope are 409; a match held
+    outside them is never linked and never counted — round-2 fix a-r2-1, §11);
   - else a NEW PROSPECT with no RM of record.
+
+  A replay of the door whose prior resolution can no longer be linked (closed, out of scope, gone) is resolved afresh
+  under the same locks (round-2 fix a-r2-2, §11); `INTAKE_NOT_RECEIVABLE` is gone.
 
   A name-only match never links. It is notified as `CHANNEL_DUPLICATE` to the matched counterparty's RM, or to
   RM_HEAD when it has none.
@@ -36,6 +40,8 @@ base `5d5377f`. Delta for the integrator: **+1 screen (`channelintake`), +1 work
 - **Outcomes:**
   - OFF → 409.
   - A decision of record → REPLAYED.
+  - A repeat on the same facts within the repeat window → REFER citing the earlier request (`REPEAT_OF_REQUEST`).
+  - Another request for the same deal running on this instance past the gate wait → BUSY, answered IN_REVIEW (§11).
   - Not ready → REFER, nothing routed. Readiness has nine items, each MET / NOT_MET / NOT_STATED with its source.
   - Ready → ONLY the automated lane, through `DecisionService.routeAutomatedOnly`: one guarded line in
     `routeUnlocked` plus one method at the class end, under the credit-route lock.
@@ -124,9 +130,11 @@ A two-lens review (backend; frontend + tests), each finding checked by a separat
 2. *Two channels delivering the same PAN / registration number at once could create two prospects on PostgreSQL.*
    Resolution now takes one `KeyedLock.lockAll` over the customer ref and every identifier (sorted).
 3. *A per-customer idempotency key replayed an old resolution* (stale negative check). The key is per intake now.
-4. *A customer ref matching a DROPPED / DISCARDED prospect re-used it.* Now 409 `INTAKE_COUNTERPARTY_CLOSED`.
-   **Superseded by owner decision 15 (§6):** such a prospect is now reopened; the 409 stays only for a customer the
-   negative list hits now and for a record that is no longer a prospect.
+4. *A customer ref matching a DROPPED / DISCARDED prospect re-used it.* The fix of this round made it 409
+   `INTAKE_COUNTERPARTY_CLOSED`. **Superseded by owner decision 15 (§6); as shipped:** such a prospect is reopened as
+   a DRAFT and the new application attaches to it; the 409 (neutral words) stays only for a customer the negative list
+   hits now (a strict read) and for a record that is no longer a prospect. The same rule now also runs when the door
+   replays an earlier resolution of an intake ref (§11, a-r2-2).
 5. *Scope was checked on the declared jurisdiction only.* The resolved counterparty's jurisdiction is checked too
    (409 OUT_OF_SCOPE).
 6. *The Received-via card rendered on every deal and for readers without the review role.* It now shows only for an
@@ -225,18 +233,31 @@ Questions 1, 3, 5, 6 and 7 of the first draft were answered by the owner on 2026
    the channel's projection defers to lane b's gate (§6 item 16).
 4. Should a prospect dropped for a reason the negative list does not capture (e.g. fraud noted in free text) also stay
    refused on reopening? Today only a current negative-list hit keeps it refused. (Item 15.)
-5. **The refusal's code name.** A reopening that stays refused answers 409 `INTAKE_COUNTERPARTY_CLOSED` with neutral
-   words ("cannot be received automatically … the bank will contact the customer"), but the code name itself still
-   tells the channel the bank closed that customer (the concern of review finding a-governance-4). The owner should
-   confirm the name, or rename it to a neutral one (e.g. `INTAKE_NOT_RECEIVED`) — a channel contract change.
-6. **A replay after the record closed.** When the counterparty door resolved an intake ref but the application was
-   never written (e.g. origination failed after the door answered), and that counterparty was dropped since, a
-   redelivery of the same ref hits the door's guard and answers `INTAKE_NOT_RECEIVABLE` (the channel sees "deliver it
-   again") every time, so that ref can never be received; a delivery under a new intake ref reopens the prospect.
-   Should the door's replay reopen too? (Conservative today: nothing is written.)
-7. **One in-scope beside one out-of-scope identifier match.** The door counts "exactly one" match across every
-   jurisdiction, so this case creates a new prospect (not linked) and a later delivery may find two matches
-   (AMBIGUOUS). Should the out-of-scope match be ignored when counting?
+5. **The refusal's code name** (recorded as open by owner decision 15). A reopening that stays refused answers 409
+   `INTAKE_COUNTERPARTY_CLOSED` with neutral words ("cannot be received automatically … the bank will contact the
+   customer"), but the code name itself still tells the channel the bank closed that customer (the concern of review
+   finding a-governance-4). The same 409 now also answers a door replay whose prior record stays refused (§11,
+   a-r2-2). The owner should confirm the name, or rename it to a neutral one (e.g. `INTAKE_NOT_RECEIVED`) — a channel
+   contract change.
+6. ~~A replay after the record closed.~~ **Answered by round-2 fix a-r2-2 (§11)** under owner decision 15: the door's
+   replay re-resolves a prior resolution that can no longer be linked; `INTAKE_NOT_RECEIVABLE` is gone.
+7. ~~One in-scope beside one out-of-scope identifier match.~~ **Answered by round-2 fix a-r2-1 (§11):** an
+   out-of-scope match is ignored when counting, so the in-scope one links.
+8. **AMBIGUOUS is still an existence signal.** Two or more in-scope identifier matches answer the channel 409
+   `INTAKE_COUNTERPARTY_AMBIGUOUS` (neutral words), an answer an unknown customer never gets, so a channel that sees it
+   learns the bank holds at least two records with that identifier. a-r2-1 removed the out-of-scope route to it; it
+   can still arise from two in-scope records (for example a reopened prospect beside a later prospect with the same
+   identifier). Kept as the lane designed it (refusing is the conservative act: nothing is linked or created). Should
+   it answer like a clean receipt and create a prospect instead, with the ambiguity on the bank's record only?
+9. **Not asserted live (round 2).** The BUSY → REPLAYED path of a-r2-3 (a request waiting at the gate while the holder
+   decides) and the stale-pack race of a-r2-5 case (1) (the pack changing between the lane's read and the channel's)
+   are covered in code but not driven deterministically by a suite (§11).
+10. **The channel decision gate is per instance** (§11, DEPLOYMENT-HA-DR §8). Two instances can each run one lane for
+    the same deal; the cluster-wide credit-route lock keeps it to one decision. Is per-instance load shedding enough,
+    or should the gate become cluster-wide (`ClusterLock`, at the cost of a pooled connection per waiting request)?
+11. **A second test-only header.** `X-Helix-Test-Hold-Ms` (round 2) sits beside `X-Helix-Test-Budget-Ms` under the same
+    switch (`helix.decision.channel.test-budget-override-enabled`, off as shipped, on only in `run-all.sh`); owner
+    decision 17 kept the switch, and this header widens what it admits (a capped 15 s pause before readiness is read).
 
 ## 9. Proposed CLAUDE.md text
 
@@ -319,4 +340,46 @@ decision holds.
 **Merge breaks fixed:** `e2e_channel_decision_safeguards` built its ONLINE policy without the closed scheme list a1
 introduced (now `ID.channel_policy(..., True)`, which lists the schemes); `run_regression.py` registers the two new
 safeguard suites after `e2e_channel_instant_decision` (no other entry moved).
+
+## 11. Round-2 review fixes (branch `w3fx-a5`, after the owner decisions)
+
+Fourteen verifier findings on the reconciled branch (a-r2-1 … a-r2-14); the behaviour below is as shipped.
+
+- **a-r2-1 — an out-of-scope match never changes the link** (counterparty `ChannelIntakeService`). The door links
+  exactly when ONE identifier match is held in the policy's jurisdictions; a match held elsewhere is only listed for
+  the bank (`notLinked`, `MATCH_OUT_OF_SCOPE`) and never counted, so one in-scope beside one out-of-scope links the
+  in-scope one and the channel's answer has the shape of a clean one. `e2e_channel_intake_safeguards` §5 (the mix) and
+  §5b (three deliveries of a held and an unknown customer: the same counterparty each time, the same answer shape, no
+  tipping words, the held record byte-identical).
+- **a-r2-2 — a door replay whose prior resolution cannot be linked is resolved afresh** (owner decision 15). The door's
+  guard used to replay any prior resolution, and refused (`INTAKE_NOT_RECEIVABLE`, "deliver it again", forever) when
+  that record had since closed. Now a prior record that is gone, closed, no longer a prospect or out of scope is
+  re-resolved under the same `KeyedLock.lockAll`: a customer ref naming a dropped prospect reopens it as a DRAFT
+  (`INTAKE_PROSPECT_REOPENED`), a negative-list hit or a non-prospect is the neutral 409 `INTAKE_COUNTERPARTY_CLOSED`,
+  and with no customer ref a new prospect is created with the prior record listed for the bank as `RECORD_CLOSED` /
+  `RECORD_NOT_HELD`. The guard row is re-bound (`IngestionGuard.rebind`), so the next replay answers the new
+  resolution. `e2e_channel_intake_safeguards` §7b.
+- **a-r2-3 — read-only answers before the gate** (decision `ChannelDecisionService`). A decision of record (REPLAYED)
+  and a repeat on the same facts within the window (`REPEAT_OF_REQUEST`) are answered before the per-reference gate
+  and again by a request that could not take it, so a follower of a decided request reads the decision rather than
+  BUSY. Not driven deterministically (open question 9).
+- **a-r2-4 — the gate wait is bounded.** A request waits at most min(the policy's `decisionLatencyBudgetMs`,
+  `helix.decision.channel.gate-wait-ms`, 250) for the gate, then answers BUSY (IN_REVIEW, nothing routed) within its
+  budget. `e2e_channel_decision_safeguards` §1.
+- **a-r2-5 — the channel cites the lane's own evaluation.** `routeAutomatedOnly` hands back what the automated lane
+  evaluated (pack, mode, the `auto_decisions` row and whether it already existed); a REFER cites THAT row
+  (`SAME_EVALUATION_AS_RECORDED` when the lane deduplicated onto an earlier one) or states
+  `AUTOMATED_LANE_NOT_DECIDING` with the lane's reason (OFF, SHADOW, taken over, not recorded); the facts key is
+  recorded only when the lane's pack is the pack the channel read. `e2e_channel_decision_safeguards` §3b (suspend,
+  ask, resume, ask: the second cites the first evaluation, with no SUSPENDED reason).
+- **a-r2-6 — the decision safeguards prove the race.** §5 holds three requests at the gate (test-only
+  `X-Helix-Test-Hold-Ms`) while five more arrive: one decision, one AUTO_DECLINE row, every other row REPLAYED or BUSY,
+  at least one follower REPLAYED, none `NO_DECISION_OF_RECORD`, the figures byte-identical; `history()` /
+  `auto_rows()` in `e2e_channel_instant_decision` are strict (a failed read stops the suite).
+- **a-r2-7 — the decision safeguards' policy lists its schemes** (fixed at reconciliation, `8da8c4c`; no other suite
+  delivers a scheme under a policy without one).
+- **a-r2-8 — docs.** `ChannelIntakePolicy` (the budget caps the gate wait), INTEGRATIONS §2e, DEPLOYMENT-HA-DR §4 / §8.
+- **a-r2-9 … a-r2-14 — screens and the browser suite:** the CHANNEL_INTAKE_POLICY form's `schemes` field; the
+  Received-via card says what the channel was actually answered (ERROR = UNAVAILABLE, BUSY = IN_REVIEW, a refusal =
+  REFUSED); TONE_TABLE carries the H.7 recorded outcomes; the channelintake screen's placement; fixture B's PAN.
 
