@@ -155,12 +155,20 @@ public class ChannelIntakeService {
             if (customerRef != null) {
                 matched = repository.findBySourceChannelAndSourceExternalRef(channel, customerRef).orElse(null);
             }
+            boolean negative = initiation.negativeCheck(c.legalName(), c.country()).hit();
+            Map<String, Object> reopened = null;
             if (matched != null && ("DROPPED".equals(matched.getLifecycleStatus())
                     || "DISCARDED".equals(matched.getLifecycleStatus()))) {
-                // Review fix: never attach a new application to a dead prospect; the unique (channel, ref) index means a
-                // new one cannot be created either, so a bank user resolves it. Neutral words for the channel.
-                throw ApiException.conflict("INTAKE_COUNTERPARTY_CLOSED: the customer reference names a record the bank"
-                        + " has closed; nothing was created — a bank user resolves it");
+                // Owner decision 2026-12-22: the channel's customer ref naming a dropped / discarded prospect REOPENS it
+                // as a fresh draft — the customer checks start again (KYC back to NOT_STARTED, verifier cleared) and a
+                // named person must adopt it again before anyone approves it. A customer on the negative list now stays
+                // refused, with the same neutral words (never a tipping-off reason); so does a record that is no longer a
+                // prospect (only a prospect is reopened here).
+                if (negative || !"PROSPECT".equals(matched.getRecordType())) {
+                    throw ApiException.conflict("INTAKE_COUNTERPARTY_CLOSED: the customer reference names a record the"
+                            + " bank has closed; nothing was created — a bank user resolves it");
+                }
+                reopened = reopen(matched, channel, intakeRef, actor);
             }
             if (matched != null) {
                 kind = MATCH_CHANNEL_REF;
@@ -185,12 +193,12 @@ public class ChannelIntakeService {
                     kind = MATCH_NEW;
                 }
             }
-            boolean negative = initiation.negativeCheck(c.legalName(), c.country()).hit();
             boolean created = matched == null;
             Counterparty cp = created
                     ? initiation.createProspectFromIntake(prospect, channel, customerRef, principal)
                     : matched;
-            String summary = "match=" + kind + ";negative=" + negative + ";duplicates=" + String.join(",", possible);
+            String summary = "match=" + kind + ";negative=" + negative + ";duplicates=" + String.join(",", possible)
+                    + (reopened == null ? "" : ";reopened=true");
             guard.record(SourceSystem.APPLICATION_INTAKE, guardKey, cp.getReference(), summary);
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("channel", channel);
@@ -199,11 +207,43 @@ public class ChannelIntakeService {
             d.put("possibleDuplicates", possible);
             d.put("negativeCheckHit", negative);
             d.put("created", created);
+            d.put("reopened", reopened != null);
             audit.system(actor, "INTAKE_COUNTERPARTY_RESOLVED", "Counterparty", cp.getReference(),
                     "Channel %s intake %s resolved to %s (%s)".formatted(channel, intakeRef, cp.getReference(), kind), d);
             return new Resolution(cp.getId(), cp.getReference(), cp.getLegalName(), cp.getJurisdiction(), cp.getSegment(),
                     kind, List.copyOf(possible), negative, created, false);
         });
+    }
+
+    /**
+     * Reopens a dropped / discarded channel prospect for a new application under the same customer ref: back to DRAFT,
+     * the drop reason, the adoption and the KYC verification cleared (each prior value kept on the trail), so the
+     * customer checks run again and a named person adopts it again. Called inside {@link #resolve}'s locked transaction.
+     */
+    private Map<String, Object> reopen(Counterparty cp, String channel, String intakeRef, String actor) {
+        Map<String, Object> prior = new LinkedHashMap<>();
+        prior.put("priorLifecycleStatus", cp.getLifecycleStatus());
+        prior.put("priorDroppedReason", cp.getDroppedReason());
+        prior.put("priorAdoptedBy", cp.getIntakeAdoptedBy());
+        prior.put("priorKycStatus", cp.getKycStatus());
+        prior.put("priorVerifiedBy", cp.getVerifiedBy());
+        prior.put("channel", channel);
+        prior.put("intakeRef", intakeRef);
+        prior.put("nextStep", "the customer checks run again; a named person adopts it again before anyone approves it");
+        cp.setLifecycleStatus("DRAFT");
+        cp.setDroppedReason(null);
+        cp.setIntakeAdoptedBy(null);
+        cp.setIntakeAdoptedAt(null);
+        cp.setKycStatus("NOT_STARTED");
+        cp.setVerifiedBy(null);
+        cp.setVerifiedAt(null);
+        cp.setLastActivityAt(Instant.now());
+        repository.save(cp);
+        audit.system(actor, "INTAKE_PROSPECT_REOPENED", "Counterparty", cp.getReference(),
+                "Channel %s intake %s reopened %s prospect %s (customer checks and adoption start again)"
+                        .formatted(channel, intakeRef, String.valueOf(prior.get("priorLifecycleStatus")).toLowerCase(Locale.ROOT),
+                                cp.getReference()), prior);
+        return prior;
     }
 
     /** 400 with no X-Actor; 403 unless the caller is a SERVICE principal on the writers list. */

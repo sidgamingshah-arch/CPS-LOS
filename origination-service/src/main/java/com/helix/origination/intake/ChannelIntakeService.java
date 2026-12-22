@@ -74,6 +74,7 @@ import java.util.regex.Pattern;
 public class ChannelIntakeService {
 
     public static final String LOCK_PREFIX = "origination.channel-intake.";
+    public static final String DOC_TYPE_LOCK = com.helix.common.db.KeyedLock.register("channel-intake-doc-type");
     public static final Pattern REF = Pattern.compile("[A-Za-z0-9._~-]{1,120}");
     public static final Set<String> ENVELOPE_KEYS = Set.of("source", "vendor", "idempotencyKey", "payloadVersion", "payload");
 
@@ -97,6 +98,7 @@ public class ChannelIntakeService {
     private final DocumentStoreService documentStore;
     private final IngestionGuard guard;
     private final ClusterLock clusterLock;
+    private final com.helix.common.db.KeyedLock keyedLock;
     private final AuditService audit;
     private final ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
     private final TransactionTemplate tx;
@@ -107,7 +109,7 @@ public class ChannelIntakeService {
                                 ChannelSupport channels, ChannelIntakeRepository intakes,
                                 LoanApplicationRepository applications, DocumentRepository documents,
                                 DocumentStoreService documentStore, IngestionGuard guard, ClusterLock clusterLock,
-                                AuditService audit,
+                                com.helix.common.db.KeyedLock keyedLock, AuditService audit,
                                 ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy,
                                 PlatformTransactionManager txm) {
         this.roles = roles;
@@ -121,6 +123,7 @@ public class ChannelIntakeService {
         this.documentStore = documentStore;
         this.guard = guard;
         this.clusterLock = clusterLock;
+        this.keyedLock = keyedLock;
         this.audit = audit;
         this.fieldPolicy = fieldPolicy;
         this.tx = new TransactionTemplate(txm);
@@ -350,6 +353,77 @@ public class ChannelIntakeService {
         out.put("applicationStatus", app.getStatus());
         out.put("crossChannelDuplicates", channels.crossChannelDuplicates(app).stream().map(this::dupView).toList());
         return out;
+    }
+
+    /**
+     * A bank person corrects the document type a channel declared (owner decision 2026-12-22: no person is needed for a
+     * channel document to count, but one may correct its type). A named PERSON holding channel-intake-review, with a
+     * reason; the channel's declared type and the type the document was first classified as are kept beside the
+     * correction, and the documents verdict follows the corrected type. It moves no figure, status or decision: the
+     * channel's view recomputes RECEIVED / INFORMATION_REQUIRED from the verdict on its next read.
+     */
+    public Map<String, Object> correctDocumentType(String reference, Long documentId, String documentType, String reason,
+                                                   String actor) {
+        String person = requireBankPerson(actor);
+        if (documentType == null || documentType.isBlank()) throw ApiException.badRequest("documentType is required");
+        String type = documentType.strip().toUpperCase(Locale.ROOT);
+        if (Arrays.stream(Enums.DocumentType.values()).noneMatch(t -> t.name().equals(type))) {
+            throw ApiException.badRequest("documentType '" + documentType.strip() + "' is not a document type");
+        }
+        if (reason == null || reason.isBlank()) {
+            throw ApiException.badRequest("reason is required: say why the document's type is corrected");
+        }
+        String why = reason.strip();
+        if (why.length() > 1000) throw ApiException.badRequest("reason must be at most 1000 characters");
+        return tx.execute(s -> {
+            keyedLock.lock(DOC_TYPE_LOCK, reference);                  // first statement of the transaction
+            LoanApplication app = applications.findByReference(reference)
+                    .orElseThrow(() -> ApiException.notFound("No application: " + reference));
+            ChannelIntake row = intakes.findFirstByApplicationRef(reference).orElseThrow(() -> ApiException.notFound(
+                    "Application " + reference + " did not come through a channel's intake"));
+            Document doc = documents.findById(documentId).orElse(null);
+            if (doc == null || !app.getId().equals(doc.getApplicationId())) {
+                throw ApiException.notFound("Application " + reference + " holds no document #" + documentId);
+            }
+            List<Map<String, Object>> docs = new ArrayList<>();
+            Map<String, Object> entry = null;
+            for (Map<String, Object> d : row.getDocuments() == null ? List.<Map<String, Object>>of() : row.getDocuments()) {
+                Map<String, Object> copy = new LinkedHashMap<>(d);
+                if (String.valueOf(documentId).equals(String.valueOf(d.get("documentId")))) entry = copy;
+                docs.add(copy);
+            }
+            if (entry == null) {
+                throw ApiException.notFound("Document #" + documentId + " was not delivered by the channel's intake");
+            }
+            String from = doc.getClassifiedType();
+            if (type.equals(from)) {
+                throw ApiException.conflict("DOCUMENT_TYPE_UNCHANGED: document #" + documentId + " is already " + type);
+            }
+            entry.putIfAbsent("originalClassifiedType", entry.get("classifiedType"));
+            entry.put("classifiedType", type);
+            entry.put("correctedType", type);
+            entry.put("correctedBy", person);
+            entry.put("correctedAt", Instant.now().toString());
+            entry.put("correctionReason", why);
+            row.setDocuments(docs);
+            intakes.save(row);
+            doc.setClassifiedType(type);
+            documents.save(doc);
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("documentId", documentId);
+            d.put("from", from);
+            d.put("to", type);
+            d.put("declaredType", entry.get("declaredType"));
+            d.put("originalClassifiedType", entry.get("originalClassifiedType"));
+            d.put("reason", why);
+            d.put("sourceChannel", row.getChannel());
+            audit.human(person, "INTAKE_DOCUMENT_TYPE_CORRECTED", "Application", reference,
+                    "%s corrected document #%d's type from %s to %s".formatted(person, documentId, from, type), d);
+            Map<String, Object> out = new LinkedHashMap<>(entry);
+            out.put("applicationRef", reference);
+            out.put("documentsVerdict", documentsVerdict(app, policy(row.getChannel())));
+            return out;
+        });
     }
 
     /** The internal register (a person holding channel-intake-review). Names are read live, never stored. */
