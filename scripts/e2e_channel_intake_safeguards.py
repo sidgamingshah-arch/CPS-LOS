@@ -10,15 +10,18 @@ Asserts:
     maxDocumentBytes, a null or blank jurisdiction, and a null, blank or mis-shaped scheme are 400 at submit;
   * the scheme (a-channelsecurity-5): a scheme the policy does not list is 400 with nothing written and the answer does
     not list the allowed ones; a listed one (any case) lands upper-cased; with no schemes[] a channel sets none;
-  * the documents verdict (a-governance-2): a delivered document leaves nothing missing but the verdict is NOT complete
-    (awaitingVerification) until a bank person verifies it; a SERVICE or an AI_AGENT verifier never meets it; a later
-    re-verification by a service un-meets it; the basis states the rule; the channel is never asked to resend;
+  * the documents verdict (owner decision 2026-12-22, item 14, which reverses a-governance-2): a delivered document
+    meets its required type with no person verifying it (complete, no verification split, the basis states the owner's
+    rule; a verification does not move it); a document the integrity gate quarantines never meets a type (missing, the
+    channel asked for it); the channel is never asked to resend what was accepted;
   * the jurisdiction (a-correctness-7): "in-rbi" lands as the policy's IN-RBI on the application and the prospect;
   * an identifier match outside the policy's jurisdictions (a-channelsecurity-3) is a 200 with a new prospect, the
     match left byte-identical, recorded MATCH_NOT_LINKED on the register, the channel's answer shaped like a clean one;
     one in-scope plus one out-of-scope match links neither and is not AMBIGUOUS;
-  * a customer ref the bank DROPPED (a-governance-4) is a 200 with a new prospect, recorded RECORD_CLOSED internally,
-    no closed / dropped words to the channel, the dropped prospect unchanged;
+  * a customer ref naming a prospect the bank DROPPED (owner decision 2026-12-22, item 15, which replaces
+    a-governance-4) is a 200 that reopens it as a draft and attaches the application to it, the channel's answer shaped
+    like a clean one with no closure or reopening word; a dropped prospect under the ref held outside the policy's
+    jurisdictions is not reopened (a new prospect, MATCH_OUT_OF_SCOPE, the record byte-identical);
   * the door's customer digest (a-correctness-1), called as origination's service principal: the same intake ref with
     another customer is 409 INTAKE_PAYLOAD_DIFFERS (nothing created), the same customer in another case replays, a door
     call without the policy's jurisdictions is 400, out of them 409; then the intake of that ref with the other customer
@@ -37,14 +40,12 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _knowledge_harness as H  # noqa: E402
 import e2e_channel_intake as CI  # noqa: E402
 
 RUN = CI.RUN
 JUR, OUT_JUR = "IN-RBI", "AE-CBUAE"
 SCHEME_OK = f"CHS{RUN[-5:]}"
 RM, REVIEWER, MAKER = "rm.user", "credit.officer", "master.maker"
-AI_AGENT = f"ai.chi.{RUN}"
 DOOR = "system.origination-service"
 TIPPING = ["scope", "closed", "dropped", "not_linked", "notlinked", "match", "jurisdiction", "ae-cbuae"]
 PASS = FAIL = 0
@@ -127,8 +128,6 @@ def door(intake_ref, cust, jurisdictions=(JUR,), actor=DOOR):
 
 def main():
     seeded = (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload")
-    H.seed_actor(AI_AGENT, "W3 lane a AI agent (verifier probe)", ["AI_AGENT"])
-    H.invalidate_rbac()
     try:
         tok = CI.client(CI.ONLINE_ID)
         CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", policy(), "e2e channel intake safeguards")
@@ -190,41 +189,42 @@ def run(tok):
     CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", policy(), "e2e: schemes[] back")
     time.sleep(1)
 
-    print("== 3. a required document is met only once a bank person verified it ==")
+    print("== 3. a channel document counts without a person (owner decision 2026-12-22, item 14) ==")
+    # Item 14 reverses review fix a-governance-2: no bank person's verification is needed for a delivered document to
+    # meet a required type. Kept from it: a document the integrity gate refuses never meets a type.
     st, a = CI.deliver(CI.envelope("ONLINE", ref("DOC"), CI.customer(f"Verified Looms {RUN} Pvt Ltd")), token=tok)
     a = must(st, a, "a delivery with its financial statement")
     app_ref = a["channelView"]["applicationRef"]
     check("the channel sees RECEIVED with nothing required (it is never asked to resend what it sent)",
           a["channelView"]["status"] == "RECEIVED" and a["channelView"]["documentsRequired"] == [], a["channelView"])
-    v = verdict(app_ref)
-    check("the verdict: nothing missing, the financial statement awaiting verification, NOT complete",
-          v.get("missing") == [] and v.get("awaitingVerification") == ["FINANCIAL_STATEMENT"]
-          and v.get("complete") is False and v.get("verifiedTypes") == [], v)
-    check("…and its basis states the rule (a bank person; a channel-declared or model-classified type never meets it)",
-          "bank person verified" in str(v.get("basis")) and "never meets it" in str(v.get("basis")), v.get("basis"))
     docs = must(*call("GET", f"/origination/api/applications/{q(app_ref)}/documents", actor=RM), "documents")
     fin = next((d for d in docs if d.get("classifiedType") == "FINANCIAL_STATEMENT"), None)
-    check("the delivered statement is held, classified FINANCIAL_STATEMENT", fin is not None, docs)
-    if fin is None:
-        return
-    for who, label in (("system.batch", "a SERVICE principal"), (AI_AGENT, "an AI_AGENT principal")):
-        must(*call("POST", f"/origination/api/applications/documents/{fin['id']}/verify", actor=who), f"verify as {who}")
-        v = verdict(app_ref)
-        check(f"verified by {label}: still not complete (awaiting a person)",
-              v.get("complete") is False and v.get("awaitingVerification") == ["FINANCIAL_STATEMENT"], v)
-    must(*call("POST", f"/origination/api/applications/documents/{fin['id']}/verify", actor=REVIEWER), "verify as person")
+    check("the delivered statement is held, classified FINANCIAL_STATEMENT, verified by no one",
+          fin is not None and not any(d.get("verified") for d in docs), docs)
     v = verdict(app_ref)
-    check("verified by a bank person: complete, nothing awaiting",
-          v.get("complete") is True and v.get("awaitingVerification") == [] and v.get("missing") == []
-          and v.get("verifiedTypes") == ["FINANCIAL_STATEMENT"], v)
-    must(*call("POST", f"/origination/api/applications/documents/{fin['id']}/verify", actor="system.batch"),
-         "re-verify as a service")
-    v = verdict(app_ref)
-    check("re-verified by a service, the verifier of record is no person: not complete again",
-          v.get("complete") is False and v.get("awaitingVerification") == ["FINANCIAL_STATEMENT"], v)
-    st, r = call("GET", f"/origination/api/intake/ONLINE/{q(a['channelView']['externalRef'])}", token=tok)
-    check("the channel's receipt is unchanged by any of it (RECEIVED, nothing required)",
-          st == 200 and r.get("status") == "RECEIVED" and r.get("documentsRequired") == [], f"{st} {r}")
+    check("the verdict: nothing missing and complete, with no person having verified it (no verification split)",
+          v.get("missing") == [] and v.get("complete") is True and "awaitingVerification" not in v
+          and "verifiedTypes" not in v and isinstance(v.get("needsReview"), list), v)
+    check("…and its basis states the owner's rule (a channel document counts without a person)",
+          "counts without a person" in str(v.get("basis")) and "integrity gate" in str(v.get("basis")), v.get("basis"))
+    if fin is not None:
+        must(*call("POST", f"/origination/api/applications/documents/{fin['id']}/verify", actor="system.batch"),
+             "verify as a service")
+        v2 = verdict(app_ref)
+        check("a verification by anyone (here a SERVICE principal) does not move the verdict",
+              v2.get("complete") is True and v2.get("missing") == [], v2)
+    eicar = {"fileName": "financial_statements_fy2025.pdf", "declaredType": "FINANCIAL_STATEMENT",
+             "contentType": "application/pdf", "contentBase64": CI.b64(CI.EICAR)}
+    st, qd = CI.deliver(CI.envelope("ONLINE", ref("DOCQ"), CI.customer(f"Quarantined Looms {RUN} Pvt Ltd"),
+                                    docs=[eicar]), token=tok)
+    qd = must(st, qd, "a delivery whose only financial statement the integrity scan quarantines")
+    vq = verdict(qd["channelView"]["applicationRef"])
+    check("a document the integrity gate refuses never meets a type: FINANCIAL_STATEMENT missing, not complete",
+          vq.get("complete") is False and vq.get("missing") == ["FINANCIAL_STATEMENT"], vq)
+    check("…and the channel is asked for it (INFORMATION_REQUIRED naming FINANCIAL_STATEMENT, the document NOT_ACCEPTED)",
+          qd["channelView"]["status"] == "INFORMATION_REQUIRED"
+          and qd["channelView"]["documentsRequired"] == ["FINANCIAL_STATEMENT"]
+          and [d.get("status") for d in qd["channelView"]["documents"]] == ["NOT_ACCEPTED"], qd["channelView"])
 
     print("== 4. the jurisdiction lands in the policy's spelling ==")
     st, a = CI.deliver(CI.envelope("ONLINE", ref("JUR"), CI.customer(f"Lower Case {RUN} Pvt Ltd", jurisdiction="in-rbi")),
@@ -274,7 +274,11 @@ def run(tok):
               f"{in_cp['reference']} ALSO_MATCHES_OUT_OF_SCOPE" in warns and f"{out2['reference']} MATCH_OUT_OF_SCOPE" in warns,
               warns)
 
-    print("== 6. a customer the bank dropped is not linked, and the channel cannot tell ==")
+    print("== 6. a customer the bank dropped is reopened, and the channel cannot tell (owner decision, item 15) ==")
+    # Item 15 replaces review fix a-governance-4: a dropped prospect under the same customer ref is reopened as a fresh
+    # draft and the new application attaches to it (e2e_channel_intake §6b asserts the reopening itself and the
+    # negative-list refusal). Kept from a-channelsecurity-3: a record under the ref held outside the policy's
+    # jurisdictions is never linked, so never reopened.
     cref = f"CHS-CUST-{RUN}"
     st, d1 = CI.deliver(CI.envelope("ONLINE", ref("DROP1"), CI.customer(f"Dropped Dyes {RUN} Pvt Ltd",
                                                                          customerExternalRef=cref)), token=tok)
@@ -282,24 +286,38 @@ def run(tok):
     p1 = CI.cp_by_ref((CI.app_of(d1["channelView"]["applicationRef"]) or {}).get("counterpartyRef")) or {}
     must(*call("POST", f"/counterparty/api/initiation/prospects/{p1.get('id')}/decision",
                {"proceed": False, "reason": "e2e: lead dropped"}, actor=RM), "drop the prospect")
-    p1_snap = snapshot(p1["reference"])
-    check("the prospect is DROPPED", p1_snap.get("lifecycleStatus") == "DROPPED", p1_snap)
+    check("the prospect is DROPPED", snapshot(p1["reference"]).get("lifecycleStatus") == "DROPPED")
+    before = CI.counts()
     st, d2 = CI.deliver(CI.envelope("ONLINE", ref("DROP2"), CI.customer(f"Dropped Dyes {RUN} Pvt Ltd",
                                                                          customerExternalRef=cref)), token=tok)
     check("a later delivery for the dropped customer ref is a 200 (no closed-record refusal)", st == 200,
           f"{st} {msg(d2)}")
     if st == 200:
         app2 = CI.app_of(d2["channelView"]["applicationRef"]) or {}
-        p2 = CI.cp_by_ref(app2.get("counterpartyRef")) or {}
         row = register_row(app2.get("reference"))
-        check("…a new prospect, not the dropped one", p2.get("reference") not in (None, p1["reference"]), p2)
-        check("…recorded MATCH_NOT_LINKED (RECORD_CLOSED) on the register for bank users",
-              any("MATCH_NOT_LINKED" in w and p1["reference"] in w and "RECORD_CLOSED" in w
-                  for w in row.get("warnings") or []), row.get("warnings"))
-        check("…the answer has exactly the keys of a clean delivery's, with no closure word",
+        again = snapshot(p1["reference"])
+        check("…it attaches to the SAME counterparty, reopened as a draft (no second prospect)",
+              app2.get("counterpartyRef") == p1["reference"] and again.get("lifecycleStatus") == "DRAFT"
+              and CI.counts()[1] == before[1] and row.get("matchKind") == "CHANNEL_CUSTOMER_REF", f"{again} {row}")
+        check("…the answer has exactly the keys of a clean delivery's, with no closure or reopening word",
               sorted(d2["channelView"]) == sorted(clean["channelView"])
-              and not [w for w in TIPPING if w in json.dumps(d2).lower()], d2)
-        check("…the dropped prospect is unchanged", snapshot(p1["reference"]) == p1_snap)
+              and not [w for w in TIPPING + ["reopen"] if w in json.dumps(d2).lower()], d2)
+    # The conservative choice where item 15 meets a-channelsecurity-3 (through the door, as origination's principal):
+    # a dropped channel prospect under the customer ref, held in a jurisdiction the channel's policy no longer admits.
+    oref = f"CHS-OUT-{RUN}"
+    r_out = must(*door(ref("ODOOR1"), CI.customer(f"Gulf Dyes {RUN} LLC", jurisdiction=OUT_JUR, country="AE",
+                                                  customerExternalRef=oref), jurisdictions=(JUR, OUT_JUR)),
+                 "the door resolves a prospect in a jurisdiction the policy then admitted")
+    must(*call("POST", f"/counterparty/api/initiation/prospects/{r_out.get('counterpartyId')}/decision",
+               {"proceed": False, "reason": "e2e: lead dropped"}, actor=RM), "drop the out-of-scope prospect")
+    out_snap = snapshot(r_out["counterpartyRef"])
+    r_in = must(*door(ref("ODOOR2"), CI.customer(f"Gulf Dyes {RUN} LLC", customerExternalRef=oref)),
+                "the same customer ref once the policy admits only IN-RBI")
+    check("a dropped prospect under the ref held outside the policy's jurisdictions is not reopened: a new prospect,"
+          " the record named MATCH_OUT_OF_SCOPE for bank users, left byte-identical",
+          r_in.get("created") is True and r_in.get("counterpartyRef") != r_out["counterpartyRef"]
+          and f"{r_out['counterpartyRef']} MATCH_OUT_OF_SCOPE" in (r_in.get("notLinked") or [])
+          and snapshot(r_out["counterpartyRef"]) == out_snap, f"{r_in} {out_snap}")
 
     print("== 7. the door keeps the customer it resolved for an intake ref ==")
     dref = ref("DOOR")
