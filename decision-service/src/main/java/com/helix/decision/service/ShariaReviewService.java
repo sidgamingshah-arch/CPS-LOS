@@ -48,10 +48,11 @@ import java.util.Set;
  * here, as committee votes are. This service never moves a figure, a rating, a price or a decision.</p>
  *
  * <h3>The verdict</h3>
- * {@link #verdict} derives, on every read, never stored: NOT_APPLICABLE (no Islamic facility) · NOT_CONVENED ·
- * IN_REVIEW · APPROVED (quorum approvals, no dissent, pins current) · REJECTED (any dissent) · STALE (the accepted
- * price of record or the facility fingerprint moved since the board convened). {@link #routeGate} is the same rule,
- * used by {@code DecisionService.readRoute}: no route of any kind until APPROVED.
+ * {@link #verdict} derives, on every read, never stored: NOT_APPLICABLE (no Islamic facility) · NOT_CONVENED (also
+ * once the workflow voided the round: a send-back to or before the stage; stated in {@code voidedRound}) · IN_REVIEW ·
+ * APPROVED (quorum approvals, no dissent, pins current) · REJECTED (any dissent, voided round or not) · STALE (the
+ * accepted price of record or the facility fingerprint moved since the board convened). {@link #routeGate} is the same
+ * rule, used by {@code DecisionService.readRoute}: no route of any kind until APPROVED.
  *
  * <p>Deliberately independent of {@code DecisionService} (no circular bean): it reads only the upstream clients and
  * the engine.</p>
@@ -185,12 +186,48 @@ public class ShariaReviewService {
 
     // ================================================================ the verdict
 
-    /** The one verdict the UI renders (and routing shares). Reads origination, risk and the engine; writes nothing. */
+    /**
+     * The one verdict the UI renders (and routing shares). Reads origination, risk and the engine; writes nothing.
+     * The price of record is read strictly, and only for a deal holding an Islamic facility: an unread price is never
+     * read as "moved". Once a round is convened its pins cannot be checked without it, so a risk-service outage is the
+     * 502 naming it; before that the current price is stated NOT_STATED with the reason. A 404 (no price yet) is a true
+     * "none".
+     */
     public Map<String, Object> verdict(String reference) {
         DealEnvelopeDto env = upstream.envelope(reference);
         List<String> types = typesOf(reference, env);
-        UpstreamClient.RiskSummaryDto risk = upstream.riskSummaryOrNull(reference);
-        Map<String, Object> v = evaluate(reference, types, risk == null ? null : risk.pricing(), env);
+        IslamicContract.Composition c = composition(types);
+        PricingDto pricing = null;
+        String pricingUnread = null;
+        if (c != IslamicContract.Composition.NONE) {
+            try {
+                UpstreamClient.RiskSummaryDto risk = upstream.riskSummary(reference);
+                pricing = risk == null ? null : risk.pricing();
+            } catch (ApiException e) {
+                if (e.getStatus() != HttpStatus.NOT_FOUND) {
+                    if (c == IslamicContract.Composition.ISLAMIC
+                            && reviews.findFirstByApplicationReferenceOrderByRoundNoDesc(reference).isPresent()) {
+                        throw e;
+                    }
+                    pricingUnread = e.getMessage();
+                }
+            }
+        }
+        Map<String, Object> v = evaluate(reference, types, pricing, env);
+        if (pricingUnread != null) {
+            v.put("currentPricing", "NOT_STATED");
+            v.put("currentPricingReason", pricingUnread);
+        }
+        if (NOT_CONVENED.equals(v.get("status")) && !"ISLAMIC_DEAL_MIXED".equals(v.get("refusal"))) {
+            // For the screen's convene reason before the click (fail-soft); convene re-reads the stage strictly.
+            try {
+                v.put("stageInFlow", stageInFlow(gates.gate(reference, STAGE_KEY)));
+            } catch (ApiException e) {
+                boolean absent = e.getStatus() == HttpStatus.BAD_REQUEST || e.getStatus() == HttpStatus.NOT_FOUND;
+                v.put("stageInFlow", absent ? Boolean.FALSE : null);
+                if (!absent) v.put("stageInFlowReason", "The workflow stage could not be read: " + e.getMessage());
+            }
+        }
         if (!NOT_APPLICABLE.equals(v.get("status"))) {
             // For the screen's SoD reason before the click; the opinion re-reads it strictly.
             try {
@@ -294,6 +331,13 @@ public class ShariaReviewService {
         // or the RM of record — i.e. it has its projection here with the same outcome. A vote cast on the engine's
         // gate directly (workflow's record endpoint checks the role and the excluded actor only) is listed, not
         // counted: it can neither approve nor reject the review.
+        // The round stands only while the stage's LIVE entry stamp is the one it was convened on: a send-back to or
+        // before the stage voids the engine's round (and a re-entry starts a new one), so it no longer counts.
+        ApprovalGateClient.GateView live = gates.gate(reference, STAGE_KEY);
+        Long liveStamp = live == null ? null : live.entryStamp();
+        boolean voided = round.getEntryStamp() == null || !round.getEntryStamp().equals(liveStamp);
+        v.put("roundVoided", voided);
+        v.put("engineStageStatus", live == null ? null : live.stageStatus());
         Map<String, String> projected = new java.util.HashMap<>();
         for (ShariaOpinion o : opinions.findByReviewIdOrderByIdAsc(round.getId())) {
             if (o.getVoter() != null) projected.put(o.getVoter().toLowerCase(Locale.ROOT), o.getOutcome());
@@ -305,7 +349,7 @@ public class ShariaReviewService {
         int dissents = 0;
         List<String> approvers = new ArrayList<>();
         for (ApprovalGateClient.ApprovalDto a : all) {
-            if (round.getEntryStamp() != null && a.entryStamp() != round.getEntryStamp()) continue;
+            if (round.getEntryStamp() == null || a.entryStamp() != round.getEntryStamp()) continue;
             String said = a.approving() ? "APPROVE" : "REJECT";
             String proj = a.approver() == null ? null : projected.get(a.approver().toLowerCase(Locale.ROOT));
             if (!said.equals(proj)) {
@@ -354,7 +398,36 @@ public class ShariaReviewService {
             v.put("status", REJECTED);
             v.put("refusal", "SHARIA_REJECTED");
             v.put("reason", dissents + " Sharia board opinion(s) rejected the structure. A rejected Islamic deal does "
-                    + "not route; its RM may withdraw it.");
+                    + "not route; its RM may withdraw it."
+                    + (voided ? " The workflow has since voided the round; the dissent stands all the same, so the "
+                                + "board is not convened again." : ""));
+        } else if (voided) {
+            // Reads as voided, never counts: the round's facts move under voidedRound, so nothing on the verdict reads
+            // as a standing round. The way forward is the ordinary convene, which opens the next round.
+            Map<String, Object> vr = new LinkedHashMap<>();
+            for (String k : List.of("roundNo", "quorum", "convenedBy", "convenedAt", "pricingId", "pricingAcceptedBy",
+                    "structureFingerprint")) {
+                vr.put(k, v.remove(k));
+            }
+            vr.put("entryStamp", round.getEntryStamp());
+            vr.put("liveEntryStamp", liveStamp);
+            vr.put("liveStageStatus", live == null ? null : live.stageStatus());
+            vr.put("opinions", votes);
+            vr.put("uncountedEngineVotes", uncounted);
+            v.put("voidedRound", vr);
+            v.put("opinions", List.of());
+            v.put("approvals", 0);
+            v.put("dissents", 0);
+            v.put("approvers", List.of());
+            v.put("uncountedEngineVotes", List.of());
+            v.put("status", NOT_CONVENED);
+            v.put("refusal", "SHARIA_APPROVAL_REQUIRED");
+            v.put("reason", "Round " + round.getRoundNo() + " of the Sharia board was voided by the workflow: the "
+                    + STAGE_KEY + " round it was convened on is no longer the stage's round ("
+                    + (liveStamp == null ? "the workflow was sent back before the stage"
+                                         : "the stage was entered again since, by a send-back or a re-entry")
+                    + "), so its " + votes.size() + " opinion(s) do not count. The board is convened again (round "
+                    + (round.getRoundNo() + 1) + ") on the price of record and the facilities as they then stand.");
         } else if (!moved.isEmpty()) {
             v.put("status", STALE);
             v.put("refusal", "SHARIA_REVIEW_STALE");
@@ -367,9 +440,23 @@ public class ShariaReviewService {
         } else {
             v.put("status", IN_REVIEW);
             v.put("refusal", "SHARIA_APPROVAL_REQUIRED");
-            v.put("reason", approvals + " of " + round.getQuorum() + " required Sharia board approvals recorded.");
+            String text = approvals + " of " + round.getQuorum() + " required Sharia board approvals recorded.";
+            if (live != null && ("COMPLETE".equals(live.stageStatus()) || "SKIPPED".equals(live.stageStatus()))) {
+                // Votes cast on the engine directly met its own quorum: safe (they never count) but the round takes
+                // no further vote. The governed way forward is named rather than left to be discovered.
+                text += " The workflow's " + STAGE_KEY + " round is " + live.stageStatus() + " and takes no further "
+                        + "vote: a send-back of the workflow to the stage (or before it) voids this round, and the "
+                        + "board is then convened again.";
+            }
+            v.put("reason", text);
         }
         return v;
+    }
+
+    /** Whether the engine's stage is the declared Sharia board stage: vote action SHARIA_BOARD_VOTE, quorum ≥ 2. */
+    private static boolean stageInFlow(ApprovalGateClient.GateView stage) {
+        return stage != null && ProtectedAction.SHARIA_BOARD_VOTE.name().equals(stage.approvalAction())
+                && stage.approvalMinQuorum() != null && stage.approvalMinQuorum() >= 2;
     }
 
     private ApiException mixed(String reference, Collection<String> types) {
@@ -387,8 +474,9 @@ public class ShariaReviewService {
     /**
      * Convene the board: a named person holding WORKFLOW_ADVANCE (the engine checks it), on an Islamic deal whose price
      * of record is ACCEPTED (D-L2) and whose flow carries the SHARIA_REVIEW stage. Pins the accepted pricing id and the
-     * facility fingerprint, then opens the engine's gate with the convener excluded from voting. One round per deal in
-     * week 3 (a re-review is week 4).
+     * facility fingerprint, then opens the engine's gate with the convener excluded from voting. One STANDING round per
+     * deal in week 3: the next round opens only once the workflow voided the latest (a send-back to or before the
+     * stage), and never over a dissent. A re-review after a change of price or facilities (STALE) is week 4.
      */
     public Map<String, Object> convene(String reference, String note, String actor) {
         if (actor == null || actor.isBlank()) {
@@ -441,24 +529,41 @@ public class ShariaReviewService {
             throw ApiException.conflict("SHARIA_CONVENE_BUSY: another convening is in flight; nothing was convened — "
                     + "try again");
         }
+        ShariaReview saved;
         try (held) {
-            if (reviews.findFirstByApplicationReferenceOrderByRoundNoDesc(reference).isPresent()) {
-                throw ApiException.conflict("SHARIA_ALREADY_CONVENED: the Sharia board of " + reference + " is already "
-                        + "convened. A re-review after a change is not available yet");
+            // The latest round is judged by the one verdict rule, under the lock and against the engine's live stage,
+            // so two convenings never both see it voided.
+            ShariaReview latest = reviews.findFirstByApplicationReferenceOrderByRoundNoDesc(reference).orElse(null);
+            if (latest != null) {
+                Map<String, Object> now = evaluate(reference, types, pricing, env);
+                if (!Boolean.TRUE.equals(now.get("roundVoided"))) {
+                    throw ApiException.conflict("SHARIA_ALREADY_CONVENED: the Sharia board of " + reference + " is "
+                            + "already convened (round " + latest.getRoundNo() + "). A further round opens only once the "
+                            + "workflow voids this one (a send-back to or before the " + STAGE_KEY + " stage); a "
+                            + "re-review after a change is not available yet");
+                }
+                if (REJECTED.equals(now.get("status"))) {
+                    throw ApiException.conflict("SHARIA_REJECTED: the Sharia board of " + reference + " rejected the "
+                            + "structure in round " + latest.getRoundNo() + ". The workflow has since voided the round, "
+                            + "but a dissent stands, so the board is not convened again; the RM may withdraw the deal");
+                }
             }
+            Long latestId = latest == null ? null : latest.getId();
+            int roundNo = latest == null ? 1 : latest.getRoundNo() + 1;
             String text = note == null || note.isBlank()
                     ? "Sharia board convened on " + String.join(", ", contractNames) + " — quorum " + minQuorum
                     : note.strip();
             ApprovalGateClient.GateView opened = gates.openGate(reference, STAGE_KEY, minQuorum, who, text, who);
-            ShariaReview saved = tx.execute(s -> {
+            saved = tx.execute(s -> {
                 keyedLock.lock(REVIEW_LOCK, reference);
-                if (reviews.findFirstByApplicationReferenceOrderByRoundNoDesc(reference).isPresent()) {
+                ShariaReview now = reviews.findFirstByApplicationReferenceOrderByRoundNoDesc(reference).orElse(null);
+                if (!Objects.equals(now == null ? null : now.getId(), latestId)) {
                     throw ApiException.conflict("SHARIA_ALREADY_CONVENED: the Sharia board of " + reference
                             + " was convened concurrently; nothing more was recorded");
                 }
                 ShariaReview r = new ShariaReview();
                 r.setApplicationReference(reference);
-                r.setRoundNo(1);
+                r.setRoundNo(roundNo);
                 r.setStageKey(STAGE_KEY);
                 r.setContract(String.join(",", contractNames));
                 r.setFacilityTypes(String.join(",", types));
@@ -471,20 +576,46 @@ public class ShariaReviewService {
                 r.setNote(text.length() > 1000 ? text.substring(0, 1000) : text);
                 ShariaReview out = reviews.save(r);
                 Map<String, Object> d = new LinkedHashMap<>();
-                d.put("roundNo", 1);
+                d.put("roundNo", roundNo);
                 d.put("contract", out.getContract());
                 d.put("quorum", minQuorum);
                 d.put("pricingId", pricing.id());
                 d.put("pricingAcceptedBy", pricing.acceptedBy());
                 d.put("structureFingerprint", fingerprint);
                 audit.human(who, "SHARIA_REVIEW_CONVENED", "ShariaReview", reference,
-                        "Sharia board convened on " + out.getContract() + " (quorum " + minQuorum + ", price of record #"
-                                + pricing.id() + ")", d);
+                        "Sharia board convened on " + out.getContract() + " (round " + roundNo + ", quorum "
+                                + minQuorum + ", price of record #" + pricing.id() + ")", d);
                 return out;
             });
             Objects.requireNonNull(saved);
         }
-        return verdict(reference);
+        Map<String, Object> recorded = new LinkedHashMap<>();
+        recorded.put("act", "SHARIA_REVIEW_CONVENED");
+        recorded.put("roundNo", saved.getRoundNo());
+        recorded.put("quorum", saved.getQuorum());
+        recorded.put("convenedBy", saved.getConvenedBy());
+        recorded.put("pricingId", saved.getPricingId());
+        recorded.put("structureFingerprint", saved.getStructureFingerprint());
+        return verdictAfterAct(reference, "The convening", recorded);
+    }
+
+    /**
+     * The verdict after an act already recorded on the engine and here. A failed re-read is stated (status NOT_STATED,
+     * the act as recorded, and the upstream's reason), never answered as a refusal of an act that was in fact recorded.
+     */
+    private Map<String, Object> verdictAfterAct(String reference, String act, Map<String, Object> recorded) {
+        try {
+            return verdict(reference);
+        } catch (ApiException e) {
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("applicationReference", reference);
+            v.put("stageKey", STAGE_KEY);
+            v.put("status", "NOT_STATED");
+            v.put("recorded", recorded);
+            v.put("reason", act + " was recorded, but the review could not be read back afterwards ("
+                    + e.getMessage() + "). Read the review again; nothing needs to be repeated.");
+            return v;
+        }
     }
 
     private static ApiException notInFlow(String reference) {
@@ -537,6 +668,8 @@ public class ShariaReviewService {
                         + " and cannot give a Sharia board opinion on the deal");
             }
         }
+        // The verdict reads the price of record strictly once a round exists (a risk-service outage is its 502, never a
+        // stale review), and the engine's live stage; every refusal below is before the engine write.
         Map<String, Object> current = verdict(reference);
         String status = String.valueOf(current.get("status"));
         if (STALE.equals(status)) {
@@ -545,6 +678,15 @@ public class ShariaReviewService {
         if (APPROVED.equals(status) || REJECTED.equals(status)) {
             throw ApiException.conflict("SHARIA_REVIEW_CLOSED: the Sharia board of " + reference + " already reads "
                     + status + "; no opinion was recorded");
+        }
+        if (!IN_REVIEW.equals(status)) {
+            String code = current.get("voidedRound") != null ? "SHARIA_ROUND_VOIDED"
+                    : "ISLAMIC_DEAL_MIXED".equals(current.get("refusal")) ? "ISLAMIC_DEAL_MIXED" : "SHARIA_NOT_CONVENED";
+            throw ApiException.conflict(code + ": " + current.get("reason") + " No opinion was recorded.");
+        }
+        if (!Objects.equals(current.get("roundNo"), round.getRoundNo())) {
+            throw ApiException.conflict("SHARIA_NOT_CONVENED: the Sharia board of " + reference + " was convened again "
+                    + "while the opinion was given; no opinion was recorded. Give it on round " + current.get("roundNo"));
         }
         String engineOutcome = "APPROVE".equals(o) ? "APPROVE" : "DECLINE";
         ApprovalGateClient.GateView g = gates.recordApproval(reference, STAGE_KEY, engineOutcome, "SHARIA_BOARD",
@@ -558,6 +700,11 @@ public class ShariaReviewService {
         Long finalEngineId = engineId;
         tx.executeWithoutResult(s -> {
             keyedLock.lock(OPINION_LOCK, reference);
+            // Idempotent on (round, scholar), the unique index's key: a projection already there is never inserted
+            // again, so the index cannot refuse it only after the engine accepted the vote.
+            for (ShariaOpinion existing : opinions.findByReviewIdOrderByIdAsc(round.getId())) {
+                if (existing.getVoter() != null && existing.getVoter().equalsIgnoreCase(who)) return;
+            }
             ShariaOpinion op = new ShariaOpinion();
             op.setReviewId(round.getId());
             op.setApplicationReference(reference);
@@ -577,6 +724,12 @@ public class ShariaReviewService {
             audit.human(who, "SHARIA_OPINION_RECORDED", "ShariaReview", reference,
                     "Sharia board opinion " + o + " on " + reference + " (round " + round.getRoundNo() + ")", d);
         });
-        return verdict(reference);
+        Map<String, Object> recorded = new LinkedHashMap<>();
+        recorded.put("act", "SHARIA_OPINION_RECORDED");
+        recorded.put("roundNo", round.getRoundNo());
+        recorded.put("voter", who);
+        recorded.put("outcome", o);
+        recorded.put("engineApprovalId", finalEngineId);
+        return verdictAfterAct(reference, "The opinion", recorded);
     }
 }

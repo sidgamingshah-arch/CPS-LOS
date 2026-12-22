@@ -15,7 +15,9 @@ import java.util.Map;
 /**
  * Theme T: the Sharia-board review of an Islamic deal. {@code GET /{ref}} is the one verdict the UI renders and routing
  * shares (NOT_APPLICABLE · NOT_CONVENED · IN_REVIEW · APPROVED · REJECTED · STALE); {@code convene} and
- * {@code opinions} are named people's acts (X-Actor required, 400). Nothing here moves a figure or a decision.
+ * {@code opinions} are named people's acts (X-Actor required, 400). Each act answers with the verdict read afterwards,
+ * or, when that read fails, NOT_STATED with the act as recorded (never a refusal of a recorded act). Nothing here moves
+ * a figure or a decision.
  */
 @RestController
 @RequestMapping("/api/sharia")
