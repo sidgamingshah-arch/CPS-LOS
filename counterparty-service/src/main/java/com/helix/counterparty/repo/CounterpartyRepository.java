@@ -17,6 +17,9 @@ public interface CounterpartyRepository extends JpaRepository<Counterparty, Long
     /** The RM's book: every counterparty whose RM of record is {@code rmId}. */
     java.util.List<Counterparty> findByRmIdIgnoreCaseOrderByIdAsc(String rmId);
 
+    /** Theme I: the counterparty a channel's customer reference already names (one per pair: a unique index). */
+    Optional<Counterparty> findBySourceChannelAndSourceExternalRef(String sourceChannel, String sourceExternalRef);
+
     /** Rows predating the createdBy column (null) — backfilled from the audit trail at startup. */
     java.util.List<Counterparty> findByCreatedByIsNull();
 

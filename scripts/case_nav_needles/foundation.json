@@ -15,7 +15,7 @@
     ["App.tsx", "<CaseFrameContext.Provider value={frameValue}>", "the always-mounted frame wrapper"],
     ["role-scope.ts", "export function resolveNavMode(", "resolveNavMode (explicit > role > default)"],
     ["role-scope.ts", "CASE_MODE_ROLES: ReadonlySet<string> = new Set([\"COLLECTIONS_OPS\", \"COLLECTIONS_HEAD\"])", "collections roles default to case mode"],
-    ["role-scope.ts", "items: [\"spreading\", \"disbursement\", \"deals\", \"autodecisionmonitor\", \"portfoliodashboard\"]", "owner default: Disbursement & CPs (and, NAV-REDESIGN, the Deal Pipeline; BDB H.5, Automated Decision Monitoring for the QA review; Theme M, the Asset Quality Dashboard it may read) join the CREDIT_OFFICER scope"],
+    ["role-scope.ts", "items: [\"spreading\", \"disbursement\", \"deals\", \"autodecisionmonitor\", \"portfoliodashboard\", \"channelintake\"]", "owner default: Disbursement & CPs (and, NAV-REDESIGN, the Deal Pipeline; BDB H.5, Automated Decision Monitoring for the QA review; Theme M, the Asset Quality Dashboard it may read; Theme I, the Channel Intake register it may read) join the CREDIT_OFFICER scope"],
     ["ui.tsx", "  const frame = useCaseFrame();\n  const framed = !!frame;", "DealContextBar reads the case frame"],
     ["ui.tsx", "export function DealEligibilityNotice(", "the extracted eligibility notice"],
     ["ui.tsx", "export function dealPickerItems(", "the shared deal picker items"],

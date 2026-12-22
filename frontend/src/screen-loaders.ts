@@ -104,6 +104,7 @@ export const SCREEN_LOADERS: Readonly<Record<string, PageLoader>> = {
   llmusage: () => import("./pages/LlmUsage"),
   autodecisionmonitor: () => import("./pages/AutoDecisionMonitoring"),
   integrationhub: () => import("./pages/IntegrationHub"),
+  channelintake: () => import("./pages/ChannelIntake"),
   apiusage: () => import("./pages/ApiUsage"),
   branding: () => import("./pages/Branding"),
   notifications: () => import("./pages/Notifications"),

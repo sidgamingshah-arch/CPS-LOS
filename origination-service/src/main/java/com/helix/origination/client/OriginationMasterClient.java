@@ -219,6 +219,26 @@ public class OriginationMasterClient {
     }
 
     /**
+     * Theme I: the codes of a CODE_VALUE domain, read FRESH and STRICTLY (an outage is 502, never an empty list) — for a
+     * check that refuses a value (a source channel). Empty when the domain is not authored.
+     */
+    public List<String> codeValueCodesStrict(String domain) {
+        for (MasterRecordDto m : listActiveStrict("CODE_VALUE")) {
+            if (m.recordKey() == null || !m.recordKey().equalsIgnoreCase(domain) || m.payload() == null) continue;
+            if (!(m.payload().get("values") instanceof List<?> list)) continue;
+            List<String> codes = new java.util.ArrayList<>();
+            for (Object o : list) {
+                if (o instanceof Map<?, ?> v && v.get("code") != null && !Boolean.FALSE.equals(v.get("active"))) {
+                    String code = String.valueOf(v.get("code")).trim();
+                    if (!code.isEmpty()) codes.add(code);
+                }
+            }
+            return List.copyOf(codes);
+        }
+        return List.of();
+    }
+
+    /**
      * A BOOLEAN flag from the COLLATERAL_MASTER — e.g. {@code chargeRegistrable} — resolved through
      * the same chain as {@link #ltvThreshold}.
      *

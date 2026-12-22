@@ -333,6 +333,14 @@ public enum ProtectedAction {
      */
     API_USAGE_READ("api-usage-read", Set.of("ACCESS_ADMIN", "CREDIT_ADMIN", "CRO", "RISK_OFFICER", "COMPLIANCE")),
     /**
+     * Read the bank's side of the channel intake (Theme I / H.7): the intake register, an application's documents verdict,
+     * a channel decision's internal readiness and its record (with the internal outcome, missing items and refer reasons
+     * the channel is never shown). A SOFT gate keeps an identity recognised only outside first-line / credit / compliance
+     * out; every one of these reads is a PERSON's (a SERVICE or AI principal is refused before the gate). A read.
+     */
+    CHANNEL_INTAKE_REVIEW("channel-intake-review",
+            Set.of("RM", "RM_HEAD", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "COMPLIANCE")),
+    /**
      * Run data protection (G3, counterparty-service {@code /api/privacy}): register and handle a data-subject request,
      * export a person's data across services, request a retention sweep (a dry run), propose an erasure. The MAKER of
      * every data-protection act. HARD gate, a HUMAN principal only.

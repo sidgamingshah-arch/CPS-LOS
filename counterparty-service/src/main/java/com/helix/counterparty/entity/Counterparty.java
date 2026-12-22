@@ -248,6 +248,14 @@ public class Counterparty {
     private boolean relatedPartyLending;                     // RBI 20(1) directors' interest
     @Column(length = 10) private String customerRiskCategory; // LOW | MEDIUM | HIGH
 
+    // ---- Theme I: the channel a prospect came through (null = not stated: every pre-Theme-I row, every person's create) ----
+    @Column(name = "source_channel", length = 40) private String sourceChannel;
+    /** The channel's own customer reference, when it gave one. Written only by the channel intake. */
+    @Column(name = "source_external_ref", length = 120) private String sourceExternalRef;
+    /** The named person who adopted a channel prospect as its maker (the obligor approval's SoD anchor). */
+    @Column(name = "intake_adopted_by", length = 120) private String intakeAdoptedBy;
+    @Column(name = "intake_adopted_at") private Instant intakeAdoptedAt;
+
     @CreationTimestamp
     @Column(updatable = false)
     private Instant createdAt;

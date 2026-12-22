@@ -18,6 +18,8 @@ export HELIX_NOTIFY_TEST_ENQUEUE_ENABLED="${HELIX_NOTIFY_TEST_ENQUEUE_ENABLED:-t
 # BDB H.5: the test-only fault arm that makes the automated-decision kill switch unreadable, so the suite can prove an
 # unreadable AUTO_DECISION_CONTROL REFERs (prod default is false; the endpoint does not exist unless this is true).
 export HELIX_AUTO_DECISION_CONTROL_TEST_FAULT_ENABLED="${HELIX_AUTO_DECISION_CONTROL_TEST_FAULT_ENABLED:-true}"
+# BDB H.7 (test-only): a channel decision request may name a latency budget below the governed 100 ms floor.
+export HELIX_DECISION_CHANNEL_TEST_BUDGET_OVERRIDE_ENABLED="${HELIX_DECISION_CHANNEL_TEST_BUDGET_OVERRIDE_ENABLED:-true}"
 # Lifecycle (LIFECYCLE-PLAN §7.3, P0-2c): the test stack runs the SHIPPED status-PATCH mode, WITHDRAW_ONLY —
 # the lifecycle owns every status past PRICING (derived from the decision of record) and the PATCH accepts
 # only WITHDRAWN from a person holding application-withdraw. The suites' fixtures reach their statuses

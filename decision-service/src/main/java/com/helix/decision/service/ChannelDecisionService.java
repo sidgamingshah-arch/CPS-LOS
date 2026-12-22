@@ -1,0 +1,759 @@
+package com.helix.decision.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.helix.common.actor.ActorIdentity;
+import com.helix.common.actor.PrincipalKind;
+import com.helix.common.audit.AuditService;
+import com.helix.common.db.KeyedLock;
+import com.helix.common.http.HelixRestClients;
+import com.helix.common.ingest.ChannelIntakePolicy;
+import com.helix.common.notify.LifecycleNotice;
+import com.helix.common.notify.LifecycleNoticeService;
+import com.helix.common.notify.NoticeMasterReader;
+import com.helix.common.rbac.ActorDirectory;
+import com.helix.common.rbac.ProtectedAction;
+import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
+import com.helix.decision.client.UpstreamClient;
+import com.helix.decision.client.UpstreamClient.CounterpartyDto;
+import com.helix.decision.client.UpstreamClient.CreditInputsDto;
+import com.helix.decision.client.UpstreamClient.MasterRecordDto;
+import com.helix.decision.client.UpstreamClient.RiskSummaryDto;
+import com.helix.decision.entity.AutoDecision;
+import com.helix.decision.entity.ChannelDecision;
+import com.helix.decision.entity.CreditDecision;
+import com.helix.decision.repo.ChannelDecisionRepository;
+import com.helix.decision.repo.CreditDecisionRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * BDB H.7: a channel's instant decision ({@code POST /api/channel-decisions/{ref}}) and its reads.
+ *
+ * <p><b>Who.</b> Only a channel's registered API client named on the application's own channel's
+ * {@code CHANNEL_INTAKE_POLICY} ({@code apiclient.<clientId>}) asks; a person or an AI principal is 403. An application
+ * of another channel, one that did not come through the intake, and an unknown reference are the SAME 404.</p>
+ *
+ * <p><b>What.</b> It is a request for the AUTOMATED lane, never "decide as system": a body naming an outcome is 400. With
+ * the policy's {@code instantDecision} off it is 409 and nothing is routed. A deal with a decision of record gets it
+ * back ({@code replayed}). Otherwise the internal readiness is computed from the owners' reads; not ready is REFER with
+ * nothing routed; ready calls {@link DecisionService#routeAutomatedOnly}, which runs only the automated lane under the
+ * route lock. A REFER never routes: the RM of record routes the deal as a person (the router of record is the SoD
+ * exclusion). An automated decided result's lifecycle is delivered through {@link LifecycleNotifier#onDecided}.</p>
+ *
+ * <p><b>What the channel sees.</b> A status only (RECEIVED / INFORMATION_REQUIRED with {@code documentsRequired} /
+ * IN_REVIEW / APPROVED / DECLINED / WITHDRAWN), the request id, the latency fields and facts drawn ONLY from
+ * {@link LifecycleNoticeService#APPLICANT_VARS}. An automated outcome is shown only when the applicant-notice gate would
+ * send the decision's own recorded applicant notice ({@link AutomatedDeclineNoticeGate#holdReason}); held, unreadable or
+ * no notice row reads IN_REVIEW. Nothing names a readiness item, a refer reason, an authority or an outcome code.</p>
+ *
+ * <p><b>Latency.</b> Measured server side from receipt to answer and stated on every answer against the policy's
+ * {@code decisionLatencyBudgetMs}; over budget the answer is unchanged and {@code CHANNEL_DECISION_OVER_BUDGET} goes on
+ * the trail. A route is never interrupted to meet the budget.</p>
+ */
+@Service
+public class ChannelDecisionService {
+
+    private static final Logger log = LoggerFactory.getLogger(ChannelDecisionService.class);
+
+    public static final String LOCK = KeyedLock.register("channel-decision");
+
+    public static final String RECEIVED = "RECEIVED";
+    public static final String INFORMATION_REQUIRED = "INFORMATION_REQUIRED";
+    public static final String IN_REVIEW = "IN_REVIEW";
+    public static final String APPROVED = "APPROVED";
+    public static final String DECLINED = "DECLINED";
+    public static final String WITHDRAWN = "WITHDRAWN";
+
+    public static final List<String> ITEMS = List.of("COUNTERPARTY_APPROVED", "RM_OF_RECORD", "DOCUMENTS_COMPLETE",
+            "SPREAD_CONFIRMED", "RATING_PRESENT", "RATING_CONFIRMED", "PRICING_ACCEPTED", "NO_DECISION_OF_RECORD",
+            "NOT_WITHDRAWN");
+
+    /** Keys a steering body may never carry: this is a request for the automated lane, not a decision. */
+    static final Set<String> STEERING = Set.of("outcome", "status", "decision");
+    static final Set<String> BODY_KEYS = Set.of("requestRef");
+
+    /** The same words for another channel's application, a non-intake one and an unknown reference. */
+    static final String NOT_FOUND = "No application with that reference is held for this channel";
+    static final String NEUTRAL_502 = "The decision could not be requested just now; nothing was decided — ask again later";
+
+    private final DecisionService decisions;
+    private final CreditDecisionRepository decisionRows;
+    private final ChannelDecisionRepository rows;
+    private final ObjectProvider<AutoDecisionService> autoDecision;
+    private final AutomatedDeclineNoticeGate gate;
+    private final LifecycleNotifier lifecycle;
+    private final ObjectProvider<LifecycleNoticeService> notices;
+    private final ObjectProvider<NoticeMasterReader> noticeMasters;
+    private final UpstreamClient upstream;
+    private final ActorDirectory roles;
+    private final AuditService audit;
+    private final KeyedLock keyedLock;
+    private final TransactionTemplate tx;
+    private final RestClient origination;
+    private final boolean testBudgetOverride;
+
+    public ChannelDecisionService(DecisionService decisions, CreditDecisionRepository decisionRows,
+                                  ChannelDecisionRepository rows, ObjectProvider<AutoDecisionService> autoDecision,
+                                  AutomatedDeclineNoticeGate gate, LifecycleNotifier lifecycle,
+                                  ObjectProvider<LifecycleNoticeService> notices,
+                                  ObjectProvider<NoticeMasterReader> noticeMasters, UpstreamClient upstream,
+                                  ActorDirectory roles, AuditService audit, KeyedLock keyedLock,
+                                  PlatformTransactionManager txm,
+                                  @Value("${helix.origination-service.base-url:http://localhost:8083}") String originationUrl,
+                                  @Value("${helix.decision.channel.test-budget-override-enabled:false}")
+                                  boolean testBudgetOverride) {
+        this.decisions = decisions;
+        this.decisionRows = decisionRows;
+        this.rows = rows;
+        this.autoDecision = autoDecision;
+        this.gate = gate;
+        this.lifecycle = lifecycle;
+        this.notices = notices;
+        this.noticeMasters = noticeMasters;
+        this.upstream = upstream;
+        this.roles = roles;
+        this.audit = audit;
+        this.keyedLock = keyedLock;
+        this.tx = new TransactionTemplate(txm);
+        this.origination = HelixRestClients.build("decision.channel-decision-origination", originationUrl);
+        this.testBudgetOverride = testBudgetOverride;
+    }
+
+    /** The answer: what the channel is shown, and the HTTP status. */
+    public record Answer(int status, Map<String, Object> body) {
+    }
+
+    // ================================================================ the request
+
+    public Answer request(String reference, JsonNode body, String actor, Long testBudgetMs) {
+        long t0 = System.nanoTime();
+        Instant receivedAt = Instant.now();
+        String principal = requireChannelCaller(actor);
+        Subject s = subject(reference, principal);
+        if (body != null && !body.isNull()) {
+            if (!body.isObject()) throw ApiException.badRequest("the body, when sent, must be a JSON object");
+            List<String> steering = new ArrayList<>();
+            List<String> unknown = new ArrayList<>();
+            body.fieldNames().forEachRemaining(f -> {
+                if (STEERING.contains(f.toLowerCase(Locale.ROOT))) steering.add(f);
+                else if (!BODY_KEYS.contains(f)) unknown.add(f);
+            });
+            if (!steering.isEmpty()) {
+                throw ApiException.badRequest("this is a request for the bank's automated decision, which decides the"
+                        + " outcome itself; the body may not name " + String.join(", ", steering));
+            }
+            if (!unknown.isEmpty()) {
+                throw ApiException.badRequest("unknown field(s): " + String.join(", ", unknown) + " (allowed: requestRef)");
+            }
+        }
+        long budget = s.policy().decisionLatencyBudgetMs();
+        if (testBudgetOverride && testBudgetMs != null && testBudgetMs > 0) budget = testBudgetMs;
+        String requestId = "CHD-" + UUID.randomUUID();
+
+        if (!s.policy().instantDecision()) {
+            record(s, requestId, principal, "OFF", false, null, null, List.of(), List.of(),
+                    "CHANNEL_INSTANT_DECISION_OFF", IN_REVIEW, Map.of(), t0, budget, receivedAt);
+            throw ApiException.conflict("CHANNEL_INSTANT_DECISION_OFF: instant decisions are not offered on this"
+                    + " channel; nothing was decided");
+        }
+
+        // A decision of record is answered as it stands, never routed again.
+        CreditDecision ofRecord = latestDecision(reference);
+        if (ofRecord != null) {
+            return answer(s, requestId, principal, "REPLAYED", true, ofRecord, null, List.of(), List.of(), null, t0,
+                    budget, receivedAt);
+        }
+
+        Readiness ready = readiness(s);
+        if (!ready.met()) {
+            List<String> missing = ready.missing();
+            return answer(s, requestId, principal, "REFER", false, null, null, missing,
+                    List.of("NOT_READY: " + String.join(", ", missing)), null, t0, budget, receivedAt);
+        }
+
+        Long autoBefore = latestAutoId(reference);
+        CreditDecision routed;
+        try {
+            routed = decisions.routeAutomatedOnly(reference, principal);
+        } catch (ApiException e) {
+            int st = e.getStatus().value();
+            if (st >= 400 && st < 500) {
+                CreditDecision now = latestDecision(reference);
+                if (now != null) {
+                    return answer(s, requestId, principal, "REPLAYED", true, now, null, List.of(), List.of(),
+                            "ROUTE_REFUSED: " + e.getMessage(), t0, budget, receivedAt);
+                }
+                return answer(s, requestId, principal, "REFER", false, null, null, List.of(),
+                        List.of("ROUTE_REFUSED"), "ROUTE_REFUSED (" + st + "): " + e.getMessage(), t0, budget,
+                        receivedAt);
+            }
+            record(s, requestId, principal, "ERROR", false, null, null, List.of(), List.of(),
+                    "ROUTE_UNAVAILABLE (" + st + "): " + e.getMessage(), IN_REVIEW, Map.of(), t0, budget, receivedAt);
+            throw new ApiException(HttpStatus.BAD_GATEWAY, NEUTRAL_502);
+        } catch (RuntimeException e) {
+            record(s, requestId, principal, "ERROR", false, null, null, List.of(), List.of(),
+                    "ROUTE_FAILED: " + UpstreamErrors.reason(e), IN_REVIEW, Map.of(), t0, budget, receivedAt);
+            throw new ApiException(HttpStatus.BAD_GATEWAY, NEUTRAL_502);
+        }
+        if (routed != null && "DECIDED".equals(routed.getStatus())
+                && AutoDecisionService.MODE_AUTOMATED.equals(routed.getDecisionMode())) {
+            // The lane enqueued the decided lifecycle in its own transaction: deliver it now, as the route door does.
+            try {
+                lifecycle.onDecided(routed);
+            } catch (RuntimeException e) {
+                log.warn("channel decision {}: lifecycle delivery deferred to the outbox sweep ({})", reference,
+                        e.getMessage());
+            }
+            String outcome = String.valueOf(routed.getOutcome()).toUpperCase(Locale.ROOT).contains("DECLINE")
+                    ? "AUTO_DECLINE" : "AUTO_APPROVE";
+            AutoDecision a = latestAuto(reference);
+            return answer(s, requestId, principal, outcome, false, routed, a == null ? null : a.getId(), List.of(),
+                    List.of(), null, t0, budget, receivedAt);
+        }
+        if (routed != null) {
+            // Not expected (the hook returns before anything is routed): answer whatever is of record now.
+            return answer(s, requestId, principal, "REPLAYED", true, routed, null, List.of(), List.of(),
+                    "UNEXPECTED_ROUTE_RESULT: " + routed.getStatus(), t0, budget, receivedAt);
+        }
+        AutoDecision a = latestAuto(reference);
+        List<String> reasons = new ArrayList<>();
+        boolean fresh = a != null && (autoBefore == null || a.getId() > autoBefore);
+        if (a != null && "REFER".equals(a.getOutcome())) {
+            if (a.getReferReasons() != null) reasons.addAll(a.getReferReasons());
+            if (!fresh) reasons.add("SAME_EVALUATION_AS_RECORDED: automated evaluation #" + a.getId());
+        }
+        if (reasons.isEmpty()) {
+            reasons.add("AUTOMATED_LANE_NOT_DECIDING: no automated evaluation was recorded for this request (the"
+                    + " jurisdiction's AUTO_DECISION_POLICY is OFF or SHADOW, or none is in force)");
+        }
+        return answer(s, requestId, principal, "REFER", false, null, a == null ? null : a.getId(), List.of(), reasons,
+                null, t0, budget, receivedAt);
+    }
+
+    private Answer answer(Subject s, String requestId, String principal, String outcome, boolean replayed,
+                          CreditDecision d, Long autoId, List<String> missing, List<String> reasons, String refusal,
+                          long t0, long budget, Instant receivedAt) {
+        Map<String, Object> view = projection(s, d, true);
+        view.put("requestId", requestId);
+        view.put("replayed", replayed);
+        ChannelDecision row = record(s, requestId, principal, outcome, replayed, d == null ? null : d.getId(), autoId,
+                missing, reasons, refusal, String.valueOf(view.get("status")), view, t0, budget, receivedAt);
+        view.put("latencyMs", row.getLatencyMs());
+        view.put("budgetMs", row.getBudgetMs());
+        view.put("withinBudget", row.isWithinBudget());
+        return new Answer(200, view);
+    }
+
+    private ChannelDecision record(Subject s, String requestId, String principal, String outcome, boolean replayed,
+                                   Long decisionId, Long autoId, List<String> missing, List<String> reasons,
+                                   String refusal, String channelStatus, Map<String, Object> view, long t0, long budget,
+                                   Instant receivedAt) {
+        long latency = Math.max(0, (System.nanoTime() - t0) / 1_000_000L);
+        boolean within = latency <= budget;
+        Map<String, Object> shown = new LinkedHashMap<>(view);
+        shown.put("latencyMs", latency);
+        shown.put("budgetMs", budget);
+        shown.put("withinBudget", within);
+        return tx.execute(st -> {
+            keyedLock.lock(LOCK, s.reference());                    // first statement of the write
+            ChannelDecision r = new ChannelDecision();
+            r.setRequestId(requestId);
+            r.setApplicationReference(s.reference());
+            r.setChannel(s.channel());
+            r.setExternalRef(s.externalRef());
+            r.setPrincipal(principal);
+            r.setInternalOutcome(outcome);
+            r.setReplayed(replayed);
+            r.setDecisionId(decisionId);
+            r.setAutoDecisionId(autoId);
+            r.setMissingItems(new ArrayList<>(missing));
+            r.setReferReasons(new ArrayList<>(reasons));
+            r.setRefusal(refusal == null ? null : refusal.length() > 1900 ? refusal.substring(0, 1900) : refusal);
+            r.setChannelStatus(channelStatus);
+            r.setChannelView(shown);
+            r.setLatencyMs(latency);
+            r.setBudgetMs(budget);
+            r.setWithinBudget(within);
+            r.setReceivedAt(receivedAt);
+            r.setAnsweredAt(Instant.now());
+            ChannelDecision saved = rows.save(r);
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("channelDecisionId", saved.getId());
+            d.put("requestId", requestId);
+            d.put("channel", s.channel());
+            d.put("internalOutcome", outcome);
+            d.put("replayed", replayed);
+            d.put("decisionId", decisionId);
+            d.put("channelStatus", channelStatus);
+            d.put("latencyMs", latency);
+            d.put("budgetMs", budget);
+            d.put("withinBudget", within);
+            audit.system(principal, "CHANNEL_DECISION_ANSWERED", "Application", s.reference(),
+                    "Channel %s instant-decision request %s answered %s (%s, %d ms of %d)".formatted(s.channel(),
+                            requestId, channelStatus, outcome, latency, budget), d);
+            if (!within) {
+                audit.system(principal, "CHANNEL_DECISION_OVER_BUDGET", "Application", s.reference(),
+                        "Channel %s instant-decision request %s took %d ms, over the %d ms budget (answer unchanged)"
+                                .formatted(s.channel(), requestId, latency, budget), d);
+            }
+            return saved;
+        });
+    }
+
+    // ================================================================ the channel's read
+
+    /** The channel's status read: the same projection, for that channel's principals only (anyone else 404). */
+    public Map<String, Object> status(String reference, String actor) {
+        String principal = requireChannelCaller(actor);
+        Subject s = subject(reference, principal);
+        CreditDecision d = latestDecision(reference);
+        Map<String, Object> view = projection(s, d, false);
+        List<ChannelDecision> asked = tx.execute(st -> rows.findByApplicationReferenceOrderByIdAsc(reference));
+        if (asked != null && !asked.isEmpty()) view.put("requestId", asked.get(asked.size() - 1).getRequestId());
+        return view;
+    }
+
+    /**
+     * The projection: a status, the application's refs, and facts from APPLICANT_VARS only. An automated outcome is
+     * shown only when the applicant-notice gate would send the decision's own recorded notice.
+     */
+    Map<String, Object> projection(Subject s, CreditDecision d, boolean askingNow) {
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("applicationRef", s.reference());
+        v.put("externalRef", s.externalRef());
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("reference", s.reference());
+        String status;
+        List<String> documentsRequired = List.of();
+        if (WITHDRAWN.equals(s.applicationStatus())) {
+            status = WITHDRAWN;
+        } else if (d == null) {
+            Map<String, Object> verdict = verdictOrNull(s.reference());
+            List<String> missing = verdict == null ? List.of() : strings(verdict.get("missing"));
+            boolean asked = askingNow || Boolean.TRUE.equals(tx.execute(st -> rows.existsByApplicationReference(s.reference())));
+            if (!missing.isEmpty()) {
+                status = INFORMATION_REQUIRED;
+                documentsRequired = missing;
+            } else {
+                status = asked || verdict == null ? IN_REVIEW : RECEIVED;
+            }
+        } else if (!"DECIDED".equals(d.getStatus())) {
+            status = IN_REVIEW;
+        } else {
+            String o = String.valueOf(d.getOutcome()).toUpperCase(Locale.ROOT);
+            boolean approve = o.contains("APPROVE");
+            boolean decline = o.contains("DECLINE");
+            if (!approve && !decline) {
+                status = IN_REVIEW;
+            } else if (AutoDecisionService.MODE_AUTOMATED.equals(d.getDecisionMode())) {
+                LifecycleNotice n = decidedNotice(s.reference(), d);
+                String held;
+                try {
+                    held = n == null ? "no applicant notice row is recorded" : gate.holdReason(n, n.getVars());
+                } catch (RuntimeException e) {
+                    held = "the applicant-notice gate could not be read: " + e.getMessage();
+                }
+                if (held != null) {
+                    status = IN_REVIEW;
+                } else if (approve) {
+                    status = APPROVED;
+                    approvedFacts(facts, d);
+                } else {
+                    String text = customerReasonText(n, d);
+                    if (text == null) {
+                        status = IN_REVIEW;
+                    } else {
+                        status = DECLINED;
+                        facts.put("customerReasonText", text);
+                    }
+                }
+            } else if (approve) {
+                status = APPROVED;
+                approvedFacts(facts, d);
+            } else {
+                status = DECLINED;
+                String text = customerReasonText(decidedNotice(s.reference(), d), d);
+                if (text != null) facts.put("customerReasonText", text);
+            }
+        }
+        v.put("status", status);
+        v.put("documentsRequired", documentsRequired);
+        facts.keySet().retainAll(LifecycleNoticeService.APPLICANT_VARS);
+        v.put("facts", facts);
+        return v;
+    }
+
+    private static void approvedFacts(Map<String, Object> facts, CreditDecision d) {
+        facts.put("amount", d.getAmount());
+        if (d.getCurrency() != null) facts.put("currency", d.getCurrency());
+    }
+
+    /** The DECLINE_REASON customer text of the decision's reason codes; null when none can be stated. */
+    private String customerReasonText(LifecycleNotice n, CreditDecision d) {
+        List<String> codes = new ArrayList<>();
+        if (n != null && n.getVars() != null) codes.addAll(strings(n.getVars().get("reasonCodes")));
+        if (codes.isEmpty()) codes.addAll(LifecycleNotices.reasonCodes(d));
+        if (codes.isEmpty()) return null;
+        NoticeMasterReader m = noticeMasters.getIfAvailable();
+        if (m == null) return null;
+        List<String> texts = new ArrayList<>();
+        try {
+            for (String c : codes) {
+                String t = m.customerReasonText(c).orElse(null);
+                if (t == null || t.isBlank()) return null;
+                texts.add(t.strip());
+            }
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return String.join("; ", texts);
+    }
+
+    private LifecycleNotice decidedNotice(String reference, CreditDecision d) {
+        LifecycleNoticeService ns = notices.getIfAvailable();
+        if (ns == null || d == null || d.getId() == null) return null;
+        String event = LifecycleNotices.decidedEvent(d.getOutcome());
+        try {
+            for (LifecycleNotice n : ns.forSubject(reference)) {
+                if (event.equals(n.getEventType()) && ("decision:" + d.getId()).equals(n.getDedupeKey())) return n;
+            }
+        } catch (RuntimeException e) {
+            log.warn("channel decision {}: lifecycle notices unreadable ({})", reference, e.getMessage());
+        }
+        return null;
+    }
+
+    // ================================================================ bank reads
+
+    /** The internal readiness: each item quotes its owner's read; an unreadable item is NOT_STATED (and not met). */
+    public Map<String, Object> readinessView(String reference, String actor) {
+        requireBankPerson(actor);
+        Subject s = subjectForBank(reference);
+        Readiness r = readiness(s);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("applicationRef", reference);
+        out.put("channel", s.channel());
+        out.put("externalRef", s.externalRef());
+        out.put("instantDecision", s.policy().instantDecision());
+        out.put("decisionLatencyBudgetMs", s.policy().decisionLatencyBudgetMs());
+        out.put("met", r.met());
+        out.put("missing", r.missing());
+        out.put("items", r.items());
+        out.put("basis", "Every item must be MET; an item that cannot be read is NOT_STATED and readiness is then not met."
+                + " PRICING_ACCEPTED and RM_OF_RECORD are this lane's own preconditions (the person's route is not"
+                + " gated on them).");
+        return out;
+    }
+
+    /** The bank's record: every request with its internal outcome and exactly what the channel was shown. */
+    public Map<String, Object> recordView(String reference, String actor) {
+        requireBankPerson(actor);
+        Subject s = subjectForBank(reference);
+        List<ChannelDecision> list = tx.execute(st -> rows.findByApplicationReferenceOrderByIdAsc(reference));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (ChannelDecision r : list == null ? List.<ChannelDecision>of() : list) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.getId());
+            m.put("requestId", r.getRequestId());
+            m.put("principal", r.getPrincipal());
+            m.put("internalOutcome", r.getInternalOutcome());
+            m.put("replayed", r.isReplayed());
+            m.put("decisionId", r.getDecisionId());
+            m.put("autoDecisionId", r.getAutoDecisionId());
+            m.put("missingItems", r.getMissingItems());
+            m.put("referReasons", r.getReferReasons());
+            m.put("refusal", r.getRefusal());
+            m.put("channelStatus", r.getChannelStatus());
+            m.put("channelView", r.getChannelView());
+            m.put("latencyMs", r.getLatencyMs());
+            m.put("budgetMs", r.getBudgetMs());
+            m.put("withinBudget", r.isWithinBudget());
+            m.put("receivedAt", r.getReceivedAt() == null ? null : r.getReceivedAt().toString());
+            m.put("answeredAt", r.getAnsweredAt() == null ? null : r.getAnsweredAt().toString());
+            out.add(m);
+        }
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("applicationRef", reference);
+        res.put("channel", s.channel());
+        res.put("externalRef", s.externalRef());
+        res.put("instantDecision", s.policy().instantDecision());
+        res.put("decisionLatencyBudgetMs", s.policy().decisionLatencyBudgetMs());
+        res.put("requests", out);
+        return res;
+    }
+
+    // ================================================================ readiness
+
+    record Readiness(boolean met, List<String> missing, List<Map<String, Object>> items) {
+    }
+
+    Readiness readiness(Subject s) {
+        String ref = s.reference();
+        List<Map<String, Object>> items = new ArrayList<>();
+        // Counterparty: approved obligor, and an RM of record.
+        CounterpartyDto cp = null;
+        String cpFailure = null;
+        try {
+            cp = s.counterpartyRef() == null ? null : upstream.counterpartyByReference(s.counterpartyRef());
+            if (cp == null) cpFailure = "the application names no counterparty";
+        } catch (RuntimeException e) {
+            cpFailure = e.getMessage();
+        }
+        String cpPath = "counterparty GET /api/counterparties/by-reference/" + s.counterpartyRef();
+        if (cp == null) {
+            items.add(notStated("COUNTERPARTY_APPROVED", cpPath, cpFailure));
+            items.add(notStated("RM_OF_RECORD", cpPath, cpFailure));
+        } else {
+            boolean approved = "OBLIGOR".equals(cp.recordType()) && "ACTIVE".equals(cp.lifecycleStatus());
+            items.add(item("COUNTERPARTY_APPROVED", approved, cpPath, "recordType " + cp.recordType()
+                    + ", lifecycleStatus " + cp.lifecycleStatus()));
+            boolean rm = cp.rmId() != null && !cp.rmId().isBlank();
+            items.add(item("RM_OF_RECORD", rm, cpPath, rm ? "RM of record " + cp.rmId()
+                    : "no RM of record (a CLAIM or REASSIGN must be accepted first)"));
+        }
+        // Documents: origination's own verdict.
+        String vPath = "origination GET /api/applications/" + ref + "/intake";
+        try {
+            Map<String, Object> v = verdict(ref);
+            boolean complete = Boolean.TRUE.equals(v.get("complete"));
+            items.add(item("DOCUMENTS_COMPLETE", complete, vPath, complete ? "every required document is held"
+                    : "still required: " + String.join(", ", strings(v.get("missing")))));
+        } catch (RuntimeException e) {
+            items.add(notStated("DOCUMENTS_COMPLETE", vPath, e.getMessage()));
+        }
+        // Spread.
+        String ciPath = "origination GET /api/applications/" + ref + "/credit-inputs";
+        try {
+            CreditInputsDto ci = upstream.creditInputs(ref);
+            boolean conf = ci != null && Boolean.TRUE.equals(ci.spreadConfirmed());
+            items.add(item("SPREAD_CONFIRMED", conf, ciPath, conf ? "the spread is confirmed"
+                    : "the spread is not confirmed"));
+        } catch (RuntimeException e) {
+            items.add(notStated("SPREAD_CONFIRMED", ciPath, e.getMessage()));
+        }
+        // Rating and pricing: risk's summary.
+        String rPath = "risk GET /api/risk/" + ref;
+        RiskSummaryDto risk = null;
+        String riskFailure = null;
+        boolean noRating = false;
+        try {
+            risk = upstream.riskSummary(ref);
+        } catch (ApiException e) {
+            if (e.getStatus().value() == 404) noRating = true;
+            else riskFailure = e.getMessage();
+        } catch (RuntimeException e) {
+            riskFailure = e.getMessage();
+        }
+        if (riskFailure != null) {
+            items.add(notStated("RATING_PRESENT", rPath, riskFailure));
+            items.add(notStated("RATING_CONFIRMED", rPath, riskFailure));
+            items.add(notStated("PRICING_ACCEPTED", rPath, riskFailure));
+        } else {
+            boolean present = !noRating && risk != null && risk.rating() != null;
+            items.add(item("RATING_PRESENT", present, rPath, present ? "grade " + risk.rating().finalGrade()
+                    : "no rating"));
+            boolean confirmed = present && risk.rating().confirmed();
+            items.add(item("RATING_CONFIRMED", confirmed, rPath, confirmed ? "the rating is confirmed"
+                    : "the rating is not confirmed"));
+            boolean accepted = risk != null && risk.pricing() != null && risk.pricing().acceptedBy() != null
+                    && !risk.pricing().acceptedBy().isBlank();
+            items.add(item("PRICING_ACCEPTED", accepted, rPath, accepted ? "price of record accepted by "
+                    + risk.pricing().acceptedBy() : "no accepted price of record"));
+        }
+        // Decision of record (local) and withdrawal (origination's status of record, read with the subject).
+        CreditDecision d = latestDecision(ref);
+        items.add(item("NO_DECISION_OF_RECORD", d == null, "decision credit_decisions",
+                d == null ? "no credit decision is recorded" : "decision #" + d.getId() + " is " + d.getStatus()));
+        items.add(item("NOT_WITHDRAWN", !WITHDRAWN.equals(s.applicationStatus()),
+                "origination GET /api/applications/" + ref, "application status " + s.applicationStatus()));
+        List<String> missing = new ArrayList<>();
+        for (Map<String, Object> i : items) if (!"MET".equals(i.get("state"))) missing.add(String.valueOf(i.get("item")));
+        return new Readiness(missing.isEmpty(), missing, items);
+    }
+
+    private static Map<String, Object> item(String code, boolean met, String path, String detail) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("item", code);
+        m.put("state", met ? "MET" : "NOT_MET");
+        m.put("detail", detail);
+        m.put("source", path);
+        return m;
+    }
+
+    private static Map<String, Object> notStated(String code, String path, String why) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("item", code);
+        m.put("state", "NOT_STATED");
+        m.put("detail", why == null ? "could not be read" : why);
+        m.put("source", path);
+        return m;
+    }
+
+    // ================================================================ subject + callers
+
+    /** The application as the channel's decision sees it. */
+    record Subject(String reference, String channel, String externalRef, String counterpartyRef,
+                   String applicationStatus, ChannelIntakePolicy policy) {
+    }
+
+    /** For a channel caller: anything but its own channel's intake application is the SAME 404. */
+    private Subject subject(String reference, String principal) {
+        Map<String, Object> app = applicationOrNull(reference);
+        if (app == null) throw ApiException.notFound(NOT_FOUND);
+        String channel = text(app.get("sourceChannel"));
+        String ext = text(app.get("sourceExternalRef"));
+        if (channel == null || ext == null) throw ApiException.notFound(NOT_FOUND);
+        ChannelIntakePolicy policy = policyOrNull(channel, true);
+        if (policy == null || !policy.admits(principal)) throw ApiException.notFound(NOT_FOUND);
+        return new Subject(reference, channel, ext, text(app.get("counterpartyRef")), text(app.get("status")), policy);
+    }
+
+    /** For a bank person: 404 naming why when the application did not come through a channel's intake. */
+    private Subject subjectForBank(String reference) {
+        Map<String, Object> app = applicationOrNull(reference);
+        if (app == null) throw ApiException.notFound("No application: " + reference);
+        String channel = text(app.get("sourceChannel"));
+        String ext = text(app.get("sourceExternalRef"));
+        if (channel == null || ext == null) {
+            throw ApiException.notFound("Application " + reference + " did not come through a channel's intake");
+        }
+        ChannelIntakePolicy policy = policyOrNull(channel, false);
+        if (policy == null) {
+            throw ApiException.conflict("CHANNEL_INTAKE_NOT_CONFIGURED: no channel intake policy is held for channel '"
+                    + channel + "'");
+        }
+        return new Subject(reference, channel, ext, text(app.get("counterpartyRef")), text(app.get("status")), policy);
+    }
+
+    /** The policy, read strictly (502) and validated again; null when absent. A channel caller gets neutral text. */
+    private ChannelIntakePolicy policyOrNull(String channel, boolean forChannel) {
+        List<MasterRecordDto> recs;
+        try {
+            recs = upstream.mastersStrict(ChannelIntakePolicy.TYPE);
+        } catch (ApiException e) {
+            if (forChannel) throw new ApiException(HttpStatus.BAD_GATEWAY, NEUTRAL_502);
+            throw e;
+        }
+        for (MasterRecordDto r : recs) {
+            if (r.recordKey() == null || !r.recordKey().equals(channel)) continue;
+            if (r.jurisdiction() != null && !r.jurisdiction().isBlank()) continue;
+            List<String> problems = ChannelIntakePolicy.problems(r.recordKey(), r.payload());
+            if (!problems.isEmpty()) {
+                if (forChannel) throw new ApiException(HttpStatus.BAD_GATEWAY, NEUTRAL_502);
+                throw ApiException.conflict("CHANNEL_INTAKE_POLICY_INVALID: the " + channel + " channel's policy does"
+                        + " not pass its schema (" + String.join("; ", problems) + ")");
+            }
+            return ChannelIntakePolicy.of(r.recordKey(), r.payload());
+        }
+        return null;
+    }
+
+    /** A channel acts only as a SERVICE principal: a person or an AI agent is 403. */
+    private String requireChannelCaller(String actor) {
+        if (ActorIdentity.isAbsent(actor)) throw ApiException.badRequest("X-Actor is required");
+        String principal = actor.strip();
+        PrincipalKind kind = roles.principalKind(principal);
+        if (kind != PrincipalKind.SERVICE) {
+            throw ApiException.forbiddenAutonomy("'" + principal + "' is " + (kind == null
+                    ? "a principal whose kind cannot be read" : "a " + kind + " principal")
+                    + ": an instant decision is requested only by a channel's API client; a person routes the deal");
+        }
+        return principal;
+    }
+
+    /** A bank person holding channel-intake-review (a SERVICE or AI principal is 403 before the gate). */
+    private void requireBankPerson(String actor) {
+        if (ActorIdentity.isAbsent(actor)) throw ApiException.badRequest("X-Actor is required");
+        String a = actor.strip();
+        PrincipalKind kind = roles.principalKind(a);
+        if (kind != PrincipalKind.HUMAN) {
+            throw ApiException.forbiddenAutonomy("'" + a + "' is " + (kind == null ? "a principal whose kind cannot be"
+                    + " read" : "a " + kind + " principal") + ": a channel decision's internal reads are a bank person's");
+        }
+        roles.requireRecognised(a, ProtectedAction.CHANNEL_INTAKE_REVIEW);
+    }
+
+    // ================================================================ reads
+
+    private CreditDecision latestDecision(String reference) {
+        return tx.execute(st -> decisionRows.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null));
+    }
+
+    private AutoDecision latestAuto(String reference) {
+        AutoDecisionService a = autoDecision.getIfAvailable();
+        if (a == null) return null;
+        List<AutoDecision> h = a.history(reference);
+        return h == null || h.isEmpty() ? null : h.get(0);
+    }
+
+    private Long latestAutoId(String reference) {
+        AutoDecision a = latestAuto(reference);
+        return a == null ? null : a.getId();
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> applicationOrNull(String reference) {
+        try {
+            return origination.get().uri("/api/applications/{r}", reference)
+                    .header("X-Actor", "system.decision-service").retrieve().body(Map.class);
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() == 404) return null;
+            throw new ApiException(HttpStatus.BAD_GATEWAY, NEUTRAL_502);
+        } catch (RuntimeException e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, NEUTRAL_502);
+        }
+    }
+
+    /** origination's documents verdict; throws (with the upstream's reason) when it cannot be read. */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> verdict(String reference) {
+        try {
+            Map<String, Object> v = origination.get().uri("/api/applications/{r}/intake", reference)
+                    .header("X-Actor", "system.decision-service").retrieve().body(Map.class);
+            if (v == null) throw new IllegalStateException("origination-service answered no documents verdict");
+            return v;
+        } catch (RestClientResponseException e) {
+            throw new IllegalStateException(UpstreamErrors.reason("origination-service", e));
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(UpstreamErrors.reason("origination-service", e));
+        }
+    }
+
+    private Map<String, Object> verdictOrNull(String reference) {
+        try {
+            return verdict(reference);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static List<String> strings(Object o) {
+        List<String> out = new ArrayList<>();
+        if (o instanceof List<?> l) for (Object x : l) if (x != null) out.add(String.valueOf(x));
+        return out;
+    }
+
+    private static String text(Object o) {
+        return o == null || String.valueOf(o).isBlank() ? null : String.valueOf(o).strip();
+    }
+}

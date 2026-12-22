@@ -49,6 +49,25 @@ public class DocumentStoreService {
     @Transactional
     public StoredDocument store(String subjectType, String subjectRef, String filename, String contentType,
                                 byte[] content, String actor) {
+        return store(subjectType, subjectRef, filename, contentType, content, actor, false);
+    }
+
+    /**
+     * Theme I: {@link #store} for a document a SERVICE principal delivers (a channel's application intake, acting as the
+     * registered API client {@code principal}). Byte-identical storage, scan and checks; the only difference is the trail:
+     * {@code DOCUMENT_STORED} is stamped SYSTEM under the principal's name, never HUMAN — no person in the bank uploaded it.
+     */
+    @Transactional
+    public StoredDocument storeAsService(String subjectType, String subjectRef, String filename, String contentType,
+                                         byte[] content, String principal) {
+        if (principal == null || principal.isBlank()) {
+            throw ApiException.badRequest("the delivering service principal is required");
+        }
+        return store(subjectType, subjectRef, filename, contentType, content, principal.strip(), true);
+    }
+
+    private StoredDocument store(String subjectType, String subjectRef, String filename, String contentType,
+                                 byte[] content, String actor, boolean asService) {
         if (content == null || content.length == 0) {
             throw ApiException.badRequest("Document content is empty");
         }
@@ -75,13 +94,18 @@ public class DocumentStoreService {
         doc.setUploadedBy(actor);
         StoredDocument saved = repo.save(doc);
 
-        audit.human(actor == null ? "system" : actor, "DOCUMENT_STORED", "StoredDocument",
-                String.valueOf(saved.getId()),
-                "Stored '%s' (%d bytes) for %s via %s".formatted(filename, content.length,
-                        subjectRef == null ? "(unlinked)" : subjectRef, store.backend()),
-                Map.of("filename", filename, "contentType", ct, "sizeBytes", content.length,
-                        "sha256", sha, "backend", store.backend(),
-                        "subjectType", String.valueOf(subjectType), "subjectRef", String.valueOf(subjectRef)));
+        String storedSummary = "Stored '%s' (%d bytes) for %s via %s".formatted(filename, content.length,
+                subjectRef == null ? "(unlinked)" : subjectRef, store.backend());
+        Map<String, Object> storedDetail = Map.of("filename", filename, "contentType", ct, "sizeBytes", content.length,
+                "sha256", sha, "backend", store.backend(),
+                "subjectType", String.valueOf(subjectType), "subjectRef", String.valueOf(subjectRef));
+        if (asService) {
+            audit.system(actor, "DOCUMENT_STORED", "StoredDocument", String.valueOf(saved.getId()), storedSummary,
+                    storedDetail);
+        } else {
+            audit.human(actor == null ? "system" : actor, "DOCUMENT_STORED", "StoredDocument",
+                    String.valueOf(saved.getId()), storedSummary, storedDetail);
+        }
 
         // E1: every stored document is scanned and checked in the same transaction (advisory findings; a matched
         // malware signature — or an unscanned file under the fail-closed setting — quarantines it). The stored
