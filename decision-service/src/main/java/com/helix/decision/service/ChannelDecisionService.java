@@ -506,7 +506,9 @@ public class ChannelDecisionService {
      * notice of it. On this branch lane b's {@link AutomatedDeclineNoticeGate} holds an automated approval's applicant
      * leg too, and its release path ({@code …/auto/release-notice}) accepts an approval, so this projection DEFERS to
      * that gate rather than keeping a rule of its own: the approval is held exactly while the gate holds the applicant
-     * notice, so the channel reads APPROVED exactly when that notice would be (or was) sent.
+     * notice, so the channel reads APPROVED exactly when that notice would be (or was) sent — except that a decided
+     * notice row that does not state the automated decision is held on the channel's side until a person's release,
+     * although the gate would send it (fail closed, review fix a-r4-2; the shipped notice writer always states it).
      * <ul>
      *   <li>Under review (superseded, or an override / appeal OPEN or ROUTED): held, whatever else is recorded.</li>
      *   <li>The decided notice states this automated decision (its event is one the gate holds, its variables say
@@ -549,8 +551,9 @@ public class ChannelDecisionService {
      * The projection: a status, the application's refs, and facts from APPLICANT_VARS only. An AUTOMATED outcome is
      * shown only when lane b's applicant-notice gate would not hold it: the gate's verdict on the decision's own decided
      * notice when that row states the decision ({@link #statesDecision}); the gate's decision-row verdict
-     * ({@link AutomatedDeclineNoticeGate#applicantHoldReason}) when there is no such row or the row does not state it,
-     * and always for an approval ({@link #automatedApprovalHold}); IN_REVIEW while the decision is under review, or when
+     * ({@link AutomatedDeclineNoticeGate#applicantHoldReason}) when there is no such row or the row does not state it;
+     * for an approval {@link #automatedApprovalHold} re-checks it (under review first, then the stating notice's verdict
+     * or the decision-row verdict); IN_REVIEW while the decision is under review, or when
      * the notice store or the gate cannot be read. A shown decline also needs its DECLINE_REASON customer text.
      */
     Map<String, Object> projection(Subject s, CreditDecision d, boolean askingNow) {

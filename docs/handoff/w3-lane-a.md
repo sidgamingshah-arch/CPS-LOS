@@ -52,7 +52,8 @@ base `5d5377f`. Delta for the integrator: **+1 screen (`channelintake`), +1 work
 - **The channel's projection:** statuses only. An automated outcome is shown only when lane b's
   `AutomatedDeclineNoticeGate` would not hold the applicant's notice of it: the gate's verdict on the decision's own
   decided notice (`holdReason`); the gate's decision-row verdict (`applicantHoldReason`) when no notice row states the
-  decision, and for an approval always (`automatedApprovalHold`); IN_REVIEW while the decision is under review
+  decision; for an approval, `automatedApprovalHold` re-checks it (under review first, then the stating notice's
+  verdict or the decision-row verdict); IN_REVIEW while the decision is under review
   (superseded, or an override / appeal OPEN or ROUTED), or when the notice store or the gate cannot be read. A shown
   decline also needs its DECLINE_REASON customer text. Facts are `APPLICANT_VARS` only.
 - **The record:** every answer states latency against the policy's budget. Every request, OFF included, is a
@@ -215,7 +216,9 @@ an "unused" origination pack read; a role comment.
     the time of the new delivery; a drop's free-text reason is not parsed.
 16. **An automated approval is held from the channel like a decline.** `ChannelDecisionService.automatedApprovalHold`
     DEFERS to lane b's `AutomatedDeclineNoticeGate`, so the channel shows APPROVED exactly when the applicant notice
-    would be (or was) sent: IN_REVIEW while the decision is superseded or a reversal is OPEN / ROUTED (`underReview`);
+    would be (or was) sent — except that a decided-notice row that does not state the automated decision is held on
+    the channel's side until a person's release, although the gate would send it (fail closed, round 4, a-r4-2; it
+    cannot occur on the shipped notice writer, which always states decisionMode and the decision id): IN_REVIEW while the decision is superseded or a reversal is OPEN / ROUTED (`underReview`);
     otherwise the gate's own verdict on the decided notice (`holdReason`, which honours the jurisdiction's
     `holdApplicantWhenAutomated` route flag and a recorded release); with no decided-notice row for the decision, or
     a row that does not state it — an automated decline as well as an approval (round 3, a-r3-1; round 4, a-r4-2) —
@@ -320,8 +323,9 @@ Questions 1, 3, 5, 6 and 7 of the first draft were answered by the owner on 2026
     calls `DecisionService.routeAutomatedOnly`, which never routes to people: a REFER leaves routing to the RM
     byte-identical.
   - **Showing an automated outcome.** It is shown only when `AutomatedDeclineNoticeGate` would send (or sent) the
-    applicant notice, for a decline and an approval alike; otherwise the channel sees IN_REVIEW. Facts are
-    `APPLICANT_VARS` only.
+    applicant notice, for a decline and an approval alike: the gate's verdict on the decided notice, its decision-row
+    verdict when no notice row states the decision (fail closed); otherwise, under review or when either cannot be
+    read, the channel sees IN_REVIEW. Facts are `APPLICANT_VARS` only.
   - **The record.** Every request is a `channel_decisions` row with latency against the policy's budget; over budget
     changes no outcome.
   - **Never add** a decide or route door for a channel principal.
@@ -581,3 +585,15 @@ everything the channel sees is byte-identical.
   auto_decision_monitoring, individuals_ui, stackfree_individuals, stackfree_islamic_finance) found no other
   case-sensitive match of mixed-case text against CSS-uppercased header, eyebrow or badge text read through innerText
   (the rest read textContent, KeyValue keys, cells, notices or text already upper-case in the source).
+
+## 15. Round 4 follow-ups (integrator)
+
+- **The register counts live** (verifier's low item after round 4). `GET /origination/api/intake` now returns each
+  document's `liveVerdict` / `liveRefusal` beside the intake-time `verdict`, through the same `refusalOf` read the
+  documents verdict counts (`liveRefusals`), and the Channel Intake register's Documents column counts on the live
+  state, naming the count when received if a person's disposition has moved it since. The channel's own reads are
+  unchanged. `e2e_channel_intake_safeguards` §3b asserts the register after the rejection.
+- **Wording.** §1, §6 item 16, §9 and the `ChannelDecisionService` Javadoc now say that for an approval
+  `automatedApprovalHold` re-checks (under review, then the stating notice's verdict or the decision-row verdict), and
+  that a decided-notice row that does not state the automated decision is held on the channel's side until a release
+  (fail closed, a-r4-2) although lane b's gate would send it.

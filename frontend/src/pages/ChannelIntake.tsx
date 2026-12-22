@@ -131,9 +131,14 @@ export default function ChannelIntake() {
                   value: (r: any) => warningsOf(r).map(warningCode).join(", ") },
                 { key: "documents", header: "Documents",
                   render: (r: any) => {
+                    // Counted on each document's live integrity state; what the channel was told at intake is
+                    // named beside it when a person's disposition has moved it since.
                     const d = (r.documents ?? []) as any[];
-                    const ok = d.filter((x) => x.verdict === "RECEIVED").length;
-                    return d.length === 0 ? <span className="muted">None</span> : `${ok} of ${d.length} accepted`;
+                    if (d.length === 0) return <span className="muted">None</span>;
+                    const ok = d.filter((x) => x.liveVerdict === "RECEIVED").length;
+                    const told = d.filter((x) => x.verdict === "RECEIVED").length;
+                    return ok === told ? `${ok} of ${d.length} accepted`
+                      : `${ok} of ${d.length} accepted now (${told} when received)`;
                   },
                   value: (r: any) => ((r.documents ?? []) as any[]).length },
                 { key: "adoptionState", header: "Adoption",

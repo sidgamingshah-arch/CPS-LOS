@@ -503,10 +503,12 @@ public class ChannelIntakeService {
             m.put("matchKind", r.getMatchKind());
             m.put("possibleDuplicates", r.getPossibleDuplicates());
             m.put("negativeCheckHit", r.isNegativeCheckHit());
-            m.put("documents", r.getDocuments());
             m.put("warnings", r.getWarnings());
             m.put("receivedAt", r.getReceivedAt() == null ? null : r.getReceivedAt().toString());
             LoanApplication app = tx.execute(s -> applications.findByReference(r.getApplicationRef()).orElse(null));
+            // Each document's intake-time verdict (what the channel was told) beside its live state, from the same
+            // integrity read the documents verdict counts, so the register, the card and the verdict agree.
+            m.put("documents", withLiveVerdict(r.getDocuments(), app == null ? Map.of() : liveRefusals(app)));
             m.put("applicationStatus", app == null ? null : app.getStatus());
             Map<String, Object> cp;
             String cpReadFailure = null;
@@ -644,6 +646,18 @@ public class ChannelIntakeService {
                 + " record (as classified on receipt, or as a bank person corrected it) that the integrity gate does not"
                 + " refuse. complete: no required type is missing. needsReview is shown to the bank and never blocks");
         return out;
+    }
+
+    /**
+     * What the integrity gate answers NOW for each document the application holds (document id → its refusal, null
+     * when it is served): the loop {@link #documentsVerdict(LoanApplication, ChannelIntakePolicy, Map)} counts, for a
+     * read that needs only the live state (the internal register).
+     */
+    private Map<Long, String> liveRefusals(LoanApplication app) {
+        List<Document> held = tx.execute(s -> documents.findByApplicationId(app.getId()));
+        Map<Long, String> refusals = new LinkedHashMap<>();
+        for (Document d : held == null ? List.<Document>of() : held) refusals.put(d.getId(), refusalOf(d.getStoredDocId()));
+        return refusals;
     }
 
     /**

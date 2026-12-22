@@ -286,6 +286,13 @@ def run(tok):
               and d1.get("liveVerdict") == "NOT_ACCEPTED" and "DOCUMENT_REJECTED" in str(d1.get("liveRefusal")), d1)
         check("…and the live state agrees with the documents verdict it sits in (FINANCIAL_STATEMENT missing again)",
               v1.get("complete") is False and v1.get("missing") == ["FINANCIAL_STATEMENT"], v1)
+        st, reg = call("GET", "/origination/api/intake", actor=REVIEWER)
+        rrow = next((x for x in (reg or []) if isinstance(reg, list) and x.get("applicationRef") == lapp), None)
+        rdocs = (rrow or {}).get("documents") or []
+        check("…and the internal register states the same live NOT_ACCEPTED beside the RECEIVED the channel was told",
+              st == 200 and len(rdocs) == 1 and rdocs[0].get("verdict") == "RECEIVED"
+              and rdocs[0].get("liveVerdict") == "NOT_ACCEPTED" and "DOCUMENT_REJECTED" in str(rdocs[0].get("liveRefusal")),
+              f"{st} {rrow}")
         st, rc = call("GET", f"/origination/api/intake/ONLINE/{q(live_ext)}", token=tok)
         check("…while the channel's receipt still lists its documents exactly as it was told (no live field, no reason)",
               st == 200 and rc.get("documents") == told
