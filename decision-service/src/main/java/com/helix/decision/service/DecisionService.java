@@ -187,11 +187,19 @@ public class DecisionService {
             throw ApiException.conflict("ROUTING_BUSY: another credit-decision route has been in progress for over "
                     + ROUTE_LOCK_WAIT_SECONDS + "s; " + reference + " was not routed — route again");
         }
+        CreditDecision routed;
         try {
-            return routeUnlocked(reference, actor);
+            routed = routeUnlocked(reference, actor);
         } finally {
             held.close();
         }
+        // BDB H.5: an automated decision is considered for QA sampling AFTER the credit-route lock is released (its
+        // config / workflow calls must not hold up other routes or the kill switch). Deterministic; a failure is
+        // deferred to the QA sweep and never touches the decision.
+        if (autoDecisionQa != null && routed != null && "AUTOMATED".equals(String.valueOf(routed.getDecisionMode()))) {
+            autoDecisionQa.consider(routed);
+        }
+        return routed;
     }
 
     /** What a route read before its write: the deal's latest decision, as {@link #initiate} re-checks it. */
@@ -268,12 +276,7 @@ public class DecisionService {
                 : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
                         exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations, normsSection,
                         eligibility, exposure.basis(), spreadVersions), actor);
-        if (auto.decided() != null) {
-            // BDB H.5: the committed automated decision is considered for QA sampling at once (deterministic; a failure
-            // is deferred to the QA sweep and never touches the decision).
-            if (autoDecisionQa != null) autoDecisionQa.consider(auto.decided());
-            return auto.decided();
-        }
+        if (auto.decided() != null) return auto.decided();
         if (Boolean.TRUE.equals(eligibility.get("blocking"))) {
             throw ApiException.conflict("ELIGIBILITY_NOT_MET: cannot route " + reference + " — eligibility policy "
                     + eligibility.get("policyKey") + " v" + eligibility.get("policyVersion") + " says "

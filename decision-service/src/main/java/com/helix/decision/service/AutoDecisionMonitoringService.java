@@ -394,11 +394,14 @@ public class AutoDecisionMonitoringService {
         row.put("windowStart", windowStart.toString());
         row.put("windowEnd", asOf.toString());
         row.put("windowDays", windowDays);
-        int minVolume = th.get("minVolume") instanceof Number mv ? mv.intValue() : 1;
-        int minQa = th.get("minQaReviews") instanceof Number mq ? mq.intValue() : 1;
+        // No minimum in code: a ceiling whose pack states no minimum is NOT_ASSESSED (one deal never raises an alert).
+        Integer minVolume = th.get("minVolume") instanceof Number mv ? mv.intValue() : null;
+        Integer minQa = th.get("minQaReviews") instanceof Number mq ? mq.intValue() : null;
         List<AutoDecision> win = new ArrayList<>();
         for (AutoDecision a : evals) {
-            if (!packCode.equals(a.getPackCode()) || !scheme.equals(a.getSchemeCode())) continue;
+            // Only the evaluations of THIS pack version are judged against its thresholds (a new version starts afresh).
+            if (!packCode.equals(a.getPackCode()) || !scheme.equals(a.getSchemeCode())
+                    || a.getPackVersion() == null || a.getPackVersion() != version) continue;
             if (a.getCreatedAt() == null || a.getCreatedAt().isBefore(windowStart) || a.getCreatedAt().isAfter(asOf)) continue;
             win.add(a);
         }
@@ -427,7 +430,8 @@ public class AutoDecisionMonitoringService {
         if (th.get("maxQaFlagRate") instanceof Number max) {
             int flagged = 0, done = 0;
             for (AutoDecisionQaReview r : qa) {
-                if (!packCode.equals(r.getPackCode()) || !scheme.equals(r.getSchemeCode())) continue;
+                if (!packCode.equals(r.getPackCode()) || !scheme.equals(r.getSchemeCode())
+                        || r.getPackVersion() == null || r.getPackVersion() != version) continue;
                 if (r.getDecidedAt() == null || r.getDecidedAt().isBefore(windowStart) || r.getDecidedAt().isAfter(asOf)) continue;
                 if ("FLAGGED".equals(r.getStatus())) { flagged++; done++; }
                 else if ("CONFIRMED".equals(r.getStatus())) done++;
@@ -444,13 +448,18 @@ public class AutoDecisionMonitoringService {
         return row;
     }
 
-    private static Map<String, Object> metric(String name, int num, int den, int min, String unit) {
+    private static Map<String, Object> metric(String name, int num, int den, Integer min, String unit) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("metric", name);
         m.put("numerator", num);
         m.put("denominator", den);
         m.put("minimum", min);
-        if (den == 0 || den < min) {
+        if (min == null) {
+            m.put("status", "NOT_ASSESSED");
+            m.put("reason", "the pack states no minimum (" + ("completed QA reviews".equals(unit) ? "minQaReviews" : "minVolume")
+                    + ") for this metric, so it is not assessed");
+            m.put("value", den == 0 ? null : (double) num / den);
+        } else if (den == 0 || den < min) {
             m.put("status", "INSUFFICIENT_VOLUME");
             m.put("reason", den + " " + unit + " in the window, below the pack's minimum of " + min);
             m.put("value", null);
@@ -479,7 +488,7 @@ public class AutoDecisionMonitoringService {
             if (!(row.get("metrics") instanceof List<?> metrics)) continue;
             for (Object o : metrics) {
                 if (!(o instanceof Map<?, ?> m) || !"BREACHED".equals(m.get("status"))) continue;
-                String key = "drift:" + row.get("packCode") + ":" + row.get("scheme") + ":" + m.get("metric") + ":" + windowEndDay;
+                String key = "drift:" + row.get("packCode") + "@" + row.get("packVersion") + ":" + row.get("scheme") + ":" + m.get("metric") + ":" + windowEndDay;
                 Boolean created = tx.execute(s -> {
                     if (keyedLock != null) keyedLock.lock("auto-decision-drift", key);
                     if (alerts.findByDedupeKey(key).isPresent()) return false;

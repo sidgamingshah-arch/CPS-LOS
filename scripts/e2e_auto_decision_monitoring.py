@@ -326,6 +326,8 @@ def body(original, pulled):
     st, b = call("POST", f"{CTRL}/resume-requests", {"recordKey": sw["recordKey"], "reason": "H.5 e2e: a second request"},
                  actor="credit.head")
     check("a second pending resumption is 409", st == 409 and "PENDING" in msg(b), (st, msg(b)[:200]))
+    st, b = call("POST", f"/config/api/masters/records/{rq['id']}/reject?comment=generic", actor="config.checker")
+    check("the generic master reject cannot decide a resumption (400)", st == 400 and "decision-service" in msg(b), (st, msg(b)[:200]))
     st, b = call("POST", f"{CTRL}/resume-requests/{rq['id']}/approve", {"comment": "approving my own"}, actor="cro")
     check("the requester cannot approve their own resumption (403)", st == 403, (st, msg(b)[:200]))
     st, b = call("POST", f"{CTRL}/resume-requests/{rq['id']}/approve", {"comment": "not my role"}, actor="credit.officer")
@@ -426,9 +428,11 @@ def body(original, pulled):
           H.figures_of_record(ref_a) == figures_a)
 
     print("== 10a. sampling at rate 0.5 is the hash, deterministically ==")
-    activate(policy(rate=0.5), "rate 0.5")
+    pack_b = activate(policy(rate=0.5), "rate 0.5")
     sampled_refs, seen = [], []
-    for i in range(4):
+    for i in range(8):                      # at least four, and on until one is sampled (the hash decides which)
+        if i >= 4 and sampled_refs:
+            break
         ref = deal(f"H5Sample{i}")
         d = route(ref, f"sample {i}")
         is_auto_decline(f"sample {i}", d)
@@ -445,6 +449,12 @@ def body(original, pulled):
                          {"reason": "H.5 e2e: not sampled"}, actor="credit.officer")
             check(f"sample {i}: a NOT_SAMPLED row cannot be reviewed (409)", st == 409, (st, msg(b)[:200]))
             check(f"sample {i}: no review WorkItem for an unsampled decision", qa_tasks(ref) == [], qa_tasks(ref))
+    check("at least one decision at rate 0.5 was sampled", bool(sampled_refs), seen)
+    if sampled_refs:
+        # Drift judges each pack VERSION on its own reviews: flag one sample of this version.
+        r_v = qa_rows(sampled_refs[0])[0]
+        must(*call("POST", f"/decision/api/auto-decision/qa/{r_v['id']}/flag",
+                   {"reason": "H.5 e2e: flagged under the 0.5 version"}, actor="credit.officer"), "flag a 0.5 sample")
     sw2 = must(*call("POST", "/decision/api/sweeps/auto-decision-qa/run-now", actor="credit.head"), "QA catch-up sweep")
     check("the QA catch-up sweep runs and changes nothing already considered", sw2.get("outcome") == "RAN", sw2)
     for ref, did, want in seen:
@@ -468,11 +478,11 @@ def body(original, pulled):
     qa = s.get("qa") or {}
     reviews = [x for r in refs for x in qa_rows(r)]
     n_s = sum(1 for x in reviews if x["sampled"])
-    check(f"QA considered {len(reviews)}, sampled {n_s}, confirmed 1, flagged 1",
+    check(f"QA considered {len(reviews)}, sampled {n_s}, confirmed 1, flagged 2",
           qa.get("considered") == len(reviews) and qa.get("sampled") == n_s and qa.get("confirmed") == 1
-          and qa.get("flagged") == 1, qa)
+          and qa.get("flagged") == 2, qa)
     fr = qa.get("flagRate") or {}
-    check("the QA flag rate is 1 of 2 completed reviews", fr.get("numerator") == 1 and fr.get("denominator") == 2
+    check("the QA flag rate is 2 of 3 completed reviews", fr.get("numerator") == 2 and fr.get("denominator") == 3
           and fr.get("status") == "STATED", fr)
     for k in ("overrides", "appeals"):
         check(f"{k} rate is NOT_STATED with a reason (H.4 is another lane)",
@@ -500,12 +510,13 @@ def body(original, pulled):
     st, b = call("POST", "/decision/api/sweeps/auto-decision-drift/run-now", actor="system.auto-decision")
     check("a service principal cannot run the drift sweep now (403)", st == 403, (st, msg(b)[:200]))
     r1 = must(*call("POST", "/decision/api/sweeps/auto-decision-drift/run-now", actor="credit.head"), "drift sweep")
-    keys1 = [k for k in ((r1.get("result") or {}).get("alertKeys") or []) if f":{CODE}:{SCHEME}:" in f":{k}"]
+    keys1 = [k for k in ((r1.get("result") or {}).get("alertKeys") or []) if k.startswith(f"drift:{CODE}@") and f":{SCHEME}:" in k]
+    check("the alert keys carry the pack version", all(k.startswith(f"drift:{CODE}@{pack_b['version']}:") for k in keys1), keys1)
     check("the sweep raised the scheme's declineRate and qaFlagRate alerts",
           r1.get("outcome") == "RAN" and any(":declineRate:" in k for k in keys1) and any(":qaFlagRate:" in k for k in keys1),
           r1)
     r2 = must(*call("POST", "/decision/api/sweeps/auto-decision-drift/run-now", actor="credit.head"), "drift sweep again")
-    keys2 = [k for k in ((r2.get("result") or {}).get("alertKeys") or []) if f":{CODE}:{SCHEME}:" in f":{k}"]
+    keys2 = [k for k in ((r2.get("result") or {}).get("alertKeys") or []) if k.startswith(f"drift:{CODE}@") and f":{SCHEME}:" in k]
     check("a second run raises nothing new for the scheme (idempotent)", r2.get("outcome") == "RAN" and keys2 == [], r2)
     mon2 = must(*call("GET", f"/decision/api/auto-decision/monitoring?scheme={SCHEME}"), "monitoring after sweep")
     al = [a for a in mon2.get("alerts") or [] if a.get("packCode") == CODE]

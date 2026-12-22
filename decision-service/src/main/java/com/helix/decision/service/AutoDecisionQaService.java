@@ -189,7 +189,10 @@ public class AutoDecisionQaService {
         return out;
     }
 
-    private boolean openTask(AutoDecisionQaReview r) {
+    private boolean openTask(AutoDecisionQaReview snapshot) {
+        // Re-read: a review may have completed since the caller's snapshot; a reviewed sample gets no new task.
+        AutoDecisionQaReview r = tx.execute(s -> reviews.findById(snapshot.getId()).orElse(null));
+        if (r == null || !"OPEN".equals(r.getStatus())) return false;
         TaskClient client = tasks.getIfAvailable();
         String err;
         if (client == null) {
@@ -212,6 +215,13 @@ public class AutoDecisionQaService {
             row.setTaskOpened(error == null);
             row.setTaskError(error == null ? null : clip(error, 1000));
             reviews.save(row);
+            if (error == null && !"OPEN".equals(row.getStatus()) && client != null) {
+                // The review landed while the task was being created (its own close found no task): close it now, in
+                // the reviewer's name, so no orphan stays in the QA pool.
+                client.closeMirrorAfterCommit(TaskClient.MirrorClose.of(SUBJECT_TYPE, row.getApplicationReference(),
+                        TASK_TYPE, row.getTaskDedupeKey(), row.getReviewedBy(), "FLAGGED".equals(row.getStatus())
+                                ? "AUTO_DECISION_QA_FLAGGED" : "AUTO_DECISION_QA_CONFIRMED", row.getReviewReason()));
+            }
             if (error != null) {
                 audit.engine("AUTO_DECISION_QA_TASK_FAILED", SUBJECT_TYPE, row.getApplicationReference(),
                         "The QA review work item for automated decision #" + row.getDecisionId()

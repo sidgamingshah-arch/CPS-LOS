@@ -55,6 +55,8 @@ export default function AutoDecisionMonitoring() {
   const [scheme, setScheme] = useState("");
   const mon = useAsync(() => autoDecisionMonitor.monitoring(from || undefined, to || undefined, scheme || undefined),
     [from, to, scheme]);
+  // The suspend dialog's and the filter's options come from the UNFILTERED read (a filter must not narrow its own list).
+  const all = useAsync(() => autoDecisionMonitor.monitoring(), []);
   const control = useAsync(() => autoDecisionMonitor.control(), []);
   const queue = useAsync(() => autoDecisionMonitor.qa("OPEN"), []);
 
@@ -62,21 +64,26 @@ export default function AutoDecisionMonitoring() {
   const holdsSwitch = roles.some((r) => switchRoles.includes(r));
   const holdsQa = roles.some((r) => r === "CREDIT_OFFICER" || r === "CREDIT_HEAD");
   const switchReason = holdsSwitch ? null : `Only a person holding ${switchRoles.join(" or ")} may do this`;
-  const reloadControl = () => { control.reload(); mon.reload(); };
+  const reloadControl = () => { control.reload(); mon.reload(); all.reload(); };
 
   const schemes: any[] = mon.data?.schemes ?? [];
-  const schemeOptions = useMemo(() => schemes.filter((s) => s.scheme && s.scheme !== "(out of scope)")
-    .map((s) => ({ code: String(s.scheme), label: String(s.scheme) })), [schemes]);
+  const allSchemes: any[] = all.data?.schemes ?? [];
+  const schemeOptions = useMemo(() => allSchemes.filter((s) => s.scheme && s.scheme !== "(out of scope)")
+    .map((s) => ({ code: String(s.scheme), label: String(s.scheme) })), [allSchemes]);
   const packOptions = useMemo(() => {
     const set = new Set<string>();
-    schemes.forEach((s) => (s.packCodes ?? []).forEach((p: string) => set.add(p)));
-    (mon.data?.drift ?? []).forEach((d: any) => d.packCode && set.add(String(d.packCode)));
+    allSchemes.forEach((s) => (s.packCodes ?? []).forEach((p: string) => set.add(p)));
+    (all.data?.drift ?? []).forEach((d: any) => d.packCode && set.add(String(d.packCode)));
     return [...set].sort().map((p) => ({ code: p, label: p }));
-  }, [schemes, mon.data]);
+  }, [allSchemes, all.data]);
 
   function suspend(scope: "ALL" | "PACK" | "SCHEME") {
     const fields: any[] = [];
-    if (scope !== "ALL") fields.push({ name: "packCode", label: "Policy (pack code)", kind: "select", required: true, options: packOptions });
+    if (scope === "PACK") fields.push({ name: "packCode", label: "Policy (pack code)", kind: "select", required: true, options: packOptions });
+    if (scope === "SCHEME") {
+      fields.push({ name: "packCode", label: "Policy (pack code)", kind: "select", required: false, options: packOptions,
+        hint: "Leave empty to suspend the scheme under every policy" });
+    }
     if (scope === "SCHEME") fields.push({ name: "schemeCode", label: "Scheme", kind: "select", required: true, options: schemeOptions });
     fields.push({ name: "reason", label: "Reason", kind: "textarea", required: true, validate: reasonCheck });
     return run((input) => autoDecisionMonitor.suspend({
@@ -257,6 +264,11 @@ export default function AutoDecisionMonitoring() {
   const totals = mon.data?.totals;
   const qa = mon.data?.qa;
   const ed = mon.data?.earlyDelinquency;
+  /** An early-delinquency cohort: the server's NOT_STATED block, or its rate with what was observed. */
+  const delinquency = (b: any) => (b?.status === "NOT_STATED" || !b?.rate
+    ? <span className="muted">Not stated — {b?.reason ?? "not reported"}</span>
+    : <span><RateText r={b.rate} /> <span className="muted">· {b.observed} observed of {b.approvals} approvals
+        {b.notBooked ? `, ${b.notBooked} not booked` : ""}{b.readingAfterWindow ? `, ${b.readingAfterWindow} read after the window` : ""}</span></span>);
   const notStated = (x: any) => (x?.status === "NOT_STATED" ? <span className="muted">Not stated — {x.reason}</span> : <RateText r={x} />);
 
   return (
@@ -324,8 +336,8 @@ export default function AutoDecisionMonitoring() {
                 ["QA flag rate", <RateText r={qa?.flagRate} />],
                 ["Override rate", notStated(mon.data?.overrides)],
                 ["Appeal rate", notStated(mon.data?.appeals)],
-                [`Early delinquency, automated (${ed?.definition ?? ""})`, notStated(ed?.automated)],
-                ["Early delinquency, decided by people", notStated(ed?.human)],
+                [`Early delinquency, automated (${ed?.definition ?? ""})`, delinquency(ed?.automated)],
+                ["Early delinquency, decided by people", delinquency(ed?.human)],
               ]} />
               <DataTable id="auto-decision-outcomes" columns={shown(outcomeCols)} rows={outcomeRows} rowKey={(r) => r.key} initialPageSize={25} />
             </div>
