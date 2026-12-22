@@ -2223,9 +2223,10 @@ public class DecisionService {
      * takes it. Every refusal of the route's reads applies unchanged and the automated lane runs unchanged; a REFER
      * returns null and routes nothing (the RM of record routes the deal as a person: the router of record is the SoD
      * exclusion, so a channel never routes). SHADOW records no shadow row here (it is recorded on the person's route).
-     * An AUTOMATED result is considered for QA after the lock is released, as {@link #initiate} does.
+     * An AUTOMATED result is considered for QA after the lock is released, as {@link #initiate} does — unless the lane
+     * handed back a decision that was already of record ({@link AutomatedOnly#existing}), which was considered when made.
      */
-    public CreditDecision routeAutomatedOnly(String reference, String principal) {
+    public AutomatedOnly routeAutomatedOnly(String reference, String principal) {
         com.helix.common.db.ClusterLock.Held held;
         try {
             held = clusterLock.acquire(routeLock, java.time.Duration.ofSeconds(ROUTE_LOCK_WAIT_SECONDS));
@@ -2239,16 +2240,33 @@ public class DecisionService {
                     + ROUTE_LOCK_WAIT_SECONDS + "s; " + reference + " was not routed");
         }
         CreditDecision routed;
+        boolean existing;
         try {
+            // Read under the lock: every write of a credit decision (a route, the automated lane) holds it, so a
+            // decision the lane hands back is a NEW one exactly when it is not among these.
+            java.util.Set<Long> before = new java.util.HashSet<>();
+            for (CreditDecision d : decisions.findByApplicationReferenceOrderByCreatedAtDesc(reference)) {
+                before.add(d.getId());
+            }
             AUTOMATED_ONLY.set(principal == null ? "" : principal);
             routed = routeUnlocked(reference, principal, null);
+            existing = routed != null && before.contains(routed.getId());
         } finally {
             AUTOMATED_ONLY.remove();
             held.close();
         }
-        if (autoDecisionQa != null && routed != null && "AUTOMATED".equals(String.valueOf(routed.getDecisionMode()))) {
+        if (autoDecisionQa != null && routed != null && !existing
+                && "AUTOMATED".equals(String.valueOf(routed.getDecisionMode()))) {
             autoDecisionQa.consider(routed);
         }
-        return routed;
+        return new AutomatedOnly(routed, existing);
+    }
+
+    /**
+     * BDB H.7: what {@link #routeAutomatedOnly} answers — the automated decision (null on REFER: nothing was routed), and
+     * whether that decision was already of record before the call (the lane handed back an existing one, e.g. the same
+     * facts under the same pack: a repeat, never a new decision).
+     */
+    public record AutomatedOnly(CreditDecision decision, boolean existing) {
     }
 }

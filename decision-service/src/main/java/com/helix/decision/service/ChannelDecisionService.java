@@ -43,6 +43,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * BDB H.7: a channel's instant decision ({@code POST /api/channel-decisions/{ref}}) and its reads.
@@ -67,6 +70,14 @@ import java.util.UUID;
  * <p><b>Latency.</b> Measured server side from receipt to answer and stated on every answer against the policy's
  * {@code decisionLatencyBudgetMs}; over budget the answer is unchanged and {@code CHANNEL_DECISION_OVER_BUDGET} goes on
  * the trail. A route is never interrupted to meet the budget.</p>
+ *
+ * <p><b>The bank-wide route lock.</b> An outside client's requests never queue on it more than once per application
+ * at a time, and a repeat that would change nothing never takes it. A ready request first passes this application's
+ * own gate (one request at a time per reference, in this instance; a request still waiting after the policy's
+ * latency budget is answered IN_REVIEW, recorded {@code BUSY}, routing nothing). Through the gate, a decision of record
+ * is replayed; a REFER on the same facts (readiness, credit inputs, risk's summary and the in-force automated policy)
+ * within {@code helix.decision.channel.repeat-window-seconds} is answered from that evaluation, the lane not run again.
+ * Neither touches a person's route: the gate is the channel path's alone and the repeat writes only its own row.</p>
  */
 @Service
 public class ChannelDecisionService {
@@ -90,6 +101,10 @@ public class ChannelDecisionService {
     static final Set<String> STEERING = Set.of("outcome", "status", "decision");
     static final Set<String> BODY_KEYS = Set.of("requestRef");
 
+    /** The internal outcome of a ready request that could not pass its application's gate within the budget. */
+    static final String BUSY = "BUSY";
+    static final String REPEAT_OF = "REPEAT_OF_REQUEST:";
+
     /** The same words for another channel's application, a non-intake one and an unknown reference. */
     static final String NOT_FOUND = "No application with that reference is held for this channel";
     static final String NEUTRAL_502 = "The decision could not be requested just now; nothing was decided — ask again later";
@@ -109,6 +124,20 @@ public class ChannelDecisionService {
     private final TransactionTemplate tx;
     private final RestClient origination;
     private final boolean testBudgetOverride;
+    private final long repeatWindowSeconds;
+
+    /**
+     * One gate per application reference, in this JVM, held only while a channel request is in the ready path. Not a
+     * {@code ClusterLock}: on PostgreSQL every holder would keep a pooled connection while it waits for the route lock,
+     * so a burst over many references could drain the pool the route itself needs. It sheds load only; one decision
+     * per deal stays the route lock's and the re-reads' (cluster-wide). An entry lives while a request uses it.
+     */
+    private final Map<String, Gate> gates = new ConcurrentHashMap<>();
+
+    private static final class Gate {
+        final ReentrantLock lock = new ReentrantLock(true);
+        int users;   // changed only inside ConcurrentHashMap.compute for this key
+    }
 
     public ChannelDecisionService(DecisionService decisions, CreditDecisionRepository decisionRows,
                                   ChannelDecisionRepository rows, ObjectProvider<AutoDecisionService> autoDecision,
@@ -119,7 +148,8 @@ public class ChannelDecisionService {
                                   PlatformTransactionManager txm,
                                   @Value("${helix.origination-service.base-url:http://localhost:8083}") String originationUrl,
                                   @Value("${helix.decision.channel.test-budget-override-enabled:false}")
-                                  boolean testBudgetOverride) {
+                                  boolean testBudgetOverride,
+                                  @Value("${helix.decision.channel.repeat-window-seconds:60}") long repeatWindowSeconds) {
         this.decisions = decisions;
         this.decisionRows = decisionRows;
         this.rows = rows;
@@ -135,6 +165,7 @@ public class ChannelDecisionService {
         this.tx = new TransactionTemplate(txm);
         this.origination = HelixRestClients.build("decision.channel-decision-origination", originationUrl);
         this.testBudgetOverride = testBudgetOverride;
+        this.repeatWindowSeconds = Math.max(0, repeatWindowSeconds);
     }
 
     /** The answer: what the channel is shown, and the HTTP status. */
@@ -170,7 +201,7 @@ public class ChannelDecisionService {
 
         if (!s.policy().instantDecision()) {
             record(s, requestId, principal, "OFF", false, null, null, List.of(), List.of(),
-                    "CHANNEL_INSTANT_DECISION_OFF", IN_REVIEW, Map.of(), t0, budget, receivedAt);
+                    "CHANNEL_INSTANT_DECISION_OFF", IN_REVIEW, Map.of(), t0, budget, receivedAt, null);
             throw ApiException.conflict("CHANNEL_INSTANT_DECISION_OFF: instant decisions are not offered on this"
                     + " channel; nothing was decided");
         }
@@ -179,39 +210,107 @@ public class ChannelDecisionService {
         CreditDecision ofRecord = latestDecision(reference);
         if (ofRecord != null) {
             return answer(s, requestId, principal, "REPLAYED", true, ofRecord, null, List.of(), List.of(), null, t0,
-                    budget, receivedAt);
+                    budget, receivedAt, null);
         }
 
         Readiness ready = readiness(s);
         if (!ready.met()) {
+            // A request on the same deal may have decided it while this one read readiness (NO_DECISION_OF_RECORD is
+            // then NOT_MET): the decision of record is the answer, exactly as above.
+            CreditDecision now = latestDecision(reference);
+            if (now != null) {
+                return answer(s, requestId, principal, "REPLAYED", true, now, null, List.of(), List.of(), null, t0,
+                        budget, receivedAt, null);
+            }
             List<String> missing = ready.missing();
             return answer(s, requestId, principal, "REFER", false, null, null, missing,
-                    List.of("NOT_READY: " + String.join(", ", missing)), null, t0, budget, receivedAt);
+                    List.of("NOT_READY: " + String.join(", ", missing)), null, t0, budget, receivedAt, null);
+        }
+
+        // One request per application at a time goes further (see the class note); the facts are fixed before it waits.
+        Map<String, Object> pack = inForcePack(ready.jurisdiction());
+        String factsKey = factsKey(ready, pack);
+        Gate gate = gates.compute(reference, (k, g) -> {
+            Gate x = g == null ? new Gate() : g;
+            x.users++;
+            return x;
+        });
+        boolean held = false;
+        try {
+            try {
+                held = gate.lock.tryLock(budget, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (!held) {
+                return answer(s, requestId, principal, BUSY, false, null, null, List.of(),
+                        List.of("CHANNEL_DECISION_BUSY: another instant-decision request on this application was still"
+                                + " being answered after " + budget + " ms; this one routed nothing and did not wait"
+                                + " for the credit-route lock"), null, t0, budget, receivedAt, null);
+            }
+            return readyRequest(s, requestId, principal, pack, factsKey, t0, budget, receivedAt);
+        } finally {
+            if (held) gate.lock.unlock();
+            gates.compute(reference, (k, g) -> g == null || --g.users <= 0 ? null : g);
+        }
+    }
+
+    /** A ready request through its application's gate: replay, a repeat on the same facts, or the automated lane. */
+    private Answer readyRequest(Subject s, String requestId, String principal, Map<String, Object> pack,
+                                String factsKey, long t0, long budget, Instant receivedAt) {
+        String reference = s.reference();
+        // The request ahead of this one at the gate may have decided the deal.
+        CreditDecision ofRecord = latestDecision(reference);
+        if (ofRecord != null) {
+            return answer(s, requestId, principal, "REPLAYED", true, ofRecord, null, List.of(), List.of(), null, t0,
+                    budget, receivedAt, null);
+        }
+        // A repeat that would change nothing: the same facts as the last evaluated REFER, within the window. Its
+        // reasons are that evaluation's; this row names it and carries no facts key (so the window never extends).
+        ChannelDecision evaluated = tx.execute(st ->
+                rows.findFirstByApplicationReferenceAndFactsKeyIsNotNullOrderByIdDesc(reference).orElse(null));
+        if (evaluated != null && factsKey.equals(evaluated.getFactsKey()) && evaluated.getAnsweredAt() != null
+                && !evaluated.getAnsweredAt().isBefore(Instant.now().minusSeconds(repeatWindowSeconds))) {
+            List<String> reasons = new ArrayList<>(evaluated.getReferReasons() == null ? List.of()
+                    : evaluated.getReferReasons());
+            reasons.add(REPEAT_OF + " " + evaluated.getRequestId() + " was answered on the same facts at "
+                    + evaluated.getAnsweredAt() + " (window " + repeatWindowSeconds + " s): the automated lane was not"
+                    + " run again and the credit-route lock was not taken");
+            return answer(s, requestId, principal, "REFER", false, null, null, List.of(), reasons, null, t0, budget,
+                    receivedAt, null);
         }
 
         Long autoBefore = latestAutoId(reference);
-        CreditDecision routed;
+        DecisionService.AutomatedOnly result;
         try {
-            routed = decisions.routeAutomatedOnly(reference, principal);
+            result = decisions.routeAutomatedOnly(reference, principal);
         } catch (ApiException e) {
             int st = e.getStatus().value();
             if (st >= 400 && st < 500) {
                 CreditDecision now = latestDecision(reference);
                 if (now != null) {
                     return answer(s, requestId, principal, "REPLAYED", true, now, null, List.of(), List.of(),
-                            "ROUTE_REFUSED: " + e.getMessage(), t0, budget, receivedAt);
+                            "ROUTE_REFUSED: " + e.getMessage(), t0, budget, receivedAt, null);
                 }
                 return answer(s, requestId, principal, "REFER", false, null, null, List.of(),
                         List.of("ROUTE_REFUSED"), "ROUTE_REFUSED (" + st + "): " + e.getMessage(), t0, budget,
-                        receivedAt);
+                        receivedAt, factsKey);
             }
             record(s, requestId, principal, "ERROR", false, null, null, List.of(), List.of(),
-                    "ROUTE_UNAVAILABLE (" + st + "): " + e.getMessage(), IN_REVIEW, Map.of(), t0, budget, receivedAt);
+                    "ROUTE_UNAVAILABLE (" + st + "): " + e.getMessage(), IN_REVIEW, Map.of(), t0, budget, receivedAt,
+                    null);
             throw new ApiException(HttpStatus.BAD_GATEWAY, NEUTRAL_502);
         } catch (RuntimeException e) {
             record(s, requestId, principal, "ERROR", false, null, null, List.of(), List.of(),
-                    "ROUTE_FAILED: " + UpstreamErrors.reason(e), IN_REVIEW, Map.of(), t0, budget, receivedAt);
+                    "ROUTE_FAILED: " + UpstreamErrors.reason(e), IN_REVIEW, Map.of(), t0, budget, receivedAt, null);
             throw new ApiException(HttpStatus.BAD_GATEWAY, NEUTRAL_502);
+        }
+        CreditDecision routed = result.decision();
+        if (routed != null && result.existing()) {
+            // The lane handed back a decision that was already of record (the same facts under the same pack): a
+            // replay, delivered and recorded when it was made — never a second automated outcome.
+            return answer(s, requestId, principal, "REPLAYED", true, routed, null, List.of(), List.of(), null, t0,
+                    budget, receivedAt, null);
         }
         if (routed != null && "DECIDED".equals(routed.getStatus())
                 && AutoDecisionService.MODE_AUTOMATED.equals(routed.getDecisionMode())) {
@@ -226,36 +325,44 @@ public class ChannelDecisionService {
                     ? "AUTO_DECLINE" : "AUTO_APPROVE";
             AutoDecision a = latestAuto(reference);
             return answer(s, requestId, principal, outcome, false, routed, a == null ? null : a.getId(), List.of(),
-                    List.of(), null, t0, budget, receivedAt);
+                    List.of(), null, t0, budget, receivedAt, null);
         }
         if (routed != null) {
             // Not expected (the hook returns before anything is routed): answer whatever is of record now.
             return answer(s, requestId, principal, "REPLAYED", true, routed, null, List.of(), List.of(),
-                    "UNEXPECTED_ROUTE_RESULT: " + routed.getStatus(), t0, budget, receivedAt);
+                    "UNEXPECTED_ROUTE_RESULT: " + routed.getStatus(), t0, budget, receivedAt, null);
         }
+        // REFER. An evaluation row is cited only when THIS request made it (fresh), or when the lane, deciding under
+        // the very pack and mode the row was recorded under, found the same evaluation already recorded. Otherwise the
+        // lane evaluated nothing here (OFF, SHADOW, none in force or unreadable), and that is what is stated.
         AutoDecision a = latestAuto(reference);
-        List<String> reasons = new ArrayList<>();
         boolean fresh = a != null && (autoBefore == null || a.getId() > autoBefore);
-        if (a != null && "REFER".equals(a.getOutcome())) {
+        String notDeciding = notDeciding(pack);
+        boolean same = !fresh && a != null && notDeciding == null && sameEvaluationPack(a, pack);
+        List<String> reasons = new ArrayList<>();
+        Long cited = null;
+        if (a != null && "REFER".equals(a.getOutcome()) && (fresh || same)) {
             if (a.getReferReasons() != null) reasons.addAll(a.getReferReasons());
             if (!fresh) reasons.add("SAME_EVALUATION_AS_RECORDED: automated evaluation #" + a.getId());
+            cited = a.getId();
         }
         if (reasons.isEmpty()) {
-            reasons.add("AUTOMATED_LANE_NOT_DECIDING: no automated evaluation was recorded for this request (the"
-                    + " jurisdiction's AUTO_DECISION_POLICY is OFF or SHADOW, or none is in force)");
+            reasons.add("AUTOMATED_LANE_NOT_DECIDING: no automated evaluation was recorded for this request ("
+                    + (notDeciding != null ? notDeciding : "the in-force AUTO_DECISION_POLICY " + pack.get("code")
+                    + " v" + pack.get("version") + " recorded no evaluation this request can be matched to") + ")");
         }
-        return answer(s, requestId, principal, "REFER", false, null, a == null ? null : a.getId(), List.of(), reasons,
-                null, t0, budget, receivedAt);
+        return answer(s, requestId, principal, "REFER", false, null, cited, List.of(), reasons, null, t0, budget,
+                receivedAt, factsKey);
     }
 
     private Answer answer(Subject s, String requestId, String principal, String outcome, boolean replayed,
                           CreditDecision d, Long autoId, List<String> missing, List<String> reasons, String refusal,
-                          long t0, long budget, Instant receivedAt) {
+                          long t0, long budget, Instant receivedAt, String factsKey) {
         Map<String, Object> view = projection(s, d, true);
         view.put("requestId", requestId);
         view.put("replayed", replayed);
         ChannelDecision row = record(s, requestId, principal, outcome, replayed, d == null ? null : d.getId(), autoId,
-                missing, reasons, refusal, String.valueOf(view.get("status")), view, t0, budget, receivedAt);
+                missing, reasons, refusal, String.valueOf(view.get("status")), view, t0, budget, receivedAt, factsKey);
         view.put("latencyMs", row.getLatencyMs());
         view.put("budgetMs", row.getBudgetMs());
         view.put("withinBudget", row.isWithinBudget());
@@ -265,7 +372,7 @@ public class ChannelDecisionService {
     private ChannelDecision record(Subject s, String requestId, String principal, String outcome, boolean replayed,
                                    Long decisionId, Long autoId, List<String> missing, List<String> reasons,
                                    String refusal, String channelStatus, Map<String, Object> view, long t0, long budget,
-                                   Instant receivedAt) {
+                                   Instant receivedAt, String factsKey) {
         long latency = Math.max(0, (System.nanoTime() - t0) / 1_000_000L);
         boolean within = latency <= budget;
         Map<String, Object> shown = new LinkedHashMap<>(view);
@@ -294,6 +401,7 @@ public class ChannelDecisionService {
             r.setWithinBudget(within);
             r.setReceivedAt(receivedAt);
             r.setAnsweredAt(Instant.now());
+            r.setFactsKey(factsKey);
             ChannelDecision saved = rows.save(r);
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("channelDecisionId", saved.getId());
@@ -488,6 +596,7 @@ public class ChannelDecisionService {
             m.put("withinBudget", r.isWithinBudget());
             m.put("receivedAt", r.getReceivedAt() == null ? null : r.getReceivedAt().toString());
             m.put("answeredAt", r.getAnsweredAt() == null ? null : r.getAnsweredAt().toString());
+            m.put("factsKey", r.getFactsKey());
             out.add(m);
         }
         Map<String, Object> res = new LinkedHashMap<>();
@@ -502,7 +611,12 @@ public class ChannelDecisionService {
 
     // ================================================================ readiness
 
-    record Readiness(boolean met, List<String> missing, List<Map<String, Object>> items) {
+    /**
+     * {@code jurisdiction} is the credit inputs' (the lane's own read); {@code facts} the credit inputs and risk's
+     * summary as read, which with the items make a ready request's facts key.
+     */
+    record Readiness(boolean met, List<String> missing, List<Map<String, Object>> items, String jurisdiction,
+                     List<String> facts) {
     }
 
     Readiness readiness(Subject s) {
@@ -541,8 +655,16 @@ public class ChannelDecisionService {
         }
         // Spread.
         String ciPath = "origination GET /api/applications/" + ref + "/credit-inputs";
+        List<String> facts = new ArrayList<>();
+        String jurisdiction = null;
         try {
             CreditInputsDto ci = upstream.creditInputs(ref);
+            // The counterparty's name is left out: it does not drive the lane, and the key stays free of personal data.
+            facts.add(ci == null ? "null" : String.valueOf(new CreditInputsDto(ci.applicationReference(), null,
+                    ci.jurisdiction(), ci.segment(), ci.facilityType(), ci.requestedAmount(), ci.currency(),
+                    ci.tenorMonths(), ci.ratios(), ci.spreadConfirmed(), ci.counterpartyRef(), ci.sector(),
+                    ci.scheme())));
+            jurisdiction = ci == null ? null : ci.jurisdiction();
             boolean conf = ci != null && Boolean.TRUE.equals(ci.spreadConfirmed());
             items.add(item("SPREAD_CONFIRMED", conf, ciPath, conf ? "the spread is confirmed"
                     : "the spread is not confirmed"));
@@ -556,6 +678,7 @@ public class ChannelDecisionService {
         boolean noRating = false;
         try {
             risk = upstream.riskSummary(ref);
+            facts.add(String.valueOf(risk));
         } catch (ApiException e) {
             if (e.getStatus().value() == 404) noRating = true;
             else riskFailure = e.getMessage();
@@ -586,7 +709,7 @@ public class ChannelDecisionService {
                 "origination GET /api/applications/" + ref, "application status " + s.applicationStatus()));
         List<String> missing = new ArrayList<>();
         for (Map<String, Object> i : items) if (!"MET".equals(i.get("state"))) missing.add(String.valueOf(i.get("item")));
-        return new Readiness(missing.isEmpty(), missing, items);
+        return new Readiness(missing.isEmpty(), missing, items, jurisdiction, facts);
     }
 
     private static Map<String, Object> item(String code, boolean met, String path, String detail) {
@@ -605,6 +728,59 @@ public class ChannelDecisionService {
         m.put("detail", why == null ? "could not be read" : why);
         m.put("source", path);
         return m;
+    }
+
+    // ================================================================ the facts key and the in-force pack
+
+    /**
+     * SHA-256 (hex) over what a ready request was formed on: every readiness item with its state and detail, the credit
+     * inputs and risk's summary as read, and the in-force automated policy (code, version, mode). A fact it does not
+     * cover can move only within the repeat window, and a repeat is only ever a REFER (nothing decided).
+     */
+    static String factsKey(Readiness r, Map<String, Object> pack) {
+        StringBuilder b = new StringBuilder();
+        for (Map<String, Object> i : r.items()) {
+            b.append(i.get("item")).append('=').append(i.get("state")).append(':').append(i.get("detail")).append('\n');
+        }
+        for (String f : r.facts()) b.append(f).append('\n');
+        b.append("pack=").append(pack == null ? "none" : pack.get("code") + "@" + pack.get("version") + "/" + modeOf(pack));
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(b.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(h);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The jurisdiction's in-force AUTO_DECISION_POLICY as the lane reads it (signed, readable), else null. */
+    private Map<String, Object> inForcePack(String jurisdiction) {
+        AutoDecisionService a = autoDecision.getIfAvailable();
+        return a == null || jurisdiction == null ? null : a.activePack(jurisdiction);
+    }
+
+    static String modeOf(Map<String, Object> pack) {
+        Object mode = pack != null && pack.get("payload") instanceof Map<?, ?> p ? p.get("mode") : null;
+        return mode == null ? "OFF" : String.valueOf(mode).trim().toUpperCase(Locale.ROOT);
+    }
+
+    /** Why the in-force pack decides nothing on the channel's path, or null when it is in a deciding mode. */
+    static String notDeciding(Map<String, Object> pack) {
+        if (pack == null) return "no signed AUTO_DECISION_POLICY is in force for the jurisdiction, or it could not be read";
+        String id = "the in-force AUTO_DECISION_POLICY " + pack.get("code") + " v" + pack.get("version");
+        return switch (modeOf(pack)) {
+            case "OFF" -> id + " is OFF";
+            case "SHADOW" -> id + " is SHADOW: it decides nothing here and is recorded against the person's route";
+            default -> null;
+        };
+    }
+
+    /** True when the evaluation row was recorded under this very pack code, version and mode. */
+    static boolean sameEvaluationPack(AutoDecision a, Map<String, Object> pack) {
+        return pack != null && String.valueOf(pack.get("code")).equals(a.getPackCode())
+                && pack.get("version") instanceof Number v && a.getPackVersion() != null
+                && v.intValue() == a.getPackVersion() && a.getMode() != null
+                && modeOf(pack).equals(a.getMode().trim().toUpperCase(Locale.ROOT));
     }
 
     // ================================================================ subject + callers
