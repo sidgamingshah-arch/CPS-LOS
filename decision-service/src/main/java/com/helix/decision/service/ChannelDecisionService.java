@@ -502,12 +502,17 @@ public class ChannelDecisionService {
      *       holds until a release row exists while the route flag {@code holdApplicantWhenAutomated} (for the notice's
      *       own jurisdiction) is absent or true; where the route says false the gate does not hold, the notice goes to
      *       the applicant on delivery, and the channel is not kept IN_REVIEW waiting for a release nothing requires.</li>
-     *   <li>Otherwise (a notice that does not state the decision): the gate's verdict read from the decision row itself
-     *       ({@link AutomatedDeclineNoticeGate#applicantHoldReason}) — the conservative reading, which holds until a
-     *       release unless the default route says false.</li>
+     *   <li>Otherwise — NO decided-notice row is recorded for the decision (the notice could not be built,
+     *       LIFECYCLE_NOTICE_NOT_BUILT, or lifecycle notices are off), or a notice that does not state the decision: the
+     *       gate's verdict read from the decision row itself ({@link AutomatedDeclineNoticeGate#applicantHoldReason}),
+     *       which holds until a release unless the route says false. A person can release with no notice row (lane b's
+     *       release records the release and answers NO_NOTICE), so a held case is never stuck; with the flag false
+     *       nothing waits for a release. This applies to an automated DECLINE with no notice row too (review fix
+     *       a-r3-1).</li>
      * </ul>
      * Read-only; it moves no decision. An unreadable route throws (fail closed: the caller reads IN_REVIEW). Null = not
-     * held. The caller has already read the notice's own verdict and found it not held.
+     * held. When a notice row exists the caller has already read its own verdict and found it not held. A notice STORE
+     * that cannot be read never reaches here: the caller holds (IN_REVIEW), the reason on the bank's log only.
      */
     String automatedApprovalHold(String reference, CreditDecision d, LifecycleNotice n) {
         String review = gate.underReview(reference, d.getId());
@@ -553,16 +558,19 @@ public class ChannelDecisionService {
             if (!approve && !decline) {
                 status = IN_REVIEW;
             } else if (AutoDecisionService.MODE_AUTOMATED.equals(d.getDecisionMode())) {
-                LifecycleNotice n = decidedNotice(s.reference(), d);
+                NoticeRead nr = decidedNotice(s.reference(), d);
+                LifecycleNotice n = nr.notice();
                 String held;
-                try {
-                    held = n == null ? "no applicant notice row is recorded" : gate.holdReason(n, n.getVars());
-                } catch (RuntimeException e) {
-                    held = "the applicant-notice gate could not be read: " + e.getMessage();
-                }
-                if (held == null && approve) {
+                if (nr.unreadable() != null) {
+                    // Review fix a-r3-1: an UNREADABLE notice store is not an absent row — fail closed (IN_REVIEW); the
+                    // reason stays on the bank's side (decidedNotice logged it), the channel is told nothing new.
+                    held = nr.unreadable();
+                } else {
                     try {
-                        held = automatedApprovalHold(s.reference(), d, n);
+                        held = n == null ? null : gate.holdReason(n, n.getVars());
+                        // No notice row (absent, not unreadable): the gate's decision-row verdict decides, approve or
+                        // decline alike (Javadoc of automatedApprovalHold; handoff §6 item 16).
+                        if (held == null && (approve || n == null)) held = automatedApprovalHold(s.reference(), d, n);
                     } catch (RuntimeException e) {
                         held = "the applicant-notice gate could not be read: " + e.getMessage();
                     }
@@ -586,7 +594,7 @@ public class ChannelDecisionService {
                 approvedFacts(facts, d);
             } else {
                 status = DECLINED;
-                String text = customerReasonText(decidedNotice(s.reference(), d), d);
+                String text = customerReasonText(decidedNotice(s.reference(), d).notice(), d);
                 if (text != null) facts.put("customerReasonText", text);
             }
         }
@@ -623,18 +631,29 @@ public class ChannelDecisionService {
         return String.join("; ", texts);
     }
 
-    private LifecycleNotice decidedNotice(String reference, CreditDecision d) {
+    /**
+     * The decided notice of a decision: {@code notice} null with {@code unreadable} null is an ABSENT row (none was
+     * recorded, or lifecycle notices are not configured); {@code unreadable} non-null means the notice store could not
+     * be read, which a caller must never read as absent (review fix a-r3-1).
+     */
+    record NoticeRead(LifecycleNotice notice, String unreadable) {
+    }
+
+    private NoticeRead decidedNotice(String reference, CreditDecision d) {
         LifecycleNoticeService ns = notices.getIfAvailable();
-        if (ns == null || d == null || d.getId() == null) return null;
+        if (ns == null || d == null || d.getId() == null) return new NoticeRead(null, null);
         String event = LifecycleNotices.decidedEvent(d.getOutcome());
         try {
             for (LifecycleNotice n : ns.forSubject(reference)) {
-                if (event.equals(n.getEventType()) && ("decision:" + d.getId()).equals(n.getDedupeKey())) return n;
+                if (event.equals(n.getEventType()) && ("decision:" + d.getId()).equals(n.getDedupeKey())) {
+                    return new NoticeRead(n, null);
+                }
             }
         } catch (RuntimeException e) {
             log.warn("channel decision {}: lifecycle notices unreadable ({})", reference, e.getMessage());
+            return new NoticeRead(null, "the lifecycle notice store could not be read: " + e.getMessage());
         }
-        return null;
+        return new NoticeRead(null, null);
     }
 
     // ================================================================ bank reads

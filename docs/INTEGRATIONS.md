@@ -489,8 +489,10 @@ decision 2026-12-22, `ChannelDecisionService.automatedApprovalHold`): IN_REVIEW 
 otherwise exactly while lane b's `AutomatedDeclineNoticeGate` holds the approval's applicant notice — until a named
 person releases it (`…/auto/release-notice`, which accepts an automated approval) where the route flag
 `holdApplicantWhenAutomated` is absent or true; where the route says false the notice is not held and the channel reads
-APPROVED once it is decided, never IN_REVIEW waiting for a release nothing requires. A decided notice that does not
-state the automated decision falls back to the gate's verdict on the decision row (held until a release). Facts are
+APPROVED once it is decided, never IN_REVIEW waiting for a release nothing requires. An automated decision (approval
+or decline) with NO decided-notice row, or with a notice that does not state it, falls back to the gate's verdict on
+the decision row (held until a release, which lane b records even with no notice row; not held where the route says
+false); a notice store that cannot be read is IN_REVIEW, the reason on the bank's log only. Facts are
 `LifecycleNoticeService.APPLICANT_VARS` only. Every answer states `latencyMs`, `budgetMs` (the policy's) and `withinBudget`; over budget is audited
 `CHANNEL_DECISION_OVER_BUDGET` and changes no outcome. Every request — OFF included — is a `channel_decisions` row
 (refs, codes and the channel's view; no personal data). Bank reads: `GET …/{ref}/readiness` (each item MET / NOT_MET /
