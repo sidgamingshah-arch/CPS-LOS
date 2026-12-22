@@ -3,20 +3,29 @@
 e2e_arabic_rtl — Theme O, Arabic and right to left (docs/ARABIC-RTL.md). Gateway-driven against the running stack.
 
   1. LANGUAGE master: the seeded en (default, ltr) / ar (rtl, ARABIC); LanguageMasterValidator refuses a bad code,
-     direction or script, a second active default, and retiring the default.
+     direction or script, a second active default, and retiring the default. Every refusal is 400 naming the record
+     (type and key); the maker approving their own record is 403 and it stays PENDING (LANGUAGE, UI_TRANSLATION, an
+     _AR template, a DECLINE_REASON with customerTexts).
   2. UI_TRANSLATION master: the four seeded ar namespaces (illustrative); refused — the default or an unknown
      language, a key that is not <language>:<namespace>, markup / a placeholder, a text not in the language's script
-     (unless it equals its key), more than 500 entries, a source text another active record already translates.
+     (unless it equals its key), more than 500 entries, a source text another active record already translates; two
+     pending records translating one text, approved at the same moment, leave ONE active (the check runs under the
+     approval's lock).
   3. Applicant wording: an *_APPLICANT_<LANG> EMAIL_TEMPLATE must be in the language's script with only the applicant
      variables; DECLINE_REASON customerTexts names an active non-default language in its script, without markup;
      APPLICANT_CHANNEL_PREFERENCE.language must be an active language.
-  4. The person's preference GET / PUT /config/api/preferences/me: X-Actor 400, a service principal 403, an inactive
-     language 400 naming the active list, USER_LANGUAGE_SET audited, concurrent PUTs leave ONE row.
-  5. Notices: a counterparty preferring ar is told APPROVED and DECLINED (with a reason code) in Arabic, through the
-     _AR template and the reason's customerTexts.ar; a DECLINE with no code falls back to the default language,
-     says so on the row and stamps LIFECYCLE_NOTICE_LANGUAGE_FALLBACK; a counterparty with no language is unchanged;
-     the internal notice stays in the default language; a re-sweep sends nothing twice.
-  6. H.4: an automated decline for an Arabic-preferring counterparty is HELD, then released in Arabic.
+  3b. A retired language (the probe zz): its UI_TRANSLATION and DECLINE_REASON can still be retired, its applicant
+     template still corrected (each text still in its script), but a new translation for it is refused.
+  4. The person's preference GET / PUT /config/api/preferences/me: X-Actor 400; a service principal by name, an
+     AI_AGENT holder and an identity declared principalKind SERVICE 403; a retired and an unknown language 400 naming
+     the active list; USER_LANGUAGE_SET audited; concurrent PUTs leave ONE row (counted in config.db, else SKIPPED).
+  5. Notices: a counterparty preferring ar is told APPROVED and DECLINED (with a reason code) in Arabic: subject and
+     body equal, byte for byte, the _AR template rendered with the reference and the reason's customerTexts.ar; a
+     DECLINE with a reason code that has NO Arabic text gets exactly one default-language notice carrying the English
+     customerText, the fallback stated on the row and one LIFECYCLE_NOTICE_LANGUAGE_FALLBACK by the engine (a DECLINE
+     with no code falls back the same way); a counterparty with no language is unchanged; the internal notice stays in
+     the default language; a re-sweep sends nothing twice.
+  6. H.4: an automated decline for an Arabic-preferring counterparty is HELD, then released in Arabic (byte for byte).
   7. Nothing here moves a figure of record, and no AI event is written.
 
 With HELIX_I18N_UI=1 it also runs the browser suite frontend/e2e/arabic_rtl_ui.mjs (needs Vite on :5173).
@@ -316,6 +325,49 @@ def wording_section():
             {"channels": ["EMAIL"], "email": "x@applicant.invalid", "language": "fr", "active": True})
 
 
+# ---------------------------------------------------------------- 3b. a retired language
+def retired_language_section():
+    print("\n== 3b. a retired language: its dependents are still retired or corrected, never newly translated ==")
+    probe = {"label": "Probe", "nativeLabel": "Probe", "direction": "ltr", "script": "LATIN", "default": False,
+             "active": True}
+    author("LANGUAGE", PROBE_LANG, probe)
+    ns = f"t{SUF}"
+    ui = {"language": PROBE_LANG, "namespace": ns, "entries": {f"Probe text {SUF}": "Texte sonde"}, "illustrative": True,
+          "active": True}
+    author("UI_TRANSLATION", f"{PROBE_LANG}:{ns}", ui)
+    code = f"DR_O_ZZ_{SUF}"
+    reason = {"label": f"Theme O retired-language probe {SUF}", "customerText": "A probe reason.",
+              "customerTexts": {PROBE_LANG: "Une raison sonde."}, "active": True}
+    author("DECLINE_REASON", code, reason)
+    author("LANGUAGE", PROBE_LANG, dict(probe, active=False))
+    check(f"a non-default language ({PROBE_LANG}) can be retired",
+          any(r["recordKey"] == PROBE_LANG and (r.get("payload") or {}).get("active") is False for r in active("LANGUAGE")))
+
+    def accepted(label, type_, key, payload):
+        st, b = submit(type_, key, payload)
+        st2, b2 = (call("POST", f"/config/api/masters/records/{b['id']}/approve", actor=CHECKER)
+                   if st == 200 and isinstance(b, dict) and b.get("id") else (None, None))
+        check(f"{type_}: {label} is accepted and approved", st == 200 and st2 == 200, (st, msg(b)[:240], st2, msg(b2)[:240]))
+
+    accepted("retiring a translation of the retired language", "UI_TRANSLATION", f"{PROBE_LANG}:{ns}", dict(ui, active=False))
+    accepted("retiring a reason code that keeps its text in the retired language", "DECLINE_REASON", code,
+             dict(reason, active=False))
+    st, b = submit("EMAIL_TEMPLATE", f"LIFECYCLE_RETURNED_APPLICANT_{PROBE_LANG.upper()}",
+                   {"subject": "Votre demande {{reference}}", "body": "Votre demande {{reference}} est retournée.",
+                    "illustrative": True})
+    check("EMAIL_TEMPLATE: the retired language's applicant wording can still be corrected (it has no retirement of its"
+          " own; it is used only while its language is active)", st == 200, (st, msg(b)[:240]))
+    if st == 200 and isinstance(b, dict) and b.get("id"):
+        call("POST", f"/config/api/masters/records/{b['id']}/reject", {"reason": "test record"}, actor=CHECKER)
+    refused("a retirement whose text is not in the retired language's script", "UI_TRANSLATION",
+            f"{PROBE_LANG}:x{SUF}", dict(ui, namespace=f"x{SUF}", entries={f"Probe text {SUF} x": "نص"}, active=False),
+            needle="script")
+    refused("a NEW translation for the retired language", "UI_TRANSLATION", f"{PROBE_LANG}:n{SUF}",
+            dict(ui, namespace=f"n{SUF}", entries={f"Probe text {SUF} n": "Texte neuf"}), needle="not an active")
+    refused("a reason code (not a retirement) with a text in the retired language", "DECLINE_REASON",
+            f"DR_O_ZZ2_{SUF}", reason, needle="not an active")
+
+
 # ---------------------------------------------------------------- 4. the person's preference
 def preference_section():
     print("\n== 4. the person's language preference ==")
@@ -326,10 +378,31 @@ def preference_section():
     st, b = call("PUT", "/config/api/preferences/me", {"language": "ar"}, actor=None)
     check("PUT with no X-Actor is 400", st == 400, (st, msg(b)[:200]))
     st, b = call("PUT", "/config/api/preferences/me", {"language": "ar"}, actor="system.decision-service")
-    check("PUT by a service principal is 403", st == 403, (st, msg(b)[:200]))
+    check("PUT by a service principal (by its name) is 403", st == 403, (st, msg(b)[:200]))
+    agent = f"o.agent.{SUF}"
+    H.seed_actor(agent, "Theme O AI agent", ["AI_AGENT"])
+    st, b = call("PUT", "/config/api/preferences/me", {"language": "ar"}, actor=agent)
+    check("PUT by an AI_AGENT holder is 403", st == 403 and "AI_AGENT" in msg(b), (st, msg(b)[:200]))
+    svc = f"o.svc.{SUF}"
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE", {"recordKey": svc, "jurisdiction": None, "payload": {
+        "displayName": "Theme O declared service", "roles": ["ANALYST"], "principalKind": "SERVICE"}}, actor="config.admin")
+    rec = must(st, rec, f"submit ACTOR_ROLE {svc}")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"), f"approve ACTOR_ROLE {svc}")
+    st, b = call("PUT", "/config/api/preferences/me", {"language": "ar"}, actor=svc)
+    check("PUT by an identity DECLARED principalKind SERVICE (an ordinary dotted name) is 403", st == 403
+          and "SERVICE" in msg(b), (st, msg(b)[:200]))
+
+    def named_active(b):
+        m = re.search(r"\(active: ([^)]*)\)", msg(b))
+        return [c.strip() for c in m.group(1).split(",")] if m else []
+
+    st, b = call("PUT", "/config/api/preferences/me", {"language": PROBE_LANG}, actor=who)
+    check(f"PUT of a retired language ({PROBE_LANG}, a LANGUAGE record with active: false) is 400 naming the active"
+          " ones, which leave it out", st == 400 and {"ar", "en"} <= set(named_active(b))
+          and PROBE_LANG not in named_active(b), (st, msg(b)[:200]))
     st, b = call("PUT", "/config/api/preferences/me", {"language": "fr"}, actor=who)
-    check("PUT of an inactive language is 400 naming the active ones", st == 400 and "ar" in msg(b) and "en" in msg(b),
-          (st, msg(b)[:200]))
+    check("PUT of an unknown language (no LANGUAGE record) is 400 naming the active ones",
+          st == 400 and {"ar", "en"} <= set(named_active(b)), (st, msg(b)[:200]))
     st, b = call("GET", "/config/api/preferences/me", actor=who)
     check("with no preference the person reads the default language", st == 200 and b.get("language") == "en"
           and b.get("direction") == "ltr", b)
@@ -363,8 +436,10 @@ def preference_section():
             conn.close()
         check("...and leave ONE preference row for the person", n == 1, n)
     else:
-        check("...and leave ONE preference row (config.db is not on this machine: read through the API)",
-              call("GET", "/config/api/preferences/me", actor=racer)[0] == 200, db)
+        # No API counts preference rows, and a GET answers one row however many exist: say so rather than pass.
+        print(f"  SKIP  ...and leave ONE preference row: {db} is not on this machine (another data dir, or the"
+              " PostgreSQL profile), so the rows cannot be counted here; uq_user_preferences_actor and"
+              " e2e_postgres_profile's schema pass hold the invariant there")
 
 
 # ---------------------------------------------------------------- 5. notices
@@ -518,6 +593,7 @@ def run(_provider):
     languages_section()
     translations_section()
     wording_section()
+    retired_language_section()
     preference_section()
     notices_section()
     automated_section()

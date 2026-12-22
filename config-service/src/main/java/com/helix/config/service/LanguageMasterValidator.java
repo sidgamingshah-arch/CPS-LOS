@@ -32,10 +32,14 @@ import java.util.regex.Pattern;
  *       its translation. The language must be an ACTIVE, non-default {@code LANGUAGE}; at most
  *       {@value #MAX_ENTRIES} entries; no key or text over {@value #MAX_TEXT} characters; no {@code <}, {@code >} or
  *       {@code {{} in a text; each text in the language's script unless it equals its key (an acronym kept as is);
- *       and one source text translated by two ACTIVE records of one language is refused (the NOMENCLATURE rule).</li>
- *   <li>an {@code EMAIL_TEMPLATE} keyed {@code <EVENT>_APPLICANT_<LANG>}: the language an ACTIVE, non-default
- *       {@code LANGUAGE}; a subject and a body; only {@code {{vars}}} a customer-facing notice carries
- *       ({@link LifecycleNoticeService#APPLICANT_VARS} plus {@code channel}); the text in the language's script.</li>
+ *       and one source text translated by two ACTIVE records of one language is refused (the NOMENCLATURE rule).
+ *       A retirement ({@code active: false}) may name a RETIRED language, so a translation never outlives its
+ *       language unremovable; its text is still checked against that language's script.</li>
+ *   <li>an {@code EMAIL_TEMPLATE} keyed {@code <EVENT>_APPLICANT_<LANG>}: the language a non-default {@code LANGUAGE},
+ *       active or retired (a template has no retirement of its own, and it is used only while its language is active,
+ *       so a retired language's wording can still be corrected); a subject and a body; only {@code {{vars}}} a
+ *       customer-facing notice carries ({@link LifecycleNoticeService#APPLICANT_VARS} plus {@code channel}); the text
+ *       in the language's script.</li>
  * </ul>
  *
  * <p>The cross-record rules (one active default; one translation per source text) are check-then-act:
@@ -77,13 +81,19 @@ public class LanguageMasterValidator {
 
     /** The ACTIVE language {@code code} (its payload), or empty when the master holds none active. */
     public Optional<Map<String, Object>> activeLanguage(String code) {
+        return languageRecord(code).filter(pl -> !Boolean.FALSE.equals(pl.get("active")));
+    }
+
+    /**
+     * The language {@code code} as the master holds it now (its payload), active or retired ({@code active: false});
+     * empty when the master holds no record for it.
+     */
+    public Optional<Map<String, Object>> languageRecord(String code) {
         if (code == null || code.isBlank()) return Optional.empty();
         String c = code.strip().toLowerCase(Locale.ROOT);
         for (MasterRecord r : masters.listActive(LANGUAGE)) {
             if (r.getRecordKey() == null || !r.getRecordKey().equalsIgnoreCase(c)) continue;
-            Map<String, Object> pl = r.getPayload() == null ? Map.of() : r.getPayload();
-            if (Boolean.FALSE.equals(pl.get("active"))) return Optional.empty();
-            return Optional.of(pl);
+            return Optional.of(r.getPayload() == null ? Map.of() : r.getPayload());
         }
         return Optional.empty();
     }
@@ -102,8 +112,21 @@ public class LanguageMasterValidator {
 
     /** 400 naming the active list unless {@code code} is an ACTIVE LANGUAGE; returns its payload. */
     public Map<String, Object> requireActive(String type, String key, String field, String code) {
-        return activeLanguage(code).orElseThrow(() -> bad(type, key, field + " '" + code + "' is not an active"
-                + " Language (active: " + String.join(", ", activeCodes()) + ")"));
+        return activeLanguage(code).orElseThrow(() -> notActive(type, key, field, code));
+    }
+
+    /**
+     * {@link #requireActive}, or — when {@code retiredAllowed} — a retired language too, whose record still states the
+     * script the dependent's text is checked against. 400 naming the active list when the master holds neither.
+     */
+    public Map<String, Object> requireGoverned(String type, String key, String field, String code, boolean retiredAllowed) {
+        if (!retiredAllowed) return requireActive(type, key, field, code);
+        return languageRecord(code).orElseThrow(() -> notActive(type, key, field, code));
+    }
+
+    private ApiException notActive(String type, String key, String field, String code) {
+        return bad(type, key, field + " '" + code + "' is not an active Language (active: "
+                + String.join(", ", activeCodes()) + ")");
     }
 
     // ------------------------------------------------------------------ LANGUAGE
@@ -165,7 +188,10 @@ public class LanguageMasterValidator {
         if (p.containsKey("active") && !(p.get("active") instanceof Boolean)) {
             throw bad(UI_TRANSLATION, key, "active must be true or false");
         }
-        Map<String, Object> langRec = requireActive(UI_TRANSLATION, key, "language", lang);
+        // A retirement may name a retired language: the frontend skips an inactive record, and the language could not
+        // otherwise be retired without leaving its translations ACTIVE and unremovable. Its text keeps its script check.
+        boolean retiring = Boolean.FALSE.equals(p.get("active"));
+        Map<String, Object> langRec = requireGoverned(UI_TRANSLATION, key, "language", lang, retiring);
         if (Boolean.TRUE.equals(langRec.get("default"))) {
             throw bad(UI_TRANSLATION, key, "'" + lang + "' is the default language: its text is the shipped text, so"
                     + " it takes no translation (rename a term through NOMENCLATURE instead)");
@@ -199,7 +225,7 @@ public class LanguageMasterValidator {
             }
             mine.put(src, t);
         }
-        if (Boolean.FALSE.equals(p.get("active"))) return;
+        if (retiring) return;
         for (MasterRecord other : masters.listActive(UI_TRANSLATION)) {
             if (other.getRecordKey() == null || other.getRecordKey().equals(key.strip())) continue;
             Map<String, Object> op = other.getPayload() == null ? Map.of() : other.getPayload();
@@ -218,7 +244,9 @@ public class LanguageMasterValidator {
     // ------------------------------------------------------------------ EMAIL_TEMPLATE <EVENT>_APPLICANT_<LANG>
 
     private void applicantTemplate(String key, String lang, Map<String, Object> p) {
-        Map<String, Object> langRec = requireActive(EMAIL_TEMPLATE, key, "the template's language", lang);
+        // Active or retired: an EMAIL_TEMPLATE has no retirement of its own and is used only while its language is
+        // active (LifecycleNoticeService reads the ACTIVE language first), so a retired language's wording stays editable.
+        Map<String, Object> langRec = requireGoverned(EMAIL_TEMPLATE, key, "the template's language", lang, true);
         if (Boolean.TRUE.equals(langRec.get("default"))) {
             throw bad(EMAIL_TEMPLATE, key, "'" + lang + "' is the default language: its customer template is the"
                     + " one keyed without a language suffix");
