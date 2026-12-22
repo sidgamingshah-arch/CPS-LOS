@@ -17,8 +17,9 @@ Asserts:
     apiclient.* X-Actor with no token refused at the gateway, BRANCH (no policy) 409, intake off 409, a jurisdiction out
     of scope 409, an unknown payload key 400, an over-long ref 400, a facilityType outside FACILITY_TYPE 400 naming it,
     FIELD_POLICY ORIGINATION_APPLICATION (the shipped collateralValue rule) 400 naming the field;
-  * the platform's internal doors (ApiClientScopes.INTERNAL_ONLY, the seven channel entries): an API_CLIENT naming any
-    of them is refused at registration (400 naming the internal pattern, nothing queued), and the channel token on the
+  * the platform's internal doors (ApiClientScopes.INTERNAL_ONLY, the seven channel entries, read from helix-auth's
+    source): an API_CLIENT naming any of them is refused at registration (400 naming the FIRST internal entry the scope
+    could reach, derived the way ApiClientScopes.internalOverlap derives it; nothing queued), and the channel token on the
     register, the documents verdict, the type correction and the adoption door is refused AT THE GATEWAY (403
     SCOPE_REFUSED naming the internal pattern), never by the service's own person-only gate alone;
   * a new customer lands as a PROSPECT, rmId null, createdBy the channel principal, PROSPECT_CREATED SYSTEM; the
@@ -59,6 +60,7 @@ import base64
 import copy
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -276,6 +278,68 @@ def internal_refused(st, b, pattern):
     m = msg(b)
     return (st == 403 and m.startswith("SCOPE_REFUSED: ") and "is internal to the platform" in m
             and f"({pattern})" in m)
+
+
+SCOPES_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir,
+                          "helix-auth", "src", "main", "java", "com", "helix", "auth", "ApiClientScopes.java")
+
+
+def internal_only_entries():
+    """helix-auth ApiClientScopes.INTERNAL_ONLY, in its order, read from the one source the server compiles (never a
+    twin list here that could drift). None when the source cannot be read."""
+    try:
+        with open(SCOPES_SRC, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        start = next(i for i, ln in enumerate(lines) if "INTERNAL_ONLY = List.of(" in ln)
+    except (OSError, StopIteration):
+        return None
+    out = []
+    for ln in lines[start + 1:]:
+        code = ln.strip()
+        if code.startswith("//"):
+            continue
+        out += re.findall(r'"([^"\\]*)"', code)
+        if code.endswith(");"):
+            return out
+    return None
+
+
+def _scope_parts(s):
+    meth, path = s.strip().split(" ")
+    return (set() if meth == "*" else set(meth.split("|"))), path[1:].split("/")
+
+
+def _allows(methods, m):
+    return not methods or m in methods or (m == "HEAD" and "GET" in methods)
+
+
+def _segments_overlap(a, i, b, j):
+    a_end, b_end = i >= len(a), j >= len(b)
+    if a_end and b_end:
+        return True
+    if not a_end and a[i] == "**":
+        return not b_end
+    if not b_end and b[j] == "**":
+        return not a_end
+    if a_end or b_end:
+        return False
+    if a[i] != "*" and b[j] != "*" and a[i] != b[j]:
+        return False
+    return _segments_overlap(a, i + 1, b, j + 1)
+
+
+def first_internal_overlap(scope, entries):
+    """The entry config's ApiClientService names when it refuses `scope`: ApiClientScopes.internalOverlap — the FIRST
+    INTERNAL_ONLY entry some concrete request matches together with the scope (methods overlap and segments overlap,
+    '*' one segment, '**' one or more). Review fix a-r3-6: a scope can overlap an EARLIER entry than its own (the
+    type door's 'applications/*/…' overlaps 'applications/lifecycle/**'), and the server names that one."""
+    sm, ss = _scope_parts(scope)
+    for e in entries or []:
+        im, iseg = _scope_parts(e)
+        methods = (not sm or not im or any(_allows(im, m) for m in sm) or any(_allows(sm, m) for m in im))
+        if methods and _segments_overlap(ss, 0, iseg, 0):
+            return e.strip()
+    return None
 
 
 def watch_entry(key, value):
@@ -664,14 +728,23 @@ def run(tok_on, tok_pa):
     st, b = call("GET", f"/origination/api/applications/{q(app_ref)}/channel-duplicates", token=tok_on)
     check("channel-duplicates is refused for the channel token at the gateway (403 SCOPE_REFUSED, internal-only)",
           internal_refused(st, b, "GET /origination/api/applications/*/channel-duplicates"), f"{st} {msg(b)}")
+    # Review fix a-r3-6: the validator names the FIRST INTERNAL_ONLY entry the scope overlaps
+    # (ApiClientScopes.internalOverlap), which for the type door is the earlier lifecycle write wildcard. The expected
+    # entry is derived from the list the server compiles, in its order; the scope's own entry must also be on it.
+    internal = internal_only_entries()
+    check("helix-auth ApiClientScopes.INTERNAL_ONLY was read from source and holds the seven channel entries",
+          internal is not None and all(s in internal for s in CHANNEL_INTERNAL),
+          SCOPES_SRC if internal is None else [s for s in CHANNEL_INTERNAL if s not in internal])
     for i, scope in enumerate(CHANNEL_INTERNAL):
         cid = f"e2e-chi-{RUN}-int{i}"
+        named = first_internal_overlap(scope, internal)
         st, b = CC.register(cid, [scope], owner=CC.OWNER, checker=None)
         st_p, pend = call("GET", "/config/api/masters/queue/pending", actor="config.checker")
         queued = [r for r in (pend if isinstance(pend, list) else []) if r.get("recordKey") == cid]
-        check(f"an API_CLIENT granted '{scope}' is refused at registration (400 naming it), nothing queued",
-              st == 400 and f"could reach '{scope}'" in msg(b) and st_p == 200 and not queued,
-              f"{st} {msg(b)} | {st_p} {queued}")
+        check(f"an API_CLIENT granted '{scope}' is refused at registration (400 naming the first internal entry it "
+              f"could reach, '{named}'), nothing queued",
+              named is not None and st == 400 and f"scope '{scope}' could reach '{named}'" in msg(b)
+              and st_p == 200 and not queued, f"{st} {msg(b)} | {st_p} {queued}")
     st, b = call("GET", "/origination/api/intake", actor="system.batch")
     check("the register is 403 for a SERVICE X-Actor", st == 403, f"{st} {msg(b)}")
     st, reg = call("GET", "/origination/api/intake", actor=REVIEWER)
