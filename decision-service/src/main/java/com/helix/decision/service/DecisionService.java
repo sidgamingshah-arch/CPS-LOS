@@ -329,6 +329,7 @@ public class DecisionService {
                         reads.normsSection(), reads.eligibility(), exposure.basis(), reads.spreadVersions()), actor,
                         takenOver);
         if (auto.decided() != null) return auto.decided();
+        if (AUTOMATED_ONLY.get() != null) return null;
         RouteResolution resolved = resolveRoute(reference, reads);
         DoaRouter.Routing routing = resolved.routing();
         boolean committeeClassEnforced = resolved.committeeClassEnforced();
@@ -2145,5 +2146,46 @@ public class DecisionService {
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest("Unknown outcome: " + value);
         }
+    }
+
+    /**
+     * BDB H.7: the request {@link #routeAutomatedOnly} is serving (set only for its call of {@link #routeUnlocked}). With
+     * it set, a route stops right after the automated lane: an automated decision is returned, and a REFER returns null
+     * with nothing past the lane written — no credit decision, approval-queue item, committee, workflow or lifecycle.
+     */
+    private static final ThreadLocal<String> AUTOMATED_ONLY = new ThreadLocal<>();
+
+    /**
+     * BDB H.7: a channel's instant decision — ONLY the automated lane, under the route lock exactly as {@link #initiate}
+     * takes it. Every refusal of the route's reads applies unchanged and the automated lane runs unchanged; a REFER
+     * returns null and routes nothing (the RM of record routes the deal as a person: the router of record is the SoD
+     * exclusion, so a channel never routes). SHADOW records no shadow row here (it is recorded on the person's route).
+     * An AUTOMATED result is considered for QA after the lock is released, as {@link #initiate} does.
+     */
+    public CreditDecision routeAutomatedOnly(String reference, String principal) {
+        com.helix.common.db.ClusterLock.Held held;
+        try {
+            held = clusterLock.acquire(routeLock, java.time.Duration.ofSeconds(ROUTE_LOCK_WAIT_SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ApiException.conflict("ROUTING_BUSY: the instant decision of " + reference + " was interrupted while"
+                    + " waiting for another credit-decision route to finish; nothing was routed");
+        }
+        if (held == null) {
+            throw ApiException.conflict("ROUTING_BUSY: another credit-decision route has been in progress for over "
+                    + ROUTE_LOCK_WAIT_SECONDS + "s; " + reference + " was not routed");
+        }
+        CreditDecision routed;
+        try {
+            AUTOMATED_ONLY.set(principal == null ? "" : principal);
+            routed = routeUnlocked(reference, principal, null);
+        } finally {
+            AUTOMATED_ONLY.remove();
+            held.close();
+        }
+        if (autoDecisionQa != null && routed != null && "AUTOMATED".equals(String.valueOf(routed.getDecisionMode()))) {
+            autoDecisionQa.consider(routed);
+        }
+        return routed;
     }
 }
