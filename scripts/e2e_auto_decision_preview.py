@@ -22,7 +22,7 @@ Asserts, through the gateway on the integrated stack:
   * preview-ack: the model-risk sign-off of a DECLINE_ONLY draft is 409 until THAT signer recorded the preview; the
     author, the policy signer and a service principal cannot record it (403); a SHADOW / OFF draft needs none (and
     refuses one, 409); readiness reports previewRequired; recording stores the sha256 of what was seen;
-  * APPROVE_AND_DECLINE is still refused at draft (400).
+  * APPROVE_AND_DECLINE is refused at draft (400) unless the approval rules hold.
 The suite restores the jurisdiction's AUTO_DECISION_POLICY to OFF before it exits.
 """
 import os

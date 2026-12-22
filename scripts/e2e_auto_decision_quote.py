@@ -93,6 +93,36 @@ def mine(actor="rm.user"):
     return must(*call("GET", QS, actor=actor), "my quotes")
 
 
+OPS = {"GT": lambda a, v: a > v, "GTE": lambda a, v: a >= v, "LT": lambda a, v: a < v, "LTE": lambda a, v: a <= v}
+
+
+def recompute(rule_results, entered, scheme_def):
+    """Each rule and cap result recomputed here from the entered facts and the scheme as drafted: (ok, mismatches)."""
+    facts = {"rating.pd": (entered.get("rating") or {}).get("pd"), "deal.amount": entered.get("amount"),
+             "deal.tenorMonths": entered.get("tenorMonths")}
+    rules = {("declineWhen", r["id"]): r for r in scheme_def.get("declineWhen") or []}
+    rules.update({("approveWhen", r["id"]): r for r in scheme_def.get("approveWhen") or []})
+    caps = scheme_def.get("approveCaps") or {}
+    capfact = {"maxAmount": ("deal.amount", "LTE"), "maxTenorMonths": ("deal.tenorMonths", "LTE"),
+               "maxPd": ("rating.pd", "LTE")}
+    bad = []
+    for rr in rule_results or []:
+        key = (rr.get("list"), rr.get("id"))
+        if key in rules:
+            r = rules[key]
+            a = facts.get(r["fact"])
+            want = "NOT_EVALUATED" if a is None else ("PASS" if OPS[r["op"]](a, r["value"]) else "FAIL")
+        elif rr.get("list") == "approveCaps" and rr.get("id") in capfact:
+            fact, op = capfact[rr["id"]]
+            a = facts.get(fact)
+            want = "NOT_EVALUATED" if a is None else ("PASS" if OPS[op](a, caps[rr["id"]]) else "FAIL")
+        else:
+            continue
+        if rr.get("status") != want:
+            bad.append((key, rr.get("status"), want))
+    return not bad and bool(rule_results), bad
+
+
 def run(_provider):
     elig = []
     pulled = []
@@ -194,6 +224,16 @@ def outcome_section():
     check("AUTO_DECISION_QUOTED is on the trail, HUMAN, by the person",
           any(e.get("eventType") == "AUTO_DECISION_QUOTED" and e.get("actorType") == "HUMAN" and e.get("actor") == "rm.user"
               for e in trail), trail)
+    ok, bad = recompute(r.get("ruleResults"), body(), A.scheme(QA_, conditions=CONDS))
+    check("every rule and cap result recomputes the same in Python from the entered facts", ok, bad)
+    import time
+    lat = []
+    for _ in range(10):
+        t0 = time.time()
+        quote(body())
+        lat.append(time.time() - t0)
+    lat.sort()
+    print(f"  INFO  quote latency over 10: median {lat[4] * 1000:.0f} ms, max {lat[-1] * 1000:.0f} ms (reported, not gated)")
     q2 = must(*quote(body()), "approve quote again")
     check("the same inputs give the same fingerprint (a new, append-only row)",
           q2.get("fingerprint") == q.get("fingerprint") and q2.get("id") != q.get("id"), (q.get("fingerprint"), q2.get("fingerprint")))
@@ -201,6 +241,8 @@ def outcome_section():
     d = must(*quote(body(QD, rating={"pd": 0.5})), "decline quote")
     out["decline"] = d
     dr = d.get("result") or {}
+    ok, bad = recompute(dr.get("ruleResults"), body(QD, rating={"pd": 0.5}), A.scheme(QD, approve=False, decline_pd=0.0))
+    check("the decline's rule results recompute the same in Python", ok, bad)
     check("INDICATIVE_DECLINE on a decline rule, with the DECLINE_REASON customer text",
           d.get("outcome") == "INDICATIVE_DECLINE" and dr.get("reasonCodes") == ["DR_PD_ABOVE_APPETITE"]
           and len(dr.get("customerTexts") or []) == 1, (d.get("outcome"), dr.get("reasonCodes"), dr.get("customerTexts")))
@@ -236,7 +278,7 @@ def reads_section(out):
           and rp.get("writesNothing") is True and len(mine()) == n, rp)
     rd = must(*call("GET", f"{QS}/{out['decline']['id']}/replay", actor="rm.user"), "replay decline")
     check("the decline replays too", rd.get("reproduced") is True, rd)
-    t = must(*quote(body(facilityType="<b>TERM</b>")), "quote with markup")
+    t = must(*quote(body(facilityType="<b>TERM</b>", sector="<script>alert(1)</script>")), "quote with markup")
     st, page = raw_get(f"{QS}/{t['id']}/print", "rm.user")
     head = page.split("<head>", 1)[1] if "<head>" in page else ""
     check("the print page is 200 and headed INDICATIVE — NOT A CREDIT DECISION, NOT AN OFFER",
@@ -244,7 +286,9 @@ def reads_section(out):
     check("its nonce Content-Security-Policy is the first element of the head",
           head.startswith('<meta http-equiv="Content-Security-Policy"'), head[:120])
     check("every entered value is escaped (no markup from the input reaches the page)",
-          "<B>TERM</B>" not in page and "&lt;B&gt;TERM&lt;/B&gt;" in page, page.count("TERM"))
+          "<b>term</b>" not in page.lower() and "&lt;b&gt;term&lt;/b&gt;" in page.lower()
+          and "<script>alert" not in page.lower() and "&lt;script&gt;alert(1)&lt;/script&gt;" in page.lower(),
+          [ln for ln in page.splitlines() if "alert" in ln.lower()][:3])
     check("the page names the policy version and the evidence still to be shown",
           A.CODE in page and "to be evidenced" in page)
     st, b = raw_get(f"{QS}/{t['id']}/print", "credit.officer")
@@ -267,7 +311,14 @@ def suspended_section():
 
 
 def modes_section():
-    print("== 6. DECLINE_ONLY and OFF ==")
+    print("== 6. SHADOW, DECLINE_ONLY and OFF ==")
+    A.activate_policy("SHADOW", A.policy("SHADOW", schemes=[A.scheme(QA_, conditions=CONDS),
+                                                          A.scheme(QD, approve=False, decline_pd=0.0)]))
+    sh = must(*quote(body(QD, rating={"pd": 0.5})), "shadow quote")
+    check("under SHADOW a decline rule that holds is REFER MODE_SHADOW (the pack's own outcome kept)",
+          sh.get("outcome") == "REFER" and (sh.get("result") or {}).get("packOutcome") == "AUTO_DECLINE"
+          and any("MODE_SHADOW" in str(x) for x in (sh.get("result") or {}).get("reasons") or []),
+          (sh.get("result") or {}).get("reasons"))
     sa = A.scheme(QA_)
     sa.pop("approveCaps", None)
     A.activate_policy("DECLINE_ONLY", A.policy("DECLINE_ONLY", schemes=[sa, A.scheme(QD, approve=False, decline_pd=0.0)]))
