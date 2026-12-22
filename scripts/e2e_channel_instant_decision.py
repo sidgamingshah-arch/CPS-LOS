@@ -169,13 +169,19 @@ def record(ref):
 
 
 def history(ref):
-    st, h = call("GET", f"/decision/api/decisions/{q(ref)}/history", actor=RM)
-    return h if st == 200 and isinstance(h, list) else []
+    # Strict (review fix a-r2-6): an unreadable history is a failure, never an empty one ("nothing routed" would pass).
+    h = must(*call("GET", f"/decision/api/decisions/{q(ref)}/history", actor=RM), f"decision history {ref}")
+    if not isinstance(h, list):
+        must(None, h, f"decision history {ref} is not a list")
+    return h
 
 
 def auto_rows(ref):
-    st, b = call("GET", f"/decision/api/decisions/{q(ref)}/auto-decisions", actor=RM)
-    return b if st == 200 else {"evaluations": [], "shadows": []}
+    # Strict, as history(): an unreadable evaluation list is a failure, never {evaluations: []}.
+    b = must(*call("GET", f"/decision/api/decisions/{q(ref)}/auto-decisions", actor=RM), f"auto-decisions {ref}")
+    if not isinstance(b, dict) or not isinstance(b.get("evaluations"), list) or not isinstance(b.get("shadows"), list):
+        must(None, b, f"auto-decisions {ref} has no evaluations / shadows lists")
+    return b
 
 
 def figures(ref):

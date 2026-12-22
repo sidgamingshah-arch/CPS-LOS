@@ -363,7 +363,11 @@ public class DecisionService {
                         reads.normsSection(), reads.eligibility(), exposure.basis(), reads.spreadVersions(),
                         () -> dryApprovalTier(reference, reads)), actor, takenOver);
         if (auto.decided() != null) return auto.decided();
-        if (AUTOMATED_ONLY.get() != null) return null;
+        AutomatedOnlyCall automatedOnly = AUTOMATED_ONLY.get();
+        if (automatedOnly != null) {
+            automatedOnly.evaluated = auto.evaluated();   // which evaluation the lane used (review fix a-r2-5)
+            return null;
+        }
         RouteResolution resolved = resolveRoute(reference, reads);
         DoaRouter.Routing routing = resolved.routing();
         boolean committeeClassEnforced = resolved.committeeClassEnforced();
@@ -2216,7 +2220,12 @@ public class DecisionService {
      * it set, a route stops right after the automated lane: an automated decision is returned, and a REFER returns null
      * with nothing past the lane written — no credit decision, approval-queue item, committee, workflow or lifecycle.
      */
-    private static final ThreadLocal<String> AUTOMATED_ONLY = new ThreadLocal<>();
+    private static final ThreadLocal<AutomatedOnlyCall> AUTOMATED_ONLY = new ThreadLocal<>();
+
+    /** The call {@link #AUTOMATED_ONLY} marks; the route states on it which evaluation its automated lane used. */
+    private static final class AutomatedOnlyCall {
+        AutoDecisionService.Evaluated evaluated;
+    }
 
     /**
      * BDB H.7: a channel's instant decision — ONLY the automated lane, under the route lock exactly as {@link #initiate}
@@ -2241,6 +2250,7 @@ public class DecisionService {
         }
         CreditDecision routed;
         boolean existing;
+        AutomatedOnlyCall call = new AutomatedOnlyCall();
         try {
             // Read under the lock: every write of a credit decision (a route, the automated lane) holds it, so a
             // decision the lane hands back is a NEW one exactly when it is not among these.
@@ -2248,7 +2258,7 @@ public class DecisionService {
             for (CreditDecision d : decisions.findByApplicationReferenceOrderByCreatedAtDesc(reference)) {
                 before.add(d.getId());
             }
-            AUTOMATED_ONLY.set(principal == null ? "" : principal);
+            AUTOMATED_ONLY.set(call);
             routed = routeUnlocked(reference, principal, null);
             existing = routed != null && before.contains(routed.getId());
         } finally {
@@ -2259,14 +2269,15 @@ public class DecisionService {
                 && "AUTOMATED".equals(String.valueOf(routed.getDecisionMode()))) {
             autoDecisionQa.consider(routed);
         }
-        return new AutomatedOnly(routed, existing);
+        return new AutomatedOnly(routed, existing, routed == null ? call.evaluated : null);
     }
 
     /**
-     * BDB H.7: what {@link #routeAutomatedOnly} answers — the automated decision (null on REFER: nothing was routed), and
+     * BDB H.7: what {@link #routeAutomatedOnly} answers — the automated decision (null on REFER: nothing was routed),
      * whether that decision was already of record before the call (the lane handed back an existing one, e.g. the same
-     * facts under the same pack: a repeat, never a new decision).
+     * facts under the same pack: a repeat, never a new decision), and on a REFER the evaluation the lane itself used
+     * ({@code evaluated}: its pack, mode and REFER row; null when the lane read no pack) — review fix a-r2-5.
      */
-    public record AutomatedOnly(CreditDecision decision, boolean existing) {
+    public record AutomatedOnly(CreditDecision decision, boolean existing, AutoDecisionService.Evaluated evaluated) {
     }
 }

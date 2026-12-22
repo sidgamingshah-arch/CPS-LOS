@@ -28,6 +28,11 @@ public class ChannelDecisionController {
 
     /** Test-only (honoured only with helix.decision.channel.test-budget-override-enabled): a budget to measure against. */
     public static final String TEST_BUDGET_HEADER = "X-Helix-Test-Budget-Ms";
+    /**
+     * Test-only, under the same switch: hold the request this many ms (capped) before its readiness is read, so a suite
+     * puts it deterministically in the window between its first decision-of-record read and the readiness read.
+     */
+    public static final String TEST_HOLD_HEADER = "X-Helix-Test-Hold-Ms";
 
     private final ChannelDecisionService channel;
 
@@ -40,8 +45,10 @@ public class ChannelDecisionController {
                                                        @RequestBody(required = false) JsonNode body,
                                                        @RequestHeader(value = "X-Actor", required = false) String actor,
                                                        @RequestHeader(value = TEST_BUDGET_HEADER, required = false)
-                                                       Long testBudgetMs) {
-        ChannelDecisionService.Answer a = channel.request(reference, body, actor, testBudgetMs);
+                                                       Long testBudgetMs,
+                                                       @RequestHeader(value = TEST_HOLD_HEADER, required = false)
+                                                       Long testHoldMs) {
+        ChannelDecisionService.Answer a = channel.request(reference, body, actor, testBudgetMs, testHoldMs);
         return ResponseEntity.status(a.status()).body(a.body());
     }
 

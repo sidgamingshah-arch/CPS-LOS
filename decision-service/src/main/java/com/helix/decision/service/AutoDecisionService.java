@@ -145,9 +145,43 @@ public class AutoDecisionService {
                 .jdk(b -> b.version(java.net.http.HttpClient.Version.HTTP_1_1)).build(base);
     }
 
-    /** What routing does next. {@code decided} non-null = the deal was auto-declined: return it, route nothing. */
-    public record Step(CreditDecision decided, PendingShadow shadow) {
-        static final Step REFER = new Step(null, null);
+    /**
+     * What routing does next. {@code decided} non-null = the deal was decided automatically: return it, route nothing.
+     * {@code evaluated} states which evaluation the lane used (BDB H.7 review fix a-r2-5: a channel's REFER cites exactly
+     * it, never a row it merely finds); null where nothing was evaluated (no pack / unreadable, or a reversing route).
+     */
+    public record Step(CreditDecision decided, PendingShadow shadow, Evaluated evaluated) {
+        static final Step REFER = new Step(null, null, null);
+
+        public Step(CreditDecision decided, PendingShadow shadow) {
+            this(decided, shadow, null);
+        }
+    }
+
+    /**
+     * BDB H.7 (review fix a-r2-5): the evaluation a route's automated lane used — the pack and mode the lane itself read,
+     * the REFER row it wrote or its dedupe matched ({@code autoDecisionId}; null when it recorded none) and whether that
+     * row was already recorded before ({@code recordedBefore}: the same evaluation, matched), and {@code note}, why it
+     * recorded none (OFF, SHADOW, taken over, a repeat of a superseded decision, a failed write). Read-only bookkeeping
+     * for the caller; it changes nothing the lane does.
+     */
+    public record Evaluated(String packCode, Integer packVersion, String mode, Long autoDecisionId,
+                            boolean recordedBefore, String note) {
+        static Evaluated of(Map<String, Object> pack, String mode, Recorded row, String note) {
+            return new Evaluated(String.valueOf(pack.get("code")),
+                    pack.get("version") instanceof Number v ? v.intValue() : null, mode,
+                    row == null ? null : row.id(), row != null && row.existed(), note);
+        }
+    }
+
+    /** A REFER row: its id, and whether the same evaluation was already recorded (the append-only dedupe matched it). */
+    private record Recorded(Long id, boolean existed) {
+    }
+
+    /** A REFER of the lane, stating the row {@link #refer} wrote or matched (null when it could not record one). */
+    private static Step referred(Map<String, Object> pack, String mode, Recorded row) {
+        return new Step(null, null, Evaluated.of(pack, mode, row,
+                row == null ? "the REFER evaluation could not be recorded" : null));
     }
 
     /** A SHADOW evaluation to record once the human route has committed. */
@@ -200,8 +234,13 @@ public class AutoDecisionService {
         Map<String, Object> payload = pack.get("payload") instanceof Map<?, ?> p ? (Map<String, Object>) p : null;
         String mode = payload == null || payload.get("mode") == null ? "OFF"
                 : String.valueOf(payload.get("mode")).trim().toUpperCase(Locale.ROOT);
-        if ("OFF".equals(mode)) return Step.REFER;   // shipped default: silent, byte-identical
-        if (takenOver && !"SHADOW".equals(mode)) return Step.REFER;   // BDB H.4: people decide it now
+        if ("OFF".equals(mode)) {   // shipped default: silent, byte-identical
+            return new Step(null, null, Evaluated.of(pack, mode, null, "OFF"));
+        }
+        if (takenOver && !"SHADOW".equals(mode)) {   // BDB H.4: people decide it now
+            return new Step(null, null, Evaluated.of(pack, mode, null,
+                    "TAKEN_OVER: an override or an appeal superseded its automated decline; people decide it"));
+        }
 
         String code = String.valueOf(pack.get("code"));
         int version = ((Number) pack.get("version")).intValue();
@@ -223,13 +262,14 @@ public class AutoDecisionService {
             String inactive = inactiveReasonCodes(r, code, version);
             if (inactive != null) r = referredByRegister(r, inactive);
         }
-        if ("SHADOW".equals(mode)) return new Step(null, new PendingShadow(pack, r, pins));
+        if ("SHADOW".equals(mode)) {
+            return new Step(null, new PendingShadow(pack, r, pins), Evaluated.of(pack, mode, null, "SHADOW"));
+        }
         boolean approveMode = AutoDecisionPolicyValidator.APPROVE_MODE.equals(mode);
         if (!"DECLINE_ONLY".equals(mode) && !(approveMode && AUTO_APPROVAL_ENABLED)) {
             // A mode not enabled here (APPROVE_AND_DECLINE behind the fence, or one the validator refuses) that
             // somehow became active: decide nothing.
-            refer(f.reference(), pack, mode, r, pins, List.of(MODE_NOT_ENABLED + " " + mode));
-            return Step.REFER;
+            return referred(pack, mode, refer(f.reference(), pack, mode, r, pins, List.of(MODE_NOT_ENABLED + " " + mode)));
         }
         if (approveMode && r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_APPROVE) {
             // Idempotent per facts + pack: a repeat of the route that made THIS automated approval (a retry, a double
@@ -246,17 +286,15 @@ public class AutoDecisionService {
             List<Map<String, Object>> conditions = standardConditions(scheme);
             pins.put("standardConditions", conditions);
             if (gate != null) {
-                refer(f.reference(), pack, mode, referredByRegister(r, gate), pins, List.of());
-                return Step.REFER;
+                return referred(pack, mode, refer(f.reference(), pack, mode, referredByRegister(r, gate), pins, List.of()));
             }
-            return new Step(write(f, pack, mode, r, pins, routedBy, conditions), null);
+            return decidedOrNot(write(f, pack, mode, r, pins, routedBy, conditions), pack, mode);
         }
         if (r.outcome() != AutoDecisionEvaluator.Outcome.AUTO_DECLINE) {
             List<String> extra = r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_APPROVE
                     ? List.of("APPROVAL_NOT_AUTOMATED: the approval conditions hold, but automated approvals are not "
                     + "enabled — a person decides") : List.of();
-            refer(f.reference(), pack, mode, r, pins, extra);
-            return Step.REFER;
+            return referred(pack, mode, refer(f.reference(), pack, mode, r, pins, extra));
         }
         // BDB week 3 (owner decision 5, H.4's takenOver extended): the lane never decides over a standing approval of
         // record — a person's or its own. A re-route of such a deal goes to people.
@@ -265,14 +303,20 @@ public class AutoDecisionService {
             Map<String, Object> gates = new LinkedHashMap<>();
             gates.put("standingDecisionId", standing.getId());
             pins.put("approvalGates", gates);
-            refer(f.reference(), pack, mode, referredByRegister(r, STANDING_DECISION + " the decision of record #"
-                    + standing.getId() + " is a binding " + standing.getOutcome() + " (decided by "
-                    + standing.getDecidedBy() + ") — the automated lane does not decline over an approval; a person"
-                    + " decides"), pins, List.of());
-            return Step.REFER;
+            return referred(pack, mode, refer(f.reference(), pack, mode, referredByRegister(r, STANDING_DECISION
+                    + " the decision of record #" + standing.getId() + " is a binding " + standing.getOutcome()
+                    + " (decided by " + standing.getDecidedBy() + ") — the automated lane does not decline over an"
+                    + " approval; a person decides"), pins, List.of()));
         }
         // write() answers null (nothing decided) for a superseded decision it would otherwise repeat: REFER.
-        return new Step(write(f, pack, mode, r, pins, routedBy, List.of()), null);
+        return decidedOrNot(write(f, pack, mode, r, pins, routedBy, List.of()), pack, mode);
+    }
+
+    /** The lane's decision, or the REFER {@code write} answered with null (a superseded decision it would repeat). */
+    private static Step decidedOrNot(CreditDecision decided, Map<String, Object> pack, String mode) {
+        return decided != null ? new Step(decided, null)
+                : new Step(null, null, Evaluated.of(pack, mode, null,
+                "SUPERSEDED: the same evaluation's automated decision was superseded; it is not made again"));
     }
 
     /** Records a SHADOW evaluation against the human route it ran beside (its own transaction). */
@@ -530,18 +574,23 @@ public class AutoDecisionService {
         });
     }
 
-    private void refer(String reference, Map<String, Object> pack, String mode, AutoDecisionEvaluator.Result r,
+    /**
+     * Records a REFER evaluation and answers its row: the row written, or the earlier row of the same evaluation that the
+     * append-only dedupe found (review fix a-r2-5); null when it could not be recorded.
+     */
+    private Recorded refer(String reference, Map<String, Object> pack, String mode, AutoDecisionEvaluator.Result r,
                        Map<String, Object> pins, List<String> extra) {
         String code = String.valueOf(pack.get("code"));
         int version = ((Number) pack.get("version")).intValue();
         // A REFER is bookkeeping beside the human route: it never fails that route (logged, like a SHADOW).
         try {
-          tx.executeWithoutResult(st -> {
+          return tx.execute(st -> {
             if (keyedLock != null) keyedLock.lock("auto-decision", reference);
             // Append-only: the row is keyed on the evaluation AND the mode / outcome / suspension it produced, so a
             // later evaluation (a lifted suspension, another mode) is a NEW row; the same evaluation is not rewritten.
-            if (autoDecisions.findFirstByApplicationReferenceAndPackCodeAndPackVersionAndFingerprint(
-                    reference, code, version, rowKey(r, mode, "REFER")).isPresent()) return;
+            AutoDecision same = autoDecisions.findFirstByApplicationReferenceAndPackCodeAndPackVersionAndFingerprint(
+                    reference, code, version, rowKey(r, mode, "REFER")).orElse(null);
+            if (same != null) return new Recorded(same.getId(), true);
             AutoDecision a = new AutoDecision();
             fill(a, reference, pack, mode, r, pins);
             a.setFingerprint(rowKey(r, mode, "REFER"));
@@ -561,10 +610,12 @@ public class AutoDecisionService {
             audit.system(PRINCIPAL, "AUTO_DECISION_REFERRED", "Application", reference,
                     "REFER to the human route under %s v%d: %s".formatted(code, version,
                             reasons.isEmpty() ? "no reason stated" : reasons.get(0)), detail);
+            return new Recorded(saved.getId(), false);
           });
         } catch (RuntimeException e) {
             log.warn("could not record the REFER auto-decision for {} ({}); routed to people as usual",
                     reference, e.getMessage());
+            return null;
         }
     }
 

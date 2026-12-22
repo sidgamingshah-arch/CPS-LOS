@@ -14,12 +14,19 @@ Asserts:
     - a repeat on the same facts does not run the lane: with the kill switch suspended in between, it writes no
       SUSPENDED evaluation row and names the evaluated request;
     - a moved fact (the in-force pack) runs it again; and the RM of record then routes the deal as a person, as today;
+    - a-r2-4: a request that does not get its deal's gate is answered within its budget (the wait is bounded by
+      helix.decision.channel.gate-wait-ms, never the whole budget);
   * a-correctness-8 (a REFER cites only an evaluation the request made): with the pack switched to OFF, and then to
     SHADOW, the REFER states AUTOMATED_LANE_NOT_DECIDING naming the mode, cites no evaluation (autoDecisionId null) and
     never SAME_EVALUATION_AS_RECORDED; back in DECLINE_ONLY the fresh evaluation is cited;
-  * a-correctness-5 (an overlapping request is answered replayed): staggered parallel requests on a deal the lane
-    declines give ONE decision and ONE AUTO_DECLINE row; every other row is REPLAYED on that decision (or BUSY), none is
-    a REFER naming NO_DECISION_OF_RECORD, and every answer gives the channel the same status;
+  * a-r2-5 (a REFER cites exactly the evaluation the lane used): facts A, then A under the kill switch (a new
+    SUSPENDED row, cited), then A with the switch lifted — the lane's dedupe matches the FIRST row, and that row is cited
+    SAME_EVALUATION_AS_RECORDED with its own reasons, never the newer SUSPENDED one (each step past the repeat window);
+  * a-correctness-5 (an overlapping request is answered replayed): requests held (test-only X-Helix-Test-Hold-Ms) after
+    their first decision-of-record read, while another request declines the deal, are REPLAYED on that decision when
+    they read readiness — deterministically in the window, never a REFER naming NO_DECISION_OF_RECORD; with a staggered
+    burst beside them: ONE decision and ONE AUTO_DECLINE row, every other row REPLAYED on it (or BUSY), at least the
+    held ones REPLAYED, and every answer gives the channel the same status;
   * a-governance-5 (an internal notice never names a service principal): that automated decline's internal
     LIFECYCLE_DECLINED notice names no apiclient.* principal, as recorded or as delivered, and names the RM of record.
 """
@@ -78,7 +85,10 @@ def burst(ref, tok, n, stagger=0.0, fast=0):
 
 
 def requests(ref):
-    return ID.record(ref)["requests"]
+    reqs = ID.record(ref).get("requests")
+    if not isinstance(reqs, list):
+        ID.must(None, reqs, f"the /record of {ref} has no requests list")
+    return reqs
 
 
 def evaluations(ref):
@@ -161,6 +171,13 @@ def sections(tok, suspended):
           [(r.get("internalOutcome"), r.get("autoDecisionId"), r.get("referReasons")) for r in others])
     print(f"  INFO  burst: {sum(1 for r in others if r.get('internalOutcome') == 'BUSY')} BUSY,"
           f" {sum(1 for r in others if repeat_of(r, ev.get('requestId')))} repeats")
+    # Review fix a-r2-4: a request that does not get the gate waits at most gate-wait-ms (250 shipped), never the whole
+    # budget (5000 here) — before the fix every BUSY row had waited the full budget.
+    full = [r for r in others if r.get("internalOutcome") == "BUSY" and (r.get("budgetMs") or 0) >= 1000]
+    check("every BUSY request on the policy's budget was answered within it (the gate wait is bounded, not the budget)",
+          all(isinstance(r.get("latencyMs"), int) and r["latencyMs"] < r["budgetMs"] and r.get("withinBudget") is True
+              for r in full), [(r.get("latencyMs"), r.get("budgetMs")) for r in full])
+    print(f"  INFO  {len(full)} BUSY request(s) on the full budget measured")
     evs = evaluations(ref_r)
     check("nothing routed: no credit decision, ONE automated evaluation row, cited by the evaluated request",
           ID.history(ref_r) == [] and len(evs) == 1 and evs[0].get("outcome") == "REFER"
@@ -171,7 +188,7 @@ def sections(tok, suspended):
                        {"scope": "ALL", "reason": "W3 lane a safeguards e2e: repeat probe"}, actor="cro"), "suspend ALL")
     suspended.append(sw["recordKey"])
     st, a = ask(ref_r, tok)
-    last = requests(ref_r)[-1]
+    last = rep_row = requests(ref_r)[-1]
     check("answered IN_REVIEW", st == 200 and a.get("status") == "IN_REVIEW", f"{st} {a}")
     check("…as a REPEAT_OF_REQUEST of the evaluated request, citing no evaluation and carrying no facts key",
           repeat_of(last, ev.get("requestId")) and last.get("autoDecisionId") is None and last.get("factsKey") is None,
@@ -210,6 +227,47 @@ def sections(tok, suspended):
           and not any("SAME_EVALUATION_AS_RECORDED" in str(x) for x in (last.get("referReasons") or [])),
           f"{last} {evs3[:1]} v{on.get('version')}")
 
+    print("== 3b. a REFER cites exactly the evaluation the lane used (a-r2-5) ==")
+    # Facts A (the evaluation just cited), then A under the kill switch (a NEW, SUSPENDED evaluation), then A with the
+    # switch lifted: the lane's append-only dedupe matches the FIRST row and writes nothing. Before the fix the channel
+    # cited its newest row — the SUSPENDED one, with its reasons — as SAME_EVALUATION_AS_RECORDED. Each request is past
+    # the repeat window of the one before (the same facts key would otherwise be answered as a repeat, the lane not run).
+    first, k_a = evs3[0] if evs3 else {}, last.get("factsKey")
+    window = 60
+    for x in rep_row.get("referReasons") or []:
+        if str(x).startswith("REPEAT_OF_REQUEST:") and "(window " in str(x):
+            window = int(str(x).split("(window ")[1].split(" ")[0])
+    sw = ID.must(*call("POST", "/decision/api/auto-decision/control/suspend",
+                       {"scope": "ALL", "reason": "W3 lane a safeguards e2e: evaluation citation probe"}, actor="cro"),
+                 "suspend ALL")
+    suspended.append(sw["recordKey"])
+    print(f"  INFO  waiting {window + 2} s: past the repeat window")
+    time.sleep(window + 2)
+    st, a = ask(ref_r, tok)
+    r2 = requests(ref_r)[-1]
+    evs4 = evaluations(ref_r)
+    check("under the kill switch, past the window: the lane ran on the same facts and wrote a NEW, SUSPENDED evaluation,"
+          " and that is the one cited",
+          st == 200 and a.get("status") == "IN_REVIEW" and r2.get("internalOutcome") == "REFER"
+          and r2.get("factsKey") == k_a and len(evs4) == len(evs3) + 1
+          and any("SUSPENDED" in str(x) for x in (evs4[0].get("referReasons") or []))
+          and r2.get("autoDecisionId") == evs4[0].get("id") != first.get("id"), f"{st} {a} {r2} {evs4[:1]}")
+    resume(sw["recordKey"], suspended)
+    print(f"  INFO  waiting {window + 2} s: past the repeat window again")
+    time.sleep(window + 2)
+    st, a = ask(ref_r, tok)
+    r3 = requests(ref_r)[-1]
+    reasons3 = r3.get("referReasons") or []
+    check("the switch lifted, the same facts again: the lane wrote nothing (its dedupe matched the first evaluation)",
+          st == 200 and r3.get("internalOutcome") == "REFER" and r3.get("factsKey") == k_a
+          and len(evaluations(ref_r)) == len(evs4), f"{st} {r3} {len(evaluations(ref_r))} vs {len(evs4)}")
+    check("…and it is THAT first evaluation the REFER cites, SAME_EVALUATION_AS_RECORDED with its own reasons — not the"
+          " newer SUSPENDED one",
+          r3.get("autoDecisionId") == first.get("id")
+          and f"SAME_EVALUATION_AS_RECORDED: automated evaluation #{first.get('id')}" in reasons3
+          and not any("SUSPENDED" in str(x) for x in reasons3), f"{r3} first #{first.get('id')}")
+    check("…nothing routed", ID.history(ref_r) == [])
+
     print("== 4. a person's route is unchanged ==")
     routed = ID.must(*call("POST", f"/decision/api/decisions/{q(ref_r)}/route", actor=RM), "the RM routes")
     check("the RM of record routes the deal as a person, right after the channel's repeats",
@@ -219,10 +277,34 @@ def sections(tok, suspended):
           st == 200 and a.get("replayed") is True and a.get("status") == "IN_REVIEW"
           and requests(ref_r)[-1].get("decisionId") == routed.get("id"), f"{st} {a}")
 
-    print("== 5. staggered requests on a declining deal: one decision, the rest replayed (a-correctness-5) ==")
+    print("== 5. overlapping requests on a declining deal: one decision, the rest replayed (a-correctness-5) ==")
     ref_d = ID.ready_deal(tok, ID.SCHEME_D)
     figs = ID.figures(ref_d)
-    out = burst(ref_d, tok, 8, stagger=0.08)
+    # Three requests are HELD (test-only X-Helix-Test-Hold-Ms, honoured on the run-all.sh stack) right after their first
+    # decision-of-record read, which they make before the deal is decided (they start first); the deciding request and
+    # a staggered burst follow. The held ones then read readiness with the decision committed — NO_DECISION_OF_RECORD
+    # NOT_MET — which is exactly the window a-correctness-5 closes: they must answer REPLAYED, not REFER. Before that fix
+    # they answered REFER naming NO_DECISION_OF_RECORD, every time.
+    hold_ms = 9000
+    held, lock = [], threading.Lock()
+
+    def held_one():
+        r = ask(ref_d, tok, headers={"X-Helix-Test-Hold-Ms": str(hold_ms)})
+        with lock:
+            held.append(r)
+
+    hs = [threading.Thread(target=held_one) for _ in range(3)]
+    t_held = time.time()
+    for t in hs:
+        t.start()
+    time.sleep(1.0)
+    out = burst(ref_d, tok, 5, stagger=0.08)
+    t_burst_done = time.time()
+    for t in hs:
+        t.join()
+    check("the burst (the deciding request among it) answered before the held requests woke",
+          t_burst_done - t_held < hold_ms / 1000.0 - 0.5, f"{t_burst_done - t_held:.1f} s of {hold_ms / 1000.0} s")
+    out = out + held
     hist = ID.history(ref_d)
     reqs = requests(ref_d)
     decl = [r for r in reqs if r.get("internalOutcome") == "AUTO_DECLINE"]
@@ -230,10 +312,21 @@ def sections(tok, suspended):
           len(hist) == 1 and hist[0].get("decisionMode") == "AUTOMATED" and len(decl) == 1
           and decl[0].get("decisionId") == hist[0].get("id"), f"{hist} {[r.get('internalOutcome') for r in reqs]}")
     rest = [r for r in reqs if r not in decl]
+
+    def replayed_on_it(r):
+        return (r.get("internalOutcome") == "REPLAYED" and r.get("replayed") is True and bool(hist)
+                and r.get("decisionId") == hist[0].get("id"))
+
     check("every other row is REPLAYED on that decision (or BUSY); none is a REFER",
-          len(rest) == 7 and all((r.get("internalOutcome") == "REPLAYED" and r.get("replayed") is True
-                                  and hist and r.get("decisionId") == hist[0].get("id")) or busy_ok(r) for r in rest),
+          len(rest) == 7 and all(replayed_on_it(r) or busy_ok(r) for r in rest),
           [(r.get("internalOutcome"), r.get("decisionId"), r.get("missingItems")) for r in rest])
+    held_ids = {b.get("requestId") for s, b in held if s == 200 and isinstance(b, dict)}
+    held_rows = [r for r in reqs if r.get("requestId") in held_ids]
+    check("the three held requests, in the readiness window, are each REPLAYED on the decision (none BUSY, none REFER)",
+          len(held_rows) == 3 and all(replayed_on_it(r) for r in held_rows),
+          [(r.get("internalOutcome"), r.get("decisionId"), r.get("missingItems")) for r in held_rows])
+    check("…so at least one follower row is REPLAYED (the replay was exercised, not only BUSY)",
+          sum(1 for r in rest if replayed_on_it(r)) >= 1, [r.get("internalOutcome") for r in rest])
     check("no row names NO_DECISION_OF_RECORD as missing",
           not any("NO_DECISION_OF_RECORD" in (r.get("missingItems") or []) for r in reqs),
           [r.get("missingItems") for r in reqs])

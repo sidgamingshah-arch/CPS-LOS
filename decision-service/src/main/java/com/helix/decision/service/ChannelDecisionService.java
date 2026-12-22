@@ -72,12 +72,24 @@ import java.util.concurrent.locks.ReentrantLock;
  * the trail. A route is never interrupted to meet the budget.</p>
  *
  * <p><b>The bank-wide route lock.</b> An outside client's requests never queue on it more than once per application
- * at a time, and a repeat that would change nothing never takes it. A ready request first passes this application's
- * own gate (one request at a time per reference, in this instance; a request still waiting after the policy's
- * latency budget is answered IN_REVIEW, recorded {@code BUSY}, routing nothing). Through the gate, a decision of record
- * is replayed; a REFER on the same facts (readiness, credit inputs, risk's summary and the in-force automated policy)
- * within {@code helix.decision.channel.repeat-window-seconds} is answered from that evaluation, the lane not run again.
- * Neither touches a person's route: the gate is the channel path's alone and the repeat writes only its own row.</p>
+ * at a time, and a repeat that would change nothing never takes it. A ready request is first answered, without waiting
+ * for anything, from what is already recorded: a decision of record is replayed, and a REFER on the same facts
+ * (readiness, credit inputs, risk's summary and the in-force automated policy) within
+ * {@code helix.decision.channel.repeat-window-seconds} is answered from that evaluation, the lane not run again. Only
+ * then does it try this application's own gate (one request at a time per reference, in this instance) for at most
+ * {@code helix.decision.channel.gate-wait-ms} (shipped 250) or the policy's latency budget, whichever is shorter (review
+ * fix a-r2-4: a burst on one deal parks no request thread for the whole budget). A request that does not get the gate
+ * reads the record once more — a decision of record or the evaluation of the request ahead is its answer (review fix
+ * a-r2-3) — and otherwise is answered IN_REVIEW, recorded {@code BUSY}, routing nothing. Through the gate it reads the
+ * record again and only then runs the lane. None of it touches a person's route: the gate is the channel path's alone
+ * and a repeat writes only its own row. The gate is per-instance load shedding; one decision per deal is the cluster-wide
+ * route lock's and the lane's own re-reads'.</p>
+ *
+ * <p><b>Which evaluation a REFER cites</b> (review fix a-r2-5): exactly the one the lane states it used
+ * ({@link DecisionService.AutomatedOnly#evaluated}: the REFER row it wrote, or the earlier row of the same evaluation its
+ * dedupe matched, cited {@code SAME_EVALUATION_AS_RECORDED}); a lane that evaluated nothing says why in terms of the pack
+ * and mode it read itself ({@code AUTOMATED_LANE_NOT_DECIDING}). Where that pack is not the one this request's facts key
+ * was formed on (it changed while the request waited), the row carries no facts key, so it is never a repeat's source.</p>
  */
 @Service
 public class ChannelDecisionService {
@@ -125,6 +137,10 @@ public class ChannelDecisionService {
     private final RestClient origination;
     private final boolean testBudgetOverride;
     private final long repeatWindowSeconds;
+    private final long gateWaitMs;
+
+    /** The longest a test-only hold may last (see {@link #request}). */
+    static final long TEST_HOLD_CAP_MS = 15_000;
 
     /**
      * One gate per application reference, in this JVM, held only while a channel request is in the ready path. Not a
@@ -149,7 +165,8 @@ public class ChannelDecisionService {
                                   @Value("${helix.origination-service.base-url:http://localhost:8083}") String originationUrl,
                                   @Value("${helix.decision.channel.test-budget-override-enabled:false}")
                                   boolean testBudgetOverride,
-                                  @Value("${helix.decision.channel.repeat-window-seconds:60}") long repeatWindowSeconds) {
+                                  @Value("${helix.decision.channel.repeat-window-seconds:60}") long repeatWindowSeconds,
+                                  @Value("${helix.decision.channel.gate-wait-ms:250}") long gateWaitMs) {
         this.decisions = decisions;
         this.decisionRows = decisionRows;
         this.rows = rows;
@@ -166,6 +183,8 @@ public class ChannelDecisionService {
         this.origination = HelixRestClients.build("decision.channel-decision-origination", originationUrl);
         this.testBudgetOverride = testBudgetOverride;
         this.repeatWindowSeconds = Math.max(0, repeatWindowSeconds);
+        if (gateWaitMs < 0) log.warn("helix.decision.channel.gate-wait-ms {} is negative; 0 (no wait) is used", gateWaitMs);
+        this.gateWaitMs = Math.max(0, gateWaitMs);
     }
 
     /** The answer: what the channel is shown, and the HTTP status. */
@@ -174,7 +193,13 @@ public class ChannelDecisionService {
 
     // ================================================================ the request
 
-    public Answer request(String reference, JsonNode body, String actor, Long testBudgetMs) {
+    /**
+     * {@code testBudgetMs} and {@code testHoldMs} are TEST-ONLY, honoured only with
+     * {@code helix.decision.channel.test-budget-override-enabled} (off as shipped; run-all.sh only): a budget to measure
+     * against, and a hold (at most {@link #TEST_HOLD_CAP_MS}) right after the first decision-of-record read, before the
+     * readiness is read, so a suite can put a request deterministically in the window review fix a-correctness-5 closes.
+     */
+    public Answer request(String reference, JsonNode body, String actor, Long testBudgetMs, Long testHoldMs) {
         long t0 = System.nanoTime();
         Instant receivedAt = Instant.now();
         String principal = requireChannelCaller(actor);
@@ -212,6 +237,13 @@ public class ChannelDecisionService {
             return answer(s, requestId, principal, "REPLAYED", true, ofRecord, null, List.of(), List.of(), null, t0,
                     budget, receivedAt, null);
         }
+        if (testBudgetOverride && testHoldMs != null && testHoldMs > 0) {
+            try {
+                Thread.sleep(Math.min(testHoldMs, TEST_HOLD_CAP_MS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
 
         Readiness ready = readiness(s);
         if (!ready.met()) {
@@ -227,9 +259,14 @@ public class ChannelDecisionService {
                     List.of("NOT_READY: " + String.join(", ", missing)), null, t0, budget, receivedAt, null);
         }
 
-        // One request per application at a time goes further (see the class note); the facts are fixed before it waits.
+        // The facts are fixed first. What is already recorded answers without waiting for anything (review fix a-r2-4):
+        // a decision of record, or a REFER on the same facts within the window. Only a request that would run the lane
+        // tries this application's gate (see the class note), and only for a short, bounded wait.
         Map<String, Object> pack = inForcePack(ready.jurisdiction());
         String factsKey = factsKey(ready, pack);
+        Answer recorded = fromRecord(s, requestId, principal, factsKey, t0, budget, receivedAt);
+        if (recorded != null) return recorded;
+        long wait = Math.min(budget, gateWaitMs);
         Gate gate = gates.compute(reference, (k, g) -> {
             Gate x = g == null ? new Gate() : g;
             x.users++;
@@ -238,35 +275,43 @@ public class ChannelDecisionService {
         boolean held = false;
         try {
             try {
-                held = gate.lock.tryLock(budget, TimeUnit.MILLISECONDS);
+                held = gate.lock.tryLock(wait, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
             if (!held) {
+                // Review fix a-r2-3: the request holding the gate may have decided the deal (or evaluated these facts)
+                // while this one waited — that is the answer, never BUSY beside a decision of record.
+                Answer now = fromRecord(s, requestId, principal, factsKey, t0, budget, receivedAt);
+                if (now != null) return now;
                 return answer(s, requestId, principal, BUSY, false, null, null, List.of(),
                         List.of("CHANNEL_DECISION_BUSY: another instant-decision request on this application was still"
-                                + " being answered after " + budget + " ms; this one routed nothing and did not wait"
+                                + " being answered after " + wait + " ms; this one routed nothing and did not wait"
                                 + " for the credit-route lock"), null, t0, budget, receivedAt, null);
             }
-            return readyRequest(s, requestId, principal, pack, factsKey, t0, budget, receivedAt);
+            // The request ahead of this one at the gate may have decided the deal or evaluated these facts.
+            Answer ahead = fromRecord(s, requestId, principal, factsKey, t0, budget, receivedAt);
+            if (ahead != null) return ahead;
+            return runLane(s, requestId, principal, pack, factsKey, t0, budget, receivedAt);
         } finally {
             if (held) gate.lock.unlock();
             gates.compute(reference, (k, g) -> g == null || --g.users <= 0 ? null : g);
         }
     }
 
-    /** A ready request through its application's gate: replay, a repeat on the same facts, or the automated lane. */
-    private Answer readyRequest(Subject s, String requestId, String principal, Map<String, Object> pack,
-                                String factsKey, long t0, long budget, Instant receivedAt) {
+    /**
+     * The answer already recorded for a ready request, or null: a decision of record (replayed), or a REFER on the same
+     * facts as the last evaluated one within the window — its reasons are that evaluation's, and this row names it and
+     * carries no facts key (so the window never extends). Read-only but for this request's own row; takes no gate.
+     */
+    private Answer fromRecord(Subject s, String requestId, String principal, String factsKey, long t0, long budget,
+                              Instant receivedAt) {
         String reference = s.reference();
-        // The request ahead of this one at the gate may have decided the deal.
         CreditDecision ofRecord = latestDecision(reference);
         if (ofRecord != null) {
             return answer(s, requestId, principal, "REPLAYED", true, ofRecord, null, List.of(), List.of(), null, t0,
                     budget, receivedAt, null);
         }
-        // A repeat that would change nothing: the same facts as the last evaluated REFER, within the window. Its
-        // reasons are that evaluation's; this row names it and carries no facts key (so the window never extends).
         ChannelDecision evaluated = tx.execute(st ->
                 rows.findFirstByApplicationReferenceAndFactsKeyIsNotNullOrderByIdDesc(reference).orElse(null));
         if (evaluated != null && factsKey.equals(evaluated.getFactsKey()) && evaluated.getAnsweredAt() != null
@@ -279,8 +324,13 @@ public class ChannelDecisionService {
             return answer(s, requestId, principal, "REFER", false, null, null, List.of(), reasons, null, t0, budget,
                     receivedAt, null);
         }
+        return null;
+    }
 
-        Long autoBefore = latestAutoId(reference);
+    /** A ready request through its application's gate, with nothing recorded to answer it: the automated lane. */
+    private Answer runLane(Subject s, String requestId, String principal, Map<String, Object> pack,
+                           String factsKey, long t0, long budget, Instant receivedAt) {
+        String reference = s.reference();
         DecisionService.AutomatedOnly result;
         try {
             result = decisions.routeAutomatedOnly(reference, principal);
@@ -323,7 +373,7 @@ public class ChannelDecisionService {
             }
             String outcome = String.valueOf(routed.getOutcome()).toUpperCase(Locale.ROOT).contains("DECLINE")
                     ? "AUTO_DECLINE" : "AUTO_APPROVE";
-            AutoDecision a = latestAuto(reference);
+            AutoDecision a = autoOf(reference, routed.getId());
             return answer(s, requestId, principal, outcome, false, routed, a == null ? null : a.getId(), List.of(),
                     List.of(), null, t0, budget, receivedAt, null);
         }
@@ -332,27 +382,26 @@ public class ChannelDecisionService {
             return answer(s, requestId, principal, "REPLAYED", true, routed, null, List.of(), List.of(),
                     "UNEXPECTED_ROUTE_RESULT: " + routed.getStatus(), t0, budget, receivedAt, null);
         }
-        // REFER. An evaluation row is cited only when THIS request made it (fresh), or when the lane, deciding under
-        // the very pack and mode the row was recorded under, found the same evaluation already recorded. Otherwise the
-        // lane evaluated nothing here (OFF, SHADOW, none in force or unreadable), and that is what is stated.
-        AutoDecision a = latestAuto(reference);
-        boolean fresh = a != null && (autoBefore == null || a.getId() > autoBefore);
-        String notDeciding = notDeciding(pack);
-        boolean same = !fresh && a != null && notDeciding == null && sameEvaluationPack(a, pack);
+        // REFER (review fix a-r2-5). The evaluation cited is exactly the one the lane states it used: the row it wrote,
+        // or the earlier row of the same evaluation its dedupe matched (SAME_EVALUATION_AS_RECORDED). A lane that
+        // evaluated nothing says why, in terms of the pack and mode IT read — never this request's earlier read.
+        AutoDecisionService.Evaluated ev = result.evaluated();
+        AutoDecision a = ev == null || ev.autoDecisionId() == null ? null : autoById(reference, ev.autoDecisionId());
         List<String> reasons = new ArrayList<>();
         Long cited = null;
-        if (a != null && "REFER".equals(a.getOutcome()) && (fresh || same)) {
+        if (a != null && "REFER".equals(a.getOutcome())) {
             if (a.getReferReasons() != null) reasons.addAll(a.getReferReasons());
-            if (!fresh) reasons.add("SAME_EVALUATION_AS_RECORDED: automated evaluation #" + a.getId());
+            if (ev.recordedBefore()) reasons.add("SAME_EVALUATION_AS_RECORDED: automated evaluation #" + a.getId());
             cited = a.getId();
-        }
-        if (reasons.isEmpty()) {
+        } else {
             reasons.add("AUTOMATED_LANE_NOT_DECIDING: no automated evaluation was recorded for this request ("
-                    + (notDeciding != null ? notDeciding : "the in-force AUTO_DECISION_POLICY " + pack.get("code")
-                    + " v" + pack.get("version") + " recorded no evaluation this request can be matched to") + ")");
+                    + laneNotDeciding(ev) + ")");
         }
+        // The facts key states the pack this request read before it waited; when the lane read another (switched
+        // meanwhile), the row is not a repeat's source — the next request evaluates afresh.
+        String key = packIdentity(pack).equals(packIdentity(ev)) ? factsKey : null;
         return answer(s, requestId, principal, "REFER", false, null, cited, List.of(), reasons, null, t0, budget,
-                receivedAt, factsKey);
+                receivedAt, key);
     }
 
     private Answer answer(Subject s, String requestId, String principal, String outcome, boolean replayed,
@@ -803,23 +852,26 @@ public class ChannelDecisionService {
         return mode == null ? "OFF" : String.valueOf(mode).trim().toUpperCase(Locale.ROOT);
     }
 
-    /** Why the in-force pack decides nothing on the channel's path, or null when it is in a deciding mode. */
-    static String notDeciding(Map<String, Object> pack) {
-        if (pack == null) return "no signed AUTO_DECISION_POLICY is in force for the jurisdiction, or it could not be read";
-        String id = "the in-force AUTO_DECISION_POLICY " + pack.get("code") + " v" + pack.get("version");
-        return switch (modeOf(pack)) {
-            case "OFF" -> id + " is OFF";
-            case "SHADOW" -> id + " is SHADOW: it decides nothing here and is recorded against the person's route";
-            default -> null;
-        };
+    /** Why the lane recorded no evaluation, in terms of the pack and mode the lane itself read (review fix a-r2-5). */
+    static String laneNotDeciding(AutoDecisionService.Evaluated ev) {
+        if (ev == null) return "no signed AUTO_DECISION_POLICY is in force for the jurisdiction, or it could not be read";
+        String id = "the in-force AUTO_DECISION_POLICY " + ev.packCode() + " v" + ev.packVersion();
+        String note = ev.note();
+        if ("OFF".equals(note)) return id + " is OFF";
+        if ("SHADOW".equals(note)) return id + " is SHADOW: it decides nothing here and is recorded against the person's route";
+        if (note != null) return id + " (" + ev.mode() + "): " + note;
+        return id + " (" + ev.mode() + ") stated evaluation #" + ev.autoDecisionId() + ", which is not a REFER that can be read";
     }
 
-    /** True when the evaluation row was recorded under this very pack code, version and mode. */
-    static boolean sameEvaluationPack(AutoDecision a, Map<String, Object> pack) {
-        return pack != null && String.valueOf(pack.get("code")).equals(a.getPackCode())
-                && pack.get("version") instanceof Number v && a.getPackVersion() != null
-                && v.intValue() == a.getPackVersion() && a.getMode() != null
-                && modeOf(pack).equals(a.getMode().trim().toUpperCase(Locale.ROOT));
+    /** The pack identity a facts key is formed on: code, version and mode ("none" when no pack was read). */
+    static String packIdentity(Map<String, Object> pack) {
+        return pack == null ? "none" : pack.get("code") + "@" + (pack.get("version") instanceof Number v ? v.intValue()
+                : pack.get("version")) + "/" + modeOf(pack);
+    }
+
+    static String packIdentity(AutoDecisionService.Evaluated ev) {
+        return ev == null ? "none" : ev.packCode() + "@" + ev.packVersion() + "/"
+                + (ev.mode() == null ? "OFF" : ev.mode().trim().toUpperCase(Locale.ROOT));
     }
 
     // ================================================================ subject + callers
@@ -912,16 +964,20 @@ public class ChannelDecisionService {
         return tx.execute(st -> decisionRows.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null));
     }
 
-    private AutoDecision latestAuto(String reference) {
+    /** The application's automated evaluation row with this id, or null. */
+    private AutoDecision autoById(String reference, Long id) {
         AutoDecisionService a = autoDecision.getIfAvailable();
-        if (a == null) return null;
+        if (a == null || id == null) return null;
         List<AutoDecision> h = a.history(reference);
-        return h == null || h.isEmpty() ? null : h.get(0);
+        return h == null ? null : h.stream().filter(x -> id.equals(x.getId())).findFirst().orElse(null);
     }
 
-    private Long latestAutoId(String reference) {
-        AutoDecision a = latestAuto(reference);
-        return a == null ? null : a.getId();
+    /** The automated evaluation row that made this credit decision, or null. */
+    private AutoDecision autoOf(String reference, Long decisionId) {
+        AutoDecisionService a = autoDecision.getIfAvailable();
+        if (a == null || decisionId == null) return null;
+        List<AutoDecision> h = a.history(reference);
+        return h == null ? null : h.stream().filter(x -> decisionId.equals(x.getDecisionId())).findFirst().orElse(null);
     }
 
     @SuppressWarnings("unchecked")
