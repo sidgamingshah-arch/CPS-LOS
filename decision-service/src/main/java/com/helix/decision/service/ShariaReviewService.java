@@ -114,7 +114,25 @@ public class ShariaReviewService {
         return IslamicContract.ofAll(facilityTypes, types);
     }
 
-    /** The deal's facility types: every facility's, else the application's own (a deal with no facility yet). */
+    /**
+     * The given types plus every sublimit's product type on the envelope: a conventional sublimit under an Islamic
+     * line (or an Islamic sublimit under a conventional one) makes the deal MIXED, never silently ISLAMIC / NONE.
+     */
+    static List<String> withSublimits(Collection<String> types, DealEnvelopeDto env) {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        if (types != null) for (String t : types) if (t != null && !t.isBlank()) out.add(t);
+        if (env != null && env.facilities() != null) {
+            for (FacilityViewDto f : env.facilities()) {
+                if (f.sublimits() == null) continue;
+                for (UpstreamClient.SublimitViewDto sl : f.sublimits()) {
+                    if (sl.productType() != null && !sl.productType().isBlank()) out.add(sl.productType());
+                }
+            }
+        }
+        return new ArrayList<>(out);
+    }
+
+    /** The deal's facility types: every facility's and sublimit's, else the application's own (no facility yet). */
     private List<String> typesOf(String reference, DealEnvelopeDto env) {
         LinkedHashSet<String> out = new LinkedHashSet<>();
         if (env != null && env.facilities() != null) {
@@ -122,6 +140,7 @@ public class ShariaReviewService {
                 if (f.facilityType() != null && !f.facilityType().isBlank()) out.add(f.facilityType());
             }
         }
+        out.addAll(withSublimits(List.of(), env));
         if (out.isEmpty()) {
             String t = upstream.creditInputs(reference).facilityType();
             if (t != null && !t.isBlank()) out.add(t);
@@ -130,20 +149,31 @@ public class ShariaReviewService {
     }
 
     /**
-     * The facility fingerprint the board reviews: SHA-256 over every facility's (id, type, amount, currency, tenor),
+     * The facility fingerprint the board reviews: SHA-256 over every facility's and sublimit's (id, type, amount, currency, tenor),
      * in id order. The same function on the envelope routing reads, so a moved facility reads STALE.
      */
     public static String fingerprint(DealEnvelopeDto env) {
         List<FacilityViewDto> fs = env == null || env.facilities() == null ? List.of()
                 : new ArrayList<>(env.facilities());
         fs.sort(Comparator.comparing(FacilityViewDto::id, Comparator.nullsFirst(Comparator.naturalOrder())));
-        StringBuilder sb = new StringBuilder("sharia-fingerprint/1");
+        StringBuilder sb = new StringBuilder("sharia-fingerprint/2");
         for (FacilityViewDto f : fs) {
             sb.append('\n').append(f.id()).append('|')
                     .append(f.facilityType() == null ? "" : f.facilityType().trim().toUpperCase(Locale.ROOT)).append('|')
                     .append(BigDecimal.valueOf(f.amount()).stripTrailingZeros().toPlainString()).append('|')
                     .append(f.currency() == null ? "" : f.currency().trim().toUpperCase(Locale.ROOT)).append('|')
                     .append(f.tenorMonths());
+            // ...and its sublimits (id, product type, amount, currency, tenor), in id order: a sublimit edit is a
+            // structure change the board did not review.
+            List<UpstreamClient.SublimitViewDto> sls = f.sublimits() == null ? List.of() : new ArrayList<>(f.sublimits());
+            sls.sort(Comparator.comparing(UpstreamClient.SublimitViewDto::id, Comparator.nullsFirst(Comparator.naturalOrder())));
+            for (UpstreamClient.SublimitViewDto sl : sls) {
+                sb.append("\n  sl ").append(sl.id()).append('|')
+                        .append(sl.productType() == null ? "" : sl.productType().trim().toUpperCase(Locale.ROOT)).append('|')
+                        .append(BigDecimal.valueOf(sl.amount()).stripTrailingZeros().toPlainString()).append('|')
+                        .append(sl.currency() == null ? "" : sl.currency().trim().toUpperCase(Locale.ROOT)).append('|')
+                        .append(sl.tenorMonths());
+            }
         }
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -161,6 +191,16 @@ public class ShariaReviewService {
         List<String> types = typesOf(reference, env);
         UpstreamClient.RiskSummaryDto risk = upstream.riskSummaryOrNull(reference);
         Map<String, Object> v = evaluate(reference, types, risk == null ? null : risk.pricing(), env);
+        if (!NOT_APPLICABLE.equals(v.get("status"))) {
+            // For the screen's SoD reason before the click; the opinion re-reads it strictly.
+            try {
+                String cpRef = upstream.creditInputs(reference).counterpartyRef();
+                v.put("rmOfRecord", cpRef == null ? null : upstream.counterpartyByReference(cpRef).rmId());
+            } catch (RuntimeException e) {
+                v.put("rmOfRecord", null);
+                v.put("rmOfRecordReason", "The RM of record could not be read: " + e.getMessage());
+            }
+        }
         Boolean window = upstream.dealStructureIslamicOrNull(reference);
         if (Boolean.TRUE.equals(window)) {
             v.put("islamicWindowNote", "The deal structure carries the Islamic window flag. It is a note only: the "
@@ -176,6 +216,7 @@ public class ShariaReviewService {
      */
     public Map<String, Object> routeGate(String reference, Collection<String> types, PricingDto pricing,
                                          DealEnvelopeDto env) {
+        types = withSublimits(types, env);
         IslamicContract.Composition c = composition(types);
         if (c == IslamicContract.Composition.NONE) return null;
         if (c == IslamicContract.Composition.MIXED) throw mixed(reference, types);
@@ -249,13 +290,34 @@ public class ShariaReviewService {
         v.put("structureFingerprint", round.getStructureFingerprint());
 
         // The engine's round is the vote of record (fail-loud: an unreadable engine is a 502, never "no votes").
+        // A vote counts only when it ALSO went through opinion() — person, SHARIA_BOARD, rationale, never the convener
+        // or the RM of record — i.e. it has its projection here with the same outcome. A vote cast on the engine's
+        // gate directly (workflow's record endpoint checks the role and the excluded actor only) is listed, not
+        // counted: it can neither approve nor reject the review.
+        Map<String, String> projected = new java.util.HashMap<>();
+        for (ShariaOpinion o : opinions.findByReviewIdOrderByIdAsc(round.getId())) {
+            if (o.getVoter() != null) projected.put(o.getVoter().toLowerCase(Locale.ROOT), o.getOutcome());
+        }
         List<ApprovalGateClient.ApprovalDto> all = gates.history(reference, STAGE_KEY);
         List<Map<String, Object>> votes = new ArrayList<>();
+        List<Map<String, Object>> uncounted = new ArrayList<>();
         int approvals = 0;
         int dissents = 0;
         List<String> approvers = new ArrayList<>();
         for (ApprovalGateClient.ApprovalDto a : all) {
             if (round.getEntryStamp() != null && a.entryStamp() != round.getEntryStamp()) continue;
+            String said = a.approving() ? "APPROVE" : "REJECT";
+            String proj = a.approver() == null ? null : projected.get(a.approver().toLowerCase(Locale.ROOT));
+            if (!said.equals(proj)) {
+                Map<String, Object> u = new LinkedHashMap<>();
+                u.put("voter", a.approver());
+                u.put("outcome", said);
+                u.put("castAt", a.castAt());
+                u.put("reason", "Recorded on the workflow gate without a Sharia board opinion through decision-service, "
+                        + "so it is not counted.");
+                uncounted.add(u);
+                continue;
+            }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("voter", a.approver());
             row.put("outcome", a.approving() ? "APPROVE" : "REJECT");
@@ -275,7 +337,8 @@ public class ShariaReviewService {
         v.put("approvals", approvals);
         v.put("dissents", dissents);
         v.put("approvers", approvers);
-        v.put("projectedOpinions", opinions.findByReviewIdOrderByIdAsc(round.getId()).size());
+        v.put("projectedOpinions", projected.size());
+        v.put("uncountedEngineVotes", uncounted);
 
         List<String> moved = new ArrayList<>();
         if (!Objects.equals(currentPricingId, round.getPricingId())) {
@@ -285,7 +348,7 @@ public class ShariaReviewService {
                     : "the accepted price of record moved from #" + round.getPricingId() + " to #" + currentPricingId);
         }
         if (!Objects.equals(currentFingerprint, round.getStructureFingerprint())) {
-            moved.add("the facilities (id, type, amount, currency, tenor) changed since the board convened");
+            moved.add("the facilities or their sublimits (id, type, amount, currency, tenor) changed since the board convened");
         }
         if (dissents > 0) {
             v.put("status", REJECTED);

@@ -1195,7 +1195,9 @@ export type ShariaVerdict = {
   convenedAt?: string | null; pricingId?: number | null; pricingAcceptedBy?: string | null;
   currentPricingId?: number | null; currentAcceptedBy?: string | null; structureFingerprint?: string | null;
   currentStructureFingerprint?: string | null; opinions?: ShariaOpinion[]; approvals?: number; dissents?: number;
-  islamicWindowNote?: string | null;
+  islamicWindowNote?: string | null; rmOfRecord?: string | null; rmOfRecordReason?: string | null;
+  /** Votes found on the workflow gate with no opinion recorded through decision-service: listed, never counted. */
+  uncountedEngineVotes?: Array<{ voter: string; outcome: string; castAt?: string | null; reason?: string | null }>;
 };
 export const sharia = {
   verdict: (ref: string) => call<ShariaVerdict>(`/decision/api/sharia/${encodeURIComponent(ref)}`, "GET"),

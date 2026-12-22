@@ -523,12 +523,16 @@ def run():
               st == 409 and "SHARIA_ALREADY_CONVENED" in msg(b), f"{st} {msg(b)[:200]}")
         with sqlite3.connect(os.path.join(STACK.data_dir, "decision.db"), timeout=30) as db:
             try:
-                db.execute("INSERT INTO sharia_reviews (application_reference, round_no, stage_key, quorum, convened_by,"
-                           " created_at) VALUES (?, 1, 'SHARIA_REVIEW', 2, 'probe', '2026-01-01T00:00:00Z')", (main_ref,))
+                # every NOT NULL column filled, so only the unique index can refuse it
+                db.execute("INSERT INTO sharia_reviews (application_reference, round_no, stage_key, contract, quorum,"
+                           " convened_by, pricing_id, pricing_accepted_by, structure_fingerprint, created_at)"
+                           " VALUES (?, 1, 'SHARIA_REVIEW', 'MURABAHA', 2, 'probe', 1, 'probe', 'probe',"
+                           " '2026-01-01T00:00:00Z')", (main_ref,))
                 dup = "inserted"
             except sqlite3.IntegrityError as e:
                 dup = f"refused: {e}"
-        check("[T1] the unique index refuses a duplicate (reference, round) row", dup.startswith("refused"), dup)
+        check("[T1] the unique index refuses a duplicate (reference, round) row (UNIQUE, not a NOT NULL)",
+              dup.startswith("refused") and "UNIQUE" in dup.upper(), dup)
         refusals = {}
         for who in (RM_SCHOLAR, CONVENER, "cro", "system.e2e"):
             refusals[who] = opine(main_ref, who)[0]
@@ -560,8 +564,14 @@ def run():
         st, b = g("POST", f"/decision/api/decisions/{main_ref}/decide",
                   {"outcome": "APPROVE", "role": "CREDIT_COMMITTEE", "rationale": "scholar on the committee"},
                   actor=SCHOLARS[3])
-        check(f"[T1] a Sharia-only scholar's vote on the credit committee is 403 (mode {decision_mode})",
-              st == 403, f"{st} {msg(b)[:300]}")
+        check("[T1] the Murabaha (sized into the committee tier) routes in COMMITTEE mode, and a Sharia-only scholar's "
+              "vote on it through decision-service is 403", decision_mode == "COMMITTEE" and st == 403,
+              f"mode {decision_mode}; {st} {msg(b)[:300]}")
+        st_g, gate = g("GET", f"/workflow/api/workflow/instances/{main_ref}/approval-gates/APPROVAL", actor="credit.ops")
+        st, b = g("POST", f"/workflow/api/workflow/instances/{main_ref}/approval-gates/APPROVAL/record",
+                  {"outcome": "APPROVE", "rationale": "scholar straight on the engine"}, actor=SCHOLARS[3])
+        check("[T1] ...and straight on the engine's credit-committee gate the scholar is 403 (the declared action "
+              "COMMITTEE_VOTE)", st_g == 200 and st == 403, f"gate {st_g}; {st} {msg(b)[:300]}")
         check("[T1] the rating, pricing and capital rows are byte-identical across every Sharia act",
               figures(main_ref) == before, "")
         fref = next((f.get("reference") for f in (g("GET", f"/origination/api/applications/{main_ref}/facilities")[1]
@@ -618,6 +628,42 @@ def run():
         check("[T1] a manual advance of SHARIA_REVIEW does not satisfy routing (409 SHARIA_APPROVAL_REQUIRED)",
               st_adv == 200 and st == 409 and "SHARIA_APPROVAL_REQUIRED" in msg(b),
               f"advance {st_adv} {msg(b_adv)[:200]} (earlier {adv}); route {st} {msg(b)[:200]}")
+
+        print("\n-- [T1] the engine's own gate: the declared action, and votes that bypass decision-service --")
+        dir_ref = make_app(make_party("MurabahaDirect"), "MURABAHA", 2_000_000, tenor=12)
+        rate_and_capital(dir_ref)
+        price_accept(dir_ref)
+        must(*convene(dir_ref), "convene direct-vote deal")
+        rec = f"/workflow/api/workflow/instances/{dir_ref}/approval-gates/SHARIA_REVIEW/record"
+        st, b = g("POST", rec, {"outcome": "APPROVE", "rationale": "committee member on the Sharia stage"}, actor="cro")
+        check("[T1] a committee-only member (cro) straight on the engine's SHARIA_REVIEW gate is 403 (the declared "
+              "action SHARIA_BOARD_VOTE)", st == 403, f"{st} {msg(b)[:300]}")
+        st, b = g("POST", rec, {"outcome": "APPROVE"}, actor=SCHOLARS[3])
+        v = verdict(dir_ref)
+        unc = [u.get("voter") for u in v.get("uncountedEngineVotes") or []]
+        check("[T1] a scholar's vote cast straight on the engine (no opinion through decision-service) is listed, "
+              "never counted", st == 200 and v.get("status") == "IN_REVIEW" and v.get("approvals") == 0
+              and unc == [SCHOLARS[3]], f"{st} {msg(b)[:200]} {msg(v)[:400]}")
+        st, b = route(dir_ref)
+        check("[T1] ...so routing stays 409 SHARIA_APPROVAL_REQUIRED", st == 409 and "SHARIA_APPROVAL_REQUIRED" in msg(b),
+              f"{st} {msg(b)[:200]}")
+        v_main = verdict(main_ref)
+        check("[T1] the verdict states the RM of record (for the screen's reason before the click)",
+              v_main.get("rmOfRecord") == RM_SCHOLAR, msg(v_main)[:300])
+
+        print("\n-- [T1] a conventional sublimit under an Islamic line is a mixed deal --")
+        sub_ref = make_app(make_party("MurabahaSub"), "MURABAHA", 2_000_000, tenor=12)
+        facs = g("GET", f"/origination/api/applications/{sub_ref}/facilities")[1] or []
+        fid = next((f.get("id") for f in facs if isinstance(f, dict)), None)
+        st_s, b_s = g("POST", f"/origination/api/applications/facilities/{fid}/sublimits",
+                      {"code": "OD", "productType": "OVERDRAFT", "amount": 200_000, "currency": "BHD", "tenorMonths": 12,
+                       "purpose": "interest-bearing overdraft"}, actor="rm.user")
+        rate_and_capital(sub_ref)  # a confirmed rating, so routing reaches the Sharia gate (a mixed deal cannot price)
+        v = verdict(sub_ref)
+        st, b = route(sub_ref)
+        check("[T1] a Murabaha line with an OVERDRAFT sublimit reads ISLAMIC_DEAL_MIXED and routing is 409",
+              st_s == 200 and v.get("refusal") == "ISLAMIC_DEAL_MIXED" and st == 409 and "ISLAMIC_DEAL_MIXED" in msg(b),
+              f"sublimit {st_s} {msg(b_s)[:200]}; {msg(v)[:200]}; {st} {msg(b)[:200]}")
 
         print("\n-- [T1] a conventional deal routes with no sharia key --")
         rate_and_capital(conv_ref)  # a fresh rating (pricing above already ran)
