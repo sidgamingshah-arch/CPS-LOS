@@ -77,6 +77,7 @@ import java.util.regex.Pattern;
 @Service
 public class ChannelIntakeService {
 
+    public static final String DOC_TYPE_LOCK = com.helix.common.db.KeyedLock.register("channel-intake-doc-type");
     public static final Pattern REF = Pattern.compile("[A-Za-z0-9._~-]{1,120}");
     public static final Set<String> ENVELOPE_KEYS = Set.of("source", "vendor", "idempotencyKey", "payloadVersion", "payload");
 
@@ -99,6 +100,7 @@ public class ChannelIntakeService {
     private final DocumentRepository documents;
     private final DocumentStoreService documentStore;
     private final IngestionGuard guard;
+    private final com.helix.common.db.KeyedLock keyedLock;
     private final AuditService audit;
     private final ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
     private final TransactionTemplate tx;
@@ -108,7 +110,8 @@ public class ChannelIntakeService {
                                 ChannelCounterpartyClient counterparties, OriginationService origination,
                                 ChannelSupport channels, ChannelIntakeRepository intakes,
                                 LoanApplicationRepository applications, DocumentRepository documents,
-                                DocumentStoreService documentStore, IngestionGuard guard, AuditService audit,
+                                DocumentStoreService documentStore, IngestionGuard guard,
+                                com.helix.common.db.KeyedLock keyedLock, AuditService audit,
                                 ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy,
                                 PlatformTransactionManager txm) {
         this.roles = roles;
@@ -121,6 +124,7 @@ public class ChannelIntakeService {
         this.documents = documents;
         this.documentStore = documentStore;
         this.guard = guard;
+        this.keyedLock = keyedLock;
         this.audit = audit;
         this.fieldPolicy = fieldPolicy;
         this.tx = new TransactionTemplate(txm);
@@ -379,6 +383,89 @@ public class ChannelIntakeService {
         return out;
     }
 
+    /**
+     * A bank person corrects the document type a channel declared (owner decision 2026-12-22: no person is needed for a
+     * channel document to count, but one may correct its type). A named PERSON holding channel-intake-review, with a
+     * reason; the channel's declared type and the type the document was first classified as are kept beside the
+     * correction, and the documents verdict follows the corrected type. It moves no figure, status or decision: the
+     * channel's view recomputes RECEIVED / INFORMATION_REQUIRED from the verdict on its next read.
+     */
+    public Map<String, Object> correctDocumentType(String reference, Long documentId, String documentType, String reason,
+                                                   String actor) {
+        String person = requireBankPerson(actor);
+        if (documentType == null || documentType.isBlank()) throw ApiException.badRequest("documentType is required");
+        String type = documentType.strip().toUpperCase(Locale.ROOT);
+        if (Arrays.stream(Enums.DocumentType.values()).noneMatch(t -> t.name().equals(type))) {
+            throw ApiException.badRequest("documentType '" + documentType.strip() + "' is not a document type");
+        }
+        if (reason == null || reason.isBlank()) {
+            throw ApiException.badRequest("reason is required: say why the document's type is corrected");
+        }
+        String why = reason.strip();
+        if (why.length() > 1000) throw ApiException.badRequest("reason must be at most 1000 characters");
+        // The channel's policy is read (strictly) BEFORE the write transaction: no transaction spans the master read, and
+        // an outage refuses the correction with nothing written.
+        ChannelIntake intake = tx.execute(s -> intakes.findFirstByApplicationRef(reference).orElse(null));
+        if (intake == null) {
+            if (tx.execute(s -> applications.findByReference(reference).isEmpty())) {
+                throw ApiException.notFound("No application: " + reference);
+            }
+            throw ApiException.notFound("Application " + reference + " did not come through a channel's intake");
+        }
+        ChannelIntakePolicy policy = policy(intake.getChannel());
+        Map<String, Object> out = tx.execute(s -> {
+            keyedLock.lock(DOC_TYPE_LOCK, reference);                  // first statement of the transaction
+            LoanApplication app = applications.findByReference(reference)
+                    .orElseThrow(() -> ApiException.notFound("No application: " + reference));
+            ChannelIntake row = intakes.findFirstByApplicationRef(reference).orElseThrow(() -> ApiException.notFound(
+                    "Application " + reference + " did not come through a channel's intake"));
+            Document doc = documents.findById(documentId).orElse(null);
+            if (doc == null || !app.getId().equals(doc.getApplicationId())) {
+                throw ApiException.notFound("Application " + reference + " holds no document #" + documentId);
+            }
+            List<Map<String, Object>> docs = new ArrayList<>();
+            Map<String, Object> entry = null;
+            for (Map<String, Object> d : row.getDocuments() == null ? List.<Map<String, Object>>of() : row.getDocuments()) {
+                Map<String, Object> copy = new LinkedHashMap<>(d);
+                if (String.valueOf(documentId).equals(String.valueOf(d.get("documentId")))) entry = copy;
+                docs.add(copy);
+            }
+            if (entry == null) {
+                throw ApiException.notFound("Document #" + documentId + " was not delivered by the channel's intake");
+            }
+            String from = doc.getClassifiedType();
+            if (type.equals(from)) {
+                throw ApiException.conflict("DOCUMENT_TYPE_UNCHANGED: document #" + documentId + " is already " + type);
+            }
+            entry.putIfAbsent("originalClassifiedType", entry.get("classifiedType"));
+            entry.put("classifiedType", type);
+            entry.put("correctedType", type);
+            entry.put("correctedBy", person);
+            entry.put("correctedAt", Instant.now().toString());
+            entry.put("correctionReason", why);
+            row.setDocuments(docs);
+            intakes.save(row);
+            doc.setClassifiedType(type);
+            documents.save(doc);
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("documentId", documentId);
+            d.put("from", from);
+            d.put("to", type);
+            d.put("declaredType", entry.get("declaredType"));
+            d.put("originalClassifiedType", entry.get("originalClassifiedType"));
+            d.put("reason", why);
+            d.put("sourceChannel", row.getChannel());
+            audit.human(person, "INTAKE_DOCUMENT_TYPE_CORRECTED", "Application", reference,
+                    "%s corrected document #%d's type from %s to %s".formatted(person, documentId, from, type), d);
+            Map<String, Object> o = new LinkedHashMap<>(entry);
+            o.put("applicationRef", reference);
+            return o;
+        });
+        LoanApplication app = tx.execute(s -> applications.findByReference(reference).orElseThrow());
+        out.put("documentsVerdict", documentsVerdict(app, policy));
+        return out;
+    }
+
     /** The internal register (a person holding channel-intake-review). Names are read live, never stored. */
     public List<Map<String, Object>> register(String actor) {
         requireBankPerson(actor);
@@ -492,54 +579,38 @@ public class ChannelIntakeService {
     }
 
     /**
-     * Origination's own documents verdict, in two parts.
-     * <ul>
-     *   <li>{@code missing}: the required types the channel still has to SEND, i.e. no document of that classified type
-     *       is held that the integrity gate does not refuse. It is what the channel is told (INFORMATION_REQUIRED with
-     *       {@code documentsRequired}); it only reflects back what was received.</li>
-     *   <li>{@code complete}: the readiness precondition (H.7 {@code DOCUMENTS_COMPLETE}). Review fix (a-governance-2):
-     *       every required type must be met by a document that a bank PERSON verified (verified, not awaiting review,
-     *       {@code verifiedBy} a HUMAN principal) and that the integrity gate does not refuse. A channel-declared type, a
-     *       keyword or model classification, or a document awaiting review never meets it on its own: nothing an outside
-     *       party says or a model guesses satisfies a precondition of an automated credit decision.
-     *       {@code awaitingVerification} names the required types received but not yet verified by a person.</li>
-     * </ul>
+     * Origination's own documents verdict. Owner decision 2026-12-22 (reverses review fix a-governance-2): a channel
+     * document counts WITHOUT a person. A required type is met by any document of that type of record that the
+     * integrity gate does not refuse; the type of record is the one the document was classified as on receipt (from the
+     * channel's declared type, its name and its content), or the type a bank person corrected it to
+     * ({@link #correctDocumentType}). {@code missing} names the required types not yet met — what the channel is told
+     * (INFORMATION_REQUIRED with {@code documentsRequired}); {@code complete} (the H.7 {@code DOCUMENTS_COMPLETE}
+     * precondition) is true exactly when it is empty. A document refused by the integrity gate never meets a type.
+     * {@code needsReview} lists, for the bank only, the held documents the classifier flagged for a person's review: it
+     * is shown, and it never blocks.
      */
     public Map<String, Object> documentsVerdict(LoanApplication app, ChannelIntakePolicy policy) {
         List<Document> held = tx.execute(s -> documents.findByApplicationId(app.getId()));
         Set<String> accepted = new LinkedHashSet<>();
-        Set<String> verified = new LinkedHashSet<>();
-        String verifierUnreadable = null;
+        List<Long> needsReview = new ArrayList<>();
         for (Document d : held == null ? List.<Document>of() : held) {
             if (d.getStoredDocId() != null && documentStore.notServedBecause(d.getStoredDocId()) != null) continue;
             if (d.getClassifiedType() == null) continue;
             accepted.add(d.getClassifiedType());
-            if (!d.isVerified() || d.isNeedsReview() || ActorIdentity.isAbsent(d.getVerifiedBy())) continue;
-            try {
-                if (roles.principalKind(d.getVerifiedBy().strip()) == PrincipalKind.HUMAN) verified.add(d.getClassifiedType());
-            } catch (RuntimeException e) {
-                verifierUnreadable = e.getMessage();   // not shown to be a person: it does not meet the type
-            }
+            if (d.isNeedsReview()) needsReview.add(d.getId());
         }
         List<String> missing = new ArrayList<>();
-        List<String> awaiting = new ArrayList<>();
-        for (String req : policy.requiredDocuments()) {
-            if (!accepted.contains(req)) missing.add(req);
-            else if (!verified.contains(req)) awaiting.add(req);
-        }
+        for (String req : policy.requiredDocuments()) if (!accepted.contains(req)) missing.add(req);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("requiredDocuments", policy.requiredDocuments());
         out.put("acceptedTypes", List.copyOf(accepted));
-        out.put("verifiedTypes", List.copyOf(verified));
         out.put("missing", missing);
-        out.put("awaitingVerification", awaiting);
-        out.put("complete", missing.isEmpty() && awaiting.isEmpty());
-        if (verifierUnreadable != null) out.put("verifierNotStated", verifierUnreadable);
-        out.put("basis", "CHANNEL_INTAKE_POLICY/" + policy.channel() + " requiredDocuments. complete: every required type"
-                + " is met by a document of that classified type that a bank person verified (verifiedBy a HUMAN"
-                + " principal) and the integrity gate does not refuse; a channel-declared, keyword- or model-classified"
-                + " type, or a document awaiting review, never meets it on its own. missing: the required types no"
-                + " document of that classified type is yet held for (what the channel is asked to send)");
+        out.put("complete", missing.isEmpty());
+        out.put("needsReview", needsReview);
+        out.put("basis", "CHANNEL_INTAKE_POLICY/" + policy.channel() + " requiredDocuments. Owner decision 2026-12-22:"
+                + " a channel document counts without a person; each required type is met by a document of that type of"
+                + " record (as classified on receipt, or as a bank person corrected it) that the integrity gate does not"
+                + " refuse. complete: no required type is missing. needsReview is shown to the bank and never blocks");
         return out;
     }
 
@@ -634,6 +705,11 @@ public class ChannelIntakeService {
             String m = r.getMessage() == null ? "" : r.getMessage();
             if (m.contains("INTAKE_COUNTERPARTY_AMBIGUOUS")) {
                 return ApiException.conflict("INTAKE_COUNTERPARTY_AMBIGUOUS: the application cannot be received"
+                        + " automatically; nothing was applied — the bank will contact the customer");
+            }
+            if (m.contains("INTAKE_COUNTERPARTY_CLOSED")) {
+                // Owner decision 2026-12-22: the code is kept; the words name no list, no reason and no counterparty.
+                return ApiException.conflict("INTAKE_COUNTERPARTY_CLOSED: the application cannot be received"
                         + " automatically; nothing was applied — the bank will contact the customer");
             }
             return ApiException.conflict("INTAKE_NOT_RECEIVED: the application could not be received just now; nothing"

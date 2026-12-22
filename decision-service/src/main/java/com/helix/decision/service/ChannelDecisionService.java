@@ -114,6 +114,7 @@ public class ChannelDecisionService {
     private final ChannelDecisionRepository rows;
     private final ObjectProvider<AutoDecisionService> autoDecision;
     private final AutomatedDeclineNoticeGate gate;
+    private final com.helix.decision.repo.ApplicantNoticeReleaseRepository releases;
     private final LifecycleNotifier lifecycle;
     private final ObjectProvider<LifecycleNoticeService> notices;
     private final ObjectProvider<NoticeMasterReader> noticeMasters;
@@ -145,6 +146,7 @@ public class ChannelDecisionService {
                                   ObjectProvider<LifecycleNoticeService> notices,
                                   ObjectProvider<NoticeMasterReader> noticeMasters, UpstreamClient upstream,
                                   ActorDirectory roles, AuditService audit, KeyedLock keyedLock,
+                                  com.helix.decision.repo.ApplicantNoticeReleaseRepository releases,
                                   PlatformTransactionManager txm,
                                   @Value("${helix.origination-service.base-url:http://localhost:8083}") String originationUrl,
                                   @Value("${helix.decision.channel.test-budget-override-enabled:false}")
@@ -155,6 +157,7 @@ public class ChannelDecisionService {
         this.rows = rows;
         this.autoDecision = autoDecision;
         this.gate = gate;
+        this.releases = releases;
         this.lifecycle = lifecycle;
         this.notices = notices;
         this.noticeMasters = noticeMasters;
@@ -443,6 +446,20 @@ public class ChannelDecisionService {
      * The projection: a status, the application's refs, and facts from APPLICANT_VARS only. An automated outcome is
      * shown only when the applicant-notice gate would send the decision's own recorded notice.
      */
+    /**
+     * Owner decision 2026-12-22: an AUTOMATED approval is held from the channel exactly as a decline is — the channel
+     * reads IN_REVIEW until a named person has released the applicant's notice of that decision, and while the decision
+     * is superseded or under review. The notice gate holds declines only today, so this projection holds the approval
+     * itself; it reads only local rows, writes nothing, and never moves the decision. Null = not held.
+     */
+    String automatedApprovalHold(String reference, CreditDecision d) {
+        String review = gate.underReview(reference, d.getId());
+        if (review != null) return review;
+        boolean released = Boolean.TRUE.equals(tx.execute(st -> releases.findByDecisionId(d.getId()).isPresent()));
+        return released ? null : "the applicant's notice of automated approval #" + d.getId()
+                + " waits for a named person's release";
+    }
+
     Map<String, Object> projection(Subject s, CreditDecision d, boolean askingNow) {
         Map<String, Object> v = new LinkedHashMap<>();
         v.put("applicationRef", s.reference());
@@ -479,6 +496,7 @@ public class ChannelDecisionService {
                 } catch (RuntimeException e) {
                     held = "the applicant-notice gate could not be read: " + e.getMessage();
                 }
+                if (held == null && approve) held = automatedApprovalHold(s.reference(), d);
                 if (held != null) {
                     status = IN_REVIEW;
                 } else if (approve) {

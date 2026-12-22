@@ -4277,6 +4277,9 @@ export const channelIntake = {
     call<any>(`/counterparty/api/initiation/intake/${counterpartyId}/adoption`, "GET", undefined, actor),
   adopt: (counterpartyId: number, reason: string, actor: string) =>
     call<any>(`/counterparty/api/initiation/intake/${counterpartyId}/adopt`, "POST", { reason }, actor),
+  correctDocumentType: (ref: string, documentId: number, documentType: string, reason: string, actor: string) =>
+    call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/intake/documents/${documentId}/type`, "POST",
+      { documentType, reason }, actor),
   readiness: (ref: string, actor: string) =>
     call<any>(`/decision/api/channel-decisions/${encodeURIComponent(ref)}/readiness`, "GET", undefined, actor),
   record: (ref: string, actor: string) =>

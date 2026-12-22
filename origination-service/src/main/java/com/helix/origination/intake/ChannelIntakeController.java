@@ -20,7 +20,9 @@ import java.util.Map;
  *   <li>{@code GET /api/intake} — the bank's register (person-only, {@code channel-intake-review}; INTERNAL_ONLY);</li>
  *   <li>{@code GET /api/applications/{ref}/intake} — the bank's documents verdict (person-only; deliberately NOT under
  *       {@code /api/intake/*}/*, which the channel's receipt scope reaches);</li>
- *   <li>{@code GET /api/applications/{ref}/channel-duplicates} — the cross-channel duplicates (person-only).</li>
+ *   <li>{@code GET /api/applications/{ref}/channel-duplicates} — the cross-channel duplicates (person-only);</li>
+ *   <li>{@code POST /api/applications/{ref}/intake/documents/{id}/type} — a bank person corrects a channel document's
+ *       type with a reason (person-only, {@code channel-intake-review}; INTERNAL_ONLY).</li>
  * </ul>
  */
 @RestController
@@ -59,6 +61,17 @@ public class ChannelIntakeController {
     public Map<String, Object> verdict(@PathVariable String reference,
                                        @RequestHeader(value = "X-Actor", required = false) String actor) {
         return intake.verdict(reference, actor);
+    }
+
+    /** A bank person corrects a channel document's type, with a reason (body {@code documentType}, {@code reason}). */
+    @PostMapping("/api/applications/{reference}/intake/documents/{documentId}/type")
+    public Map<String, Object> correctDocumentType(@PathVariable String reference, @PathVariable Long documentId,
+                                                   @RequestBody(required = false) Map<String, Object> body,
+                                                   @RequestHeader(value = "X-Actor", required = false) String actor) {
+        Map<String, Object> b = body == null ? Map.of() : body;
+        return intake.correctDocumentType(reference, documentId,
+                b.get("documentType") == null ? null : String.valueOf(b.get("documentType")),
+                b.get("reason") == null ? null : String.valueOf(b.get("reason")), actor);
     }
 
     @GetMapping("/api/applications/{reference}/channel-duplicates")

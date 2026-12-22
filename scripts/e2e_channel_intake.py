@@ -374,6 +374,61 @@ def run(tok_on, tok_pa):
     check("a person's multipart upload still stamps DOCUMENT_UPLOADED HUMAN", st == 200 and len(human) == 1,
           f"{st} {txt[:200]} {du2}")
 
+    print("== 3b. a bank person corrects a channel document's type (owner decision 2026-12-22) ==")
+    tref = f"ON-{RUN}-T"
+    mislabelled = {"fileName": "statement_april.txt", "declaredType": "BANK_STATEMENT", "contentType": "text/plain",
+                   "contentBase64": b64(b"Bank statement April: opening balance, credits, debits, closing balance")}
+    st, t1 = deliver(envelope("ONLINE", tref, customer(f"Relabel Mills {RUN} Pvt Ltd"), docs=[mislabelled]),
+                     token=tok_on)
+    t1 = must(st, t1, "a delivery whose only document is not the required type")
+    tapp = t1["channelView"]["applicationRef"]
+    st, tv = call("GET", f"/origination/api/applications/{q(tapp)}/intake", actor=REVIEWER)
+    tdoc = (tv.get("documents") or [{}])[0]
+    tid, first_type = tdoc.get("documentId"), tdoc.get("classifiedType")
+    check("before the correction the channel reads INFORMATION_REQUIRED naming FINANCIAL_STATEMENT",
+          t1["channelView"]["status"] == "INFORMATION_REQUIRED"
+          and t1["channelView"]["documentsRequired"] == ["FINANCIAL_STATEMENT"] and first_type != "FINANCIAL_STATEMENT",
+          t1["channelView"])
+    path = f"/origination/api/applications/{q(tapp)}/intake/documents/{tid}/type"
+    fix = {"documentType": "FINANCIAL_STATEMENT", "reason": "e2e: the file is the audited financial statement"}
+    tapp_before = app_of(tapp)
+    st, b = call("POST", path, {"documentType": "FINANCIAL_STATEMENT"}, actor=REVIEWER)
+    check("a correction without a reason is 400", st == 400 and "reason" in msg(b).lower(), f"{st} {msg(b)}")
+    st, b = call("POST", path, {"documentType": "NOT_A_TYPE", "reason": "x"}, actor=REVIEWER)
+    check("an unknown document type is 400", st == 400, f"{st} {msg(b)}")
+    st, b = call("POST", path, fix, token=tok_on)
+    check("the channel token cannot correct a type (INTERNAL_ONLY, 403)", st == 403, f"{st} {msg(b)}")
+    st, b = call("POST", path, fix, actor="system.bot")
+    check("a non-person cannot correct a type (403)", st == 403, f"{st} {msg(b)}")
+    st, b = call("POST", f"/origination/api/applications/{q(app_ref)}/intake/documents/{tid}/type", fix, actor=REVIEWER)
+    check("a document of another application is 404", st == 404, f"{st} {msg(b)}")
+    st, b = call("POST", path, {"documentType": first_type, "reason": "same"}, actor=REVIEWER)
+    check("a correction to the type it already has is 409 DOCUMENT_TYPE_UNCHANGED",
+          st == 409 and "DOCUMENT_TYPE_UNCHANGED" in msg(b), f"{st} {msg(b)}")
+    st, b = call("POST", path, fix, actor=REVIEWER)
+    check("a bank person holding channel-intake-review corrects it, with the reason",
+          st == 200 and b.get("correctedType") == "FINANCIAL_STATEMENT" and b.get("correctedBy") == REVIEWER
+          and b.get("correctionReason") == fix["reason"], f"{st} {b}")
+    check("the channel's declared type and the first classification are kept beside it",
+          b.get("declaredType") == "BANK_STATEMENT" and b.get("originalClassifiedType") == first_type, b)
+    check("the documents verdict follows the corrected type (complete)",
+          (b.get("documentsVerdict") or {}).get("complete") is True, b.get("documentsVerdict"))
+    st, rc = call("GET", f"/origination/api/intake/ONLINE/{q(tref)}", token=tok_on)
+    check("the channel's receipt now reads RECEIVED, and still shows the type the channel declared",
+          st == 200 and rc.get("status") == "RECEIVED" and rc["documents"][0]["declaredType"] == "BANK_STATEMENT"
+          and set(rc["documents"][0]) == {"documentId", "declaredType", "status"}, f"{st} {rc}")
+    ev = events("origination", "Application", tapp, "INTAKE_DOCUMENT_TYPE_CORRECTED")
+    check("INTAKE_DOCUMENT_TYPE_CORRECTED is HUMAN, naming from / to / reason",
+          len(ev) == 1 and ev[0].get("actorType") == "HUMAN" and ev[0].get("actor") == REVIEWER
+          and (ev[0].get("detail") or {}).get("to") == "FINANCIAL_STATEMENT"
+          and (ev[0].get("detail") or {}).get("reason") == fix["reason"], ev)
+    tapp_after = app_of(tapp)
+    for k in ("updatedAt",):
+        tapp_before.pop(k, None)
+        tapp_after.pop(k, None)
+    check("the application itself is unchanged by the correction", tapp_after == tapp_before,
+          f"{tapp_before} -> {tapp_after}")
+
     print("== 4. replay, changed payload, another channel ==")
     before = counts()
     st, r = deliver(env1, token=tok_on)
@@ -457,6 +512,56 @@ def run(tok_on, tok_pa):
     check("two identifier matches are 409 INTAKE_COUNTERPARTY_AMBIGUOUS with nothing created",
           st == 409 and "INTAKE_COUNTERPARTY_AMBIGUOUS" in msg(b) and counts() == before,
           f"{st} {msg(b)} {before} {counts()}")
+
+    print("== 6b. a dropped channel prospect is reopened (owner decision 2026-12-22) ==")
+    rv_ref = f"REV-{RUN}"
+    st, r1 = deliver(envelope("ONLINE", f"ON-{RUN}-R1", customer(f"Revive Looms {RUN} Ltd", customerExternalRef=rv_ref)),
+                     token=tok_on)
+    r1 = must(st, r1, "a customer to drop")
+    rcp = cp_by_ref(app_of(r1["channelView"]["applicationRef"])["counterpartyRef"])
+    must(*call("POST", f"/counterparty/api/initiation/intake/{rcp['id']}/adopt", {"reason": "e2e: first look"},
+               actor=ADOPTER), "adopt before the drop")
+    must(*call("POST", f"/counterparty/api/initiation/prospects/{rcp['id']}/decision",
+               {"proceed": False, "reason": "e2e: customer went quiet"}, actor=ADOPTER), "drop")
+    check("the prospect is DROPPED", cp_by_ref(rcp["reference"])["lifecycleStatus"] == "DROPPED")
+    before = counts()
+    st, r2 = deliver(envelope("ONLINE", f"ON-{RUN}-R2", customer(f"Revive Looms {RUN} Ltd", customerExternalRef=rv_ref)),
+                     token=tok_on)
+    r2 = must(st, r2, "the same customer ref after the drop")
+    rapp = app_of(r2["channelView"]["applicationRef"])
+    again = cp_by_ref(rcp["reference"])
+    check("the new application attaches to the SAME counterparty (no second prospect)",
+          rapp["counterpartyRef"] == rcp["reference"] and counts()[1] == before[1],
+          f"{rapp.get('counterpartyRef')} {before} {counts()}")
+    check("it is reopened as a fresh draft: DRAFT, no drop reason, no adopter, KYC NOT_STARTED, no verifier",
+          again["lifecycleStatus"] == "DRAFT" and not again.get("droppedReason") and not again.get("intakeAdoptedBy")
+          and again.get("kycStatus") == "NOT_STARTED" and not again.get("verifiedBy"), again)
+    ev = events("counterparty", "Counterparty", rcp["reference"], "INTAKE_PROSPECT_REOPENED")
+    check("INTAKE_PROSPECT_REOPENED is SYSTEM and keeps the prior status, reason and adopter",
+          len(ev) == 1 and ev[0].get("actorType") == "SYSTEM"
+          and (ev[0].get("detail") or {}).get("priorLifecycleStatus") == "DROPPED"
+          and (ev[0].get("detail") or {}).get("priorDroppedReason") == "e2e: customer went quiet"
+          and (ev[0].get("detail") or {}).get("priorAdoptedBy") == ADOPTER, ev)
+    st, b = call("POST", f"/counterparty/api/initiation/prospects/{rcp['id']}/approve", actor=APPROVER)
+    check("the reopened prospect needs adoption again before approval (403 naming adoption)",
+          st == 403 and "adopt" in msg(b).lower(), f"{st} {msg(b)}")
+    check("the channel's answer for a reopened customer has the keys of any other",
+          sorted(r2["channelView"]) == sorted(r1["channelView"]) and "reopen" not in str(r2).lower(), r2)
+    barred = f"Barred Weaves {RUN}"
+    put_master("NEGATIVE_LIST", f"e2e-chi-rv-{RUN}", {"type": "ENTITY", "value": barred, "reason": "e2e watch entry"})
+    st, x1 = deliver(envelope("ONLINE", f"ON-{RUN}-R3", customer(barred + " Ltd", customerExternalRef=f"BAR-{RUN}")),
+                     token=tok_on)
+    x1 = must(st, x1, "a negative-list customer to drop")
+    xcp = cp_by_ref(app_of(x1["channelView"]["applicationRef"])["counterpartyRef"])
+    must(*call("POST", f"/counterparty/api/initiation/prospects/{xcp['id']}/decision",
+               {"proceed": False, "reason": "e2e: on the watch list"}, actor=ADOPTER), "drop the listed customer")
+    before = counts()
+    st, b = deliver(envelope("ONLINE", f"ON-{RUN}-R4", customer(barred + " Ltd", customerExternalRef=f"BAR-{RUN}")),
+                    token=tok_on)
+    check("a dropped customer on the negative list stays refused: 409 INTAKE_COUNTERPARTY_CLOSED, nothing created",
+          st == 409 and "INTAKE_COUNTERPARTY_CLOSED" in msg(b) and counts() == before
+          and cp_by_ref(xcp["reference"])["lifecycleStatus"] == "DROPPED", f"{st} {msg(b)} {before} {counts()}")
+    check("…in neutral words (no tipping-off)", not [w for w in TIPPING if w in msg(b).lower()], msg(b))
 
     print("== 7. FIELD_POLICY COUNTERPARTY_ONBOARDING on every intake ==")
     fp = copy.deepcopy((active("FIELD_POLICY", "COUNTERPARTY_ONBOARDING") or {}).get("payload") or {"fields": []})

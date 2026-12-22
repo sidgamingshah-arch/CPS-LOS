@@ -107,6 +107,14 @@ try {
   check("it lists the channel's decision request with latency against budget and what the channel was shown",
     / ms of 5000 ms/.test(ct) && /channel was shown/i.test(ct), ct.slice(0, 600));
   check("no raw JSON on the card", !RAW_JSON.test(ct));
+  // Owner decision 2026-12-22: a person may correct a channel document's type, with a reason.
+  await card.locator('button:has-text("Correct type")').first().click().catch(() => {});
+  await page.waitForSelector('[role="dialog"]', { timeout: 10000 }).catch(() => {});
+  const cdlg = await page.locator('[role="dialog"]').innerText().catch(() => "");
+  check("each document offers Correct type: a dialog asking for the type and a reason, keeping the declared type on record",
+    /Correct the type of document #\d+/.test(cdlg) && /Document type/i.test(cdlg) && /Reason/i.test(cdlg)
+      && /declared it as Financial statement/i.test(cdlg), cdlg.slice(0, 400));
+  await page.keyboard.press("Escape");
 
   console.log("== 4. a person without originate ==");
   const second = await launch();

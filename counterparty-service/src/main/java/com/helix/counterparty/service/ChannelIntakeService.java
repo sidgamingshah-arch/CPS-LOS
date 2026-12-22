@@ -48,12 +48,15 @@ import java.util.stream.Collectors;
  *   <li>else a NEW PROSPECT ({@link InitiationService#createProspectFromIntake}): no RM of record, created by the channel's
  *       API client. A NAME-only match never links; it is listed as a possible duplicate for bank users.</li>
  * </ol>
- * A match in steps 1-2 is linked only when the bank has not closed it (DROPPED / DISCARDED) and it is held in a
- * jurisdiction the channel's policy admits (origination sends them); an identifier match outside them counts as no match
- * (it neither links nor makes the intake ambiguous), and one in scope beside one outside is not exactly one. Otherwise
- * the match is not linked and not refused: the intake goes on as a new prospect, and the match is named for bank users
- * only ({@code notLinked}), so the channel never learns whether, or where, the bank holds a customer, or what it decided
- * about one. The guard keeps a digest of the
+ * A match in steps 1-2 is linked only when it is held in a jurisdiction the channel's policy admits (origination sends
+ * them); an identifier match outside them counts as no match (it neither links nor makes the intake ambiguous), and one in
+ * scope beside one outside is not exactly one. Such a match is not linked and not refused: the intake goes on as a new
+ * prospect, and the match is named for bank users only ({@code notLinked}). Owner decision 2026-12-22: a DROPPED /
+ * DISCARDED prospect named by the (channel, customer ref) is REOPENED as a fresh draft (KYC back to NOT_STARTED; the
+ * verifier, drop reason and adoption cleared, each prior value on {@code INTAKE_PROSPECT_REOPENED}) and the new
+ * application attaches to it; a customer the negative list hits now, or a closed record that is no longer a prospect,
+ * stays refused with the neutral 409 {@code INTAKE_COUNTERPARTY_CLOSED}, nothing written, the real reason only on the
+ * bank's trail ({@code INTAKE_COUNTERPARTY_REFUSED}). A closed identifier match is skipped. The guard keeps a digest of the
  * customer record: a redelivery of the same intake ref with a different customer is 409 {@code INTAKE_PAYLOAD_DIFFERS},
  * nothing applied. The negative check runs and is recorded for bank users only. The door never approves an obligor and
  * never writes an existing counterparty.</p>
@@ -110,19 +113,38 @@ public class ChannelIntakeService {
      * The resolution. Refs and codes only beyond the name / jurisdiction / segment the application row itself carries
      * (it is the bank's application); {@code jurisdiction} is the policy's own spelling. {@code possibleDuplicates} are
      * counterparty refs a NAME alone matched, plus every match the door would not link; {@code notLinked} names each of
-     * those with its reason ({@code RECORD_CLOSED} / {@code MATCH_OUT_OF_SCOPE}), for bank users only.
+     * those with its reason ({@code MATCH_OUT_OF_SCOPE} / {@code ALSO_MATCHES_OUT_OF_SCOPE}), for bank users only.
      */
     public record Resolution(Long counterpartyId, String counterpartyRef, String counterpartyName, String jurisdiction,
                              String segment, String matchKind, List<String> possibleDuplicates,
                              boolean negativeCheckHit, boolean created, boolean replayed, List<String> notLinked) {
     }
 
-    /** Why a matched counterparty is not linked: the bank closed it (DROPPED / DISCARDED). */
+    /**
+     * Why a prior resolution is not replayed: the record it named was closed (DROPPED / DISCARDED) since. A fresh
+     * resolution reopens a closed prospect named by the customer ref instead (owner decision 2026-12-22).
+     */
     public static final String NOT_LINKED_CLOSED = "RECORD_CLOSED";
     /** Why a matched counterparty is not linked: it is held in a jurisdiction the channel's policy does not admit. */
     public static final String NOT_LINKED_OUT_OF_SCOPE = "MATCH_OUT_OF_SCOPE";
     /** Why a matched counterparty is not linked: its identifiers also match a counterparty outside the policy's scope. */
     public static final String NOT_LINKED_ALSO_MATCHES_ELSEWHERE = "ALSO_MATCHES_OUT_OF_SCOPE";
+    /** Why a dropped / discarded record named by the customer ref is not reopened: the negative list hits it now. */
+    public static final String REFUSED_NEGATIVE_LIST = "NEGATIVE_LIST_HIT";
+    /** Why a dropped / discarded record named by the customer ref is not reopened: it is no longer a prospect. */
+    public static final String REFUSED_NOT_A_PROSPECT = "NOT_A_PROSPECT";
+
+    /** A customer ref naming a closed record that is not reopened (owner decision 2026-12-22); rolls the resolve back. */
+    private static final class ClosedRefusal extends RuntimeException {
+        final String counterpartyRef;
+        final String reason;
+
+        ClosedRefusal(String counterpartyRef, String reason) {
+            super(reason, null, false, false);
+            this.counterpartyRef = counterpartyRef;
+            this.reason = reason;
+        }
+    }
 
     // ================================================================ resolve
 
@@ -172,6 +194,29 @@ public class ChannelIntakeService {
         CreateProspectRequest prospect = new CreateProspectRequest(c.legalName().strip(), c.legalForm(), c.registrationNo(),
                 c.pan(), c.gstin(), c.lei(), c.cin(), jurisdiction, c.segment().strip(), c.sector(), null, null,
                 null, null, c.country(), null, false, false, false, false);
+        try {
+            return resolveLocked(channel, intakeRef, principal, scope, customerSha, negative, customerRef, lockKeys,
+                    guardKey, prospect, actor);
+        } catch (ClosedRefusal r) {
+            // Nothing was resolved or written (the transaction rolled back). The bank's own trail keeps the real reason;
+            // the answer names no list, no reason and no counterparty.
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("channel", channel);
+            d.put("intakeRef", intakeRef);
+            d.put("reason", r.reason);
+            d.put("appliedNothing", true);
+            tx.executeWithoutResult(st -> audit.system(actor, "INTAKE_COUNTERPARTY_REFUSED", "Counterparty", r.counterpartyRef,
+                    "Channel %s intake %s names %s by its customer ref; it was not reopened (%s)"
+                            .formatted(channel, intakeRef, r.counterpartyRef, r.reason), d));
+            throw ApiException.conflict("INTAKE_COUNTERPARTY_CLOSED: the customer reference names a record the bank"
+                    + " has closed; nothing was created — a bank user resolves it");
+        }
+    }
+
+    private Resolution resolveLocked(String channel, String intakeRef, String principal, List<String> scope,
+                                     String customerSha, boolean negative, String customerRef,
+                                     java.util.TreeSet<String> lockKeys, String guardKey, CreateProspectRequest prospect,
+                                     String actor) {
         return tx.execute(s -> {
             keyedLock.lockAll(CP_LOCK, lockKeys);                 // first statement of the transaction
             IngestionRecord prior = guard.priorIngestion(SourceSystem.APPLICATION_INTAKE, guardKey).orElse(null);
@@ -198,20 +243,36 @@ public class ChannelIntakeService {
             Counterparty matched = null;
             String kind;
             List<String> possible = new ArrayList<>();
-            // Review fix (a-governance-4 / a-channelsecurity-3): a match the door may not link (a record the bank closed,
-            // or one held outside the channel's jurisdictions) is never linked and never refused: the intake goes on as
-            // a new prospect, exactly as for an unknown customer, so the channel learns nothing about the bank's records
-            // or decisions. The match is named here for bank users only (possible duplicates, the register's warnings).
+            // Review fix (a-channelsecurity-3): a match held outside the channel's jurisdictions is never linked and never
+            // refused: the intake goes on as a new prospect, exactly as for an unknown customer, so the channel learns
+            // nothing about the bank's records there. The match is named here for bank users only (possible duplicates,
+            // the register's warnings). A closed record named by the customer ref follows the owner decision below.
             Map<String, String> notLinked = new LinkedHashMap<>();
             String newProspectRef = customerRef;
+            Map<String, Object> reopened = null;
             if (customerRef != null) {
                 Counterparty byRef = repository.findBySourceChannelAndSourceExternalRef(channel, customerRef).orElse(null);
-                String why = byRef == null ? null : notLinkable(byRef, scope);
-                if (why == null) {
+                if (byRef != null && canonical(byRef.getJurisdiction(), scope) == null) {
+                    // Review fix a-channelsecurity-3, unchanged by the owner decision: a record held outside the policy's
+                    // jurisdictions is never linked, and so never reopened either.
+                    notLinked.put(byRef.getReference(), NOT_LINKED_OUT_OF_SCOPE);
+                    newProspectRef = null;   // the unlinked record keeps the (channel, customer ref) pair (unique index)
+                } else if (byRef != null && closed(byRef)) {
+                    // Owner decision 2026-12-22 (replaces review fix a-governance-4): the channel's customer ref naming a
+                    // dropped / discarded PROSPECT reopens it as a fresh draft — the customer checks start again (KYC back
+                    // to NOT_STARTED, verifier cleared) and a named person must adopt it again before anyone approves it;
+                    // the new application attaches to the same counterparty. Two cases stay refused with the neutral 409
+                    // INTAKE_COUNTERPARTY_CLOSED: a customer the negative list hits NOW (read strictly above, at this
+                    // delivery; a drop's free-text reason is never parsed), and a record that is no longer a prospect.
+                    // The real reason goes on the bank's own trail only (INTAKE_COUNTERPARTY_REFUSED, below).
+                    if (negative) throw new ClosedRefusal(byRef.getReference(), REFUSED_NEGATIVE_LIST);
+                    if (!"PROSPECT".equals(byRef.getRecordType())) {
+                        throw new ClosedRefusal(byRef.getReference(), REFUSED_NOT_A_PROSPECT);
+                    }
+                    reopened = reopen(byRef, channel, intakeRef, actor);
                     matched = byRef;
                 } else {
-                    notLinked.put(byRef.getReference(), why);
-                    newProspectRef = null;   // the unlinked record keeps the (channel, customer ref) pair (unique index)
+                    matched = byRef;
                 }
             }
             if (matched != null) {
@@ -257,7 +318,8 @@ public class ChannelIntakeService {
             String summary = "match=" + kind + ";negative=" + negative + ";customer=" + customerSha
                     + ";duplicates=" + String.join(",", possible)
                     + ";unlinked=" + notLinked.entrySet().stream().map(e -> e.getKey() + ":" + e.getValue())
-                            .collect(Collectors.joining(","));
+                            .collect(Collectors.joining(","))
+                    + (reopened == null ? "" : ";reopened=true");
             guard.record(SourceSystem.APPLICATION_INTAKE, guardKey, cp.getReference(), summary);
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("channel", channel);
@@ -267,11 +329,43 @@ public class ChannelIntakeService {
             d.put("notLinked", unlinked);
             d.put("negativeCheckHit", negative);
             d.put("created", created);
+            d.put("reopened", reopened != null);
             audit.system(actor, "INTAKE_COUNTERPARTY_RESOLVED", "Counterparty", cp.getReference(),
                     "Channel %s intake %s resolved to %s (%s)".formatted(channel, intakeRef, cp.getReference(), kind), d);
             return new Resolution(cp.getId(), cp.getReference(), cp.getLegalName(), canonical(cp.getJurisdiction(), scope),
                     cp.getSegment(), kind, List.copyOf(possible), negative, created, false, unlinked);
         });
+    }
+
+    /**
+     * Reopens a dropped / discarded channel prospect for a new application under the same customer ref: back to DRAFT,
+     * the drop reason, the adoption and the KYC verification cleared (each prior value kept on the trail), so the
+     * customer checks run again and a named person adopts it again. Called inside {@link #resolve}'s locked transaction.
+     */
+    private Map<String, Object> reopen(Counterparty cp, String channel, String intakeRef, String actor) {
+        Map<String, Object> prior = new LinkedHashMap<>();
+        prior.put("priorLifecycleStatus", cp.getLifecycleStatus());
+        prior.put("priorDroppedReason", cp.getDroppedReason());
+        prior.put("priorAdoptedBy", cp.getIntakeAdoptedBy());
+        prior.put("priorKycStatus", cp.getKycStatus());
+        prior.put("priorVerifiedBy", cp.getVerifiedBy());
+        prior.put("channel", channel);
+        prior.put("intakeRef", intakeRef);
+        prior.put("nextStep", "the customer checks run again; a named person adopts it again before anyone approves it");
+        cp.setLifecycleStatus("DRAFT");
+        cp.setDroppedReason(null);
+        cp.setIntakeAdoptedBy(null);
+        cp.setIntakeAdoptedAt(null);
+        cp.setKycStatus("NOT_STARTED");
+        cp.setVerifiedBy(null);
+        cp.setVerifiedAt(null);
+        cp.setLastActivityAt(Instant.now());
+        repository.save(cp);
+        audit.system(actor, "INTAKE_PROSPECT_REOPENED", "Counterparty", cp.getReference(),
+                "Channel %s intake %s reopened %s prospect %s (customer checks and adoption start again)"
+                        .formatted(channel, intakeRef, String.valueOf(prior.get("priorLifecycleStatus")).toLowerCase(Locale.ROOT),
+                                cp.getReference()), prior);
+        return prior;
     }
 
     /** 400 with no X-Actor; 403 unless the caller is a SERVICE principal on the writers list. */
@@ -357,6 +451,10 @@ public class ChannelIntakeService {
         c.setLei(CounterpartyService.normalizeIdentifier(p.lei()));
         c.setCin(CounterpartyService.normalizeIdentifier(p.cin()));
         return c;
+    }
+
+    private static boolean closed(Counterparty cp) {
+        return "DROPPED".equals(cp.getLifecycleStatus()) || "DISCARDED".equals(cp.getLifecycleStatus());
     }
 
     /** Why this matched counterparty is not linked to a channel's intake, or null when it may be. */

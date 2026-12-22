@@ -154,6 +154,7 @@ public final class ApiClientScopes {
             "GET /origination/api/intake",
             "GET /origination/api/applications/*/intake",
             "GET /origination/api/applications/*/channel-duplicates",
+            "POST /origination/api/applications/*/intake/documents/*/type",
             "GET /decision/api/channel-decisions/*/readiness",
             "GET /decision/api/channel-decisions/*/record");
 
