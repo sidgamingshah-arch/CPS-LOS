@@ -284,9 +284,11 @@ public class ChannelIntakeService {
                     + "; a new prospect was created — check before adopting it");
         }
         for (String n : notLinked) {
-            // Internal only (the register): the match the door would not link, and why. The channel is never told.
-            warnings.add("MATCH_NOT_LINKED: " + n + " — the customer matched it, it was not linked and a new prospect"
-                    + " was created; check before adopting it");
+            // Internal only (the register): the match the door would not link, and why. The channel is never told. An
+            // out-of-scope match beside one in-scope match no longer stops that one being linked (review fix a-r2-1).
+            warnings.add("MATCH_NOT_LINKED: " + n + " — the customer matched it and it was not linked; " + (cp.created()
+                    ? "a new prospect was created — check before adopting it"
+                    : "the application attaches to " + cp.counterpartyRef()));
         }
         ChannelIntake row = new ChannelIntake();
         row.setChannel(channel);

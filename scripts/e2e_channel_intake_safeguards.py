@@ -17,7 +17,10 @@ Asserts:
   * the jurisdiction (a-correctness-7): "in-rbi" lands as the policy's IN-RBI on the application and the prospect;
   * an identifier match outside the policy's jurisdictions (a-channelsecurity-3) is a 200 with a new prospect, the
     match left byte-identical, recorded MATCH_NOT_LINKED on the register, the channel's answer shaped like a clean one;
-    one in-scope plus one out-of-scope match links neither and is not AMBIGUOUS;
+    one in-scope plus one out-of-scope match links the in-scope one, is not AMBIGUOUS and names the other (a-r2-1);
+  * three deliveries of a customer the bank holds only outside the policy's jurisdictions (a-r2-1) are answered exactly
+    as three of an unknown customer: 200, 200, 200 — the first creates a prospect, the next two attach to it (before the
+    fix the second duplicated it and the third was 409 AMBIGUOUS, telling the channel the bank held the customer);
   * a customer ref naming a prospect the bank DROPPED (owner decision 2026-12-22, item 15, which replaces
     a-governance-4) is a 200 that reopens it as a draft and attaches the application to it, the channel's answer shaped
     like a clean one with no closure or reopening word; a dropped prospect under the ref held outside the policy's
@@ -26,6 +29,10 @@ Asserts:
     another customer is 409 INTAKE_PAYLOAD_DIFFERS (nothing created), the same customer in another case replays, a door
     call without the policy's jurisdictions is 400, out of them 409; then the intake of that ref with the other customer
     is a neutral 409 with nothing written, and with the first customer a 200 on the door's prospect;
+  * a door replay whose record was dropped since (a-r2-2: origination never wrote the application of that ref) is
+    resolved afresh, never 409 INTAKE_NOT_RECEIVABLE ("deliver it again" for ever): under its customer ref the prospect
+    is reopened (owner decision 15) and the guard then replays it; with no customer ref a new prospect, the dropped one
+    named RECORD_CLOSED for bank users and left byte-identical; the intake of the ref is then received;
   * 16 distinct deliveries in parallel (a-correctness-2) are all 200 — no 5xx, no INTAKE_BUSY — with 16 applications;
     on the shared SQLite stack this is a smoke check (one writer); it bites on the PostgreSQL profile (pool 10);
   * every application received has its workflow instance (a-correctness-6: materialised after the commit).
@@ -259,6 +266,7 @@ def run(tok):
         check("…the out-of-scope record is byte-identical", snapshot(out_cp["reference"]) == out_snap)
     in_cp = make_cp(f"Home Spinners {RUN} Ltd", JUR, "IN", pan=pan("ZR"))
     out2 = make_cp(f"Gulf Twin {RUN} LLC", OUT_JUR, "AE", cin=f"U17100MH2011PTC{RUN[-6:]}")
+    in_snap, out2_snap = snapshot(in_cp["reference"]), snapshot(out2["reference"])
     before = CI.counts()
     st, m2 = CI.deliver(CI.envelope("ONLINE", ref("MIX"), CI.customer(f"Mixed Match {RUN} Pvt Ltd", pan=pan("ZR"),
                                                                        cin=f"U17100MH2011PTC{RUN[-6:]}")), token=tok)
@@ -266,13 +274,67 @@ def run(tok):
     if st == 200:
         mapp = CI.app_of(m2["channelView"]["applicationRef"]) or {}
         row = register_row(mapp.get("reference"))
-        check("…neither is linked: a new prospect, one application and one counterparty more",
-              mapp.get("counterpartyRef") not in (in_cp["reference"], out2["reference"])
-              and CI.counts()[0] == before[0] + 1 and CI.counts()[1] == before[1] + 1, f"{row} {before} {CI.counts()}")
+        # Review fix a-r2-1: the out-of-scope match counts as no match, so it does not stop the in-scope one linking.
+        check("…the in-scope match is linked (IDENTIFIER): one application more, no counterparty more",
+              mapp.get("counterpartyRef") == in_cp["reference"] and row.get("matchKind") == "IDENTIFIER"
+              and CI.counts()[0] == before[0] + 1 and CI.counts()[1] == before[1], f"{row} {before} {CI.counts()}")
         warns = " | ".join(row.get("warnings") or [])
-        check("…both are recorded (ALSO_MATCHES_OUT_OF_SCOPE, MATCH_OUT_OF_SCOPE)",
-              f"{in_cp['reference']} ALSO_MATCHES_OUT_OF_SCOPE" in warns and f"{out2['reference']} MATCH_OUT_OF_SCOPE" in warns,
+        check("…the out-of-scope one is recorded MATCH_OUT_OF_SCOPE for bank users, the in-scope one is not 'not linked'",
+              f"{out2['reference']} MATCH_OUT_OF_SCOPE" in warns and f"MATCH_NOT_LINKED: {in_cp['reference']}" not in warns,
               warns)
+        check("…both records are byte-identical (the door writes no existing counterparty)",
+              snapshot(in_cp["reference"]) == in_snap and snapshot(out2["reference"]) == out2_snap)
+        check("…and the answer has exactly the keys of a clean delivery's, with no tipping word",
+              sorted(m2["channelView"]) == sorted(clean["channelView"])
+              and m2["result"].get("warnings") == clean["result"].get("warnings")
+              and not [w for w in TIPPING if w in json.dumps(m2).lower()], m2)
+
+    print("== 5b. three deliveries of a customer held only outside the policy's jurisdictions (a-r2-1) ==")
+    held = make_cp(f"Gulf Combers {RUN} LLC", OUT_JUR, "AE", pan=pan("ZT"))
+    held_snap = snapshot(held["reference"])
+
+    def three(tag, name, p):
+        outs = []
+        for i in range(3):
+            st, b = CI.deliver(CI.envelope("ONLINE", ref(f"{tag}{i}"), CI.customer(name, pan=p)), token=tok)
+            outs.append((st, b))
+        return outs
+
+    known = three("HELD", f"Gulf Combers India {RUN} Pvt Ltd", pan("ZT"))
+    unknown = three("NEW", f"Fresh Combers {RUN} Pvt Ltd", pan("ZU"))
+    check("three deliveries of the held customer are 200, 200, 200 — as three of an unknown customer's",
+          [s for s, _ in known] == [200, 200, 200] and [s for s, _ in unknown] == [200, 200, 200],
+          f"held {[(s, msg(b)) for s, b in known]} unknown {[(s, msg(b)) for s, b in unknown]}")
+    if all(s == 200 for s, _ in known + unknown):
+        apps_k = [CI.app_of(b["channelView"]["applicationRef"]) or {} for _, b in known]
+        apps_u = [CI.app_of(b["channelView"]["applicationRef"]) or {} for _, b in unknown]
+        cps_k = [a.get("counterpartyRef") for a in apps_k]
+        cps_u = [a.get("counterpartyRef") for a in apps_u]
+        check("…for both: the first creates a prospect and the next two attach to that same prospect",
+              len(set(cps_k)) == 1 and len(set(cps_u)) == 1 and None not in cps_k + cps_u
+              and held["reference"] not in cps_k, f"held {cps_k} unknown {cps_u}")
+        rows_k = [register_row(a.get("reference")) for a in apps_k]
+        rows_u = [register_row(a.get("reference")) for a in apps_u]
+        check("…match kinds NEW_PROSPECT, IDENTIFIER, IDENTIFIER for both (never a duplicate prospect)",
+              [r.get("matchKind") for r in rows_k] == ["NEW_PROSPECT", "IDENTIFIER", "IDENTIFIER"]
+              and [r.get("matchKind") for r in rows_u] == ["NEW_PROSPECT", "IDENTIFIER", "IDENTIFIER"],
+              f"held {[r.get('matchKind') for r in rows_k]} unknown {[r.get('matchKind') for r in rows_u]}")
+        check("…each of the held customer's records names the out-of-scope match MATCH_OUT_OF_SCOPE for bank users",
+              all(any(f"MATCH_NOT_LINKED: {held['reference']} MATCH_OUT_OF_SCOPE" in w for w in r.get("warnings") or [])
+                  for r in rows_k), [r.get("warnings") for r in rows_k])
+
+        def shape(b):
+            v = b["channelView"]
+            return (sorted(b), sorted(v), v.get("status"), v.get("documentsRequired"),
+                    [d.get("status") for d in v.get("documents") or []], b["result"].get("warnings"),
+                    b.get("duplicate"))
+
+        check("…each answer has exactly the keys, status, documents and warnings of the unknown customer's",
+              [shape(b) for _, b in known] == [shape(b) for _, b in unknown],
+              f"{[shape(b) for _, b in known]} | {[shape(b) for _, b in unknown]}")
+        check("…and no answer says anything about scope, a match or where the bank holds the customer",
+              not [w for _, b in known for w in TIPPING if w in json.dumps(b).lower()])
+        check("…the out-of-scope record is byte-identical", snapshot(held["reference"]) == held_snap)
 
     print("== 6. a customer the bank dropped is reopened, and the channel cannot tell (owner decision, item 15) ==")
     # Item 15 replaces review fix a-governance-4: a dropped prospect under the same customer ref is reopened as a fresh
@@ -349,6 +411,57 @@ def run(tok):
     check("with customer A it is received on the door's prospect",
           a["duplicate"] is False and (CI.app_of(a["channelView"]["applicationRef"]) or {}).get("counterpartyRef")
           == r1.get("counterpartyRef"), a)
+
+    print("== 7b. a door replay whose record was dropped since is resolved afresh (a-r2-2) ==")
+    # Origination calls the door again for an intake ref only when it never wrote that ref's application (its write
+    # failed after the door answered). Before the fix the door then answered 409 INTAKE_NOT_RECEIVABLE, which the channel
+    # reads as "deliver it again" — for ever. Driven here through the door itself, as origination's service principal.
+    xref = f"CHS-RX-{RUN}"
+    rref = ref("RDOOR")
+    c_r = CI.customer(f"Replay Dyes {RUN} Pvt Ltd", customerExternalRef=xref)
+    r1 = must(*door(rref, c_r), "the door resolves the intake ref to a new prospect under the customer ref")
+    must(*call("POST", f"/counterparty/api/initiation/prospects/{r1.get('counterpartyId')}/decision",
+               {"proceed": False, "reason": "e2e: lead dropped before the application was written"}, actor=RM),
+         "drop the door's prospect")
+    before = CI.counts()
+    st, r2 = door(rref, c_r)
+    check("the same intake ref again, its prospect DROPPED since: a 200, not INTAKE_NOT_RECEIVABLE",
+          st == 200 and "NOT_RECEIVABLE" not in json.dumps(r2), f"{st} {msg(r2)}")
+    if st == 200:
+        check("…resolved afresh (not replayed): the customer ref reopens the SAME prospect as a draft (owner decision 15)",
+              r2.get("replayed") is False and r2.get("counterpartyRef") == r1.get("counterpartyRef")
+              and r2.get("matchKind") == "CHANNEL_CUSTOMER_REF"
+              and snapshot(r1["counterpartyRef"]).get("lifecycleStatus") == "DRAFT" and CI.counts()[1] == before[1],
+              f"{r2} {snapshot(r1['counterpartyRef'])}")
+        check("…one SYSTEM INTAKE_PROSPECT_REOPENED on its trail",
+              [e.get("actorType") for e in CI.events("counterparty", "Counterparty", r1["counterpartyRef"],
+                                                     "INTAKE_PROSPECT_REOPENED")] == ["SYSTEM"])
+    st, r3 = door(rref, c_r)
+    check("…and the guard, re-pointed (one record per intake ref), now replays that resolution",
+          st == 200 and r3.get("replayed") is True and r3.get("counterpartyRef") == r1.get("counterpartyRef"),
+          f"{st} {r3}")
+    st, a = CI.deliver(CI.envelope("ONLINE", rref, c_r), token=tok)
+    check("the intake of that ref is then received on the reopened prospect",
+          st == 200 and a.get("duplicate") is False
+          and (CI.app_of(a["channelView"]["applicationRef"]) or {}).get("counterpartyRef") == r1.get("counterpartyRef"),
+          f"{st} {msg(a)}")
+    nref = ref("NDOOR")
+    c_n = CI.customer(f"Unreferenced Dyes {RUN} Pvt Ltd")
+    n1 = must(*door(nref, c_n), "the door resolves an intake ref with no customer ref to a new prospect")
+    must(*call("POST", f"/counterparty/api/initiation/prospects/{n1.get('counterpartyId')}/decision",
+               {"proceed": False, "reason": "e2e: lead dropped before the application was written"}, actor=RM),
+         "drop that prospect")
+    n1_snap = snapshot(n1["counterpartyRef"])
+    st, n2 = door(nref, c_n)
+    check("with no customer ref: a 200 with a NEW prospect; the dropped one named RECORD_CLOSED for bank users only and"
+          " left byte-identical",
+          st == 200 and n2.get("created") is True and n2.get("counterpartyRef") != n1.get("counterpartyRef")
+          and f"{n1['counterpartyRef']} RECORD_CLOSED" in (n2.get("notLinked") or [])
+          and snapshot(n1["counterpartyRef"]) == n1_snap, f"{st} {n2}")
+    st, n3 = door(nref, c_n)
+    check("…and the guard replays the new prospect from then on",
+          st == 200 and n3.get("replayed") is True and n3.get("counterpartyRef") == (n2 or {}).get("counterpartyRef"),
+          f"{st} {n3}")
 
     print("== 8. sixteen distinct deliveries in parallel ==")
     before = CI.counts()

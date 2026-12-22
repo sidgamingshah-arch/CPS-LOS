@@ -49,9 +49,12 @@ import java.util.stream.Collectors;
  *       API client. A NAME-only match never links; it is listed as a possible duplicate for bank users.</li>
  * </ol>
  * A match in steps 1-2 is linked only when it is held in a jurisdiction the channel's policy admits (origination sends
- * them); an identifier match outside them counts as no match (it neither links nor makes the intake ambiguous), and one in
- * scope beside one outside is not exactly one. Such a match is not linked and not refused: the intake goes on as a new
- * prospect, and the match is named for bank users only ({@code notLinked}). Owner decision 2026-12-22: a DROPPED /
+ * them); an identifier match outside them counts as no match: it neither links, nor makes the intake ambiguous, nor stops
+ * the one in-scope match being linked (review fix a-r2-1). Such a match is not linked and not refused, and it is named for
+ * bank users only ({@code notLinked}); what the channel is answered is what it would be had the bank never held it. A
+ * prior resolution of the same intake ref whose record can no longer be linked (closed, out of scope or not held) is
+ * resolved afresh under the same locks and its guard re-pointed ({@link IngestionGuard#rebind}), never answered "deliver
+ * it again" for ever (review fix a-r2-2). Owner decision 2026-12-22: a DROPPED /
  * DISCARDED prospect named by the (channel, customer ref) is REOPENED as a fresh draft (KYC back to NOT_STARTED; the
  * verifier, drop reason and adoption cleared, each prior value on {@code INTAKE_PROSPECT_REOPENED}) and the new
  * application attaches to it; a customer the negative list hits now, or a closed record that is no longer a prospect,
@@ -113,7 +116,8 @@ public class ChannelIntakeService {
      * The resolution. Refs and codes only beyond the name / jurisdiction / segment the application row itself carries
      * (it is the bank's application); {@code jurisdiction} is the policy's own spelling. {@code possibleDuplicates} are
      * counterparty refs a NAME alone matched, plus every match the door would not link; {@code notLinked} names each of
-     * those with its reason ({@code MATCH_OUT_OF_SCOPE} / {@code ALSO_MATCHES_OUT_OF_SCOPE}), for bank users only.
+     * those with its reason ({@code MATCH_OUT_OF_SCOPE}, or for the record an earlier resolution of the same intake ref
+     * named, {@code RECORD_CLOSED} / {@code RECORD_NOT_HELD}), for bank users only.
      */
     public record Resolution(Long counterpartyId, String counterpartyRef, String counterpartyName, String jurisdiction,
                              String segment, String matchKind, List<String> possibleDuplicates,
@@ -121,14 +125,15 @@ public class ChannelIntakeService {
     }
 
     /**
-     * Why a prior resolution is not replayed: the record it named was closed (DROPPED / DISCARDED) since. A fresh
-     * resolution reopens a closed prospect named by the customer ref instead (owner decision 2026-12-22).
+     * Why a prior resolution is not replayed: the record it named was closed (DROPPED / DISCARDED) since. The intake ref
+     * is resolved afresh instead (review fix a-r2-2), which reopens a closed prospect named by the customer ref (owner
+     * decision 2026-12-22); the earlier record is named with this reason when the fresh resolution does not attach to it.
      */
     public static final String NOT_LINKED_CLOSED = "RECORD_CLOSED";
+    /** Why a prior resolution is not replayed: counterparty-service no longer holds the record it named. */
+    public static final String NOT_LINKED_NOT_HELD = "RECORD_NOT_HELD";
     /** Why a matched counterparty is not linked: it is held in a jurisdiction the channel's policy does not admit. */
     public static final String NOT_LINKED_OUT_OF_SCOPE = "MATCH_OUT_OF_SCOPE";
-    /** Why a matched counterparty is not linked: its identifiers also match a counterparty outside the policy's scope. */
-    public static final String NOT_LINKED_ALSO_MATCHES_ELSEWHERE = "ALSO_MATCHES_OUT_OF_SCOPE";
     /** Why a dropped / discarded record named by the customer ref is not reopened: the negative list hits it now. */
     public static final String REFUSED_NEGATIVE_LIST = "NEGATIVE_LIST_HIT";
     /** Why a dropped / discarded record named by the customer ref is not reopened: it is no longer a prospect. */
@@ -220,6 +225,8 @@ public class ChannelIntakeService {
         return tx.execute(s -> {
             keyedLock.lockAll(CP_LOCK, lockKeys);                 // first statement of the transaction
             IngestionRecord prior = guard.priorIngestion(SourceSystem.APPLICATION_INTAKE, guardKey).orElse(null);
+            String priorRef = null;
+            String priorWhy = null;
             if (prior != null) {
                 if (!customerSha.equals(summaryValue(prior.getSummary(), "customer"))) {
                     // A guard with no customer digest (recorded before this fix) cannot be shown to be the same customer.
@@ -227,18 +234,21 @@ public class ChannelIntakeService {
                             + " a different customer record; nothing was applied");
                 }
                 Counterparty cp = repository.findByReference(prior.getCanonicalRef()).orElse(null);
-                if (cp != null) {
-                    String why = notLinkable(cp, scope);
-                    if (why != null) {
-                        throw ApiException.conflict("INTAKE_NOT_RECEIVABLE: intake " + intakeRef + " resolved to "
-                                + cp.getReference() + ", which is no longer linkable (" + why + "); nothing was applied");
-                    }
+                String why = cp == null ? NOT_LINKED_NOT_HELD : notLinkable(cp, scope);
+                if (why == null) {
                     return new Resolution(cp.getId(), cp.getReference(), cp.getLegalName(),
                             canonical(cp.getJurisdiction(), scope), cp.getSegment(), summaryValue(prior.getSummary(), "match"),
                             listOf(prior.getSummary(), "duplicates"),
                             "true".equals(summaryValue(prior.getSummary(), "negative")), false, true,
                             listOf(prior.getSummary(), "unlinked").stream().map(x -> x.replace(':', ' ')).toList());
                 }
+                // Review fix a-r2-2: the record this intake ref resolved to can no longer be linked (closed, out of scope
+                // or not held), and the application was never written (origination calls the door only then). Refusing
+                // would tell the channel to deliver again for ever; instead the ref is resolved afresh below, under the
+                // same locks, exactly as a first delivery now would be (owner decision 2026-12-22: a closed prospect named
+                // by the customer ref is reopened, or the neutral refusal), and its guard record is re-pointed.
+                priorRef = prior.getCanonicalRef();
+                priorWhy = why;
             }
             Counterparty matched = null;
             String kind;
@@ -292,22 +302,25 @@ public class ChannelIntakeService {
                     }
                 }
                 // An identifier match outside the policy's jurisdictions counts as no match for the channel: it neither
-                // links nor makes the intake ambiguous (that would tell the channel the bank holds the customer there).
+                // links, nor makes the intake ambiguous, nor stops the one in-scope match being linked (review fix
+                // a-r2-1). Any of those would tell the channel the bank holds the customer there: when it stopped the
+                // link, the door's own prospect of a first delivery was duplicated on the second and the third was
+                // AMBIGUOUS — answers an unknown customer never gets. It is named for bank users only.
                 if (inScope.size() > 1) {
                     throw ApiException.conflict("INTAKE_COUNTERPARTY_AMBIGUOUS: the customer's identifiers match "
                             + inScope.size() + " counterparties; nothing was created — a bank user resolves it");
                 }
                 for (Counterparty o : outOfScope) notLinked.put(o.getReference(), NOT_LINKED_OUT_OF_SCOPE);
-                if (inScope.size() == 1 && outOfScope.isEmpty()) {
+                if (inScope.size() == 1) {
                     matched = inScope.get(0);
                     kind = MATCH_IDENTIFIER;
                     possible.clear();
                 } else {
-                    // Exactly one identifier match is the only link; one in scope beside another elsewhere is not exactly
-                    // one, so nothing is linked and both are named for bank users.
-                    for (Counterparty i : inScope) notLinked.put(i.getReference(), NOT_LINKED_ALSO_MATCHES_ELSEWHERE);
                     kind = MATCH_NEW;
                 }
+            }
+            if (priorRef != null && (matched == null || !priorRef.equals(matched.getReference()))) {
+                notLinked.putIfAbsent(priorRef, priorWhy);   // the record the earlier resolution named, for bank users
             }
             for (String ref : notLinked.keySet()) if (!possible.contains(ref)) possible.add(ref);
             List<String> unlinked = notLinked.entrySet().stream().map(e -> e.getKey() + " " + e.getValue()).toList();
@@ -320,10 +333,20 @@ public class ChannelIntakeService {
                     + ";unlinked=" + notLinked.entrySet().stream().map(e -> e.getKey() + ":" + e.getValue())
                             .collect(Collectors.joining(","))
                     + (reopened == null ? "" : ";reopened=true");
-            guard.record(SourceSystem.APPLICATION_INTAKE, guardKey, cp.getReference(), summary);
+            if (prior == null) {
+                guard.record(SourceSystem.APPLICATION_INTAKE, guardKey, cp.getReference(), summary);
+            } else {
+                // One delivery, one guard record, re-pointed at where the intake now resolves (under the guard key's lock:
+                // a concurrent delivery of this ref waits, then replays this resolution).
+                guard.rebind(SourceSystem.APPLICATION_INTAKE, guardKey, cp.getReference(), summary);
+            }
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("channel", channel);
             d.put("intakeRef", intakeRef);
+            if (priorRef != null) {
+                d.put("reResolvedFrom", priorRef);
+                d.put("priorNotLinkable", priorWhy);
+            }
             d.put("matchKind", kind);
             d.put("possibleDuplicates", possible);
             d.put("notLinked", unlinked);
