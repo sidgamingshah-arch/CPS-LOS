@@ -329,8 +329,25 @@ def run(_provider):
               after == before[r], {k: (before[r][k], after[k]) for k in after if after[k] != before[r].get(k)})
 
 
+def browser_suite():
+    """HELIX_REPORTING_UI=1: also run the browser suite (stack-free part, and the live part against Vite on :5173)."""
+    import subprocess
+    fe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend")
+    for args, label in ((["node", "e2e/reporting_exports.mjs"], "stack-free"), (["node", "e2e/reporting_exports.mjs", "--stack"], "live")):
+        r = subprocess.run(args, cwd=fe, capture_output=True, text=True, timeout=600)
+        tail = (r.stdout or "").strip().splitlines()[-1:] or [r.stderr[-300:]]
+        check(f"browser suite ({label}): xlsx / print exports on a DataTable and the dashboard", r.returncode == 0, tail)
+
+
+def run_all(provider):
+    run(provider)
+    if os.environ.get("HELIX_REPORTING_UI") == "1":
+        print("== 10. browser suite ==")
+        browser_suite()
+
+
 def main():
-    H.main_with("e2e_reporting_exports", run)
+    H.main_with("e2e_reporting_exports", run_all)
 
 
 if __name__ == "__main__":

@@ -319,6 +319,9 @@ export const SCREENS: ScreenMeta[] = [
     "Canonical outbound feeds to ERM, Finance/GL, CPR and CRILC. Each as-of day is one idempotent batch; re-running returns the existing batch."),
 
   // ---- Administration ----
+  S("portfoliodashboard", "Portfolio Dashboard", "Reports & Operations", GROUP_PORTFOLIO, "book",
+    "DPD buckets, related-party exposure, average yield, top ECL and top defaulters, in one currency with its basis.",
+    "Portfolio dashboard (Theme M): DPD buckets by the governed PROVISIONING pack's IRAC / SMA classes, related-party exposure, the EAD-weighted average yield as priced, the top-N ECL and the ECL stage-3 defaulters. Money is stated in one currency with its basis; a figure that cannot be stated reads Not stated. Deterministic and read-only; Excel and Print / PDF export what is shown."),
   S("rulepacks", "Jurisdictions & Rule Packs", "Administration", GROUP_CONFIG, "config",
     "Versioned, dual-signed rule packs per jurisdiction.",
     "The regulatory abstraction layer: versioned rule packs per jurisdiction, each activated by two sign-offs."),

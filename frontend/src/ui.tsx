@@ -13,7 +13,8 @@ import {
   AppContext, useApp, canOpen, cannotOpenReason, buildHash, routeFor, type NavOpts,
 } from "./app-context";
 import { screenMeta, isSyndicatedDeal, stageEntry, SANCTIONED_LABEL, SYNDICATED_LABEL, type StageKey } from "./screens";
-import { counterparty as counterpartyApi, fmt, origination, syndication } from "./api";
+import { counterparty as counterpartyApi, fmt, origination, printing, syndication } from "./api";
+import { dayStamp, printHtml, XLSX_MIME, xlsxBytes, type ExportCell } from "./table-export";
 import { isUnmasked, maskValue, piiRuleFor, usePiiPolicy } from "./pii";
 import {
   INCREMENTAL_NOT_STATED, caseRating, existingExposure, invalidateCaseHeader, proposedExposure, useCaseHeader, validityText,
@@ -750,6 +751,10 @@ export type DataTableProps<T> = {
   empty?: React.ReactNode;
   /** Slot for page-specific actions, right of the toolbar. */
   toolbarRight?: React.ReactNode;
+  /** Theme M: the title of the Excel sheet / print page (default: the table id). */
+  exportTitle?: string;
+  /** Theme M: lines stated beside the exported rows (currency basis, scope, warnings) — the screen's own words. */
+  exportNotes?: string[];
   /** Optional extra class(es) per row (e.g. to mark a selected row). Additive: when
    *  absent the row markup is byte-identical to before. */
   rowClassName?: (row: T) => string | undefined;
@@ -812,13 +817,13 @@ export function DataTable<T>(props: DataTableProps<T>) {
 
 function DataTableInner<T>({
   id, columns: columnsIn, rows, rowKey, onRowClick, initialPageSize = 25, empty, toolbarRight,
-  rowClassName, onCellSave, initialSort, minimal,
+  rowClassName, onCellSave, initialSort, minimal, exportTitle, exportNotes,
 }: DataTableProps<T>) {
   // Every header (screen, sort / filter labels, CSV) in the bank's own names (Master Data → Nomenclature).
   const nomenclatureVersion = useNomenclature();
   // G3: a column keyed by a field the governed PII_MASKING_POLICY names (PAN, Aadhaar …) shows — and filters / exports —
   // the masked value for a reader without one of the policy's unmasked roles. Display only; nothing stored changes.
-  const { roles: viewerRoles, actor: viewer } = useContext(AppContext);
+  const { roles: viewerRoles, actor: viewer, notify: appNotify } = useContext(AppContext);
   const pii = usePiiPolicy(viewer);
   const columns = useMemo(() => columnsIn.map((c) => {
     const base = { ...c, header: term(c.header) };
@@ -1018,6 +1023,36 @@ function DataTableInner<T>({
     URL.revokeObjectURL(url);
   };
 
+  // Theme M: Excel and print take EXACTLY the CSV's values — the visible exportable columns, their term() headers, the
+  // basis value of each cell (masked where PII_MASKING_POLICY masks it), in the on-screen sort and filter.
+  const exportTable = () => {
+    const cols = visibleCols.filter((c) => c.csv !== false);
+    const cell = (c: Col<T>, row: T): ExportCell => {
+      const v = basis(c, row);
+      return typeof v === "number" && Number.isFinite(v) ? v : String(v);
+    };
+    const notes = [...(exportNotes ?? [])];
+    if (pii.policy && cols.some((c) => piiRuleFor(pii.policy, c.key)) && !isUnmasked(pii.policy, viewerRoles))
+      notes.push("Personal data is masked as on screen (PII_MASKING_POLICY).");
+    notes.push(`Exported by ${viewer || "an unnamed reader"} · ${sorted.length} rows, as filtered and sorted on screen.`);
+    return { title: exportTitle || id, headers: cols.map((c) => c.header), rows: sorted.map((row) => cols.map((c) => cell(c, row))), notes };
+  };
+  const exportXlsx = () => {
+    const blob = new Blob([xlsxBytes(exportTable()) as BlobPart], { type: XLSX_MIME });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${id}-${dayStamp()}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+  const exportPrint = () => {
+    printing.openHtmlWindow(printHtml(exportTable(), new Date().toISOString()),
+      (m, err) => appNotify?.(m, err ? "err" : "ok"));
+  };
+
   const saveView = () => {
     const name = viewName.trim();
     if (!name) return;
@@ -1096,6 +1131,8 @@ function DataTableInner<T>({
           </div>
 
           <button className="btn subtle dt-btn" onClick={exportCsv}>Export CSV</button>
+          <button className="btn subtle dt-btn" data-export="xlsx" onClick={exportXlsx}>Export Excel</button>
+          <button className="btn subtle dt-btn" data-export="print" onClick={exportPrint}>Print / PDF</button>
         </div>
         {toolbarRight && <div className="dt-toolbar-right">{toolbarRight}</div>}
       </div>}

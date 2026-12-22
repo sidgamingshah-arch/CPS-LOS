@@ -158,7 +158,7 @@ export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
   // raroccase: a pre-deal calculator (Pipeline & RM Book → Quick price, plan correction 4): it needs no case.
   scf: "modules", raroccase: "modules", icrcountry: "modules", exposures: "modules", globalcashflow: "modules",
   mis: "modules", reportbuilder: "modules", ratingtransitions: "modules",
-  rarocrollup: "modules", exports: "modules", tatreports: "modules",
+  rarocrollup: "modules", exports: "modules", tatreports: "modules", portfoliodashboard: "modules",
   rulepacks: "modules", calibrationpreview: "modules", masters: "modules", memotemplates: "modules", borrowerprofilepolicy: "modules",
   modelbuilder: "modules", formulabuilder: "modules", approvalrules: "modules", governance: "modules",
   llmconfig: "modules", llmusage: "modules", integrationhub: "modules", apiusage: "modules", branding: "modules", dataconnectors: "modules", notifications: "modules", audit: "modules",
