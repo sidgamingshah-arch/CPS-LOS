@@ -168,7 +168,9 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
     try { report = await integrity.report("counterparty", doc.id); } catch { report = null; }
     setLastDoc({ doc, report });
     return individuals.idvManual(ref, doc.id, kind, actor);
-  }, { success: "Manual check recorded (pending review)", conflict: (m: string) => m, reload });
+  }, { success: "Manual check recorded (pending review)", conflict: (m: string) => m, reload,
+    // the recorded file is not offered again: a second click would store and record it a second time
+    onDone: () => { setFile(null); setKind(""); } });
   const runOnline = () => run(() => individuals.idvOnline(ref, cpId, actor), {
     confirm: { title: `Run the online check for ${ref}`, confirmLabel: "Run check",
       body: "The registry is asked through the governed external data hub (a metered call). The person's ID is sent to the provider only as the request's identifier and recorded masked." },
@@ -293,7 +295,8 @@ export default function IndividualsPanel({ cpId }: { cpId: number }) {
           {refusal && <RefusalNotice message={refusal} />}
         </div>
       </Card>
-      {selected && <IdvHistory cpId={cpId} person={selected} policy={policy} onChange={list.reload} />}
+      {/* keyed by person: another person's card starts empty (no file, kind, stored document or refusal carried over) */}
+      {selected && <IdvHistory key={selected.individualRef ?? selected.reference} cpId={cpId} person={selected} policy={policy} onChange={list.reload} />}
     </div>
   );
 }
