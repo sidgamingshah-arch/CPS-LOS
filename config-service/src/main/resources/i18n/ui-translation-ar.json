@@ -152,7 +152,10 @@
       "Quick access": "وصول سريع",
       "Reset to my role's default": "العودة إلى الإعداد الافتراضي لدوري",
       "Search screens, counterparties, deals…": "ابحث في الشاشات والأطراف المقابلة والصفقات…",
-      "Signed in as": "تم تسجيل الدخول باسم"
+      "Signed in as": "تم تسجيل الدخول باسم",
+      "Quick Decision": "القرار السريع",
+      "Quick decision": "قرار سريع",
+      "Channel Intake": "استلام طلبات القنوات"
     },
     "common": {
       "Jurisdiction": "الولاية القضائية",
