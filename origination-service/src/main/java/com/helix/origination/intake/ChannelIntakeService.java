@@ -709,6 +709,13 @@ public class ChannelIntakeService {
         if (in.collateralValue() != null && (in.collateralValue() < 0 || in.collateralValue().isInfinite())) {
             throw ApiException.badRequest("collateralValue must not be negative");
         }
+        // Review fix (a-channelsecurity-5): the scheme tag selects governed behaviour (the automated scheme, the SCHEME
+        // kill switch, scoped DOA levels, eligibility, workflow and template variants), so a channel sets only one its
+        // policy lists; with none listed the bank assigns it.
+        if (!policy.admitsScheme(in.scheme())) {
+            throw ApiException.badRequest("scheme '" + in.scheme().strip() + "' is not a scheme this channel may set;"
+                    + " the bank assigns the scheme");
+        }
         // Code lists: the channel itself, and the facility type when the bank authored a FACILITY_TYPE list.
         channels.requireActiveChannel(channel);
         List<String> facilityTypes = masters.codeValueCodesStrict("FACILITY_TYPE");

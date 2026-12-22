@@ -390,7 +390,8 @@ caller can claim one on PERMISSIVE). The channel's policy names its principals.
 
 **The policy.** `CHANNEL_INTAKE_POLICY/<CHANNEL>` (maker-checker; `ChannelIntakePolicy.validate` at submit, approval
 and every read — strict, 502 on an outage). Closed keys: `intakeEnabled`, `instantDecision`, `principals[]`
-(`apiclient.<id>` only), `jurisdictions[]`, `requiredDocuments[]` (document types), `decisionLatencyBudgetMs`
+(`apiclient.<id>` only), `jurisdictions[]`, `requiredDocuments[]` (document types), `schemes[]` (the scheme tags an
+intake may set; absent or empty, an intake naming a scheme is 400 and the bank tags it), `decisionLatencyBudgetMs`
 (100–60000), `maxDocuments`, `maxDocumentBytes`, `illustrative`. ONLINE / PARTNER / API ship OFF with no principals,
 budget 5000 ms, caps 5 documents × 5 MiB (25 MiB of bytes is ≈ 33.4 MiB of base64, under the gateway's 50 MiB request
 limit). BRANCH has no policy.

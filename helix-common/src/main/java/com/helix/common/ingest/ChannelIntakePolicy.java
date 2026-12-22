@@ -23,6 +23,10 @@ import java.util.Set;
  *       token-less caller on a PERMISSIVE gateway, so it is never a channel);</li>
  *   <li>{@code jurisdictions[]}: the jurisdictions an intake may name (empty = none);</li>
  *   <li>{@code requiredDocuments[]}: values of {@link Enums.DocumentType};</li>
+ *   <li>{@code schemes[]}: the product scheme tags an intake may set (each 2-80 letters, digits, '_' or '-'). The scheme
+ *       selects the governed automated scheme, the SCHEME-scoped kill switch, scoped DOA levels, eligibility and
+ *       workflow / template variants, so an outside channel sets one only when the bank listed it here; absent or empty,
+ *       the intake may not set a scheme and the bank tags it (review fix a-channelsecurity-5);</li>
  *   <li>{@code decisionLatencyBudgetMs}: an integer from 100 to 60000 (measured and stated, never enforced);</li>
  *   <li>{@code maxDocuments}, {@code maxDocumentBytes}: positive integers;</li>
  *   <li>{@code illustrative}: true / false.</li>
@@ -31,13 +35,16 @@ import java.util.Set;
  */
 public record ChannelIntakePolicy(String channel, boolean intakeEnabled, boolean instantDecision,
                                   List<String> principals, List<String> jurisdictions, List<String> requiredDocuments,
-                                  int decisionLatencyBudgetMs, int maxDocuments, long maxDocumentBytes,
-                                  boolean illustrative) {
+                                  List<String> schemes, int decisionLatencyBudgetMs, int maxDocuments,
+                                  long maxDocumentBytes, boolean illustrative) {
 
     public static final String TYPE = "CHANNEL_INTAKE_POLICY";
 
     public static final Set<String> KEYS = Set.of("intakeEnabled", "instantDecision", "principals", "jurisdictions",
-            "requiredDocuments", "decisionLatencyBudgetMs", "maxDocuments", "maxDocumentBytes", "illustrative");
+            "requiredDocuments", "schemes", "decisionLatencyBudgetMs", "maxDocuments", "maxDocumentBytes", "illustrative");
+
+    /** A scheme tag's shape: the rule origination applies to every application's scheme. */
+    public static final java.util.regex.Pattern SCHEME = java.util.regex.Pattern.compile("[A-Z0-9_\\-]{2,80}");
 
     public static final int MIN_BUDGET_MS = 100;
     public static final int MAX_BUDGET_MS = 60000;
@@ -47,6 +54,13 @@ public record ChannelIntakePolicy(String channel, boolean intakeEnabled, boolean
         if (principal == null) return false;
         String p = principal.strip().toLowerCase(Locale.ROOT);
         return principals.stream().anyMatch(x -> x.toLowerCase(Locale.ROOT).equals(p));
+    }
+
+    /** True when an intake may set this scheme tag: none at all, or one the policy lists (case-insensitive). */
+    public boolean admitsScheme(String scheme) {
+        if (scheme == null || scheme.isBlank()) return true;
+        String s = scheme.strip().toUpperCase(Locale.ROOT);
+        return schemes.contains(s);
     }
 
     /** True when an intake may name this jurisdiction. */
@@ -120,6 +134,13 @@ public record ChannelIntakePolicy(String channel, boolean intakeEnabled, boolean
                 out.add("required document '" + d + "' is not a document type (one of " + String.join(", ", types) + ")");
             }
         }
+        for (String sc : strings(payload, "schemes", out)) {
+            if (sc == null || sc.isBlank()) {
+                out.add("a scheme may not be blank");
+            } else if (!SCHEME.matcher(sc.strip().toUpperCase(Locale.ROOT)).matches()) {
+                out.add("scheme '" + sc + "' must be 2-80 letters, digits, '_' or '-'");
+            }
+        }
         Long budget = integer(payload, "decisionLatencyBudgetMs", out);
         if (budget != null && (budget < MIN_BUDGET_MS || budget > MAX_BUDGET_MS)) {
             out.add("decisionLatencyBudgetMs must be from " + MIN_BUDGET_MS + " to " + MAX_BUDGET_MS + " (is " + budget + ")");
@@ -146,6 +167,7 @@ public record ChannelIntakePolicy(String channel, boolean intakeEnabled, boolean
                 strings(payload, "principals", ignored).stream().map(String::strip).toList(),
                 strings(payload, "jurisdictions", ignored).stream().map(String::strip).toList(),
                 strings(payload, "requiredDocuments", ignored).stream().map(s -> s.strip().toUpperCase(Locale.ROOT)).toList(),
+                strings(payload, "schemes", ignored).stream().map(s -> s.strip().toUpperCase(Locale.ROOT)).toList(),
                 integer(payload, "decisionLatencyBudgetMs", ignored).intValue(),
                 integer(payload, "maxDocuments", ignored).intValue(),
                 integer(payload, "maxDocumentBytes", ignored),
