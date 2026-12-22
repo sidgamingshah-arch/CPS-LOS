@@ -10,6 +10,13 @@ Asserts, through the gateway on the integrated stack:
     considered and reconciles cell by cell with the cases; every case names a decision-memory entry whose people's
     outcome matches; approved deals the candidate would decline are listed with their later performance (STATED from
     the portfolio, or NOT_STATED with the reason — never a figure invented); two reads give the same fingerprint;
+  * the run is bounded and says so: the response carries the time budget and the truncation fields (casesSelected =
+    casesEvaluated + casesNotEvaluated; not truncated on this small book) and the case cap; an upstream outage entry
+    (none on a healthy stack) says whether it affects rule facts (portfolio-service, read for later performance only,
+    never; risk-service only under a candidate whose rules test rating.pd) and its effect;
+  * a fact the decision row cannot state is NOT_STATED, never its defaulted primitive: a deal routed and approved with
+    NO pricing of record lists pricing.raroc in its notStated and REFERs under a candidate whose only decline rule
+    tests pricing.raroc (the row's RAROC 0.0 used to make it a would-be decline of an approved deal);
   * the preview writes nothing: every figure and decision of record of the deals it re-evaluated is byte-identical,
     the decision memory count is unchanged, no pack is activated;
   * preview-ack: the model-risk sign-off of a DECLINE_ONLY draft is 409 until THAT signer recorded the preview; the
@@ -28,6 +35,8 @@ from _knowledge_harness import call, check, must, msg, SUF, q  # noqa: E402
 JUR = "IN-RBI"
 SCHEME = f"PV{SUF}"
 CODE = f"w2a_preview_{SUF}"
+SCHEME_R = f"PR{SUF}"
+CODE_R = f"w2a_preview_raroc_{SUF}"
 AUTHOR = "policy.author.w2a"
 POLICY_SIGNER = "policy.betty"
 MRM_SIGNER = "modelrisk.carol"
@@ -46,26 +55,51 @@ def policy(mode="DECLINE_ONLY"):
                 "approveWhen": []}]}
 
 
+def raroc_policy():
+    """A DECLINE_ONLY candidate whose only decline rule tests pricing.raroc (any real RAROC is below 1.0)."""
+    return {"mode": "DECLINE_ONLY", "qaSampleRate": 0.10, "appealWindowDays": 15, "illustrative": True,
+            "schemes": [{
+                "code": SCHEME_R, "label": "W2 lane A preview RAROC scheme", "scope": {"segments": ["SME"]},
+                "currency": "INR", "maxAmount": 100_000_000,
+                "requiredEvidence": ["spreadConfirmed", "ratingConfirmed"],
+                "declineWhen": [{"id": "RAROC_BELOW", "label": "RAROC below appetite", "fact": "pricing.raroc",
+                                 "op": "LT", "value": 1.0, "reasonCode": "DR_CREDIT_POLICY"}],
+                "approveWhen": []}]}
+
+
+def affects_rule_facts(payload, service):
+    """Whether an outage of `service` leaves out facts the candidate's rules or scope test (the preview's
+    affectsRuleFacts): origination-service always (its scheme tag decides scope), risk-service only when a rule tests
+    rating.pd (the one fact it states on the decision-of-record basis), portfolio-service never (later performance)."""
+    if service == "portfolio-service":
+        return False
+    if service == "risk-service":
+        return any(str(r.get("fact", "")).strip().lower() == "rating.pd" for sc in payload["schemes"]
+                   for lst in ("declineWhen", "approveWhen") for r in sc.get(lst) or [])
+    return True
+
+
 def draft(payload, code=CODE):
     return call("POST", "/config/api/rulepacks", {"jurisdiction": JUR, "type": "AUTO_DECISION_POLICY", "code": code,
                                                  "payload": payload, "effectiveFrom": "2026-01-01",
                                                  "rationale": "w2 lane A preview e2e"}, actor=AUTHOR)
 
 
-def deal(tag):
+def deal(tag, scheme=SCHEME, priced=True):
     cp = H.make_cp(tag, "rm.user", segment="SME")
     app = must(*call("POST", "/origination/api/applications", {
         "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
         "jurisdiction": JUR, "segment": "SME", "facilityType": "TERM_LOAN", "requestedAmount": 50_000_000,
         "currency": "INR", "tenorMonths": 36, "purpose": "Capex", "collateralType": "PROPERTY",
-        "collateralValue": 40_000_000, "secured": True, "scheme": SCHEME}, actor="rm.user"), f"application {tag}")
+        "collateralValue": 40_000_000, "secured": True, "scheme": scheme}, actor="rm.user"), f"application {tag}")
     ref = app["reference"]
     must(*call("POST", f"/origination/api/applications/{ref}/spread", {"periods": H.periods()}, actor="analyst.user"), "spread")
     must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer"), "confirm spread")
     must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), "rate")
     must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer"), "confirm rating")
     must(*call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops"), "capital")
-    must(*call("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user"), "pricing")
+    if priced:
+        must(*call("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user"), "pricing")
     return ref
 
 
@@ -86,9 +120,15 @@ def run(_provider):
     H.route_and_decide(refs["approve2"], "CONDITIONAL_APPROVE", "Approved with conditions",
                        conditions=["Quarterly stock statement"])
     H.route_and_decide(refs["decline"], "DECLINE", "Declined by people for the preview")
+    # Routing is not gated on pricing: this deal is routed and approved with NO pricing of record, so its decision row
+    # carries the primitives' defaults (RAROC 0.0, not below hurdle) — which the preview must never read as a price.
+    unpriced = deal("PvU", scheme=SCHEME_R, priced=False)
+    st, rs = call("GET", f"/risk/api/risk/{unpriced}")
+    check("the unpriced deal has no pricing of record", st == 200 and not (rs or {}).get("pricing"), (st, str(rs)[:200]))
+    H.route_and_decide(unpriced, "APPROVE", "Approved by people without a price of record")
     st, ix = call("POST", "/decision/api/decision-memory/index", actor="credit.officer", timeout=600)
     check("the decision memory index refreshes", st == 200, (st, msg(ix)[:200]))
-    before = {r: H.figures_of_record(r) for r in refs.values()}
+    before = {r: H.figures_of_record(r) for r in list(refs.values()) + [unpriced]}
     st, mem0 = call("GET", "/decision/api/decision-memory/status", actor=MRM_SIGNER)
 
     print("== 2. a candidate DECLINE_ONLY draft (unsigned, inactive) ==")
@@ -156,6 +196,51 @@ def run(_provider):
     check("the decision memory is unchanged by the preview", H.canon(mem0) == H.canon(mem1), (mem0, mem1))
     st, act = call("GET", f"/config/api/rulepacks?jurisdiction={JUR}&type=AUTO_DECISION_POLICY")
     check("no pack was activated by the preview", (act or {}).get("version") == (active0 or {}).get("version"), act)
+    sel, ev, nev = p.get("casesSelected"), p.get("casesEvaluated"), p.get("casesNotEvaluated")
+    check("the run is bounded and says so: a time budget, the truncation fields and the case cap", isinstance(
+        p.get("timeBudgetSeconds"), int) and p["timeBudgetSeconds"] > 0 and isinstance(sel, int) and isinstance(ev, int)
+          and isinstance(nev, int) and sel == ev + nev and ev >= p.get("casesConsidered", 0)
+          and isinstance(p.get("caseCapApplied"), bool) and p.get("caseCap") == 500
+          and (p["caseCapApplied"] is False or p.get("caseCapNote")),
+          {k: p.get(k) for k in ("timeBudgetSeconds", "casesInScope", "casesSelected", "casesEvaluated",
+                                 "casesNotEvaluated", "caseCap", "caseCapApplied")})
+    check("not truncated on this book: every selected case was evaluated", p.get("truncated") is False and nev == 0
+          and "truncatedNote" not in p, (p.get("truncated"), nev, p.get("truncatedNote")))
+    # An outage entry (none on a healthy stack) says what it left out: origination always states rule facts, risk only
+    # the PD (this candidate tests it), so the model-risk ack refuses such a preview; portfolio-service only the later
+    # performance no rule reads.
+    outs = p.get("upstreamOutages") or []
+    check("every upstream outage says whether it affects rule facts (portfolio-service: no) and its effect",
+          all(isinstance(o.get("affectsRuleFacts"), bool) and o.get("effect")
+              and o["affectsRuleFacts"] == affects_rule_facts(policy(), o.get("service")) for o in outs), outs)
+
+    print("== 4b. a fact the decision row cannot state is NOT_STATED, never its defaulted primitive ==")
+    dr = must(*draft(raroc_policy(), code=CODE_R), "RAROC candidate draft")
+    pr = must(*preview(CODE_R, dr["version"]), "RAROC candidate preview")
+    uc = next((c for c in pr.get("cases") or [] if c.get("applicationReference") == unpriced), None)
+    check("the RAROC candidate's preview carries the truncation fields and is not truncated on this book",
+          pr.get("truncated") is False and pr.get("casesNotEvaluated") == 0
+          and pr.get("casesSelected") == pr.get("casesEvaluated"),
+          {k: pr.get(k) for k in ("truncated", "casesSelected", "casesEvaluated", "casesNotEvaluated")})
+    # No rule of this candidate tests rating.pd, so a risk-service outage (none on a healthy stack) would not affect it.
+    check("an outage under the RAROC candidate says whether it affects rule facts (risk-service: no, no rule tests the PD)",
+          all(isinstance(o.get("affectsRuleFacts"), bool) and o.get("effect")
+              and o["affectsRuleFacts"] == affects_rule_facts(raroc_policy(), o.get("service"))
+              for o in pr.get("upstreamOutages") or []), pr.get("upstreamOutages"))
+    check("the unpriced approval is previewed on the decision-of-record basis", uc is not None
+          and uc.get("inputsBasis") == "DECISION_OF_RECORD" and uc.get("peopleOutcome") == "APPROVE", uc)
+    check("its pricing.raroc is NOT_STATED with the reason (the row's 0.0 is not a price)", uc is not None and any(
+        "pricing.raroc" in str(x) for x in uc.get("notStated") or []), (uc or {}).get("notStated"))
+    check("it REFERs: the RAROC rule is NOT_EVALUATED, never a would-be decline on RAROC 0", uc is not None
+          and uc.get("wouldBeOutcome") == "REFER" and not uc.get("reasonCodes")
+          and any("RAROC_BELOW" in str(x) and "NOT_EVALUATED" in str(x) for x in uc.get("referReasons") or []),
+          {k: (uc or {}).get(k) for k in ("wouldBeOutcome", "reasonCodes", "referReasons")})
+    wbr = {x["applicationReference"] for x in pr.get("wouldBeDeclinesOfApprovedDeals") or []}
+    check("the unpriced approval is not listed as a would-be decline of an approved deal", unpriced not in wbr, sorted(wbr))
+    check("no decision-of-record case is a would-be decline on the RAROC rule", not [
+        c["applicationReference"] for c in pr.get("cases") or []
+        if c.get("inputsBasis") == "DECISION_OF_RECORD" and "RAROC_BELOW" in (c.get("ruleIds") or [])])
+    check("the unpriced deal's figures and decision of record are byte-identical", H.figures_of_record(unpriced) == before[unpriced])
 
     try:
         print("== 5. preview-ack gates the model-risk sign-off ==")
