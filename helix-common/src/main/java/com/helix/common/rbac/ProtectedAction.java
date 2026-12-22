@@ -315,7 +315,25 @@ public enum ProtectedAction {
      * (403). HARD gate, a HUMAN principal only. Execution archives or anonymises only what the governed RETENTION_RULE
      * and the absence of a LEGAL_HOLD allow, never an audit trail and never a figure of record.
      */
-    DATA_PROTECTION_APPROVE("data-protection-approve", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE", "CRO"));
+    DATA_PROTECTION_APPROVE("data-protection-approve", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE", "CRO")),
+    /**
+     * Pull the automated-decision kill switch (BDB H.5, decision-service {@code POST /api/auto-decision/control/suspend}):
+     * suspend every automated decision, one AUTO_DECISION_POLICY pack or one scheme, at once and alone (owner decision 5:
+     * one person, the CRO or the Head of Credit). HARD gate, a HUMAN principal only. Suspending decides nothing: every
+     * deal REFERs to the people the DoA matrix names.
+     */
+    AUTO_DECISION_SUSPEND("auto-decision-suspend", Set.of("CRO", "CREDIT_HEAD")),
+    /**
+     * Request or approve the RESUMPTION of a suspended automated lane (BDB H.5): maker-checker, the requester never the
+     * approver, both persons. HARD gate, a HUMAN principal only.
+     */
+    AUTO_DECISION_RESUME("auto-decision-resume", Set.of("CRO", "CREDIT_HEAD")),
+    /**
+     * Review a QA sample of an automated decision (BDB H.5, decision-service {@code /api/auto-decision/qa/{id}/confirm |
+     * flag}): a credit officer confirms the policy's outcome or flags it with a reason. HARD gate, a HUMAN principal
+     * only, never a signer of the pack that decided. A review moves no decision and no figure.
+     */
+    AUTO_DECISION_QA_REVIEW("auto-decision-qa-review", Set.of("CREDIT_OFFICER", "CREDIT_HEAD"));
 
     private final String key;
     private final Set<String> allowedRoles;

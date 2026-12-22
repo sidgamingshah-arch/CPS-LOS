@@ -32,7 +32,17 @@ public class DecisioningMasterValidator {
         } else if (com.helix.common.eligibility.EligibilityPolicySchema.TYPE.equalsIgnoreCase(masterType)) {
             errors = com.helix.common.eligibility.EligibilityPolicySchema.problems(payload, declineCodes());
         } else if (com.helix.common.autodecision.AutoDecisionPolicyValidator.SUSPENSION_TYPE.equalsIgnoreCase(masterType)) {
-            errors = com.helix.common.autodecision.AutoDecisionPolicyValidator.suspensionProblems(payload);
+            // BDB H.5: retired, absorbed into AUTO_DECISION_CONTROL (V2.160) — one source of truth for a suspension.
+            throw ApiException.badRequest(masterType + " '" + recordKey + "': AUTO_DECISION_SUSPENSION is retired."
+                    + " Suspend through the automated-decision kill switch (AUTO_DECISION_CONTROL: decision-service"
+                    + " /api/auto-decision/control), where one CRO or Head of Credit suspends at once and resuming is"
+                    + " maker-checker");
+        } else if (com.helix.common.autodecision.AutoDecisionPolicyValidator.CONTROL_TYPE.equalsIgnoreCase(masterType)) {
+            // BDB H.5: never through the generic maker-checker path — suspension is one person and takes effect at once
+            // under the route lock, resumption is a role-gated maker-checker; both only through the kill switch.
+            throw ApiException.badRequest(masterType + " '" + recordKey + "': the kill switch is written only through"
+                    + " decision-service /api/auto-decision/control (suspend: one CRO or Head of Credit; resume: a"
+                    + " request and a different person's approval), never as a generic master record");
         } else if ("DOC_TEMPLATE_MASTER".equalsIgnoreCase(masterType)) {
             errors = variantProblems(payload);
         }

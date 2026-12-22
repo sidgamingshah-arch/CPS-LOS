@@ -60,7 +60,9 @@ public class UserSeeder implements CommandLineRunner {
                 new Seed("model.risk.officer", "Model Risk Officer"),
                 new Seed("config.admin", "Configuration Admin"),
                 new Seed("config.checker", "Configuration Checker"),
-                new Seed("demo.user", "Demo Super User"));
+                new Seed("demo.user", "Demo Super User"),
+                // BDB H.5: the Head of Credit — with the CRO, one of the two roles that pull the automated-decision kill switch.
+                new Seed("credit.head", "Head of Credit"));
 
         String hash = PasswordHasher.hash(DEMO_PASSWORD);
         for (Seed s : seeds) {

@@ -64,7 +64,9 @@ public class DecisionService {
      * holding the connection: reads and every other service's callbacks proceed while a route waits on its
      * upstream reads or a vote waits on the workflow engine. Fair, and bounded ({@link #ROUTE_LOCK_WAIT_SECONDS}).
      */
-    private final String routeLock = "decision.credit-route";
+    /** The credit-route lock's name (BDB H.5: the kill switch takes the same lock to suspend at once). */
+    public static final String ROUTE_LOCK = "decision.credit-route";
+    private final String routeLock = ROUTE_LOCK;
     /**
      * G1: {@link #routeLock} is a {@link com.helix.common.db.ClusterLock}. On SQLite it is the fair in-JVM lock this
      * service always used; on PostgreSQL it ALSO holds a session advisory lock in the database for the route / decide,
@@ -99,6 +101,10 @@ public class DecisionService {
     /** BDB H.3: the automated decision path (absent in a slice test: every route REFERs). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AutoDecisionService autoDecision;
+
+    /** BDB H.5: QA sampling of automated decisions (optional, like the automated lane itself). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AutoDecisionQaService autoDecisionQa;
 
     /** The exposure-norm escalation (B4): limit-service evaluates the norms, a breach lifts the authority. */
     @org.springframework.beans.factory.annotation.Autowired
@@ -262,7 +268,12 @@ public class DecisionService {
                 : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
                         exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations, normsSection,
                         eligibility, exposure.basis(), spreadVersions), actor);
-        if (auto.decided() != null) return auto.decided();
+        if (auto.decided() != null) {
+            // BDB H.5: the committed automated decision is considered for QA sampling at once (deterministic; a failure
+            // is deferred to the QA sweep and never touches the decision).
+            if (autoDecisionQa != null) autoDecisionQa.consider(auto.decided());
+            return auto.decided();
+        }
         if (Boolean.TRUE.equals(eligibility.get("blocking"))) {
             throw ApiException.conflict("ELIGIBILITY_NOT_MET: cannot route " + reference + " — eligibility policy "
                     + eligibility.get("policyKey") + " v" + eligibility.get("policyVersion") + " says "
