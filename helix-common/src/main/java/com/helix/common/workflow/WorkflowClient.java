@@ -1,16 +1,14 @@
 package com.helix.common.workflow;
 
+import com.helix.common.http.HelixRestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
-import java.net.http.HttpClient;
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -48,13 +46,18 @@ public class WorkflowClient {
                           @Value("${helix.workflow-service.connect-timeout-ms:3000}") int connectTimeoutMs,
                           @Value("${helix.workflow-service.read-timeout-ms:10000}") int readTimeoutMs,
                           @Value("${helix.workflow-service.evidence-read-timeout-ms:20000}") int evidenceReadTimeoutMs) {
-        HttpClient http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofMillis(Math.max(1, connectTimeoutMs))).build();
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(bounded(http, readTimeoutMs)).build();
-        this.evidenceClient = RestClient.builder().baseUrl(baseUrl)
-                .requestFactory(bounded(http, evidenceReadTimeoutMs)).build();
-        this.connectTimeoutMs = connectTimeoutMs;
-        this.evidenceReadTimeoutMs = evidenceReadTimeoutMs;
+        this.client = HelixRestClients.named("common.workflow-client")
+                .legacyConnectMs("helix.workflow-service.connect-timeout-ms", connectTimeoutMs)
+                .legacyReadMs("helix.workflow-service.read-timeout-ms", readTimeoutMs)
+                .build(baseUrl);
+        HelixRestClients.Spec evidence = HelixRestClients.named("common.workflow-evidence")
+                .legacyConnectMs("helix.workflow-service.connect-timeout-ms", connectTimeoutMs)
+                .legacyReadMs("helix.workflow-service.evidence-read-timeout-ms", evidenceReadTimeoutMs)
+                .why("the engine makes several sequential bounded reads of the act's owner before it answers");
+        HelixRestClients.Timeouts et = evidence.timeouts();
+        this.evidenceClient = evidence.build(baseUrl);
+        this.connectTimeoutMs = (int) et.connect().millis();
+        this.evidenceReadTimeoutMs = (int) et.read().millis();
     }
 
     /**
@@ -78,21 +81,38 @@ public class WorkflowClient {
         return null;
     }
 
-    private static JdkClientHttpRequestFactory bounded(HttpClient http, int readTimeoutMs) {
-        JdkClientHttpRequestFactory rf = new JdkClientHttpRequestFactory(http);
-        rf.setReadTimeout(Duration.ofMillis(Math.max(1, readTimeoutMs)));
-        return rf;
-    }
-
     /** Materialise an instance for a new application; idempotent on applicationReference. */
     public void materialise(String applicationReference, String jurisdiction, String segment, String actor) {
+        materialise(applicationReference, jurisdiction, segment, actor, null);
+    }
+
+    /**
+     * As above, with the deal's facts (Theme K: facilityType, requestedAmount, currency, scheme, sector) for the
+     * definition's per-stage {@code when} predicates — sent by the creator, whose row may not be committed yet, so
+     * the engine never has to read it back. Null = the engine reads the application when a stage needs it.
+     */
+    public void materialise(String applicationReference, String jurisdiction, String segment, String actor,
+                            Map<String, Object> facts) {
+        materialise(applicationReference, jurisdiction, segment, actor, facts, null);
+    }
+
+    /**
+     * As above, sent by the OWNING service's principal ({@code servicePrincipal}, e.g. {@code system.origination-service})
+     * on behalf of {@code actor}: the engine accepts caller-supplied {@code facts} only from a SERVICE principal (a
+     * person's facts are ignored and the deal is read back), and records {@code onBehalfOf} as the materialiser.
+     */
+    public void materialise(String applicationReference, String jurisdiction, String segment, String actor,
+                            Map<String, Object> facts, String servicePrincipal) {
         try {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("applicationReference", applicationReference);
             body.put("jurisdiction", jurisdiction);
             body.put("segment", segment);
+            if (facts != null && !facts.isEmpty()) body.put("facts", facts);
+            boolean asService = servicePrincipal != null && !servicePrincipal.isBlank();
+            if (asService && actor != null) body.put("onBehalfOf", actor);
             client.post().uri("/api/workflow/instances")
-                    .header("X-Actor", actor == null ? "system" : actor)
+                    .header("X-Actor", asService ? servicePrincipal : actor == null ? "system" : actor)
                     .body(body)
                     .retrieve().toBodilessEntity();
         } catch (Exception e) {

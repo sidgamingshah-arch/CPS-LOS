@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { config, governance, masters } from "../api";
 import { loadNomenclature } from "../nomenclature";
+import { loadBranding } from "../branding";
 import { invalidateFieldPolicy } from "../field-policy";
 import { routeForMaster, useApp } from "../app-context";
 import { screenMeta } from "../screens";
@@ -112,6 +113,8 @@ const TYPES: MasterType[] = [
 
   { key: "EMAIL_TEMPLATE", label: "Email templates", family: "Notifications" },
   { key: "NOTIFICATION_ROUTE", label: "Notification routes", family: "Notifications" },
+  { key: "APPLICANT_CHANNEL_PREFERENCE", label: "Applicant channel preference", family: "Notifications" },
+  { key: "SLA_NOTICE_POLICY", label: "SLA notice policy", family: "Notifications" },
 
   { key: "AI_GOVERNANCE", label: "AI capability switches", family: "AI & Reporting" },
   // LLM_CONFIG carries the provider's encrypted credentials: it is listed so an administrator can
@@ -124,6 +127,8 @@ const TYPES: MasterType[] = [
     note: "One record per form (record key = the form): ORIGINATION_APPLICATION (new deal), COUNTERPARTY_ONBOARDING, FACILITY, COLLATERAL, DRAWDOWN_REQUEST. Each field (its request key) may set label, help, hidden, required, visibleWhen and requiredWhen (ops PRESENT, BLANK, EQ, NE, IN). The server enforces required on submit; the screen applies all of it. To rename a term everywhere, use Nomenclature instead." },
   { key: "NOMENCLATURE", label: "Nomenclature (the bank's names for terms)", family: "Reference / Generic",
     note: "Rename a term once and every screen follows: payload {term, label} — e.g. term \"Facility amount\", label \"Limit amount\" — with optional termPlural / labelPlural (\"Counterparties\" → \"Customers\"). Applied to form fields and hints, table headers, figures, key / value labels, page titles, tabs, the navigation and the server's field-rule messages, as a whole phrase in the matching case. active: false retires a rename. Buttons and running prose keep their wording." },
+  { key: "BRANDING", label: "Branding (product name, logo, palette)", family: "Reference / Generic",
+    note: "One record, key DEFAULT: productName (1–40), tagline (optional), palette {token: #rrggbb} over the Studio tokens page, canvas, ink, body, ocean-8, ocean-7, accent-ink, accent-quiet, brand-deep, brand-deep-line, hero-ink (every text pair must meet WCAG AA 4.5 : 1; the AI / human / deterministic lane colours are not brandable), and logo {dataUri, alt}: a stored PNG or JPEG data URI up to 8 KB and 16–256 px — never a link. Applied to the colours, the brand mark, the sign-in page and the browser title once approved by a second person; with no active record the shipped look stays. active: false retires it." },
   { key: "VENDOR_MASTER", label: "Vendors", family: "Reference / Generic" },
 ];
 const TYPE_BY_KEY: Record<string, MasterType> = Object.fromEntries(TYPES.map((t) => [t.key, t]));
@@ -240,6 +245,7 @@ export default function Masters() {
     }
     // A rename or a field rule takes effect on this screen at once (other open screens re-read on focus).
     if (rec.masterType === "NOMENCLATURE") void loadNomenclature(true);
+    if (rec.masterType === "BRANDING") void loadBranding(true);
     if (rec.masterType === "FIELD_POLICY") invalidateFieldPolicy();
   };
 

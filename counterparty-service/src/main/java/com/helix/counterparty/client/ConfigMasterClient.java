@@ -1,5 +1,6 @@
 package com.helix.counterparty.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,7 +23,7 @@ public class ConfigMasterClient {
     private final RestClient client;
 
     public ConfigMasterClient(@Value("${helix.config-service.base-url}") String baseUrl) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("counterparty.config", baseUrl);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

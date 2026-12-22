@@ -1,10 +1,10 @@
 package com.helix.common.dms.integrity;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -75,11 +75,10 @@ public class ValidityRules {
 
     public ValidityRules(@Value("${helix.config-service.base-url:}") String configBaseUrl,
                          @Value("${helix.dms.validity.cache-ttl-ms:15000}") long ttlMs) {
-        SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
-        f.setConnectTimeout(Duration.ofMillis(2000));
-        f.setReadTimeout(Duration.ofMillis(3000));
         this.client = configBaseUrl == null || configBaseUrl.isBlank() ? null
-                : RestClient.builder().baseUrl(configBaseUrl.trim()).requestFactory(f).build();
+                : HelixRestClients.named("common.validity-rules").urlConnection()
+                        .defaults(Duration.ofMillis(2000), Duration.ofMillis(3000))
+                        .build(configBaseUrl.trim());
         this.ttlMs = ttlMs;
     }
 

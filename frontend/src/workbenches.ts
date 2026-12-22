@@ -120,11 +120,11 @@ export const WORKBENCHES: readonly Workbench[] = [
     key: "wb-policy", label: "Credit Policy & Rules Studio", rail: "Rules Studio", tier: "Administration",
     tabs: [
       T("rulepacks"), T("calibrationpreview"), T("modelbuilder"), T("formulabuilder"), T("approvalrules"), T("memotemplates"),
-      T("borrowerprofilepolicy"), T("masters"),
+      T("borrowerprofilepolicy"), T("masters"), T("branding"),
     ],
   },
   { key: "wb-ai", label: "AI Governance & Telemetry", rail: "AI Controls", tier: "Administration", tabs: [T("governance"), T("llmconfig"), T("llmusage")] },
-  { key: "wb-integrations", label: "Integrations & Outbox", rail: "Interfaces", tier: "Administration", tabs: [T("integrationhub"), T("dataconnectors"), T("notifications")] },
+  { key: "wb-integrations", label: "Integrations & Outbox", rail: "Interfaces", tier: "Administration", tabs: [T("integrationhub"), T("dataconnectors"), T("notifications"), T("apiusage")] },
   { key: "wb-audit", label: "Audit & Data Protection", rail: "Audit & Privacy", tier: "Administration", tabs: [T("audit"), T("dataprotection")] },
 ];
 
@@ -291,15 +291,16 @@ export function paletteEntries(screens: readonly PaletteScreen[], opts: { caseGr
 /* ---------------------------------------------------------------- the last tab used in each workbench */
 
 /**
- * localStorage key of {workbenchKey: screenKey}. A session key (App.tsx SESSION_KEYS): it records where the
- * signed-in person worked, so it goes at logout with the rest of their working set. Every read and write is
- * best-effort and never throws (a blocked store, a non-browser runtime).
+ * sessionStorage key of {workbenchKey: screenKey}. A session key (session.ts SESSION_KEYS): it records where the
+ * signed-in person worked in THIS tab, so it goes at this tab's logout with the rest of its working set, and another
+ * tab's is never touched (SEC-05). Every read and write is best-effort and never throws (a blocked store, a non-browser
+ * runtime).
  */
 export const LAST_TAB_KEY = "helix.wb.lastTab";
 
 export function loadLastTabs(): Record<string, string> {
   try {
-    const v = JSON.parse(localStorage.getItem(LAST_TAB_KEY) ?? "{}");
+    const v = JSON.parse(sessionStorage.getItem(LAST_TAB_KEY) ?? "{}");
     if (!v || typeof v !== "object" || Array.isArray(v)) return {};
     return Object.fromEntries(Object.entries(v).filter(([w, k]) => BY_KEY.has(w) && typeof k === "string")) as Record<string, string>;
   } catch { return {}; }
@@ -317,7 +318,7 @@ export function rememberTab(screenKey: string): void {
   try {
     const cur = loadLastTabs();
     if (cur[wb.key] === screenKey) return;
-    localStorage.setItem(LAST_TAB_KEY, JSON.stringify({ ...cur, [wb.key]: screenKey }));
+    sessionStorage.setItem(LAST_TAB_KEY, JSON.stringify({ ...cur, [wb.key]: screenKey }));
   } catch { /* best-effort */ }
 }
 

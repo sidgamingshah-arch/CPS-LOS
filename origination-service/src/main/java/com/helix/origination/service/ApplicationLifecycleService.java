@@ -1,5 +1,6 @@
 package com.helix.origination.service;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.actor.PrincipalKind;
 import com.helix.common.audit.AuditService;
 import com.helix.common.model.Enums.ApplicationStatus;
@@ -22,7 +23,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -62,6 +62,24 @@ import java.util.TreeSet;
  */
 @Service
 public class ApplicationLifecycleService {
+
+    /** Theme J: the lifecycle notice outbox (helix-common); absent only in a slice without it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.notify.LifecycleNoticeService lifecycleNotices;
+
+    /** Records the WITHDRAWN notice in the withdrawal's own transaction (no HTTP call; delivered after commit). */
+    private void recordWithdrawnNotice(LoanApplication app, String actor) {
+        if (lifecycleNotices == null || app == null) return;
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("reference", app.getReference());
+        v.put("counterpartyName", app.getCounterpartyName() == null ? "Not stated" : app.getCounterpartyName());
+        v.put("withdrawnBy", actor == null ? "Not stated" : actor);
+        v.put("reason", "Not stated");
+        lifecycleNotices.record(new com.helix.common.notify.LifecycleNoticeService.Notice("LIFECYCLE_WITHDRAWN",
+                "Application", app.getReference(), "withdrawn:" + app.getReference(), app.getJurisdiction(),
+                app.getCounterpartyRef(), actor == null ? java.util.List.of() : java.util.List.of(actor), v,
+                "system.origination-service"));
+    }
 
     private static final Logger log = LoggerFactory.getLogger(ApplicationLifecycleService.class);
 
@@ -128,11 +146,10 @@ public class ApplicationLifecycleService {
             if (!s.isBlank()) rr.add(s.strip().toUpperCase(Locale.ROOT));
         }
         this.reconcileRoles = Set.copyOf(rr);
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
-                .version(java.net.http.HttpClient.Version.HTTP_1_1)
-                .connectTimeout(java.time.Duration.ofSeconds(3)).build());
-        f.setReadTimeout(java.time.Duration.ofSeconds(10));
-        this.counterpartyService = RestClient.builder().requestFactory(f).baseUrl(counterpartyBaseUrl).build();
+        this.counterpartyService = HelixRestClients.named("origination.lifecycle-counterparty")
+                .jdk(b -> b.version(java.net.http.HttpClient.Version.HTTP_1_1))
+                .defaults(java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(10))
+                .build(counterpartyBaseUrl);
     }
 
     // ================================================================== POST /{ref}/lifecycle
@@ -890,7 +907,11 @@ public class ApplicationLifecycleService {
             } else {
                 audit.human(actor, "APPLICATION_STATUS_CHANGED", "Application", app.getReference(), summary, d);
             }
-            if (outboxIds != null) outboxIds.addAll(outbox.enqueueWithdrawn(app.getReference()));
+            if (outboxIds != null) {
+                outboxIds.addAll(outbox.enqueueWithdrawn(app.getReference()));
+                // Theme J: the WITHDRAWN notice, beside the withdrawal's outbox rows in this transaction.
+                recordWithdrawnNotice(out, actor);
+            }
             return out;
         });
         if (saved == null) {

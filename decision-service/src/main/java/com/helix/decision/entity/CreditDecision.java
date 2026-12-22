@@ -156,6 +156,37 @@ public class CreditDecision {
     @Column(name = "decision_mode", length = 40)
     private String decisionMode;
 
+    /**
+     * Theme K: the governed {@code DECLINE_REASON} codes the decision records (a person's decline may name one; an
+     * automated decline names those of the rule that fired). NULL on every decision that names none.
+     */
+    @Convert(converter = NullableStringListConverter.class)
+    @Column(name = "reason_codes", length = 2000)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private List<String> reasonCodes;
+
+    /** H.3: the AUTO_DECISION_POLICY pack code an AUTOMATED decision was taken under (NULL on a person's decision). */
+    @Column(name = "decided_by_policy", length = 200)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String decidedByPolicy;
+
+    /** H.3: that pack's version. */
+    @Column(name = "policy_pack_version")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Integer policyPackVersion;
+
+    /** H.3: the pack's two signers (policy approver, model-risk signer), comma-separated. */
+    @Column(name = "authorised_by", length = 500)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String authorisedBy;
+
+    /** H.3: every input of an AUTOMATED decision by id + version (rating, price, spread, eligibility, FX…). */
+    @Lob
+    @Convert(converter = NullableJsonMapConverter.class)
+    @Column(name = "pins", length = 16000)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Map<String, Object> pins;
+
     // ---- the decision itself ----
     private String outcome;                 // Enums.DecisionOutcome name
     private String decidedBy;
@@ -205,6 +236,32 @@ public class CreditDecision {
                 });
             } catch (Exception e) {
                 throw new IllegalStateException("Cannot deserialize the routing basis JSON", e);
+            }
+        }
+    }
+
+    /** A List &lt;-&gt; JSON text that keeps an absent value absent (NULL reads as null, null writes NULL). */
+    @Converter
+    public static class NullableStringListConverter implements AttributeConverter<List<String>, String> {
+        private static final ObjectMapper MAPPER = new ObjectMapper();
+
+        @Override
+        public String convertToDatabaseColumn(List<String> attribute) {
+            try {
+                return attribute == null ? null : MAPPER.writeValueAsString(attribute);
+            } catch (Exception e) {
+                throw new IllegalStateException("Cannot serialize the list to JSON", e);
+            }
+        }
+
+        @Override
+        public List<String> convertToEntityAttribute(String dbData) {
+            try {
+                if (dbData == null || dbData.isBlank()) return null;
+                return MAPPER.readValue(dbData, new TypeReference<>() {
+                });
+            } catch (Exception e) {
+                throw new IllegalStateException("Cannot deserialize the list JSON", e);
             }
         }
     }

@@ -213,9 +213,26 @@ public class WorkflowEngine {
      */
     public WorkflowInstance materialise(String applicationReference, String jurisdiction,
                                          String segment, String actor) {
+        return materialise(applicationReference, jurisdiction, segment, actor, null);
+    }
+
+    /** As above; {@code facts} (Theme K) answer the stages' {@code when} predicates without reading the deal back. */
+    public WorkflowInstance materialise(String applicationReference, String jurisdiction,
+                                         String segment, String actor, Map<String, Object> facts) {
         Optional<WorkflowInstance> existing = instances.findByApplicationReference(applicationReference);
         if (existing.isPresent()) return existing.get();
-        WorkflowDefinitionDto def = definitions.resolve(jurisdiction, segment);
+        WorkflowDefinitionDto resolvedDef = definitions.resolve(jurisdiction, segment);
+        // Theme K: per-stage `when` predicates, evaluated once here, OUTSIDE the write transaction (the application
+        // is read only when a stage declares one).
+        WorkflowDefinitionDto def = StageWhen.filter(resolvedDef, () -> {
+            if (facts != null && !facts.isEmpty()) {
+                Map<String, Object> f = new java.util.LinkedHashMap<>(facts);
+                if (jurisdiction != null) f.putIfAbsent("jurisdiction", jurisdiction);
+                if (segment != null) f.putIfAbsent("segment", segment);
+                return new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(f);
+            }
+            return spreadMakers == null ? null : spreadMakers.application(applicationReference);
+        }).def();
         Map<String, List<WorkflowMasterClient.MasterRecordDto>> snap = masterSnapshot(def.stages().stream()
                 .anyMatch(st -> st.get("queueKey") != null && !String.valueOf(st.get("queueKey")).isBlank()));
         DirectoryPin.Pin pin = pinActor(actor);   // the actorType of the MATERIALISED row, read outside (#302)
@@ -388,9 +405,17 @@ public class WorkflowEngine {
             tx.setNote("Materialised " + def.stages().size() + " stages from " + def.code() + " v" + def.version());
             transitions.save(tx);
 
+            Map<String, Object> matDetail = new java.util.LinkedHashMap<>(Map.of("definitionCode", def.code(),
+                    "definitionVersion", def.version(),
+                    "jurisdiction", jurisdiction == null ? "" : jurisdiction,
+                    "segment", segment == null ? "" : segment,
+                    "stageCount", def.stages().size()));
+            boolean anyExcluded = def.excludedStages() != null && !def.excludedStages().isEmpty();
+            if (anyExcluded) matDetail.put("excludedStages", def.excludedStages());
             audit.engine("WORKFLOW_MATERIALISED", "WorkflowInstance", applicationReference,
-                    "Materialised " + def.stages().size() + " stages from " + def.code(),
-                    Map.of("definitionCode", def.code(), "definitionVersion", def.version(),
+                    "Materialised " + def.stages().size() + " stages from " + def.code()
+                            + (anyExcluded ? " (" + def.excludedStages().size() + " stage(s) excluded by their `when`)" : ""),
+                    anyExcluded ? matDetail : Map.of("definitionCode", def.code(), "definitionVersion", def.version(),
                             "jurisdiction", jurisdiction == null ? "" : jurisdiction,
                             "segment", segment == null ? "" : segment,
                             "stageCount", def.stages().size()));
@@ -1525,11 +1550,18 @@ public class WorkflowEngine {
      * would refuse an advance.</p>
      */
     public WorkflowInstance sendBack(String applicationReference, String toStageKey, String note, String actor) {
-        return writeTx(applicationReference, actor, null, () -> sendBackInTx(applicationReference, toStageKey, note, actor));
+        return sendBack(applicationReference, toStageKey, note, null, actor);
+    }
+
+    /** As above, with a governed RETURN_REASON code the caller already validated (Theme K; null = none). */
+    public WorkflowInstance sendBack(String applicationReference, String toStageKey, String note, String reasonCode,
+                                     String actor) {
+        return writeTx(applicationReference, actor, null,
+                () -> sendBackInTx(applicationReference, toStageKey, note, reasonCode, actor));
     }
 
     private WorkflowInstance sendBackInTx(String applicationReference, String toStageKey, String note,
-                                          String actor) {
+                                          String reasonCode, String actor) {
         if (toStageKey == null || toStageKey.isBlank()) {
             throw ApiException.badRequest("toStageKey is required to send a workflow back");
         }
@@ -1624,8 +1656,9 @@ public class WorkflowEngine {
         transitions.save(tx);
 
         stampActed(sentBackByType, actor, "WORKFLOW_SENT_BACK", applicationReference,
-                "Sent back from " + from + " to " + toStageKey, Map.of("from", from == null ? "" : from,
-                        "toStageKey", toStageKey));
+                "Sent back from " + from + " to " + toStageKey + (reasonCode == null ? "" : " (" + reasonCode + ")"),
+                reasonCode == null ? Map.of("from", from == null ? "" : from, "toStageKey", toStageKey)
+                        : Map.of("from", from == null ? "" : from, "toStageKey", toStageKey, "reasonCode", reasonCode));
         fireStageEntryHook(applicationReference, target, actor);
         return wf;
     }
@@ -1866,21 +1899,65 @@ public class WorkflowEngine {
         this.clusterLock = clusterLock;
     }
 
-    /** Scheduled sweep — flags stages past their slaDueAt and rolls up to the instance. */
+    /** Theme J: the SLA notices (about-to-breach, breach, escalating reminders); absent only in a slice. */
+    private SlaNoticeService slaNotices;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setSlaNotices(SlaNoticeService slaNotices) {
+        this.slaNotices = slaNotices;
+    }
+
+    /**
+     * Scheduled sweep — flags stages past their slaDueAt and rolls up to the instance, then (Theme J) sends the SLA
+     * notices the open clocks owe. Not transactional itself: the flagging runs in its own short transaction and the
+     * notice pass outside it (it reads the masters first, then enqueues each notice in its own).
+     */
     @Scheduled(cron = "${helix.workflow.sla-sweep-cron:0 */5 * * * *}")
-    @Transactional
     public void slaSweep() {
         try {
             // G1: one instance sweeps per tick on PostgreSQL (the others skip it); in-JVM try-lock on SQLite.
-            if (clusterLock == null) slaSweepNow();
-            else clusterLock.runIfFree("workflow.sla-sweep", this::slaSweepNow);
+            if (clusterLock == null) slaSweepWithNotices(null, null);
+            else clusterLock.runIfFree("workflow.sla-sweep", () -> slaSweepWithNotices(null, null));
         } catch (Exception e) {
-            // Never let the sweep crash the scheduler.
+            // Never let the sweep crash the scheduler — but never drop the failure silently either.
+            org.slf4j.LoggerFactory.getLogger(WorkflowEngine.class)
+                    .warn("scheduled SLA sweep failed ({}) — the next tick retries", e.getMessage());
         }
     }
 
-    @Transactional
+    /** The flagging pass and its count, as before (callers that read only {@code flagged}). */
     public int slaSweepNow() {
+        Object f = slaSweepWithNotices(null, null).get("flagged");
+        return f instanceof Number n ? n.intValue() : 0;
+    }
+
+    /**
+     * The SLA sweep: the flagging pass at the real clock (a short transaction), then the notice pass. {@code asOf}
+     * (with {@code subjectRef}) evaluates ONLY the notice pass at another instant for one subject — the test / ops
+     * "what does this clock owe at T" — and never flags a stage. Never throws on the notice pass.
+     */
+    public Map<String, Object> slaSweepWithNotices(Instant asOf, String subjectRef) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (asOf == null) {
+            Integer flagged = txTemplate.execute(s -> flagOverdueStages());
+            out.put("flagged", flagged == null ? 0 : flagged);
+        } else {
+            out.put("flagged", 0);
+        }
+        if (slaNotices != null && !org.springframework.transaction.support.TransactionSynchronizationManager
+                .isActualTransactionActive()) {
+            try {
+                out.put("notices", slaNotices.sweep(asOf == null ? Instant.now() : asOf, subjectRef, asOf != null));
+            } catch (RuntimeException e) {
+                log.warn("SLA notice pass failed ({}) — the flags stand; the next sweep retries the notices",
+                        e.getMessage());
+                out.put("notices", Map.of("failed", e.getMessage() == null ? "error" : e.getMessage()));
+            }
+        }
+        return out;
+    }
+
+    private int flagOverdueStages() {
         Instant cutoff = Instant.now();
         List<WorkflowStageState> overdue = stages.findBySlaDueAtBeforeAndStatusIn(
                 cutoff, List.of("IN_PROGRESS", "PENDING", "BLOCKED"));

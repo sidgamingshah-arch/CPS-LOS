@@ -20,8 +20,7 @@ public class CounterpartyEvidenceClient {
     public CounterpartyEvidenceClient(@Value("${helix.counterparty-service.base-url:http://localhost:8082}") String url,
                                       @Value("${helix.workflow.evidence.connect-timeout-ms:3000}") long connectMs,
                                       @Value("${helix.workflow.evidence.read-timeout-ms:5000}") long readMs) {
-        this.counterparty = RestClient.builder().baseUrl(url)
-                .requestFactory(DecisionEvidenceClient.factory(connectMs, readMs)).build();
+        this.counterparty = DecisionEvidenceClient.evidence("workflow.evidence.counterparty", connectMs, readMs).build(url);
     }
 
     /** The counterparty record, or null when counterparty-service holds no such id. */

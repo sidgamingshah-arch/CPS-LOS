@@ -1,5 +1,6 @@
 package com.helix.counterparty.extdata;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.UpstreamErrors;
@@ -26,11 +27,9 @@ public class OriginationExternalDataClient {
     private final ObjectMapper json = new ObjectMapper();
 
     public OriginationExternalDataClient(@Value("${helix.origination-service.base-url}") String baseUrl) {
-        org.springframework.http.client.SimpleClientHttpRequestFactory f =
-                new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        f.setConnectTimeout(Duration.ofSeconds(2));
-        f.setReadTimeout(Duration.ofSeconds(5));
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(f).build();
+        this.client = HelixRestClients.named("counterparty.origination-external-data").urlConnection()
+                .defaults(Duration.ofSeconds(2), Duration.ofSeconds(5))
+                .build(baseUrl);
     }
 
     /** {@code {read, reason?, body}} for origination's per-counterparty external data. */

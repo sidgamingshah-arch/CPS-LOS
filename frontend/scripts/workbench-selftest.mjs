@@ -87,9 +87,9 @@ const WANT = [
   ["wb-monitoring", "Covenants & Monitoring", "Deal Stages", ["covenants", "monitoring", "exceptions", "srm", "monitoringartifacts", "escrow"]],
   ["wb-portfolio", "Portfolio Analytics & MIS", "Book & Research", ["dashboard", "exposures", "mis", "ratingtransitions", "rarocrollup", "tatreports", "reportbuilder", "exports"]],
   ["wb-knowledge", "Knowledge & Precedents", "Book & Research", ["policylibrary", "decisionmemory"]],
-  ["wb-policy", "Credit Policy & Rules Studio", "Administration", ["rulepacks", "calibrationpreview", "modelbuilder", "formulabuilder", "approvalrules", "memotemplates", "borrowerprofilepolicy", "masters"]],
+  ["wb-policy", "Credit Policy & Rules Studio", "Administration", ["rulepacks", "calibrationpreview", "modelbuilder", "formulabuilder", "approvalrules", "memotemplates", "borrowerprofilepolicy", "masters", "branding"]],
   ["wb-ai", "AI Governance & Telemetry", "Administration", ["governance", "llmconfig", "llmusage"]],
-  ["wb-integrations", "Integrations & Outbox", "Administration", ["integrationhub", "dataconnectors", "notifications"]],
+  ["wb-integrations", "Integrations & Outbox", "Administration", ["integrationhub", "dataconnectors", "notifications", "apiusage"]],
   ["wb-audit", "Audit & Data Protection", "Administration", ["audit", "dataprotection"]],
 ];
 t("sixteen workbenches, in order", eq(W.WORKBENCHES.map((w) => w.key), WANT.map((w) => w[0])), W.WORKBENCHES.map((w) => w.key).join(", "));
@@ -116,9 +116,9 @@ for (const w of W.WORKBENCHES) for (const x of w.tabs) homes.set(x.key, [...(hom
 const NAV = REG.filter((s) => s.nav);
 const placed = NAV.filter((s) => s.key !== "copilot");
 t(`${placed.length} nav screens (all but Credit Intel), each a tab of exactly one workbench`,
-  placed.length === 81 && placed.every((s) => homes.get(s.key)?.length === 1),
+  placed.length === 83 && placed.every((s) => homes.get(s.key)?.length === 1),
   placed.filter((s) => homes.get(s.key)?.length !== 1).map((s) => `${s.key}:${homes.get(s.key)?.length ?? 0}`).join(", "));
-t("81 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 81 && [...homes.values()].every((h) => h.length === 1));
+t("83 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 83 && [...homes.values()].every((h) => h.length === 1));
 t("every tab is a nav registry key", [...homes.keys()].every((k) => META[k]?.nav), [...homes.keys()].filter((k) => !META[k]?.nav).join(", "));
 t("no retired stage hub is a tab or a registry key (a #/stage-… link only redirects)",
   Object.keys(S.RETIRED_HUBS).length === 5 && Object.keys(S.RETIRED_HUBS).every((k) => !homes.has(k) && !META[k]));
@@ -235,7 +235,7 @@ const P = W.paletteEntries(REG);
 const byKind = (k) => P.filter((e) => e.kind === k);
 t("Case: no rows — the stage hubs are retired, no registry entry is in the Case group", byKind("case").length === 0 && !REG.some((s) => s.group === "Case"));
 t("Workbenches: all sixteen, their keys the alias", eq(byKind("workbench").map((e) => e.key), W.WORKBENCHES.map((w) => w.key)) && byKind("workbench").every((e) => W.isWorkbenchKey(e.key)));
-t("Screens: the 81 tabs, workbench by workbench, each at its canonical screen key",
+t("Screens: the 83 tabs, workbench by workbench, each at its canonical screen key",
   eq(byKind("screen").map((e) => e.key), W.WORKBENCHES.flatMap((w) => keys(w.tabs))));
 t("Assistant: Credit Intel alone", eq(byKind("assistant").map((e) => [e.key, e.label, e.section]), [["copilot", "Credit Intel", "Assistant"]]));
 const navKeysListed = P.filter((e) => e.kind !== "workbench").map((e) => e.key);
@@ -258,9 +258,9 @@ t("no palette label shows a raw key", P.every((e) => !/^wb-|^[a-z]+$/.test(e.lab
 
 /* ================================================================== 8. the last-used store; dependency-free */
 console.log("== 8. the last-used store ==");
-const hadLs = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+const hadLs = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
 const store = new Map();
-Object.defineProperty(globalThis, "localStorage", {
+Object.defineProperty(globalThis, "sessionStorage", {
   configurable: true, writable: true,
   value: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
 });
@@ -276,14 +276,15 @@ store.set(W.LAST_TAB_KEY, JSON.stringify({ "wb-risk": "pricinglab", "wb-nope": "
 t("junk in the store (an unknown workbench, a non-string) is dropped", eq(W.loadLastTabs(), { "wb-risk": "pricinglab" }));
 store.set(W.LAST_TAB_KEY, "{not json");
 t("an unreadable store reads as empty, never throws", eq(W.loadLastTabs(), {}) && W.lastTab("wb-risk") === undefined);
-Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("blocked"); } });
+Object.defineProperty(globalThis, "sessionStorage", { configurable: true, get() { throw new Error("blocked"); } });
 let threw = false;
 try { W.rememberTab("risklab"); W.loadLastTabs(); } catch { threw = true; }
 t("a blocked store never throws (best-effort)", !threw && eq(W.loadLastTabs(), {}));
-if (hadLs) Object.defineProperty(globalThis, "localStorage", hadLs); else delete globalThis.localStorage;
-const appSrc = fs.readFileSync(path.join(SRC, "App.tsx"), "utf8");
-t("the last-used store is a session key (wiped at logout with the working set)",
-  W.LAST_TAB_KEY === "helix.wb.lastTab" && /const SESSION_KEYS = \[[^\]]*\bLAST_TAB_KEY\b[^\]]*\]/.test(appSrc));
+if (hadLs) Object.defineProperty(globalThis, "sessionStorage", hadLs); else delete globalThis.sessionStorage;
+const sessSrc = fs.readFileSync(path.join(SRC, "session.ts"), "utf8");
+t("the last-used store is a per-tab session key (sessionStorage; wiped at this tab's logout with the working set)",
+  W.LAST_TAB_KEY === "helix.wb.lastTab" && /LAST_TAB_KEY = "helix\.wb\.lastTab"/.test(sessSrc)
+  && /SESSION_KEYS[^=]*= \[[^\]]*\bLAST_TAB_KEY\b[^\]]*\]/.test(sessSrc) && !/localStorage/.test(W.loadLastTabs.toString() + W.rememberTab.toString()));
 const wbSrc = fs.readFileSync(path.join(SRC, "workbenches.ts"), "utf8");
 t("workbenches.ts has no import statement (dependency-free: the selftest and the lint load it directly)",
   !/^\s*import\s/m.test(wbSrc) && !/\brequire\(/.test(wbSrc));

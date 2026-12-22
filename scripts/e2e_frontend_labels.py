@@ -728,7 +728,7 @@ check("the bulk-upload preview shows payload keys as columns, not a stringified 
       "value: (r) => JSON.stringify(r.payload)" not in cfg_src and "payloadKeys.map((k)" in cfg_src,
       "the bulk preview still stringifies the payload")
 check("the lint knows no-raw-json and its colon allow form",
-      '"no-raw-json":' in LINT_SRC and "ui-contract-allow" in LINT_SRC and "each(/<pre\\b/g" in LINT_SRC,
+      '"no-raw-json":' in LINT_SRC and "ui-contract-allow" in LINT_SRC and "`<pre> child {" in LINT_SRC,
       "ui-contract-lint.mjs lacks the no-raw-json rule")
 check("the sweep runs P10 no-raw-json as a FAILING page check that skips only the raw-JSON editor",
       'add("P10 no-raw-json", "page"' in SWEEP_SRC and "[data-raw-json-editor]" in SWEEP_SRC

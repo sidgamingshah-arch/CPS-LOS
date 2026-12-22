@@ -1,19 +1,18 @@
 package com.helix.common.workflow;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.audit.AuditService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -65,10 +64,10 @@ public class TaskClient {
         // BOUNDED: several mirror calls run while the caller's transaction still holds the service's ONE SQLite
         // connection (inside the transaction, or in afterCommit before the connection is released). With no
         // timeout a hung workflow-service would hold that connection — and so the whole service — indefinitely.
-        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        rf.setConnectTimeout(Duration.ofMillis(connectTimeoutMs));
-        rf.setReadTimeout(Duration.ofMillis(readTimeoutMs));
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(rf).build();
+        this.client = HelixRestClients.named("common.task-client").urlConnection()
+                .legacyConnectMs("helix.workflow-service.connect-timeout-ms", connectTimeoutMs)
+                .legacyReadMs("helix.workflow-service.read-timeout-ms", readTimeoutMs)
+                .build(baseUrl);
         this.servicePrincipal = "system." + (serviceName == null || serviceName.isBlank()
                 ? "helix-service" : serviceName.trim());
         this.audit = audit;
@@ -109,6 +108,38 @@ public class TaskClient {
         } catch (Exception e) {
             log.warn("task mirror skipped for {}/{}/{} ({})",
                     subjectType, subjectRef, taskType, e.getMessage());
+        }
+    }
+
+    /**
+     * Theme J: {@link #createTask} that REPORTS a failure instead of only logging it, so a scheduled caller can stamp
+     * the miss on its own trail and retry on the next tick (the mirror is idempotent on its dedupe key). Returns null
+     * on success, else the reason.
+     */
+    public String tryCreateTask(String subjectType, String subjectRef, String taskType, String queueKey,
+                                String assignee, String dedupeKey, Integer slaHours,
+                                String actor, Map<String, Object> payload) {
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("subjectType", subjectType);
+            body.put("subjectRef", subjectRef);
+            body.put("taskType", taskType);
+            body.put("queueKey", queueKey);
+            body.put("assignee", assignee);
+            body.put("dedupeKey", dedupeKey);
+            body.put("slaHours", slaHours);
+            body.put("actorType", "SYSTEM");
+            Map<String, Object> p = new LinkedHashMap<>(payload == null ? Map.of() : payload);
+            p.putIfAbsent("mirroredBy", servicePrincipal);
+            body.put("payload", p);
+            client.post().uri("/api/tasks")
+                    .header("X-Actor", actor == null ? "system" : actor)
+                    .body(body)
+                    .retrieve().toBodilessEntity();
+            return null;
+        } catch (Exception e) {
+            log.warn("task mirror failed for {}/{}/{} ({})", subjectType, subjectRef, taskType, e.getMessage());
+            return String.valueOf(e.getMessage());
         }
     }
 

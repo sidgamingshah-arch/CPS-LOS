@@ -1,5 +1,6 @@
 package com.helix.common.fieldpolicy;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.ApiException;
 import com.helix.common.nomenclature.Nomenclature;
 import org.slf4j.Logger;
@@ -56,7 +57,7 @@ public class FieldPolicyService {
 
     public FieldPolicyService(@Value("${helix.config-service.base-url}") String baseUrl,
                               @Value("${helix.fieldpolicy.cache-ttl-seconds:5}") long ttlSeconds) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("common.field-policy-service", baseUrl);
         this.ttlSeconds = ttlSeconds;
     }
 
@@ -146,8 +147,18 @@ public class FieldPolicyService {
      * "unchanged", not "blank".
      */
     public void enforceRecord(String formKey, Object request) {
+        enforceRecord(formKey, request, null);
+    }
+
+    /**
+     * {@link #enforceRecord(String, Object)} with cross-form facts (Theme K): a condition naming
+     * {@code "<FORM>.<field>"} (e.g. {@code ORIGINATION_APPLICATION.requestedAmount}) reads it from
+     * {@code facts}; the request's own components win on a clash. A fact not supplied never holds.
+     */
+    public void enforceRecord(String formKey, Object request, Map<String, Object> facts) {
         if (request == null || !request.getClass().isRecord()) return;
         Map<String, Object> values = new java.util.LinkedHashMap<>();
+        if (facts != null) values.putAll(facts);
         for (java.lang.reflect.RecordComponent c : request.getClass().getRecordComponents()) {
             try {
                 java.lang.reflect.Method m = c.getAccessor();
@@ -178,11 +189,33 @@ public class FieldPolicyService {
             case "NE" -> !value.equals(str(cond.get("value")));
             case "IN" -> cond.get("values") instanceof List<?> vals
                     && vals.stream().anyMatch(v -> value.equals(str(v)));
+            // Theme K: numeric comparisons; a blank or non-numeric side never holds (fail-open).
+            case "GT", "GTE", "LT", "LTE" -> {
+                Double a = number(value), b = number(str(cond.get("value")));
+                if (a == null || b == null) yield false;
+                int c = Double.compare(a, b);
+                yield switch (op) { case "GT" -> c > 0; case "GTE" -> c >= 0; case "LT" -> c < 0; default -> c <= 0; };
+            }
             default -> {
                 log.warn("Unknown FIELD_POLICY condition op '{}' for field '{}' — treated as not-holding", op, field);
                 yield false;
             }
         };
+    }
+
+    /** A plain decimal only (the same pattern as the screen's field-policy.ts), never "12d" / hex / Infinity. */
+    private static final java.util.regex.Pattern DECIMAL =
+            java.util.regex.Pattern.compile("[-+]?(\\d+(\\.\\d*)?|\\.\\d+)([eE][-+]?\\d+)?");
+
+    private static Double number(String s) {
+        if (s == null || s.isBlank()) return null;
+        if (!DECIMAL.matcher(s.trim()).matches()) return null;
+        try {
+            double d = Double.parseDouble(s.trim());
+            return Double.isFinite(d) ? d : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     // ---- TTL-cached snapshot (ConfigValidator / ActorDirectory pattern) ------------------------

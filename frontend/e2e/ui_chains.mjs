@@ -59,7 +59,7 @@ const REPORT = opt("report") || path.join(os.tmpdir(), "helix-ui-chains.json");
 const FIXTURES = process.env.E2E_FIXTURES || path.join(os.tmpdir(), "helix-contract-fixtures.json");
 const SETTLE = Number(process.env.E2E_SETTLE_MS || 9000);
 const SANCTIONED = new Set(["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"]);
-// the 84 screens (the stage hubs are retired: no case-mode landing is a hub any more)
+// the 86 screens (the stage hubs are retired: no case-mode landing is a hub any more)
 const REG = new Map(registry().map((s) => [s.key, s]));
 const label = (k) => REG.get(k)?.label ?? k;
 /** The navigation modes to run (case navigator): each pass signs its personas in with that mode. */
@@ -166,7 +166,13 @@ async function discover() {
   // regression database may hold no case on an HLX deal at all — that is a data condition, not a defect.
   const perfOnDeal = list(await get("/decision/api/perfection/cases"))
     .find((c) => ["OPEN", "IN_PROGRESS"].includes(String(c.status || "").toUpperCase()) && byRef.has(c.applicationRef)) ?? null;
-  return { fx, deals, byRef, cpOf, sample, sampleCp, otherCp, syndRef, comm, docs, disb, bare, srm, groups, groupName, consol, gcf, perfOnDeal };
+  // An open collections case ASSIGNED to credit.officer on a real deal: My Workspace lists only the reader's own
+  // cases, and no suite assigns one (assignment is a person's act on the Deal Workspace), so a fresh regression
+  // database holds none — a data condition, not a defect. The Portfolio Dashboard chain covers the link itself.
+  const collMine = list(await get("/decision/api/collections"))
+    .find((c) => String(c.assignedTo || "").toLowerCase() === "credit.officer"
+      && !["CURED", "WRITTEN_OFF", "CLOSED"].includes(String(c.status || "").toUpperCase()) && byRef.has(c.applicationReference)) ?? null;
+  return { fx, deals, byRef, cpOf, sample, sampleCp, otherCp, syndRef, comm, docs, disb, bare, srm, groups, groupName, consol, gcf, perfOnDeal, collMine };
 }
 
 /* ============================================================ browser plumbing */
@@ -321,8 +327,8 @@ async function landingState(page, mark) {
       // the case navigator: the frame (if any), the active deal and the explicit counterparty the shell holds
       frame: (() => { const f = document.querySelector(".content > .case-frame"); return f ? { stage: f.getAttribute("data-stage"), ref: f.getAttribute("data-ref") } : null; })(),
       navMode: document.querySelector(".nav")?.getAttribute("data-nav-mode") ?? null,
-      activeRef: (() => { try { return localStorage.getItem("helix.ref") || null; } catch { return null; } })(),
-      activeCp: (() => { try { return localStorage.getItem("helix.cp") || null; } catch { return null; } })(),
+      activeRef: (() => { try { return sessionStorage.getItem("helix.ref") || null; } catch { return null; } })(),
+      activeCp: (() => { try { return sessionStorage.getItem("helix.cp") || null; } catch { return null; } })(),
     };
   }, mark);
 }
@@ -827,6 +833,7 @@ function chains(S) {
     from: "#/dashboard", link: { href: /^#\/workspace\/HLX-[^?]+\?focus=section:collections(:\d+)?$/ },
     hint: "pages/Dashboard.tsx SubjectLink CollectionsCase · pages/DealWorkspace.tsx", expect: (r) => ({ view: "workspace", ref: r.ref, deal: r.ref, focus: /^section:collections/, select: SEL.inView("ws-collections") }) });
   add({ id: "§13.2 Collections case (My Workspace · credit.officer) → Deal Workspace section:collections", group: "13.2 findings", actor: "credit.officer",
+    skipIf: need(S.collMine, "no open collections case assigned to credit.officer on a real (HLX) deal in this database"),
     from: "#/home", link: { href: /^#\/workspace\/HLX-[^?]+\?focus=section:collections(:\d+)?$/ },
     hint: "pages/RoleDashboard.tsx · pages/DealWorkspace.tsx", expect: (r) => ({ view: "workspace", ref: r.ref, deal: r.ref, focus: /^section:collections/, select: SEL.inView("ws-collections") }) });
   add({ id: "§13.2 Collections case (Decision Cockpit) → Deal Workspace section:collections", group: "13.2 findings",

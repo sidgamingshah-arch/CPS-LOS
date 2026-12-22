@@ -1,5 +1,6 @@
 package com.helix.counterparty.service;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.SourceSystem;
 import com.helix.common.web.ApiException;
@@ -108,7 +109,7 @@ public class SourceFeedFetcher {
         String path = env.getProperty("helix." + key + ".path", defaultPath);
         String liveVendor = env.getProperty("helix." + key + ".vendor", source.name());
         String version = env.getProperty("helix." + key + ".payload-version", "1.0");
-        RestClient http = baseUrl.isBlank() ? null : RestClient.builder().baseUrl(baseUrl).build();
+        RestClient http = baseUrl.isBlank() ? null : HelixRestClients.build("counterparty.source-feed-fetcher", baseUrl);
         if (baseUrl.isBlank()) {
             log.info("{} feed in SIMULATED mode (helix.{}.base-url unset) — no egress", source, key);
         } else {

@@ -58,6 +58,32 @@ public class OriginationController {
         if (fp != null) fp.enforceRecord(formKey, request);
     }
 
+    /**
+     * A child form (FACILITY / COLLATERAL) under its application: conditions may name the parent's
+     * values as {@code ORIGINATION_APPLICATION.<field>} (Theme K). An unknown application leaves
+     * the facts empty — the create itself 404s next.
+     */
+    private void enforceChildForm(String formKey, String reference, Object request) {
+        com.helix.common.fieldpolicy.FieldPolicyService fp = fieldPolicy.getIfAvailable();
+        if (fp == null) return;
+        Map<String, Object> facts = new java.util.LinkedHashMap<>();
+        try {
+            com.helix.origination.entity.LoanApplication a = origination.get(reference);
+            String p = "ORIGINATION_APPLICATION.";
+            facts.put(p + "jurisdiction", a.getJurisdiction());
+            facts.put(p + "segment", a.getSegment());
+            facts.put(p + "sector", a.getSector());
+            facts.put(p + "facilityType", a.getFacilityType());
+            facts.put(p + "requestedAmount", a.getRequestedAmount());
+            facts.put(p + "currency", a.getCurrency());
+            facts.put(p + "tenorMonths", a.getTenorMonths());
+            facts.put(p + "scheme", a.getScheme());
+        } catch (com.helix.common.web.ApiException e) {
+            // not found: the create 404s itself
+        }
+        fp.enforceRecord(formKey, request, facts);
+    }
+
 
     private static final Logger log = LoggerFactory.getLogger(OriginationController.class);
 
@@ -246,7 +272,7 @@ public class OriginationController {
     @PostMapping("/{reference}/facilities")
     public ProposedFacility addFacility(@PathVariable String reference, @Valid @RequestBody AddFacilityRequest req,
                                         @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
-        enforceForm("FACILITY", req);   // the form's FIELD_POLICY, before anything is written
+        enforceChildForm("FACILITY", reference, req);   // the form's FIELD_POLICY, before anything is written
         return origination.addFacility(reference, req, actor);
     }
 
@@ -296,7 +322,7 @@ public class OriginationController {
     @PostMapping("/{reference}/collaterals")
     public Collateral addCollateral(@PathVariable String reference, @Valid @RequestBody AddCollateralRequest req,
                                     @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
-        enforceForm("COLLATERAL", req);   // the form's FIELD_POLICY, before anything is written
+        enforceChildForm("COLLATERAL", reference, req);   // the form's FIELD_POLICY, before anything is written
         return origination.addCollateral(reference, req, actor);
     }
 

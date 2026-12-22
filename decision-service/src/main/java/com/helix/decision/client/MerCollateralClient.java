@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
@@ -29,7 +30,7 @@ public class MerCollateralClient {
     private final RestClient origination;
 
     public MerCollateralClient(@Value("${helix.origination-service.base-url}") String originationUrl) {
-        this.origination = RestClient.builder().baseUrl(originationUrl).build();
+        this.origination = HelixRestClients.build("decision.origination", originationUrl);
     }
 
     public enum Outcome { CAPTURED, NOT_CAPTURED, UNAVAILABLE }

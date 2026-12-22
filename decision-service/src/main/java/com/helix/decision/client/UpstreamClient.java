@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.audit.AuditService;
@@ -58,18 +59,24 @@ public class UpstreamClient {
                           @Value("${helix.decision.lifecycle-sync.withdrawn-reread-read-timeout-ms:3000}")
                           int callbackReadMs,
                           AuditService audit) {
-        this.config = RestClient.builder().baseUrl(configUrl).build();
-        this.counterparty = RestClient.builder().baseUrl(counterpartyUrl).build();
-        this.origination = RestClient.builder().baseUrl(originationUrl).build();
-        this.originationStrict = RestClient.builder().baseUrl(originationUrl)
-                .requestFactory(ApplicationLifecycleClient.bounded(guardConnectMs, guardReadMs)).build();
-        this.originationCallback = RestClient.builder().baseUrl(originationUrl)
-                .requestFactory(ApplicationLifecycleClient.bounded(callbackConnectMs, callbackReadMs)).build();
-        this.guardConnectMs = guardConnectMs;
-        this.guardReadMs = guardReadMs;
-        this.callbackConnectMs = callbackConnectMs;
-        this.callbackReadMs = callbackReadMs;
-        this.risk = RestClient.builder().baseUrl(riskUrl).build();
+        this.config = HelixRestClients.build("decision.config", configUrl);
+        this.counterparty = HelixRestClients.build("decision.counterparty", counterpartyUrl);
+        this.origination = HelixRestClients.build("decision.origination", originationUrl);
+        HelixRestClients.Spec guard = HelixRestClients.named("decision.origination-guard")
+                .legacyConnectMs("helix.decision.lifecycle-sync.guard-connect-timeout-ms", guardConnectMs)
+                .legacyReadMs("helix.decision.lifecycle-sync.guard-read-timeout-ms", guardReadMs);
+        HelixRestClients.Spec callback = HelixRestClients.named("decision.origination-withdrawn-reread")
+                .legacyConnectMs("helix.decision.lifecycle-sync.withdrawn-reread-connect-timeout-ms", callbackConnectMs)
+                .legacyReadMs("helix.decision.lifecycle-sync.withdrawn-reread-read-timeout-ms", callbackReadMs);
+        HelixRestClients.Timeouts gt = guard.timeouts();
+        HelixRestClients.Timeouts ct = callback.timeouts();
+        this.originationStrict = guard.build(originationUrl);
+        this.originationCallback = callback.build(originationUrl);
+        this.guardConnectMs = (int) gt.connect().millis();
+        this.guardReadMs = (int) gt.read().millis();
+        this.callbackConnectMs = (int) ct.connect().millis();
+        this.callbackReadMs = (int) ct.read().millis();
+        this.risk = HelixRestClients.build("decision.risk", riskUrl);
         this.audit = audit;
     }
 
@@ -88,7 +95,7 @@ public class UpstreamClient {
     public record CreditInputsDto(String applicationReference, String counterpartyName, String jurisdiction,
                                   String segment, String facilityType, double requestedAmount, String currency,
                                   int tenorMonths, Map<String, Double> ratios, Boolean spreadConfirmed,
-                                  String counterpartyRef) {
+                                  String counterpartyRef, String sector, String scheme) {
     }
 
     /** {@code createdAt} is when the rating was computed (ISO-8601), compared with the spread chain. */
@@ -101,8 +108,14 @@ public class UpstreamClient {
     public record CapitalDto(double rwa, double capitalRequired, String exposureClass) {
     }
 
+    /**
+     * The pricing row risk-service's summary states. {@code id} / {@code createdAt} identify the row the figures came
+     * from and {@code acceptedBy} / {@code acceptedAt} say whether a named person accepted it as the price of record
+     * (D-L2); each is null when the upstream does not state it (an older risk-service), never invented.
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record PricingDto(double recommendedRate, double raroc, double hurdleRaroc, boolean belowHurdle) {
+    public record PricingDto(double recommendedRate, double raroc, double hurdleRaroc, boolean belowHurdle,
+                             Long id, String createdAt, String acceptedBy, String acceptedAt) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -365,6 +378,19 @@ public class UpstreamClient {
                     .retrieve().body(DealEnvelopeDto.class);
         } catch (Exception e) {
             throw readFailure("origination-service", "application " + reference, e);
+        }
+    }
+
+    /** BDB H.1: origination's eligibility verdict (read-only, evaluated afresh). 404 passes through, else 502. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> eligibilityVerdict(String reference) {
+        try {
+            Map<String, Object> v = origination.get().uri("/api/applications/{ref}/eligibility/verdict", reference)
+                    .retrieve().body(Map.class);
+            if (v == null) throw new IllegalStateException("empty eligibility verdict");
+            return v;
+        } catch (Exception e) {
+            throw readFailure("origination-service", "the eligibility verdict of " + reference, e);
         }
     }
 

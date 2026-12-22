@@ -11,6 +11,7 @@ import { useCodes } from "../code-values";
 import { evalPolicy, useFieldPolicy } from "../field-policy";
 import { PolicyField } from "../policy-field";
 import { term } from "../nomenclature";
+import { EligibilityIntakeNote } from "./EligibilityCard";
 
 /** The counterparty a `counterparty:<ref>` filter or a `create:<ref>` focus names (reference or id). */
 function findCp(cps: any[], key?: string | null): any | undefined {
@@ -184,12 +185,12 @@ export default function Deals() {
 /** The new-deal form's own labels (FIELD_POLICY ORIGINATION_APPLICATION), for a policy-required message. */
 const DEAL_LABELS: Record<string, string> = {
   facilityType: "Facility type", requestedAmount: "Requested amount", currency: "Currency", tenorMonths: "Tenor (months)",
-  collateralType: "Collateral type", collateralValue: "Collateral value", purpose: "Purpose",
+  collateralType: "Collateral type", collateralValue: "Collateral value", purpose: "Purpose", scheme: "Scheme",
 };
 
 type DealForm = {
   facilityType: string; requestedAmount: string; currency: string; tenorMonths: string;
-  purpose: string; collateralType: string; collateralValue: string;
+  purpose: string; collateralType: string; collateralValue: string; scheme: string;
 };
 
 /** The full New-deal form (hoisted: it no longer remounts and loses typed input on a toast). */
@@ -207,7 +208,7 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
   const effectiveCp = cpId || (pre ? String(pre.id) : "");
   const [f, setF] = useState<DealForm>({
     facilityType: "", requestedAmount: "", currency: "", tenorMonths: "",
-    purpose: "", collateralType: "", collateralValue: "",
+    purpose: "", collateralType: "", collateralValue: "", scheme: "",
   });
   const [errs, setErrs] = useState<Record<string, string>>({});
   // Config-driven field behaviour (FIELD_POLICY): label/help overrides + conditional
@@ -225,6 +226,7 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
     if (!f.currency) e.currency = "Select the deal currency";
     const ten = Number(f.tenorMonths);
     if (!f.tenorMonths.trim() || !Number.isInteger(ten) || ten <= 0) e.tenorMonths = "Enter the tenor in whole months";
+    if (f.scheme.trim() && !/^[A-Za-z0-9_-]{2,80}$/.test(f.scheme.trim())) e.scheme = "2-80 letters, digits, '_' or '-'";
     if (f.collateralType && !policy.collateralValue?.hidden) {
       const cv = Number(f.collateralValue);
       if (!f.collateralValue.trim() || !Number.isFinite(cv) || cv < 0) e.collateralValue = "Enter the collateral value";
@@ -252,6 +254,7 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
       tenorMonths: Number(f.tenorMonths), purpose: f.purpose,
       collateralType: f.collateralType, secured,
       collateralValue: secured && f.collateralValue.trim() ? Number(f.collateralValue) : 0,
+      ...(f.scheme.trim() ? { scheme: f.scheme.trim().toUpperCase() } : {}),
     }, ctx.actor), { success: (a: any) => `Created ${a.reference}` });
     if (app?.reference) { await reloadDeals(); onCreated(app.reference); }
   };
@@ -267,7 +270,7 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
         <Notice kind="warn" title="No counterparty yet">
           Onboard a counterparty first on <NavLink to="counterparties">Counterparties</NavLink>, then start its deal here.
         </Notice>
-      ) : (
+      ) : (<>
         <div className="form-grid">
           <Field label="Counterparty" required error={errs.cp ?? null}>
             <Select value={effectiveCp} onChange={setCpId} placeholder="Select a counterparty" autoSingle={false}
@@ -301,8 +304,13 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
           <PolicyField policy={policy} name="purpose" label="Purpose" error={errs.purpose ?? null}>
             <CodeSelect domain="PURPOSE" value={f.purpose} placeholder="Select…" onChange={(v) => set({ purpose: v })} />
           </PolicyField>
+          <PolicyField policy={policy} name="scheme" label="Scheme" error={errs.scheme ?? null}
+            hint="Optional product-programme code (e.g. a fast-track SME scheme). Eligibility and any automated policy apply only to the scheme named here.">
+            <input type="text" value={f.scheme} onChange={(e) => set({ scheme: e.target.value })} />
+          </PolicyField>
         </div>
-      )}
+        <EligibilityIntakeNote />
+      </>)}
     </Modal>
   );
 }

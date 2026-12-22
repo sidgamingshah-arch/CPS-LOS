@@ -1,14 +1,13 @@
 package com.helix.common.facility;
 
+import com.helix.common.http.HelixRestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -123,10 +122,10 @@ public class FacilityTypeResolver {
                                 @Value("${helix.facility-types.retry-backoff-seconds:10}") long retryBackoffSeconds,
                                 @Value("${helix.facility-types.connect-timeout-ms:3000}") int connectTimeoutMs,
                                 @Value("${helix.facility-types.read-timeout-ms:5000}") int readTimeoutMs) {
-        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        rf.setConnectTimeout(Duration.ofMillis(connectTimeoutMs));
-        rf.setReadTimeout(Duration.ofMillis(readTimeoutMs));
-        this.config = RestClient.builder().baseUrl(baseUrl).requestFactory(rf).build();
+        this.config = HelixRestClients.named("common.facility-type-resolver").urlConnection()
+                .legacyConnectMs("helix.facility-types.connect-timeout-ms", connectTimeoutMs)
+                .legacyReadMs("helix.facility-types.read-timeout-ms", readTimeoutMs)
+                .build(baseUrl);
         this.ttlSeconds = ttlSeconds;
         this.retryBackoffSeconds = retryBackoffSeconds;
     }

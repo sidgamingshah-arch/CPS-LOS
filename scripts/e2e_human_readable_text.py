@@ -196,8 +196,10 @@ for origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
     allow_h = ",".join(hvals(hs, "Access-Control-Allow-Headers")).lower()
     check("  ...and allows GET with the X-Actor / Content-Type headers the UI sends",
           "GET" in allow_m and "x-actor" in allow_h and "content-type" in allow_h, f"{allow_m} | {allow_h}")
-    check("  ...with credentials allowed, like the routed paths",
-          hvals(hs, "Access-Control-Allow-Credentials") == ["true"],
+    # Review 2026-12-13 (SEC-02): CORS is an allowlist WITHOUT credentials — the UI sends a bearer header,
+    # never a cookie — so neither /auth/mode nor a routed path may say Allow-Credentials: true.
+    check("  ...with credentials NOT allowed, like the routed paths (no cookie is ever carried cross-origin)",
+          hvals(hs, "Access-Control-Allow-Credentials") in ([], ["false"]),
           str(hvals(hs, "Access-Control-Allow-Credentials")))
 
     st, hs, body = raw("GET", "/auth/mode", {"Origin": origin, "X-Actor": "rm.user"})

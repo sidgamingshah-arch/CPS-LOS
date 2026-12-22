@@ -1,0 +1,5 @@
+# The image installs its own dependencies with `npm ci`; a host node_modules or build output must not
+# be copied over them by `COPY . .`.
+node_modules
+dist
+.vite

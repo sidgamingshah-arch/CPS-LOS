@@ -16,9 +16,18 @@
     "case:selftest": "node scripts/case-rules-selftest.mjs",
     "work:selftest": "node scripts/work-items-selftest.mjs",
     "nomenclature:selftest": "node scripts/nomenclature-selftest.mjs",
-    "workbench:selftest": "node scripts/workbench-selftest.mjs"
+    "workbench:selftest": "node scripts/workbench-selftest.mjs",
+    "lint:selftest": "node scripts/ui-contract-lint.selftest.mjs",
+    "screens:selftest": "node scripts/screen-loaders-selftest.mjs",
+    "session:selftest": "node scripts/session-selftest.mjs",
+    "e2e:stackfree:query": "node e2e/stackfree_query.mjs",
+    "e2e:stackfree:dialogs": "node e2e/stackfree_dialogs.mjs",
+    "e2e:stackfree:chunks": "node e2e/stackfree_chunks.mjs"
   },
   "dependencies": {
+    "@radix-ui/react-dialog": "1.3.4",
+    "@tanstack/react-query": "5.108.6",
+    "@tanstack/react-table": "8.21.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

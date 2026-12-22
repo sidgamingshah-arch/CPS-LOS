@@ -156,6 +156,13 @@ public enum ProtectedAction {
      */
     PRICING_ACCEPT("pricing-accept", Set.of("RM", "CREDIT_OFFICER")),
     /**
+     * Override the SOFT exceptions of an eligibility assessment (BDB H.1, origination-service
+     * {@code POST /api/applications/{ref}/eligibility/{id}/override}). HARD gate behind a person-only check;
+     * the overrider is never the deal's RM of record, and a reason is required. A HARD failure is never
+     * overridable. The override moves no figure: it records that a named person accepted the exceptions.
+     */
+    ELIGIBILITY_OVERRIDE("eligibility-override", Set.of("CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD")),
+    /**
      * Send the deal to the bank's own rating system of record (roadmap D1, risk-service
      * {@code POST /api/risk/{ref}/external-rating/request}): the outbound request is built from CPS's records of
      * the deal through the governed field map, never re-keyed. HARD gate behind a person-only check; the request
@@ -290,6 +297,13 @@ public enum ProtectedAction {
             Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
                    "BOARD_COMMITTEE", "RISK_OFFICER", "CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "COMPLIANCE", "LEGAL",
                    "PORTFOLIO")),
+    /**
+     * Read the platform's API usage, error and latency figures (Theme L, helix-common {@code /api/platform/api-usage} on
+     * every service and decision-service's {@code /api/platform/usage} across them). Operational telemetry about the
+     * platform itself, not about a deal: the access, credit-administration, risk-oversight and compliance roles. HARD
+     * gate; it is a read and moves nothing.
+     */
+    API_USAGE_READ("api-usage-read", Set.of("ACCESS_ADMIN", "CREDIT_ADMIN", "CRO", "RISK_OFFICER", "COMPLIANCE")),
     /**
      * Run data protection (G3, counterparty-service {@code /api/privacy}): register and handle a data-subject request,
      * export a person's data across services, request a retention sweep (a dry run), propose an erasure. The MAKER of

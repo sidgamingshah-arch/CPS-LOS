@@ -1,5 +1,6 @@
 package com.helix.config.service;
 
+import com.helix.auth.SessionToken;
 import com.helix.common.auth.AuthToken;
 import com.helix.common.auth.PasswordHasher;
 import com.helix.common.web.ApiException;
@@ -25,15 +26,23 @@ public class AuthService {
 
     private final AppUserRepository users;
     private final MasterDataService masters;
+    private final TokenRevocationService revocations;
     private final String secret;
+    private final String issuer;
+    private final String audience;
     private final long defaultTtlSeconds;
 
-    public AuthService(AppUserRepository users, MasterDataService masters,
+    public AuthService(AppUserRepository users, MasterDataService masters, TokenRevocationService revocations,
                        @Value("${helix.auth.secret:helix-dev-secret-change-me}") String secret,
+                       @Value("${helix.auth.issuer:" + SessionToken.DEFAULT_ISSUER + "}") String issuer,
+                       @Value("${helix.auth.audience:" + SessionToken.DEFAULT_AUDIENCE + "}") String audience,
                        @Value("${helix.auth.token-ttl-seconds:28800}") long defaultTtlSeconds) {
         this.users = users;
         this.masters = masters;
+        this.revocations = revocations;
         this.secret = secret;
+        this.issuer = issuer;
+        this.audience = audience;
         this.defaultTtlSeconds = defaultTtlSeconds;
     }
 
@@ -50,18 +59,25 @@ public class AuthService {
         if (!ok) {
             throw ApiException.unauthorized("Invalid username or password");
         }
-        long ttl = ttlSecondsOverride != null && ttlSecondsOverride > 0 ? ttlSecondsOverride : defaultTtlSeconds;
-        String token = AuthToken.mint(secret, u.getActorKey(), ttl);
+        // A client may ask for a SHORTER session, never a longer one than the configured default (review SEC-07:
+        // a revocation row and the gateway's cache entry live as long as the token's exp).
+        long ttl = ttlSecondsOverride != null && ttlSecondsOverride > 0
+                ? Math.min(ttlSecondsOverride, defaultTtlSeconds) : defaultTtlSeconds;
+        String token = AuthToken.mint(secret, u.getActorKey(), ttl, issuer, audience);
         return new LoginResult(token, u.getActorKey(), u.getDisplayName(), ttl, rolesFor(u.getActorKey()));
     }
 
     /** Echoes the verified token's claims plus the live role resolution for the subject. */
     @Transactional(readOnly = true)
     public Map<String, Object> me(String token) {
-        AuthToken.Claims c = AuthToken.verify(secret, token)
+        SessionToken.Claims c = AuthToken.verify(secret, token, issuer, audience)
                 .orElseThrow(() -> ApiException.unauthorized("Invalid or expired token"));
+        if (revocations.isRevoked(c.tokenId())) throw ApiException.unauthorized("Token revoked: the session was signed out");
         return Map.of("actor", c.subject(),
                 "expiresAtMillis", c.expiresAtMillis(),
+                "tokenId", c.tokenId(),
+                "issuer", c.issuer(),
+                "audience", c.audience(),
                 "roles", rolesFor(c.subject()));
     }
 

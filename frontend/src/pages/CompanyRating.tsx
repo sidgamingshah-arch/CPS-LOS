@@ -173,7 +173,7 @@ function printRow(cells: PrintCell[]): string {
 /** The one table builder of the print document (a static HTML string for the print window). */
 function printTable(head: PrintCell[] | null, rows: PrintCell[][], cls?: string): string {
   const thead = head ? `<thead>${printRow(head)}</thead>` : "";
-  const open = cls ? `<table class="${cls}">` : "<table>"; // ui-contract: allow raw-table — static HTML string composed for the print window, not React markup
+  const open = cls ? `<table class="${cls}">` : "<table>";
   return `${open}${thead}<tbody>${rows.map(printRow).join("")}</tbody></table>`;
 }
 

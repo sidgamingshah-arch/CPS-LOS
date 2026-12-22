@@ -1,5 +1,6 @@
 package com.helix.counterparty.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.counterparty.client.ConfigMasterClient.MasterRecordDto;
 import org.slf4j.Logger;
@@ -38,7 +39,7 @@ public class LifecycleConfigClient {
     public LifecycleConfigClient(ConfigMasterClient masters,
                                  @Value("${helix.config-service.base-url}") String baseUrl) {
         this.masters = masters;
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("counterparty.config", baseUrl);
     }
 
     /**

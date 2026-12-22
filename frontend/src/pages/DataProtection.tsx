@@ -67,9 +67,9 @@ export default function DataProtection() {
 /* ------------------------------------------------------------------ overview */
 
 function OverviewTab() {
-  const { roles } = useApp();
+  const { roles, actor } = useApp();
   const ov = useAsync<any>(() => privacy.overview(), []);
-  const pii = usePiiPolicy();
+  const pii = usePiiPolicy(actor);
   const mastersRows = Object.entries(ov.data?.masters ?? {}).map(([k, v]: [string, any]) => ({ type: k, ...v }));
   const services = (ov.data?.services ?? []) as any[];
   const inv = services.flatMap((s) => ((s.inventory?.categories ?? []) as any[]).map((c) => ({ service: s.service, ...c })));

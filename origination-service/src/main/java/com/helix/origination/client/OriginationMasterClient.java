@@ -1,5 +1,6 @@
 package com.helix.origination.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,7 +30,7 @@ public class OriginationMasterClient {
     private final Map<String, CachedList> cache = new ConcurrentHashMap<>();
 
     public OriginationMasterClient(@Value("${helix.config-service.base-url}") String baseUrl) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        this.client = HelixRestClients.build("origination.config", baseUrl);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -47,6 +48,21 @@ public class OriginationMasterClient {
         } catch (Exception e) {
             log.warn("config-service master {} unavailable ({}); using built-in defaults", type, e.getMessage());
             return List.of();
+        }
+    }
+
+    /**
+     * {@link #listActive} that FAILS CLOSED: an outage is 502 naming config-service, never an empty list
+     * (BDB H.1 — an unreadable eligibility policy must not read as "no policy applies").
+     */
+    public List<MasterRecordDto> listActiveStrict(String type) {
+        try {
+            MasterRecordDto[] arr = client.get().uri("/api/masters/{t}", type).retrieve().body(MasterRecordDto[].class);
+            return arr == null ? List.of() : List.of(arr);
+        } catch (Exception e) {
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    com.helix.common.web.UpstreamErrors.reason("config-service", e) + " — the " + type
+                            + " master cannot be read, so nothing is evaluated");
         }
     }
 

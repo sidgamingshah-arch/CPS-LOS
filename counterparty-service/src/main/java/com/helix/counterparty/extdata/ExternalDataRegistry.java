@@ -1,5 +1,6 @@
 package com.helix.counterparty.extdata;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.ingest.ExternalData;
 import com.helix.common.web.ApiException;
@@ -30,11 +31,9 @@ public class ExternalDataRegistry {
     private final RestClient config;
 
     public ExternalDataRegistry(@Value("${helix.config-service.base-url}") String configUrl) {
-        org.springframework.http.client.SimpleClientHttpRequestFactory f =
-                new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        f.setConnectTimeout(Duration.ofSeconds(2));
-        f.setReadTimeout(Duration.ofSeconds(5));
-        this.config = RestClient.builder().baseUrl(configUrl).requestFactory(f).build();
+        this.config = HelixRestClients.named("counterparty.external-data-registry").urlConnection()
+                .defaults(Duration.ofSeconds(2), Duration.ofSeconds(5))
+                .build(configUrl);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

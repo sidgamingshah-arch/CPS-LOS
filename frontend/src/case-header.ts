@@ -30,6 +30,7 @@ import {
   type CaseDecision, type CaseEnvelope, type RatingValidity, type RoutingBasis, type WorkItemView,
 } from "./api";
 import { isRouted, isSanctioned } from "./case-rules";
+import { qk, queryClient } from "./query";
 
 /* ------------------------------------------------------------------ derivations (pure) */
 
@@ -252,16 +253,16 @@ export const OWNER_NOT_TRACKED =
 
 /* ------------------------------------------------------------------ reads (deduplicated) */
 
-/** In-flight / 5 s de-dup so the context bar and the workspace card share one read per deal. */
+/**
+ * In-flight / 5 s de-dup so the context bar, the workspace card and the case state share one read per deal — every
+ * case read (the case view among them) is a KEYED query on the app's query client (query.ts `qk.caseRead`). A failed
+ * read is not kept: the next reader asks again.
+ */
 const CACHE_MS = 5000;
-const cache = new Map<string, { at: number; p: Promise<any> }>();
 export function shared<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.p as Promise<T>;
-  const p = fn();
-  cache.set(key, { at: Date.now(), p });
-  p.catch(() => cache.delete(key));
-  return p;
+  // Boxed: a read may answer undefined, which a query may not hold.
+  return queryClient.fetchQuery({ queryKey: qk.caseRead(key), queryFn: async () => ({ v: await fn() }), staleTime: CACHE_MS })
+    .then((b) => b.v as T);
 }
 /** 404 = none yet (no routed decision / not rated); every other failure still surfaces. */
 export const maybe = <T,>(p: Promise<T>): Promise<T | null> => p.catch((e: any) => { if (e?.status === 404) return null; throw e; });
@@ -307,7 +308,7 @@ export function invalidateCaseHeader(ref: string): void {
   bumps.set(ref, (bumps.get(ref) ?? 0) + 1);
   // The book-wide CAD inbox key is evicted too (a write may have opened or moved this deal's CAD case).
   inboxEpoch++;
-  for (const k of [...cache.keys()]) if (k.startsWith("cad-inbox")) cache.delete(k);
+  queryClient.removeQueries({ queryKey: ["case-read"], predicate: (q) => String(q.queryKey[1] ?? "").startsWith("cad-inbox") });
   bumpListeners.forEach((l) => l());
 }
 export function useBump(ref: string | undefined): number {

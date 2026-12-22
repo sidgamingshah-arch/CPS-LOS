@@ -1,11 +1,11 @@
 package com.helix.decision.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
@@ -54,19 +54,18 @@ public class IntelReadClient {
                            @Value("${helix.portfolio-service.base-url}") String portfolioUrl,
                            @Value("${helix.limit-service.base-url}") String limitUrl,
                            @Value("${helix.risk-service.base-url}") String riskUrl) {
-        this.counterparty = client(counterpartyUrl);
-        this.origination = client(originationUrl);
-        this.portfolio = client(portfolioUrl);
-        this.limits = client(limitUrl);
-        this.risk = client(riskUrl);
+        this.counterparty = client("decision.intel-read.counterparty", counterpartyUrl);
+        this.origination = client("decision.intel-read.origination", originationUrl);
+        this.portfolio = client("decision.intel-read.portfolio", portfolioUrl);
+        this.limits = client("decision.intel-read.limit", limitUrl);
+        this.risk = client("decision.intel-read.risk", riskUrl);
     }
 
-    private static RestClient client(String baseUrl) {
-        JdkClientHttpRequestFactory f = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(Duration.ofSeconds(3)).build());
-        f.setReadTimeout(Duration.ofSeconds(15));
-        return RestClient.builder().requestFactory(f).baseUrl(baseUrl).build();
+    private static RestClient client(String name, String baseUrl) {
+        return HelixRestClients.named(name)
+                .jdk(b -> b.version(HttpClient.Version.HTTP_1_1))
+                .defaults(Duration.ofSeconds(3), Duration.ofSeconds(15))
+                .build(baseUrl);
     }
 
     /** {@code GET path} on {@code upstream} ({@code path} a URI template expanded with {@code vars}). Never throws. */

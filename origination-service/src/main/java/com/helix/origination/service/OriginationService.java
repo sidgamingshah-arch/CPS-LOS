@@ -1,5 +1,6 @@
 package com.helix.origination.service;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.audit.AuditService;
 import com.helix.common.dms.DocumentStoreService;
 import com.helix.common.dms.StoredDocument;
@@ -73,7 +74,6 @@ import java.util.stream.Collectors;
 import java.time.Instant;
 import java.time.LocalDate;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -239,14 +239,10 @@ public class OriginationService {
         this.tx = new TransactionTemplate(txm);
         // Explicit timeouts: the lock read is fail-CLOSED, so an unresponsive decision-service must
         // fail one request quickly (502) rather than stall it on the JDK's effectively-infinite default.
-        JdkClientHttpRequestFactory decisionFactory = new JdkClientHttpRequestFactory(
-                java.net.http.HttpClient.newBuilder()
-                        .version(java.net.http.HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(java.time.Duration.ofSeconds(3))
-                        .build());
-        decisionFactory.setReadTimeout(java.time.Duration.ofSeconds(5));
-        this.decisionService = RestClient.builder()
-                .requestFactory(decisionFactory).baseUrl(decisionBaseUrl).build();
+        this.decisionService = HelixRestClients.named("origination.decision-locks")
+                .jdk(b -> b.version(java.net.http.HttpClient.Version.HTTP_1_1))
+                .defaults(java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(5))
+                .build(decisionBaseUrl);
         this.counterparties = counterparties;
         this.llm = llm;
         this.fieldPolicy = fieldPolicy;
@@ -309,6 +305,13 @@ public class OriginationService {
         app.setCollateralType(req.collateralType());
         app.setCollateralValue(req.collateralValue() == null ? 0.0 : req.collateralValue());
         app.setSecured(req.secured());
+        if (req.scheme() != null && !req.scheme().isBlank()) {
+            String scheme = req.scheme().trim().toUpperCase(java.util.Locale.ROOT);
+            if (!scheme.matches("[A-Z0-9_\\-]{2,80}")) {
+                throw ApiException.badRequest("scheme must be 2-80 letters, digits, '_' or '-'");
+            }
+            app.setScheme(scheme);
+        }
         app.setStatus(ApplicationStatus.INTAKE.name());
         app.setStatusBasis(BASIS_ORIGINATION);
         app.setStatusChangedAt(java.time.Instant.now());
@@ -354,7 +357,14 @@ public class OriginationService {
         // Best-effort lifecycle materialisation in workflow-service. Outage / mismatched
         // pack must never break origination — the WorkflowClient swallows + logs.
         if (workflow != null) {
-            workflow.materialise(saved.getReference(), req.jurisdiction(), req.segment(), actor);
+            Map<String, Object> facts = new java.util.LinkedHashMap<>();
+            facts.put("facilityType", saved.getFacilityType());
+            facts.put("requestedAmount", saved.getRequestedAmount());
+            facts.put("currency", saved.getCurrency());
+            if (saved.getSector() != null) facts.put("sector", saved.getSector());
+            if (saved.getScheme() != null) facts.put("scheme", saved.getScheme());
+            workflow.materialise(saved.getReference(), req.jurisdiction(), req.segment(), actor, facts,
+                    "system.origination-service");
         }
         return saved;
     }
@@ -2630,7 +2640,7 @@ public class OriginationService {
                 latest, ratios, trends(normalisedByOrdinal),
                 facilityInputs, collateralInputs,
                 latestPeriod == null ? null : latestPeriod.getPeriodMonths(),
-                latestPeriod == null ? null : latestPeriod.getAnnualisationFactor());
+                latestPeriod == null ? null : latestPeriod.getAnnualisationFactor(), app.getScheme());
     }
 
     private static java.time.LocalDate parsePeriodEnd(String iso) {

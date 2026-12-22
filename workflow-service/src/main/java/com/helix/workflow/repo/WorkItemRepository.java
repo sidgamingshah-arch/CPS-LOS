@@ -38,4 +38,7 @@ public interface WorkItemRepository extends JpaRepository<WorkItem, Long> {
 
     /** Auto-movement sweep candidates: open tasks that explicitly declared an auto-lapse window. */
     List<WorkItem> findByAutoLapseAfterHoursNotNullAndStatusInOrderByIdAsc(List<String> statuses);
+
+    /** Theme J: the open SLA clocks (an open task with a due time), for the SLA notice sweep. */
+    List<WorkItem> findByStatusInAndDueAtNotNullOrderByIdAsc(List<String> statuses);
 }

@@ -63,6 +63,24 @@ public class MerService {
         this.keyedLock = keyedLock;
     }
 
+    /** Theme J: closes the MER_RENEWAL work item the scheduled sweep mirrored, when the renewal is cleared / waived. */
+    private org.springframework.beans.factory.ObjectProvider<com.helix.common.workflow.TaskClient> taskClient;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setTaskClient(org.springframework.beans.factory.ObjectProvider<com.helix.common.workflow.TaskClient> taskClient) {
+        this.taskClient = taskClient;
+    }
+
+    /** NO_TASK (the item never entered its window) is not a failure; a refusal is stamped by the client. */
+    private void closeRenewalMirror(MerItem m, String actor, String act) {
+        if (taskClient == null || !"RENEWAL".equalsIgnoreCase(m.getCategory())) return;
+        com.helix.common.workflow.TaskClient c = taskClient.getIfAvailable();
+        if (c == null) return;
+        c.closeMirrorAfterCommit(com.helix.common.workflow.TaskClient.MirrorClose.of("MerItem",
+                String.valueOf(m.getId()), "MER_RENEWAL", MerScheduledSweep.dedupe(m), actor, act,
+                "Renewal " + act.toLowerCase(java.util.Locale.ROOT) + " by " + actor));
+    }
+
     private final MerItemRepository items;
     private final CadCaseRepository cases;
     private final ChecklistItemRepository checklist;
@@ -89,6 +107,11 @@ public class MerService {
         this.notifications = notifications;
         this.collateralCover = collateralCover;
         this.decisions = decisions;
+    }
+
+    /** Theme J: a null owner / description must not abort the (now scheduled) sweep inside Map.of. */
+    private static String nz(String s) {
+        return s == null || s.isBlank() ? "Not stated" : s;
     }
 
     private void safeNotify(NotificationService.Enqueue cmd, String actor) {
@@ -331,6 +354,7 @@ public class MerService {
         }
         m.setClearedBy(actor);
         m.setClearedAt(Instant.now());
+        closeRenewalMirror(m, actor, "MER_CLEARED");   // before the roll-forward: the mirror is this cycle's
         if (m.isRecurring()) {
             int cycle = m.getCycleCount() + 1;
             rollForward(m);
@@ -358,6 +382,7 @@ public class MerService {
         if (actor.equalsIgnoreCase(m.getOwner())) {
             throw ApiException.forbiddenAutonomy("Waiver approver cannot be the owner (segregation of duties)");
         }
+        closeRenewalMirror(m, actor, "MER_WAIVED");
         m.setStatus(WAIVED);
         m.setClearedBy(actor);
         m.setClearedAt(Instant.now());
@@ -385,8 +410,8 @@ public class MerService {
                 safeNotify(new NotificationService.Enqueue("MER_OVERDUE", "MER_OVERDUE",
                         "Application", m.getApplicationReference(),
                         "mer:" + m.getId() + ":overdue:" + m.getDueDate(), null,
-                        Map.of("borrower", m.getApplicationReference(), "description", m.getDescription(),
-                                "dueDate", m.getDueDate().toString(), "owner", m.getOwner()), null), actor);
+                        Map.of("borrower", nz(m.getApplicationReference()), "description", nz(m.getDescription()),
+                                "dueDate", m.getDueDate().toString(), "owner", nz(m.getOwner())), null), actor);
             }
         }
         for (MerItem m : items.findByStatusOrderByDueDateAsc(OVERDUE)) {
@@ -401,8 +426,8 @@ public class MerService {
                 safeNotify(new NotificationService.Enqueue("MER_ESCALATED", "MER_ESCALATED",
                         "Application", m.getApplicationReference(),
                         "mer:" + m.getId() + ":escalated:" + m.getDueDate(), null,
-                        Map.of("borrower", m.getApplicationReference(), "description", m.getDescription(),
-                                "escalatedTo", m.getOwner(), "days", m.getEscalationDaysAfter()), null), actor);
+                        Map.of("borrower", nz(m.getApplicationReference()), "description", nz(m.getDescription()),
+                                "escalatedTo", nz(m.getOwner()), "days", m.getEscalationDaysAfter()), null), actor);
             }
         }
         return Map.of("markedOverdue", overdue, "markedEscalated", escalated);
@@ -465,8 +490,8 @@ public class MerService {
             safeNotify(new NotificationService.Enqueue("MER_DUE", "MER_DUE",
                     "Application", m.getApplicationReference(),
                     "mer:" + m.getId() + ":due:" + m.getDueDate(), null,
-                    Map.of("borrower", m.getApplicationReference(), "description", m.getDescription(),
-                            "dueDate", m.getDueDate().toString(), "owner", m.getOwner()), null), actor);
+                    Map.of("borrower", nz(m.getApplicationReference()), "description", nz(m.getDescription()),
+                            "dueDate", m.getDueDate().toString(), "owner", nz(m.getOwner())), null), actor);
             m.setLastReminderAt(today);
             items.save(m);
         }

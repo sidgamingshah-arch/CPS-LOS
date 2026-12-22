@@ -9,6 +9,7 @@ import com.helix.workflow.service.WorkflowEngine;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -24,13 +25,18 @@ public class WorkflowController {
 
     private final WorkflowEngine engine;
     private final ActorTypeResolver actorTypes;
+    /** Theme K: the RETURN_REASON list a send-back's reasonCode must name. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.helix.workflow.client.WorkflowMasterClient masterClient;
 
     public WorkflowController(WorkflowEngine engine, ActorTypeResolver actorTypes) {
         this.engine = engine;
         this.actorTypes = actorTypes;
     }
 
-    public record MaterialiseRequest(String applicationReference, String jurisdiction, String segment) {
+    /** {@code facts} (Theme K): the deal's facts for the stages' {@code when} predicates (optional). */
+    public record MaterialiseRequest(String applicationReference, String jurisdiction, String segment,
+                                     java.util.Map<String, Object> facts, String onBehalfOf) {
     }
 
     /**
@@ -45,7 +51,8 @@ public class WorkflowController {
     public record BlockRequest(String reason) {
     }
 
-    public record SendBackRequest(String toStageKey, String note) {
+    /** {@code reasonCode} (Theme K): optional governed RETURN_REASON code, validated before anything is written. */
+    public record SendBackRequest(String toStageKey, String note, String reasonCode) {
     }
 
     public record WithdrawRequest(String note) {
@@ -75,7 +82,13 @@ public class WorkflowController {
         if (body == null || body.applicationReference() == null || body.applicationReference().isBlank()) {
             throw ApiException.badRequest("applicationReference is required");
         }
-        return engine.materialise(body.applicationReference(), body.jurisdiction(), body.segment(), actor);
+        // Theme K: caller-supplied facts decide which stages exist, so only the owning SERVICE may send them (on
+        // behalf of the person who created the deal). Anyone else's facts are ignored: the engine reads the deal.
+        boolean service = com.helix.common.actor.PrincipalKind.byName(actor) == com.helix.common.actor.PrincipalKind.SERVICE
+                && actor != null && !actor.isBlank();
+        String by = service && body.onBehalfOf() != null && !body.onBehalfOf().isBlank() ? body.onBehalfOf() : actor;
+        return engine.materialise(body.applicationReference(), body.jurisdiction(), body.segment(), by,
+                service ? body.facts() : null);
     }
 
     @GetMapping("/instances")
@@ -154,7 +167,23 @@ public class WorkflowController {
         if (body == null || body.toStageKey() == null || body.toStageKey().isBlank()) {
             throw ApiException.badRequest("toStageKey is required");
         }
-        return engine.sendBack(applicationReference, body.toStageKey(), body.note(), actor);
+        String reasonCode = null;
+        if (body.reasonCode() != null && !body.reasonCode().isBlank()) {
+            java.util.List<java.util.Map<String, Object>> rows = new java.util.ArrayList<>();
+            for (var m : masterClient.listActiveStrict(com.helix.common.policy.ReasonCodes.RETURN)) {
+                rows.add(java.util.Map.of("recordKey", m.recordKey(),
+                        "payload", m.payload() == null ? java.util.Map.of() : m.payload()));
+            }
+            var usable = com.helix.common.policy.ReasonCodes.usable(rows);
+            reasonCode = com.helix.common.policy.ReasonCodes.normalise(body.reasonCode());
+            if (!usable.containsKey(reasonCode)) {
+                throw ApiException.badRequest("REASON_CODE_UNKNOWN: " + body.reasonCode() + " is not an active "
+                        + com.helix.common.policy.ReasonCodes.RETURN + " code, so the send-back was not recorded"
+                        + " (the governed codes: " + (usable.isEmpty() ? "none"
+                        : com.helix.common.web.HumanText.sorted(usable.keySet())) + ")");
+            }
+        }
+        return engine.sendBack(applicationReference, body.toStageKey(), body.note(), reasonCode, actor);
     }
 
     /**
@@ -219,11 +248,38 @@ public class WorkflowController {
         return engine.slaBreaches();
     }
 
+    /**
+     * The SLA sweep: flags overdue stages ({@code flagged}, as before) and sends the SLA notices the open clocks owe
+     * ({@code notices}: about-to-breach, breach, escalating reminders — each once per clock and state). TEST / OPS:
+     * {@code asOf} (an ISO instant, with {@code subjectRef}) evaluates only the notice pass at that instant for that
+     * one subject and flags nothing; it exists only where {@code helix.notify.test-enqueue-enabled=true}.
+     */
     @PostMapping("/sla-sweep")
-    public Map<String, Object> sweep() {
-        int n = engine.slaSweepNow();
-        return Map.of("flagged", n);
+    public Map<String, Object> sweep(@RequestParam(required = false) String asOf,
+                                     @RequestParam(required = false) String subjectRef) {
+        if (asOf == null || asOf.isBlank()) {
+            return engine.slaSweepWithNotices(null, null);
+        }
+        if (!slaAsOfEnabled) {
+            throw com.helix.common.web.ApiException.badRequest("asOf is a test / ops evaluation, available only with"
+                    + " helix.notify.test-enqueue-enabled=true");
+        }
+        if (subjectRef == null || subjectRef.isBlank()) {
+            throw com.helix.common.web.ApiException.badRequest("asOf needs subjectRef: a what-if is evaluated for one"
+                    + " subject, never the whole book");
+        }
+        java.time.Instant at;
+        try {
+            at = java.time.Instant.parse(asOf.strip());
+        } catch (java.time.format.DateTimeParseException e) {
+            throw com.helix.common.web.ApiException.badRequest("asOf must be an ISO-8601 instant, e.g."
+                    + " 2026-12-21T10:00:00Z");
+        }
+        return engine.slaSweepWithNotices(at, subjectRef.strip());
     }
+
+    @org.springframework.beans.factory.annotation.Value("${helix.notify.test-enqueue-enabled:false}")
+    private boolean slaAsOfEnabled;
 
     /**
      * Test/ops hook for the generalized auto-movement sweep (config-driven auto-advance /

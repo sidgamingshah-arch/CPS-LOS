@@ -46,6 +46,8 @@ public class MasterController {
     private final com.helix.config.service.RatingSystemMasterValidator ratingSystems;
     private final com.helix.config.service.AiMeasurementMasterValidator aiMeasurement;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.BrandingValidator branding;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.DocumentValidityRuleValidator validityRules;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.OpportunityScoringValidator opportunityScoring;
@@ -53,6 +55,10 @@ public class MasterController {
     private com.helix.config.service.ExternalDataMasterValidator externalData;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.DataProtectionMasterValidator dataProtection;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.NotificationGovernanceValidator notificationGovernance;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.DecisioningMasterValidator decisioning;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
@@ -113,6 +119,14 @@ public class MasterController {
         // RETENTION_RULE (never acting before its own legal obligation ends), LEGAL_HOLD, PII_MASKING_POLICY and the
         // TRANSLATION_GLOSSARY language pairs.
         if (dataProtection != null) dataProtection.validate(masterType, recordKey, payload);
+        // Theme J: APPLICANT_CHANNEL_PREFERENCE (EMAIL / SMS with an address for each) and SLA_NOTICE_POLICY (the
+        // about-to-breach share of slaHours, strictly between 0 and 1, and the reminder cadence / cap).
+        if (notificationGovernance != null) notificationGovernance.validate(masterType, recordKey, payload);
+        // Theme N: BRANDING (one DEFAULT record: product name, a stored PNG / JPEG logo, Studio palette tokens with WCAG AA
+        // text contrast; the provenance lanes and any remote reference refused).
+        if (branding != null) branding.validate(masterType, recordKey, payload);
+        // Theme K / H: the reason-code lists, ELIGIBILITY_POLICY criteria and AUTO_DECISION_SUSPENSION records.
+        if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

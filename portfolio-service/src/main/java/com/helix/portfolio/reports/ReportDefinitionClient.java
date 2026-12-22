@@ -1,5 +1,6 @@
 package com.helix.portfolio.reports;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.ApiException;
@@ -26,7 +27,7 @@ public class ReportDefinitionClient {
     private final ObjectMapper mapper = new ObjectMapper();
 
     public ReportDefinitionClient(@Value("${helix.config-service.base-url}") String baseUrl) {
-        this.config = RestClient.builder().baseUrl(baseUrl).build();
+        this.config = HelixRestClients.build("portfolio.config", baseUrl);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

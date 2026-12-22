@@ -1,11 +1,11 @@
 package com.helix.origination.service;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClient;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -216,7 +216,11 @@ public class TextExtractionService {
                     "OCR endpoint refused by the egress allow-list: " + d.reason() + "; no text extracted.");
         }
         try {
-            String text = RestClient.create().post()
+            // ENG-03: HttpURLConnection, so the read timeout bounds the OCR text body too.
+            String text = HelixRestClients.named("origination.ocr-http").urlConnection().noRedirects().noProxy()
+                    .readDefault(java.time.Duration.ofSeconds(120))
+                    .why("an OCR service reads every page of a scanned document before it answers")
+                    .build(null).post()
                     .uri(ocrHttpUrl)
                     .header("Content-Type", "application/octet-stream")
                     .body(bytes)

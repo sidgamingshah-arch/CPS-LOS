@@ -120,6 +120,8 @@ export type WorkItemRow = {
   status: string | null; assignee: string | null; createdBy: string | null; queueKey: string | null;
   payload: Record<string, unknown>; reworkCycle: number; dueAt: string | null; slaBreached: boolean;
   createdAt: string | null;
+  /** Theme J: the server's derived SLA state of an open task (ON_TRACK / ABOUT_TO_BREACH / BREACHED), else null. */
+  slaState: string | null;
 };
 
 export function narrowWorkItem(raw: any): WorkItemRow | null {
@@ -131,6 +133,7 @@ export function narrowWorkItem(raw: any): WorkItemRow | null {
     taskRef, taskType: str(raw.taskType), subjectType: str(raw.subjectType), subjectRef: str(raw.subjectRef),
     status: str(raw.status), assignee: str(raw.assignee), createdBy: str(raw.createdBy), queueKey: str(raw.queueKey),
     payload, reworkCycle: num(raw.reworkCycle) ?? 0, dueAt: str(raw.dueAt), slaBreached: raw.slaBreached === true,
+    slaState: str(raw.slaState),
     createdAt: str(raw.createdAt),
   };
 }

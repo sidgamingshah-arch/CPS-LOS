@@ -1,14 +1,20 @@
 import React, {
   forwardRef, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
+import * as RDialog from "@radix-ui/react-dialog";
+import {
+  getCoreRowModel, getFilteredRowModel, getPaginationRowModel, getSortedRowModel, useReactTable,
+  type ColumnDef, type FilterFn, type SortingFn,
+} from "@tanstack/react-table";
 import { useCodes } from "./code-values";
 import { term, termNode, useNomenclature } from "./nomenclature";
 import {
   AppContext, useApp, canOpen, cannotOpenReason, buildHash, routeFor, type NavOpts,
 } from "./app-context";
 import { screenMeta, isSyndicatedDeal, stageEntry, SANCTIONED_LABEL, SYNDICATED_LABEL, type StageKey } from "./screens";
-import { counterparty as counterpartyApi, fmt, masters as mastersApi, origination, syndication } from "./api";
-import { isUnmasked, loadPiiPolicy, maskValue, piiRuleFor, usePiiPolicy } from "./pii";
+import { counterparty as counterpartyApi, fmt, origination, syndication } from "./api";
+import { isUnmasked, maskValue, piiRuleFor, usePiiPolicy } from "./pii";
 import {
   INCREMENTAL_NOT_STATED, caseRating, existingExposure, invalidateCaseHeader, proposedExposure, useCaseHeader, validityText,
   type CaseFigure,
@@ -114,6 +120,8 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "SETTLED", "FINAL", "FINALISED", "CONVERTED", "ACTIVE", "LIVE", "ENABLED", "ONLINE", "ELIGIBLE", "SATISFIED",
     "RECONCILES", "FULLY_SEARCHED", "MEETS_HURDLE", "WITHIN_DP", "STANDARD", "STAGE_1", "OK", "STRONG", "ADDED",
     "DISBURSED", "LIMIT_RELEASED", "LIE_CERTIFIED", "DRAWN", "FUNDED",
+    // Theme J: an SLA clock inside its governed share; a lifecycle notice handed to the notifications outbox
+    "ON_TRACK", "ENQUEUED",
     // case navigator (contract §5): a sanction is the decision's approving outcome of record
     "SANCTIONED",
     // lifecycle (LIFECYCLE-PLAN §6.2): a stage closed on the domain act's evidence
@@ -148,7 +156,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // E3: a machine translation nobody has verified yet, an original shown without a translation; G3: a sweep previewed
     // (dry run), an erasure proposed, a request partly fulfilled, a row kept under a retention obligation or a hold
     "UNVERIFIED", "NOT_TRANSLATED", "PREVIEWED", "ERASURE_PROPOSED", "PARTIALLY_FULFILLED", "REFUSED_OBLIGATION",
-    "REFUSED_LEGAL_HOLD", "REFUSED_PURPOSE_ACTIVE", "BLOCKED_BY_HOLD", "NOT_YET_DUE"],
+    "REFUSED_LEGAL_HOLD", "REFUSED_PURPOSE_ACTIVE", "BLOCKED_BY_HOLD", "NOT_YET_DUE",
+    // Theme J: an SLA clock past its governed about-to-breach share; a notice the applicant could not be sent
+    "ABOUT_TO_BREACH", "NOT_ROUTED"],
   bad: ["REJECTED", "DECLINED", "DECLINE", "FAILED", "FAIL", "BREACH", "BREACHED", "OVERDUE", "EXPIRED", "BLOCKED",
     "FROZEN", "SHORTFALL", "BELOW_HURDLE", "CONFLICTED", "WRITTEN_OFF", "NPA", "STAGE_3", "SEVERE", "CRITICAL", "LOSS",
     "EXIT", "REMOVED", "INSECURE", "NOT_ELIGIBLE", "DOES_NOT_RECONCILE", "UNREACHABLE",
@@ -338,24 +348,50 @@ export type AsyncResult<T> = {
   loading: boolean; reload: () => void;
 };
 
-/** Async data hook with a manual refresh trigger. */
+/**
+ * Async data hook with a manual refresh trigger — a query on the app's ONE QueryClient (query.ts, ENG-06), with the
+ * contract it always had:
+ *  - `data` is null until the first answer and then KEEPS the last answer — while a re-read is in flight (a deps
+ *    change, `reload`) and after a failed re-read, exactly as before;
+ *  - `error` / `errorStatus` describe the last settled read (cleared by a success);
+ *  - `loading` is true while a read is in flight (the first one, a deps change, a reload);
+ *  - `deps` work like React's: a change (Object.is per element) reads again; `reload()` reads again after the next
+ *    commit, with that render's fn and deps (a dep changed in the same handler is honoured: one read, not two).
+ * The key is the call site's own (useId) plus a generation that moves when deps change, so two screens never share an
+ * answer by accident; the shared reads are the keyed queries in query.ts. No retry, no refetch on focus.
+ */
 export function useAsync<T>(fn: () => Promise<T>, deps: any[] = []): AsyncResult<T> {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [errorStatus, setErrorStatus] = useState<number | undefined>(undefined);
-  const [loading, setLoading] = useState(true);
+  const id = useId();
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  // reload() bumps a tick that counts as one more dep, so the re-read runs after the NEXT commit with that
+  // render's fn and deps — a handler that changes a dep and reloads in one batch reads once, under the new key.
   const [tick, setTick] = useState(0);
-  const reload = useCallback(() => setTick((t) => t + 1), []);
-  useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    fn().then((d) => { if (alive) { setData(d); setError(null); setErrorStatus(undefined); } })
-      .catch((e) => { if (alive) { setError(e?.message ?? String(e)); setErrorStatus(typeof e?.status === "number" ? e.status : undefined); } })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, tick]);
-  return { data, error, errorStatus, loading, reload };
+  const keyed = [...deps, tick];
+  const depsRef = useRef<any[]>(keyed);
+  const genRef = useRef(0);
+  if (depsRef.current.length !== keyed.length || keyed.some((d, i) => !Object.is(d, depsRef.current[i]))) {
+    depsRef.current = keyed;
+    genRef.current += 1;
+  }
+  const q = useQuery({
+    queryKey: ["useAsync", id, genRef.current],
+    // Boxed: a read may answer undefined, which a query may not hold.
+    queryFn: async () => ({ v: await fnRef.current() }),
+    gcTime: 0,
+  });
+  const last = useRef<{ data: T | null; error: string | null; errorStatus: number | undefined }>({ data: null, error: null, errorStatus: undefined });
+  if (q.status === "success") {
+    last.current = { data: q.data.v, error: null, errorStatus: undefined };
+  } else if (q.status === "error") {
+    const e: any = q.error;
+    last.current = {
+      data: q.data ? q.data.v : last.current.data,
+      error: e?.message ?? String(e), errorStatus: typeof e?.status === "number" ? e.status : undefined,
+    };
+  }
+  const reload = useCallback(() => { setTick((n) => n + 1); }, []);
+  return { ...last.current, loading: q.isFetching || q.status === "pending", reload };
 }
 
 export type ToastKind = "ok" | "err" | "sod" | "authority" | "capability";
@@ -733,6 +769,15 @@ export type DataTableProps<T> = {
 };
 
 type DtSort = { key: string; dir: "asc" | "desc" } | null;
+/** The basis comparison DataTable has always used: numbers numerically, anything else as text (numeric, case-blind). */
+const dtSortingFn = (a: { getValue: (id: string) => unknown }, b: { getValue: (id: string) => unknown }, id: string): number => {
+  const av = a.getValue(id) as string | number, bv = b.getValue(id) as string | number;
+  if (typeof av === "number" && typeof bv === "number") return av - bv;
+  return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: "base" });
+};
+/** The keyword / column filter: the basis as text contains the typed text, case-blind. */
+const dtIncludes = (row: { getValue: (id: string) => unknown }, id: string, value: unknown): boolean =>
+  String(row.getValue(id) ?? "").toLowerCase().includes(String(value ?? "").trim().toLowerCase());
 type DtView = {
   name: string;
   keyword: string;
@@ -773,9 +818,8 @@ function DataTableInner<T>({
   const nomenclatureVersion = useNomenclature();
   // G3: a column keyed by a field the governed PII_MASKING_POLICY names (PAN, Aadhaar …) shows — and filters / exports —
   // the masked value for a reader without one of the policy's unmasked roles. Display only; nothing stored changes.
-  const { roles: viewerRoles } = useContext(AppContext);
-  const pii = usePiiPolicy();
-  useEffect(() => { void loadPiiPolicy(() => mastersApi.active("PII_MASKING_POLICY", "DEFAULT")); }, []);
+  const { roles: viewerRoles, actor: viewer } = useContext(AppContext);
+  const pii = usePiiPolicy(viewer);
   const columns = useMemo(() => columnsIn.map((c) => {
     const base = { ...c, header: term(c.header) };
     const rule = piiRuleFor(pii.policy, c.key);
@@ -893,49 +937,50 @@ function DataTableInner<T>({
 
   const visibleCols = columns.filter((c) => !hidden.includes(c.key));
 
-  const filtered = useMemo(() => {
-    const kw = keyword.trim().toLowerCase();
-    const active = Object.entries(colFilters).filter(([, v]) => v.trim() !== "");
-    if (!kw && active.length === 0) return rows;
-    return rows.filter((row) => {
-      if (kw) {
-        const hit = columns.some((c) => c.filterable !== false && basisStr(c, row).toLowerCase().includes(kw));
-        if (!hit) return false;
-      }
-      for (const [key, val] of active) {
-        const col = columns.find((c) => c.key === key);
-        if (col && !basisStr(col, row).toLowerCase().includes(val.trim().toLowerCase())) return false;
-      }
-      return true;
-    });
+  // ---- sort / filter / pagination: TanStack Table (headless, ENG-07) under the same props, state and markup.
+  // Every column's accessor is its basis (the column's `value`, so a PII-masked column sorts, filters and exports
+  // masked); the keyword is the global filter over every filterable column (hidden ones included), the per-column
+  // filters AND together, the tri-state sort is ours (asc → desc → none) and an `initialSort` key with no column
+  // sorts on the raw row field through a hidden column.
+  const tableColumns = useMemo<ColumnDef<T, string | number>[]>(() => {
+    const defs: ColumnDef<T, string | number>[] = columns.map((c) => ({
+      id: c.key, accessorFn: (row: T) => basis(c, row),
+      enableSorting: c.sortable !== false, enableColumnFilter: c.filterable !== false, enableGlobalFilter: c.filterable !== false,
+      sortingFn: dtSortingFn as SortingFn<T>, filterFn: dtIncludes as FilterFn<T>,
+    }));
+    if (sort && !columns.some((c) => c.key === sort.key)) {
+      const k = sort.key;
+      defs.push({ id: k, accessorFn: (row: T) => defaultBasis((row as any)[k]), enableGlobalFilter: false, enableColumnFilter: false,
+        sortingFn: dtSortingFn as SortingFn<T> });
+    }
+    return defs;
+  }, [columns, basis, sort]);
+  const effSize = minimal || pageSize === 0 ? Number.MAX_SAFE_INTEGER : pageSize;
+  const columnFilters = useMemo(() => Object.entries(colFilters).filter(([k, v]) => v.trim() !== "" && columns.some((c) => c.key === k))
+    .map(([id, value]) => ({ id, value })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, columns, keyword, colFiltersKey, basisStr]);
-
-  const sorted = useMemo(() => {
-    if (!sort) return filtered;
-    const sortKey = sort.key;
-    const col = columns.find((c) => c.key === sortKey);
-    // Fall back to the raw row field when the sort key has no matching column —
-    // lets `initialSort` seed on an id/timestamp that isn't rendered as a column.
-    const valueOf = col
-      ? (row: T) => basis(col, row)
-      : (row: T): string | number => defaultBasis((row as any)[sortKey]);
-    const dir = sort.dir === "asc" ? 1 : -1;
-    return [...filtered].sort((a, b) => {
-      const av = valueOf(a), bv = valueOf(b);
-      let cmp: number;
-      if (typeof av === "number" && typeof bv === "number") cmp = av - bv;
-      else cmp = String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: "base" });
-      return cmp * dir;
-    });
-  }, [filtered, sort, columns, basis]);
+    [colFiltersKey, columns]);
+  const sorting = useMemo(() => (sort ? [{ id: sort.key, desc: sort.dir === "desc" }] : []), [sort]);
+  const pagination = useMemo(() => ({ pageIndex: page, pageSize: effSize }), [page, effSize]);
+  const table = useReactTable<T>({
+    data: rows, columns: tableColumns, getRowId: (row) => rowKey(row),
+    state: { sorting, globalFilter: keyword.trim(), columnFilters, pagination },
+    globalFilterFn: dtIncludes as FilterFn<T>,
+    getColumnCanGlobalFilter: (col) => col.columnDef.enableGlobalFilter !== false,
+    manualSorting: false, enableMultiSort: false, autoResetPageIndex: false,
+    getCoreRowModel: getCoreRowModel(), getFilteredRowModel: getFilteredRowModel(),
+    getSortedRowModel: getSortedRowModel(), getPaginationRowModel: getPaginationRowModel(),
+  });
+  const sortedRows = table.getPrePaginationRowModel().rows;
+  const sorted = useMemo(() => sortedRows.map((r) => r.original), [sortedRows]);
 
   const total = sorted.length;
   const eff = minimal || pageSize === 0 ? (total || 1) : pageSize;
   const pageCount = Math.max(1, Math.ceil(total / eff));
   const safePage = Math.min(page, pageCount - 1);
   const start = safePage * eff;
-  const visible = sorted.slice(start, start + eff);
+  // TanStack's page; a page past the end (the list shrank before the reset effect ran) shows the last one, as before.
+  const visible = safePage === page ? table.getRowModel().rows.map((r) => r.original) : sorted.slice(start, start + eff);
 
   const toggleSort = (col: Col<T>) => {
     if (col.sortable === false) return;
@@ -1193,14 +1238,15 @@ function DataTableInner<T>({
   );
 }
 
-/* ---- dialog focus management shared by QuickCreate, Modal and the command palette ----
+/* ---- dialog focus management for the shell's non-dialog overlays (the mobile drawer). The dialogs themselves —
+   QuickCreate, Modal and the command palette — sit on DialogShell (Radix Dialog) below. ----
    A stack keeps nested dialogs honest: only the TOPMOST traps Tab and answers Escape. Listeners
    sit in the bubble phase on window, after React's root handlers and any document listener, so a
    popup inside the dialog that claims Escape (preventDefault / stopPropagation) closes alone.
    Initial focus goes to the first enabled field in the body, never the × close button. */
 const dialogStack: HTMLElement[] = [];
 const DIALOG_FOCUSABLE = 'input, select, textarea, button, [href], [tabindex]:not([tabindex="-1"])';
-const DIALOG_FIRST_FIELD =
+const TRAP_FIRST_FIELD =
   '.qc-body input:not([disabled]):not([type="hidden"]), .qc-body textarea:not([disabled]), .qc-body select:not([disabled])';
 export function trapDialog(
   dlg: HTMLElement | null,
@@ -1213,7 +1259,7 @@ export function trapDialog(
   const focusables = () =>
     Array.from(dlg.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE))
       .filter((el) => !el.hasAttribute("disabled") && el.getClientRects().length > 0);
-  const start = opts.initial ?? dlg.querySelector<HTMLElement>(DIALOG_FIRST_FIELD) ?? focusables()[0];
+  const start = opts.initial ?? dlg.querySelector<HTMLElement>(TRAP_FIRST_FIELD) ?? focusables()[0];
   start?.focus({ preventScroll: true });
   const onKey = (e: KeyboardEvent) => {
     if (dialogStack[dialogStack.length - 1] !== dlg) return;
@@ -1243,6 +1289,105 @@ export function trapDialog(
     }
   };
 }
+
+/* ============================================================================
+   DialogShell — the ONE modal dialog under Modal, QuickCreate and the command palette (ENG-07): Radix Dialog does
+   the focus trap (Tab / Shift-Tab loop inside), the outside-pointer dismissal, aria-hidden on the rest of the page
+   and the scroll lock. The rules on top (docs/UI-CONTRACT.md §7.7):
+   - initial focus goes to `initialFocus`, else the first enabled field in the body, never the × button;
+   - Escape closes the TOPMOST dialog only after the key has bubbled: a popup inside it that claims Escape
+     (preventDefault or stopPropagation — the DatePicker, a DataTable menu, an inline cell editor) closes alone;
+   - while `canDismiss()` is false — a confirm action in flight (a `[aria-busy="true"]` control inside it) or a
+     dialog declared not dismissable — Escape, the scrim and × do nothing;
+   - on close, focus returns to `restoreTo` (else the element focused when it opened).
+   Rendered in place (no portal), so the classes, roles and DOM position the suites read are unchanged.
+   ============================================================================ */
+const DIALOG_FIRST_FIELD =
+  '.qc-body input:not([disabled]):not([type="hidden"]), .qc-body textarea:not([disabled]), .qc-body select:not([disabled])';
+export function DialogShell({
+  scrimClassName, className, title, titleHidden, described, ariaLabel, onDismiss, canDismiss, initialFocus, restoreTo,
+  contentRef, onKeyDown, children, dataAttrs,
+}: {
+  scrimClassName: string;
+  className: string;
+  /** The dialog's name (Radix Dialog.Title). With titleHidden it is announced but not shown. */
+  title: React.ReactNode;
+  titleHidden?: boolean;
+  /** A Dialog.Description is rendered inside (else aria-describedby is left off). */
+  described?: boolean;
+  ariaLabel?: string;
+  onDismiss: () => void;
+  canDismiss: () => boolean;
+  initialFocus?: () => HTMLElement | null | undefined;
+  restoreTo?: () => HTMLElement | null | undefined;
+  contentRef?: React.RefObject<HTMLDivElement>;
+  onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
+  children: React.ReactNode;
+  dataAttrs?: Record<string, string | undefined>;
+}) {
+  const ownRef = useRef<HTMLDivElement>(null);
+  const ref = contentRef ?? ownRef;
+  const opener = useRef<HTMLElement | null>(null);
+  if (opener.current === null && typeof document !== "undefined") {
+    const a = document.activeElement;
+    opener.current = a instanceof HTMLElement && a !== document.body ? a : null;
+  }
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
+  const canRef = useRef(canDismiss);
+  canRef.current = canDismiss;
+  const onEscapeKeyDown = (e: KeyboardEvent) => {
+    // Radix sees Escape in the capture phase, before anything inside the dialog. Its own dismissal is stopped here;
+    // the dialog closes only if, once the key has bubbled to window, nothing inside claimed it.
+    e.preventDefault();
+    let claimed = false;
+    const original = Event.prototype.preventDefault;
+    try {
+      Object.defineProperty(e, "preventDefault", { configurable: true, value() { claimed = true; original.call(e); } });
+    } catch { /* a frozen event: stopPropagation still counts as a claim */ }
+    const settle = (k: KeyboardEvent) => {
+      if (k !== e) return;
+      window.removeEventListener("keydown", settle);
+      if (!claimed && canRef.current()) dismissRef.current();
+    };
+    window.addEventListener("keydown", settle);
+    window.setTimeout(() => window.removeEventListener("keydown", settle), 0);
+  };
+  const guardOutside = (e: Event) => { if (!canRef.current()) e.preventDefault(); };
+  return (
+    <RDialog.Root open modal onOpenChange={(o) => { if (!o && canRef.current()) dismissRef.current(); }}>
+      <RDialog.Overlay className={scrimClassName}>
+        <RDialog.Content
+          ref={ref} className={className} aria-modal="true" aria-label={ariaLabel}
+          {...(described ? {} : { "aria-describedby": undefined })} onKeyDown={onKeyDown} {...dataAttrs}
+          onEscapeKeyDown={onEscapeKeyDown}
+          onPointerDownOutside={guardOutside} onInteractOutside={guardOutside}
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            const el = ref.current;
+            const start = initialFocus?.() ?? el?.querySelector<HTMLElement>(DIALOG_FIRST_FIELD)
+              ?? el?.querySelector<HTMLElement>('input, select, textarea, button:not(.qc-close), [href], [tabindex]:not([tabindex="-1"])')
+              ?? el;
+            start?.focus({ preventScroll: true });
+          }}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            const back = restoreTo?.() ?? opener.current;
+            if (back && back.isConnected) back.focus({ preventScroll: true });
+          }}>
+          {titleHidden ? <RDialog.Title className="sr-only">{title}</RDialog.Title> : null}
+          {children}
+        </RDialog.Content>
+      </RDialog.Overlay>
+    </RDialog.Root>
+  );
+}
+/**
+ * A dialog is busy while an ACTION inside it is: a button that is busy (`<Button busy>` renders aria-busy="true" on its
+ * <button>). A loading skeleton (LoadingState, a DataTable still reading) is aria-busy too, but it is a read, not an
+ * action, and must not lock the dialog open.
+ */
+const hasBusyControl = (el: HTMLElement | null) => !!el?.querySelector('button[aria-busy="true"]');
 
 /* ============================================================================
    QuickCreate — a reusable "＋ Quick create" modal (gap #52). A compact,
@@ -1288,9 +1433,10 @@ export function QuickCreate({
   const [values, setValues] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
-  const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
 
   const seed = useCallback(() => {
     const init: Record<string, string> = {};
@@ -1303,16 +1449,9 @@ export function QuickCreate({
   const close = useCallback(() => {
     setOpen(false);
     setBusy(false);
-    triggerRef.current?.focus();
   }, []);
-
-  // Move focus in (the first field, never the × button), trap Tab within the dialog, and close on
-  // Escape while open — in the BUBBLE phase on window, so an open DatePicker / EntityPicker /
-  // menu inside the dialog handles (and claims) its own Escape first. close() refocuses the trigger.
-  useEffect(() => {
-    if (!open) return;
-    return trapDialog(dialogRef.current, () => close(), { restoreFocus: false });
-  }, [open, close]);
+  // Escape / the scrim / × while the create is in flight do nothing: a busy action keeps its dialog open.
+  const dismiss = useCallback(() => { if (!busyRef.current) close(); }, [close]);
 
   const validate = (): boolean => {
     const errs: Record<string, string> = {};
@@ -1345,17 +1484,15 @@ export function QuickCreate({
     <>
       <button ref={triggerRef} type="button" className={`btn ${buttonKind}`} onClick={openModal}>{buttonLabel}</button>
       {open && (
-        <div className="qc-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
-          <div
-            className="qc-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
-            ref={dialogRef} onMouseDown={(e) => e.stopPropagation()}
-          >
+        <DialogShell scrimClassName="qc-scrim" className="qc-modal" title={title} contentRef={dialogRef}
+          described={!!sub} onDismiss={dismiss} canDismiss={() => !busyRef.current}
+          restoreTo={() => triggerRef.current} dataAttrs={{ "data-busy": busy ? "true" : undefined }}>
             <div className="qc-head">
               <div>
-                <h3 id={titleId}>{title}</h3>
-                {sub && <div className="sub">{sub}</div>}
+                <RDialog.Title asChild><h3>{title}</h3></RDialog.Title>
+                {sub && <RDialog.Description asChild><div className="sub">{sub}</div></RDialog.Description>}
               </div>
-              <button className="qc-close" type="button" aria-label="Close" onClick={close}>×</button>
+              <button className="qc-close" type="button" aria-label="Close" onClick={dismiss} disabled={busy}>×</button>
             </div>
             <div className="qc-body">
               {fields.map((f) => {
@@ -1384,11 +1521,10 @@ export function QuickCreate({
               {errors._form && <div className="alert err" role="alert">{errors._form}</div>}
             </div>
             <div className="qc-foot">
-              <Button kind="subtle" onClick={close}>Cancel</Button>
+              <Button kind="subtle" onClick={dismiss} disabled={busy}>Cancel</Button>
               <Button onClick={submit} busy={busy}>{submitLabel}</Button>
             </div>
-          </div>
-        </div>
+        </DialogShell>
       )}
     </>
   );
@@ -1401,34 +1537,56 @@ export function QuickCreate({
    form, which carries risk-flag checkboxes QuickCreate can't express) and is
    externally-controlled via onClose. `wide` widens it for richer forms.
    ============================================================================ */
-export function Modal({ title, sub, onClose, wide, children, footer }: {
+export function Modal({ title, sub, onClose, wide, children, footer, dismissable = true, busy }: {
   title: React.ReactNode;
   sub?: React.ReactNode;
   onClose: () => void;
   wide?: boolean;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  /** false: no ×, and neither Escape nor a click outside closes it (the footer's actions are the only way out). */
+  dismissable?: boolean;
+  /**
+   * An action of this dialog is in flight: Escape, the scrim and × do nothing until it settles. Also true on its own
+   * while any control inside is busy (`<Button busy>` renders aria-busy="true"), so a caller's busy footer button keeps
+   * the dialog open without passing this.
+   */
+  busy?: boolean;
 }) {
-  const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
-  // The callback lives in a ref and the effect runs ONCE: callers pass inline arrows
-  // (ConfirmDialog's onClose={() => onDone(null)}), and re-running the effect on every render
-  // re-focused the first control after each keystroke. Focus returns to the opener on close.
+  // The callback lives in a ref: callers pass inline arrows (ConfirmDialog's onClose={() => onDone(null)}).
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  useEffect(() => trapDialog(dialogRef.current, () => onCloseRef.current(), { restoreFocus: true }), []);
+  // A busy control inside (a caller's <Button busy>) makes the dialog busy too: watched, so × shows it disabled.
+  const [innerBusy, setInnerBusy] = useState(false);
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (!el || typeof MutationObserver === "undefined") return;
+    const read = () => setInnerBusy(hasBusyControl(el));
+    read();
+    const mo = new MutationObserver(read);
+    mo.observe(el, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-busy"] });
+    return () => mo.disconnect();
+  }, []);
+  const isBusy = !!busy || innerBusy;
+  const canDismiss = () => dismissable && !busy && !hasBusyControl(dialogRef.current);
+  const canRef = useRef(canDismiss);
+  canRef.current = canDismiss;
   return (
-    <div className="qc-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`qc-modal${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={titleId}
-        ref={dialogRef} onMouseDown={(e) => e.stopPropagation()}>
+    <DialogShell scrimClassName="qc-scrim" className={`qc-modal${wide ? " wide" : ""}`} title={title} contentRef={dialogRef}
+      described={!!sub} onDismiss={() => onCloseRef.current()} canDismiss={() => canRef.current()}
+      dataAttrs={{ "data-busy": isBusy ? "true" : undefined }}>
         <div className="qc-head">
-          <div><h3 id={titleId}>{title}</h3>{sub && <div className="sub">{sub}</div>}</div>
-          <button className="qc-close" type="button" aria-label="Close" onClick={onClose}>×</button>
+          <div>
+            <RDialog.Title asChild><h3>{title}</h3></RDialog.Title>
+            {sub && <RDialog.Description asChild><div className="sub">{sub}</div></RDialog.Description>}
+          </div>
+          {dismissable && <button className="qc-close" type="button" aria-label="Close" disabled={isBusy}
+            onClick={() => { if (canRef.current()) onCloseRef.current(); }}>×</button>}
         </div>
         <div className="qc-body">{children}</div>
         {footer && <div className="qc-foot">{footer}</div>}
-      </div>
-    </div>
+    </DialogShell>
   );
 }
 

@@ -50,7 +50,9 @@ $javaCmd = Get-Command java -ErrorAction SilentlyContinue
 if (-not $javaCmd) {
   Die "Java not found on PATH. Install a JDK 21 or 25 (e.g. 'winget install EclipseAdoptium.Temurin.25.JDK'), reopen the terminal, and retry."
 }
-$verLine = (& java -version 2>&1 | Select-Object -First 1) -join ""
+# `java -version` prints on stderr. Under Windows PowerShell 5.1 with ErrorActionPreference=Stop,
+# a redirected native stderr line becomes a terminating error, so read it through cmd instead.
+$verLine = (cmd /c "java -version 2>&1" | Select-Object -First 1) -join ""
 $javaMajor = 0
 if ($verLine -match 'version "(\d+)(\.(\d+))?') {
   $javaMajor = [int]$Matches[1]

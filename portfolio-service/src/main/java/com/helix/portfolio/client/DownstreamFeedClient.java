@@ -1,5 +1,6 @@
 package com.helix.portfolio.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
@@ -7,7 +8,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
@@ -54,15 +54,14 @@ public class DownstreamFeedClient {
 
     public DownstreamFeedClient(@Value("${helix.decision-service.base-url}") String decisionUrl,
                                 @Value("${helix.limit-service.base-url}") String limitUrl) {
-        this.decision = timed(decisionUrl);
-        this.limit = timed(limitUrl);
+        this.decision = timed("portfolio.feed.decision", decisionUrl);
+        this.limit = timed("portfolio.feed.limit", limitUrl);
     }
 
-    private static RestClient timed(String baseUrl) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(CONNECT_TIMEOUT);
-        factory.setReadTimeout(READ_TIMEOUT);
-        return RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+    private static RestClient timed(String name, String baseUrl) {
+        return HelixRestClients.named(name).urlConnection()
+                .defaults(CONNECT_TIMEOUT, READ_TIMEOUT)
+                .build(baseUrl);
     }
 
     // ------------------------------------------------------------------ quoted shapes

@@ -146,6 +146,8 @@ const ALL_REQUESTS = [];
 /** Page read-POSTs a page issues on load in both modes (they persist nothing) — named, never hidden. */
 const READ_POSTS = [{ re: /\/config\/api\/models\/validate(\?|$)/, why: "Model Builder's live validation of the draft model (persists nothing)" }];
 const SIGN_IN = /\/config\/api\/auth\/login(\?|$)/;
+/** The Logout's POST /auth/logout (SEC-05: the gateway records the tab's sign-out) — a session act, not a domain write. */
+const SIGN_OUT = /^\/auth\/logout(\?|$)/;
 
 /**
  * `strip`: the stage summary strip's per-viewer preference (localStorage helix.case.strip). "open" (the default here)
@@ -646,7 +648,7 @@ if (on("personas")) await guarded("personas", async () => {
     const page = pc.page;
     await signIn(page, actor, "modules");
     const modKeys = await sidebarKeys(page, ".sidebar");
-    const roles = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem("helix.roles") ?? "[]"); } catch { return []; } });
+    const roles = await page.evaluate(() => { try { return JSON.parse(sessionStorage.getItem("helix.roles") ?? "[]"); } catch { return []; } });
     const viewer = viewerOf(actor, roles, modKeys);
     // By case: the All-screens tree IS today's module tree
     await menuClick(page, '.nav-mode button:has-text("By case")');
@@ -910,7 +912,7 @@ if (on("links")) await guarded("links", async () => {
         await lc.page.waitForFunction(() => !!document.querySelector(".content .page-header h1") || !!document.querySelector(".content .portal, .content h1"), null, { timeout: 15000 }).catch(() => {});
         await lc.page.waitForTimeout(350);
         const got = await readCase(lc.page);
-        const cp = await lc.page.evaluate(() => { try { return localStorage.getItem("helix.cp") || null; } catch { return null; } });
+        const cp = await lc.page.evaluate(() => { try { return sessionStorage.getItem("helix.cp") || null; } catch { return null; } });
         h1s[mode][key] = got.h1.join(" | ");
         const place = ST.journeyOf(key);
         const cpMatches = SCREEN[key]?.context !== "counterparty" || !cp || cp === dealCp;
@@ -1189,7 +1191,7 @@ if (on("remount")) await guarded("remount", async () => {
   await signIn(nc.page, "cad.maker", "case");
   await goHash(nc.page, "#/cad", "cad");
   await nc.page.waitForTimeout(1200);
-  const before = await nc.page.evaluate(() => ({ framed: !!document.querySelector(".content > .case-frame"), ref: localStorage.getItem("helix.ref") }));
+  const before = await nc.page.evaluate(() => ({ framed: !!document.querySelector(".content > .case-frame"), ref: sessionStorage.getItem("helix.ref") }));
   const picker = nc.page.locator(".content .deal-bar .entity-picker-trigger").first();
   if (before.framed || before.ref || !(await picker.count())) {
     check("#/cad with no deal open renders bare with its own Deal picker", false, JSON.stringify({ ...before, picker: await picker.count() }));
@@ -1309,7 +1311,7 @@ if (on("getcount")) await guarded("getcount", async () => {
 
 async function finish() {
   section = "writes";
-  const writes = ALL_REQUESTS.filter((e) => !["GET", "HEAD", "OPTIONS"].includes(e.method) && !SIGN_IN.test(e.url));
+  const writes = ALL_REQUESTS.filter((e) => !["GET", "HEAD", "OPTIONS"].includes(e.method) && !SIGN_IN.test(e.url) && !SIGN_OUT.test(e.url));
   const named = writes.filter((e) => READ_POSTS.some((r) => r.re.test(e.url)));
   const bad = writes.filter((e) => !named.includes(e));
   check(`zero non-GET requests from the browser across the run (${ALL_REQUESTS.filter((e) => SIGN_IN.test(e.url)).length} sign-in POSTs excepted${named.length ? `; ${named.length} named page read-POST(s): ${[...new Set(named.map((e) => e.url.split("?")[0]))].join(", ")}` : ""})`,

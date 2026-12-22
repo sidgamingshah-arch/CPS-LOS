@@ -610,6 +610,85 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   JsonAttributeConverters.MapConverter.class)` + a sized `@Column(length = ...)`. Use
   `StringListConverter` for `List<String>`. Anything more complex needs a converter or a
   child entity.
+- **Reason codes, scoped DOA levels, stage `when`, template variants are optional overlay keys** (BDB Theme K). The
+  `DECLINE_REASON` / `RETURN_REASON` / `AMENDMENT_REASON` masters validate an optional `reasonCode` on decide (DECLINE
+  only), send-back and amendments. A DOA_MATRIX level, a WORKFLOW_DEFINITION stage `when` and a DOC_TEMPLATE_MASTER
+  `variants[].when` use ONE selector (helix-common `DealSelector`; stage / variant selectors are CLOSED — an unknown key
+  is 400); first match wins; absent keys are byte-identical to before. A scoped DOA level may only RAISE the
+  authority the ladder gives (`routingBasis.scopedDoaLevel`), and a template variant `when` naming scheme / sector is 400. Workflow `facts` are accepted only from a SERVICE
+  principal. `e2e_config_dimensions`.
+- **Eligibility is deterministic and blocks routing only when a policy applies** (H.1, origination V106.110).
+  `ELIGIBILITY_POLICY` (schema in helix-common `EligibilityPolicySchema`), append-only `eligibility_assessments`, 409
+  `ELIGIBILITY_NOT_MET`; a SOFT override needs `eligibility-override`, a person, never the RM of record, a current
+  fingerprint. `e2e_eligibility`.
+- **The automated decision lane declines only, under a dual-signed pack, and never approves** (H.2/H.3, decision
+  V99.8.110). `AUTO_DECISION_POLICY` (validator helix-common `AutoDecisionPolicyValidator`: OFF / SHADOW /
+  DECLINE_ONLY, closed vocabulary, advisory sources refused) runs inside `DecisionService.initiate` before DoA routing
+  under the route lock + `KeyedLock("auto-decision", ref)`. A REFER leaves routing byte-identical; an AUTO_DECLINE is a
+  decision `decisionMode AUTOMATED`, `decidedBy policy:<code>@<v>`, `authorisedBy` the two signers, delivered through
+  the lifecycle outbox, principal `system.auto-decision` (declared SERVICE). Never add a decide-as-system endpoint; the
+  UI shows `DETERMINISTIC · POLICY`, never an AI badge. `e2e_auto_decisioning`.
+- **A lifecycle act notifies through its notice row, never inline** (Theme J, helix-common `notify/LifecycleNoticeService`,
+  every service's `lifecycle_notices`).
+  - **Recording.** The act calls `record(Notice)` in its own transaction: one row, idempotent on `event|subject|dedupe`, no HTTP.
+  - **Delivery** happens after commit, OUTSIDE any transaction:
+    - the service's `LifecycleNoticeEnricher`s state the applicant and named people; an owner outage throws, so the notice is retried, never sent to fewer people;
+    - `NOTIFICATION_ROUTE` gives the roles and `payload.applicant`, and `EMAIL_TEMPLATE` the wording (`<EVENT>` internal, `<EVENT>_APPLICANT` customer-facing). The applicant leg sends only `LifecycleNoticeService.APPLICANT_VARS` and is skipped (`NOT_STATED`) when no `<EVENT>_APPLICANT` template is held — never the internal wording;
+    - the governed `APPLICANT_CHANNEL_PREFERENCE` (per counterparty ref, EMAIL / SMS) decides the applicant legs. An unreadable preference retries; an absent one is recorded `NOT_STATED`, never guessed.
+  - **Failure.** A failed enqueue stays PENDING with its error. It is stamped `LIFECYCLE_NOTICE_FAILED`, retried with backoff by the sweep (`ClusterLock.runIfFree`), and becomes FAILED after max attempts. It never rolls back or blocks the act. A notice that cannot be built is stamped `LIFECYCLE_NOTICE_NOT_BUILT`.
+  - **Content.** The decided notice carries `decisionMode` and any reason codes generically.
+  - **Invariant.** Nothing on this path writes a status, figure or decision (`e2e_lifecycle_notifications`).
+  - **A NEW lifecycle act** records a notice with a stable dedupe key (an id or an audit-event id, never the clock), and seeds its template and route.
+- **SLA notices are derived, once per state, and never move a task** (workflow `SlaNoticeService`).
+  - `ABOUT_TO_BREACH` is at the governed `SLA_NOTICE_POLICY.aboutToBreachShare` of `slaHours` (seeded 0.8) and goes to the assignee (the pool supervisors when nobody holds it).
+  - `BREACHED` goes to the assignee, the pool supervisors and the `USER_HIERARCHY` manager. Reminders follow every `reminderEveryHours`, at most `maxReminders`, each one level further up.
+  - Dedupe is `sla:<clock>:<dueAt>:<state>[#r<k>]`. The test-gated `asOf` what-if uses a `whatif:` namespace.
+- **A book-wide sweep runs through `ScheduledSweepRunner`** (helix-common; `ClusterLock.runIfFree` under `<app>.<sweep>`), registered as a `ScheduledSweep`.
+  - `POST /<svc>/api/sweeps/{name}/run-now` takes the same lock and is a named person's act (403 for a SERVICE / AI principal).
+  - MER renewal items in their window are ONE `MER_RENEWAL` WorkItem per cycle for their owner, closed on clear / waive.
+- **The API platform is additive and never opens a path** (Theme L, `docs/API-PLATFORM.md`).
+  - **OpenAPI:** every service publishes `/v3/api-docs` (springdoc API-docs starter, version pinned in the root pom). The gateway's `GET /v3/api-docs` is an ordinary ROUTE (`openapi-index`) behind every global filter, so ENFORCED needs a bearer.
+  - **Gateway limits:** `RequestSizeLimitFilter` (-90) and `RateLimitFilter` (-80) run after the auth filter. They are in-process and per instance. Refusals are 429 `RATE_LIMITED` (with `Retry-After`) and 413 `PAYLOAD_TOO_LARGE`, with a plain message. The shipped limits are generous; a suite tightens them on a private gateway.
+  - **Prometheus:** the registry is pull-only. The actuator `prometheus` endpoint is NEVER exposed. The scrape is `MetricsScrapeListener` (`HELIX_METRICS_SCRAPE_PORT`, off by default, loopback; one port per JVM).
+  - **API usage:** read through `GET /<svc>/api/platform/api-usage` and the aggregate `GET /decision/api/platform/usage`, which needs `api-usage-read`. A service that cannot be read is NOT_STATED.
+  - **Adding a filter:** a new gateway filter never edits `AuthGlobalFilter`.
+  - **Adding an outbound metrics path:** add it to `airgap_check.py`.
+- **Branding is a governed master, never a code branch** (Theme N).
+  - **The record:** `BRANDING/DEFAULT`, maker-checker, checked by `BrandingValidator` at submit, at approval and on every read. The palette is restricted to the brandable tokens. The provenance lanes `ai` / `human` / `det` are refused, and WCAG AA is enforced on the listed pairs. The logo is a stored PNG / JPEG data URI of at most 8 KB; no remote reference anywhere.
+  - **Pre-login:** the sign-in page reads branding from the open `security/mode` answer. The key is present only when a validated record is ACTIVE.
+  - **Frontend:** `branding.ts` applies the tokens as inline properties on `<html>`. With no record the UI is the shipped one, byte for byte.
+  - **Adding a token:** a new brandable token goes in BOTH the validator's `TOKENS` / `PAIRS` and `branding-rules.ts`.
+- **One session-token codec; logout revokes** (SEC-07 / ENG-05). `helix-auth` (no dependencies) `SessionToken` is
+  the ONLY codec: config-service mints through helix-common `AuthToken`, the gateway verifies with it. A token
+  carries sub / iat / exp / jti / iss / aud (`helix.auth.issuer` / `helix.auth.audience`); all six are required, a
+  repeated claim, a wrong issuer / audience or an `iat` in the future is refused. `POST /auth/logout` (gateway: 204;
+  401 on no / invalid / revoked bearer; 409 under oidc / ldap) records the jti in config-service's `auth_revocations`
+  (SERVICE-only `/api/auth/revocations`, writers `helix.auth.revocation.writers`, blocked at the gateway for every
+  path spelling); the gateway's `RevocationCache` refreshes it (`helix.auth.revocation.*`) and under ENFORCED a
+  list older than `max-staleness-seconds` is 503 `REVOCATION_LIST_STALE` — PERMISSIVE unchanged. Never add a second
+  token codec (`e2e_auth_session`).
+- **Every outbound HTTP client has a connect and a read timeout** (ENG-03). Build `RestClient` / `WebClient` /
+  `HttpClient` only through helix-common `HelixRestClients` (named client, `helix.http.*` defaults, per-client
+  `helix.http.clients.<name>.*`); a large body goes on the per-read transport (`urlConnection()`). A non-positive
+  value falls back with a WARN, never "no timeout". `scripts/check_http_client_timeouts.py` (CI) fails a bare
+  construction; regenerate `docs/HTTP-CLIENT-INVENTORY.md` with `scripts/gen_http_client_inventory.py`. A gateway
+  route's response timeout must be at least the called service's worst-case chain — a model-backed path goes on a
+  `-long` route (`e2e_http_timeouts`).
+- **The limit ledger is locked by partition, in one order** (ENG-04). Never `KeyedLock("limit-ledger","all")`: a
+  write takes its keys from `LimitLedgerLocks` (limit-tree / limit-obligor / limit-reference / limit-cap) in ONE
+  `KeyedLock.lockAll` as the first statement of its transaction, keys derived from scalar projections, entities read
+  after, then `requireTree` / `requireHeld`. A namespace must be registered (`KeyedLock.register`). Country codes go
+  through `CountryKeys` (DEPLOYMENT-HA-DR §4 key map; `e2e_limit_ledger_partition`).
+- **Supply chain is pinned** (SEC-06). Every action by commit SHA, every image by digest;
+  `scripts/check_pinned_supply_chain.py` (CI) fails anything else. Compose health checks use the JRE-only probe
+  (`docker/HealthProbe.java`).
+- **The UI lint is on the TypeScript syntax tree** (ENG-08). A new rule in `ui-contract-lint.mjs` needs fixtures
+  under `scripts/lint-fixtures/` and `npm run lint:selftest`.
+- **The bearer never touches localStorage** (SEC-05). It lives in memory + the tab's sessionStorage (`session.ts`);
+  a browser suite seeds `sessionStorage`, never `localStorage`. Reads go through the one TanStack Query client
+  (`query.ts`); a 401 opens the sign-in-again dialog (`[data-session-refused]`), never a reload. Dialogs are
+  `DialogShell` (Radix) — only a busy BUTTON keeps one open — and `DataTable` is on TanStack Table with masking,
+  `term()` and CSV unchanged. A new screen is added to `screen-loaders.ts` (`npm run screens:selftest`).
 
 ## Frontend: governance design system
 

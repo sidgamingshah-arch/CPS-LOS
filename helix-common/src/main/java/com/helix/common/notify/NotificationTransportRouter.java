@@ -89,7 +89,9 @@ public class NotificationTransportRouter implements NotificationTransport {
             case "smtp" -> viaSmtp(n);
             case "sms" -> viaSms(n);
             case "graph" -> viaGraph(n);
-            case "all" -> combine(viaSmtp(n), viaSms(n));
+            // Theme J: a row stamped for the SMS channel (an applicant who chose SMS) goes on SMS only; every other row
+            // (channel EMAIL, the default) keeps the both-channel behaviour byte-identical.
+            case "all" -> "SMS".equalsIgnoreCase(n.getChannel()) ? viaSms(n) : combine(viaSmtp(n), viaSms(n));
             default -> outbox.dispatch(n);   // outbox / unknown — record-only, byte-identical
         };
     }

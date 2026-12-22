@@ -52,8 +52,10 @@ TELEMETRY_VARS = ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDP
                   "MANAGEMENT_OTLP_TRACING_ENDPOINT", "MANAGEMENT_OTLP_METRICS_EXPORT_URL", "MANAGEMENT_ZIPKIN_TRACING_ENDPOINT",
                   "SENTRY_DSN", "CAM_SENTRY_DSN", "LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "OPIK_URL_OVERRIDE",
                   "POSTHOG_HOST", "DD_AGENT_HOST", "NEW_RELIC_LICENSE_KEY"]
-TELEMETRY_DEPS = re.compile(r"(opentelemetry|micrometer-registry-|micrometer-tracing-bridge|zipkin|sentry|newrelic|"
-                            r"datadog|elastic-apm|honeycomb|langfuse|posthog)", re.I)
+# micrometer-registry-prometheus is PULL-only (Theme L: scraped on an internal, loopback-bound, opt-in listener; it
+# sends nothing), so it is not an exporter. Every other registry is, and so is a Prometheus push gateway.
+TELEMETRY_DEPS = re.compile(r"(opentelemetry|micrometer-registry-(?!prometheus</)[a-z0-9-]+|micrometer-tracing-bridge|"
+                            r"pushgateway|zipkin|sentry|newrelic|datadog|elastic-apm|honeycomb|langfuse|posthog)", re.I)
 FRONTEND_ANALYTICS = re.compile(r"(@sentry/|posthog|mixpanel|segment|amplitude|datadog|newrelic|"
                                 r"google-analytics|gtag|@vercel/analytics|hotjar|logrocket)", re.I)
 
@@ -281,6 +283,8 @@ def check_telemetry(env, rep):
             set_.append(f"{v}={env.get(v)}")
     if (env.get("MANAGEMENT_TRACING_ENABLED") or "").strip().lower() == "true":
         set_.append("MANAGEMENT_TRACING_ENABLED=true")
+    if (env.get("MANAGEMENT_PROMETHEUS_METRICS_EXPORT_PUSHGATEWAY_ENABLED") or "").strip().lower() == "true":
+        set_.append("MANAGEMENT_PROMETHEUS_METRICS_EXPORT_PUSHGATEWAY_ENABLED=true")
     rep.add("TELEMETRY_ENV", "FAIL" if set_ else "PASS",
             "a telemetry exporter is configured" if set_ else "no telemetry exporter is configured", ", ".join(set_))
     poms = []
@@ -316,6 +320,16 @@ def check_telemetry(env, rep):
         inc = (m.group(1).strip() if m else "")
         if set(x.strip() for x in inc.split(",")) - {"health", "info"}:
             exposed.append(f"{s}: {inc}")
+    # Theme L: the Prometheus scrape is INBOUND (a bank's Prometheus pulls it), so it is never a failure here; it is off
+    # unless a port is set and loopback unless an address is named. Say where it listens.
+    sp = (env.get("HELIX_METRICS_SCRAPE_PORT") or "").strip()
+    sa = (env.get("HELIX_METRICS_SCRAPE_ADDRESS") or "127.0.0.1").strip()
+    if not sp or sp == "0":
+        rep.add("METRICS_SCRAPE", "PASS", "the internal Prometheus scrape listener is off (HELIX_METRICS_SCRAPE_PORT unset)")
+    else:
+        rep.add("METRICS_SCRAPE", "PASS" if host_of(sa) in LOOPBACK else "NOTE",
+                f"the Prometheus scrape listens on {sa}:{sp} (pull only; never routed by the gateway)",
+                "" if host_of(sa) in LOOPBACK else "bound to a non-loopback address: keep it on the bank's management network")
     rep.add("TELEMETRY_ACTUATOR", "FAIL" if exposed else "PASS",
             "an actuator endpoint beyond health / info is exposed" if exposed else "actuator exposes health and info only",
             "; ".join(exposed))

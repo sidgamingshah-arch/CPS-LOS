@@ -22,7 +22,7 @@ export const GW = process.env.E2E_GATEWAY_URL || "http://localhost:8080";
 export const ACTOR = process.env.E2E_ACTOR || "demo.user";
 
 /**
- * Parse S("key", "Label", "Group", <scope>, "context", …, { nav: false }) entries of screens.ts — the 84 screens. The
+ * Parse S("key", "Label", "Group", <scope>, "context", …, { nav: false }) entries of screens.ts — the 86 screens. The
  * five stage hubs (group "Case") are retired (docs/WORKBENCH-IA-PLAN.md W2): they are no registry entries any more, a
  * #/stage-<x> link only redirects to its stage's landing (stageMap().hubRedirect).
  */

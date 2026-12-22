@@ -90,6 +90,11 @@ public class FacilityAmendment {
     @Column(length = 400)
     private String reason;
 
+    /** Theme K: the governed AMENDMENT_REASON code the proposer named (NULL when none). */
+    @Column(name = "reason_code", length = 60)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String reasonCode;
+
     /** DoA authority required to approve (RM_HEAD / CREDIT_OFFICER / CREDIT_COMMITTEE / BOARD_COMMITTEE). */
     @Column(nullable = false, length = 30)
     private String requiredAuthority;

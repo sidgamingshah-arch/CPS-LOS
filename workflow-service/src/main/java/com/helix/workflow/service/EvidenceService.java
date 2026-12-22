@@ -675,6 +675,10 @@ public class EvidenceService {
      * finalisation, never a person.
      */
     private String decidedByKind(JsonNode row, String by) {
+        // BDB H.3: an AUTOMATED decision is decided by a signed policy ("policy:<code>@<version>"), never a person.
+        if ("AUTOMATED".equalsIgnoreCase(text(row, "decisionMode")) || (by != null && by.startsWith("policy:"))) {
+            return "SYSTEM";
+        }
         if ("COMMITTEE".equalsIgnoreCase(by)) {
             return row.path("committeeMode").asBoolean(false)
                     || "COMMITTEE".equalsIgnoreCase(text(row, "decisionMode")) ? "HUMAN" : "SYSTEM";
@@ -880,7 +884,9 @@ public class EvidenceService {
                 throw ApiException.conflict("EVIDENCE_NOT_FOUND: origination holds no application " + ref
                         + ", so there is no lifecycle to record " + ae.act() + " on");
             }
-            def = definitions.resolve(text(app, "jurisdiction"), text(app, "segment"));
+            final JsonNode appRead = app;
+            def = StageWhen.filter(definitions.resolve(text(app, "jurisdiction"), text(app, "segment")),
+                    () -> appRead).def();   // Theme K: per-stage `when` predicates
             boolean hasRole = ae.act().role != null && def.stages().stream().anyMatch(st ->
                     LifecycleRole.resolve(st.get("lifecycleRole"), String.valueOf(st.get("key"))) == ae.act().role);
             if (!hasRole) {

@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.web.UpstreamErrors;
 import com.helix.common.web.ApiException;
 import com.helix.risk.dto.CreditInputsDto;
@@ -27,12 +28,10 @@ public class OriginationClient {
     private final RestClient boundedClient;
 
     public OriginationClient(@Value("${helix.origination-service.base-url}") String baseUrl) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
-        org.springframework.http.client.SimpleClientHttpRequestFactory factory =
-                new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(java.time.Duration.ofSeconds(2));
-        factory.setReadTimeout(java.time.Duration.ofSeconds(5));
-        this.boundedClient = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+        this.client = HelixRestClients.build("risk.origination", baseUrl);
+        this.boundedClient = HelixRestClients.named("risk.origination-bounded").urlConnection()
+                .defaults(java.time.Duration.ofSeconds(2), java.time.Duration.ofSeconds(5))
+                .build(baseUrl);
     }
 
     public CreditInputsDto creditInputs(String applicationReference) {

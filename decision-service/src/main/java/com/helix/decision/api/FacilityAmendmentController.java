@@ -25,12 +25,17 @@ public class FacilityAmendmentController {
 
     private final FacilityAmendmentService amendments;
 
-    public FacilityAmendmentController(FacilityAmendmentService amendments) {
+    private final com.helix.decision.service.ReasonCodeGuard reasonCodes;
+
+    public FacilityAmendmentController(FacilityAmendmentService amendments,
+                                       com.helix.decision.service.ReasonCodeGuard reasonCodes) {
         this.amendments = amendments;
+        this.reasonCodes = reasonCodes;
     }
 
+    /** {@code reasonCode} (Theme K): optional governed AMENDMENT_REASON code — validated before anything is written. */
     public record ProposeRequest(@NotBlank String facilityRef, Double newAmount,
-                                 Integer newTenorMonths, String reason) {
+                                 Integer newTenorMonths, String reason, String reasonCode) {
     }
 
     public record DecideRequest(String comment) {
@@ -43,8 +48,12 @@ public class FacilityAmendmentController {
     public FacilityAmendment propose(@PathVariable String reference,
                                      @Valid @RequestBody ProposeRequest req,
                                      @RequestHeader("X-Actor") String actor) {
+        // Validated OUTSIDE the proposal's transaction: an unknown code is a 400, config-service down a 502.
+        java.util.List<String> code = req.reasonCode() == null || req.reasonCode().isBlank() ? null
+                : reasonCodes.require(com.helix.common.policy.ReasonCodes.AMENDMENT, java.util.List.of(req.reasonCode()),
+                        "the amendment");
         return amendments.propose(reference, req.facilityRef(), req.newAmount(),
-                req.newTenorMonths(), req.reason(), actor);
+                req.newTenorMonths(), req.reason(), code == null ? null : code.get(0), actor);
     }
 
     @PostMapping("/{id}/approve")

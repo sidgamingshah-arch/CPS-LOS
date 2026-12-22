@@ -15,6 +15,12 @@
     <description>API gateway — single entry point routing to all Helix services</description>
 
     <dependencies>
+        <!-- Review SEC-07 + ENG-05: the ONE session-token codec config-service mints with (no runtime dependency,
+             so the reactive gateway takes none of the servlet stack with it). -->
+        <dependency>
+            <groupId>com.helix</groupId>
+            <artifactId>helix-auth</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.cloud</groupId>
             <artifactId>spring-cloud-starter-gateway-server-webflux</artifactId>
@@ -22,6 +28,12 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <!-- Theme L: the PULL-only Prometheus registry; scraped on the gateway's internal, loopback-bound, opt-in
+             listener (MetricsScrapeListener), never through a route. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
     </dependencies>
 

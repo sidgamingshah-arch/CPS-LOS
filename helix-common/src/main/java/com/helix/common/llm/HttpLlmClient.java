@@ -1,5 +1,6 @@
 package com.helix.common.llm;
 
+import com.helix.common.http.HelixRestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -79,34 +80,43 @@ public class HttpLlmClient implements LlmClient {
         System.setProperty("jdk.internal.httpclient.disableHostnameVerification",
                 props.isInsecureSkipVerify() ? "true" : "false");
 
-        // Build the underlying java.net.http.HttpClient with the connect timeout and — when the bank
-        // configured runtime CA trust — a custom SSLContext, so a corporate/root CA that is NOT in the
-        // JVM truststore can be trusted WITHOUT truststore surgery or a restart. JdkClientHttpRequestFactory
-        // wraps it, applying the read timeout per request. No new dependency (java.net.http is JDK).
+        // HelixRestClients builds the underlying java.net.http.HttpClient (its connect timeout) with — when the
+        // bank configured runtime CA trust — a custom SSLContext, so a corporate/root CA that is NOT in the
+        // JVM truststore can be trusted WITHOUT truststore surgery or a restart. The read timeout is applied by
+        // Spring's JdkClientHttpRequestFactory as a total deadline for the call, response body included (the JDK's
+        // own request timeout would cover the headers only) — see HelixRestClients' class note.
         String trustMode = "default-jvm";
         // Honour the JVM's default proxy selector (https.proxyHost / http.nonProxyHosts, …) so a
         // corporate proxy is used exactly as it was under the previous HttpURLConnection factory —
         // the JDK HttpClient does NOT pick up system proxies unless a selector is set explicitly.
-        HttpClient.Builder hcb = HttpClient.newBuilder()
-                .connectTimeout(timeout)
-                // Never follow a redirect: an approved host must not be able to bounce a call (and the
-                // prompt it carries) to a host the egress allow-list never approved (Theme C2).
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .proxy(java.net.ProxySelector.getDefault());
+        SSLContext sslContext = null;
         try {
-            SSLContext ssl = buildSslContext(props);   // null → keep the JVM default trust (unchanged)
-            if (ssl != null) {
-                hcb.sslContext(ssl);
+            sslContext = buildSslContext(props);   // null → keep the JVM default trust (unchanged)
+            if (sslContext != null) {
                 trustMode = props.isInsecureSkipVerify() ? "INSECURE-skip-verify" : "custom-ca(+system)";
             }
         } catch (Exception e) {
             // Never throw from TLS setup: fall back to default JVM trust so the client still constructs.
             log.warn("LLM TLS trust setup failed ({}) — falling back to default JVM trust", e.toString());
         }
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(hcb.build());
-        factory.setReadTimeout(timeout);
-
-        RestClient.Builder builder = RestClient.builder().requestFactory(factory);
+        final SSLContext ssl = sslContext;
+        RestClient.Builder builder = HelixRestClients.named("llm.provider")
+                .jdk(hcb -> {
+                    // Never follow a redirect: an approved host must not be able to bounce a call (and the
+                    // prompt it carries) to a host the egress allow-list never approved (Theme C2).
+                    hcb.followRedirects(HttpClient.Redirect.NEVER)
+                            .proxy(java.net.ProxySelector.getDefault());
+                    if (ssl != null) {
+                        hcb.sslContext(ssl);
+                    }
+                })
+                // The effective timeoutMs (the LLM_CONFIG master's, else helix.llm.timeout-ms) bounds both the
+                // connect and the read; the table cannot tell which of the two supplied it, so it names both.
+                .legacyConnect("helix.llm.timeout-ms", timeout)
+                .legacyRead("helix.llm.timeout-ms", timeout)
+                .legacyLabel("LLM_CONFIG timeoutMs / helix.llm.timeout-ms")
+                .why("a model call: the provider generates the whole answer before it responds")
+                .builder();
         if (props.getBaseUrl() != null && !props.getBaseUrl().isBlank()) {
             builder.baseUrl(props.getBaseUrl().trim());
         }

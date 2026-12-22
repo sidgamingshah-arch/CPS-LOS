@@ -1,5 +1,6 @@
 package com.helix.common.notify;
 
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
@@ -9,7 +10,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.client.RestClient;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -182,7 +182,17 @@ public class NotificationService {
     @Transactional
     public Notification enqueue(Enqueue cmd, String actor, Instant scheduleAt,
                                 Integer reminderEveryHours, Integer maxReminders) {
-        return enqueueInternal(cmd, actor, scheduleAt, reminderEveryHours, maxReminders, true, null);
+        return enqueueInternal(cmd, actor, scheduleAt, reminderEveryHours, maxReminders, true, null, null);
+    }
+
+    /**
+     * Enqueue on a named CHANNEL (Theme J: an applicant's governed channel preference, {@code EMAIL} or {@code SMS}).
+     * The row's {@code channel} is stamped so the transport router delivers it on that channel only; everything else
+     * is {@link #enqueue(Enqueue, String)}. A null / blank channel is the default ({@code EMAIL}) — byte-identical.
+     */
+    @Transactional
+    public Notification enqueueOnChannel(Enqueue cmd, String actor, String channel) {
+        return enqueueInternal(cmd, actor, null, null, null, true, null, channel);
     }
 
     /**
@@ -196,12 +206,13 @@ public class NotificationService {
     public Notification enqueue(Enqueue cmd, String actor, Instant scheduleAt,
                                 Integer reminderEveryHours, Integer maxReminders,
                                 ApprovalAction approval) {
-        return enqueueInternal(cmd, actor, scheduleAt, reminderEveryHours, maxReminders, true, approval);
+        return enqueueInternal(cmd, actor, scheduleAt, reminderEveryHours, maxReminders, true, approval, null);
     }
 
     private Notification enqueueInternal(Enqueue cmd, String actor, Instant scheduleAt,
                                          Integer reminderEveryHours, Integer maxReminders,
-                                         boolean applyRouteReminderPolicy, ApprovalAction approval) {
+                                         boolean applyRouteReminderPolicy, ApprovalAction approval,
+                                         String channel) {
         String idem = cmd.eventType() + "|" + safe(cmd.subjectRef()) + "|" + safe(cmd.dedupeKey());
         // G1: on PostgreSQL a concurrent enqueue of the same key waits here and then reads the first one; a no-op on
         // SQLite, where the single connection already serialised it. uq_notify_idem is the database backstop.
@@ -254,6 +265,7 @@ public class NotificationService {
 
         Notification n = new Notification();
         n.setEventType(cmd.eventType());
+        if (channel != null && !channel.isBlank()) n.setChannel(channel.strip().toUpperCase(java.util.Locale.ROOT));
         n.setSubjectType(cmd.subjectType());
         n.setSubjectRef(cmd.subjectRef());
         n.setDedupeKey(cmd.dedupeKey());
@@ -427,7 +439,7 @@ public class NotificationService {
             Enqueue reminder = new Enqueue(parent.getEventType(), parent.getTemplateKey(),
                     parent.getSubjectType(), parent.getSubjectRef(),
                     safe(parent.getDedupeKey()) + "#r" + seq, null, vars, parent.getRecipientRoles());
-            enqueueInternal(reminder, "system", null, null, null, false, null);
+            enqueueInternal(reminder, "system", null, null, null, false, null, parent.getChannel());
             parent.setRemindersSent(seq);
             parent.setLastReminderAt(now);
             if (seq >= max) parent.setReminderEveryHours(null);   // reached cap — retire from future scans
@@ -652,7 +664,7 @@ public class NotificationService {
             body.put("subjectType", n.getSubjectType());
             body.put("subjectRef", n.getSubjectRef());
             body.put("eventType", n.getEventType());
-            RestClient.create().post().uri(url)
+            HelixRestClients.build("common.notification-action-route", null).post().uri(url)
                     .header("X-Actor", actor == null ? "system" : actor)
                     .body(body)
                     .retrieve().toBodilessEntity();

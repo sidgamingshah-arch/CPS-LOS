@@ -103,6 +103,17 @@ public class AuditService {
      * one-time portal token is the only credential, so the trail must not dress it up as an
      * internal user. Mirrors the {@code EXTERNAL} authorType on the query message log.
      */
+    /**
+     * A SYSTEM act by a NAMED service principal (BDB H.3, e.g. {@code system.auto-decision}) — the
+     * trail names which engine acted, not the generic {@code engine}. A blank principal is "engine".
+     */
+    @Transactional
+    public AuditEvent system(String principal, String eventType, String subjectType, String subjectId,
+                             String summary, Map<String, Object> detail) {
+        return write(principal == null || principal.isBlank() ? "engine" : principal, "SYSTEM",
+                eventType, subjectType, subjectId, summary, detail);
+    }
+
     @Transactional
     public AuditEvent external(String actor, String eventType, String subjectType, String subjectId,
                                String summary, Map<String, Object> detail) {
