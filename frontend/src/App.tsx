@@ -22,6 +22,7 @@ import {
 import {
   Toast, ConfirmHost, PageHeader, RequireDeal,
   EmptyState, NavLink, Badge, Button, Modal, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg, useAction,
+  dirGlyph,
 } from "./ui";
 import { useCaseState } from "./case-state";
 import { SCREEN_LOADERS, loadScreen, prefetchSiblings, warmAllScreens } from "./screen-loaders";
@@ -1361,9 +1362,9 @@ function InternalApp() {
               {/* Where you are: workspace › workbench › screen (the browser tab names the screen too). */}
               <nav className="crumb" aria-label="Where you are">
                 <a href={buildHash("home", ref)} onClick={navClick("home")}>Workspace</a>
-                {currentWb && view !== "home" && <><span className="crumb-sep dir-glyph" aria-hidden="true">›</span><span className="crumb-wb">{term(currentWb.label)}</span></>}
-                {meta && view !== "home" && <><span className="crumb-sep dir-glyph" aria-hidden="true">›</span><strong>{term(meta.label)}</strong></>}
-                {view === "home" && <><span className="crumb-sep dir-glyph" aria-hidden="true">›</span><strong>{term(screenMeta("home")?.label ?? "My Workspace")}</strong></>}
+                {currentWb && view !== "home" && <><span className={dirGlyph("crumb-sep")} aria-hidden="true">›</span><span className="crumb-wb">{term(currentWb.label)}</span></>}
+                {meta && view !== "home" && <><span className={dirGlyph("crumb-sep")} aria-hidden="true">›</span><strong>{term(meta.label)}</strong></>}
+                {view === "home" && <><span className={dirGlyph("crumb-sep")} aria-hidden="true">›</span><strong>{term(screenMeta("home")?.label ?? "My Workspace")}</strong></>}
               </nav>
               <button type="button" className="topsearch" onClick={() => setCmdkOpen(true)} aria-label="Search screens, counterparties and deals">
                 <ShellIcon name="search" />

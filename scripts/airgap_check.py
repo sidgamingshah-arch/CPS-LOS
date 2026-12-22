@@ -15,8 +15,9 @@ configuration lets anything leave the bank's network:
   TELEMETRY       no telemetry exporter is configured (OTEL / Micrometer registry / Zipkin / Sentry / Langfuse env) and
                   none is built in (reactor POMs, the frontend's dependencies, actuator exposure health,info only)
   FONTS           every @font-face src in the frontend's stylesheets is a bundled file listed in
-                  src/assets/fonts/fonts-manifest.json with its sha256 (no remote src, no font CDN @import or <link>),
-                  every bundled woff2 is listed, and each family's licence file is present (--frontend-src to check a copy)
+                  src/assets/fonts/fonts-manifest.json with its sha256 (no remote src, no remote @import, and no
+                  <link> in index.html fetching a stylesheet or font from an absolute URL, whatever its host; index.html's
+                  inline <style> blocks are scanned like a stylesheet), every bundled woff2 is listed, and each family's licence file is present (--frontend-src to check a copy)
   LIVE_*          (with --stack) every running service's effective LLM lane and egress list, and the governed
                   LLM_EGRESS_ALLOWLIST / EXTERNAL_DATA_PROVIDER records, name no outside host
 
@@ -346,9 +347,17 @@ def get_json(url, actor="airgap.check"):
         return json.loads(r.read().decode() or "null")
 
 
-FONT_FACE = re.compile(r"@font-face\s*\{(.*?)\}", re.S)
-FONT_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)")
-REMOTE_FONT = re.compile(r"(?:@import\s+(?:url\()?['\"]?|<link[^>]+href=['\"])(https?:)?//[^'\")\s>]*(?:font|typekit)", re.I)
+FONT_FACE = re.compile(r"@font-face\s*\{(.*?)\}", re.S | re.I)
+FONT_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", re.I)
+# A URL that leaves the bundle: a scheme (https:, http:, data:, ...) or a protocol-relative //host.
+ABSOLUTE_URL = re.compile(r"^\s*(?:[a-z][a-z0-9+.-]*:|//)", re.I)
+# Any @import of an absolute URL, whatever its host text (a stylesheet fetched at page load).
+REMOTE_IMPORT = re.compile(r"@import\s+(?:url\(\s*)?['\"]?\s*((?:[a-z][a-z0-9+.-]*:)?//[^'\")\s;]*)", re.I)
+STYLE_BLOCK = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.S | re.I)
+LINK_TAG = re.compile(r"<link\b([^>]*)>", re.S | re.I)
+TAG_ATTR = re.compile(r"([a-z][a-z0-9-]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", re.I)
+# A <link> rel that makes the browser fetch (or connect for) a stylesheet or a font at load.
+FETCHING_RELS = {"stylesheet", "preload", "prefetch", "preconnect", "dns-prefetch", "modulepreload"}
 
 
 def check_fonts(frontend_src, rep):
@@ -373,16 +382,30 @@ def check_fonts(frontend_src, rep):
     for path in scan + ([index_html] if os.path.isfile(index_html) else []):
         txt = open(path, encoding="utf-8").read()
         rel = os.path.relpath(path, os.path.dirname(src))
-        if REMOTE_FONT.search(txt):
-            problems.append(f"{rel}: a remote font stylesheet")
-        if not path.endswith(".css"):
-            continue
-        for block in FONT_FACE.findall(re.sub(r"/\*.*?\*/", "", txt, flags=re.S)):
+        if path.endswith(".css"):
+            css = txt
+        else:
+            # index.html: every <link> that fetches a stylesheet or a font from an absolute URL, whatever its host
+            # text, and the CSS of its inline <style> blocks (scanned below like a stylesheet).
+            for attrs in LINK_TAG.findall(re.sub(r"<!--.*?-->", "", txt, flags=re.S)):
+                a = {m.group(1).lower(): (m.group(2) if m.group(2) is not None else m.group(3) if m.group(3) is not None
+                                          else m.group(4)) for m in TAG_ATTR.finditer(attrs)}
+                href = (a.get("href") or "").strip()
+                rels = set((a.get("rel") or "").lower().split())
+                if ABSOLUTE_URL.match(href) and (rels & FETCHING_RELS or (a.get("as") or "").strip().lower() == "font"):
+                    problems.append(f"{rel}: <link rel={a.get('rel') or ''} href={href}> is a remote stylesheet or font")
+            css = "\n".join(STYLE_BLOCK.findall(txt))
+        css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+        for u in REMOTE_IMPORT.findall(css):
+            problems.append(f"{rel}: @import {u} is a remote stylesheet")
+        for block in FONT_FACE.findall(css):
             for u in FONT_URL.findall(block):
-                if re.match(r"^(?:[a-z]+:)?//", u, re.I) or u.startswith("data:"):
+                if ABSOLUTE_URL.match(u):
                     problems.append(f"{rel}: @font-face src {u} is not a bundled file")
                     continue
-                target = os.path.normpath(os.path.join(os.path.dirname(path), u))
+                # A root-relative URL resolves against the Vite root (the folder holding index.html and src/).
+                base = os.path.dirname(src) if u.startswith("/") else os.path.dirname(path)
+                target = os.path.normpath(os.path.join(base, u.lstrip("/")))
                 name = os.path.basename(target)
                 if os.path.dirname(target) != os.path.normpath(fonts_dir):
                     problems.append(f"{rel}: @font-face src {u} is outside src/assets/fonts")

@@ -151,6 +151,10 @@ public class MasterDataService {
         // cannot go ACTIVE (409; a governed checker can still reject it).
         governance.requireChecker(m, checker, "approve");
         governance.requireApprovableMaker(m);
+        // Theme O (G1): LANGUAGE's one active default and UI_TRANSLATION's one translation per source text are
+        // check-then-act across records. The controller's gate read them before this lock, so two approvals at the same
+        // moment could both pass it; they are read again here, under the lock (a no-op for every other type).
+        new LanguageMasterValidator(this).validate(m.getMasterType(), m.getRecordKey(), m.getPayload());
         // Supersede ONLY the prior ACTIVE record of the same (type, key, jurisdiction) scope.
         // A jurisdiction override and the null-jurisdiction default are independent lines:
         // approving an override must not deactivate the default (and vice-versa).

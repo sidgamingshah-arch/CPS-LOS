@@ -352,11 +352,17 @@ the shown language is a non-default one, and the bidi rules only when it is righ
   catalogue holds it. Badges, status chips, provenance lanes and record codes stay untranslated (owner question 3).
 - 10A.2 **Direction.** The `LANGUAGE` record's `direction`, never the code, decides `<html dir>`. Layout uses CSS
   logical properties (`margin-inline-start`, `inset-inline-end`, `text-align: start`, …) in `studio.css`,
-  `case-frame.css` and the shell and primitive rules of `styles.css`; a physical left / right needs an
-  `/* rtl-ok: <why> */` marker or a baseline entry, and `npm run rtl:selftest` / `scripts/rtl-css-check.mjs` fails a new
-  one.
-- 10A.3 **Glyphs.** A direction glyph — the crumb `›`, the GovFlow / GovSplit arrows, a `→` link's arrow (`<Fwd />`) —
-  carries the ONE class `dir-glyph`, mirrored under `[dir="rtl"]`. A figure, logo, chart or status icon never carries it.
+  `case-frame.css` and the shell and primitive rules of `styles.css`; a physical left / right (a sided property or value,
+  a four-value shorthand whose right and left differ, a `to left` / `to right` gradient in a mask or background) needs
+  an `/* rtl-ok: <why> */` marker or a baseline entry, and `npm run rtl:selftest` / `scripts/rtl-css-check.mjs` fails a
+  new one.
+- 10A.3 **Glyphs.** A direction glyph — the crumb `›`, the GovFlow / GovSplit arrows, a `→` link's arrow — takes the
+  ONE class `dir-glyph`, mirrored under `[dir="rtl"]`, ONLY while the shown language is right to left, and only through
+  `dirGlyph(cls)` (a `className`) or `<Fwd />` (a `→` link's arrow) from `ui.tsx` (inside `ui.tsx` a primitive's own
+  markup may write it behind `isRtl()`, as GovSplit's arrow does). In the default language the shipped
+  markup is unchanged (the bare `→`, the plain class), so a screen never writes `dir-glyph` literally;
+  `npm run i18n:selftest` fails a source file outside `ui.tsx` that does. A figure, logo, chart or status icon never
+  takes it.
 - 10A.4 **Bidi, only under right to left.** `Field` gives a native text control `dir="auto"` and a number / date /
   email / tel control `dir="ltr"` (a control's own `dir` is kept); a `DataTable` text cell is `dir="auto"` and a
   right-aligned cell `dir="ltr"` that still aligns to the page's end, like its header; a FIGURE sits in
@@ -366,8 +372,9 @@ the shown language is a non-default one, and the bidi rules only when it is righ
 - 10A.5 **Type.** `:lang(ar)` clears letter-spacing and `text-transform` (Arabic is joined and has no case); an element
   marked `lang="en"` inside keeps its styling. The Arabic face is the bundled IBM Plex Sans Arabic, listed with its
   sha256 in `src/assets/fonts/fonts-manifest.json` (`airgap_check.py` FONTS); never a font CDN.
-- 10A.6 **Exports.** Under right to left a table's print page is `<html lang dir="rtl">`, its `.xlsx` sheets carry
-  `rightToLeft="1"` and its CSV starts with a UTF-8 BOM; in the default language all three are unchanged.
+- 10A.6 **Exports.** Under right to left a table's print page is `<html lang dir="rtl">` with each figure cell's value in
+  `<bdi dir="ltr">` and each text cell `dir="auto"` (as on screen), its `.xlsx` sheets carry `rightToLeft="1"` and its
+  CSV starts with a UTF-8 BOM; in the default language all three are unchanged.
 - 10A.7 **The choice.** The account menu lists the active languages by `nativeLabel` (`aria-pressed`, through
   `useAction`) and says "Illustrative translation" while the catalogue is illustrative. The choice is the person's own
   preference (`/config/api/preferences/me`), read at sign-in; no screen is added for it.

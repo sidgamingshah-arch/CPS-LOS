@@ -14,7 +14,7 @@ import { AppContext, type AppCtx } from "../../src/app-context";
 import { setAuthToken } from "../../src/api";
 import { applyUserLanguage, loadI18n } from "../../src/i18n";
 import { term, useNomenclature } from "../../src/nomenclature";
-import { DataTable, Field, Fwd, GovFlow, GovSplit, KeyValue, Stat, ValueView, type Col } from "../../src/ui";
+import { DataTable, Field, Fwd, GovFlow, GovSplit, KeyValue, Stat, ValueView, dirGlyph, type Col } from "../../src/ui";
 
 const w = window as any;
 const lang = new URLSearchParams(location.search).get("lang") ?? "none";
@@ -34,7 +34,7 @@ function Scene() {
   useNomenclature();
   return (
     <div className="stack" id="scene">
-      <nav className="crumb"><span>Workspace</span><span className="crumb-sep dir-glyph" aria-hidden="true">›</span><strong id="t-logout">{term("Logout")}</strong></nav>
+      <nav className="crumb"><span>Workspace</span><span className={dirGlyph("crumb-sep")} aria-hidden="true">›</span><strong id="t-logout">{term("Logout")}</strong></nav>
       <span id="t-missing">{term("A text no catalogue holds")}</span>
       <Field label="Legal name"><input id="f-text" type="text" defaultValue="" /></Field>
       <Field label="Requested amount"><input id="f-num" type="number" defaultValue="5" /></Field>

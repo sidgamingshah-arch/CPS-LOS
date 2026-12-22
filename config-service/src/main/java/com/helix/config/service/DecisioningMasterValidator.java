@@ -114,15 +114,20 @@ public class DecisioningMasterValidator {
         return List.copyOf(out);
     }
 
-    /** Theme O: every {@code customerTexts} language of a DECLINE_REASON must be an ACTIVE, non-default LANGUAGE. */
+    /**
+     * Theme O: every {@code customerTexts} language of a DECLINE_REASON must be an ACTIVE, non-default LANGUAGE — or, on a
+     * retirement ({@code active: false}), a retired one too, so a code can be retired without deleting its texts once
+     * their language is retired. Each text is checked against its language's script either way.
+     */
     private List<String> customerTextLanguages(String masterType, Map<String, Object> payload) {
         List<String> out = new java.util.ArrayList<>();
         if (!ReasonCodes.DECLINE.equalsIgnoreCase(masterType) || payload == null
                 || !(payload.get("customerTexts") instanceof Map<?, ?> texts)) return out;
         LanguageMasterValidator languages = new LanguageMasterValidator(masters);
+        boolean retiring = Boolean.FALSE.equals(payload.get("active"));
         for (Object k : texts.keySet()) {
             String lang = String.valueOf(k);
-            var rec = languages.activeLanguage(lang);
+            var rec = retiring ? languages.languageRecord(lang) : languages.activeLanguage(lang);
             if (rec.isEmpty()) {
                 out.add("customerTexts." + lang + ": '" + lang + "' is not an active Language (active: "
                         + String.join(", ", languages.activeCodes()) + ")");

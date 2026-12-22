@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * Theme O selftest (pure, no browser, no stack): the UI-language rules in src/i18n-rules.ts, and the coverage of the
+ * Theme O selftest (pure, no browser, no stack): the UI-language rules in src/i18n-rules.ts, the right-to-left print /
+ * PDF page of src/table-export.ts (figures isolated left to right, text cells dir=auto), that no source file but
+ * src/ui.tsx writes the direction-glyph class (UI-CONTRACT §10A.3), and the coverage of the
  * shipped Arabic catalogue (config-service/src/main/resources/i18n/ui-translation-ar.json) over the PINNED labels
  * (scripts/i18n-pinned-labels.json). A pinned label with no Arabic FAILS; a navigation label in the registry that is
  * not pinned (added after week 3) is REPORTED, not failed.
@@ -11,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import {
   compileCatalogue, controlDir, defaultCode, htmlAttributes, languagesFrom, pickLanguage, translate,
 } from "../src/i18n-rules.ts";
+import { printHtml, printHtmlSections } from "../src/table-export.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let pass = 0, fail = 0;
@@ -66,6 +69,40 @@ eq("controlDir: tel", controlDir("input", "tel"), "ltr");
 eq("controlDir: textarea", controlDir("textarea", undefined), "auto");
 eq("controlDir: checkbox untouched", controlDir("input", "checkbox"), null);
 eq("controlDir: select untouched", controlDir("select", undefined), null);
+
+// ── the print / PDF page under rtl: a figure is isolated left to right, a text cell takes its own direction ──
+// (the default-language page is export:selftest's; here only that it carries none of the rtl markup)
+const PT = { title: "Movements", headers: ["Delta", "Note"], rows: [[-1234.5, "-12.5%"], [40000000, "تعديل"]] };
+const rtlPage = printHtml({ ...PT, rtl: { lang: "ar" } }, "2026-12-22T00:00:00Z", "n0");
+const ltrPage = printHtml(PT, "2026-12-22T00:00:00Z", "n0");
+eq("print rtl: the page is <html lang dir>", rtlPage.includes('<html lang="ar" dir="rtl">'), true);
+eq("print rtl: a negative figure is isolated ltr", rtlPage.includes('<td class="num"><bdi dir="ltr">-1234.5</bdi></td>'), true);
+eq("print rtl: every figure is isolated ltr", rtlPage.includes('<td class="num"><bdi dir="ltr">40000000</bdi></td>'), true);
+eq("print rtl: no figure cell left unisolated", /<td class="num">(?!<bdi dir="ltr">)/.test(rtlPage), false);
+eq("print rtl: a text cell holding a figure takes its own direction", rtlPage.includes('<td dir="auto">-12.5%</td>'), true);
+eq("print rtl: an Arabic text cell takes its own direction", rtlPage.includes('<td dir="auto">تعديل</td>'), true);
+eq("print rtl: the figure is the same string as in the default page",
+  [...rtlPage.matchAll(/<bdi dir="ltr">([^<]*)<\/bdi>/g)].map((x) => x[1]),
+  [...ltrPage.matchAll(/<td class="num">([^<]*)<\/td>/g)].map((x) => x[1]));
+eq("print default: no rtl markup", [ltrPage.includes("<bdi"), ltrPage.includes('dir="auto"'), ltrPage.includes('dir="rtl"')], [false, false, false]);
+const mixed = printHtmlSections("Book", [PT, { ...PT, title: "Arabic", rtl: { lang: "ar" } }], "2026-12-22T00:00:00Z", "n0");
+eq("print rtl: on an rtl page every section's figures are isolated", (mixed.match(/<bdi dir="ltr">-1234\.5<\/bdi>/g) || []).length, 2);
+
+// ── the direction-glyph class reaches the DOM only through ui.tsx's dirGlyph() / <Fwd />, which add it under rtl only
+// (UI-CONTRACT §10A.3): a screen writing it literally would change the default language's markup ──
+const srcRoot = path.join(here, "../src");
+const literal = [];
+const walk = (dir) => {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p);
+    else if (/\.(ts|tsx)$/.test(e.name) && path.relative(srcRoot, p) !== "ui.tsx"
+      && fs.readFileSync(p, "utf8").includes("dir-glyph")) literal.push(path.relative(srcRoot, p));
+  }
+};
+walk(srcRoot);
+eq("no source file outside ui.tsx writes the dir-glyph class literally (dirGlyph() / <Fwd /> add it, under rtl only)",
+  literal, []);
 
 // ── coverage ──
 const shipped = JSON.parse(fs.readFileSync(path.join(here, "../../config-service/src/main/resources/i18n/ui-translation-ar.json"), "utf8"));

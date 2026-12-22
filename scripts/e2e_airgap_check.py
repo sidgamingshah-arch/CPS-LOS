@@ -123,8 +123,34 @@ def main():
         os.makedirs(copy)
         shutil.copytree(os.path.join(fe_src, "assets", "fonts"), os.path.join(copy, "assets", "fonts"))
         shutil.copy(os.path.join(fe_src, "studio.css"), os.path.join(copy, "studio.css"))
+        # The index.html beside the copied src/ is scanned too (its <link> tags and inline <style> blocks).
+        index_copy = os.path.join(tmp, "index.html")
+        shutil.copy(os.path.join(ROOT, "frontend", "index.html"), index_copy)
         rep = AC.run({}, set(), frontend_src=copy)
-        check("FONTS passes on an untouched copy of the bundled fonts", status(rep, "FONTS") == "PASS",
+        check("FONTS passes on an untouched copy of the bundled fonts and index.html", status(rep, "FONTS") == "PASS",
+              str([(r["check"], r["detail"]) for r in rep.rows if r["check"] == "FONTS"]))
+        shipped_index = open(index_copy, encoding="utf-8").read()
+        planted_head = ('<link rel="stylesheet" href="https://rsms.me/inter/inter.css">\n'
+                        '<LINK REL="preload" AS="font" HREF="https://cdn.example.com/a.woff2" crossorigin>\n'
+                        '<style>@FONT-FACE { font-family: "Inline"; src: URL(https://cdn.example.com/inline.woff2); }</style>\n'
+                        '</head>')
+        with open(index_copy, "w", encoding="utf-8") as f:
+            f.write(shipped_index.replace("</head>", planted_head, 1))
+        with open(os.path.join(copy, "imported.css"), "w", encoding="utf-8") as f:
+            f.write('@import url("https://cdn.jsdelivr.net/npm/inter-ui@3.19.3/inter.css");\n')
+        rep = AC.run({}, set(), frontend_src=copy)
+        fonts = [r for r in rep.rows if r["check"] == "FONTS"]
+        detail = fonts[0]["detail"] if fonts else ""
+        check("FONTS FAILs on index.html's remote stylesheet <link>, whatever its host text",
+              status(rep, "FONTS") == "FAIL" and "rsms.me/inter/inter.css" in detail, str(fonts))
+        check("...on a remote <link rel=preload as=font> (any case)", "cdn.example.com/a.woff2" in detail, detail)
+        check("...on a remote @font-face src in an inline <style> block of index.html", "inline.woff2" in detail, detail)
+        check("...and on a remote @import in a stylesheet", "inter-ui@3.19.3/inter.css" in detail, detail)
+        with open(index_copy, "w", encoding="utf-8") as f:
+            f.write(shipped_index)
+        os.unlink(os.path.join(copy, "imported.css"))
+        rep = AC.run({}, set(), frontend_src=copy)
+        check("...and FONTS passes again once the copy is restored", status(rep, "FONTS") == "PASS",
               str([(r["check"], r["detail"]) for r in rep.rows if r["check"] == "FONTS"]))
         with open(os.path.join(copy, "planted.css"), "w", encoding="utf-8") as f:
             f.write('@font-face { font-family: "Planted"; src: url("https://fonts.gstatic.example/planted.woff2") format("woff2"); }\n')

@@ -1,0 +1,4 @@
+/* Fixture (rtl-css-check --selftest): one horizontal gradient in a mask — must FAIL once. */
+.fixture-fade { mask-image: linear-gradient(to right, #000 88%, transparent); }
+.fixture-vertical { background: linear-gradient(to bottom, #fff, #000); background-image: linear-gradient(135deg, #fff, #000); }
+[dir="rtl"] .fixture-mirrored { -webkit-mask-image: linear-gradient(to left, #000 88%, transparent); } /* rtl-ok: the rtl mirror */

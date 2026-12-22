@@ -92,5 +92,8 @@ jobs:
           npm run lint:selftest
           npm run session:selftest
           npm run screens:selftest
+          npm run export:selftest
+          npm run i18n:selftest
+          npm run rtl:selftest
       - name: Production build
         run: npm run build
